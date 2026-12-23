@@ -13,11 +13,11 @@ def make_task(night: Path, task_id: str, **fields) -> None:
     folder = night / "tasks"
     folder.mkdir(parents=True, exist_ok=True)
     record = {"id": task_id, "status": "queued", "repo": "/nonexistent", **fields}
-    (folder / f"{task_id}.json").write_text(json.dumps(record))
+    (folder / f"{task_id}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
 def read(night: Path, task_id: str) -> dict:
-    return json.loads((night / "tasks" / f"{task_id}.json").read_text())
+    return json.loads((night / "tasks" / f"{task_id}.json").read_text(encoding="utf-8"))
 
 
 def test_reorder_sets_the_run_order_the_runner_uses(tmp_path):
@@ -43,8 +43,8 @@ def test_reports_list_newest_first_and_read_only_listed_names(tmp_path):
     reports = tmp_path / "reports"
     reports.mkdir()
     for name in ("2026-12-01.md", "2026-12-02.md", "2026-12-02-2.md", "notes.md"):
-        (reports / name).write_text(f"# {name}")
-    (tmp_path / "secret.md").write_text("no")
+        (reports / name).write_text(f"# {name}", encoding="utf-8")
+    (tmp_path / "secret.md").write_text("no", encoding="utf-8")
     assert NightShiftAdmin.reports(tmp_path) == [
         "2026-12-02.md",
         "2026-12-02-2.md",
@@ -127,3 +127,36 @@ def test_the_shown_order_is_the_run_order_across_two_repositories(tmp_path):
     run = [t["id"] for t in NightShiftRunner.round_robin(NightShiftRunner.pending_tasks(tmp_path))]
     assert run == ["a", "b", "c", "d"]
     assert NightShiftAdmin.queue(tmp_path) == run
+
+
+def test_runner_night_status_projects_queued_work(tmp_path, monkeypatch):
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.night_shift.night_shift_queue import NightShiftQueue
+    from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    monkeypatch.setattr(ModelGate, "paused_until", staticmethod(lambda: None))
+    monkeypatch.setattr(NightShiftQueue, "night_dir", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(NightShiftScheduler, "is_enabled", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        NightShiftScheduler, "configured_window", staticmethod(lambda: "22:00-06:00")
+    )
+    monkeypatch.setattr(
+        NightShiftQueue,
+        "tasks",
+        staticmethod(
+            lambda _: [
+                {
+                    "id": "queued-job",
+                    "status": "queued",
+                    "repo": "sample",
+                    "task": "Check the build",
+                }
+            ]
+        ),
+    )
+    answer = AdminRunner.run({"action": "night.status", "inputs": {}}, airgapped=False)
+    assert answer["ok"]
+    assert answer["fields"]["queue"] == [
+        {"id": "queued-job", "text": "Check the build", "status": "queued"}
+    ]

@@ -1,5 +1,7 @@
 # The web UI on the public internet
 
+For 0.9.11, every Admin function uses the [official Admin REST API](DREAMFERENCE_RAGON_ADMIN_REST_API.md), including the Admin Ask box.
+
 *Proposed 2026-12-07 for 0.9.11; nothing built: `ragon web` (the crate `ragon-rs/web`, port 3100) can be served on the public internet like a hosted chat site, with sign-in by the primary's accounts, TLS and a public address, through the user's relay box. The owner's answers of 2026-12-07 to questions Q107 to Q115 are folded in: each former open point is now an owner answer or a coordinator default the owner may veto (§16). One mark remains: question Q111 (the DNS challenge), a lead default with no answer in that round.*
 
 **Builds on:** [RAGON_ASK](./DREAMFERENCE_RAGON_ASK.md) §4.2 and §4.3 (binding, credentials, `Origin` and `Host` checks), §19 (what is built of the web UI); [AUTH](./DREAMFERENCE_AUTH.md) §5.4 (the password grant), §5.6 (the accounts API), §14.4 (the login page on the primary); [RAGON_REMOTE_ACCESS](./DREAMFERENCE_RAGON_REMOTE_ACCESS.md) §1 (the box is untrusted), §2 (the pass-through and the reverse tunnel), §15 (a public certificate for the control plane); [RAGON_REMOTE_SESSIONS](./DREAMFERENCE_RAGON_REMOTE_SESSIONS.md) §14 (the phone page, requirement RS-3, which this document changes); [RAGON_AIRGAPPED](./DREAMFERENCE_RAGON_AIRGAPPED.md) and [RAGON_EGRESS](./DREAMFERENCE_RAGON_EGRESS.md); `ragon-rs/web/policy.json` (the message policy that `ragon web` and the desktop app both enforce).

@@ -35,6 +35,11 @@ if (args[0] === "prompt") {
   process.stdout.write("COMPOSED " + args[2] + " IN " + process.cwd());
   process.exit(0);
 }
+if (args[0] === "desk" && args[1] === "shell-path") {
+  // The launcher's answer: the desk PATH for a folder under /desk/, nothing for a code project.
+  if (args[2].startsWith("/desk/") && process.env.STUB_DESK_VIEW !== "code") process.stdout.write("/DESK/bin:" + (process.env.PATH || "") + "\\n");
+  process.exit(0);
+}
 if (args[0] === "airgapped") {
   process.stdout.write('{"level":"' + (process.env.STUB_AIRGAPPED || "off") + '","tier":"default","source":"stub","invalid":[]}\\n');
   process.exit(0);
@@ -114,6 +119,10 @@ describe("Ask folders", () => {
     fs.mkdirSync(path.join(root, "..dots"));
     expect(isWorkFolder(root, path.join(root, "..dots"))).toBe(false);
     expect(new MessagePrompts(root, null).workFolder(repo)).toBe(true);
+    const prompts = new MessagePrompts(root, null, false, new Map([["/desk/budget", "/DESK/bin:/usr/bin"]]));
+    expect(prompts.deskShellPath("/desk/budget", null)).toBe("/DESK/bin:/usr/bin");
+    expect(prompts.deskShellPath("/work/repo", null)).toBeNull();
+    expect(new MessagePrompts(root, null).deskShellPath("/desk/budget", "files")).toBeNull();
   });
 
   it("take attachments within the caps, under safe names, never over a file", () => {
@@ -160,6 +169,26 @@ describe("an Ask thread in the app", () => {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
+    }
+  });
+
+  it("sets the desk environment's PATH on a Work thread opened in a desk folder, and only there", async () => {
+    const dir = scratch("desk-path");
+    process.env.CODEX_HOME = path.join(dir, "home");
+    process.env.RAGON_BIN = scriptedRagon(dir);
+    const delivered: ForView[] = [];
+    const server = new AppServer(null, { deliver: (message) => delivered.push(message), busyChanged: () => {} });
+    server.start();
+    try {
+      await server.send({ id: 1, method: "thread/start", params: { model: "m", cwd: "/desk/budget", deskView: "files", config: { "shell_environment_policy.set.PATH": "/evil" } } });
+      await server.send({ id: 2, method: "thread/start", params: { model: "m", cwd: "/work/repo" } });
+      await until(() => fs.existsSync(path.join(dir, "received.jsonl")) && fs.readFileSync(path.join(dir, "received.jsonl"), "utf8").trim().split("\n").length >= 2);
+      const received = fs.readFileSync(path.join(dir, "received.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      expect(received[0].params.config["shell_environment_policy.set.PATH"]).toMatch(/^\/DESK\/bin:/);
+      expect(received[0].params.deskView).toBeUndefined();
+      expect(received[1].params.config).toBeUndefined();
+    } finally {
+      server.stop();
     }
   });
 

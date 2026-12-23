@@ -21,7 +21,7 @@ test("B40: a task queued from a thread shows in it as a card, then the night's r
     id: ID, repo: projectFolders(home).fetcher, base: "1a2b3c4d5e", branch: `night/${ID}`, task: "Make the retry test table-driven\n\nContext: this was asked in the conversation.", test: null, on: null,
     history: [{ at: "2015-10-17T09:30:00+01:00", status: "queued" }], attempts: 0, result: null, status: "queued", ...fields,
   }));
-  const { page, home, close } = await open({ prepare: (home) => {
+  const { app, page, home, close } = await open({ prepare: (home) => {
     for (const folder of ["tasks", "logs", "reports"]) fs.mkdirSync(path.join(night(home), folder), { recursive: true });
     // `ragon night add` writes the task; the stand-in only prints, so the file is here already.
     writeTask(home, {});
@@ -30,7 +30,7 @@ test("B40: a task queued from a thread shows in it as a card, then the night's r
     const { fetcher } = projectFolders(home);
     const composer = page.locator(".composer textarea");
     await mode(page, "Work");
-    await workIn(page, fetcher);
+    await workIn(app, page, fetcher);
     await composer.fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".item.agent")).toHaveCount(1, { timeout: 15_000 });

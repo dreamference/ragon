@@ -51,6 +51,20 @@ pub trait Host {
     fn stop(&self, unit: &str) -> Result<()>;
     /// Where the host-wide locks live.
     fn lock_dir(&self) -> PathBuf;
+    /// Optional user-level control directory holding `config.toml` and `index-paused`.
+    fn index_control_dir(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+fn node_memory_ceiling(host: &dyn Host) -> Option<u64> {
+    let path = host.index_control_dir()?.join("config.toml");
+    let table = std::fs::read_to_string(path)
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    let mb = u64::try_from(table.get("code_index_memory_ceiling_mb")?.as_integer()?).ok()?;
+    Some(mb.saturating_mul(1024 * 1024))
 }
 
 /// The real host: `/proc`, `/sys/fs/cgroup` and `systemctl --user`.
@@ -70,7 +84,10 @@ fn meminfo(key: &str) -> u64 {
 }
 
 fn slice_cgroup() -> PathBuf {
+    #[cfg(unix)]
     let uid = unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    let uid = 0;
     PathBuf::from(format!(
         "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/ragon.slice/{SLICE}"
     ))
@@ -225,6 +242,10 @@ impl Host for SystemdHost {
     fn lock_dir(&self) -> PathBuf {
         crate::config::runtime_dir().join("ragon-index")
     }
+
+    fn index_control_dir(&self) -> Option<PathBuf> {
+        Some(crate::config::user_home().join(".config/dreamference"))
+    }
 }
 
 /// The kinds of run, which set the ceiling and the first-run floor.
@@ -271,9 +292,12 @@ pub struct RlimitHost {
 impl RlimitHost {
     /// A host whose ledger lives in this process's temporary directory.
     pub fn in_temp() -> RlimitHost {
+        #[cfg(unix)]
+        let suffix = unsafe { libc::getuid() }.to_string();
+        #[cfg(not(unix))]
+        let suffix = std::env::var("USERNAME").unwrap_or_else(|_| "0".into());
         RlimitHost {
-            lock_dir: std::env::temp_dir()
-                .join(format!("ragon-docs-{}", unsafe { libc::getuid() })),
+            lock_dir: std::env::temp_dir().join(format!("ragon-docs-{suffix}")),
         }
     }
 }
@@ -304,7 +328,10 @@ impl Host for RlimitHost {
     }
 
     fn start_scope(&self, _unit: &str, cap: u64, argv: &[String], log: &Path) -> Result<Child> {
+        #[cfg(target_os = "linux")]
         use std::os::unix::process::CommandExt;
+        #[cfg(not(target_os = "linux"))]
+        let _ = cap;
         let log = File::create(log)?;
         let mut command = Command::new(&argv[0]);
         command
@@ -313,6 +340,7 @@ impl Host for RlimitHost {
             .stdout(log.try_clone()?)
             .stderr(log);
         // SAFETY: setrlimit is async-signal-safe and touches only the child.
+        #[cfg(target_os = "linux")]
         unsafe {
             command.pre_exec(move || {
                 let limit = libc::rlimit {
@@ -394,6 +422,7 @@ pub fn admit(
     std::fs::create_dir_all(&dir)?;
     let lock = File::create(dir.join("admission.lock"))?;
     flock(&lock, true)?;
+    let ceiling = ceiling.min(node_memory_ceiling(host).unwrap_or(u64::MAX));
     let scopes = host.live_scopes();
     let promised: u64 = scopes
         .iter()
@@ -413,10 +442,14 @@ pub fn admit(
 }
 
 /// `flock(LOCK_EX)`, blocking or not.
+/// An exclusive lock on `file`, blocking or not: `flock(LOCK_EX)` on Unix, `LockFileEx` on
+/// Windows, through the standard library.
 pub fn flock(file: &File, block: bool) -> Result<()> {
-    use std::os::unix::io::AsRawFd;
-    let flags = libc::LOCK_EX | if block { 0 } else { libc::LOCK_NB };
-    if unsafe { libc::flock(file.as_raw_fd(), flags) } != 0 {
+    if block {
+        if file.lock().is_err() {
+            bail!("lock is held");
+        }
+    } else if file.try_lock().is_err() {
         bail!("lock is held");
     }
     Ok(())
@@ -445,6 +478,14 @@ pub mod fake {
 
     impl FakeHost {
         pub fn new(dir: &Path, available_gib: u64) -> Self {
+            #[cfg(unix)]
+            let stand_in = vec!["true".to_string()];
+            #[cfg(not(unix))]
+            let stand_in = vec![
+                "cmd.exe".to_string(),
+                "/c".to_string(),
+                "exit 0".to_string(),
+            ];
             FakeHost {
                 available: available_gib * GIB,
                 total: 121 * GIB,
@@ -452,7 +493,7 @@ pub mod fake {
                 slice_max: Mutex::new(None),
                 started: Mutex::new(Vec::new()),
                 actions: Mutex::new(Vec::new()),
-                stand_in: vec!["true".to_string()],
+                stand_in,
                 dir: dir.to_path_buf(),
                 #[cfg(test)]
                 clock: None,
@@ -523,6 +564,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_stand_in_host_caps_its_child_s_address_space() {
         let dir = tempfile::tempdir().unwrap();
         let host = RlimitHost {
@@ -737,5 +779,81 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(admitted.cap, 2 * GIB);
+    }
+
+    /// A fake host whose user-level control directory is set.
+    struct ControlHost(FakeHost, PathBuf);
+    impl Host for ControlHost {
+        fn mem_available(&self) -> u64 {
+            self.0.mem_available()
+        }
+        fn mem_total(&self) -> u64 {
+            self.0.mem_total()
+        }
+        fn earlyoom_percent(&self) -> Option<f64> {
+            self.0.earlyoom_percent()
+        }
+        fn live_scopes(&self) -> Vec<LiveScope> {
+            self.0.live_scopes()
+        }
+        fn set_slice_limits(&self, m: u64) -> Result<()> {
+            self.0.set_slice_limits(m)
+        }
+        fn can_create_scopes(&self) -> bool {
+            true
+        }
+        fn start_scope(&self, u: &str, c: u64, a: &[String], l: &Path) -> Result<Child> {
+            self.0.start_scope(u, c, a, l)
+        }
+        fn freeze(&self, u: &str) -> Result<()> {
+            self.0.freeze(u)
+        }
+        fn thaw(&self, u: &str) -> Result<()> {
+            self.0.thaw(u)
+        }
+        fn stop(&self, u: &str) -> Result<()> {
+            self.0.stop(u)
+        }
+        fn lock_dir(&self) -> PathBuf {
+            self.0.lock_dir()
+        }
+        fn index_control_dir(&self) -> Option<PathBuf> {
+            Some(self.1.clone())
+        }
+    }
+
+    #[test]
+    fn the_node_memory_ceiling_caps_an_admission_and_a_bad_setting_caps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("control");
+        std::fs::create_dir_all(&control).unwrap();
+        let host = ControlHost(FakeHost::new(dir.path(), 100), control.clone());
+        // No file, an absent key, a negative number and malformed TOML all leave the ceiling alone.
+        assert_eq!(node_memory_ceiling(&host), None);
+        for text in [
+            "",
+            "other = 1",
+            "code_index_memory_ceiling_mb = -5",
+            "= = =",
+        ] {
+            std::fs::write(control.join("config.toml"), text).unwrap();
+            assert_eq!(node_memory_ceiling(&host), None, "{text}");
+        }
+        // A host with no control directory has none either.
+        assert_eq!(node_memory_ceiling(&FakeHost::new(dir.path(), 100)), None);
+        std::fs::write(
+            control.join("config.toml"),
+            "code_index_memory_ceiling_mb = 512\n",
+        )
+        .unwrap();
+        assert_eq!(node_memory_ceiling(&host), Some(512 * MIB));
+        // The run gets the smaller of its kind's ceiling and the node's.
+        let admitted = admit(&host, 256 * MIB, Kind::Embed.ceiling())
+            .unwrap()
+            .unwrap();
+        assert_eq!(admitted.cap, 512 * MIB);
+        drop(admitted);
+        // A need above the node ceiling is deferred although the machine has the memory.
+        assert!(admit(&host, GIB, Kind::Embed.ceiling()).unwrap().is_err());
     }
 }

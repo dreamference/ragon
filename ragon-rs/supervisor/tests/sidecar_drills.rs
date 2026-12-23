@@ -1,0 +1,284 @@
+//! Drills of the sidecar framework (src/fleet.rs, src/sidecar.rs) with the real binaries: the
+//! supervisor runs the stand-in engine as its engine and, from a descriptors' folder, the stand-in
+//! again as a sidecar (tests/sidecars/standin.json, the example a piece copies). They run on every
+//! platform `cargo test` runs on; on Windows they are the bar rows W9 and W11 drills, and the W16
+//! access-violation restart on a node that runs jobs.
+
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
+const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
+const DESCRIPTOR: &str = include_str!("sidecars/standin.json");
+const POLICY: &str = include_str!("../sidecars/policy.json");
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// `<root>/node` (the state directory), `<root>/sidecars` (the descriptors) and the stand-in's data
+/// folder; the settings file at `<root>/sidecars.json` moves the stand-in to `port`.
+fn layout(name: &str, port: u16, descriptors: &[(&str, String)]) -> (PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!("ragon-sidecars-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (state, dir) = (root.join("node"), root.join("sidecars"));
+    for d in [&state, &dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(dir.join("policy.json"), POLICY).unwrap();
+    let mut settings = Vec::new();
+    for (id, text) in descriptors {
+        std::fs::create_dir_all(root.join(id)).unwrap();
+        std::fs::write(dir.join(format!("{id}.json")), text).unwrap();
+        settings.push(format!("\"{id}\": {{\"ports\": {{\"http\": {port}}}}}"));
+    }
+    std::fs::write(root.join("sidecars.json"), format!("{{{}}}", settings.join(", "))).unwrap();
+    (state, dir)
+}
+
+fn run(state: &Path, dir: &Path) -> Child {
+    run_with(state, dir, &[])
+}
+
+fn run_with(state: &Path, dir: &Path, extra: &[&str]) -> Child {
+    let engine_port = free_port();
+    Command::new(SUPERVISOR)
+        .args(["server", "run", "--state-dir"])
+        .arg(state)
+        .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
+        .arg(dir)
+        .args(extra)
+        .args(["--", STANDIN, "--port", &engine_port.to_string()])
+        .spawn()
+        .unwrap()
+}
+
+fn line(state: &Path, id: &str) -> String {
+    let text = std::fs::read_to_string(state.join("sidecars.txt")).unwrap_or_default();
+    text.lines().find(|l| l.contains(&format!("({id}):"))).unwrap_or_default().to_string()
+}
+
+fn wait_for(state: &Path, id: &str, secs: u64, want: &str) -> String {
+    let until = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let l = line(state, id);
+        if l.contains(want) {
+            return l;
+        }
+        assert!(Instant::now() < until, "after {secs} s the line is {l:?}, not {want:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn stop(mut child: Child, state: &Path) {
+    std::fs::write(state.join("stop"), b"").unwrap();
+    let until = Instant::now() + Duration::from_secs(15);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until, "the supervisor did not stop");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn kill_pid(pid: u32) {
+    let status = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap().status
+    } else {
+        Command::new("kill").args(["-9", &pid.to_string()]).output().unwrap().status
+    };
+    assert!(status.success(), "could not kill {pid}");
+}
+
+/// A stderr that refuses writes (here a pipe nobody reads; on Windows a service's stderr once the
+/// console of a sidecar it stopped is gone, the W16 soak) never ends the loop: the sidecar's lines
+/// still reach supervisor.log and a killed sidecar comes back, where `eprintln!` used to panic.
+#[test]
+fn a_stderr_that_refuses_writes_does_not_end_the_loop() {
+    let port = free_port();
+    let (state, dir) = layout("deadstderr", port, &[("standin", DESCRIPTOR.to_string())]);
+    let engine_port = free_port();
+    let mut sup = Command::new(SUPERVISOR)
+        .args(["server", "run", "--state-dir"])
+        .arg(&state)
+        .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
+        .arg(&dir)
+        .args(["--", STANDIN, "--port", &engine_port.to_string()])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(sup.stderr.take());
+    wait_for(&state, "standin", 30, "): running");
+    let pid_file = state.parent().unwrap().join("standin").join("pid");
+    let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    kill_pid(pid);
+    wait_for(&state, "standin", 20, "restarting");
+    wait_for(&state, "standin", 30, "): running");
+    assert!(sup.try_wait().unwrap().is_none(), "the supervisor ended with its stderr closed");
+    let log = std::fs::read_to_string(state.join("supervisor.log")).unwrap();
+    assert!(log.contains("server run: sidecar: Stand-in (standin): restarting in 1 s"), "{log}");
+    assert!(!log.contains("panic"), "{log}");
+    stop(sup, &state);
+}
+
+#[test]
+fn a_described_sidecar_runs_on_the_set_port_is_restarted_after_a_kill_and_obeys_requests() {
+    let port = free_port();
+    let (state, dir) = layout("run", port, &[("standin", DESCRIPTOR.to_string())]);
+    let sup = run(&state, &dir);
+    let running = wait_for(&state, "standin", 30, "running");
+    // Then its memory against its share (`, 3 MiB of 256 MiB`), read every 5 s.
+    assert!(running.starts_with(&format!("Stand-in (standin): running, port {port}")), "{running}");
+    // Its output goes to <data root>/logs/standin.log through the supervisor.
+    assert!(state.parent().unwrap().join("logs").is_dir());
+    let cards = std::fs::read_to_string(state.join("sidecars-state.json")).unwrap();
+    assert!(cards.contains("\"id\": \"standin\"") && cards.contains(&format!("\"port\": {port}")), "{cards}");
+    assert!(cards.contains("\"state\": \"running\"") && cards.contains("\"pid\": "), "{cards}");
+    // `server status` prints it after the engine's lines.
+    let out = Command::new(SUPERVISOR).args(["server", "status", "--name", &format!("drill-sidecar-{}", std::process::id()), "--state-dir"]).arg(&state).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("sidecar: Stand-in (standin): running"));
+    // Killed, it comes back.
+    let pid_file = state.parent().unwrap().join("standin").join("pid");
+    let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    kill_pid(pid);
+    wait_for(&state, "standin", 20, "restarting");
+    wait_for(&state, "standin", 30, "running");
+    // A stop request holds it; a start request brings it back.
+    let request = |verb: &str| {
+        let out = Command::new(SUPERVISOR).args(["server", "sidecar", verb, "standin", "--state-dir"]).arg(&state).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    request("stop");
+    wait_for(&state, "standin", 10, "stopped (stop request)");
+    request("start");
+    wait_for(&state, "standin", 30, "running");
+    let log = std::fs::read_to_string(state.join("supervisor.log")).unwrap();
+    assert!(log.contains("server run: sidecar: Stand-in (standin): stopped (stop request)"), "{log}");
+    stop(sup, &state);
+    assert!(line(&state, "standin").contains("stopped"));
+}
+
+#[test]
+fn a_sidecar_whose_port_is_taken_is_refused_with_the_port_and_the_setting() {
+    let port = free_port();
+    let holder = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let (state, dir) = layout("taken", port, &[("standin", DESCRIPTOR.to_string())]);
+    let sup = run(&state, &dir);
+    let refused = wait_for(&state, "standin", 30, "refused");
+    assert!(refused.starts_with(&format!("Stand-in (standin): refused: port {port} is taken by ")), "{refused}");
+    assert!(refused.ends_with("set sidecars.json: \"standin\".ports.\"http\" to another port"), "{refused}");
+    stop(sup, &state);
+    drop(holder);
+}
+
+#[test]
+fn a_sidecar_that_keeps_failing_is_stopped_after_five_and_the_engine_keeps_running() {
+    let port = free_port();
+    let flaky = DESCRIPTOR
+        .replace("\"standin\"", "\"flaky\"")
+        .replace("\"--pid-file\", \"{data}/pid\"", "\"--exit-after-ms\", \"200\"");
+    let (state, dir) = layout("loop", port, &[("flaky", flaky)]);
+    let sup = run(&state, &dir);
+    // Backoff 1, 2, 4, 8 s between the five failures.
+    let stopped = wait_for(&state, "flaky", 40, "stopped after 5 failures in 10 min");
+    assert!(stopped.ends_with("`ragon server sidecar start flaky` tries again"), "{stopped}");
+    let status = std::fs::read_to_string(state.join("status.txt")).unwrap();
+    assert!(status.contains("state: healthy"), "{status}");
+    stop(sup, &state);
+}
+
+/// W16 (12-18): on a node that runs jobs, image search yielded to voice, which died of an access
+/// violation (0xC0000005) during its first request; the service's loop stopped there with every
+/// child gone. Voice is restarted after 1 s, its line says the exit, and status.txt stays fresh.
+#[test]
+fn an_access_violation_after_an_on_demand_switch_is_restarted_and_the_status_stays_fresh() {
+    const ACCESS_VIOLATION: i32 = 0xC000_0005_u32 as i32;
+    let (images_port, voice_port) = (free_port(), free_port());
+    let on_demand = |id: &str, extra: &str| {
+        DESCRIPTOR.replace("\"standin\"", &format!("\"{id}\"")).replace("\"{data}/pid\"", &format!("\"{{data}}/pid\"{extra}"))
+    };
+    let (state, dir) = layout(
+        "access-violation",
+        images_port,
+        &[("images", on_demand("images", "")), ("speech", on_demand("speech", &format!(", \"--exit-code\", \"{ACCESS_VIOLATION}\"")))],
+    );
+    let root = state.parent().unwrap().to_path_buf();
+    // Both on demand on every tier, each on its own port.
+    let policy = POLICY.replacen("\"sidecars\": {", "\"sidecars\": {\"images\": {\"share_mb\": 512, \"shed_rank\": 1, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, \"speech\": {\"share_mb\": 512, \"shed_rank\": 2, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, ", 1);
+    std::fs::write(dir.join("policy.json"), policy).unwrap();
+    std::fs::write(root.join("sidecars.json"), format!("{{\"images\": {{\"ports\": {{\"http\": {images_port}}}}}, \"speech\": {{\"ports\": {{\"http\": {voice_port}}}}}}}")).unwrap();
+    let jobs = root.join("jobs");
+    let sup = run_with(&state, &dir, &["--jobs-dir", &jobs.display().to_string()]);
+    let request = |id: &str| {
+        let out = Command::new(SUPERVISOR).args(["server", "sidecar", "start", id, "--state-dir"]).arg(&state).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    wait_for(&state, "speech", 30, "on demand: not running");
+    request("images");
+    wait_for(&state, "images", 30, "): running");
+    request("speech");
+    wait_for(&state, "speech", 30, "): running");
+    wait_for(&state, "images", 10, "on demand: not running");
+    let pid_file = root.join("speech").join("pid");
+    let first: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    // Its first request ends it with the access violation's code.
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", voice_port)).unwrap();
+    use std::io::{Read, Write};
+    stream.write_all(b"GET /exit HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let _ = stream.read_to_end(&mut Vec::new());
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let again = std::fs::read_to_string(&pid_file).ok().and_then(|p| p.trim().parse::<u32>().ok()).is_some_and(|p| p != first);
+        if again && line(&state, "speech").contains("): running") {
+            break;
+        }
+        assert!(Instant::now() < until, "speech not back: {}", line(&state, "speech"));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let code = if cfg!(windows) { ACCESS_VIOLATION } else { ACCESS_VIOLATION & 0xff };
+    let log = std::fs::read_to_string(state.join("supervisor.log")).unwrap();
+    assert!(log.contains(&format!("Stand-in (speech): restarting in 1 s (exit {code})")), "{log}");
+    // The loop goes on: status.txt is written again with the supervisor's pid.
+    let updated = |key: &str| {
+        let text = std::fs::read_to_string(state.join("status.txt")).unwrap_or_default();
+        text.lines().find_map(|l| l.strip_prefix(&format!("{key}: ")).map(str::to_string)).unwrap_or_default()
+    };
+    let before = updated("updated");
+    let until = Instant::now() + Duration::from_secs(10);
+    while updated("updated") == before {
+        assert!(Instant::now() < until, "status.txt not written since {before}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(updated("supervisor_pid"), sup.id().to_string());
+    assert_eq!(updated("state"), "healthy");
+    stop(sup, &state);
+}
+
+/// The node update's health wait (`ragon-node-package`'s `NodeProbe`) against the real supervisor:
+/// it reads the `sidecars-state.json` the supervisor wrote and sends `server sidecar start <id>
+/// --state-dir <dir>` through the supervisor binary itself. If the request's arguments or the
+/// state file's schema drift from this crate, the wait never sees the on-demand sidecar run.
+#[test]
+fn the_node_updates_health_wait_brings_an_on_demand_sidecar_up_through_the_real_supervisor() {
+    use ragon_node_package::health::{NodeProbe, wait_healthy};
+    let port = free_port();
+    let (state, dir) = layout("node-probe", port, &[("images", DESCRIPTOR.replace("\"standin\"", "\"images\""))]);
+    let root = state.parent().unwrap().to_path_buf();
+    let policy = POLICY.replacen(
+        "\"sidecars\": {",
+        "\"sidecars\": {\"images\": {\"share_mb\": 512, \"shed_rank\": 1, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, ",
+        1,
+    );
+    std::fs::write(dir.join("policy.json"), policy).unwrap();
+    let since = std::time::SystemTime::now();
+    let sup = run(&state, &dir);
+    wait_for(&state, "images", 30, "on demand: not running");
+    let mut probe = NodeProbe::new(&state, Path::new(SUPERVISOR));
+    probe.interval = Duration::from_millis(200);
+    let healthy = wait_healthy(&probe, &["images".to_string()], since, Duration::from_secs(60));
+    let line = line(&state, "images");
+    let _ = root;
+    stop(sup, &state);
+    healthy.unwrap();
+    assert!(line.contains("): running"), "{line}");
+}

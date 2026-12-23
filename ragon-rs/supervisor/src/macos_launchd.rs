@@ -48,7 +48,9 @@ pub fn plist_path(kind: Kind, service: &str) -> PathBuf {
         Kind::Daemon => DAEMONS_DIR,
         Kind::Agent(_) => AGENTS_DIR,
     };
-    Path::new(dir).join(format!("{}.plist", label_for(service)))
+    // A macOS path whatever the host: Path::join would put a backslash in on Windows,
+    // where these arguments are built and tested too.
+    PathBuf::from(format!("{dir}/{}.plist", label_for(service)))
 }
 
 /// The launchd domain: `system`, or `gui/<uid>` for an agent.

@@ -35,9 +35,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Final
+from typing import IO, Any, Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
+from dreamference.node.service_key import WINDOWS_OS_NAME, is_private_path
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_settings import (
     ACME_PRODUCTION,
@@ -81,6 +82,8 @@ ISSUER_FIELDS: Final[tuple[str, str]] = ("organizationName", "commonName")
 class RemotePublicCertificate:
     """lego, the CAA record, the copy into the control plane, and the renewal timer."""
 
+    dns_response_limit: int | None = None
+
     # -- seams ------------------------------------------------------------------------------------
 
     @classmethod
@@ -119,14 +122,27 @@ class RemotePublicCertificate:
         )
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                return response.status, cls._object(json.loads(response.read() or b"{}"))
+                return response.status, cls._dns_response(response)
         except urllib.error.HTTPError as error:
             try:
-                return error.code, cls._object(json.loads(error.read() or b"{}"))
+                return error.code, cls._dns_response(error)
             except ValueError:
                 return error.code, {}
         except (OSError, ValueError) as error:
             return 0, {"errors": [{"message": type(error).__name__}]}
+
+    @classmethod
+    def _dns_response(cls, response: IO[bytes]) -> dict[str, Any]:
+        limit = cls.dns_response_limit
+        raw = response.read() if limit is None else response.read(limit + 1)
+        if limit is not None and len(raw) > limit:
+            raise ValueError("DNS response too large")
+        return cls._object(json.loads(raw or b"{}"))
+
+    @classmethod
+    def _delete_record(cls, zone: str, record: dict[str, Any]) -> int:
+        status, _ = cls._cloudflare("DELETE", f"/zones/{zone}/dns_records/{record.get('id')}")
+        return status
 
     @staticmethod
     def _object(value: object) -> dict[str, Any]:
@@ -195,7 +211,13 @@ class RemotePublicCertificate:
         """
         path = Path(CLOUDFLARE_TOKEN_FILE).expanduser()
         try:
-            if path.stat().st_mode & 0o077:
+            info = path.stat()
+            untrusted = (
+                bool(info.st_mode & 0o077)
+                if os.name != WINDOWS_OS_NAME
+                else not is_private_path(path)
+            )
+            if untrusted:
                 LOG.error(
                     f"❌ {CLOUDFLARE_TOKEN_FILE} may be read by others: chmod 600 {CLOUDFLARE_TOKEN_FILE}"
                 )
@@ -554,7 +576,7 @@ class RemotePublicCertificate:
         for record in existing:
             if cls._caa_key(record.get("data") or {}) in allowed:
                 continue
-            status, _ = cls._cloudflare("DELETE", f"/zones/{zone}/dns_records/{record.get('id')}")
+            status = cls._delete_record(zone, record)
             if status != HTTP_OK:
                 LOG.error(f"❌ Cloudflare kept an old CAA record of {dns_name} ({status}).")
                 return False

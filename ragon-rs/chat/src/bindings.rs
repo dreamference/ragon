@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 3] = ["telegram", "discord", "matrix"];
+pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "kakao", "wechat"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
@@ -39,10 +39,19 @@ pub struct Binding {
 }
 
 /// The bindings of one bridge, as `bindings.json` holds them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Bindings {
     map: BTreeMap<String, Binding>,
+    original: Option<BTreeMap<String, Binding>>,
 }
+
+impl PartialEq for Bindings {
+    fn eq(&self, other: &Self) -> bool { self.map == other.map }
+}
+impl Eq for Bindings {}
+
+const MAX_BINDINGS: usize = 1024 * 1024;
+const MAX_REDEEM_REPLY: usize = 64 * 1024;
 
 fn identity_key(kind: &str, identity: &str) -> String {
     format!("{kind}:{identity}")
@@ -53,7 +62,7 @@ fn path(dir: &Path) -> PathBuf {
 }
 
 /// Writes `text` to `path` readable by the owner only.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -69,17 +78,45 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 impl Bindings {
     /// Reads `bindings.json`; empty when there is none.
     pub fn load(dir: &Path) -> Bindings {
-        let value: Value = std::fs::read_to_string(path(dir)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
-        let mut map = BTreeMap::new();
-        if let Some(items) = value.get("bindings").and_then(Value::as_object) {
-            for (id, item) in items {
-                let field = |name: &str| item.get(name).and_then(Value::as_str).map(str::to_string);
-                if let (Some(username), Some(key)) = (field("username"), field("key")) {
-                    map.insert(id.clone(), Binding { username, key, chat: field("chat").unwrap_or_default() });
-                }
+        Self::read(dir, crate::kakao::KakaoConfig::path(dir).exists()).unwrap_or_else(|_| Bindings {
+            map: BTreeMap::new(), original: Some(BTreeMap::new()),
+        })
+    }
+
+    pub(crate) fn try_load(dir: &Path) -> std::io::Result<Bindings> {
+        Self::read(dir, true)
+    }
+
+    fn read(dir: &Path, kakao: bool) -> std::io::Result<Bindings> {
+        let file = path(dir);
+        let source = if kakao {
+            crate::hooks::read_regular(&file, MAX_BINDINGS, false)
+        } else {
+            std::fs::read(file)
+        };
+        let bytes = match source {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Bindings { map: BTreeMap::new(), original: Some(BTreeMap::new()) });
             }
+            Err(err) => return Err(err),
+        };
+        let value: Value = serde_json::from_slice(&bytes)?;
+        let invalid = || std::io::Error::other("invalid bindings file");
+        let items = value.get("bindings").and_then(Value::as_object).ok_or_else(invalid)?;
+        let mut map = BTreeMap::new();
+        for (id, item) in items {
+            let field = |name| item.get(name).and_then(Value::as_str).map(str::to_string);
+            let (Some(username), Some(key)) = (field("username"), field("key")) else {
+                if kakao { return Err(invalid()); }
+                continue;
+            };
+            map.insert(id.clone(), Binding {
+                username, key,
+                chat: field("chat").unwrap_or_default(),
+            });
         }
-        Bindings { map }
+        Ok(Bindings { original: Some(map.clone()), map })
     }
 
     /// Saves the bindings, mode 0600.
@@ -87,12 +124,30 @@ impl Bindings {
     /// # Errors
     /// The file cannot be written.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let items: serde_json::Map<String, Value> = self
-            .map
-            .iter()
-            .map(|(id, b)| (id.clone(), json!({ "username": b.username, "key": b.key, "chat": b.chat })))
-            .collect();
-        write_private(&path(dir), &serde_json::to_string_pretty(&json!({ "bindings": items }))?)
+        self.save_checked(dir, crate::kakao::KakaoConfig::path(dir).exists())
+    }
+
+    fn save_checked(&self, dir: &Path, kakao: bool) -> std::io::Result<()> {
+        let _guard = crate::kakao::file_lock(dir, "bindings.lock")?;
+        // A different adapter may have updated the shared file since this caller loaded it.
+        // Apply only this caller's edits, so a stale writer cannot resurrect a removed key.
+        let mut map = Self::read(dir, kakao)?.map;
+        if let Some(original) = &self.original {
+            map.retain(|id, _| !original.contains_key(id) || self.map.contains_key(id));
+            for (id, binding) in &self.map {
+                if original.get(id) != Some(binding) {
+                    map.insert(id.clone(), binding.clone());
+                }
+            }
+        } else {
+            map.clone_from(&self.map);
+        }
+        let items: serde_json::Map<String, Value> = map.iter().map(|(id, b)| (
+            id.clone(), json!({ "username": b.username, "key": b.key, "chat": b.chat })
+        )).collect();
+        let data = serde_json::to_vec_pretty(&json!({ "bindings": items }))?;
+        if kakao && data.len() > MAX_BINDINGS { return Err(std::io::Error::other("bindings file too large")); }
+        crate::kakao::write_private(&path(dir), &data)
     }
 
     /// Binds (or moves) an identity: one identity maps to exactly one user.
@@ -127,6 +182,14 @@ impl Bindings {
         self.map.keys().filter_map(|k| k.strip_prefix(&prefix).map(str::to_string)).collect()
     }
 
+    /// Removes every identity of one kind.
+    pub fn remove_kind(&mut self, kind: &str) -> usize {
+        let prefix = format!("{kind}:");
+        let before = self.map.len();
+        self.map.retain(|id, _| !id.starts_with(&prefix));
+        before - self.map.len()
+    }
+
     /// How many identities are bound.
     pub fn len(&self) -> usize {
         self.map.len()
@@ -136,6 +199,16 @@ impl Bindings {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
+}
+
+/// Drops every binding of one chat kind from `bindings.json` (an adapter turned off or moved to
+/// another bot). A binding's key is held only here, so dropping it cuts that chat off at once.
+pub fn drop_kind(dir: &Path, kind: &str) -> std::io::Result<()> {
+    let mut bindings = Bindings::try_load(dir)?;
+    if bindings.remove_kind(kind) > 0 {
+        bindings.save_checked(dir, true)?;
+    }
+    Ok(())
 }
 
 /// The upgrade to 0.9.9: every pairing of the earlier releases is dropped, once (§14.1). The paired
@@ -320,23 +393,99 @@ pub fn write_primary(dir: &Path, gate: &str, node: &str, ca_pem: Option<&[u8]>) 
 
 /// The node's service key: `RAGON_API_KEY`, else `~/.config/dreamference/service-key`.
 pub fn service_key(home: &Path) -> Option<String> {
-    let from_env = std::env::var("RAGON_API_KEY").ok();
-    let key = from_env.or_else(|| std::fs::read_to_string(home.join(".config/dreamference/service-key")).ok())?;
-    let key = key.trim().to_string();
+    if let Ok(key) = std::env::var("RAGON_API_KEY") {
+        let key = key.trim().to_string();
+        if !key.is_empty() {
+            return Some(key);
+        }
+    }
+    let raw = std::fs::read_to_string(home.join(".config/dreamference/service-key")).ok()?;
+    let key = raw.trim().to_string();
     (!key.is_empty()).then_some(key)
+}
+
+/// The node's service key for an explicitly supervised sidecar: checks `RAGON_API_KEY`, then the
+/// explicit `node_roots` (`<node_dir>/secrets/service-key`, `<node_dir>/service-key`) and the
+/// sidecar's own private `dir`, before falling back to `home/.config/dreamference/service-key`.
+/// Never inspects `dir.parent()` or `home.parent()`.
+pub fn supervised_service_key(dir: &Path, node_roots: &[PathBuf], home: &Path) -> Option<String> {
+    if let Ok(key) = std::env::var("RAGON_API_KEY") {
+        let key = key.trim().to_string();
+        if !key.is_empty() {
+            return Some(key);
+        }
+    }
+    let mut candidates = Vec::new();
+    for root in node_roots {
+        candidates.push(root.join("secrets/service-key"));
+        candidates.push(root.join("service-key"));
+    }
+    candidates.push(dir.join("secrets/service-key"));
+    candidates.push(dir.join("service-key"));
+    candidates.push(home.join(".config/dreamference/service-key"));
+    for path in candidates {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            let key = raw.trim().to_string();
+            if !key.is_empty() {
+                return Some(key);
+            }
+        }
+    }
+    None
 }
 
 impl Primary {
     /// Reads `primary.json` and the service key; `None` while the machine was never paired from.
     pub fn load(dir: &Path, home: &Path) -> Option<Primary> {
+        Self::load_with_key(dir, service_key(home).unwrap_or_default())
+    }
+
+    /// Reads `primary.json` and the service key for an explicitly supervised bridge sidecar.
+    pub fn load_supervised(dir: &Path, node_roots: &[PathBuf], home: &Path) -> Option<Primary> {
+        Self::load_with_key(dir, supervised_service_key(dir, node_roots, home).unwrap_or_default())
+    }
+
+    fn load_with_key(dir: &Path, service_key: String) -> Option<Primary> {
         let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("primary.json")).ok()?).ok()?;
         let gate = value.get("gate")?.as_str()?.trim_end_matches('/').to_string();
         let node = value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string();
-        Some(Primary { gate, node, service_key: service_key(home).unwrap_or_default(), ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok() })
+        Some(Primary { gate, node, service_key, ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok() })
     }
 
-    fn client(&self) -> Result<reqwest::Client, Refused> {
+    /// The Kakao request path bounds every input before constructing a primary client.
+    fn for_kakao(dir: &Path, home: &Path) -> Option<Primary> {
+        let config: Value = serde_json::from_slice(&crate::hooks::read_file(&dir.join("primary.json"), MAX_REDEEM_REPLY, false)?).ok()?;
+        let key = std::env::var("RAGON_API_KEY").ok().or_else(|| {
+            let bytes = crate::hooks::read_file(&home.join(".config/dreamference/service-key"), 4096, false)?;
+            String::from_utf8(bytes).ok()
+        })?;
+        let ca_pem = match crate::hooks::read_regular(&dir.join("primary-ca.pem"), 256 * 1024, false) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        let key = key.trim();
+        if key.is_empty() || key.len() > 4096 { return None; }
+        Some(Primary {
+            gate: config.get("gate")?.as_str()?.trim_end_matches('/').into(),
+            node: config.get("node").and_then(Value::as_str).unwrap_or("this node").into(),
+            service_key: key.into(),
+            ca_pem,
+        })
+    }
+
+    fn client(&self) -> Result<reqwest::Client, Refused> { self.client_for(false) }
+
+    fn client_for(&self, kakao: bool) -> Result<reqwest::Client, Refused> {
         let mut builder = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10));
+        if kakao {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+            if let Some(pem) = &self.ca_pem {
+                let certificate = reqwest::Certificate::from_pem(pem).map_err(|_| Refused::Unreachable)?;
+                builder = builder.add_root_certificate(certificate);
+            }
+            return builder.build().map_err(|_| Refused::Unreachable);
+        }
         if let Some(pem) = &self.ca_pem
             && let Ok(cert) = reqwest::Certificate::from_pem(pem)
         {
@@ -355,8 +504,8 @@ impl Primary {
             return Err(Refused::Unreachable);
         }
         let body = json!({ "code": code, "chat_kind": kind, "chat_identity": identity });
-        let response = self
-            .client()?
+        let mut response = self
+            .client_for(kind == crate::kakao::ADAPTER)?
             .post(format!("{}/ragon/v1/bindings/redeem", self.gate))
             .bearer_auth(&self.service_key)
             .json(&body)
@@ -364,11 +513,23 @@ impl Primary {
             .await
             .map_err(|_| Refused::Unreachable)?;
         let status = response.status();
-        let value: Value = response.json().await.unwrap_or(Value::Null);
+        let value: Value = if kind == crate::kakao::ADAPTER {
+            if response.content_length().is_some_and(|len| len > MAX_REDEEM_REPLY as u64) {
+                return Err(Refused::Unreachable);
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| Refused::Unreachable)? {
+                if chunk.len() > MAX_REDEEM_REPLY - bytes.len() { return Err(Refused::Unreachable); }
+                bytes.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        } else {
+            response.json().await.unwrap_or(Value::Null)
+        };
         if status.is_success() {
             let field = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
             return match (field("username"), field("key")) {
-                (Some(username), Some(key)) => Ok(Redeemed { username, key }),
+                (Some(username), Some(key)) if kind != crate::kakao::ADAPTER || (!username.trim().is_empty() && !key.trim().is_empty()) => Ok(Redeemed { username, key }),
                 _ => Err(Refused::Unreachable),
             };
         }
@@ -432,9 +593,64 @@ impl Primary {
 /// # Errors
 /// [`Refused`], or `Unreachable` when the binding could not be saved.
 pub async fn pair(dir: &Path, home: &Path, kind: &str, code: &str, identity: &str, chat: &str) -> Result<(Redeemed, String), Refused> {
+    if kind == crate::kakao::ADAPTER {
+        let setup = crate::kakao::KakaoConfig::load(dir).ok_or(Refused::Unreachable)?;
+        return pair_kakao(dir, home, code, identity, &setup).await;
+    }
     let primary = Primary::load(dir, home).ok_or(Refused::Unreachable)?;
+    redeem_and_store(dir, &primary, kind, code, identity, chat).await
+}
+
+/// [`pair`] for an explicitly supervised bridge sidecar, resolving the machine service key from
+/// `node_roots` (`<node_dir>/secrets/service-key`) before `home/.config/dreamference/service-key`.
+///
+/// # Errors
+/// [`Refused`], or `Unreachable` when the binding could not be saved.
+pub async fn pair_supervised(
+    dir: &Path,
+    node_roots: &[PathBuf],
+    home: &Path,
+    kind: &str,
+    code: &str,
+    identity: &str,
+    chat: &str,
+) -> Result<(Redeemed, String), Refused> {
+    let primary = Primary::load_supervised(dir, node_roots, home).ok_or(Refused::Unreachable)?;
+    redeem_and_store(dir, &primary, kind, code, identity, chat).await
+}
+
+async fn redeem_and_store(
+    dir: &Path,
+    primary: &Primary,
+    kind: &str,
+    code: &str,
+    identity: &str,
+    chat: &str,
+) -> Result<(Redeemed, String), Refused> {
     let redeemed = primary.redeem(code, kind, identity).await?;
-    let mut bindings = Bindings::load(dir);
+    persist(dir, &primary, kind, identity, chat, redeemed)
+}
+
+pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, setup: &crate::kakao::KakaoConfig) -> Result<(Redeemed, String), Refused> {
+    let current_setup = || {
+        let current = crate::kakao::KakaoConfig::load(dir).ok_or(Refused::Unreachable)?;
+        if current.bot_id == setup.bot_id && current.setup_id == setup.setup_id && current.consented == setup.consented
+            && current.pairing_revision == setup.pairing_revision { Ok(()) } else { Err(Refused::Unreachable) }
+    };
+    current_setup()?;
+    let primary = Primary::for_kakao(dir, home).ok_or(Refused::Unreachable)?;
+    let redeemed = primary.redeem(code, crate::kakao::ADAPTER, user).await?;
+    let _guard = crate::kakao::setup_lock(dir).map_err(|_| Refused::Unreachable)?;
+    current_setup()?;
+    persist(dir, &primary, crate::kakao::ADAPTER, user, &crate::kakao::chat_key(user), redeemed)
+}
+
+fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str, redeemed: Redeemed) -> Result<(Redeemed, String), Refused> {
+    let mut bindings = if kind == crate::kakao::ADAPTER {
+        Bindings::try_load(dir).map_err(|_| Refused::Unreachable)?
+    } else {
+        Bindings::load(dir)
+    };
     bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
     bindings.save(dir).map_err(|_| Refused::Unreachable)?;
     let line = whoami(&redeemed.username, &primary.node);
@@ -444,6 +660,15 @@ pub async fn pair(dir: &Path, home: &Path, kind: &str, code: &str, identity: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_adapter_that_redeems_a_code_can_be_paired() {
+        // The WeChat poller redeems `chat_kind: "wechat"` on an accounts node (wechat_ilink.rs), the
+        // others likewise; `ragon pair <kind>` and the primary accept only what KINDS lists.
+        for kind in ["telegram", "discord", "matrix", "kakao", "wechat"] {
+            assert!(KINDS.contains(&kind), "{kind}");
+        }
+    }
 
     fn dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-bindings-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -504,5 +729,204 @@ mod tests {
     fn the_instruction_names_the_command_and_the_confirmation_the_account() {
         assert!(instruction("matrix").contains("ragon pair matrix"));
         assert_eq!(whoami("ada", "dgx-1"), "Paired to ada on dgx-1");
+    }
+
+    #[tokio::test]
+    async fn service_key_ignores_unrelated_parent_files_and_scopes_node_secrets_to_supervised_calls() {
+        let scratch = dir();
+        let users_root = scratch.join("users");
+        let home = users_root.join("ada");
+        let chat_dir = home.join(".ragon/chat");
+        let program_data = scratch.join("ProgramData");
+        let node_dir = program_data.join("Ragon");
+        let bridge_dir = node_dir.join("bridge-telegram");
+        std::fs::create_dir_all(&chat_dir).unwrap();
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+
+        // Decoy keys in parent and sibling folders must never override `~/.config/dreamference/service-key`.
+        std::fs::create_dir_all(users_root.join("secrets")).unwrap();
+        std::fs::write(users_root.join("service-key"), "sk-wrong-users-parent\n").unwrap();
+        std::fs::write(users_root.join("secrets/service-key"), "sk-wrong-users-secret\n").unwrap();
+        std::fs::write(home.join("service-key"), "sk-wrong-home-root\n").unwrap();
+        std::fs::create_dir_all(home.join("secrets")).unwrap();
+        std::fs::write(home.join("secrets/service-key"), "sk-wrong-home-secrets\n").unwrap();
+        std::fs::write(home.join(".ragon/service-key"), "sk-wrong-ragon-parent\n").unwrap();
+        std::fs::write(program_data.join("service-key"), "sk-wrong-pd-parent\n").unwrap();
+        std::fs::write(home.join(".config/dreamference/service-key"), "sk-user-valid\n").unwrap();
+
+        assert_eq!(service_key(&home).as_deref(), Some("sk-user-valid"));
+        write_primary(&chat_dir, "http://127.0.0.1:9", "node-a", None).unwrap();
+        assert_eq!(Primary::load(&chat_dir, &home).unwrap().service_key, "sk-user-valid");
+
+        // Machine secret in `ProgramData\Ragon\secrets\service-key` is used only by supervised calls,
+        // while ordinary `service_key` and `Primary::load` keep the user's configured precedence.
+        std::fs::create_dir_all(node_dir.join("secrets")).unwrap();
+        std::fs::write(node_dir.join("secrets/service-key"), "sk-node-machine\n").unwrap();
+        assert_eq!(service_key(&home).as_deref(), Some("sk-user-valid"));
+        assert_eq!(Primary::load(&chat_dir, &home).unwrap().service_key, "sk-user-valid");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gate = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen_auth = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let auth_for_srv = seen_auth.clone();
+        let srv = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/ragon/v1/bindings/redeem",
+                axum::routing::post(move |headers: axum::http::HeaderMap| {
+                    let seen = auth_for_srv.clone();
+                    async move {
+                        let auth = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        seen.lock().unwrap().push(auth);
+                        axum::Json(json!({ "username": "ada", "key": "sk-bound-tg" }))
+                    }
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        write_primary(&bridge_dir, &gate, "win-node", None).unwrap();
+        let (redeemed, line) = pair_supervised(
+            &bridge_dir,
+            std::slice::from_ref(&node_dir),
+            &home,
+            "telegram",
+            "BCD234",
+            "777",
+            "telegram:777",
+        )
+        .await
+        .unwrap();
+        assert_eq!(redeemed.username, "ada");
+        assert_eq!(line, "Paired to ada on win-node");
+        assert_eq!(*seen_auth.lock().unwrap(), vec!["Bearer sk-node-machine".to_string()]);
+        assert_eq!(Bindings::load(&bridge_dir).for_chat("telegram:777").unwrap().key, "sk-bound-tg");
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    fn bound(chat: &str) -> Binding {
+        Binding { username: "ada".into(), key: "sk-ragon-1".into(), chat: chat.into() }
+    }
+
+    #[test]
+    fn remove_kind_drops_only_that_kinds_identities_and_counts_them() {
+        let mut bindings = Bindings::default();
+        bindings.bind("kakao", "a", bound("kakao:a"));
+        bindings.bind("kakao", "b", bound("kakao:b"));
+        bindings.bind("telegram", "1", bound("telegram:1"));
+        assert_eq!(bindings.remove_kind("kakao"), 2);
+        assert_eq!(bindings.len(), 1);
+        assert!(bindings.get("telegram", "1").is_some());
+        assert_eq!(bindings.remove_kind("kakao"), 0);
+        // The prefix includes the colon: a kind that merely starts with the same letters stays.
+        bindings.bind("telegram2", "9", bound("telegram2:9"));
+        assert_eq!(bindings.remove_kind("telegram"), 1);
+        assert!(bindings.get("telegram2", "9").is_some());
+    }
+
+    #[test]
+    fn drop_kind_rewrites_the_file_without_that_kind_and_keeps_the_others() {
+        let dir = dir();
+        let mut bindings = Bindings::default();
+        bindings.bind("kakao", "a", bound("kakao:a"));
+        bindings.bind("telegram", "1", bound("telegram:1"));
+        bindings.save(&dir).unwrap();
+        drop_kind(&dir, "kakao").unwrap();
+        let loaded = Bindings::load(&dir);
+        assert!(loaded.get("kakao", "a").is_none());
+        assert_eq!(loaded.get("telegram", "1").unwrap().key, "sk-ragon-1");
+        // Dropping a kind nobody holds is not an error and changes nothing.
+        drop_kind(&dir, "kakao").unwrap();
+        assert_eq!(Bindings::load(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_writer_neither_resurrects_a_removed_key_nor_loses_a_fresh_one() {
+        let dir = dir();
+        let mut seed = Bindings::default();
+        seed.bind("telegram", "1", bound("telegram:1"));
+        seed.bind("telegram", "2", bound("telegram:2"));
+        seed.save(&dir).unwrap();
+        let mut stale = Bindings::load(&dir);
+        let mut other = Bindings::load(&dir);
+        assert!(other.remove("telegram", "1"));
+        other.bind("discord", "9", bound("discord:9"));
+        other.save(&dir).unwrap();
+        stale.bind("kakao", "k", bound("kakao:k"));
+        stale.bind("telegram", "3", bound("telegram:3"));
+        stale.save(&dir).unwrap();
+        let loaded = Bindings::load(&dir);
+        assert!(loaded.get("telegram", "1").is_none(), "the other writer's removal must survive");
+        assert!(loaded.get("telegram", "2").is_some());
+        assert!(loaded.get("kakao", "k").is_some());
+        assert!(loaded.get("telegram", "3").is_some(), "the stale writer's own new binding is kept");
+        assert!(loaded.get("discord", "9").is_some(), "the other writer's concurrent addition survives");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_load_tells_a_missing_file_from_a_corrupt_one_while_load_fails_open() {
+        let dir = dir();
+        assert!(Bindings::try_load(&dir).unwrap().is_empty(), "no file is an empty set, not an error");
+        std::fs::write(path(&dir), "{ not json").unwrap();
+        assert!(Bindings::try_load(&dir).is_err(), "a corrupt file must not read as empty");
+        std::fs::write(path(&dir), r#"{"bindings":[]}"#).unwrap();
+        assert!(Bindings::try_load(&dir).is_err(), "bindings must be an object");
+        assert!(Bindings::load(&dir).is_empty(), "the lenient load starts empty");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_malformed_entry_is_skipped_by_the_lenient_read_and_refused_by_the_kakao_read() {
+        let dir = dir();
+        std::fs::write(path(&dir), r#"{"bindings":{"telegram:1":{"username":"ada","key":"k"},"telegram:2":{"username":"bob"}}}"#).unwrap();
+        let lenient = Bindings::read(&dir, false).unwrap();
+        assert_eq!(lenient.len(), 1);
+        assert!(lenient.get("telegram", "1").is_some());
+        assert!(Bindings::read(&dir, true).is_err(), "the kakao read refuses an entry without a key");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_kakao_read_refuses_an_oversize_bindings_file() {
+        let dir = dir();
+        std::fs::write(path(&dir), vec![b' '; MAX_BINDINGS + 1]).unwrap();
+        assert!(Bindings::read(&dir, true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_strict_read_refuses_a_symlinked_or_oversize_bindings_file() {
+        let dir = dir();
+        let target = dir.join("elsewhere.json");
+        std::fs::write(&target, r#"{"bindings":{}}"#).unwrap();
+        std::os::unix::fs::symlink(&target, path(&dir)).unwrap();
+        assert!(Bindings::try_load(&dir).is_err(), "a symlink is not followed in kakao mode");
+        std::fs::remove_file(path(&dir)).unwrap();
+        std::fs::write(path(&dir), vec![b' '; MAX_BINDINGS + 1]).unwrap();
+        assert!(Bindings::try_load(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_kakao_save_that_would_exceed_the_file_cap_is_refused_and_leaves_the_file() {
+        let dir = dir();
+        let mut small = Bindings::default();
+        small.bind("telegram", "1", bound("telegram:1"));
+        small.save(&dir).unwrap();
+        let before = std::fs::read(path(&dir)).unwrap();
+        let mut big = Bindings::load(&dir);
+        big.bind("kakao", "big", Binding { username: "ada".into(), key: "k".repeat(MAX_BINDINGS), chat: "kakao:big".into() });
+        assert!(big.save_checked(&dir, true).is_err());
+        assert_eq!(std::fs::read(path(&dir)).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

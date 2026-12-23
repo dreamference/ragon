@@ -1,7 +1,7 @@
 /** The seam the Audit page reads through: the admin API's `audit.search` and `audit.export` (read, class 1). */
 export type AuditResult = "ok" | "failed" | "refused";
 export type AuditVia = "page" | "key" | "phone";
-export interface AuditLine { when: string; who: string; what: string; node: string; result: AuditResult; via: AuditVia }
+export interface AuditLine { when: string; who: string; what: string; node: string; result: AuditResult | "cancelled"; via: AuditVia }
 export interface AuditQuery { who?: string; action?: string; node?: string; from: string; to: string; result: AuditResult | "any" }
 export interface AuditSource {
   nodes: { id: string; name: string }[];

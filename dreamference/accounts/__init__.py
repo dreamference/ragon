@@ -8,6 +8,8 @@ from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_oauth import AccountsOauth
+from dreamference.accounts.accounts_plugin_git import AccountsPluginGit
+from dreamference.accounts.accounts_plugin_mirror import AccountsPluginMirror
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
@@ -22,6 +24,8 @@ __all__ = [
     "AccountsJwt",
     "AccountsMigrate",
     "AccountsOauth",
+    "AccountsPluginGit",
+    "AccountsPluginMirror",
     "AccountsSecondary",
     "AccountsService",
     "AccountsStore",

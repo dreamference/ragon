@@ -17,13 +17,15 @@ IDS = [f"repo__r-{n}" for n in range(100)]
 def write(path: Path, resolved: set[str], ids=IDS) -> Path:
     """A grading record over `ids`."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"results": {i: {"resolved": i in resolved} for i in ids}}))
+    path.write_text(
+        json.dumps({"results": {i: {"resolved": i in resolved} for i in ids}}), encoding="utf-8"
+    )
     return path
 
 
 def slice_file(tmp_path: Path, ids=IDS) -> Path:
     path = tmp_path / "slice.txt"
-    path.write_text("# a slice\n" + "\n".join(ids) + "\n")
+    path.write_text("# a slice\n" + "\n".join(ids) + "\n", encoding="utf-8")
     return path
 
 
@@ -87,7 +89,7 @@ def test_a_runs_several_reports_are_unioned_and_the_latest_wins(tmp_path):
 
 def test_resolved_ids_summaries_are_read(tmp_path):
     path = tmp_path / "r.json"
-    path.write_text(json.dumps({"instances": IDS, "resolved_ids": IDS[:30]}))
+    path.write_text(json.dumps({"instances": IDS, "resolved_ids": IDS[:30]}), encoding="utf-8")
     results = verdict.report_results(path)
     assert sum(results.values()) == 30 and len(results) == 100
 
@@ -110,9 +112,33 @@ def test_extra_instances_outside_the_slice_are_ignored_and_counted(tmp_path):
 
 
 def test_unreadable_and_empty_inputs_are_errors(tmp_path):
-    (tmp_path / "bad.json").write_text("{nope")
+    (tmp_path / "bad.json").write_text("{nope", encoding="utf-8")
     ok = write(tmp_path / "ok.json", set())
     assert run(tmp_path, tmp_path / "bad.json", ok) == verdict.ERROR
     assert run(tmp_path, tmp_path / "missing.json", ok) == verdict.ERROR
     (tmp_path / "empty").mkdir()
     assert run(tmp_path, tmp_path / "empty", ok) == verdict.ERROR
+
+
+def test_candidate_commit_is_recorded_lowercased_in_the_json_verdict(tmp_path, capsys):
+    base = write(tmp_path / "b.json", set(IDS[:50]))
+    cand = write(tmp_path / "c.json", set(IDS[:50]))
+    commit = "ABCDEF0123" * 4
+    assert run(tmp_path, base, cand, "--json", "--candidate-commit", f" {commit} ") == verdict.PASS
+    assert json.loads(capsys.readouterr().out)["candidate_commit"] == commit.lower()
+
+
+def test_no_candidate_commit_leaves_the_verdict_without_the_key(tmp_path, capsys):
+    base = write(tmp_path / "b.json", set(IDS[:50]))
+    cand = write(tmp_path / "c.json", set(IDS[:50]))
+    assert run(tmp_path, base, cand, "--json") == verdict.PASS
+    assert "candidate_commit" not in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("bad", ["abc1234", "g" * 40, "a" * 41])
+def test_a_short_or_malformed_candidate_commit_is_an_error_before_any_grading(
+    tmp_path, capsys, bad
+):
+    missing = tmp_path / "absent.json"  # never read: the commit check comes first
+    assert run(tmp_path, missing, missing, "--candidate-commit", bad) == verdict.ERROR
+    assert "full 40-digit commit id" in capsys.readouterr().err

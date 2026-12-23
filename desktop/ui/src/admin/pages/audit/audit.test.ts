@@ -2,7 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AuditPage } from "./AuditPage";
-import { auditController } from "./auditController";
+import { auditController, searched } from "./auditController";
 import { exportName, exportText, matches, mockAudit, validRange } from "./auditSource";
 
 const noop = () => {};
@@ -70,4 +70,44 @@ describe("T19 export through the page", () => {
     const line = { when: "2026-12-02T23:59:59Z", who: "a", what: "b", node: "primary", result: "ok" as const, via: "page" as const };
     expect(matches(line, { from: "2026-12-02", to: "2026-12-02", result: "any" })).toBe(true);
   });
+
+  it("F14: adopts the shared table toolbar with scoped filter, sortable columns, paging and no bulk checkboxes", () => {
+    const lines = Array.from({ length: 30 }, (_, index) => ({
+      when: `2026-12-02T08:${String(index % 60).padStart(2, "0")}:00Z`,
+      who: `admin-${String(index).padStart(2, "0")}`,
+      what: index % 2 === 0 ? "status" : "backup.now",
+      node: index % 2 === 0 ? "primary" : "member",
+      result: "ok" as const,
+      via: "page" as const,
+    }));
+    const html = render(h(AuditPage, { source: mockAudit(), save: noop, initial: { lines } }));
+    expect(html).toContain('data-admin-control="audit-results.filter"');
+    expect(html).toContain('data-admin-control="audit-results.sort.when"');
+    expect(html).toContain("Showing 1–25 of 30 lines");
+    expect(html).toContain("Page 1 of 2");
+    expect(html).not.toContain('type="checkbox"');
+  });
+});
+
+it("labels the date zone and distinguishes the applied results from a whole-period export", () => {
+  const html = render(h(AuditPage, { source: mockAudit(), save: noop,
+    initial: { lines: [], from: "2026-12-01", to: "2026-12-02", who: "sample-key" } }));
+  expect(html.match(/type="date"/g)).toHaveLength(2);
+  for (const label of ["UTC", "Export these results", "Export all events in period", "Applied filters", "sample-key"]) expect(html).toContain(label);
+});
+
+it("keeps the previous filters on failure and exports exactly the displayed snapshot", async () => {
+  const source = mockAudit();
+  const saved: string[] = [];
+  const run = auditController(source, (_name, text) => saved.push(text));
+  const query = { from: "2026-12-01", to: "2026-12-02", result: "refused" as const };
+  const applied = searched(undefined, query, (await run.search(query)).lines);
+  const later = { ...query, result: "failed" as const };
+  const failing = auditController({ ...source, search: async () => { throw Error(); } }, noop);
+  const next = searched(applied, later, (await failing.search(later)).lines);
+  expect(next).toMatchObject({ stale: true, query });
+  run.exportResults(next!);
+  await run.exportPeriod(later);
+  expect(saved[0].trim().split("\n").map(line => JSON.parse(line).result)).toEqual(["refused"]);
+  expect(saved[1].trim().split("\n")).toHaveLength(4);
 });

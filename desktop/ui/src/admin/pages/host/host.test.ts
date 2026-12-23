@@ -162,3 +162,31 @@ describe("A44 Host parsers and HostView", () => {
     expect(downloaded.bytes[1]).toBe(0x8b);
   });
 });
+
+describe("F20 Host problem-first summary", () => {
+  it("lists one repair per problem, folds passed checks into details and draws no wide table", async () => {
+    const transport = mockPrimary();
+    const checkResult = await transport.run({ node: "primary", action: "host.check", inputs: {} });
+    if ("stepUp" in checkResult) throw new Error("unexpected step-up");
+    const snapshot = parseHostSnapshot(checkResult.fields)!;
+    const problems = snapshot.checks.filter(item => item.state !== "ok");
+    const passed = snapshot.checks.filter(item => item.state === "ok");
+    expect(problems.length).toBeGreaterThan(0);
+    expect(passed.length).toBeGreaterThan(0);
+    const html = render(h(HostView, {
+      node: transport.nodes[0], snapshot, helper: snapshot.rootHelper ?? null, greyedReason: null, busy: false,
+      manualCommand: null, copied: false, statusMessage: "", bundleJob: null, bundleMessage: "",
+      canSetup: true, canBundle: false, canHelperInstall: false, canHelperRemove: false,
+      onCheck: noop, onFixAll: noop, onFixCheck: noop, onShowManual: noop, onCopyManual: noop, onMakeBundle: noop, onDownloadBundle: noop,
+    }));
+    expect(html).not.toContain("<table");
+    for (const item of problems.filter(entry => entry.fix)) {
+      expect(html.split(`aria-label="Fix ${item.title}"`).length + html.split(`aria-label="Show manual step ${item.title}"`).length - 2).toBe(1);
+    }
+    const folded = html.split('<details class="admin-host-passed">')[1].split("</details>")[0];
+    expect(folded).toContain(`<summary>Passed checks (${passed.length})</summary>`);
+    for (const item of passed) expect(folded).toContain(`data-check-id="${item.id}"`);
+    expect(folded).not.toContain("<button");
+    expect(html.indexOf("Problems to fix")).toBeLessThan(html.indexOf("Passed checks"));
+  });
+});

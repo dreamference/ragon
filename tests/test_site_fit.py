@@ -24,7 +24,7 @@ FIT_CMD_WINDOWS = "irm https://github.com/dreamference/ragon/releases/latest/dow
 FAMILY_LABELS = {
     "nvidia-gb10": "NVIDIA DGX Spark",
     "apple-m5": "Apple M5",
-    "apple-m2": "Apple M2",
+    "apple-silicon": "Apple M1 to M4",
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",
 }
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -173,7 +173,11 @@ def test_fit_builder_and_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert len(languages) == 20
 
     table = json.loads(FIT_TABLE.read_text(encoding="utf-8"))
-    rows = table["rows"]
+    rows = [  # a machine with no recorded figure is not shown
+        r
+        for r in table["rows"]
+        if r["tier"] == "client" or any(k in r for k in ("read_tps", "write_tps", "conversations"))
+    ]
     assert rows
 
     builder.build_front(tmp_path)
@@ -399,3 +403,22 @@ def test_stand_in_fit_table_renders_measured_estimated_unknown_and_client(
     assert "not measured yet" in rows[0]
     assert "2026-12-01" in rows[0]
     assert "legacy-chip" in rows[1] and "Client only" in rows[1] and "2026-12-02" in rows[1]
+
+
+def test_home_fit_section_says_the_commands_only_check_and_links_the_install_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fit commands install nothing; the section says so and points at the install page."""
+    module = _load_builder_module()
+    release = tmp_path / "release.txt"
+    release.write_text("v0.9.9.2\n", encoding="utf-8")
+    monkeypatch.setattr(module, "RELEASE_FILE", release)
+    module.WebsiteBuilder.build_front(tmp_path)
+    for lang in module.WebsiteBuilder.languages():
+        code = lang["code"]
+        note = module.WebsiteBuilder.next_strings(code)["fc.cmd.install_note"]
+        section = html.unescape(_fit_section((tmp_path / code / "index.html").read_text("utf-8")))
+        assert note in section, code
+        tail = section[section.index(note) :]
+        assert section.index(FIT_CMD_UNIX) < section.index(note), code
+        assert 'href="/docs/get-started/installation/"' in tail.split("</p>")[0], code

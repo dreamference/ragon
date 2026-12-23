@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -69,7 +70,7 @@ def scope_for(cap: int, runtime_seconds: int | None = None) -> list[str]:
 
 def apply_address_limit(cap: int) -> None:
     """Apply a POSIX address-space limit without widening inherited limits."""
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "win32"):
         return
     import resource
 
@@ -103,6 +104,9 @@ def conversion_lock(path: Path):
 @contextlib.contextmanager
 def handle_termination():
     """Unwind subprocess and lock cleanup when the calling shell terminates us."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
 
     def interrupted(signum, _frame):
         raise SystemExit(128 + signum)

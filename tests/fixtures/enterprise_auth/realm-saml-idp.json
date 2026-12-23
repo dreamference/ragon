@@ -1,0 +1,24 @@
+{
+  "realm": "@REALM@",
+  "enabled": true,
+  "roles": {"realm": [{"name": "assigned"}]},
+  "clients": [
+    {
+      "clientId": "@BROKER_ENTITY@",
+      "enabled": true,
+      "protocol": "saml",
+      "frontchannelLogout": true,
+      "redirectUris": ["@BROKER_ENDPOINT@*"],
+      "attributes": {
+        "saml.authnstatement": "true",
+        "saml.server.signature": "true",
+        "saml.assertion.signature": "true",
+        "saml.client.signature": "false",
+        "saml.force.post.binding": "true",
+        "saml_name_id_format": "username",
+        "saml_assertion_consumer_url_post": "@BROKER_ENDPOINT@",
+        "saml_single_logout_service_url_post": "@BROKER_ENDPOINT@"
+      }
+    }
+  ]
+}

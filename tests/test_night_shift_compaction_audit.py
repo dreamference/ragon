@@ -70,7 +70,9 @@ def write_rollout(
     session = {"id": "01a10215-c233", "cwd": "/repo", "timestamp": "2020-10-03T01:00:00Z"}
     meta = {"type": "session_meta", "payload": session}
     path = day / f"{name}.jsonl"
-    path.write_text("\n".join(json.dumps(record) for record in [meta, *records]) + "\n")
+    path.write_text(
+        "\n".join(json.dumps(record) for record in [meta, *records]) + "\n", encoding="utf-8"
+    )
     return path
 
 
@@ -201,6 +203,17 @@ def test_runs_cover_the_time_since_the_previous_run(tmp_path):
     assert NightShiftCompactionAudit.run(sessions, night, now=now + 30) == []
 
 
+def test_a_rollout_written_in_the_same_clock_tick_is_audited_once(tmp_path):
+    sessions, night = tmp_path / "sessions", tmp_path / "night"
+    path = write_rollout(sessions, two_compactions())
+    tick = 1_700_000_000.125
+    os.utime(path, (tick, tick))
+    first = NightShiftCompactionAudit.run(sessions, night, now=tick)
+    assert first and first[0].startswith("2 compaction(s)")
+    assert NightShiftCompactionAudit.run(sessions, night, now=tick) == []
+    assert NightShiftCompactionAudit.run(sessions, night, now=tick + 60) == []
+
+
 def test_the_end_time_is_kept_in_the_queue_directory(tmp_path):
     NightShiftCompactionAudit.run(tmp_path / "sessions", tmp_path / "night", now=1000.0)
     assert (tmp_path / "night" / "compaction-audit.json").is_file()
@@ -216,7 +229,7 @@ def test_at_most_400_rollouts_of_at_most_64_mb_are_read_the_newest_kept(tmp_path
     assert NightShiftCompactionAudit.rollouts(sessions, 0, 1000) == paths[2:]
     monkeypatch.setattr(audit_module, "MAX_ROLLOUTS", 400)
     monkeypatch.setattr(audit_module, "MAX_ROLLOUT_BYTES", paths[0].stat().st_size - 1)
-    paths[1].write_text("{}\n")
+    paths[1].write_text("{}\n", encoding="utf-8")
     os.utime(paths[1], (101, 101))
     assert NightShiftCompactionAudit.rollouts(sessions, 0, 1000) == [paths[1]]
 
@@ -291,7 +304,7 @@ def test_an_empty_queue_still_reports_the_audit_and_switching_it_off_writes_noth
         == 0
     )
     (report,) = (night / "reports").glob("*.md")
-    text = report.read_text()
+    text = report.read_text(encoding="utf-8")
     assert "## Compactions" in text and "`src/util.py`" in text
     assert "## Review" not in text
 

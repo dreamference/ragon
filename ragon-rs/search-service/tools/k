@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Owner-only provisioning for native search; the service reads this record on demand."""
+
+import getpass
+import json
+import os
+import secrets
+import stat
+import sys
+import warnings
+from contextlib import suppress
+from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+
+RECORD = "search-test-keys.json"
+PROMPTS = {
+    "brave": "Brave API key",
+    "yep": "Yep API key",
+    "google cse": "Google CSE API key",
+    "google cse cx": "Google CSE engine ID",
+}
+PRIVATE_DIRECTORY = 0o700
+MAX_KEY_LENGTH = 512
+
+
+def status() -> None:
+    """Print presence flags returned by the running service."""
+    port = int(os.environ.get("RAGON_SEARCH_STATUS_PORT", "8888"))
+    conn = HTTPConnection("localhost", port, timeout=3)
+    try:
+        conn.request("GET", "/config")
+        response = conn.getresponse()
+        if response.status != HTTPStatus.OK:
+            raise ValueError
+        data = json.loads(response.read(65537))["configured"]
+        names = ("brave", "yep", "google")
+        if not all(type(data.get(name)) is bool for name in names):
+            raise ValueError
+        for name in names:
+            sys.stdout.write(f"{name} configured: {'yes' if data[name] else 'no'}\n")
+    finally:
+        conn.close()
+
+
+def store(fd: int) -> None:
+    """Read hidden input and atomically create the record inside the open directory."""
+    try:
+        os.stat(RECORD, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise FileExistsError
+    if not sys.stdin.isatty():
+        raise SystemExit("Use an interactive terminal.")
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    values = {}
+    for name, prompt in PROMPTS.items():
+        value = getpass.getpass(prompt + ": ")
+        if not (
+            0 < len(value) <= MAX_KEY_LENGTH
+            and value.isascii()
+            and value.isprintable()
+            and not any(char.isspace() for char in value)
+        ):
+            raise SystemExit("Invalid entry. Nothing stored.")
+        values[name] = value
+    temp = ".search-" + secrets.token_hex(16)
+    out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(out, "w", encoding="ascii") as f:
+            json.dump(values, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(temp, RECORD, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+    finally:
+        os.unlink(temp, dir_fd=fd)
+    os.fsync(fd)
+    sys.stdout.write("stored brave/yep/google: ok\n")
+
+
+def run(args: list[str]) -> None:
+    """Provision or remove the named record in the current node store."""
+    if args == ["--status"]:
+        status()
+        return
+    if args not in ([], ["--undo"]):
+        raise SystemExit("Usage: k [--status|--undo]")
+    os.umask(0o077)
+    root = os.environ.get("RAGON_NODE_DIR")
+    directory = (Path(root) if root else Path.home() / ".config/dreamference") / "secrets"
+    if args and not directory.exists():
+        return
+    directory.mkdir(mode=PRIVATE_DIRECTORY, parents=True, exist_ok=True)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != PRIVATE_DIRECTORY:
+            raise SystemExit(
+                "The node secrets directory must belong to this account and have mode 0700."
+            )
+        if args:
+            with suppress(FileNotFoundError):
+                os.unlink(RECORD, dir_fd=fd)
+            return
+        store(fd)
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    try:
+        run(sys.argv[1:])
+    except FileExistsError:
+        sys.exit("Search test keys already exist. Existing credentials were preserved.")
+    except (
+        OSError,
+        EOFError,
+        HTTPException,
+        ValueError,
+        LookupError,
+        TypeError,
+        AttributeError,
+        getpass.GetPassWarning,
+        KeyboardInterrupt,
+    ):
+        sys.exit("Operation failed. Check the terminal, service version and store permissions.")

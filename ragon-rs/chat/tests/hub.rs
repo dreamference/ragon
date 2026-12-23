@@ -27,7 +27,7 @@ struct Log {
 
 impl Log {
     fn methods(&self) -> Vec<String> {
-        self.requests.lock().unwrap().iter().filter(|(m, _)| m != "web").map(|(m, _)| m.clone()).collect()
+        self.requests.lock().unwrap().iter().filter(|(m, _)| m != "web" && m != "webRequest").map(|(m, _)| m.clone()).collect()
     }
     fn params(&self, method: &str) -> Vec<Value> {
         self.requests.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, p)| p.clone()).collect()
@@ -54,6 +54,7 @@ struct Rig {
     telegram: mpsc::UnboundedReceiver<Outbound>,
     matrix: mpsc::UnboundedReceiver<Outbound>,
     discord: mpsc::UnboundedReceiver<Outbound>,
+    kakao: mpsc::UnboundedReceiver<Outbound>,
     dir: std::path::PathBuf,
 }
 
@@ -121,6 +122,10 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
                             json!({ "notices": [{ "seq": 4, "text": "Turn finished: Old" }], "latest": 4 })
                         } else if path.ends_with("after=4") {
                             json!({ "notices": [{ "seq": 5, "thread": "t", "device": "lap", "kind": "approval", "text": "Approval needed: Fix the login" }], "latest": 5 })
+                        } else if path.ends_with("after=10") {
+                            json!({ "notices": [{ "seq": 11, "thread": "task_1", "device": "sec-1", "kind": "cloud_task", "text": "Cloud task done: acme (task_1) · open" }], "latest": 11 })
+                        } else if path.ends_with("after=11") {
+                            json!({ "notices": [], "latest": 11 })
                         } else {
                             json!({ "notices": [], "latest": 5 })
                         }
@@ -154,10 +159,12 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
                 }
                 AgentCommand::WebRequest { method, path, body, reply } => {
                     agent_log.requests.lock().unwrap().push(("web_request".to_string(), json!({ "method": method, "path": path, "body": body })));
-                    let answer = if method == "PATCH" && path == "/api/automations/daily" {
-                        Ok(json!({ "automation": { "id": "daily" } }))
-                    } else {
-                        Err("not found".to_string())
+                    let answer = match (method.as_str(), path.as_str()) {
+                        ("GET", "/api/automations") => Ok(json!({ "machine": "node-1", "automations": [{ "id": "daily-check", "name": "Daily Check" }] })),
+                        ("POST", "/api/automations") => Ok(json!({ "automation": { "id": "daily-check", "file": body } })),
+                        ("PATCH", p) if p.starts_with("/api/automations/") => Ok(json!({ "automation": { "id": &p["/api/automations/".len()..], "patch": body } })),
+                        ("DELETE", p) if p.starts_with("/api/automations/") => Ok(json!({ "deleted": &p["/api/automations/".len()..] })),
+                        _ => Err(format!("unexpected {method} {path}")),
                     };
                     let _ = reply.send(answer);
                 }
@@ -211,10 +218,12 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     hub.add_adapter("matrix", mx_tx);
     let (dc_tx, discord) = mpsc::unbounded_channel();
     hub.add_adapter("discord", dc_tx);
+    let (kk_tx, kakao) = mpsc::unbounded_channel();
+    hub.add_adapter("kakao", kk_tx);
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    Rig { log, inbound, events, telegram, matrix, discord, dir }
+    Rig { log, inbound, events, telegram, matrix, discord, kakao, dir }
 }
 
 const CHAT: &str = "telegram:7";
@@ -286,7 +295,7 @@ async fn a_first_message_starts_an_ask_thread_and_streams_the_answer() {
     assert_eq!(next(&mut rig.telegram).await, Outbound::Draft { chat: CHAT.into(), text: String::new() });
     settle().await;
     assert_eq!(rig.log.methods(), vec!["thread/start", "thread/name/set", "turn/start"]);
-    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat" }));
+    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat", "windowTools": ["automation_update"] }));
     assert_eq!(rig.log.params("thread/name/set")[0]["name"], "What is the weather in Paris today?");
     assert_eq!(rig.log.params("turn/start")[0]["input"][0]["text"], "What is the weather in Paris today?");
 
@@ -688,6 +697,35 @@ async fn an_answer_past_its_time_is_steered_then_interrupted_then_given_a_final_
     assert!(!outs.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == "Stopped.")));
 }
 
+/// KakaoTalk's answer bound is its own and tighter (spec §5.4: the answer, the grace and the final
+/// turn must end inside the five-minute callback): a Kakao chat is steered at 200 ms while the
+/// shared bound is a minute, and a Telegram chat on the same hub is not.
+#[tokio::test]
+async fn an_adapters_own_answer_bound_steers_its_chats_only() {
+    let mut rig = rig("kakao-bound", default_script(), false, |config| {
+        config.settings.answer_budget = Some(Duration::from_secs(60));
+        config.adapter_answer.insert("kakao".to_string(), Duration::from_millis(200));
+        config.grace = Duration::from_millis(5_000);
+    });
+    rig.inbound.send(text("kakao:alice", "compare these two purifiers")).unwrap();
+    rig.inbound.send(text(CHAT, "and these two kettles")).unwrap();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let steer = rig.log.params("turn/steer");
+    assert_eq!(steer.len(), 1, "{:?}", rig.log.methods());
+    assert!(steer[0]["input"][0]["text"].as_str().unwrap().contains("Stop now: run no more tools"));
+}
+
+/// KakaoTalk carries the conversation off the machine: `/airgapped on` pauses it by name.
+#[tokio::test]
+async fn kakao_is_paused_at_the_air_gap_by_name() {
+    let mut rig = rig("kakao-airgap", default_script(), true, |_| {});
+    rig.inbound.send(text("kakao:alice", "hello")).unwrap();
+    let Outbound::Notice { text: line, .. } = next_settled(&mut rig.kakao).await else { panic!() };
+    assert!(line.contains("so KakaoTalk is paused"), "{line}");
+    assert!(rig.log.params("turn/start").is_empty());
+}
+
 /// A `ragon web` from before the phone prompt refuses `chat`: the thread is an Ask thread anyway.
 #[tokio::test]
 async fn an_older_ragon_web_without_the_chat_prompt_gets_ask() {
@@ -705,7 +743,7 @@ async fn an_older_ragon_web_without_the_chat_prompt_gets_ask() {
     rig.inbound.send(text(CHAT, "hello")).unwrap();
     settle().await;
     let starts = rig.log.params("thread/start");
-    assert_eq!(starts, vec![json!({ "prompt": "chat" }), json!({ "prompt": "ask" })]);
+    assert_eq!(starts, vec![json!({ "prompt": "chat", "windowTools": ["automation_update"] }), json!({ "prompt": "ask" })]);
     assert_eq!(rig.log.params("turn/start").len(), 1);
 }
 
@@ -1101,6 +1139,35 @@ async fn a_sync_notice_is_passed_on_once_to_the_messengers_named() {
         assert!(!matches!(&out, Outbound::Notice { text, .. } if text.contains("Approval needed") || text.contains("Turn finished")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(rig.dir.join("sync-notice-seen")).unwrap(), "5");
+}
+
+#[tokio::test]
+async fn a_cloud_task_notice_is_passed_on_once_through_the_bridge_outbound_path() {
+    let mut rig = rig("cloud-task-notices", default_script(), false, |config| {
+        let _ = std::fs::create_dir_all(&config.dir);
+        std::fs::write(config.dir.join("sync-notice-seen"), "10").unwrap();
+        config.report_interval = Duration::from_millis(150);
+    });
+    rig.inbound.send(text("matrix:!r:x", "hello")).unwrap();
+    rig.inbound.send(text(CHAT, "hello")).unwrap();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let mut passed = Vec::new();
+    while let Ok(out) = rig.matrix.try_recv() {
+        if let Outbound::Notice { text, .. } = out
+            && text.contains("Cloud task done")
+        {
+            passed.push(text);
+        }
+    }
+    assert_eq!(
+        passed,
+        ["Cloud task done: acme (task_1) · open (open Other devices in Ragon)"]
+    );
+    while let Ok(out) = rig.telegram.try_recv() {
+        assert!(!matches!(&out, Outbound::Notice { text, .. } if text.contains("Cloud task done")));
+    }
+    assert_eq!(std::fs::read_to_string(rig.dir.join("sync-notice-seen")).unwrap(), "11");
 }
 
 /// Pending Mini App launch-pair requests (`GET /api/telegram/pending-pairs`, CHAT_REPOS §12.1 G2)
@@ -1608,4 +1675,300 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
         assert!(!matches!(&out, Outbound::Message { markdown, .. } if markdown.contains("ragon://automations/")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
+}
+
+#[tokio::test]
+async fn automation_update_views_at_once_and_asks_yes_no_before_create_update_or_delete() {
+    let mut rig = rig("auto-tool", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "set up a daily check")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+
+    // View runs without asking YES/NO.
+    rig.events
+        .send(json!({
+            "id": 401,
+            "method": "item/tool/call",
+            "params": { "threadId": "th1", "turnId": "tu1", "callId": "c1", "namespace": "codex_app", "tool": "automation_update", "arguments": { "mode": "view" } }
+        }))
+        .unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("web_request"), vec![json!({ "method": "GET", "path": "/api/automations", "body": null })]);
+    assert_eq!(rig.log.responses.lock().unwrap()[0].0, json!(401));
+    assert_eq!(rig.log.responses.lock().unwrap()[0].1["success"], true);
+
+    // Create asks YES/NO first; NO writes nothing.
+    rig.events
+        .send(json!({
+            "id": 402,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c2",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "create", "name": "Daily Check", "prompt": "Run checks.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: ask_text, options, .. } = next(&mut rig.telegram).await else { panic!("expected approval card") };
+    assert!(ask_text.contains("Daily Check") && ask_text.contains("Reply YES or NO."), "{ask_text}");
+    assert_eq!(options, vec!["Yes".to_string(), "No".to_string()]);
+    assert_eq!(rig.log.params("web_request").len(), 1, "nothing written before YES");
+
+    rig.inbound.send(text(CHAT, "NO")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert_eq!(rig.log.params("web_request").len(), 1, "NO writes nothing");
+    assert_eq!(rig.log.responses.lock().unwrap()[1].0, json!(402));
+    assert_eq!(rig.log.responses.lock().unwrap()[1].1["success"], false);
+
+    // Update asks YES/NO; YES patches only the supplied field.
+    rig.events
+        .send(json!({
+            "id": 403,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c3",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "update", "id": "daily-check", "status": "PAUSED" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: upd_text, .. } = next(&mut rig.telegram).await else { panic!("expected update approval") };
+    assert!(upd_text.contains("daily-check") && upd_text.contains("New status: PAUSED"), "{upd_text}");
+    rig.inbound.send(text(CHAT, "YES")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert_eq!(
+        rig.log.params("web_request").last().unwrap(),
+        &json!({ "method": "PATCH", "path": "/api/automations/daily-check", "body": { "status": "PAUSED" } })
+    );
+    assert_eq!(rig.log.responses.lock().unwrap()[2].0, json!(403));
+    assert_eq!(rig.log.responses.lock().unwrap()[2].1["success"], true);
+
+    // Delete asks YES/NO; YES sends DELETE.
+    rig.events
+        .send(json!({
+            "id": 404,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c4",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "delete", "id": "daily-check" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: del_text, .. } = next(&mut rig.telegram).await else { panic!("expected delete approval") };
+    assert!(del_text.contains("Delete scheduled automation `daily-check`?"), "{del_text}");
+    rig.inbound.send(text(CHAT, "YES")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert_eq!(
+        rig.log.params("web_request").last().unwrap(),
+        &json!({ "method": "DELETE", "path": "/api/automations/daily-check", "body": null })
+    );
+    assert_eq!(rig.log.responses.lock().unwrap()[3].0, json!(404));
+    assert_eq!(rig.log.responses.lock().unwrap()[3].1["success"], true);
+}
+
+#[tokio::test]
+async fn automation_update_on_off_node_chat_is_blocked_at_airgap_on_for_both_tool_call_and_button_answer() {
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read = gap.clone();
+    let mut rig = rig_with(
+        "auto-tool-airgap",
+        default_script(),
+        Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)),
+        |_| {},
+    );
+    rig.inbound.send(text(CHAT, "set up a daily check")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+
+    // 1. Prompt opened before `/airgapped on`, then button tapped after `/airgapped on`:
+    //    must NOT mutate `/api/automations` or send "Approved." off-node.
+    rig.events
+        .send(json!({
+            "id": 501,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c1",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "create", "name": "Secret Path Check", "prompt": "Inspect /secret/repo.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { id: approval_id, .. } = next(&mut rig.telegram).await else {
+        panic!("expected approval card before airgap")
+    };
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound
+        .send(Inbound::Answer { chat: CHAT.into(), approval: approval_id.clone(), choice: 0 })
+        .unwrap();
+    assert_eq!(
+        next(&mut rig.telegram).await,
+        Outbound::ApprovalClosed {
+            chat: CHAT.into(),
+            id: approval_id,
+            outcome: "Not sent: the air gap is on.".into(),
+        }
+    );
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty(), "button press at airgap on must not call /api/automations");
+    assert_eq!(rig.log.responses.lock().unwrap()[0].0, json!(501));
+    assert_eq!(rig.log.responses.lock().unwrap()[0].1["success"], false);
+
+    // 2. New `item/tool/call` arriving mid-turn while `/airgapped on`:
+    //    declined immediately without sending any Outbound::Approval off-node.
+    rig.events
+        .send(json!({
+            "id": 502,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c2",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "create", "name": "Another Secret", "prompt": "Leaked prompt", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
+            }
+        }))
+        .unwrap();
+    settle().await;
+    while let Ok(out) = rig.telegram.try_recv() {
+        assert!(!matches!(out, Outbound::Approval { .. }), "no approval card may leave off-node at airgap on: {out:?}");
+    }
+    assert_eq!(rig.log.responses.lock().unwrap()[1].0, json!(502));
+    assert_eq!(rig.log.responses.lock().unwrap()[1].1["success"], false);
+}
+
+#[tokio::test]
+async fn automation_update_handles_utf8_until_partial_cron_thread_and_strict_phone_confirmation_binding() {
+    let mut rig = rig("auto-strict-confirm", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "manage my automations")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+
+    // 1. B3: Non-ASCII UTF-8 UNTIL returns a clean validation error without panicking.
+    rig.events
+        .send(json!({
+            "id": 601,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c1",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "create", "name": "Bad UTF8 Until", "prompt": "x", "rrule": "FREQ=DAILY;UNTIL=2026123ä235959" }
+            }
+        }))
+        .unwrap();
+    settle().await;
+    assert_eq!(rig.log.responses.lock().unwrap()[0].0, json!(601));
+    assert_eq!(rig.log.responses.lock().unwrap()[0].1["success"], false);
+
+    // 2. B1: Partial update with destination="thread" and 4,000-byte prompt (omitting kind) asks YES/NO rather than failing heartbeat cap.
+    rig.events
+        .send(json!({
+            "id": 602,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c2",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "update", "id": "daily-check", "destination": "thread", "prompt": "p".repeat(4_000) }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: cron_upd_text, .. } = next(&mut rig.telegram).await else {
+        panic!("expected partial update approval card");
+    };
+    assert!(cron_upd_text.contains("daily-check") && cron_upd_text.contains("Reply YES or NO."));
+
+    // Generic aliases ("y", "ok", "approve") and numeric choices ("1") must NOT approve an automation mutation.
+    for rejected in ["y", "ok", "approve", "1"] {
+        rig.inbound.send(text(CHAT, rejected)).unwrap();
+        let _ = notice_containing(&mut rig.telegram, "Reply YES or NO").await;
+    }
+    assert!(rig.log.params("web_request").is_empty(), "aliases/numbers must never mutate automations");
+    assert_eq!(rig.log.params("turn/start").len(), 1, "rejected alias must not start a chat turn");
+
+    // Plain NO declines when single-pending.
+    rig.inbound.send(text(CHAT, "NO")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    assert_eq!(rig.log.responses.lock().unwrap()[1].0, json!(602));
+    assert_eq!(rig.log.responses.lock().unwrap()[1].1["success"], false);
+
+    // 3. Multiple concurrent pending prompts: command approval + automation mutation.
+    rig.events
+        .send(json!({
+            "id": 603,
+            "method": "item/commandExecution/requestApproval",
+            "params": { "threadId": "th1", "turnId": "tu1", "itemId": "it1", "command": "echo hi" }
+        }))
+        .unwrap();
+    let Outbound::Approval { id: cmd_nonce, .. } = next(&mut rig.telegram).await else { panic!("expected cmd approval") };
+
+    rig.events
+        .send(json!({
+            "id": 604,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c4",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "delete", "id": "daily-check" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: auto_text, .. } = next(&mut rig.telegram).await else { panic!("expected auto approval") };
+    let code = auto_text
+        .lines()
+        .find_map(|l| l.strip_prefix("Confirmation code: "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("confirmation code in phone question")
+        .to_string();
+
+    // Plain "YES" and "1" while two prompts are open must NOT approve the automation mutation.
+    for ambiguous in ["YES", "1", "ok"] {
+        rig.inbound.send(text(CHAT, ambiguous)).unwrap();
+        let _ = notice_containing(&mut rig.telegram, "Multiple requests were open").await;
+    }
+    assert!(rig.log.params("web_request").is_empty(), "ambiguous plain text must not mutate automations");
+
+    // Even after the command approval is resolved via its button, plain "YES" still requires the code.
+    rig.inbound.send(ragon_chat::hub::Inbound::Answer { chat: CHAT.to_string(), approval: cmd_nonce, choice: 0 }).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    rig.inbound.send(text(CHAT, "YES")).unwrap();
+    let _ = notice_containing(&mut rig.telegram, "Multiple requests were open").await;
+    assert!(rig.log.params("web_request").is_empty());
+
+    // Explicit `YES <code>` approves the exact automation mutation.
+    rig.inbound.send(text(CHAT, &format!("YES {code}"))).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert_eq!(
+        rig.log.params("web_request"),
+        vec![json!({ "method": "DELETE", "path": "/api/automations/daily-check", "body": null })]
+    );
+    assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().0, json!(604));
+    assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().1["success"], true);
 }

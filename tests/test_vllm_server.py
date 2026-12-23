@@ -201,9 +201,21 @@ def test_vllm_cache_root_is_mounted_for_every_model(vllm_recipes):
         # The image is whatever this model resolved to, which is no longer one global constant.
         image = cmd[cmd.index("--entrypoint") + 2]
         assert cmd.index(var) < cmd.index(image)
+
         # The cache root must sit under a path the -v flags actually bind, or it is container-local
         # again and the flag is a lie.
-        mounts = [cmd[i + 1].split(":")[1] for i, a in enumerate(cmd) if a == "-v"]
+        def _mount_target(spec: str) -> str:
+            rest = (
+                spec[2:]
+                if len(spec) >= 3
+                and spec[0].isalpha()
+                and spec[1] == ":"
+                and spec[2] in ("\\", "/")
+                else spec
+            )
+            return rest.split(":")[1]
+
+        mounts = [_mount_target(cmd[i + 1]) for i, a in enumerate(cmd) if a == "-v"]
         assert any(CONTAINER_VLLM_CACHE_ROOT.startswith(m) for m in mounts), mounts
 
 
@@ -636,6 +648,8 @@ def test_vllm_startup_monitor_memory_progress_percent():
 
 
 def test_vllm_build_launch_command_tensorizer(monkeypatch, tmp_path):
+    import json
+
     from dreamference.hardware.model_downloader import ModelDownloader
 
     mgr = VLLMServerManager()
@@ -643,7 +657,7 @@ def test_vllm_build_launch_command_tensorizer(monkeypatch, tmp_path):
 
     # Mock tensorized file
     tfile = tmp_path / "model.tensors"
-    tfile.write_text("dummy tensors content")
+    tfile.write_text("dummy tensors content", encoding="utf-8")
     monkeypatch.setattr(ModelDownloader, "is_model_tensorized", lambda key: True)
     monkeypatch.setattr(ModelDownloader, "get_tensorized_path", lambda key: tfile)
 
@@ -653,8 +667,7 @@ def test_vllm_build_launch_command_tensorizer(monkeypatch, tmp_path):
     assert cmd[fmt_idx + 1] == "tensorizer"
     assert "--model-loader-extra-config" in cmd
     cfg_idx = cmd.index("--model-loader-extra-config")
-    assert "tensorizer_uri" in cmd[cfg_idx + 1]
-    assert str(tfile) in cmd[cfg_idx + 1]
+    assert json.loads(cmd[cfg_idx + 1])["tensorizer_uri"] == str(tfile)
 
 
 def test_vllm_build_launch_command_tensorizer_docker(monkeypatch, tmp_path):
@@ -980,7 +993,7 @@ def test_watchdog_kills_cgroup_pids_without_forking(monkeypatch, tmp_path):
     from dreamference.vllm_server import psi_watchdog
 
     procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n4243\n")
+    procs.write_text("4242\n4243\n", encoding="utf-8")
 
     wd, docker_calls = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
     wd._cgroup_procs = str(procs)
@@ -1024,7 +1037,7 @@ def test_watchdog_uses_docker_socket_when_it_cannot_signal(monkeypatch, tmp_path
     from dreamference.vllm_server import psi_watchdog
 
     procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n")
+    procs.write_text("4242\n", encoding="utf-8")
 
     wd, docker_calls = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
     wd._cgroup_procs = str(procs)
@@ -1053,7 +1066,7 @@ def test_watchdog_does_not_claim_a_kill_that_failed(monkeypatch, tmp_path):
     from dreamference.vllm_server import psi_watchdog
 
     procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n")
+    procs.write_text("4242\n", encoding="utf-8")
 
     wd, _ = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
     wd._cgroup_procs = str(procs)
@@ -1638,19 +1651,19 @@ def test_the_chat_template_is_patched_for_efforts_and_late_system_messages(tmp_p
     monkeypatch.setattr(ModelDownloader, "get_hf_cache_dir", classmethod(lambda cls: tmp_path))
     snapshot = tmp_path / "models--RadixArk--Qwen3.8-27B-NVFP4" / "snapshots" / "abc"
     snapshot.mkdir(parents=True)
-    (snapshot / "chat_template.jinja").write_text(stock)
+    (snapshot / "chat_template.jinja").write_text(stock, encoding="utf-8")
 
     written = ChatTemplatePatcher.prepare("RadixArk/Qwen3.8-27B-NVFP4", "abc", patches)
     env = jinja2.Environment()
     env.globals["raise_exception"] = lambda message: (_ for _ in ()).throw(ValueError(message))
-    template = env.from_string(written.read_text())
+    template = env.from_string(written.read_text(encoding="utf-8"))
     late_system = [{"role": "system", "content": "a"}, {"role": "system", "content": "late"}]
     assert template.render(messages=late_system, reasoning_effort="high").startswith("xhigh")
     assert template.render(messages=late_system, reasoning_effort="minimal").startswith("low")
     assert template.render(messages=late_system).startswith("medium")
     assert "<system-reminder>\nlate" in template.render(messages=late_system)
 
-    (snapshot / "chat_template.jinja").write_text("an unrelated template")
+    (snapshot / "chat_template.jinja").write_text("an unrelated template", encoding="utf-8")
     assert ChatTemplatePatcher.prepare("RadixArk/Qwen3.8-27B-NVFP4", "abc", patches) is None
     mgr = VLLMServerManager()
     monkeypatch.setattr(mgr, "is_docker_available", lambda: True)
@@ -1672,9 +1685,9 @@ def test_chat_template_patcher_prepare_returns_none_when_the_target_cannot_be_wr
     monkeypatch.setattr(ModelDownloader, "get_hf_cache_dir", classmethod(lambda cls: tmp_path))
     snapshot = tmp_path / "models--org--model" / "snapshots" / "abc"
     snapshot.mkdir(parents=True)
-    (snapshot / "chat_template.jinja").write_text("before")
+    (snapshot / "chat_template.jinja").write_text("before", encoding="utf-8")
     blocker = tmp_path / "not-a-directory"
-    blocker.write_text("a file where the template directory should be")
+    blocker.write_text("a file where the template directory should be", encoding="utf-8")
     monkeypatch.setattr(chat_template_patcher, "HOST_TEMPLATE_DIR", blocker / "templates")
 
     assert ChatTemplatePatcher.prepare("org/model", "abc", [("before", "after")]) is None

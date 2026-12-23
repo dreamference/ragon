@@ -11,7 +11,9 @@ the caller's.
 """
 
 import hashlib
+import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -26,6 +28,8 @@ LINE_BREAK: Final[str] = "\n"
 NUL: Final[str] = "\0"
 NAMESPACE: Final[str] = "ragon-admin-ticket"
 MAGIC: Final[str] = "ragon-admin-ticket v1"
+WINDOWS_OS: Final[str] = "nt"
+GIT_OPENSSH_KEYGEN: Final[str] = r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"
 LIFETIME_S: Final[int] = 600
 SIGN_TIMEOUT_S: Final[float] = 30.0
 CALL_TIMEOUT_S: Final[float] = 600.0
@@ -35,6 +39,19 @@ NODE_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 
 class RootTicket:
     """Issues tickets and builds the call to the root helper."""
+
+    @staticmethod
+    def keygen_executable() -> str:
+        """Return the `ssh-keygen` binary, preferring Git's OpenSSH on Windows.
+
+        Returns:
+            str: Executable name or path for `ssh-keygen`.
+        """
+        if os.name == WINDOWS_OS:
+            git_tool = shutil.which(GIT_OPENSSH_KEYGEN)
+            if git_tool is not None:
+                return git_tool
+        return "ssh-keygen"
 
     @classmethod
     def args_hash(cls, args: Sequence[str]) -> str:
@@ -134,10 +151,19 @@ class RootTicket:
         body = cls.body(job_id, node_id, verb, args, expires)
         with tempfile.TemporaryDirectory(prefix="ragon-ticket-") as work:
             target = Path(work) / "ticket"
-            target.write_text(body, encoding="utf-8")
+            target.write_text(body, encoding="utf-8", newline="\n")
             try:
                 result = subprocess.run(
-                    ["ssh-keygen", "-Y", "sign", "-f", key_file, "-n", NAMESPACE, str(target)],
+                    [
+                        cls.keygen_executable(),
+                        "-Y",
+                        "sign",
+                        "-f",
+                        key_file,
+                        "-n",
+                        NAMESPACE,
+                        str(target),
+                    ],
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     timeout=SIGN_TIMEOUT_S,

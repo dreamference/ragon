@@ -457,7 +457,8 @@ class FleetHubFetch:
             # reaches the donor: the link is failing, which is why this copy runs at all.
             authorised = donor.run(
                 f"umask 077; mkdir -p ~/.ssh && {AUTHORIZED_KEYS_ENDS_IN_NEWLINE} && "
-                f"expires=\"$(date -d '+{KEY_EXPIRY_HOURS} hours' +%Y%m%d%H%M)\" && "
+                f"expires=\"$(date -d '+{KEY_EXPIRY_HOURS} hours' +%Y%m%d%H%M 2>/dev/null "
+                f'|| date -v+{KEY_EXPIRY_HOURS}H +%Y%m%d%H%M)" && '
                 'printf \'restrict,expiry-time="%s",from="%s",command="%s" %s\\n\' "$expires" '
                 f"{shlex.quote(network)} {shlex.quote(forced)} "
                 f"{shlex.quote(public)} >> ~/.ssh/authorized_keys"
@@ -480,7 +481,9 @@ class FleetHubFetch:
             )
             return self.session.run(copy, timeout=HF_TIMEOUT_S).returncode == 0
         finally:
-            removed = donor.run(f"sed -i '/{token}/d' ~/.ssh/authorized_keys")
+            removed = donor.run(
+                f"sed -i.bak '/{token}/d' ~/.ssh/authorized_keys && rm -f ~/.ssh/authorized_keys.bak"
+            )
             if removed.returncode != 0:
                 LOG.warning(
                     "The LAN copy's key %s is still authorised on %s until it expires (%d h); "

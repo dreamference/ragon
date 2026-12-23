@@ -800,7 +800,7 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     use ragon_chat::hub::{Hub, HubConfig};
     use ragon_chat::matrix::MatrixApi;
     use ragon_web_server::app_server::Launch;
-    use ragon_web_server::auth::{self, DeviceKind};
+    use ragon_web_server::auth;
     use ragon_web_server::server::{self, Config, Server};
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -954,11 +954,10 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     type Frames = mpsc::UnboundedReceiver<(Value, mpsc::UnboundedSender<Value>)>;
 
     async fn fake_app_server(socket: &std::path::Path) -> Frames {
-        ragon_web_server::app_server::prepare_socket_dir(socket).unwrap();
-        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        let listener = ragon_web_server::app_server::TestListener::bind(socket).unwrap();
         let (frames, received) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            while let Ok(stream) = listener.accept().await {
                 let frames = frames.clone();
                 tokio::spawn(async move {
                     let websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -1134,17 +1133,33 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     std::fs::create_dir_all(codex_denylist.parent().unwrap()).unwrap();
     std::fs::write(&codex_denylist, "SENTINEL_DENY\n").unwrap();
 
-    let fake_ragon = root_dir.join("ragon");
-    std::fs::write(
-        &fake_ragon,
-        "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\nexit 0\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake_ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let fake_ragon = {
+        #[cfg(windows)]
+        {
+            let p = root_dir.join("ragon.cmd");
+            std::fs::write(
+                &p,
+                "@echo off\r\nif \"%~1\"==\"prompt\" if \"%~2\"==\"show\" if \"%~4\"==\"--composed\" (\r\n  <nul set /p =\"COMPOSED:%~3\"\r\n  exit /b 0\r\n)\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            p
+        }
+        #[cfg(not(windows))]
+        {
+            let p = root_dir.join("ragon");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\nexit 0\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            p
+        }
+    };
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1270,10 +1285,9 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     tokio::time::timeout(Duration::from_secs(10), connected.recv()).await.unwrap().unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // Issue a browser device cookie for the page tab.
-    let (_dev_id, dev_token) =
-        auth::add_device_of(&state_dir, "page", DeviceKind::Browser).unwrap();
-    let page_cookie = format!("{}={dev_token}", auth::DEVICE_COOKIE);
+    // The page tab's credential: the node's own session, as a signed-in browser presents it (a
+    // paired browser's device cookie opens nothing since sign-in replaced pairing).
+    let page_cookie = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
     let origin = format!("http://127.0.0.1:{port}");
     let web_root = format!("http://127.0.0.1:{port}");
     let http = reqwest::Client::new();
@@ -1762,4 +1776,20 @@ async fn without_accounts_a_local_code_pairs_once_and_ten_wrong_codes_withdraw_t
     }
     poller.handle(&private_message(444, &format!("/pair {good}"))).await;
     assert_eq!(TelegramConfig::load(&dir).unwrap().users, vec![222, 333]);
+}
+
+#[tokio::test]
+async fn a_local_pairing_does_not_copy_the_secret_store_token_into_telegram_json() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let dir = legacy_scratch("legacy-pair-secret");
+    let legacy = std::fs::read_to_string(TelegramConfig::path(&dir)).unwrap();
+    assert!(legacy.contains(TOKEN));
+    TelegramConfig::save_secret(&dir, "999:rotated-secret").unwrap();
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, dir.clone(), hub).with_accounts(false);
+    let code = store::issue_pairing_code(&dir).unwrap();
+    poller.handle(&private_message(333, &format!("/pair {code}"))).await;
+    assert_eq!(TelegramConfig::users_in(&dir), vec![222, 333]);
+    let after = std::fs::read_to_string(TelegramConfig::path(&dir)).unwrap();
+    assert!(!after.contains("rotated-secret"), "the secret-store token was copied into telegram.json: {after}");
 }

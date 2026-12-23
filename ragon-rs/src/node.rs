@@ -136,6 +136,7 @@ fn named(name: &str) -> Node {
 pub const PIN_ENV: &str = "RAGON_NODE";
 
 const USAGE: &str = "Usage: ragon node [list [--json]] | ragon node use <name|address> | ragon node forget\n       \
+                     ragon node sync-model <paired-node> <model-key>   (send an adopted Windows model)\n       \
                      ragon node peers [--json]   (node peers NetBird lists; none is used by itself)\n       \
                      ragon node use <overlay name> [--yes]   (adopt one, after checking it is the node)\n       \
                      ragon node remote join --code <8 digits>   (remote access, on the node's LAN)\n       \
@@ -154,6 +155,8 @@ pub struct Advert {
     pub state: String,
     /// Whether the node's model is one a coding client can use.
     pub main: bool,
+    /// Whether the node is the advisor node (`advisor=1`): it answers consults, not coding sessions.
+    pub advisor: bool,
 }
 
 /// Something that can browse the local network for nodes. The real one is [`MdnsBrowser`]; the
@@ -417,12 +420,29 @@ fn listing(adverts: &[Advert], in_use: Option<&Node>) -> String {
     text
 }
 
-/// §6.4's message for a browse that found nothing.
+/// §6.4's message for a browse that found nothing, for the role installed here: a node-capable
+/// install is told how to start a node, a client install (no ragon-admin) only how to name one.
 pub fn none_found_message() -> String {
-    "No Ragon node found on this network.\n\
-     - On a GB10: ragon-admin server start, then ragon-admin node enable\n\
-     - Or name one by its address: ragon node use <address>"
-        .to_string()
+    none_found_text(runner_here())
+}
+
+/// Whether ragon-admin is installed on this machine (a node, or the node half of an install).
+fn runner_here() -> bool {
+    crate::night::runner_present()
+}
+
+fn none_found_text(has_admin: bool) -> String {
+    if has_admin {
+        "No Ragon node found on this network.\n\
+         - On a GB10: ragon-admin server start, then ragon-admin node enable\n\
+         - Or name one by its address: ragon node use <address>"
+            .to_string()
+    } else {
+        "No Ragon node found on this network.\n\
+         - Ask the node's owner for its address, then: ragon node use <address>\n\
+         - To run a node here, install with --role node."
+            .to_string()
+    }
 }
 
 /// What a node's advertised state and its model port's answer mean together (§6.4). `Ok` carries
@@ -956,6 +976,7 @@ pub fn is_pairing_words(args: &[&str]) -> bool {
 
 /// Runs `ragon node …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
+    if let Some(result) = crate::node_model_transfer::command(args) { return result; }
     if let Request::Pairing(rest) = Request::from_args(args) {
         return match rest.as_slice() {
             [cmd, target] if cmd == "pair" => crate::node_pairing::run_pair(target, 22),
@@ -1019,13 +1040,17 @@ pub async fn run_cli(args: &[String]) -> i32 {
             use_overlay(&path, &name, yes).await
         }
         Request::Use(name) | Request::UseConfirmed(name) => {
-            let node = match pick_destination(&path, &name) {
-                Ok(node) => node,
+            let (node, advisor) = match pick_destination(&path, &name) {
+                Ok(picked) => picked,
                 Err(message) => {
                     eprintln!("{message}");
                     return 1;
                 }
             };
+            if advisor {
+                // ADV-N4: the warning comes before anything else is printed; the session still runs.
+                eprintln!("{}", ragon_advise::resolve::forced_use_warning(label(&node)));
+            }
             // A node with accounts is used at its HTTPS gate, by name, with its CA pinned here.
             let host = match secured(node.model_url(), &node).await {
                 Ok(host) => host,
@@ -1320,18 +1345,24 @@ async fn served(host: &str) -> Option<crate::ServedModel> {
 }
 
 /// Refuse or prove a typed VPN address before the first probe or discovery fallback.
-fn pick_destination(path: &Path, name: &str) -> anyhow::Result<Node> {
+fn pick_destination(path: &Path, name: &str) -> anyhow::Result<(Node, bool)> {
     if let Ok(typed) = pick(&[], name) {
         let home = path.parent().context("missing client home")?;
         if matches!(crate::destination::inspect(&typed.model_url(), home)?, crate::destination::Destination::Overlay(_)) {
-            return Ok(match locator::remembered_at(path).filter(|n| n.address.eq_ignore_ascii_case(&typed.address)) {
-                Some(node) => Node { model_port: typed.model_port, ..node },
-                None => typed,
-            });
+            return Ok((
+                match locator::remembered_at(path).filter(|n| n.address.eq_ignore_ascii_case(&typed.address)) {
+                    Some(node) => Node { model_port: typed.model_port, ..node },
+                    None => typed,
+                },
+                false,
+            ));
         }
     }
     let adverts = MdnsBrowser.browse(Some(&named(name)));
-    pick(&adverts, name).map_err(|message| anyhow::anyhow!(with_hint(message, wifi_hint(adverts.is_empty()))))
+    let advisor = adverts.iter().any(|advert| advert.advisor && matches(advert, name));
+    pick(&adverts, name)
+        .map(|node| (node, advisor))
+        .map_err(|message| anyhow::anyhow!(with_hint(message, wifi_hint(adverts.is_empty()))))
 }
 
 /// The node `name` names among those that answered; or, when none does and `name` is an address
@@ -1639,6 +1670,7 @@ pub fn advert_from(fullname: &str, port: u16, addresses: &[IpAddr], records: &[(
         proto: record("proto").and_then(|value| value.parse().ok()).unwrap_or(1),
         state: record("state").unwrap_or_default().to_string(),
         main: record("main").is_some_and(|value| value != "0"),
+        advisor: record("advisor").is_some_and(|value| value != "0"),
     })
 }
 
@@ -1799,6 +1831,7 @@ mod tests {
             proto: 1,
             state: "ready".to_string(),
             main: true,
+            advisor: false,
         }
     }
 
@@ -1888,6 +1921,18 @@ mod tests {
         // Another node that serves is still a question, never a silent switch.
         let browser = Fixed::new(vec![stopped(spark2()), advert("spark-3", "33333333-cccc", "192.168.50.107")]);
         assert!(matches!(resolve(&inputs, &browser), Resolution::Choose { gone: Some(_), .. }));
+    }
+
+    #[test]
+    fn the_advisor_record_is_read_from_the_advertisement() {
+        let ip: IpAddr = "192.168.1.9".parse().unwrap();
+        let from = |records: &[(&str, &str)]| {
+            let records: Vec<(String, String)> = records.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            advert_from("adv._ragon._tcp.local.", 8000, &[ip], &records).unwrap()
+        };
+        assert!(from(&[("advisor", "1"), ("main", "0")]).advisor);
+        assert!(!from(&[("advisor", "0")]).advisor);
+        assert!(!from(&[("main", "1")]).advisor);
     }
 
     #[test]
@@ -2135,9 +2180,17 @@ mod tests {
     #[test]
     fn none_found_and_none_remembered_is_its_own_case() {
         assert_eq!(resolve(&Inputs::default(), &Fixed::new(Vec::new())), Resolution::NoneFound);
-        let message = none_found_message();
+        let message = none_found_text(true);
         assert!(message.starts_with("No Ragon node found on this network."));
         assert!(message.contains("ragon-admin node enable") && message.contains("ragon node use <address>"));
+    }
+
+    #[test]
+    fn a_client_install_is_not_told_to_run_ragon_admin() {
+        let message = none_found_text(false);
+        assert!(message.starts_with("No Ragon node found on this network."));
+        assert!(!message.contains("ragon-admin"), "{message}");
+        assert!(message.contains("ragon node use <address>") && message.contains("--role node"));
     }
 
     #[test]
@@ -2155,6 +2208,18 @@ mod tests {
         assert!(matches!(resolve(&Inputs::default(), &one_main), Resolution::Found { advert, remember: true, .. } if advert == spark1()));
         let none_main = Fixed::new(vec![speech.clone(), Advert { main: false, ..spark1() }]);
         assert!(matches!(resolve(&Inputs::default(), &none_main), Resolution::Choose { .. }));
+    }
+
+    // The refusals `ragon app-server` ends with where no question can be asked are the signal the desktop app's
+    // start-up node picker reads (desktop/ui/src/nodechoice.ts): the same vector file is read by its test.
+    #[test]
+    fn the_refusal_headings_are_the_ones_the_desktop_picker_reads() {
+        let vectors = include_str!("../vectors/node-choice-refusals.txt").lines().collect::<Vec<_>>();
+        assert_eq!(vectors.len(), 2);
+        let several = choose(&[spark1(), spark2()], None, false).unwrap_err().to_string();
+        assert_eq!(several.lines().next(), Some(vectors[0]));
+        let gone = choose(&[spark2()], Some("spark-1"), false).unwrap_err().to_string();
+        assert_eq!(gone.lines().next(), Some(vectors[1]));
     }
 
     #[test]

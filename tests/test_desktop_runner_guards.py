@@ -24,17 +24,17 @@ def test_without_the_apps_identifier_no_cache_is_removed(identifier):
 def test_an_app_without_a_cache_folder_has_nothing_removed():
     app = Path("~/.local/share").expanduser() / "dev.dreamference.ragon"
     app.mkdir(parents=True)
-    (app / "Cookies").write_text("session")
+    (app / "Cookies").write_text("session", encoding="utf-8")
     with (
         patch.object(DesktopRunner, "_app_identifier", return_value="dev.dreamference.ragon"),
         patch("shutil.rmtree", side_effect=AssertionError("removed a cache")),
     ):
         assert DesktopRunner.clear_webview_cache() is False
-    assert (app / "Cookies").read_text() == "session"
+    assert (app / "Cookies").read_text(encoding="utf-8") == "session"
 
 
 def test_an_install_that_left_no_node_modules_is_not_stamped(tmp_path):
-    (tmp_path / "package-lock.json").write_text("{}")
+    (tmp_path / "package-lock.json").write_text("{}", encoding="utf-8")
     DesktopRunner.mark_installed(tmp_path)
     assert not (tmp_path / "node_modules").exists()
     assert not DesktopRunner.packages_current(tmp_path)

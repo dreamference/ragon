@@ -2,8 +2,9 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { connectAdmin } from "../../production";
-import { mockPrimary } from "../../transport";
-import { ForgeCardView } from "./ForgePage";
+import { mockPrimary, type AdminTransport } from "../../transport";
+import contract from "../contract.fixture.json";
+import { ForgeAddress, ForgeCardView } from "./ForgePage";
 import {
   loadForge,
   parseForgeStatus,
@@ -96,7 +97,7 @@ describe("A52 Forge link and structured result validation", () => {
       "Forge uses 10.5 GB, above its 10 GB budget.",
     ]);
     const html = render(h(ForgeCardView, { node: "Primary", status, storage }));
-    expect(html).toContain("Forge · Primary");
+    expect(html).not.toContain("Forge · Primary");
     expect(html).toContain("Forge admin pages are unavailable on this node.");
     expect(html).toContain("Backup did not reach two paired nodes.");
     for (const secret of [
@@ -192,5 +193,53 @@ describe("A52 Forge link and structured result validation", () => {
       storage: null,
       greyedReason: "This action is only supported on Linux (this node runs macOS).",
     });
+  });
+});
+
+describe("F21 Forge hand-off", () => {
+  it("labels the link as forge administration in a new tab and folds the address into copyable details", async () => {
+    const url = "http://127.0.0.1:3100/forge/";
+    const status = { role: "record", running: true, repositories: [], frozen: false, backup: null, githubMirror: null,
+      link: trustedForgeAdminUrl(url, undefined) } as unknown as Parameters<typeof ForgeCardView>[0]["status"];
+    const html = render(h(ForgeCardView, { node: "Primary", status, storage: null }));
+    expect(html).toMatch(/<a [^>]*target="_blank"[^>]*>Open forge administration on Primary <span class="admin-help">\(opens in a new tab\)<\/span><\/a>/);
+    expect(html).toContain('<details class="admin-forge-address"><summary>Forge address</summary><code>http://127.0.0.1:3100/forge/</code>');
+    expect(html.split("<details")[0]).not.toContain(`<code>${url}</code>`);
+    expect(render(h(ForgeAddress, { url, copy: async () => true }))).toContain('data-admin-control="forge-copy-address">Copy address</button>');
+  });
+
+  it("gives the address details a fresh copy state when the forge address changes", () => {
+    const url = "http://127.0.0.1:3100/forge/";
+    const status = { role: "record", running: true, repositories: [], frozen: false, backup: null, githubMirror: null,
+      link: trustedForgeAdminUrl(url, undefined) } as unknown as Parameters<typeof ForgeCardView>[0]["status"];
+    type Node = { type?: unknown; key?: string | null; props?: { children?: unknown } };
+    const find = (node: unknown): Node | undefined => {
+      if (Array.isArray(node)) return node.map(find).find(Boolean);
+      if (!node || typeof node !== "object") return undefined;
+      const element = node as Node;
+      return element.type === ForgeAddress ? element : find(element.props?.children);
+    };
+    const address = find(ForgeCardView({ node: "Primary", status, storage: null }));
+    expect(address?.key).toBe(url);
+  });
+});
+
+describe("the real AdminRunner forge answers (shared contract fixture)", () => {
+  it("loadForge turns forge.status and forge.storage from the runner into the page snapshot", async () => {
+    const answers: Record<string, unknown> = contract;
+    const transport = {
+      catalogue: () => [{ id: "forge.status" }, { id: "forge.storage" }],
+      run: async (request: { action: string }) => ({ ok: true, fields: answers[request.action] }),
+    } as unknown as AdminTransport;
+    const snap = await loadForge(transport, "primary");
+    expect(snap.status?.role).toBe("record");
+    expect(snap.status?.running).toBe(true);
+    expect(snap.status?.repositories).toEqual([{ name: "owner/alpha", private: false, archived: false, mirror: false }]);
+    expect(snap.status?.backup.set).toBe("forge-20261205-063000");
+    expect(snap.status?.githubMirror?.enabled).toBe(true);
+    expect(snap.storage?.usage.repositories).toBe(2048);
+    expect(snap.storage?.usage.logs_artefacts).toBe(512);
+    expect(snap.storage?.freeGb).toBe(215.4);
+    expect(snap.storage?.backup.set).toBe("forge-20261205-063000");
   });
 });

@@ -22,15 +22,35 @@ pub struct Page {
 /// A `--path` as rows carry it: relative to the repository. The model often passes the absolute
 /// path it sees in its working directory (`/testbed/astropy`), which as a prefix matched no row and
 /// turned a search with results into "0 results" (measured in the SWE-bench arm).
+fn canonicalize_existing_prefix(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut cur = path;
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(real) = cur.canonicalize() {
+            let mut out = real;
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return Some(out);
+        }
+        tail.push(cur.file_name()?);
+        cur = cur.parent()?;
+    }
+}
+
 pub fn repository_relative(pattern: &str, root: &std::path::Path) -> String {
     let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
     if !pattern.starts_with('/') {
         return pattern.to_string();
     }
+    let path = std::path::Path::new(pattern);
+    let patterns = [Some(path.to_path_buf()), canonicalize_existing_prefix(path)];
     let roots = [Some(root.to_path_buf()), root.canonicalize().ok()];
-    for root in roots.into_iter().flatten() {
-        if let Ok(rest) = std::path::Path::new(pattern).strip_prefix(&root) {
-            return rest.to_string_lossy().into_owned();
+    for candidate in patterns.into_iter().flatten() {
+        for root in roots.iter().flatten() {
+            if let Ok(rest) = candidate.strip_prefix(root) {
+                return rest.to_string_lossy().into_owned();
+            }
         }
     }
     pattern.to_string()
@@ -315,8 +335,8 @@ pub fn render(answer: &Answer, page: &Page, body: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        fold_docstring, path_matches, render, repository_relative, Page, DOCSTRING_LINES,
-        SHOW_LINES,
+        canonicalize_existing_prefix, fold_docstring, path_matches, render, repository_relative,
+        Page, DOCSTRING_LINES, SHOW_LINES,
     };
     use crate::router::Answer;
 
@@ -431,5 +451,39 @@ mod tests {
         ));
         // Outside the repository nothing matches, as before.
         assert_eq!(repository_relative("/elsewhere/x", root), "/elsewhere/x");
+        // A path through a symlinked ancestor (e.g. macOS /var -> /private/var) resolves against a canonical root.
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let real_root = dir.path().join("real").canonicalize().unwrap_or_else(|_| {
+                std::fs::create_dir_all(dir.path().join("real/shapes")).unwrap();
+                dir.path().join("real").canonicalize().unwrap()
+            });
+            std::fs::create_dir_all(real_root.join("shapes")).unwrap();
+            let link_root = dir.path().join("link");
+            std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+            let via_link = link_root.join("shapes/*.py");
+            assert_eq!(
+                repository_relative(via_link.to_str().unwrap(), &real_root),
+                "shapes/*.py"
+            );
+        }
+    }
+
+    #[test]
+    fn the_existing_prefix_of_a_path_is_resolved_and_the_missing_tail_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("a")).unwrap();
+        let got = canonicalize_existing_prefix(&real.join("a/missing/deeper.py")).unwrap();
+        assert_eq!(got, real.join("a/missing/deeper.py"));
+        assert!(canonicalize_existing_prefix(std::path::Path::new("/")).is_some());
+        // A path with a missing tail narrows like one that exists.
+        // Unix only: repository_relative narrows just '/' patterns, so a Windows C:\ path comes back unchanged.
+        #[cfg(unix)]
+        assert_eq!(
+            repository_relative(real.join("a/missing/*.py").to_str().unwrap(), &real),
+            "a/missing/*.py"
+        );
     }
 }

@@ -74,6 +74,12 @@ pub trait Engine {
     fn try_wait(&mut self) -> std::io::Result<Option<i32>>;
     /// Kills the engine (and on Windows everything in its Job Object) and reaps it.
     fn kill(&mut self) -> std::io::Result<()>;
+    /// Asks the running engine to end in order before a [`Engine::kill`] (a sidecar's
+    /// `stop_grace_s`); the kill that follows waits for that. Nothing by default.
+    fn ask_to_end(&mut self) {}
+    /// Where the next [`Engine::start`] runs: on the GPU (`true`, its reserve granted) or not. Called
+    /// before each start of an engine that declared a GPU reserve. Nothing by default.
+    fn place(&mut self, _gpu: bool) {}
 }
 
 /// One health check of the engine (`GET /v1/models` answering 200 in production).
@@ -174,6 +180,10 @@ impl<E: Engine, P: Probe> Supervisor<E, P> {
         &mut self.engine
     }
 
+    pub fn engine_ref(&self) -> &E {
+        &self.engine
+    }
+
     /// Advances the state machine to `now` and returns how long the caller may sleep before the
     /// next tick. A supervisor stopped by [`Supervisor::stop`] stays stopped.
     pub fn tick(&mut self, now: Instant) -> Duration {
@@ -247,6 +257,8 @@ impl<E: Engine, P: Probe> Supervisor<E, P> {
             }
             Err(e) => {
                 self.last_error = Some(format!("start: {e}"));
+                // A start that failed is no exit: the code of the run before it is not this one's.
+                self.last_exit = None;
                 self.schedule_restart(now)
             }
         }

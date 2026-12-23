@@ -4,11 +4,16 @@ Every Ragon node asks you to sign in before it answers. One node of your network
 keeps the accounts; every other node, a **secondary**, asks the primary. You sign in once per
 machine and `ragon` remembers it.
 
+The primary is also the only node that serves the [web UI](../apps/web.md#several-nodes-the-page-is-on-the-primary):
+a secondary's web address sends your browser on to the primary's page.
+
 ## First sign-in
 
-The first time you start `ragon` after the 0.9.9 upgrade, a one-line note says that Ragon now has
-accounts, that your repositories and settings are unchanged and that phones need to pair again.
-Enter continues to the sign-in screen, which has four choices:
+On a node that has no account yet, `ragon` opens the "Create an account" form directly; see
+[The first account on a node](#the-first-account-on-a-node). On a node that already runs and has just
+gained accounts through an upgrade, a one-line note comes first: it says that Ragon uses accounts, that
+your repositories and settings are unchanged and that phones need to pair again. Enter continues to the
+sign-in screen, which has four choices:
 
 | Choice | Use it when |
 |---|---|
@@ -17,8 +22,10 @@ Enter continues to the sign-in screen, which has four choices:
 | Sign in with a device code | the machine has no keyboard to hand: you approve a one-time code from another device |
 | Provide your own API key | you hold an `sk-ragon-` key (see [API keys](#api-keys)) |
 
-A username is 1 to 32 letters, digits, `.`, `_` or `-`. The password may be empty; the create form
-asks once, "Continue without a password?", before it accepts one. There is no email address and no
+A username is 1 to 32 letters, digits, `.`, `_` or `-`. A password cannot be empty: creating an
+account or changing a password with an empty one is refused, in the terminal as well. An account that
+still has an empty password from an older version cannot sign in with it any more; its next sign-in,
+on any surface, asks for a new password first, as after an admin reset. There is no email address and no
 display name. The first account created on a primary is its admin and the screen says so.
 
 If the node cannot reach its primary, the screen says so and offers `r` to retry. There is no
@@ -26,10 +33,9 @@ start without an account.
 
 ### The first account on a node
 
-A node that has no account yet, which is every node on its first start after the 0.9.9 upgrade,
+A node that has no account yet, which is every new node on its first start,
 asks for one the first time you run `ragon` in a terminal **on that node**. The screen opens at
-"Create an account": a name, a password and the password again (an empty password is allowed
-after one question). That account is the node's admin. The node becomes the primary of your
+"Create an account": a name, a password and the password again (an empty password is refused). That account is the node's admin. The node becomes the primary of your
 network, you are signed in, and `ragon` starts as usual. The same screen says that phones need to
 pair again: the upgrade dropped every old phone pairing (a backup is kept). Pair each phone with
 `ragon chat pair telegram`, `discord` or `matrix`, or `ragon signal setup`.
@@ -44,6 +50,20 @@ box has no accounts yet. Its first account is made on box itself: run ragon in a
 ```
 
 `ragon exec`, Night Shift and other runs without a terminal never ask.
+
+## Signing in on the web
+
+The web page signs in with a username and a password, from any address. Wrong passwords are slowed
+down in two ways. For one account and one address, each wrong password makes the next try wait twice
+as long (1, 2, 4 seconds and so on); the tenth wrong password locks that account for that address
+for 15 minutes. Another account, or the same account from another address, is not affected. On top
+of that, more than 50 wrong passwords for one account within an hour, from all addresses other than
+the node itself, lock web sign-in of that account for those addresses until the hour has passed.
+Sign-in from the node itself is never locked by this second limit, so guessing from outside cannot
+lock the owner out. Each wrong and each correct web sign-in leaves one line in the audit log with the
+account name and the result, never a password. A browser that signed in stays signed in for 30 days
+and every use renews it; a browser unused for 30 days asks for the password again. Signing out or
+removing the session from the account's session list ends it at once.
 
 ## Sign in from the command line
 
@@ -172,13 +192,13 @@ On the primary, `ragon-admin node user` manages accounts (the full list is in
 | `promote <name>` / `demote <name>` | changes the role; the last admin cannot be demoted |
 | `key <name>` | mints an API key for the user |
 | `export` / `import <file>` | moves users, roles and key hashes, never sessions |
-| `home <name> --port <n>` / `move-threads` | gives a second person on a shared node their own Linux user, folder and web page, and moves their bridge's threads there (in 0.9.9.2) |
-| `log [--admin]` | the audit lines (`--admin` filters to [Admin mode](../apps/admin.md) actions, <strong class="new-0910">New in 0.9.10</strong>) |
+| `home <name> --port <n>` / `move-threads` | gives a second person on a shared node their own Linux user, folder and web page, and moves their bridge's threads there |
+| `log [--admin]` | the audit lines; `--admin` filters them to [Admin mode](../apps/admin.md) actions |
 | `usage [--days N]` | requests and tokens per user per day |
 
 Each node has one account of its own for the unattended jobs (Night Shift, the benchmark harness,
 the egress audit); its key sits in a file under `~/.config/dreamference/`, readable by you alone,
 and it cannot sign in at the screen. `ragon-admin node migrate` sets the accounts up on a node
-that is upgrading to 0.9.9.
+that has no accounts yet.
 
-<strong class="new-0910">New in 0.9.10</strong> (released in December 2026): accounts with the `admin` role also unlock **Admin** (**Ask / Work / Admin**) in `ragon web` and the desktop app — see [Admin mode](../apps/admin.md).
+Accounts with the `admin` role also unlock **Admin** (**Ask / Work / Admin**) in `ragon web` and the desktop app — see [Admin mode](../apps/admin.md).

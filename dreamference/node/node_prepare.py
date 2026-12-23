@@ -122,7 +122,7 @@ class NodePrepare:
         Returns:
             bool: True when nothing is left to do afterwards.
         """
-        if os.geteuid() != 0:
+        if not hasattr(os, "geteuid") or os.geteuid() != 0:
             _say(
                 "❌ node prepare changes the machine outside your home folder; run it as "
                 "`sudo ragon-admin node prepare`."

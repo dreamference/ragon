@@ -65,6 +65,12 @@ class ModelSpec:
             beside this model, whatever `[swe_bench] max_parallel` says. For a checkpoint that
             leaves the host too little memory for the default number of task containers. None
             means no cap of the model's own.
+        role (str): What the model is for: `main` (default, a coding client may use it), `advisor`
+            (consulted by a main session, never picked as a coder) or a sidecar role.
+        exclusive (bool): Whether the node runs no other sidecar and no diffusion model beside it.
+        mmap_weights_gb (Optional[float]): Size of the weight files the engine maps read-only, in
+            GB. The pre-flight counts it against disk and page cache, not the arena. None means
+            the weights are loaded, not mapped.
     """
 
     name: str
@@ -81,6 +87,9 @@ class ModelSpec:
     is_diffusion: bool = False
     swe_bench_max_parallel: int | None = None
     compatible_platforms: frozenset[str] | None = None
+    role: str = "main"
+    exclusive: bool = False
+    mmap_weights_gb: float | None = None
 
     def __post_init__(self) -> None:
         """Derives `compatible_platforms` from the old `compatible_gb10` flag when it is unset."""

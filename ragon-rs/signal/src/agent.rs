@@ -50,6 +50,8 @@ pub fn device_name(instance: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
     OpenThread,
+    /// A thread opened for a Signal group (`group_turns`), never the owner's conversation.
+    OpenGroupThread { group: String },
     StartTurn { thread: String },
     /// The owner's follow-up steered into a turn: refused, it is asked next (§19.4).
     Steer { thread: String, text: String },
@@ -60,6 +62,8 @@ pub enum Pending {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Translated {
     Event(AgentEvent),
+    /// The answer to a group's `thread/start`: the thread, or why there is none.
+    GroupThread { group: String, result: Result<String, String> },
     /// A response to send at once: a server request the bridge never serves.
     Respond(Value),
 }
@@ -96,13 +100,37 @@ impl Translator {
                         None => vec![Translated::Event(AgentEvent::ThreadFailed { error: "the server named no thread".to_string() })],
                     },
                     (Pending::OpenThread, Some(error)) => vec![Translated::Event(AgentEvent::ThreadFailed { error })],
+                    (Pending::OpenGroupThread { group }, error) => {
+                        let thread = message.pointer("/result/thread/id").and_then(Value::as_str).map(str::to_string);
+                        let result = match (error, thread) {
+                            (None, Some(thread)) => Ok(thread),
+                            (Some(error), _) => Err(error),
+                            (None, None) => Err("the server named no thread".to_string()),
+                        };
+                        vec![Translated::GroupThread { group, result }]
+                    }
                     (Pending::StartTurn { thread }, Some(error)) => vec![Translated::Event(AgentEvent::TurnCompleted { thread, error: Some(error) })],
                     (Pending::Steer { thread, text }, Some(_)) => vec![Translated::Event(AgentEvent::SteerFailed { thread, text })],
                     _ => Vec::new(),
                 }
             }
-            // A server request: approvals are the owner's to answer; anything else is declined here.
+            // A server request: approvals and `automation_update` are the owner's to answer; anything else is declined here.
             (Some(method), Some(id)) => {
+                if method == "item/tool/call" {
+                    let ns = params.get("namespace").and_then(Value::as_str);
+                    let tool = params.get("tool").and_then(Value::as_str).unwrap_or_default();
+                    if crate::automation_tool::is_automation_tool(ns, tool) {
+                        return vec![Translated::Event(AgentEvent::AutomationToolCall {
+                            id: id.clone(),
+                            thread: thread_of(&params).unwrap_or_default(),
+                            arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
+                        })];
+                    }
+                    return vec![Translated::Respond(json!({
+                        "id": id,
+                        "result": crate::automation_tool::tool_reply(false, format!("Ragon does not offer `{tool}` on Signal."))
+                    }))];
+                }
                 let kind = match method {
                     "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
                     "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
@@ -125,6 +153,15 @@ impl Translator {
                 }
             }
             (Some(method), None) => {
+                // Someone else answered a request the bridge was asked too (a window on the same
+                // thread, say): its question must not stay open for a later YES to apply again.
+                if method == "serverRequest/resolved" {
+                    return params
+                        .get("requestId")
+                        .filter(|id| !id.is_null())
+                        .map(|id| vec![Translated::Event(AgentEvent::RequestResolved { id: id.clone() })])
+                        .unwrap_or_default();
+                }
                 let Some(thread) = thread_of(&params) else { return Vec::new() };
                 match method {
                     "turn/started" => params
@@ -206,10 +243,15 @@ fn activity(params: &Value) -> Option<String> {
 
 /// A raw HTTP/1.1 exchange on loopback; returns (status, headers, body).
 async fn http(port: u16, request: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+    http_limited(port, request, 32 * 1024 * 1024).await
+}
+
+async fn http_limited(port: u16, request: &[u8], limit: usize) -> Result<(u16, String, Vec<u8>), String> {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
     stream.write_all(request).await.map_err(|err| err.to_string())?;
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).await.map_err(|err| err.to_string())?;
+    stream.take(limit as u64 + 1).read_to_end(&mut response).await.map_err(|err| err.to_string())?;
+    if response.len() > limit { return Err("bridge HTTP response too large".into()); }
     let split = response.windows(4).position(|w| w == b"\r\n\r\n").ok_or("ragon web sent no HTTP response")?;
     let head = String::from_utf8_lossy(&response[..split]).into_owned();
     let status = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).ok_or("ragon web sent no status")?;
@@ -360,17 +402,17 @@ pub async fn web_json(port: u16, cookie: &str, path: &str, body: Option<&Value>)
     web_request(port, cookie, if body.is_some() { "POST" } else { "GET" }, path, body).await
 }
 
-/// A JSON request to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`): 2xx
-/// answers return their JSON, and any other status returns its `error`.
+/// An HTTP JSON request (`GET`, `POST`, `PATCH`, `DELETE`) to `ragon web`, returning the JSON on 2xx.
 pub async fn web_request(port: u16, cookie: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
     let auth = credential_line(cookie);
     let request = if method == "GET" && body.is_none() {
         format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n")
     } else {
-        let body = body.map(Value::to_string).unwrap_or_default();
+        let serialized = body.map(Value::to_string).unwrap_or_default();
+        let content_type = if body.is_some() { "Content-Type: application/json\r\n" } else { "" };
         format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n{serialized}",
+            serialized.len()
         )
     };
     let (status, _, raw) = http(port, request.as_bytes()).await?;
@@ -500,7 +542,7 @@ pub async fn thread_airgap(port: u16, cookie: &str, thread: &str) -> Result<bool
 async fn airgapped(port: u16, cookie: &str, path: &str) -> Result<Value, String> {
     let auth = credential_line(cookie);
     let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
-    let (status, _, body) = http(port, request.as_bytes()).await?;
+    let (status, _, body) = http_limited(port, request.as_bytes(), 64 * 1024).await?;
     if status != 200 {
         return Err(format!("ragon web did not report the air-gap level (HTTP {status})"));
     }
@@ -669,6 +711,20 @@ mod tests {
         t.read(&message).into_iter().filter_map(|x| if let Translated::Event(e) = x { Some(e) } else { None }).collect()
     }
 
+    #[tokio::test]
+    async fn oversized_airgap_replies_never_authorize_a_turn() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = client.read(&mut request).await;
+            let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}{}", r#"{"thread":"t","level":"off"}"#, " ".repeat(64 * 1024));
+            let _ = client.write_all(response.as_bytes()).await;
+        });
+        assert!(thread_airgap(port, "test", "t").await.is_err());
+    }
+
     #[test]
     fn sync_notices_come_here_unless_the_settings_leave_signal_out() {
         assert!(ChatSettings::default().sync_notices);
@@ -730,6 +786,16 @@ mod tests {
         assert_eq!(activity(&started("timeout 30 ragon-fetch 'https://example.org'")).as_deref(), Some("reading a page"));
         assert_eq!(activity(&started("/bin/bash -lc \"ragon-search x\"")).as_deref(), Some("searching the web"));
         assert_eq!(activity(&started("python3 calc.py")).as_deref(), Some("running `python3 calc.py`"));
+    }
+
+    #[test]
+    fn a_resolved_server_request_is_reported_by_its_id() {
+        let mut t = Translator::default();
+        assert_eq!(
+            events(&mut t, json!({"method": "serverRequest/resolved", "params": {"threadId": "a", "requestId": 14}})),
+            vec![AgentEvent::RequestResolved { id: json!(14) }]
+        );
+        assert!(events(&mut t, json!({"method": "serverRequest/resolved", "params": {"threadId": "a"}})).is_empty());
     }
 
     #[test]
@@ -800,5 +866,42 @@ mod tests {
     #[test]
     fn form_values_are_escaped() {
         assert_eq!(form_escape("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
+    }
+
+    #[test]
+    fn a_group_thread_answer_names_the_group_and_the_thread_or_why_not() {
+        let mut t = Translator::default();
+        let group = || "g1".to_string();
+        t.expect(&json!(1), Pending::OpenGroupThread { group: group() });
+        assert_eq!(t.read(&json!({"id": 1, "result": {"thread": {"id": "th-g"}}})), vec![Translated::GroupThread { group: group(), result: Ok("th-g".to_string()) }]);
+        t.expect(&json!(2), Pending::OpenGroupThread { group: group() });
+        assert_eq!(t.read(&json!({"id": 2, "error": {"message": "no rollout"}})), vec![Translated::GroupThread { group: group(), result: Err("no rollout".to_string()) }]);
+        t.expect(&json!(3), Pending::OpenGroupThread { group: group() });
+        assert_eq!(t.read(&json!({"id": 3, "result": {}})), vec![Translated::GroupThread { group: group(), result: Err("the server named no thread".to_string()) }]);
+    }
+
+    #[test]
+    fn tool_calls_reach_the_owner_only_for_automation_update_and_are_declined_otherwise() {
+        let mut t = Translator::default();
+        let call = |tool: &str, ns: Option<&str>| {
+            let mut params = json!({"threadId": "th", "tool": tool, "arguments": {"a": 1}});
+            if let Some(ns) = ns { params["namespace"] = json!(ns); }
+            json!({"id": 7, "method": "item/tool/call", "params": params})
+        };
+        for ns in [None, Some("codex_app")] {
+            let read = t.read(&call("automation_update", ns));
+            assert!(matches!(read.as_slice(), [Translated::Event(_)]), "routed to the owner: {read:?}");
+        }
+        for (tool, ns) in [("automation_update", Some("other")), ("shell", None)] {
+            let read = t.read(&call(tool, ns));
+            match read.as_slice() {
+                [Translated::Respond(reply)] => {
+                    assert_eq!(reply["id"], json!(7));
+                    assert_eq!(reply["result"]["success"], json!(false));
+                    assert!(reply["result"]["contentItems"][0]["text"].as_str().unwrap().contains(tool));
+                }
+                other => panic!("expected a decline, got {other:?}"),
+            }
+        }
     }
 }

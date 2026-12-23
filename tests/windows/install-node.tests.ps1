@@ -46,7 +46,7 @@ try {
     $env:RAGON_FAKE_LOG = $Log
     function New-Fake([string]$Name, [string]$ExitVar) {
         $Path = Join-Path $Temp "$Name.cmd"
-        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
+        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%~3`"==`"--remove-timer`" rmdir `"%~5\..\night\scheduled-task`"", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
         return $Path
     }
     $Tools = @{ Sc = (New-Fake "sc" "FAKE_SC_EXIT"); Icacls = (New-Fake "icacls" "FAKE_ICACLS_EXIT"); Ragon = (New-Fake "ragon" "FAKE_RAGON_EXIT"); Sshd = (New-Fake "sshd" "FAKE_SSHD_EXIT") }
@@ -64,6 +64,7 @@ try {
         RemovePath = { param($Dir) [void]$Calls.Add("removepath $Dir") }.GetNewClosure()
         RestartSshd = { [void]$Calls.Add("restartsshd") }.GetNewClosure()
         RevokeCounters = { param($Service) [void]$Calls.Add("revokecounters $Service") }.GetNewClosure()
+        RemoveNightTask = { [void]$Calls.Add("removenighttask") }.GetNewClosure()
         # Never the machine's own firewall: a real node's rules carry the same names.
         RemoveFirewall = { param($Names) [void]$Calls.Add("removefirewall $($Names -join ',')") }.GetNewClosure()
         # Everything is owned by Administrators, except paths matching a pattern in $Foreign.
@@ -125,6 +126,28 @@ try {
     Check "three night folders closed" $Night.Count 3
     Check "a task's homes: SYSTEM, Administrators and the service alone, not inherited" ($Night[0] -join " ") ("$(Join-Path $Paths.State 'night\homes') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r NT SERVICE\ragon-node:(OI)(CI)(F)")
     Check "logs and reports likewise, never the job account" ((($Night[1] + $Night[2]) -join " ") -match "RagonJob|Sandbox") $false
+    # The installer's own shape: the command assigned, then one icacls call with all of it.
+    $Web = Get-NodeWebCommand $Paths 'NT SERVICE\ragon-node'
+    Check "the web home: one command of eight arguments" $Web.Count 8
+    Check "the web home: SYSTEM, Administrators and the service alone, not inherited" ($Web -join " ") ("$(Join-Path $Paths.State 'web') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r NT SERVICE\ragon-node:(OI)(CI)(F)")
+    Check "never the job or sandbox accounts" (($Web -join " ") -match "RagonJob|Sandbox") $false
+    Reset-Log
+    Close-NodeWebHome $Paths $Tools 'NT SERVICE\ragon-node'
+    $WebCalls = @(Read-Log | Where-Object { $_ -like "icacls*" })
+    Check "closing the web home runs icacls once" $WebCalls.Count 1
+    # (the service's grant holds a space, so the fake's log shows it quoted)
+    Check "with the whole command" ($WebCalls[0] -like "icacls $(Join-Path $Paths.State 'web') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r *NT SERVICE\ragon-node:(OI)(CI)(F)*") $true
+    Check "and the folder exists" (Test-Path -LiteralPath (Join-Path $Paths.State 'web') -PathType Container) $true
+    Reset-Log
+
+    # --- the web home's advert ---
+    Check "web on by default" (Get-NodeWebAdvert @{}) '{"advertise":true,"web":true}'
+    Check "-NoWeb turns it off" (Get-NodeWebAdvert @{ Off = $true }) '{"advertise":true,"web":false}'
+    Check "the primary and its address" (Get-NodeWebAdvert @{ Primary = "node-p1"; PrimaryUrl = "https://primary.test:8000" }) '{"advertise":true,"web":true,"primary":"node-p1","primary_url":"https://primary.test:8000"}'
+    Check "no primary: nothing to check" (Test-NodeWebSettings @{}) ""
+    Check "a node id of letters, digits and hyphens" ((Test-NodeWebSettings @{ Primary = "..\x"; PrimaryUrl = "https://a:8000" }) -match "-WebPrimary") $true
+    Check "an https address only" ((Test-NodeWebSettings @{ Primary = "p1"; PrimaryUrl = "http://a:8000" }) -match "-WebPrimaryUrl") $true
+    Check "a good pair passes" (Test-NodeWebSettings @{ Primary = "p1"; PrimaryUrl = "https://primary.test:8000" }) ""
 
     # --- the host check ---
     Check "elevated Windows 11 x64 has no problem" (Test-NodeHost 26100 "x86_64" $true).Count 0
@@ -196,12 +219,18 @@ try {
     Check "the junction gives the job account a space-free ragon.exe" (Test-Path (Join-Path $P.LinkBin "ragon.exe")) $true
     Check "and its path is on the machine PATH" ($Calls -contains "addpath $($P.LinkBin)") $true
     Check "sshd was restarted for the block" ($Calls -contains "restartsshd") $true
-    Check "icacls took over the link folder and the state folder (owner, reset, ACL), set the five state items and closed the three night folders" (@($Lines | Where-Object { $_ -like "icacls*" }).Count) 14
+    Check "icacls took over the link folder and the state folder (owner, reset, ACL), set the five state items, closed the three night folders and the web home" (@($Lines | Where-Object { $_ -like "icacls*" }).Count) 15
+    $WebAdvert = Join-Path $P.State "web\.config\dreamference\node-advertise.json"
+    Check "the web home says the node shares its web UI" ((Get-Content -Raw $WebAdvert | ConvertFrom-Json).web) $true
+    Check "the web home is closed before the advert is written in it" ((@($Lines | Where-Object { $_ -like "icacls*" })[-1]) -like "icacls $(Join-Path $P.State 'web') /inheritance:r*") $true
     Check "the night folders are made before they are closed" (@("homes", "logs", "reports" | Where-Object { Test-Path (Join-Path $P.State "night\$_") }).Count) 3
     Check "the state folder's owner is set before anything is written in it" (@($Lines | Where-Object { $_ -like "icacls*" })[0]) "icacls $($P.State) /setowner *S-1-5-32-544 /T /Q "
     Check "and its ACL is reset, then closed" ((@($Lines | Where-Object { $_ -like "icacls*" })[1..2]) -join "|") "icacls $($P.State) /reset /T /Q |icacls $($P.State) /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) "
     Check "the service was started" (@($Lines | Where-Object { $_ -eq "sc start ragon-node " }).Count -ge 1) $true
     Check "the service's start comes after its ACLs" ([array]::IndexOf($Lines, ($Lines | Where-Object { $_ -like "sc start*" } | Select-Object -First 1)) -gt [array]::IndexOf($Lines, ($Lines | Where-Object { $_ -like "icacls*" } | Select-Object -Last 1))) $true
+    $TimerAt = [array]::FindIndex([string[]]$Lines, [Predicate[string]]{ param($l) $l -like "ragon night node --install-timer --jobs-dir $($P.Jobs)*" })
+    Check "the Night Shift task is registered after the night folders are closed" ($TimerAt -gt [array]::FindLastIndex([string[]]$Lines, [Predicate[string]]{ param($l) $l -like "icacls *\night\*" })) $true
+    Check "and before the service starts" ($TimerAt -lt [array]::FindIndex([string[]]$Lines, [Predicate[string]]{ param($l) $l -like "sc start*" })) $true
     Check "the record names what was created" ((Get-Content $P.Record) -join ";") "tag=v0.9.10;service=ragon-node;created=path:$($P.LinkBin),user:RagonJob,service:ragon-node;port=8000;state=$($P.NodeState);link=$($P.LinkBin);sshd=$Sshd;jobs=$($P.Jobs)"
     Check "the sshd block is in the config" ([IO.File]::ReadAllText($Sshd).Contains("BEGIN ragon-node")) $true
     Throws "a second install is refused" { Install-RagonNode $P "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "already installed"
@@ -236,6 +265,10 @@ try {
     Check "uninstall removed the service, the files and the user" ($Gone -join ",") "service,distribution,user"
     Check "the program folder is gone" (Test-Path $P.Root) $false
     Check "the node state is gone" (Test-Path $P.NodeState) $false
+    $Removal = @(Read-Log | Where-Object { $_ -like "ragon night node --remove-timer*" -or $_ -like "ragon server uninstall*" })
+    Check "the Night Shift task is removed before the service" (($Removal.Count -eq 2) -and ($Removal[0] -like "ragon night node --remove-timer --jobs-dir $($P.Jobs)*")) $true
+    Check "and its mark is gone from the kept queue" (Test-Path (Get-NodeNightMarker $P)) $false
+    Check "without the fallback" ($Calls -contains "removenighttask") $false
     Check "weights are kept without -RemoveData" (Test-Path (Join-Path $P.Models "weights.bin")) $true
     Check "the sshd block is gone" ([IO.File]::ReadAllText($Sshd)) $SshdOriginal
     Check "the supervisor's uninstall ran" (@(Read-Log | Where-Object { $_ -like "ragon server uninstall --name ragon-node*" }).Count) 1
@@ -261,6 +294,7 @@ try {
     Install-RagonNode $PJ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
     Check "no --jobs-dir for one without node jobs" ((Read-Log | Where-Object { $_ -like "ragon server install*" }) -match "--jobs-dir") $false
     Check "and the record has no jobs= line" ((Get-Content $PJ.Record) -match "^jobs=").Count 0
+    Check "and no Night Shift task" (@(Read-Log | Where-Object { $_ -like "ragon night*" }).Count) 0
     Uninstall-RagonNode $PJ $Tools $Hooks "" $true | Out-Null
     Remove-Item Env:\FAKE_NO_JOBS
     Reset-Log
@@ -393,6 +427,74 @@ try {
     Check "and nothing is left" (Test-Path $PH.Root) $false
     Throws "an engine zip that changed after its check is refused" { Install-RagonNode $PH "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $BadZip) } "engine zip changed"
     Check "and nothing is left either" (Test-Path $PH.Root) $false
+    Reset-Log
+
+    # --- the sidecar archive (bar W13): checked again, then unpacked by ragon sidecars ---
+    $Sidecars = Join-Path $Temp "ragon-sidecars-0.9.11-windows-x86_64.zip"
+    Copy-Item -Force -Path $Zip -Destination $Sidecars
+    $WithSidecars = (Expect $Zip) + @{ Sidecars = (Get-Sha $Sidecars); SidecarZip = $Sidecars }
+    $PS2 = New-Prefix "sidecars"
+    Reset-Log
+    Check "a node with the sidecar archive installs" (Install-RagonNode $PS2 "v0.9.11" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 $WithSidecars) $true
+    $Lines = @(Read-Log | Where-Object { $_ -like "ragon sidecars*" })
+    $Inside = Join-Path $PS2.Root "sidecars.zip"
+    Check "ragon sidecars stages it from the program folder into current and the model store and applies the models" ($Lines[0..1] -join "|") ("ragon sidecars stage --archive $Inside --tree $($PS2.Current) --models $($PS2.Models) |ragon sidecars apply-models --models $($PS2.Models) ")
+    Check "then every sidecar the archive described must answer, on demand ones one after the other" ($Lines[2] -like "ragon sidecars health --state-dir $($PS2.NodeState) --ragon * --bin $($PS2.Bin) --since-s *") $true
+    Check "and only then are the models it replaced dropped" $Lines[3] "ragon sidecars commit-models --models $($PS2.Models) "
+    Check "after the engine answered" (((Read-Log) -join "|").IndexOf("ragon server status") -lt ((Read-Log) -join "|").IndexOf("ragon sidecars health")) $true
+    Check "the copy in the program folder is removed" (Test-Path $Inside) $false
+    $Order = (Read-Log) -join "|"
+    Check "the stage comes before the service is made" (($Order.IndexOf("ragon sidecars stage") -ge 0) -and ($Order.IndexOf("ragon sidecars stage") -lt $Order.IndexOf("ragon server install --name"))) $true
+    Uninstall-RagonNode $PS2 $Tools $Hooks "" $true | Out-Null
+    $PS3 = New-Prefix "sidecars-bad"
+    $BadSidecars = (Expect $Zip) + @{ Sidecars = "00"; SidecarZip = $Sidecars }
+    Throws "a sidecar archive that changed after its check is refused" { Install-RagonNode $PS3 "v0.9.11" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 $BadSidecars } "sidecar archive changed"
+    Check "and nothing is left" (Test-Path $PS3.Root) $false
+    $ApplyFails = Join-Path $Temp "ragon-apply-fails.cmd"
+    Set-Content -Path $ApplyFails -Encoding ASCII -Value @("@echo off", "echo ragon %* >> `"%RAGON_FAKE_LOG%`"", "if `"%2`"==`"apply-models`" exit /b 4", "exit /b 0")
+    $ToolsApplyFails = $Tools.Clone(); $ToolsApplyFails.Ragon = $ApplyFails
+    $PS4 = New-Prefix "sidecars-apply"
+    Reset-Log
+    Throws "models that cannot be put in place fail the install" { Install-RagonNode $PS4 "v0.9.11" $Binaries $Zip $ToolsApplyFails $Hooks @() @() "" 8000 1 $WithSidecars } "failed \(4\)"
+    Check "and the models are put back first" (@(Read-Log | Where-Object { $_ -like "ragon sidecars rollback-models*" }).Count) 1
+    Check "and the program folder is gone" (Test-Path $PS4.Root) $false
+    # Review rv2: a sidecar that never answers leaves the node unhealthy and the old models in .rollback.
+    $HealthFails = Join-Path $Temp "ragon-health-fails.cmd"
+    Set-Content -Path $HealthFails -Encoding ASCII -Value @("@echo off", "echo ragon %* >> `"%RAGON_FAKE_LOG%`"", "if `"%1`"==`"sidecars`" if `"%2`"==`"health`" exit /b 3", "exit /b 0")
+    $ToolsHealthFails = $Tools.Clone(); $ToolsHealthFails.Ragon = $HealthFails
+    $PS5 = New-Prefix "sidecars-unhealthy"
+    Reset-Log
+    Check "a sidecar that does not answer makes the install unhealthy" (Install-RagonNode $PS5 "v0.9.11" $Binaries $Zip $ToolsHealthFails $Hooks @() @() "" 8000 5 $WithSidecars) $false
+    Check "and the replaced models are neither dropped nor put back" (@(Read-Log | Where-Object { $_ -like "ragon sidecars commit-models*" -or $_ -like "ragon sidecars rollback-models*" }).Count) 0
+    Uninstall-RagonNode $PS5 $Tools $Hooks "" $true | Out-Null
+    # Review rv2: a step after the models were applied fails: they go back before the clean-up.
+    $ServiceFails = Join-Path $Temp "ragon-service-fails.cmd"
+    Set-Content -Path $ServiceFails -Encoding ASCII -Value @("@echo off", "echo ragon %* >> `"%RAGON_FAKE_LOG%`"", "if `"%1`"==`"server`" if `"%2`"==`"install`" exit /b 5", "exit /b 0")
+    $ToolsServiceFails = $Tools.Clone(); $ToolsServiceFails.Ragon = $ServiceFails
+    $PS6 = New-Prefix "sidecars-late"
+    Reset-Log
+    Throws "a service that cannot be made fails the install after the models were applied" { Install-RagonNode $PS6 "v0.9.11" $Binaries $Zip $ToolsServiceFails $Hooks @() @() "" 8000 1 $WithSidecars } "failed \(5\)"
+    $After = @(Read-Log)
+    $Back = [array]::FindIndex([string[]]$After, [Predicate[string]]{ param($l) $l -like "ragon sidecars rollback-models*" })
+    $Clean = [array]::FindIndex([string[]]$After, [Predicate[string]]{ param($l) $l -like "ragon server uninstall*" -or $l -like "sc stop*" -or $l -like "sc delete*" })
+    Check "and the replaced models are put back" ($Back -ge 0) $true
+    Check "before the clean-up" (($Clean -lt 0) -or ($Back -lt $Clean)) $true
+    Check "and none are dropped" (@($After | Where-Object { $_ -like "ragon sidecars commit-models*" }).Count) 0
+    Check "and the program folder is gone" (Test-Path $PS6.Root) $false
+    Reset-Log
+
+    # --- a Night Shift task that cannot be registered or removed ---
+    $TimerFails = Join-Path $Temp "ragon-timer-fails.cmd"
+    Set-Content -Path $TimerFails -Encoding ASCII -Value @("@echo off", "echo ragon %* >> `"%RAGON_FAKE_LOG%`"", "if `"%1`"==`"server`" if `"%2`"==`"--help`" echo usage server [--jobs-dir D]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%1`"==`"night`" exit /b 6", "exit /b 0")
+    $ToolsTimerFails = $Tools.Clone(); $ToolsTimerFails.Ragon = $TimerFails
+    $PT = New-Prefix "timer"
+    Reset-Log
+    Check "a registration that fails leaves the node installed" (Install-RagonNode $PT "v0.9.11" $Binaries $Zip $ToolsTimerFails $Hooks @() @() "" 8000 5 (Expect $Zip)) $true
+    Check "without the mark, so the service keeps its own timer" (Test-Path (Get-NodeNightMarker $PT)) $false
+    New-Item -ItemType Directory -Path (Get-NodeNightMarker $PT) | Out-Null
+    Uninstall-RagonNode $PT $ToolsTimerFails $Hooks "" $false | Out-Null
+    Check "a task ragon cannot remove is removed by the fallback" ($Calls -contains "removenighttask") $true
+    Check "and the mark with it" (Test-Path (Get-NodeNightMarker $PT)) $false
     Reset-Log
 
     # --- removing a tree does not follow a junction out of it ---

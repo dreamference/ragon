@@ -68,9 +68,9 @@ export const prefsFile = (home: string) => path.join(home, ".local", "share", "d
 export const readPrefs = (home: string): Record<string, unknown> => JSON.parse(fs.readFileSync(prefsFile(home), "utf8"));
 
 /** Starts a new Work thread in the fetcher project with `text` as its first message. */
-export async function startWork(page: Page, home: string, text: string): Promise<void> {
+export async function startWork(app: ElectronApplication, page: Page, home: string, text: string): Promise<void> {
   await mode(page, "Work");
-  await workIn(page, projectFolders(home).fetcher);
+  await workIn(app, page, projectFolders(home).fetcher);
   await page.locator(".composer textarea").fill(text);
   await page.keyboard.press("Enter");
   await expect(page.locator(".composer textarea")).toHaveValue("");

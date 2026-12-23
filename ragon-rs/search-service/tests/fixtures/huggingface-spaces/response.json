@@ -1,0 +1,6 @@
+[
+  {
+    "id": "example-group/gradio_hello_world",
+    "sdk": "gradio"
+  }
+]

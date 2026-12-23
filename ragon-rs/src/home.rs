@@ -15,6 +15,11 @@
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
+static CODEX_HOME_SETTLED: AtomicBool = AtomicBool::new(false);
+static CODEX_HOME_WAS_EXPLICIT: AtomicBool = AtomicBool::new(false);
 
 /// Ragon's configuration folder, relative to `$HOME`.
 pub const RAGON_HOME_DIR: &str = ".ragon";
@@ -45,14 +50,10 @@ const CARRY_OVER_DB_PREFIXES: &[&str] =
 /// Points Codex at `~/.ragon`, creating it and carrying over session history on first run.
 ///
 /// An explicit `CODEX_HOME` is respected, so tests and users can still choose a folder.
-pub fn use_ragon_home(_command: clap::Command) {
-    #[cfg(unix)]
-    use_ragon_home_for_argv(_command, std::env::args_os(), &crate::chat::browse_primary_name);
-    #[cfg(not(unix))]
-    configure_ragon_home();
+pub fn use_ragon_home(command: clap::Command) {
+    use_ragon_home_for_argv(command, std::env::args_os(), &crate::chat::browse_primary_name);
 }
 
-#[cfg(unix)]
 pub(crate) fn use_ragon_home_for_argv(
     command: clap::Command,
     argv: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
@@ -81,10 +82,14 @@ fn configure_ragon_home() {
 
 /// The part of [`use_ragon_home`] that settles `CODEX_HOME`.
 fn set_codex_home() {
+    let raw_codex_home = std::env::var_os("CODEX_HOME");
+    let explicit = raw_codex_home.as_ref().is_some_and(|value| !value.is_empty());
+    CODEX_HOME_WAS_EXPLICIT.store(explicit, Ordering::SeqCst);
+    CODEX_HOME_SETTLED.store(true, Ordering::SeqCst);
     let Some(home) = ragon_node_locator::home_dir() else {
         return;
     };
-    let Some(ragon_home) = resolve(std::env::var_os("CODEX_HOME").as_deref(), &home) else {
+    let Some(ragon_home) = resolve(raw_codex_home.as_deref(), &home) else {
         return;
     };
     if !ragon_home.exists() && create_private_dir(&ragon_home).is_ok() {
@@ -114,6 +119,17 @@ pub fn resolve(codex_home_env: Option<&std::ffi::OsStr>, home: &Path) -> Option<
         Some(value) if !value.is_empty() => None,
         _ => Some(home.join(RAGON_HOME_DIR)),
     }
+}
+
+/// Whether the caller explicitly set `CODEX_HOME` before [`use_ragon_home`] populated the default
+/// `~/.ragon` value into the process environment.
+pub fn has_explicit_codex_home(home: &Path) -> bool {
+    if CODEX_HOME_SETTLED.load(Ordering::SeqCst) {
+        return CODEX_HOME_WAS_EXPLICIT.load(Ordering::SeqCst);
+    }
+    std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .is_some_and(|value| Path::new(&value) != home.join(RAGON_HOME_DIR))
 }
 
 #[cfg(unix)]

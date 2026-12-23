@@ -21,9 +21,10 @@ def _files(monkeypatch, contents):
     """`open` in the module reads `contents[path]`, or fails as a missing file does."""
 
     def fake_open(self, *args, **kwargs):
-        if str(self) not in contents:
+        key = self.as_posix() if self.as_posix() in contents else str(self)
+        if key not in contents:
             raise FileNotFoundError(str(self))
-        return io.StringIO(contents[str(self)])
+        return io.StringIO(contents[key])
 
     monkeypatch.setattr(host_safety_setup.Path, "open", fake_open)
 
@@ -32,7 +33,7 @@ def _files(monkeypatch, contents):
 
 
 def test_a_root_process_runs_its_commands_without_sudo(monkeypatch):
-    monkeypatch.setattr(host_safety_setup.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(host_safety_setup.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(host_safety_setup.shutil, "which", _which())
 
     assert HostSafetySetup.root_mode(yes=True) == "root"
@@ -40,7 +41,7 @@ def test_a_root_process_runs_its_commands_without_sudo(monkeypatch):
 
 
 def test_without_sudo_root_cannot_be_had(monkeypatch):
-    monkeypatch.setattr(host_safety_setup.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(host_safety_setup.os, "geteuid", lambda: 1000, raising=False)
     monkeypatch.setattr(host_safety_setup.shutil, "which", _which())
     monkeypatch.setattr(HostSafetySetup, "passwordless_sudo", classmethod(lambda cls: True))
 
@@ -76,7 +77,7 @@ def test_no_helper_installed_is_no_helper_and_runs_no_sudo(monkeypatch, real_hel
 def test_the_helper_works_only_when_sudo_runs_its_probe_without_asking(
     monkeypatch, real_helper_probe
 ):
-    real_helper_probe.write_text("#!/bin/sh\n")
+    real_helper_probe.write_text("#!/bin/sh\n", encoding="utf-8")
     seen = []
 
     def run(argv, **kwargs):
@@ -92,7 +93,7 @@ def test_the_helper_works_only_when_sudo_runs_its_probe_without_asking(
 
 
 def test_a_sudo_that_cannot_run_is_no_helper(monkeypatch, real_helper_probe):
-    real_helper_probe.write_text("#!/bin/sh\n")
+    real_helper_probe.write_text("#!/bin/sh\n", encoding="utf-8")
 
     def run(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, 10)

@@ -1,4 +1,4 @@
-import stylesCss from "../../styles.css?raw";
+import stylesCss from "../../../../../ragon-rs/web/static/design.css?raw";
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -66,7 +66,7 @@ describe("T28 labels", () => {
   it("renders nothing while closed and a labelled combobox, listbox and status while open", () => {
     expect(view(closed)).toBe("");
     const html = view(open);
-    expect(html).toContain('role="dialog"');
+    expect(html).toContain("<dialog");
     expect(html).toContain('aria-modal="true"');
     expect(html).toContain(`aria-label="${palette.title}"`);
     expect(html).toContain('role="combobox"');

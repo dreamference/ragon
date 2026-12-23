@@ -20,3 +20,12 @@ class DeviceEntry:
     challenge: str = ""
     verifier: str = ""
     machine: str = field(default="")
+    # Wrong attempts against this pending request (spec §6.1).
+    wrong: int = 0
+    approved_at: float = 0.0
+    # What the approval page shows (a lookup by the signed-in approver) and what binds a home.
+    created_at: float = 0.0
+    home_hash: str = ""
+    origin: str = ""
+    # Whether the approver's session came from company sign-in: only then is a home's session one.
+    company: bool = False

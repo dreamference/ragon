@@ -2,8 +2,7 @@
 // shown once, to someone with no chats yet, as steps on a page of its own, one question each with a
 // Continue button and dots for where you are: how to start (a project folder, a chat with no folder,
 // another agent's setup brought over, a question in Ask), two things worth knowing, then Start. Start,
-// or Not now, marks it seen (`welcomed`). After it the home screen carries a collapsible Getting
-// started checklist with our own steps: find the node, pick a folder, the first task.
+// or Not now, marks it seen (`welcomed`).
 import { useState } from "react";
 
 import { Icon, RagonMark, type IconName } from "./icons";
@@ -24,59 +23,6 @@ const CHOICES: { id: Exclude<WelcomeChoice, "later">; icon: IconName; title: str
 
 /** The pages of the first run, in order; the dots show where you are. */
 export const WELCOME_STEPS = ["start", "know", "ready"] as const;
-
-export type GettingStartedState = "open" | "collapsed" | "done";
-
-export interface GettingStartedStep {
-  id: "node" | "folder" | "task";
-  label: string;
-  detail: string;
-  done: boolean;
-}
-
-/** The checklist's steps, each ticked from what the window already knows. */
-export function gettingStartedSteps(input: { nodeReady: boolean; hasFolder: boolean; hasTask: boolean }): GettingStartedStep[] {
-  return [
-    { id: "node", label: "Find the node", detail: "The machine whose model server answers: Settings › Connections lists the nodes on this network.", done: input.nodeReady },
-    { id: "folder", label: "Pick a folder", detail: "A project folder the agent works in; a chat needs none.", done: input.hasFolder },
-    { id: "task", label: "Run your first task", detail: "Ask for something small, such as a summary of a file.", done: input.hasTask },
-  ];
-}
-
-/** The checklist's collapsible card on the home screen; nothing once dismissed. */
-export function GettingStarted(props: {
-  steps: GettingStartedStep[];
-  state: GettingStartedState;
-  onState: (state: GettingStartedState) => void;
-  onStep: (id: GettingStartedStep["id"]) => void;
-}) {
-  if (props.state === "done") return null;
-  const left = props.steps.filter((step) => !step.done).length;
-  const open = props.state === "open";
-  return (
-    <section className="getting-started" aria-label="Getting started">
-      <header>
-        <button className="getting-started-toggle" aria-expanded={open} onClick={() => props.onState(open ? "collapsed" : "open")}>
-          <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
-          <strong>Getting started</strong>
-          <span className="getting-started-count">{left === 0 ? "all done" : `${props.steps.length - left} of ${props.steps.length}`}</span>
-        </button>
-        <button className="icon" aria-label="Dismiss Getting started" title="Dismiss" onClick={() => props.onState("done")}><Icon name="x" size={14} /></button>
-      </header>
-      {open ? (
-        <ul>
-          {props.steps.map((step) => (
-            <li key={step.id} className={step.done ? "done" : ""}>
-              <span className="getting-started-mark" aria-hidden="true">{step.done ? <Icon name="check" size={14} /> : null}</span>
-              <span className="getting-started-text"><strong>{step.label}</strong><span>{step.detail}</span></span>
-              {step.done ? <span className="getting-started-done">done</span> : <button className="link-button" onClick={() => props.onStep(step.id)}>{step.id === "node" ? "Open" : step.id === "folder" ? "Choose" : "Start"}</button>}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </section>
-  );
-}
 
 export function WelcomeDialog(props: { quickShortcut: string; onChoose: (choice: WelcomeChoice) => void }) {
   const [step, setStep] = useState(0);
@@ -114,7 +60,7 @@ export function WelcomeDialog(props: { quickShortcut: string; onChoose: (choice:
         {step === 2 ? (
           <>
             <h2>You are set</h2>
-            <p>{chosen ? `Next: ${chosen.title.toLowerCase()}.` : "Next: start wherever you like."} A Getting started checklist waits on the home screen: find the node, pick a folder, run your first task.</p>
+            <p>{chosen ? `Next: ${chosen.title.toLowerCase()}.` : "Next: start wherever you like."}</p>
           </>
         ) : null}
         <div className="buttons welcome-buttons">

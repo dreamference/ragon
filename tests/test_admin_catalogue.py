@@ -269,8 +269,8 @@ def test_a_reset_names_a_chat_or_a_hand_over_and_never_neither():
     assert "node.user.channels" in SECTION["pickLists"]
 
 
-def test_the_settings_writer_is_planned_until_its_fields_are_listed():
-    assert SECTION["actions"]["settings.set"]["planned"] == "ADMIN_UI"
+def test_the_settings_writer_accepts_only_listed_fields():
+    assert "planned" not in SECTION["actions"]["settings.set"]
     refuse = pytest.raises(catalogue.AdminRefusalError)
     with refuse:
         catalogue.vet_action_inputs(

@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -202,6 +203,9 @@ def test_download_model_functions():
 def test_tensorizer_functions(tmp_path, monkeypatch):
     from dreamference.hardware import ModelDownloader, get_tensorized_path, is_model_tensorized
 
+    # A class attribute, computed from `~` at import: the home isolation does not reach it.
+    monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", tmp_path / "tensorizer")
+
     # Test checking non-existent model tensorization
     assert is_model_tensorized("qwen2.5-coder-32b") is False or isinstance(
         is_model_tensorized("qwen2.5-coder-32b"), bool
@@ -212,7 +216,7 @@ def test_tensorizer_functions(tmp_path, monkeypatch):
     assert tdir is not None
     tdir.mkdir(parents=True, exist_ok=True)
     tfile = tdir / "model.tensors"
-    tfile.write_text("mock tensors data")
+    tfile.write_text("mock tensors data", encoding="utf-8")
 
     try:
         assert is_model_tensorized("qwen2.5-coder-32b") is True
@@ -283,7 +287,7 @@ def test_the_minima_candidate_differs_from_production_in_the_checkpoint_alone():
 
 def _write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
 
 
 def test_every_gb10_machine_is_found_by_its_gpu_and_named_by_its_firmware(tmp_path, monkeypatch):
@@ -310,11 +314,14 @@ def test_every_gb10_machine_is_found_by_its_gpu_and_named_by_its_firmware(tmp_pa
         HardwareManager.gb10_on_pci() is False
         and HardwareManager.detect_gb10_hardware().is_gb10 is False
     )
-    _write(tmp_path / "pci/0000:00:00.0/vendor", "0x10de\n")
-    _write(tmp_path / "pci/0000:00:00.0/device", "0x22ce\n")  # a root port, not the GPU
+    root_slot, gpu_slot = (
+        ("0000-00-00.0", "000f-01-00.0") if os.name == "nt" else ("0000:00:00.0", "000f:01:00.0")
+    )
+    _write(tmp_path / f"pci/{root_slot}/vendor", "0x10de\n")
+    _write(tmp_path / f"pci/{root_slot}/device", "0x22ce\n")  # a root port, not the GPU
     assert HardwareManager.gb10_on_pci() is False
-    _write(tmp_path / "pci/000f:01:00.0/vendor", "0x10de\n")
-    _write(tmp_path / "pci/000f:01:00.0/device", "0x2e12\n")
+    _write(tmp_path / f"pci/{gpu_slot}/vendor", "0x10de\n")
+    _write(tmp_path / f"pci/{gpu_slot}/device", "0x2e12\n")
     hw = HardwareManager.detect_gb10_hardware()
     assert hw.is_gb10 is True and "GB10" in hw.gpu_name
 
@@ -347,12 +354,17 @@ def test_hardware_manager_gb10_on_pci_reports_a_missing_or_unreadable_bus(tmp_pa
     assert HardwareManager.gb10_on_pci() is False
     pci = tmp_path / "pci"
     pci.mkdir()
-    for entry in ("0000:00:00.0", "000f:01:00.0"):
+    slots = (
+        ("0000-00-00.0", "000f-01-00.0") if os.name == "nt" else ("0000:00:00.0", "000f:01:00.0")
+    )
+    for entry in slots:
         (pci / entry).mkdir()
-        (pci / entry / "vendor").write_text("0x10de\n")
-        (pci / entry / "device").write_text("0x22ce\n")  # a root port, not the GB10's GPU
+        (pci / entry / "vendor").write_text("0x10de\n", encoding="utf-8")
+        (pci / entry / "device").write_text(
+            "0x22ce\n", encoding="utf-8"
+        )  # a root port, not the GB10's GPU
     assert HardwareManager.gb10_on_pci() is False
-    (pci / "000f:01:00.0" / "device").write_text("0x2e12\n")
+    (pci / slots[1] / "device").write_text("0x2e12\n")
     assert HardwareManager.gb10_on_pci() is True
 
 
@@ -787,8 +799,8 @@ def test_an_interrupted_download_is_not_taken_for_a_downloaded_model():
     (root / "blobs").mkdir()
     shards = ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
     index = {"weight_map": {"a.weight": shards[0], "b.weight": shards[1]}}
-    (snapshot / "config.json").write_text("{}")
-    (snapshot / "model.safetensors.index.json").write_text(json.dumps(index))
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (snapshot / "model.safetensors.index.json").write_text(json.dumps(index), encoding="utf-8")
     (snapshot / shards[0]).write_bytes(b"\0")
     assert ModelDownloader.is_model_downloaded(model_key, revision) is False
     (snapshot / shards[1]).write_bytes(b"\0")
@@ -819,7 +831,7 @@ def test_an_unpinned_model_uses_the_complete_snapshot_its_download_check_accepte
     for snapshot in (complete, partial):
         snapshot.mkdir(parents=True)
         (snapshot / "model.safetensors.index.json").write_text(
-            json.dumps({"weight_map": {"w": "model-00001-of-00001.safetensors"}})
+            json.dumps({"weight_map": {"w": "model-00001-of-00001.safetensors"}}), encoding="utf-8"
         )
     (complete / "model-00001-of-00001.safetensors").write_bytes(b"\0")
     os.utime(complete, (1, 1))
@@ -840,9 +852,10 @@ def test_model_downloader_snapshot_complete_rejects_a_missing_shard_named_by_its
 
     snapshot = tmp_path / "snap" / "rev"
     snapshot.mkdir(parents=True)
-    (snapshot / "config.json").write_text("{}")
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
     (snapshot / "model.safetensors.index.json").write_text(
-        json.dumps({"weight_map": {"a.weight": "model-00001-of-00002.safetensors"}})
+        json.dumps({"weight_map": {"a.weight": "model-00001-of-00002.safetensors"}}),
+        encoding="utf-8",
     )
     # A directory where a shard file stands up is not the shard.
     (snapshot / "model-00001-of-00002.safetensors").mkdir()
@@ -852,7 +865,7 @@ def test_model_downloader_snapshot_complete_rejects_a_missing_shard_named_by_its
     (snapshot / "model-00001-of-00002.safetensors").write_bytes(b"\0")
     assert ModelDownloader._snapshot_complete(snapshot) is True
     # An index the hub left half-written fails the check rather than the download.
-    (snapshot / "model.safetensors.index.json").write_text("{not json")
+    (snapshot / "model.safetensors.index.json").write_text("{not json", encoding="utf-8")
     assert ModelDownloader._snapshot_complete(snapshot) is False
     # A snapshot that is not a folder, or an empty one, holds nothing.
     assert ModelDownloader._snapshot_complete(tmp_path / "no-such") is False
@@ -893,7 +906,7 @@ def test_the_container_mounts_a_relative_hf_home_by_its_absolute_path(tmp_path, 
 def test_a_cache_path_docker_cannot_mount_is_refused_by_name(tmp_path, monkeypatch):
     from dreamference.hardware import ModelDownloader
 
-    monkeypatch.setenv("HF_HOME", str(tmp_path / "a:b"))
+    monkeypatch.setenv("HF_HOME", f"{tmp_path}{os.sep}a:b")
     with pytest.raises(ValueError, match="cannot be mounted"):
         ModelDownloader.container_volume_args()
 
@@ -971,11 +984,23 @@ def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0):
     def run(argv, *args, **kwargs):
         if argv[0] == "docker":
             docker_runs.append(argv)
-            mounts = dict(argv[i + 1].split(":", 1)[::-1] for i, a in enumerate(argv) if a == "-v")
+            mounts = {}
+            for i, a in enumerate(argv):
+                if a == "-v":
+                    spec = argv[i + 1]
+                    sep = (
+                        spec.find(":", 2)
+                        if len(spec) >= 3
+                        and spec[0].isalpha()
+                        and spec[1] == ":"
+                        and spec[2] in ("\\", "/")
+                        else spec.find(":")
+                    )
+                    mounts[spec[sep + 1 :]] = spec[:sep]
             target = re.search(r"TensorSerializer\('([^']+)'\)", argv[-1]).group(1)
             for inside, outside in mounts.items():
                 if target.startswith(inside + "/"):
-                    host = Path(outside + target[len(inside) :])
+                    host = Path(outside) / target[len(inside) + 1 :]
                     written.append(host)
                     host.parent.mkdir(parents=True, exist_ok=True)
                     host.write_bytes(b"tensors")
@@ -1156,7 +1181,7 @@ def test_two_fetches_of_one_release_asset_at_once_both_land_it(monkeypatch):
     assert ReleaseAssetDownloader._fetch(pin, blob) is True
     assert nested == [True]
     assert hashlib.sha256(blob.read_bytes()).hexdigest() == pin["sha256"]
-    assert stat.S_IMODE(blob.stat().st_mode) == 0o644
+    assert blob.is_file() if os.name == "nt" else stat.S_IMODE(blob.stat().st_mode) == 0o644
     assert not list(blob.parent.glob("*.incomplete"))
     assert ModelDownloader.get_hf_cache_dir() in blob.parents
 

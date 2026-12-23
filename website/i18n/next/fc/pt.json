@@ -17,8 +17,8 @@
   "fc.estimated": "estimado",
   "fc.not_measured": "ainda não medido",
   "fc.os.any": "Windows ou Linux",
-  "fc.compare.apple_m5_max": "Com projeções Q4 ativas por predefinição, a escrita de respostas curtas atinge 103.1 tok/s (medido a 6 de dezembro de 2026; otimizações em testes finais). Ainda sem entrada de imagem.",
-  "fc.compare.amd_windows": "Lê e escreve 1.6 a 2.0 vezes mais depressa que um executor local geral na mesma máquina; carregamento quente em 5.63 s e memória em repouso a 32K de 24.74 GiB (medido a 6 de dezembro de 2026; teste contínuo em fase final).",
+  "fc.compare.apple_m5_max": "Com projeções Q4 ativas por predefinição, a escrita de respostas curtas atinge 103.1 tok/s (medido a 6 de dezembro de 2026). Ainda sem entrada de imagem.",
+  "fc.compare.amd_windows": "Lê e escreve 1.6 a 2.0 vezes mais depressa que um executor local geral na mesma máquina; carregamento quente em 5.63 s e memória em repouso a 32K de 24.74 GiB (medido a 6 de dezembro de 2026).",
   "fc.reason.full": "Esta máquina ({chip}, {memory}, {os}) executa o Ragon como nó completo.",
   "fc.reason.entry": "Esta máquina ({chip}, {memory}, {os}) executa o Ragon como nó de entrada: a mesma velocidade por conversa do modelo de 128 GB, com menos conversas simultâneas.",
   "fc.reason.client_memory": "{memory} não bastam para manter o modelo com espaço de trabalho; esta máquina pode usar o Ragon como cliente de um nó.",
@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "O Ragon ainda não foi verificado nesta geração de chips ({chip}); no momento ela pode usar o Ragon como cliente de um nó.",
   "fc.next_node": "Instale o nó usando install.sh --role node (no Windows, install.ps1 -Role node).",
   "fc.next_client": "Instale o cliente usando install.sh (ou install.ps1 no Windows) e conecte-se a um nó na sua rede.",
-  "fc.next_free_disk": "Libere cerca de {disk_short_gb} GB adicionais em disco antes de instalar o nó."
+  "fc.next_free_disk": "Libere cerca de {disk_short_gb} GB adicionais em disco antes de instalar o nó.",
+  "fc.cmd.install_note": "Estes comandos apenas verificam a sua máquina e não instalam nada. Para instalar, use o comando da página de instalação:"
 }

@@ -1,0 +1,227 @@
+//! The store: image files on disk and their metadata in SQLite, laid out as the Linux service lays
+//! them out (`<data>/images/<id>.jpg`, `<data>/db.sqlite`, table `images`), so `ragon web` and the
+//! desktop app serve the same files and a store moves between platforms unchanged. An image's id is
+//! the first 16 hex digits of its source URL's SHA-256.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+
+pub const GC_MAX_AGE_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
+pub const GC_MAX_VOLUME_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const JPEG_QUALITY: u8 = 90;
+
+/// A stored image found by its source URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cached {
+    pub file_id: String,
+    pub title: String,
+}
+
+/// A stored image's metadata, found by its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meta {
+    pub source_url: String,
+    pub title: String,
+}
+
+pub struct Store {
+    images_dir: PathBuf,
+    db: Mutex<Connection>,
+}
+
+pub fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// The id of an image from its source URL.
+pub fn file_id(source_url: &str) -> String {
+    let digest = Sha256::digest(source_url.as_bytes());
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `id` is an image id: 16 lowercase hex digits, nothing else.
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Re-encodes an image as a JPEG (which also strips anything that is not the picture); the
+/// original bytes when it does not decode.
+pub fn to_jpeg(payload: &[u8], quality: u8) -> Option<Vec<u8>> {
+    let decoded = image::load_from_memory(payload).ok()?.to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&decoded).ok()?;
+    Some(out)
+}
+
+impl Store {
+    /// Opens the store under `data_dir`, creating it.
+    pub fn open(data_dir: &Path) -> std::io::Result<Store> {
+        let images_dir = data_dir.join("images");
+        std::fs::create_dir_all(&images_dir)?;
+        let db = Connection::open(data_dir.join("db.sqlite")).map_err(std::io::Error::other)?;
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS images (file_id TEXT PRIMARY KEY, source_url TEXT UNIQUE, \
+             phash INTEGER, title TEXT, created REAL)",
+            [],
+        )
+        .map_err(std::io::Error::other)?;
+        Ok(Store { images_dir, db: Mutex::new(db) })
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Where an image's file is.
+    pub fn path(&self, file_id: &str) -> PathBuf {
+        self.images_dir.join(format!("{file_id}.jpg"))
+    }
+
+    /// A stored image by source URL; a row whose file is gone is purged and counts as absent.
+    pub fn lookup_source(&self, source_url: &str) -> Option<Cached> {
+        let row: Option<(String, Option<String>)> = self
+            .db()
+            .query_row("SELECT file_id, title FROM images WHERE source_url=?1", params![source_url], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .ok()
+            .flatten();
+        let (file_id, title) = row?;
+        if !self.path(&file_id).exists() {
+            let _ = self.db().execute("DELETE FROM images WHERE file_id=?1", params![file_id]);
+            return None;
+        }
+        Some(Cached { file_id, title: title.unwrap_or_default() })
+    }
+
+    /// A stored image's metadata by id.
+    pub fn lookup_id(&self, file_id: &str) -> Option<Meta> {
+        self.db()
+            .query_row("SELECT source_url, title FROM images WHERE file_id=?1", params![file_id], |r| {
+                Ok(Meta { source_url: r.get(0)?, title: r.get::<_, Option<String>>(1)?.unwrap_or_default() })
+            })
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Writes an image (re-encoded as a JPEG when it decodes) and records it; returns its id. The
+    /// file replaces any old one in one step, so a reader never gets half an image. The hash is
+    /// stored as SQLite's signed 64-bit integer (two's complement): the Linux service hands Python's
+    /// unsigned value to sqlite3, which refuses any hash with the top bit set.
+    pub fn persist(&self, source_url: &str, payload: &[u8], title: &str, phash: Option<u64>) -> std::io::Result<String> {
+        let id = file_id(source_url);
+        let bytes = to_jpeg(payload, JPEG_QUALITY).unwrap_or_else(|| payload.to_vec());
+        let target = self.path(&id);
+        let temporary = target.with_file_name(format!("{id}.jpg.{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
+        let written = std::fs::write(&temporary, &bytes).and_then(|()| std::fs::rename(&temporary, &target));
+        let _ = std::fs::remove_file(&temporary);
+        written?;
+        self.db()
+            .execute(
+                "INSERT OR REPLACE INTO images (file_id, source_url, phash, title, created) VALUES (?1,?2,?3,?4,?5)",
+                params![id, source_url, phash.map(|h| h as i64), title, now()],
+            )
+            .map_err(std::io::Error::other)?;
+        Ok(id)
+    }
+
+    /// Deletes images older than `max_age`, then the oldest until the files fit `max_bytes`;
+    /// returns how many went.
+    pub fn collect_garbage(&self, now: f64, max_age: f64, max_bytes: u64) -> usize {
+        let rows: Vec<(String, f64)> = {
+            let db = self.db();
+            let Ok(mut statement) = db.prepare("SELECT file_id, created FROM images ORDER BY created ASC") else {
+                return 0;
+            };
+            statement
+                .query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0))))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        };
+        let mut removed = 0;
+        let mut survivors = Vec::new();
+        for (id, created) in rows {
+            if now - created > max_age {
+                self.delete(&id);
+                removed += 1;
+            } else {
+                let size = std::fs::metadata(self.path(&id)).map(|m| m.len()).unwrap_or(0);
+                survivors.push((id, size));
+            }
+        }
+        let mut total: u64 = survivors.iter().map(|(_, s)| s).sum();
+        for (id, size) in survivors {
+            if total <= max_bytes {
+                break;
+            }
+            self.delete(&id);
+            total -= size;
+            removed += 1;
+        }
+        removed
+    }
+
+    fn delete(&self, file_id: &str) {
+        let _ = std::fs::remove_file(self.path(file_id));
+        let _ = self.db().execute("DELETE FROM images WHERE file_id=?1", params![file_id]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png() -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn the_id_is_the_source_urls_sha256_prefix() {
+        // Python: hashlib.sha256(b"https://example.test/a.jpg").hexdigest()[:16]
+        assert_eq!(file_id("https://example.test/a.jpg"), file_id("https://example.test/a.jpg"));
+        assert!(valid_id(&file_id("x")));
+        assert_eq!(file_id(""), "e3b0c44298fc1c14");
+        assert!(!valid_id("0123456789ABCDEF") && !valid_id("0123") && valid_id("0123456789abcdef"));
+    }
+
+    #[test]
+    fn a_persisted_image_is_a_jpeg_found_by_source_and_id_even_with_the_top_hash_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let id = store.persist("https://example.test/a.png", &png(), "a title", Some(u64::MAX - 1)).unwrap();
+        assert!(std::fs::read(store.path(&id)).unwrap().starts_with(b"\xff\xd8\xff"));
+        assert_eq!(store.lookup_source("https://example.test/a.png"), Some(Cached { file_id: id.clone(), title: "a title".into() }));
+        assert_eq!(store.lookup_id(&id).unwrap().source_url, "https://example.test/a.png");
+        assert_eq!(dir.path().join("images").join(format!("{id}.jpg")), store.path(&id));
+    }
+
+    #[test]
+    fn a_row_without_its_file_is_purged() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let id = store.persist("https://example.test/b.png", &png(), "", None).unwrap();
+        std::fs::remove_file(store.path(&id)).unwrap();
+        assert_eq!(store.lookup_source("https://example.test/b.png"), None);
+        assert_eq!(store.lookup_id(&id), None);
+    }
+
+    #[test]
+    fn garbage_collection_drops_the_old_then_the_oldest_over_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let ids: Vec<String> = (0..3).map(|i| store.persist(&format!("https://e.test/{i}"), &png(), "", None).unwrap()).collect();
+        let t = now();
+        assert_eq!(store.collect_garbage(t, GC_MAX_AGE_SECONDS, GC_MAX_VOLUME_BYTES), 0);
+        let one = std::fs::metadata(store.path(&ids[0])).unwrap().len();
+        assert_eq!(store.collect_garbage(t, GC_MAX_AGE_SECONDS, one * 2), 1);
+        assert_eq!(store.collect_garbage(t + GC_MAX_AGE_SECONDS + 1.0, GC_MAX_AGE_SECONDS, GC_MAX_VOLUME_BYTES), 2);
+    }
+}

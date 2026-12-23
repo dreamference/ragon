@@ -9,6 +9,7 @@ start in the mode, which is when `ragon-admin codex build` traces it after a bui
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -173,9 +174,15 @@ class CompatPrintSession:
         Args:
             process (subprocess.Popen[bytes]): The session.
         """
-        for sig in (signal.SIGTERM, signal.SIGKILL):
+        killpg = getattr(os, "killpg", None)
+        if killpg is None:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                process.kill()
+                process.wait(timeout=10)
+            return
+        for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
             try:
-                os.killpg(process.pid, sig)
+                killpg(process.pid, sig)
                 process.wait(timeout=10)
             except (ProcessLookupError, subprocess.TimeoutExpired):
                 continue

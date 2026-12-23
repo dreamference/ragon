@@ -105,6 +105,69 @@ pub struct Server {
     parent: u32,
 }
 
+#[cfg(unix)]
+fn parent_process_id() -> u32 {
+    std::os::unix::process::parent_id()
+}
+
+#[cfg(windows)]
+fn parent_process_id() -> u32 {
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        size: u32,
+        usage: u32,
+        process_id: u32,
+        default_heap_id: usize,
+        module_id: u32,
+        threads: u32,
+        parent_process_id: u32,
+        pri_class_base: i32,
+        flags: u32,
+        exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(object: isize) -> i32;
+    }
+
+    let self_pid = std::process::id();
+    // SAFETY: Toolhelp32 snapshot of current processes; closed before return.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == 0 || snap == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let mut entry: ProcessEntry32W = unsafe { std::mem::zeroed() };
+    entry.size = std::mem::size_of::<ProcessEntry32W>() as u32;
+    let mut parent = 0;
+    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+        loop {
+            if entry.process_id == self_pid {
+                parent = entry.parent_process_id;
+                break;
+            }
+            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe {
+        CloseHandle(snap);
+    }
+    parent
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn parent_process_id() -> u32 {
+    0
+}
+
 impl Server {
     pub fn new() -> Server {
         Server {
@@ -113,7 +176,7 @@ impl Server {
             embedder_error: None,
             settings: Settings::load(),
             pdf: crate::pdf_search::PdfSearch::default(),
-            parent: std::os::unix::process::parent_id(),
+            parent: parent_process_id(),
         }
     }
 

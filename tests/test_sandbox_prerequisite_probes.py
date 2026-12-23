@@ -16,7 +16,9 @@ from dreamference.vllm_server import SandboxPrerequisite, sandbox_prerequisite
 
 def test_a_profile_that_cannot_be_read_is_skipped_and_the_rest_still_count(machine):  # noqa: F811
     (machine["profiles"] / "abstractions").mkdir()
-    (machine["profiles"] / "local-bwrap").write_text("profile /usr/bin/bwrap {\n}\n")
+    (machine["profiles"] / "local-bwrap").write_text(
+        "profile /usr/bin/bwrap {\n}\n", encoding="utf-8"
+    )
     assert SandboxPrerequisite.profiles_attaching("/usr/bin/bwrap") == [
         str(machine["profiles"] / "local-bwrap")
     ]
@@ -35,7 +37,7 @@ def test_a_closed_input_is_not_now_and_nothing_runs_as_root(machine, monkeypatch
 @pytest.mark.parametrize(("value", "restricted"), [("1\n", True), ("0\n", False)])
 def test_the_restriction_is_read_from_the_kernels_setting(tmp_path, monkeypatch, value, restricted):
     sysctl = tmp_path / "apparmor_restrict_unprivileged_userns"
-    sysctl.write_text(value)
+    sysctl.write_text(value, encoding="utf-8")
     monkeypatch.setattr(sandbox_prerequisite, "USERNS_SYSCTL", str(sysctl))
     assert SandboxPrerequisite._userns_restricted() is restricted
 

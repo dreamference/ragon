@@ -399,8 +399,10 @@ fn the_cli_writes_the_files_and_exits_zero() {
     assert_eq!(ragon_profile::cli::run(&args), 0);
     let runs: Vec<_> = std::fs::read_dir(out.join("runs")).unwrap().collect();
     assert_eq!(runs.len(), 1);
+    // An unknown shape is refused before anything is probed. (fanout-32 is a real shape now: with
+    // the default URL it would run against whatever listens on the node's port 8000.)
     assert_eq!(
-        ragon_profile::cli::run(&["run".into(), "fanout-32".into()]),
+        ragon_profile::cli::run(&["run".into(), "fanout-33".into()]),
         1
     );
 }

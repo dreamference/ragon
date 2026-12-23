@@ -8,6 +8,7 @@ are small ones written here, shaped as the served model's.
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import textwrap
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
+from conftest import write_python_standin
 
 from dreamference.hardware.adapter_train_generate import WHOLE_SUITE, AdapterTrainGenerate
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
@@ -38,6 +40,16 @@ FAKE_RAGON = textwrap.dedent("""\
     args = sys.argv[1:]
     if args[0] == "sandbox":
         command = args[args.index("--") + 1:]
+        if os.name == "nt":
+            import shutil, subprocess
+            exe = shutil.which(command[0]) or command[0]
+            if command[0] == "bash" and not shutil.which("bash"):
+                git_exe = shutil.which("git")
+                if git_exe:
+                    cand = os.path.join(os.path.dirname(os.path.dirname(git_exe)), "bin", "bash.exe")
+                    if os.path.isfile(cand):
+                        exe = cand
+            raise SystemExit(subprocess.call([exe, *command[1:]]))
         os.execvp(command[0], command)
     calls = os.environ["FAKE_RAGON_CALLS"]
     with open(calls, "a") as log:
@@ -56,7 +68,7 @@ FAKE_RAGON = textwrap.dedent("""\
     if body:
         with open(os.path.join(cwd, "calc.py"), "w") as handle:
             handle.write(f"def add(a, b):\\n    return {{body}}\\n")
-    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ["HOME"], ".ragon")
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), ".ragon")
     now = datetime.datetime.now()
     folder = os.path.join(home, "sessions", now.strftime("%Y/%m/%d"))
     os.makedirs(folder, exist_ok=True)
@@ -114,7 +126,7 @@ def git(cwd: Path, *args: str) -> str:
 def commit(repo: Path, message: str, files: dict[str, str]) -> str:
     for name, text in files.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_text(text)
+        (repo / name).write_text(text, encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", message)
     return git(repo, "rev-parse", "HEAD")
@@ -169,13 +181,11 @@ def setup(tmp_path, monkeypatch):
     docs = commit(
         repo, "Docs", {"README.md": "calc\n", "tests/test_other.py": OTHER_TEST + "# docs\n"}
     )
-    fake = tmp_path / "fake-ragon"
-    fake.write_text(FAKE_RAGON.format(python=sys.executable))
-    fake.chmod(0o755)
+    fake = write_python_standin(tmp_path, "fake-ragon", FAKE_RAGON.format(python=sys.executable))
     calls = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_RAGON_CALLS", str(calls))
     template = tmp_path / "chat_template.jinja"
-    template.write_text(TEMPLATE)
+    template.write_text(TEMPLATE, encoding="utf-8")
     tasks = {
         "fix": {
             "commit": fix,
@@ -204,7 +214,7 @@ def setup(tmp_path, monkeypatch):
 def stage(setup, train, holdout=(), **kwargs) -> AdapterTrainGenerate:
     options = {
         "ragon_bin": setup["fake"],
-        "test_cmd": f"{sys.executable} {{test}}",
+        "test_cmd": f"{shlex.quote(Path(sys.executable).as_posix())} {{test}}",
         "min_gradable": 1,
         "settings": NightShiftSettings({}),
         "chat_template": setup["template"],
@@ -216,11 +226,15 @@ def stage(setup, train, holdout=(), **kwargs) -> AdapterTrainGenerate:
 
 def calls(setup) -> list[dict]:
     path = setup["calls"]
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    return (
+        [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        if path.exists()
+        else []
+    )
 
 
 def lines(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 def test_detection_finds_fail_to_pass_and_the_touched_suite(setup):
@@ -256,7 +270,7 @@ def test_best_of_two_grades_on_fail_to_pass_and_renders_the_passing_rollout(setu
     state = json.loads(
         (
             setup["out"] / "generate/state" / f"{setup['tasks']['fix']['commit'][:12]}.json"
-        ).read_text()
+        ).read_text(encoding="utf-8")
     )
     assert state["attempts"]["1"]["passed"] is False
     assert state["attempts"]["1"]["grades"]["tests/test_add.py"] is False
@@ -281,7 +295,7 @@ def test_best_of_two_grades_on_fail_to_pass_and_renders_the_passing_rollout(setu
     assert text.startswith(
         "<|im_start|>system\nYou are ragon.\n\nSandbox: workspace-write.<|im_end|>"
     )
-    source = json.loads((setup["out"] / "source.json").read_text())
+    source = json.loads((setup["out"] / "source.json").read_text(encoding="utf-8"))
     assert source["k"] == 2
     assert source["counts"]["train"] == 1
     assert source["counts"]["gradable"] == {"train": 1, "holdout": 0}
@@ -300,7 +314,7 @@ def test_no_passing_attempt_means_no_training_record(setup, monkeypatch):
     monkeypatch.setenv("FAKE_PLAN", "bad,none")
     stage(setup, [setup["tasks"]["fix"]]).run()
     assert lines(setup["out"] / "train.jsonl") == []
-    report = json.loads((setup["out"] / "generate/report.json").read_text())
+    report = json.loads((setup["out"] / "generate/report.json").read_text(encoding="utf-8"))
     assert report["dropped"] == [
         {
             "task": setup["tasks"]["fix"]["commit"][:12],
@@ -327,7 +341,7 @@ def test_too_few_gradable_tasks_are_refused_before_any_attempt(setup):
     assert result["status"] == "refused"
     assert "1 gradable training tasks" in result["reason"]
     assert calls(setup) == []
-    report = json.loads((setup["out"] / "generate/report.json").read_text())
+    report = json.loads((setup["out"] / "generate/report.json").read_text(encoding="utf-8"))
     assert report["dropped"][0]["task"] == setup["tasks"]["docs"]["commit"][:12]
     assert not (setup["out"] / "train.jsonl").exists()
 
@@ -358,7 +372,9 @@ def test_a_window_closing_mid_attempt_stops_and_the_next_run_redoes_the_attempt(
     assert first.detect_all()
     result = stage(setup, [fix], until=time.time() + 5).run()
     assert result["status"] == "stopped"
-    state = json.loads((setup["out"] / "generate/state" / f"{fix['commit'][:12]}.json").read_text())
+    state = json.loads(
+        (setup["out"] / "generate/state" / f"{fix['commit'][:12]}.json").read_text(encoding="utf-8")
+    )
     assert state["detect"]["fail_to_pass"] == ["tests/test_add.py"]
     assert state.get("attempts", {}) == {}
     assert not (setup["out"] / "train.jsonl").exists()
@@ -551,7 +567,7 @@ def test_rollout_messages_mirror_the_servers_request_conversion(tmp_path):
         },
         {"type": "response_item", "payload": {"type": "web_search_call"}},
     ]
-    rollout.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    rollout.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
     messages, arguments = AdapterTrainGenerate.rollout_messages(rollout)
     assert arguments == {"enable_thinking": False}
     assert messages == [
@@ -567,7 +583,10 @@ def test_rollout_messages_mirror_the_servers_request_conversion(tmp_path):
         {"role": "tool", "tool_call_id": "a", "content": "ok"},
     ]
     rollout.write_text(
-        rollout.read_text() + json.dumps({"type": "compacted", "payload": {}}) + "\n"
+        rollout.read_text(encoding="utf-8")
+        + json.dumps({"type": "compacted", "payload": {}})
+        + "\n",
+        encoding="utf-8",
     )
     with pytest.raises(ValueError, match="compacted"):
         AdapterTrainGenerate.rollout_messages(rollout)
@@ -587,7 +606,7 @@ def test_adapter_train_generate_rollout_messages_skips_lines_that_are_not_json(t
         )
         + "\n",
     ]
-    rollout.write_text("".join(lines))
+    rollout.write_text("".join(lines), encoding="utf-8")
     messages, arguments = AdapterTrainGenerate.rollout_messages(rollout)
     assert arguments == {}
     assert messages == [
@@ -633,13 +652,13 @@ def test_snapshot_dir_returns_the_revision_when_named(tmp_path, monkeypatch):
     snapshots = cache_dir / "models--minima-ai--mnma_qwen3.8_27b_nvfp4" / "snapshots"
     pinned = snapshots / revision
     pinned.mkdir(parents=True)
-    (pinned / "chat_template.jinja").write_text("template")
-    (pinned / "tokenizer.json").write_text("{}")
+    (pinned / "chat_template.jinja").write_text("template", encoding="utf-8")
+    (pinned / "tokenizer.json").write_text("{}", encoding="utf-8")
 
     # Also create a different snapshot that is incomplete (no tokenizer) to verify it is skipped.
     other = snapshots / "other-revision"
     other.mkdir()
-    (other / "chat_template.jinja").write_text("template")
+    (other / "chat_template.jinja").write_text("template", encoding="utf-8")
     # tokenizer.json intentionally absent
 
     result = AdapterTrainGenerate.snapshot_dir(model_key)
@@ -657,8 +676,8 @@ def test_snapshot_dir_without_revision_globs_the_cache(tmp_path, monkeypatch):
     snapshots = cache_dir / f"models--{repo_id.replace('/', '--')}" / "snapshots"
     good = snapshots / "abc123"
     good.mkdir(parents=True)
-    (good / "chat_template.jinja").write_text("template")
-    (good / "tokenizer.json").write_text("{}")
+    (good / "chat_template.jinja").write_text("template", encoding="utf-8")
+    (good / "tokenizer.json").write_text("{}", encoding="utf-8")
     result = AdapterTrainGenerate.snapshot_dir(model_key)
     assert result == good
 
@@ -674,7 +693,7 @@ def test_snapshot_dir_raises_when_no_complete_snapshot(tmp_path, monkeypatch):
     pinned = snapshots / revision
     pinned.mkdir(parents=True)
     # Only one of the two marker files: incomplete
-    (pinned / "chat_template.jinja").write_text("template")
+    (pinned / "chat_template.jinja").write_text("template", encoding="utf-8")
 
     with pytest.raises(FileNotFoundError, match="snapshot is not in"):
         AdapterTrainGenerate.snapshot_dir(model_key)
@@ -707,9 +726,9 @@ def test_served_assets_patches_the_served_snapshot_template_and_hashes_both(tmp_
     template_text = "unpatched"
     for anchor, _replacement in patches:
         template_text += "\n" + anchor
-    (pinned / "chat_template.jinja").write_text(template_text)
+    (pinned / "chat_template.jinja").write_text(template_text, encoding="utf-8")
     tokenizer = pinned / "tokenizer.json"
-    tokenizer.write_text("{}")
+    tokenizer.write_text("{}", encoding="utf-8")
 
     generate = AdapterTrainGenerate(
         tmp_path / "repo",
@@ -735,9 +754,9 @@ def test_served_assets_with_named_template_and_tokenizer_skips_the_patches(tmp_p
     from hashlib import sha256
 
     template = tmp_path / "template.jinja"
-    template.write_text("named template")
+    template.write_text("named template", encoding="utf-8")
     tokenizer = tmp_path / "tokenizer.json"
-    tokenizer.write_text("{}")
+    tokenizer.write_text("{}", encoding="utf-8")
     generate = AdapterTrainGenerate(
         tmp_path / "repo",
         tmp_path / "out",
@@ -778,8 +797,8 @@ def test_adapter_train_generate_served_assets_raises_when_a_patch_no_longer_appl
         / revision
     )
     pinned.mkdir(parents=True)
-    (pinned / "chat_template.jinja").write_text("template without the anchor")
-    (pinned / "tokenizer.json").write_text("{}")
+    (pinned / "chat_template.jinja").write_text("template without the anchor", encoding="utf-8")
+    (pinned / "tokenizer.json").write_text("{}", encoding="utf-8")
     generate = AdapterTrainGenerate(
         tmp_path / "repo",
         tmp_path / "out",
@@ -825,8 +844,10 @@ RENDER_MESSAGES: Final[list[dict[str, object]]] = [
 def test_adapter_train_generate_render_masks_each_assistant_turns_tokens(tmp_path):
     """Render tokenizes the growing conversation, masking every assistant stretch's tokens."""
     template = tmp_path / "chat_template.jinja"
-    template.write_text(TEMPLATE)
-    result = AdapterTrainGenerate.render(RENDER_MESSAGES, template.read_text(), _ByteTokenizer())
+    template.write_text(TEMPLATE, encoding="utf-8")
+    result = AdapterTrainGenerate.render(
+        RENDER_MESSAGES, template.read_text(encoding="utf-8"), _ByteTokenizer()
+    )
     full = AdapterTrainGenerate.render_text(RENDER_MESSAGES, TEMPLATE, False, {})
     assert result["text"] == full
     assert result["tokens"] == len(full)
@@ -1042,10 +1063,10 @@ def test_adapter_train_generate_find_rollout_falls_back_to_an_older_day(
     found_day = sessions / "2026" / "11" / "27"
     found_day.mkdir(parents=True)
     found = found_day / "rollout-2026-11-27T00-00-00-abcd1234.jsonl"
-    found.write_text('{"type": "response_item", "payload": {}}\n')
+    found.write_text('{"type": "response_item", "payload": {}}\n', encoding="utf-8")
     other = sessions / "2026" / "11" / "01"
     other.mkdir(parents=True)
-    (other / "rollout-2026-11-01T00-00-00-abcd1234.jsonl").write_text("{}\n")
+    (other / "rollout-2026-11-01T00-00-00-abcd1234.jsonl").write_text("{}\n", encoding="utf-8")
 
     class FrozenDatetime(datetime):
         """A datetime pinned to one day so both recent folders miss the rollout."""

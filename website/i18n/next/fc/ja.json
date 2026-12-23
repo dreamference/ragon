@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "このチップ世代（{chip}）ではまだ Ragon の動作検証が完了していません。当面はノードのクライアントとして Ragon を利用できます。",
   "fc.next_node": "install.sh --role node でノードをインストールしてください（Windows では install.ps1 -Role node）。",
   "fc.next_client": "install.sh（Windows では install.ps1）でクライアントをインストールし、ネットワーク上のノードに接続してください。",
-  "fc.next_free_disk": "ノードをインストールする前に、ディスク空き容量をあと約 {disk_short_gb} GB 確保してください。"
+  "fc.next_free_disk": "ノードをインストールする前に、ディスク空き容量をあと約 {disk_short_gb} GB 確保してください。",
+  "fc.cmd.install_note": "これらのコマンドはマシンを確認するだけで、何もインストールしません。インストールにはインストールページのコマンドを使います:"
 }

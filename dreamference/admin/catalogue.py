@@ -33,6 +33,7 @@ PORT_RANGE: Final[tuple[int, int]] = (1024, TCP_PORT_MAX)
 _READ: Final[str] = "read"
 _DANGER: Final[str] = "danger"
 _FLEET_KIND: Final[str] = "action:fleet"
+_MINT_ACTIONS_FIELD: Final[tuple[str, str]] = ("admin.key.mint", "actions")
 _SAFE_KIND: Final[str] = "action:safe"
 _UPLOAD_FIELDS: Final[frozenset[str]] = frozenset({"name", "type", "size", "data"})
 _UPLOAD_PARTS: Final[int] = 3
@@ -511,6 +512,8 @@ def _vet_fields(
             if optional or kind == _BOOL:
                 continue
             raise AdminRefusalError(f"`{owner}`: `{key}` is missing")
+        if (owner, key) == _MINT_ACTIONS_FIELD and given.get("scope") is None:
+            kind = "list:action:safe"
         why = _why(kind, given[key], given, context)
         if why:
             raise AdminRefusalError(f"`{owner}`: `{key}` is {why}")

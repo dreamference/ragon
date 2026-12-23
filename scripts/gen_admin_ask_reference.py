@@ -1,0 +1,399 @@
+"""Generates ragon-rs/web/admin-reference.json, the installed reference of the Ask Ragon box (Admin spec §18.2).
+
+It joins three sources, none typed by hand for the box:
+
+- the real `ragon-admin` argument parser (every command path, its help and options);
+- the Admin action catalogue, `adminActions` in ragon-rs/web/policy.json (risk, `when` rules, inputs, flags);
+- the page registrations, desktop/ui/src/admin/ask/pages.generated.json, which the UI test
+  `src/admin/ask/registrations.test.ts` writes from the pages' own `askAnchor` calls and presented actions;
+- the official Admin REST API registry, ragon-rs/web/admin-rest.json: each action's named operation (the only
+  route a confirmed action runs through), its scope and the object a destructive call confirms.
+
+The web crate includes the file (the node's answer path) and the UI imports it (links and review cards).
+Rerun after a CLI, catalogue or page change and commit the result; tests/test_admin_ask_reference.py fails when
+the committed file is stale or a command path, action or page control is missing from it.
+
+It also publishes the reference's ids, tests/data/ask_conformance/reference_ids.json: every page, control and
+action id in reference order, nothing else. The Ask conformance cases name controls symbolically and its
+bindings.json maps each name to one of these ids; the same test fails when the published ids are stale.
+
+    (cd desktop/ui && npx vitest run src/admin/ask -u)   # only after a page change
+    .venv/bin/python scripts/gen_admin_ask_reference.py
+"""
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+from typing import Any, Final
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+ROOT: Final[pathlib.Path] = pathlib.Path(__file__).resolve().parent.parent
+OUTPUT: Final[pathlib.Path] = ROOT / "ragon-rs" / "web" / "admin-reference.json"
+POLICY: Final[pathlib.Path] = ROOT / "ragon-rs" / "web" / "policy.json"
+PAGES: Final[pathlib.Path] = (
+    ROOT / "desktop" / "ui" / "src" / "admin" / "ask" / "pages.generated.json"
+)
+AREAS: Final[pathlib.Path] = ROOT / "desktop" / "ui" / "src" / "admin" / "english.ts"
+REGISTRY: Final[pathlib.Path] = ROOT / "ragon-rs" / "web" / "admin-rest.json"
+IDS: Final[pathlib.Path] = ROOT / "tests" / "data" / "ask_conformance" / "reference_ids.json"
+
+VERSION: Final[int] = 2
+API_PREFIX: Final[str] = "/api/admin/v1"
+READ: Final[str] = "read"
+DANGER: Final[str] = "danger"
+# The registry's destructive flag and confirmation target (registry.rs `destructive`, `target_field`) for the
+# operations whose catalogue risk does not say it, as the registry boundary change records them. Used only while
+# admin-rest.json lacks the two keys; tests/test_admin_ask_reference.py fails if the registry, once it carries
+# them, disagrees.
+REGISTRY_PENDING: Final[dict[str, dict[str, Any]]] = {
+    "server.remove": {"destructive": True},
+    "clear.tensorize-cache": {"destructive": True},
+    "node.balancer.remove": {"destructive": True, "targetField": "name"},
+    "node.user.invite-revoke": {"destructive": True, "targetField": "invite"},
+    "node.group.remove": {"destructive": True, "targetField": "group"},
+    "chat.group.member-remove": {"destructive": True, "targetField": "group"},
+    "adapter.remove": {"destructive": True, "targetField": "name"},
+    "admin.key.revoke": {"destructive": True, "targetField": "key"},
+    "storage.clean": {"destructive": True, "targetField": "node"},
+    "cert.revoke": {"destructive": True, "targetField": "cert"},
+    "node.primary": {"targetField": "primaryId"},
+    "node.migrate": {"targetField": "secondary"},
+    "signal.remove": {"targetField": "name"},
+    "swe-bench.clean": {"targetField": "run"},
+}
+# Page-supported undo (spec section 18.2): an action, and the verb of the action on the same object that changes
+# it back. An undo exists only where the catalogue has that action and a page presents it; none is invented.
+UNDO_VERBS: Final[tuple[tuple[str, str], ...]] = (
+    ("on", "off"),
+    ("off", "on"),
+    ("start", "stop"),
+    ("stop", "start"),
+    ("enable", "disable"),
+    ("disable", "enable"),
+    ("drain", "undrain"),
+    ("undrain", "drain"),
+    ("add", "remove"),
+    ("remove", "add"),
+    ("promote", "demote"),
+    ("demote", "promote"),
+    ("remove", "restore"),
+)
+# The kinds whose value the box never carries: the page's masked control or file picker collects them.
+PAGE_ONLY_KINDS: Final[tuple[str, ...]] = ("secret", "upload:")
+# The input kinds that name the object a typed confirmation must repeat, in order of preference.
+OBJECT_KINDS: Final[tuple[str, ...]] = ("pick:", "username", "name", "nodeId", "hostname")
+ACCOUNTS_PREFIXES: Final[tuple[str, ...]] = ("node.user.", "node.group.")
+_AREA_ENTRY: Final[re.Pattern[str]] = re.compile(r'([a-z]+): "([^"]+)"')
+
+COMMENT: Final[str] = (
+    "Generated by scripts/gen_admin_ask_reference.py from the ragon-admin parser, policy.json adminActions and "
+    "desktop/ui/src/admin/ask/pages.generated.json; do not edit. The Ask Ragon box (Admin spec section 18) "
+    "explains, links and proposes only what this file names; the trusted page resolves every id against its "
+    "live controls and runs a confirmed action through the ordinary Admin route. Ids: an action is its "
+    "adminActions key, a page is an areas key of english.ts, a control is the action id, <action>.<field>, "
+    "fact.<page>.<name> or <page>.<name>; the DOM carries them as data-ask-page and data-ask-id."
+)
+FLEET_PREFIX: Final = "fleet."
+MANUAL_ROOT: Final = "manual"
+CATALOGUE_BINDING: Final = "catalogue"
+
+
+def _subparsers(parser: argparse.ArgumentParser) -> list[argparse._SubParsersAction]:
+    return [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+
+
+def _options(parser: argparse.ArgumentParser) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for action in parser._actions:
+        if isinstance(action, (argparse._HelpAction, argparse._SubParsersAction)):
+            continue
+        if action.help == argparse.SUPPRESS:
+            continue
+        row: dict[str, Any] = {
+            "name": ", ".join(action.option_strings) or action.dest,
+            "dest": action.dest,
+            "help": " ".join((action.help or "").split()),
+        }
+        if action.choices and not isinstance(action.choices, dict):
+            row["choices"] = [str(choice) for choice in action.choices]
+        rows.append(row)
+    return rows
+
+
+def command_paths(parser: argparse.ArgumentParser | None = None) -> list[dict[str, Any]]:
+    """Every visible `ragon-admin` command path with its help, aliases and options.
+
+    Args:
+        parser: The parser to walk; the real `ragon-admin` parser when None.
+
+    Returns:
+        One entry per command path, in the parser's order.
+    """
+    out: list[dict[str, Any]] = []
+
+    def walk(current: argparse.ArgumentParser, path: list[str]) -> None:
+        for group in _subparsers(current):
+            helps = {a.dest: a.help for a in group._choices_actions}
+            seen: set[int] = set()
+            for name, sub in group.choices.items():
+                if id(sub) in seen or helps.get(name) == argparse.SUPPRESS:
+                    continue
+                seen.add(id(sub))
+                full = [*path, name]
+                entry: dict[str, Any] = {
+                    "path": " ".join(full),
+                    "help": " ".join((helps.get(name) or "").split()),
+                    "options": _options(sub),
+                }
+                aliases = [n for n, p in group.choices.items() if p is sub and n != name]
+                if aliases:
+                    entry["aliases"] = aliases
+                out.append(entry)
+                walk(sub, full)
+
+    walk(parser or DreamferenceCLIController.build_parser(), [])
+    return out
+
+
+def _input(kind: object) -> dict[str, Any]:
+    if isinstance(kind, list):
+        return {"kind": "one", "values": kind, "optional": False, "pageOnly": False}
+    text = str(kind)
+    optional = text.endswith("?")
+    base = text.removesuffix("?")
+    return {"kind": base, "optional": optional, "pageOnly": base.startswith(PAGE_ONLY_KINDS)}
+
+
+def _typed_object(inputs: dict[str, Any]) -> str:
+    for prefix in OBJECT_KINDS:
+        for field, kind in inputs.items():
+            if isinstance(kind, str) and not kind.endswith("?") and kind.startswith(prefix):
+                return field
+    return "node"
+
+
+def _danger_reachable(entry: dict[str, Any]) -> bool:
+    return entry["risk"] == DANGER or any(
+        rule.get("risk") == DANGER for rule in entry.get("when", [])
+    )
+
+
+def _registry_fact(operation: dict[str, Any], key: str) -> object:
+    if key in operation:
+        return operation[key]
+    return REGISTRY_PENDING.get(operation["id"], {}).get(key)
+
+
+def _destructive(entry: dict[str, Any], operation: dict[str, Any] | None) -> bool:
+    """Destructive: danger, or flagged by the registry although the catalogue classifies it below danger."""
+    return entry["risk"] == DANGER or bool(operation and _registry_fact(operation, "destructive"))
+
+
+def _confirm(entry: dict[str, Any], operation: dict[str, Any] | None) -> dict[str, Any]:
+    """The page's own confirmation for an action.
+
+    ActionForm's `Confirmation`, and for every destructive action the typed confirmation of the affected
+    object (the node's name for a whole-node action), which the administrator types in the trusted page and
+    the API checks as `confirm: {action, nodeId, target}`.
+    """
+    if entry["risk"] == READ and not entry.get("when"):
+        return {"kind": "none"}
+    destructive = _destructive(entry, operation)
+    confirm: dict[str, Any] = {
+        "kind": "typed" if destructive else "click",
+        "effect": "page",
+        "cancel": True,
+        "destructive": destructive,
+    }
+    if destructive or _danger_reachable(entry):
+        target = (operation and _registry_fact(operation, "targetField")) or _typed_object(
+            entry["inputs"]
+        )
+        confirm["typed"] = {
+            "accountsOn": "stepUpPassword",
+            "accountsOff": "nodeName",
+            "object": target,
+        }
+        if not destructive:
+            confirm["typedWhen"] = [
+                rule for rule in entry.get("when", []) if rule.get("risk") == DANGER
+            ]
+    return confirm
+
+
+def _route(operation: dict[str, Any]) -> dict[str, Any]:
+    """The named operation of the official Admin REST API that runs the action."""
+    return {
+        "operationId": operation["id"],
+        "method": operation["method"],
+        "path": API_PREFIX + operation["path"],
+        "scope": operation.get("scope"),
+        "authority": operation["authority"],
+    }
+
+
+def _undo(
+    action: str, entry: dict[str, Any], policy: dict[str, Any], controls_of: dict[str, list[str]]
+) -> dict[str, Any] | None:
+    """The page's own way back, carrying the object over: the inverse action when a page presents it."""
+    stem, _, verb = action.rpartition(".")
+    for done, back in UNDO_VERBS:
+        inverse = f"{stem}.{back}"
+        if verb == done and inverse in policy and controls_of.get(inverse):
+            carried = sorted(set(entry["inputs"]) & set(policy[inverse]["inputs"]))
+            return {"action": inverse, "carries": carried, "controls": sorted(controls_of[inverse])}
+    return None
+
+
+# Actions of the group's membership that run on the primary whichever node the page has selected; the node
+# they act on is their `name` input (removing a node unpairs it on both sides from the primary).
+PRIMARY_ACTIONS: Final[frozenset[str]] = frozenset({"node.remove"})
+
+
+def _scope(action: str) -> str:
+    if action.startswith(ACCOUNTS_PREFIXES) or action in PRIMARY_ACTIONS:
+        return "primary"
+    return "fleet" if action.startswith(FLEET_PREFIX) else "node"
+
+
+def _cli_help(entry: dict[str, Any] | None) -> dict[str, str]:
+    if entry is None:
+        return {}
+    helps: dict[str, str] = {}
+    for option in entry["options"]:
+        helps.setdefault(option["dest"], option["help"])
+    return helps
+
+
+def _field_help(field: str, helps: dict[str, str]) -> str:
+    snake = re.sub(r"(?<!^)(?=[A-Z])", "_", field).lower()
+    return helps.get(field) or helps.get(snake) or helps.get(field.replace("-", "_")) or ""
+
+
+def _not_proposable(entry: dict[str, Any], controls: list[str]) -> str | None:
+    if entry["risk"] == READ and not entry.get("when"):
+        return "read-only: the box explains or links, there is nothing to confirm"
+    if entry.get("planned"):
+        return f"planned: {entry['planned']}"
+    if entry.get("root") == MANUAL_ROOT:
+        return "needs a manual root step on the host"
+    if not controls:
+        return "no mounted page presents this action: explain the command, no link and no proposal"
+    return None
+
+
+def generate() -> str:
+    """Returns the reference as it is now, as the committed file's text."""
+    policy = json.loads(POLICY.read_text(encoding="utf-8"))["adminActions"]
+    registrations = json.loads(PAGES.read_text(encoding="utf-8"))
+    areas_text = AREAS.read_text(encoding="utf-8")
+    areas_body = (
+        areas_text.split("export const areas = localized({", 1)[1].split("});", 1)[0]
+        if "export const areas = localized({" in areas_text
+        else areas_text.split("export const areas = {", 1)[1].split("};", 1)[0]
+    )
+    areas = dict(_AREA_ENTRY.findall(areas_body))
+    commands = command_paths()
+    operations = {
+        operation["id"]: operation
+        for operation in json.loads(REGISTRY.read_text(encoding="utf-8"))
+        if operation["binding"] == CATALOGUE_BINDING
+    }
+    by_path = {entry["path"]: entry for entry in commands}
+
+    controls_of: dict[str, list[str]] = {}
+    for item in registrations:
+        if item.get("action"):
+            controls_of.setdefault(item["action"], []).append(f"{item['page']}/{item['id']}")
+
+    actions = []
+    for action, entry in policy["actions"].items():
+        cli_path = action.replace(".", " ")
+        helps = _cli_help(by_path.get(cli_path))
+        controls = sorted(controls_of.get(action, []))
+        operation = operations.get(action)
+        reason = _not_proposable(entry, controls)
+        if operation is None and reason is None:
+            reason = "no named operation in the Admin REST API"
+        row: dict[str, Any] = {
+            "id": action,
+            "cli": f"ragon-admin {cli_path}" if cli_path in by_path else None,
+            "help": by_path[cli_path]["help"] if cli_path in by_path else "",
+            "route": _route(operation) if operation else None,
+            "risk": entry["risk"],
+            "when": entry.get("when", []),
+            "inputs": {
+                field: {
+                    **_input(kind),
+                    "help": _field_help(field, helps),
+                    "helpKey": f"{action}.{field}",
+                }
+                for field, kind in entry["inputs"].items()
+            },
+            "scope": _scope(action),
+            "flags": {
+                name: entry[name]
+                for name in ("long", "cuts", "network", "root", "fleet", "noKey", "inherit")
+                if name in entry
+            },
+            "pages": sorted({control.split("/", 1)[0] for control in controls}),
+            "controls": controls,
+            "confirm": _confirm(entry, operation),
+            "undo": _undo(action, entry, policy["actions"], controls_of),
+            "proposable": reason is None,
+            "helpKey": action,
+        }
+        for name in ("oneOf", "atMostOne", "planned"):
+            if name in entry:
+                row[name] = entry[name]
+        if reason is not None:
+            row["notProposable"] = reason
+        actions.append(row)
+
+    cli = []
+    for entry in commands:
+        dotted = entry["path"].replace(" ", ".")
+        row = {**entry, "action": dotted if dotted in policy["actions"] else None}
+        if entry["path"] in policy["noPage"]:
+            row["noPage"] = policy["noPage"][entry["path"]]
+        cli.append(row)
+
+    reference = {
+        "comment": COMMENT,
+        "version": VERSION,
+        "pages": [{"id": page, "label": label} for page, label in areas.items()],
+        "controls": registrations,
+        "actions": actions,
+        "cli": cli,
+        "noPage": policy["noPage"],
+    }
+    return json.dumps(reference, indent=1, ensure_ascii=False) + "\n"
+
+
+def reference_ids(reference: str) -> str:
+    """Returns the published ids of a generated reference's text: pages, controls and actions, in its order."""
+    found = json.loads(reference)
+    ids = {
+        "source": f"ragon-rs/web/admin-reference.json version {found['version']}: ids only, "
+        "written by scripts/gen_admin_ask_reference.py",
+        **{kind: [item["id"] for item in found[kind]] for kind in ("pages", "controls", "actions")},
+    }
+    return json.dumps(ids, indent=1, ensure_ascii=False) + "\n"
+
+
+def main() -> None:
+    """Writes the generated reference and its published ids."""
+    reference = generate()
+    OUTPUT.write_text(reference, encoding="utf-8")
+    IDS.write_text(reference_ids(reference), encoding="utf-8")
+    for path in (OUTPUT, IDS):
+        sys.stdout.write(f"✅ wrote {path.relative_to(ROOT)}\n")
+
+
+if __name__ == "__main__":
+    main()

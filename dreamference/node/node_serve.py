@@ -19,7 +19,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
@@ -31,6 +31,7 @@ from dreamference.node.node_pairing import (
 )
 
 WINDOWS: Final[str] = "win32"
+WINDOWS_OS: Final[str] = "nt"
 
 # A paired sender's copy of one signed adapter (RAGON_ADAPTERS §6.4), after the model.
 RECEIVE_OPERATION: Final[str] = "adapter-receive"
@@ -67,6 +68,8 @@ MONITOR_STATUS_MAX_ARGUMENTS: Final[int] = 1
 SET_MODEL_OPERATION: Final[str] = "set-model"
 UNPAIR_OPERATION: Final[str] = "unpair"
 WIPE_OPERATION: Final[str] = "wipe"
+MODEL_SYNC_VERSION: Final[str] = "model-sync-version"
+MODEL_SYNC_RECEIVE: Final[str] = "model-sync-v2"
 MODEL_RECEIVE_OPERATION: Final[str] = "model-receive"
 MODEL_RECEIVE_ARGUMENTS: Final[int] = 2  # <key> <size>
 JOB_SUBMIT: Final[str] = "job-submit"
@@ -132,7 +135,7 @@ class NodeServe:
         Args:
             handle: An open file; the lock lasts until it is closed.
         """
-        if sys.platform == WINDOWS:
+        if sys.platform == WINDOWS or os.name == WINDOWS_OS:
             import msvcrt
 
             handle.seek(0)
@@ -289,11 +292,11 @@ class NodeServe:
         token = secrets.token_hex(24)
         path = cls.wipe_tokens()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        existing = path.read_text().splitlines() if path.is_file() else []
+        existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
         kept = [entry for entry in existing if not entry.startswith(f"{tag} ")]
         kept.append(f"{tag} {hashlib.sha256(token.encode()).hexdigest()}")
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + "\n")
+        staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
         Path(staging).chmod(0o600)
         Path(staging).replace(path)
         return token
@@ -314,12 +317,12 @@ class NodeServe:
         if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
             return False
         wanted = hashlib.sha256(token.encode()).hexdigest()
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         match = [entry for entry in lines if entry.startswith(f"{tag} ")]
         if not match or not hmac.compare_digest(match[0].split(" ", 1)[1], wanted):
             return False
         if spend:
-            path.write_text("\n".join(e for e in lines if e not in match) + "\n")
+            path.write_text("\n".join(e for e in lines if e not in match) + "\n", encoding="utf-8")
         return True
 
     @classmethod
@@ -415,14 +418,8 @@ class NodeServe:
         Returns:
             int | None: The exit code, or None when this is not one of these operations.
         """
-        if (
-            operation == MODEL_RECEIVE_OPERATION
-            and len(arguments) == MODEL_RECEIVE_ARGUMENTS
-            and COUNT.fullmatch(arguments[1])
-        ):
-            from dreamference.node.node_model_sync import NodeModelSync
-
-            return NodeModelSync.receive(arguments[0], int(arguments[1]))
+        if operation in (MODEL_SYNC_VERSION, MODEL_SYNC_RECEIVE, MODEL_RECEIVE_OPERATION):
+            return cls._model_operation(operation, arguments)
         if operation == RECEIVE_OPERATION:
             from dreamference.node.node_adapter_sync import NodeAdapterSync
 
@@ -435,6 +432,23 @@ class NodeServe:
             operation == MONITOR_STATUS_OPERATION and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
         ):
             return cls.subsystem_operation(operation, arguments)
+        return None
+
+    @classmethod
+    def _model_operation(cls, operation: str, arguments: list[str]) -> int | None:
+        """Route only the model protocol's fixed request shapes."""
+        if operation in (MODEL_SYNC_VERSION, MODEL_SYNC_RECEIVE) and len(arguments) == 1:
+            from dreamference.node.node_model_sync import NodeModelSync
+
+            return NodeModelSync.native_receive(arguments[0], operation == MODEL_SYNC_VERSION)
+        if (
+            operation == MODEL_RECEIVE_OPERATION
+            and len(arguments) == MODEL_RECEIVE_ARGUMENTS
+            and COUNT.fullmatch(arguments[1])
+        ):
+            from dreamference.node.node_model_sync import NodeModelSync
+
+            return NodeModelSync.receive(arguments[0], int(arguments[1]))
         return None
 
     @classmethod
@@ -571,25 +585,51 @@ class NodeServe:
 
         NodeJob.prune()
         for record in NodeJob.records():
-            settled = NodeJob.reconcile(record["id"]) or record
-            listed = {
-                key: settled.get(key)
-                for key in (
-                    "id",
-                    "status",
-                    "command",
-                    "branch",
-                    "submitted",
-                    "finished",
-                    "exit_code",
-                    "note",
-                    "fetched",
-                    "out_files",
-                )
-            }
-            listed["prune_after"] = NodeJob.prune_after(settled)
-            _say(json.dumps(listed))
+            _say(json.dumps(cls.job_row(NodeJob.reconcile(record["id"]) or record)))
         return 0
+
+    @classmethod
+    def job_rows(cls) -> list[dict[str, Any]]:
+        """What `job-list` tells, read without pruning or writing anything.
+
+        A job past its keep is still listed, and a dead job is told as failed at the time of
+        asking; its record is left for the `job-list` verb to settle.
+
+        Returns:
+            List[Dict[str, Any]]: One row for each job, oldest first.
+        """
+        from dreamference.node.node_job import NodeJob
+
+        return [
+            cls.job_row(NodeJob.settle(record["id"])[0] or record) for record in NodeJob.records()
+        ]
+
+    @classmethod
+    def job_row(cls, record: dict[str, Any]) -> dict[str, Any]:
+        """Args: record: A job's record.
+
+        Returns:
+            Dict[str, Any]: The fields of it a sender is told.
+        """
+        from dreamference.node.node_job import NodeJob
+
+        listed = {
+            key: record.get(key)
+            for key in (
+                "id",
+                "status",
+                "command",
+                "branch",
+                "submitted",
+                "finished",
+                "exit_code",
+                "note",
+                "fetched",
+                "out_files",
+            )
+        }
+        listed["prune_after"] = NodeJob.prune_after(record)
+        return listed
 
     @classmethod
     def job_by_id(cls, operation: str, arguments: list[str]) -> int | None:

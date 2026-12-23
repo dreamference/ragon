@@ -62,12 +62,12 @@ use crate::state::Config;
 use crate::unit;
 use crate::unit::Instance;
 
-const USAGE: &str = "Usage: ragon signal setup [--name NAME] [--number +NUMBER [--voice]] [--port N] [--dry-run] | setup --refresh [--dry-run] | status [--name NAME] | start [--name NAME] | stop [--name NAME] | trust [--name NAME] | remove [--name NAME] [--dry-run] | unit [--name NAME] | delivery [messages|edit] [--name NAME] | migrate [--name NAME] [--account USER] [--port N] [--wait MINUTES] [--dry-run]";
+const USAGE: &str = "Usage: ragon signal setup [--name NAME] [--number +NUMBER [--voice]] [--port N] [--dry-run] | setup --refresh [--dry-run] | status [--name NAME] | start [--name NAME] | stop [--name NAME] | trust [--name NAME] | remove [--name NAME] [--dry-run] | unit [--name NAME] | delivery [messages|edit] [--name NAME] | group allow GROUP-ID [--label NAME] | group disallow GROUP-ID | group list | group member add|remove GROUP-ID USER-ID | migrate [--name NAME] [--account USER] [--port N] [--wait MINUTES] [--dry-run]";
 const BRIDGE_USAGE: &str = "       ragon-signal serve --state DIR [--runtime DIR]   (what the system unit runs; nobody types it)";
 
 /// The commands only the bridge's own account runs, through the `ragon-signal` binary.
 pub const BRIDGE_COMMANDS: &[&str] = &[
-    "serve", "init", "retool", "pair", "bind", "trust-owner", "account", "delivery-set", "account-bind", "account-unbind", "forget-cookie", "probe", "set-port", "credential",
+    "sidecar", "serve", "init", "retool", "pair", "bind", "trust-owner", "account", "delivery-set", "group-set", "account-bind", "account-unbind", "forget-cookie", "probe", "set-port", "credential",
 ];
 
 /// How `run` was reached.
@@ -152,6 +152,17 @@ impl Host {
             && Command::new("systemctl").args(["is-active", "--quiet", &instance.unit_name()]).status().map(|s| s.success()).unwrap_or(false)
     }
 
+    /// Whether the instance's unit stopped because Signal refused this device (exit 78, a
+    /// configuration hold: it is not restarted and is not a crash). A scratch root has no units.
+    pub fn unit_unlinked(&self, instance: &Instance) -> bool {
+        self.root == Path::new("/")
+            && Command::new("systemctl")
+                .args(["show", "--property=ExecMainStatus", "--value", &instance.unit_name()])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == unit::UNLINKED_EXIT.to_string())
+                .unwrap_or(false)
+    }
+
     /// The instance's public `status.json` (0644, no secret and no text, §7), while it runs.
     pub fn status_of(&self, instance: &Instance) -> Option<serde_json::Value> {
         serde_json::from_str(&std::fs::read_to_string(self.path(&instance.runtime_dir()).join("status.json")).ok()?).ok()
@@ -221,6 +232,7 @@ fn current_user() -> String {
 /// value and has none. Checked first, so a mistyped `remove --dry-runn` does not remove anything.
 fn unexpected_argument(command: &str, rest: &[String]) -> Option<String> {
     let (switches, valued): (&[&str], &[&str]) = match command {
+        "sidecar" => (&[], &["--state", "--port"]),
         "serve" => (&[], &["--state", "--runtime"]),
         "init" => (
             &["--linked", "--vision"],
@@ -235,6 +247,8 @@ fn unexpected_argument(command: &str, rest: &[String]) -> Option<String> {
         "trust" | "start" | "stop" | "unit" => (&[], &["--name"]),
         "delivery" => (&[], &["--name"]),
         "delivery-set" => (&[], &["--state"]),
+        "group" => (&[], &["--name", "--label"]),
+        "group-set" => (&["--confirmed"], &["--state", "--label"]),
         "status" => (&[], &["--name", "--runtime"]),
         "remove" => (&["--dry-run"], &["--name"]),
         "setup" => (&["--dry-run", "--refresh", "--voice"], &["--name", "--number", "--port"]),
@@ -246,7 +260,7 @@ fn unexpected_argument(command: &str, rest: &[String]) -> Option<String> {
             if words.next().is_none() {
                 return Some(format!("`ragon signal {command} {word}` needs a value"));
             }
-        } else if !switches.contains(&word.as_str()) && !(command.starts_with("delivery") && !word.starts_with("--")) {
+        } else if !switches.contains(&word.as_str()) && !((command.starts_with("delivery") || command.starts_with("group")) && !word.starts_with("--")) {
             return Some(format!("`ragon signal {command}` takes no `{word}`"));
         }
     }
@@ -266,7 +280,32 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
         eprintln!("{problem}\n{USAGE}");
         return 2;
     }
+    #[cfg(windows)]
+    if invocation.host.root == Path::new("/") && matches!(command, "account-bind" | "pair") {
+        let Some(dir) = flag(args, "--state") else {
+            eprintln!("provisioning needs the private bridge data directory in --state");
+            return 2;
+        };
+        if let Err(error) = crate::native_link::private_directory(Path::new(&dir)) {
+            eprintln!("{error}");
+            return 1;
+        }
+    }
+    #[cfg(windows)]
+    if invocation.host.root == Path::new("/") && !BRIDGE_COMMANDS.contains(&command) && command != "verify-signal-cli" {
+        return match crate::native_link::command(command, args.get(1..).unwrap_or_default()) {
+            Ok(()) => 0,
+            Err(error) => { eprintln!("{error}"); 1 }
+        };
+    }
     match args.first().map(String::as_str) {
+        Some("sidecar") => {
+            let (Some(state), Some(port)) = (flag(args, "--state"), flag(args, "--port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0)) else {
+                eprintln!("sidecar needs --state DIR and --port PORT");
+                return 2;
+            };
+            serve_exit(runtime().block_on(crate::sidecar::run(Path::new(&state), port)))
+        }
         Some("serve") => run_serve(&args[1..]),
         Some("init") => run_init(&args[1..]),
         Some("retool") => run_retool(&args[1..]),
@@ -314,6 +353,8 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
             Err(code) => code,
         },
         Some("delivery-set") => run_delivery_set(&args[1..]),
+        Some("group") => run_group(&args[1..], &invocation.host, &mut std::io::stdin().lock()),
+        Some("group-set") => run_group_set(&args[1..]),
         Some("delivery") => run_delivery(&args[1..], &invocation.host),
         Some("remove") => run_remove(&args[1..], &invocation.host),
         Some("setup") if has(&args[1..], "--refresh") => run_refresh(&args[1..], invocation),
@@ -361,14 +402,18 @@ fn bridge_binary(invocation: &Invocation) -> Result<PathBuf, i32> {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime")
 }
 
 fn run_serve(args: &[String]) -> i32 {
     let state = PathBuf::from(flag(args, "--state").unwrap_or_else(|| unit::STATE_DIR.to_string()));
     let runtime_dir = flag(args, "--runtime").map(PathBuf::from);
-    match runtime().block_on(serve::serve(&state, runtime_dir.as_deref())) {
+    serve_exit(runtime().block_on(serve::serve(&state, runtime_dir.as_deref())))
+}
+
+fn serve_exit(result: Result<(), serve::Stop>) -> i32 {
+    match result {
         Ok(()) => 0,
         Err(serve::Stop::Unlinked) => unit::UNLINKED_EXIT,
         Err(serve::Stop::Failed(err)) => {
@@ -406,6 +451,7 @@ fn run_init(args: &[String]) -> i32 {
         port: flag(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(3100),
         node: flag(args, "--node").unwrap_or_default(),
         signal_cli: PathBuf::from(program),
+        signal_cli_args: Vec::new(),
         signal_cli_env: env,
         signal_cli_version: flag(args, "--version").unwrap_or_default(),
         vision: has(args, "--vision"),
@@ -439,6 +485,7 @@ fn run_retool(args: &[String]) -> i32 {
     };
     config.signal_cli = PathBuf::from(program);
     config.signal_cli_version = version;
+    config.signal_cli_args.clear();
     config.signal_cli_env = env_pairs(args);
     match config.save(&state_dir) {
         Ok(()) => 0,
@@ -788,7 +835,7 @@ fn run_status(args: &[String], host: &Host) -> i32 {
         println!("Ragon over Signal: {} bridges", instances.len());
         for instance in &instances {
             let status = host.status_of(instance);
-            println!("  {}", status_line(instance, status.as_ref(), host.unit_active(instance), serve::now_ms()));
+            println!("  {}", status_line(instance, status.as_ref(), host.unit_active(instance), !host.unit_active(instance) && host.unit_unlinked(instance), serve::now_ms()));
         }
         println!("`ragon signal status --name NAME` shows one in detail.");
         return 0;
@@ -801,7 +848,8 @@ fn run_status(args: &[String], host: &Host) -> i32 {
     let active = host.unit_active(&instance);
     let label = if instance.is_first() { String::new() } else { format!(" `{instance}`") };
     let Ok(text) = std::fs::read_to_string(runtime_dir.join("status.json")) else {
-        println!("Ragon over Signal{label}: {}", if active { "starting" } else { "not running (`ragon signal setup` sets it up)" });
+        let unlinked = !active && host.unit_unlinked(&instance);
+        println!("Ragon over Signal{label}: {}", if active { "starting" } else { stopped_text(unlinked) });
         return if active { 0 } else { 3 };
     };
     let status: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -839,9 +887,19 @@ fn run_status(args: &[String], host: &Host) -> i32 {
     0
 }
 
+/// What `status` says of a bridge that is not running: waiting to be linked again after exit 78
+/// (a configuration hold with its next step), else not set up.
+pub fn stopped_text(unlinked: bool) -> &'static str {
+    if unlinked {
+        "waiting to be linked again: Signal refused this device (unlinked from the phone, or the account registered again). `ragon signal remove` deletes its old keys, then `ragon signal setup` links it again"
+    } else {
+        "not running (`ragon signal setup` sets it up)"
+    }
+}
+
 /// One instance's line in `status` with several (§18.3): its name, mode, the user it serves,
 /// whether it runs, and its last owner message. The status file holds no account id and no text.
-pub fn status_line(instance: &Instance, status: Option<&serde_json::Value>, active: bool, now_ms: u64) -> String {
+pub fn status_line(instance: &Instance, status: Option<&serde_json::Value>, active: bool, unlinked: bool, now_ms: u64) -> String {
     let text = |key: &str| status.and_then(|s| s.get(key)).and_then(|v| v.as_str()).map(str::to_string);
     let running = active && status.and_then(|s| s.get("running")).and_then(serde_json::Value::as_bool).unwrap_or(false);
     let last = status
@@ -854,7 +912,7 @@ pub fn status_line(instance: &Instance, status: Option<&serde_json::Value>, acti
         instance.name(),
         text("mode").unwrap_or_else(|| "?".to_string()),
         text("user").unwrap_or_else(|| "-".to_string()),
-        if running { "running" } else if active { "starting" } else { "not running" },
+        if running { "running" } else if active { "starting" } else if unlinked { "needs link" } else { "not running" },
     )
 }
 
@@ -1256,16 +1314,17 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
 /// on the terminal). It runs on the terminal, so the password prompt is the user's; the binding comes
 /// back through a 0600 file in a 0700 folder of this user, removed at once.
 fn account_binding(number: &str) -> Result<Option<String>, ()> {
-    let dir = std::env::temp_dir().join(format!("ragon-signal-bind-{}-{}", std::process::id(), crate::serve::now_ms()));
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    if let Err(err) = builder.create(&dir) {
+    account_binding_with(Path::new("ragon"), number, &std::env::temp_dir())
+}
+
+pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) -> Result<Option<String>, ()> {
+    let dir = setup::work_dir(parent, "ragon-signal-bind");
+    if let Err(err) = setup::make_work_dir(&dir) {
         eprintln!("❌ {}: {err}", dir.display());
         return Err(());
     }
     let file = dir.join("binding.json");
-    let status = Command::new("ragon").args(["pair", "signal", "--identity", number, "--out"]).arg(&file).status();
+    let status = Command::new(program).args(["pair", "signal", "--identity", number, "--out"]).arg(&file).status();
     let text = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_dir_all(&dir);
     setup::binding_outcome(status.ok().and_then(|s| s.code()), text)
@@ -1525,6 +1584,122 @@ fn run_delivery_set(args: &[String]) -> i32 {
     0
 }
 
+/// The words of a command line that are not flags or flag values.
+fn positionals<'a>(args: &'a [String], valued: &[&str]) -> Vec<&'a str> {
+    let mut words = Vec::new();
+    let mut skip = false;
+    for word in args {
+        if skip {
+            skip = false;
+        } else if valued.contains(&word.as_str()) {
+            skip = true;
+        } else if !word.starts_with("--") {
+            words.push(word.as_str());
+        }
+    }
+    words
+}
+
+/// What `ragon signal group allow` prints and asks (GR-S1, MESSENGER_GROUPS §6.1): the three points
+/// of the risk the owner accepted, then a typed `yes`. True only for exactly that word.
+pub fn confirm_group_risk(input: &mut impl BufRead, out: &mut impl Write) -> bool {
+    let _ = writeln!(out, "Signal groups run through your own account. Before the first group is allowed, read this:\n\n{}", crate::groups::NOTICE);
+    let _ = write!(out, "\n{}", crate::groups::CONFIRM_QUESTION);
+    let _ = out.flush();
+    let mut line = String::new();
+    input.read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("yes")
+}
+
+/// `ragon signal group allow|disallow|list|member add|member remove …` (GR7): what the owner types.
+/// Allowing a group prints the §6.1 notice and needs a typed `yes`; the change itself is made by
+/// the bridge's own account (`group-set`), which refuses an allow that was not confirmed.
+fn run_group(args: &[String], host: &Host, input: &mut impl BufRead) -> i32 {
+    let words = positionals(args, &["--name", "--label"]);
+    let (change, rest): (&str, &[&str]) = match words.as_slice() {
+        ["allow", rest @ ..] if rest.len() == 1 => ("allow", rest),
+        ["disallow", rest @ ..] if rest.len() == 1 => ("disallow", rest),
+        ["list"] => ("list", &[]),
+        ["member", "add", rest @ ..] if rest.len() == 2 => ("member-add", rest),
+        ["member", "remove", rest @ ..] if rest.len() == 2 => ("member-remove", rest),
+        _ => {
+            eprintln!("Usage: ragon signal group allow GROUP-ID [--label NAME] | disallow GROUP-ID | list | member add GROUP-ID USER-ID | member remove GROUP-ID USER-ID [--name NAME]");
+            return 2;
+        }
+    };
+    let instance = match chosen_present(args, host, false) {
+        Ok(instance) => instance,
+        Err(code) => return code,
+    };
+    if let Some(found) = bridge_account_of(&instance)
+        && let Err(err) = setup::may_act(&instance, found.user.as_deref(), &current_user())
+    {
+        eprintln!("❌ {err}");
+        return 1;
+    }
+    if change == "allow" && !confirm_group_risk(input, &mut std::io::stdout()) {
+        eprintln!("\nNot allowed: nothing was changed.");
+        return 1;
+    }
+    let mut command = Command::new("sudo");
+    command.args(["-u", &instance.account(), unit::BRIDGE_PATH, "group-set", "--state", &instance.state_dir(), change]);
+    command.args(rest);
+    if let Some(label) = flag(args, "--label") {
+        command.args(["--label", &label]);
+    }
+    if change == "allow" {
+        command.arg("--confirmed");
+    }
+    command.status().map(|s| s.code().unwrap_or(1)).unwrap_or(1)
+}
+
+/// Runs as the bridge's account: the group changes. Linked mode only (a dedicated number is in none
+/// of the owner's groups), and an allow only with `--confirmed`, which `group allow` passes after
+/// the typed `yes`. The change takes effect with the next group message; no restart.
+fn run_group_set(args: &[String]) -> i32 {
+    let state_dir = state_flag(args);
+    let words = positionals(args, &["--state", "--label"]);
+    let linked = Config::load(&state_dir).is_ok_and(|config| matches!(config.mode, Mode::Linked { .. }));
+    if !linked && words.first() != Some(&"list") {
+        eprintln!("Signal groups need the linked mode: the bridge must be a linked device of your own account.");
+        return 1;
+    }
+    let label = flag(args, "--label").unwrap_or_default();
+    let change = match words.as_slice() {
+        ["list"] => {
+            for (id, group) in crate::groups::Groups::load(&state_dir).list() {
+                println!("{id}\t{}\t{} named member(s)", group.name, group.members.len());
+            }
+            return 0;
+        }
+        ["allow", group] if has(args, "--confirmed") => crate::groups::Change::Allow { group, name: &label },
+        ["allow", _] => {
+            eprintln!("A group is only allowed after the §6.1 notice is confirmed: use `ragon signal group allow`.");
+            return 2;
+        }
+        ["disallow", group] => crate::groups::Change::Disallow { group },
+        ["member-add", group, user] => crate::groups::Change::AddMember { group, user },
+        ["member-remove", group, user] => crate::groups::Change::RemoveMember { group, user },
+        _ => {
+            eprintln!("group-set: allow ID | disallow ID | member-add ID USER | member-remove ID USER | list");
+            return 2;
+        }
+    };
+    match crate::groups::Groups::apply(&state_dir, &change) {
+        Ok(true) => {
+            println!("done");
+            0
+        }
+        Ok(false) => {
+            eprintln!("nothing changed (already so, an unknown group, or not an id)");
+            1
+        }
+        Err(err) => {
+            eprintln!("could not save the groups: {err}");
+            1
+        }
+    }
+}
+
 /// §5.3 on the bridge's data: shows the owner's current safety number, and after the user has
 /// compared it with their phone, trusts that key and records its fingerprint.
 fn run_trust_owner(args: &[String]) -> i32 {
@@ -1620,7 +1795,10 @@ mod tests {
 
     impl Node {
         fn new(tag: &str) -> Node {
-            let root = std::env::temp_dir().join(format!("ragon-signal-node-{tag}-{}", std::process::id()));
+            // Two tests may share a tag in one process: a counter keeps their folders apart.
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("ragon-signal-node-{tag}-{}-{serial}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             for dir in ["var/lib", "etc/systemd/system/multi-user.target.wants", "proc", "run"] {
                 std::fs::create_dir_all(root.join(dir)).unwrap();
@@ -1663,7 +1841,7 @@ mod tests {
 
     #[test]
     fn every_command_refuses_an_unknown_flag_and_a_stray_word() {
-        let node = Node::new("own");
+        let node = Node::new("command-arguments");
         let invocation = Invocation { bridge_commands: true, ..node.invocation() };
         let commands = [
             "serve", "init", "retool", "pair", "bind", "trust-owner", "account", "verify-signal-cli", "trust", "start", "stop", "unit",
@@ -1866,10 +2044,22 @@ mod tests {
     fn the_status_line_names_no_account() {
         let work = Instance::parse("work").unwrap();
         let status = serde_json::json!({"running": true, "mode": "linked", "instance": "work", "user": "owner", "lastOwnerMessageMs": 1_000});
-        let line = status_line(&work, Some(&status), true, 1_000 + 5 * 60_000);
+        let line = status_line(&work, Some(&status), true, false, 1_000 + 5 * 60_000);
         assert!(line.starts_with("work") && line.contains("linked") && line.contains("owner") && line.contains("running") && line.contains("5 min ago"), "{line}");
-        let line = status_line(&work, None, false, 0);
+        let line = status_line(&work, None, false, false, 0);
         assert!(line.contains("not running") && line.contains("no message yet"), "{line}");
+        let line = status_line(&work, None, false, true, 0);
+        assert!(line.contains("needs link") && !line.contains("not running"), "{line}");
+    }
+
+    #[test]
+    fn an_unlinked_bridge_reads_as_a_configuration_hold_with_its_next_step() {
+        let held = stopped_text(true);
+        assert!(held.contains("waiting to be linked again") && held.contains("ragon signal setup"), "{held}");
+        for word in ["crash", "failed", "restarting"] {
+            assert!(!held.contains(word), "{held}");
+        }
+        assert!(stopped_text(false).starts_with("not running"));
     }
 
     #[test]
@@ -1906,5 +2096,65 @@ mod tests {
         assert_eq!(run(&args(&["retool", "--state", &state.to_string_lossy(), "--signal-cli", "/y/signal-cli", "--version", "0.15.0"]), &bridge), 0);
         let config = Config::load(&state).unwrap();
         assert_eq!((config.instance.as_deref(), config.user.as_deref(), config.signal_cli_version.as_str()), (Some("work"), Some("owner"), "0.15.0"));
+    }
+    fn group_state(tag: &str, mode: Mode) -> PathBuf {
+        let state = std::env::temp_dir().join(format!("ragon-signal-group-cli-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let config = Config {
+            mode,
+            account: "+15550000".to_string(),
+            own_uuid: Some("aci-owner".to_string()),
+            owner: None,
+            binding: None,
+            port: 3100,
+            node: "n".to_string(),
+            signal_cli: PathBuf::from("/x/signal-cli"),
+            signal_cli_args: Vec::new(),
+            signal_cli_env: Vec::new(),
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: Delivery::Messages,
+        };
+        config.save(&state).unwrap();
+        state
+    }
+
+    #[test]
+    fn group_allow_prints_the_three_points_and_needs_a_typed_yes() {
+        for (typed, allowed) in [("yes\n", true), ("YES\n", true), ("y\n", false), ("\n", false), ("no\n", false), ("", false)] {
+            let mut out = Vec::new();
+            assert_eq!(confirm_group_risk(&mut typed.as_bytes(), &mut out), allowed, "{typed:?}");
+            let shown = String::from_utf8(out).unwrap();
+            assert!(shown.contains(crate::groups::NOTICE.trim()) && shown.ends_with(crate::groups::CONFIRM_QUESTION), "{shown}");
+        }
+    }
+
+    #[test]
+    fn the_bridges_group_change_refuses_an_allow_that_was_not_confirmed_and_a_dedicated_bridge() {
+        let state = group_state("set", Mode::Linked { own_device: 2 });
+        let s = state.to_string_lossy().into_owned();
+        assert_eq!(run_group_set(&args(&["--state", &s, "allow", "g1"])), 2);
+        assert!(!crate::groups::Groups::load(&state).is_allowed("g1"));
+        assert_eq!(run_group_set(&args(&["--state", &s, "allow", "g1", "--label", "Team", "--confirmed"])), 0);
+        assert!(crate::groups::Groups::load(&state).is_allowed("g1"));
+        assert_eq!(run_group_set(&args(&["--state", &s, "member-add", "g1", "aci-friend"])), 0);
+        assert_eq!(run_group_set(&args(&["--state", &s, "disallow", "g1"])), 0);
+        assert!(!crate::groups::Groups::load(&state).is_allowed("g1"));
+        let dedicated = group_state("dedicated", Mode::Dedicated);
+        let d = dedicated.to_string_lossy().into_owned();
+        assert_eq!(run_group_set(&args(&["--state", &d, "allow", "g1", "--confirmed"])), 1);
+        assert!(!crate::groups::Groups::load(&dedicated).is_allowed("g1"));
+        let _ = std::fs::remove_dir_all(state);
+        let _ = std::fs::remove_dir_all(dedicated);
+    }
+
+    #[test]
+    fn group_commands_are_checked_before_anything_runs() {
+        let node = Node::new("group-usage");
+        assert_eq!(run(&args(&["group"]), &node.invocation()), 2);
+        assert_eq!(run(&args(&["group", "allow"]), &node.invocation()), 2);
+        assert_eq!(run(&args(&["group", "allow", "g1", "--bogus"]), &node.invocation()), 2);
     }
 }

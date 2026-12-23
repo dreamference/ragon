@@ -2867,7 +2867,7 @@
       "cuts": false
     },
     {
-      "name": "airgap set off raises risk to risky",
+      "name": "airgap set off raises risk to danger: a protection switched off is confirmed by typing (owner Q76b)",
       "message": {
         "type": "admin/run",
         "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
@@ -2878,7 +2878,7 @@
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
       },
       "accept": true,
-      "risk": "risky",
+      "risk": "danger",
       "long": false,
       "root": "none",
       "network": false,
@@ -2911,6 +2911,399 @@
           "expires": "30d"
         },
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "ask review of an invite",
+      "message": {
+        "type": "admin/askReview",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "1d"
+        },
+        "words": "Make a regular invite good for a day."
+      },
+      "accept": true
+    },
+    {
+      "name": "ask review of a destructive action",
+      "message": {
+        "type": "admin/askReview",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.remove",
+        "inputs": {
+          "name": "user-one"
+        },
+        "words": "Remove the user user-one."
+      },
+      "accept": true
+    },
+    {
+      "name": "ask review without words",
+      "message": {
+        "type": "admin/askReview",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "1d"
+        }
+      },
+      "accept": false
+    },
+    {
+      "name": "ask review with empty words",
+      "message": {
+        "type": "admin/askReview",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "1d"
+        },
+        "words": ""
+      },
+      "accept": false
+    },
+    {
+      "name": "ask review with words over the limit",
+      "message": {
+        "type": "admin/askReview",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "1d"
+        },
+        "words": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+      },
+      "accept": false
+    },
+    {
+      "name": "ask review naming its own risk",
+      "message": {
+        "type": "admin/askReview",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.disable",
+        "inputs": {},
+        "words": "Disable this node.",
+        "risk": "read"
+      },
+      "accept": false
+    },
+    {
+      "name": "ask review carrying a confirmation",
+      "message": {
+        "type": "admin/askReview",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.disable",
+        "inputs": {},
+        "words": "Disable this node.",
+        "confirm": "studio"
+      },
+      "accept": false
+    },
+    {
+      "name": "ask review of an unknown action",
+      "message": {
+        "type": "admin/askReview",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "master.override",
+        "inputs": {},
+        "words": "Open the master override page."
+      },
+      "accept": false
+    },
+    {
+      "name": "ask cancel",
+      "message": {
+        "type": "admin/askCancel",
+        "ticket": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+      },
+      "accept": true
+    },
+    {
+      "name": "ask cancel of a malformed review",
+      "message": {
+        "type": "admin/askCancel",
+        "ticket": "not-a-ticket"
+      },
+      "accept": false
+    },
+    {
+      "name": "run of an asked action",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "1d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f",
+        "ask": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "confirm": "studio"
+      },
+      "accept": true
+    },
+    {
+      "name": "run with a malformed review",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "1d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f",
+        "ask": "Ticket-Not-A-Uuid"
+      },
+      "accept": false
+    },
+    {
+      "name": "run with an over-long confirmation",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "1d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f",
+        "ask": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "confirm": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 ask review message",
+      "message": {
+        "type": "admin/v1/askReview",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "chat.stop",
+        "inputs": {},
+        "words": "Stop chat."
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 ask cancel message",
+      "message": {
+        "type": "admin/v1/askCancel",
+        "ticket": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 operation status message",
+      "message": {
+        "type": "admin/v1/operation",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "job": "0123456789abcdef"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 ask answer message",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts",
+        "question": "Why is this node red?"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 operation log message",
+      "message": {
+        "type": "admin/v1/operationLog",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "job": "0123456789abcdef",
+        "after": "200"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 ask answer message with the focused control",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts",
+        "focus": "node.user.invite",
+        "question": "What does this do?"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 ask answer message with the selected row",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts",
+        "rowKind": "group",
+        "rowId": "night shift",
+        "question": "Who is in this group?"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 ask answer message naming a row of a kind the schema does not name",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts",
+        "rowKind": "node",
+        "rowId": "node-2",
+        "question": "Who is in this group?"
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 ask answer message with a row id over 256 characters",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts",
+        "rowKind": "group",
+        "rowId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "question": "Who is in this group?"
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 operation log message with no job",
+      "message": {
+        "type": "admin/v1/operationLog",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e"
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 operations list message",
+      "message": {
+        "type": "admin/v1/operations",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "state": "running"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 ask answer message carrying a history the schema does not name",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts",
+        "question": "Why?",
+        "history": []
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 ask answer message carrying facts the schema does not name",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts",
+        "question": "Why?",
+        "facts": [
+          "x"
+        ]
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 ask answer message whose question starts with -",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts",
+        "question": "--help"
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 ask answer message with a question over 4000 characters",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts",
+        "question": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 ask answer message naming a page path",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "../accounts",
+        "question": "Why?"
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 ask answer message without a question",
+      "message": {
+        "type": "admin/v1/askAdmin",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "page": "accounts"
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 ask reference message",
+      "message": {
+        "type": "admin/v1/adminReference",
+        "pageSize": 200
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 operations list message with no state",
+      "message": {
+        "type": "admin/v1/operations",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 ask reference message with a page token",
+      "message": {
+        "type": "admin/v1/adminReference",
+        "pageSize": 200,
+        "pageToken": "p2"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 operation cancel message",
+      "message": {
+        "type": "admin/v1/cancel",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "job": "0123456789abcdef",
+        "nonce": "8d0f7780-8536-41ef-a2e5-6d8f0c2c1a40"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 ask reference message over the page size",
+      "message": {
+        "type": "admin/v1/adminReference",
+        "pageSize": 500
+      },
+      "accept": false
+    },
+    {
+      "name": "v1 operation cancel message with no nonce",
+      "message": {
+        "type": "admin/v1/cancel",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "job": "0123456789abcdef"
       },
       "accept": false
     }

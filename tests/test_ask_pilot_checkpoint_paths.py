@@ -1,0 +1,169 @@
+"""Error and parsing paths of the Ask pilot helpers (parity check, probes, guard, checkpoint)."""
+
+import json
+import subprocess
+
+import pytest
+
+from scripts.adapters import ask_checkpoint, ask_pilot
+
+
+def record(chosen="a", top=None):
+    return {"chosen": chosen, "top": top or {"a": -0.1, "b": -1.0, "c": -2.0}}
+
+
+def test_compare_top_returns_worst_error():
+    text = ["a", "b", "c"]
+    scores = [-0.1, -1.1, -2.0]
+    assert ask_pilot._compare_top(0, record(), text, scores) == pytest.approx(0.1)
+
+
+def test_compare_top_rejects_argmax_disagreement_and_short_reference():
+    with pytest.raises(ValueError, match="argmax disagrees"):
+        ask_pilot._compare_top(3, record(chosen="b"), ["a", "b", "c"], [0, 0, 0])
+    with pytest.raises(ValueError, match="probe 1: argmax"):
+        ask_pilot._compare_top(1, record(top={"a": -0.1}), ["a"], [-0.1])
+
+
+def test_compare_top_rejects_missing_nonfinite_and_drifting_tokens():
+    with pytest.raises(ValueError, match="top token missing"):
+        ask_pilot._compare_top(0, record(), ["a", "b"], [-0.1, -1.0])
+    nan = record(top={"a": float("nan"), "b": -1.0, "c": -2.0})
+    with pytest.raises(ValueError, match="top token missing"):
+        ask_pilot._compare_top(0, nan, ["a", "b", "c"], [0, 0, 0])
+    with pytest.raises(ValueError, match=r"differs by 0\.500"):
+        ask_pilot._compare_top(0, record(), ["a", "b", "c"], [-0.6, -1.0, -2.0])
+
+
+class Tokenizer:
+    def apply_chat_template(self, messages, tokenize, add_generation_prompt, enable_thinking):
+        assert not tokenize and add_generation_prompt and enable_thinking is False
+        return "|".join(m["content"] for m in messages) + "|"
+
+    def encode(self, text, add_special_tokens):
+        assert add_special_tokens is False
+        return list(text.encode())
+
+
+def test_encode_splits_prompt_from_supervised_suffix():
+    messages = [{"content": "hi"}, {"content": "yo"}]
+    prompt, target = ask_pilot.encode(Tokenizer(), messages)
+    assert bytes(prompt) == b"hi|"
+    assert bytes(target) == b"yo<|im_end|>"
+
+
+def test_rows_streams_jsonl(tmp_path):
+    path = tmp_path / "t.jsonl"
+    path.write_text('{"a": 1}\n{"a": 2}\n')
+    assert [r["a"] for r in ask_pilot.rows(path)] == [1, 2]
+
+
+def test_probes_yield_three_prefixes_per_locale_and_kind(tmp_path):
+    path = tmp_path / "t.jsonl"
+    lines = []
+    for locale in ask_pilot.LOCALES:
+        for kind in ask_pilot.KINDS:
+            messages = [{"content": "q"}, {"content": f"{locale}{kind}"}]
+            lines.append(json.dumps({"locale": locale, "kind": kind, "messages": messages}))
+            # a later duplicate must not replace the first example
+            other = [{"content": "z"}, {"content": "zzzz"}]
+            lines.append(json.dumps({"locale": locale, "kind": kind, "messages": other}))
+    path.write_text("\n".join(lines))
+    out = list(ask_pilot.probes(Tokenizer(), path))
+    assert len(out) == 27
+    assert all(bytes(o).startswith(b"q|") for o in out)
+    assert bytes(out[0]) == b"q|"
+    assert bytes(out[1]) == b"q|enans"
+
+
+def test_probes_missing_pair_raises(tmp_path):
+    path = tmp_path / "t.jsonl"
+    path.write_text(json.dumps({"locale": "en", "kind": "answer", "messages": []}) + "\n")
+    with pytest.raises((KeyError, IndexError)):
+        list(ask_pilot.probes(Tokenizer(), path))
+
+
+def test_guard_refuses_unbounded_cgroup(tmp_path, monkeypatch):
+    cgroup = tmp_path / "sys" / "fs" / "cgroup" / "grp"
+    cgroup.mkdir(parents=True)
+    (cgroup / "memory.swap.max").write_text("0\n")
+    real = ask_pilot.Path
+
+    def fake_path(*parts):
+        text = "/".join(str(p) for p in parts)
+        if text == "/proc/self/cgroup":
+            return real(tmp_path / "cg")
+        if text == "/sys/fs/cgroup":
+            return real(tmp_path / "sys" / "fs" / "cgroup")
+        return real(*parts)
+
+    (tmp_path / "cg").write_text("0::/grp\n")
+    monkeypatch.setattr(ask_pilot, "Path", fake_path)
+    for cap in ("max\n", str(200 * 1024**3) + "\n"):
+        (cgroup / "memory.max").write_text(cap)
+        with pytest.raises(RuntimeError, match="MemoryMax=90G"):
+            ask_pilot.guard()
+    (cgroup / "memory.max").write_text(str(90 * 1024**3))
+    (cgroup / "memory.swap.max").write_text("max\n")
+    with pytest.raises(RuntimeError, match="MemoryMax=90G"):
+        ask_pilot.guard()
+    # bounded scope but a busy GPU: refused before any watchdog thread starts
+    (cgroup / "memory.swap.max").write_text("0\n")
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: "1234\n")
+    monkeypatch.setattr(ask_pilot, "memory", lambda: (500.0, 0.0))
+    with pytest.raises(RuntimeError, match="exclusive GPU"):
+        ask_pilot.guard()
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: "")
+    monkeypatch.setattr(ask_pilot, "memory", lambda: (10.0, 0.0))
+    with pytest.raises(RuntimeError, match="exclusive GPU"):
+        ask_pilot.guard()
+    monkeypatch.setattr(ask_pilot, "memory", lambda: (500.0, 11.0))
+    with pytest.raises(RuntimeError, match="exclusive GPU"):
+        ask_pilot.guard()
+
+
+def test_checkpoint_parameters_keep_text_weights_and_drop_scales(tmp_path):
+    names = [
+        "model.language_model.layers.0.q_proj.weight",
+        "model.language_model.layers.0.q_proj.weight_scale",
+        "model.language_model.layers.0.q_proj.weight_scale_2",
+        "model.language_model.layers.0.q_proj.input_scale",
+        "model.language_model.layers.0.k_proj.k_scale",
+        "model.language_model.layers.0.v_proj.v_scale",
+        "model.visual.blocks.0.weight",
+        "lm_head.weight",
+    ]
+    index = {"weight_map": dict.fromkeys(names, "x.safetensors")}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps(index))
+    assert list(ask_checkpoint.parameters(tmp_path)) == [
+        (names[0], "model.layers.0.q_proj.weight"),
+        ("lm_head.weight", "lm_head.weight"),
+    ]
+
+
+def test_reconstruct_refuses_unpinned_snapshot_reader_and_existing_output(tmp_path):
+    pytest.importorskip("dreamference.hardware.adapter_base_digest")
+    reader = tmp_path / "reader.py"
+    reader.write_text("# not the pinned reader\n")
+    wrong = tmp_path / "other-revision"
+    wrong.mkdir()
+    with pytest.raises(ValueError, match="pinned default snapshot"):
+        ask_checkpoint.reconstruct(wrong, reader, tmp_path / "out")
+    pinned = tmp_path / ask_checkpoint.REVISION
+    pinned.mkdir()
+    with pytest.raises(ValueError, match="pinned default snapshot"):
+        ask_checkpoint.reconstruct(pinned, reader, tmp_path / "out")
+
+
+def test_reconstruct_refuses_existing_destination(tmp_path, monkeypatch):
+    pinned = tmp_path / ask_checkpoint.REVISION
+    pinned.mkdir()
+    reader = tmp_path / "reader.py"
+    reader.write_text("x")
+    monkeypatch.setattr(
+        ask_checkpoint, "READER_SHA256", ask_checkpoint.hashlib.sha256(b"x").hexdigest()
+    )
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with pytest.raises(FileExistsError):
+        ask_checkpoint.reconstruct(pinned, reader, dest)

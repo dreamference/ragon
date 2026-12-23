@@ -156,16 +156,17 @@ def machine(monkeypatch):
                 ("preactjs__preact-3", DOCKERFILE_C + "RUN apt install -y google-chrome-stable\n"),
             ):
                 (repo / "tasks" / item).mkdir(parents=True)
-                (repo / "tasks" / item / "Dockerfile").write_text(dockerfile)
+                (repo / "tasks" / item / "Dockerfile").write_text(dockerfile, encoding="utf-8")
             (repo / ".git").mkdir()
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(SweBenchImageBuilder, "execute", staticmethod(fake_git))
     snapshot = SweBenchHarness.snapshot_path("multilingual")
     snapshot.parent.mkdir(parents=True, exist_ok=True)
-    snapshot.write_text("".join(json.dumps(r) + "\n" for r in ROWS))
+    snapshot.write_text("".join(json.dumps(r) + "\n" for r in ROWS), encoding="utf-8")
     snapshot.with_suffix(".meta.json").write_text(
-        json.dumps({"revision": swe_bench_settings.DATASET_REVISIONS[MULTILINGUAL], "rows": 3})
+        json.dumps({"revision": swe_bench_settings.DATASET_REVISIONS[MULTILINGUAL], "rows": 3}),
+        encoding="utf-8",
     )
     return docker, git_calls
 
@@ -195,8 +196,10 @@ def test_the_download_asks_for_the_pinned_revision_and_replaces_a_snapshot_of_an
     monkeypatch.setattr(SweBenchHarness, "execute", staticmethod(fake))
     path = SweBenchHarness.snapshot_path("multilingual")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"instance_id": "old"}\n')
-    path.with_suffix(".meta.json").write_text(json.dumps({"revision": "older", "rows": 1}))
+    path.write_text('{"instance_id": "old"}\n', encoding="utf-8")
+    path.with_suffix(".meta.json").write_text(
+        json.dumps({"revision": "older", "rows": 1}), encoding="utf-8"
+    )
     meta = SweBenchHarness.download_dataset("multilingual")
     assert calls and calls[0][-2:] == [
         MULTILINGUAL,
@@ -285,7 +288,12 @@ def test_validation_records_a_built_image_as_built_and_leaves_an_unbuilt_one_unj
     graded = []
 
     def evaluate(cls, work, dataset_file, run_id, ids, predictions, *rest):
-        graded.append([json.loads(line)["image"] for line in dataset_file.read_text().splitlines()])
+        graded.append(
+            [
+                json.loads(line)["image"]
+                for line in dataset_file.read_text(encoding="utf-8").splitlines()
+            ]
+        )
         return True
 
     verdicts = {"gold": {"resolved": True}, "noop": {"resolved": False}}
@@ -334,7 +342,7 @@ def test_build_makes_the_capped_builder_builds_each_image_and_records_it(machine
     builds = [c for c in docker.calls if c[:2] == ["buildx", "build"]]
     assert len(builds) == 2 and all(swe_bench_settings.BUILDER_NAME in c for c in builds)
     context = SweBenchImageBuilder.build_dir() / "redis__redis-1" / "Dockerfile"
-    assert context.read_text().startswith("FROM ubuntu:22.04")
+    assert context.read_text(encoding="utf-8").startswith("FROM ubuntu:22.04")
     record = SweBenchImageBuilder.records()
     assert record["redis__redis-1"]["image"] == f"{BUILT}:redis-redis-1"
     assert (

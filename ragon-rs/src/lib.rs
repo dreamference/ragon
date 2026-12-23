@@ -49,7 +49,6 @@ pub mod apps;
 pub mod audit;
 pub mod auth;
 pub mod automations;
-#[cfg(unix)]
 pub mod chat;
 pub mod code_index;
 pub mod compat;
@@ -64,13 +63,17 @@ pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
 pub mod delegate;
+pub mod desk_path;
+pub mod desk_release;
 pub mod digest;
 pub mod docs_index;
 pub mod exec_tool;
 pub mod guard;
 pub mod help;
 pub mod home;
+pub mod ide_install;
 pub mod images;
+pub mod advise;
 pub mod ledger;
 pub mod log_vectors;
 pub mod loop_guard;
@@ -89,17 +92,26 @@ pub mod model_registry;
 pub mod host_safety_macos;
 pub mod node_advertise_macos;
 pub mod node_advertise_windows;
+#[cfg(target_os = "macos")]
+pub mod node_job_macos;
 pub mod node_command;
+mod node_model_transfer;
 pub mod node_pairing;
 pub mod notice;
 pub mod plugins;
+pub mod power_hint;
 pub mod prompt;
 pub mod proxy;
 pub mod refine;
+pub mod relay_forward;
 pub mod release_signature;
+pub mod remote_attach;
+pub mod remote_default;
 pub mod remote_join;
+pub mod remote_place;
+pub mod remote_wait;
 pub mod sandbox_share;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod signal;
 pub mod threads;
 pub mod skills;
@@ -110,6 +122,7 @@ pub mod summary_cap;
 pub mod sync;
 
 pub mod uninstall;
+pub mod mac_node_update;
 pub mod node_update;
 pub mod update;
 
@@ -147,6 +160,10 @@ pub const OFFLINE_CHATGPT_BASE_URL: &str = "http://127.0.0.1:9/backend-api/";
 /// How long to wait for a model server that is still loading: the known cold load of the default
 /// model, with margin (several minutes).
 const MAX_WAIT: Duration = Duration::from_secs(600);
+/// How long a bare `--remote` waits for the node it would use: the primary's session goes to a node
+/// that is up or nowhere (REMOTE_SESSIONS §7.2), so a node that is down is a refusal, never the
+/// local server's cold-load wait.
+const REMOTE_WAIT: Duration = Duration::from_secs(20);
 
 /// Set by `ragon-admin codex test` for Codex's own test suite. Its integration tests start this
 /// binary against mock model providers they configure themselves; with the launcher in the way
@@ -158,32 +175,24 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 /// Codex subcommands that never open a session, so `ragon apply` or `ragon completion bash`
 /// answers at once instead of waiting for a model server that may not be running.
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
-    "help", "completion", "apply", "a", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
+    "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
+    "ide-bridge", "relay-forward", "admin-exec", "ide",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
-    "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server",
+    "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec", "ide",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
 /// before Codex parses argv, so the code behind them stays compiled and untouched in the fork.
 ///
-/// `login`/`logout` are not here: they sign in to the node's accounts server (specs/DREAMFERENCE_AUTH.md
-/// §8, §15), whose environment `auth::start` sets.
-///
-/// - `cloud` (alias `cloud-tasks`) browses Codex Cloud tasks on OpenAI's servers. It is switched
-///   off rather than removed because it may later be pointed at a private cloud; patch 0006 also
-///   hides it from `--help`. Taking it out of this list turns it back on.
-const REMOVED_COMMANDS: &[(&str, &str)] = &[
-    ("cloud", CLOUD_REASON),
-    ("cloud-tasks", CLOUD_REASON),
-];
-const CLOUD_REASON: &str =
-    "cloud tasks run on a vendor's servers; the command is switched off until a private cloud replaces it";
+/// `login`/`logout` sign in to the node's accounts server (specs/DREAMFERENCE_AUTH.md §8, §15),
+/// and `cloud`/`cloud-tasks` run node jobs through the primary's `/backend-api/wham/tasks` (§7.5).
+const REMOVED_COMMANDS: &[(&str, &str)] = &[];
 
 /// Appended to Codex's own system prompt. Web access has to travel with the session rather than
 /// the directory: an `AGENTS.md` would only apply inside this repository. It is a shell command,
@@ -351,7 +360,62 @@ pub async fn parse<T: clap::Parser>() -> anyhow::Result<T> {
     let mut command = T::command();
     command.build();
     let args = prepare_args(&command, std::env::args_os().collect()).await?;
+    let args = keep_root_config(&command, args)?;
+    // A line clap refuses has no list; its parser reports it below.
+    if let Some(levels) = config_levels(&command)(&args) {
+        airgapped::check_final_settings(&args, levels.last().map(Vec::as_slice).unwrap_or_default()).map_err(anyhow::Error::msg)?;
+    }
     Ok(help::parse::<T>(args))
+}
+
+/// Reads the `-c` values of each level that has any, the root's first; `None` where clap refuses
+/// the line.
+fn config_levels(command: &Command) -> impl Fn(&[OsString]) -> Option<Vec<Vec<String>>> {
+    fn per_level(command: Command) -> Command {
+        command
+            .mut_args(|arg| if arg.get_long() == Some("config") { arg.global(false) } else { arg })
+            .mut_subcommands(per_level)
+    }
+    let id = command.get_arguments().find(|arg| arg.get_long() == Some("config")).map(|arg| arg.get_id().to_string());
+    let command = per_level(command.clone());
+    move |args| {
+        let matches = command.clone().try_get_matches_from(args).ok()?;
+        let mut found = Vec::new();
+        let mut level = Some(&matches);
+        while let Some(matches) = level {
+            if let Some(Ok(Some(values))) = id.as_deref().map(|id| matches.try_get_many::<String>(id)) {
+                found.push(values.cloned().collect());
+            }
+            level = matches.subcommand().map(|(_, matches)| matches);
+        }
+        Some(found)
+    }
+}
+
+/// Keeps the `-c` values given before the subcommand in force together with later ones.
+///
+/// Codex's `-c` is a clap `global` argument, and clap hands on one level's list. The values of the
+/// levels above are repeated in front of the deepest level's first `-c`, so one list holds them all
+/// in the order they were written; where two name the same key, the later one counts. Nothing is
+/// moved: a `-c` also ends the list of a `-i FILE...` before it.
+///
+/// clap says what belongs to which level, with `-c` made an ordinary argument, so a prompt or a
+/// command to run that holds a `-c` is not mistaken for one. A line whose values cannot be joined
+/// this way is refused; one clap refuses is returned as it is, for Codex's parser to report.
+fn keep_root_config(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
+    let levels = config_levels(command);
+    let Some(found) = levels(&args) else { return Ok(args) };
+    let Some((_, above)) = found.split_last().filter(|(_, above)| !above.is_empty()) else { return Ok(args) };
+    let repeated: Vec<OsString> = above.iter().flatten().flat_map(|value| ["-c".into(), value.into()]).collect();
+    let wanted = found.concat();
+    for index in (1..args.len()).rev().filter(|index| args[*index].to_string_lossy().starts_with('-')) {
+        let mut out = args.clone();
+        out.splice(index..index, repeated.iter().cloned());
+        if levels(&out).is_some_and(|found| found.last() == Some(&wanted)) {
+            return Ok(out);
+        }
+    }
+    bail!("The -c after the subcommand cannot be joined with the settings before it. Put it before the subcommand: ragon -c key=value exec ...")
 }
 
 /// Rewrites the command line so Codex talks to the local model, doing the setup that requires.
@@ -372,8 +436,29 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `--adapter <name>` is Ragon's too (adapter.rs), taken out before the subcommand is found:
     // Codex does not know it, so its value would be taken for the subcommand.
     let (args, adapter_flag) = adapter::without_flag(args);
+    // Two `--remote` could send the account's token to the second address (remote_default.rs):
+    // refused before anything about the session is looked up.
+    if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
+        remote_default::refuse_two(command, &args).map_err(anyhow::Error::msg)?;
+    }
+    // `--watch <host id>` beside `--remote` is Ragon's (relay_forward.rs; REMOTE_SESSIONS §7.4):
+    // `--remote` goes through a loopback listener that names the watched host in the upgrade.
+    let args = relay_forward::with_watch(args).await.map_err(anyhow::Error::msg)?;
     // What the user asked for, before anything is added: refine mode's study step starts from it.
     let original = args.clone();
+    let user_args: Vec<String> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    // A bare `--remote` goes to the primary (remote_default.rs; REMOTE_SESSIONS §3.4, A5, D12). It
+    // holds a placeholder from here, so the word after it is not read as its value; the address,
+    // the CA and the token are set after the account start below.
+    let (args, bare_remote) = if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
+        remote_default::mark(args, &user_args).map_err(anyhow::Error::msg)?
+    } else {
+        (args, None)
+    };
     let user_args: Vec<String> = args
         .iter()
         .skip(1)
@@ -451,6 +536,15 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         println!("Account: {}", auth::commands::doctor_line(home.as_path(), None));
     }
+    // A Windows node and a Linux AMD node are told what their firmware needs after a power cut.
+    if let Some(index) = subcommand
+        && user_args[index] == "doctor"
+        && !user_args.iter().any(|arg| arg == "--json")
+        && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+        && let Some(line) = power_hint::this_machine()
+    {
+        println!("{line}");
+    }
     // `app` is Ragon's desktop window, not OpenAI's app (see app.rs); it never reaches Codex.
     if let Some(index) = subcommand
         && user_args[index] == "app"
@@ -463,15 +557,35 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
     }
+    // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
+    if let Some(index) = subcommand
+        && user_args[index] == "admin-exec"
+    {
+        std::process::exit(ragon_web_server::admin::native_runner::run_cli(
+            &user_args[index + 1..],
+        ));
+    }
     // `server` is the Windows or Mac node's model server under its supervisor
     // (supervisor_windows.rs, supervisor_macos.rs).
+    // `server job ...` is the Mac node's job commands (ragon-supervisor/src/job_cli.rs).
     if let Some(index) = subcommand
         && user_args[index] == "server"
     {
         #[cfg(target_os = "macos")]
+        if user_args.get(index + 1).map(String::as_str) == Some("job") {
+            std::process::exit(ragon_supervisor::job_cli::run(&user_args[index + 2..]));
+        }
+        #[cfg(target_os = "macos")]
         std::process::exit(supervisor_macos::run_cli(&user_args[index + 1..]));
         #[cfg(not(target_os = "macos"))]
         std::process::exit(supervisor_windows::run_cli(&user_args[index + 1..]));
+    }
+    // `sidecars` checks, stages and rolls back a node's signed sidecar archive and its models
+    // (ragon-node-package); install.ps1 installs the archive offline through it.
+    if let Some(index) = subcommand
+        && user_args[index] == "sidecars"
+    {
+        std::process::exit(ragon_node_package::cli::main("ragon sidecars", &user_args[index + 1..]));
     }
     // `night` is Night Shift's queue (night.rs): `/night` from a shell, for scripts and cron.
     if let Some(index) = subcommand
@@ -490,6 +604,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "node"
     {
+        // A Mac node's forced command: the job operations, handed to the node supervisor
+        // (node_job_macos.rs; specs/DREAMFERENCE_MAC_NODE.md §4.5).
+        #[cfg(target_os = "macos")]
+        if user_args.get(index + 1).map(String::as_str) == Some("serve-job") {
+            std::process::exit(node_job_macos::run_serve_job());
+        }
         std::process::exit(node::run_cli(&user_args[index + 1..]).await);
     }
     // `apps` serves one of Ragon's apps as an MCP server, or lists them (apps.rs;
@@ -593,25 +713,43 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(web::run_cli(&user_args[index + 1..]).await);
     }
+    // `ide-bridge` is the policy between an editor plug-in and the user's app-server: it starts
+    // `ragon app-server` itself and vets every message with `policy.json` (web/src/ide_bridge.rs;
+    // specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §7). Nothing falls back to an unfiltered server.
+    if let Some(index) = subcommand
+        && user_args[index] == "ide-bridge"
+    {
+        let Some(codex_home) = codex_utils_home_dir::find_codex_home().ok().map(|home| home.as_path().to_path_buf()) else {
+            eprintln!("ragon ide-bridge: could not resolve CODEX_HOME");
+            std::process::exit(1);
+        };
+        let ragon = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(err) => {
+                eprintln!("ragon ide-bridge: could not find this program: {err}");
+                std::process::exit(1);
+            }
+        };
+        let rest: Vec<String> = user_args[index + 1..].to_vec();
+        let status = tokio::task::spawn_blocking(move || ragon_web_server::ide_bridge::run_cli(&rest, &ragon, &codex_home))
+            .await
+            .unwrap_or(1);
+        std::process::exit(status);
+    }
     // `chat` is the messenger bridge: Matrix and Telegram, through `ragon web` (chat.rs;
     // specs/DREAMFERENCE_RAGON_CHAT.md).
     if let Some(index) = subcommand
         && user_args[index] == "chat"
     {
-        #[cfg(unix)]
         std::process::exit(chat::run_cli(&user_args[index + 1..]).await);
-        #[cfg(not(unix))]
-        {
-            eprintln!("`ragon chat` is not available on Windows yet: it reaches the agent through `ragon web`.");
-            std::process::exit(2);
-        }
     }
     if let Some(index) = subcommand
         && user_args[index] == "desk"
     {
-        std::process::exit(ragon_desk::run(
+        std::process::exit(ragon_desk::run_with(
             &user_args[index + 1..],
             ragon_node_locator::codex_home().as_deref(),
+            Some(desk_release::verify_sums),
         ));
     }
     if let Some(index) = subcommand
@@ -623,6 +761,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             let _ = update::reconcile_missing_automations_cli().await;
         }
         std::process::exit(automations::run_cli(cli_args));
+    }
+    // `ide install` puts the editor extension into the VS Code family editors here (ide_install.rs;
+    // specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11).
+    if let Some(index) = subcommand
+        && user_args[index] == "ide"
+    {
+        std::process::exit(ide_install::run_cli(&user_args[index + 1..]).await);
     }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
@@ -642,11 +787,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "signal"
     {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         std::process::exit(signal::run_cli(&user_args[index + 1..]).await);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
-            eprintln!("`ragon signal` runs on the Linux node only: the bridge is a system unit there.");
+            eprintln!("`ragon signal` runs on Linux and Windows nodes only: the bridge is a system unit or a node sidecar there.");
             std::process::exit(2);
         }
     }
@@ -655,6 +800,26 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "compat"
     {
         std::process::exit(compat::run_cli(&user_args[index + 1..]));
+    }
+    // `relay-forward` carries an unmodified Codex host's `remote-control` to the primary over its
+    // pinned CA (relay_forward.rs; REMOTE_SESSIONS §7.4).
+    if let Some(index) = subcommand
+        && user_args[index] == "relay-forward"
+    {
+        std::process::exit(relay_forward::run_cli(&user_args[index + 1..]).await);
+    }
+    // Codex's foreground `remote-control` makes its socket folder under the process's umask and then
+    // refuses that folder when the group may write to it; Ubuntu's default umask 002 failed it.
+    if let Some(index) = subcommand
+        && user_args[index] == "remote-control"
+    {
+        relay_forward::no_group_write();
+    }
+    // `advise` is the advisor hook and the by-hand question (advise.rs).
+    if let Some(index) = subcommand
+        && user_args[index] == "advise"
+    {
+        std::process::exit(advise::run_cli(&user_args[index + 1..]));
     }
     // `loop-guard` shows the loop guard's settings and what it has stopped (loop_guard.rs).
     if let Some(index) = subcommand
@@ -718,7 +883,26 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         eprintln!("⚠️  {line}");
     }
-    if !needs_model(&user_args, subcommand) || std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
+    if !needs_model(command, &user_args, subcommand) || std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
+        if bare_remote.is_some() {
+            bail!("{}", remote_default::refusal_without_session());
+        }
+        if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+            && !user_args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
+            && subcommand.is_some_and(|index| {
+                matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
+            })
+        {
+            let host = node::resolve_host(false).await?;
+            let codex_home = codex_utils_home_dir::find_codex_home()
+                .context("could not resolve CODEX_HOME")?
+                .as_path()
+                .to_path_buf();
+            let _ = auth::start(&host, &codex_home, false).await?;
+            return Ok(with_backend_base_url(args, &host));
+        }
         return Ok(args);
     }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
@@ -789,7 +973,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
     // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
     let _ = auth::trust_pinned_ca(&host, &codex_home).await;
-    let (model, adapters) = wait_for_model(&host).await?;
+    let (model, adapters) =
+        wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
     // server does not list falls back to the base with a notice, never an error.
     let resumed = adapter::resumed_thread(command, &user_args, subcommand);
@@ -806,12 +991,22 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // Code Mode's `exec` as a function where the server drops custom tools (exec_tool.rs).
     exec_tool::configure(&model);
     // Whether it takes images, as the server says (vision.rs): the catalog tells Codex and `ragon web`.
+    // A Mac node in the slower mode says so (mac_engine.rs; docs/nodes/mac.md "Slower mode").
     if let Ok(client) = proxy::direct_client(Duration::from_secs(2)) {
         vision::set_image_input(vision::served_image_input(&client, &host).await);
+        let slower = mac_engine::served_slower_mode_line(&client, &host).await;
+        mac_engine::record_slower_mode(&codex_home, slower.as_deref());
+        if let Some(line) = slower {
+            notice::say(&line);
+        }
     }
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).
     let accounts = auth::start(&host, &codex_home, interactive).await?;
+    let args = match &bare_remote {
+        Some(bare) => remote_default::fill(args, bare, &host).await?,
+        None => args,
+    };
     // Where the session's edits land (worktree.rs; specs/DREAMFERENCE_RAGON_WORKTREE.md): in
     // place by default, as in Codex; in worktree mode a new interactive session moves into a fresh
     // worktree on a branch of its own before anything below reads the working folder.
@@ -963,9 +1158,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
     let args = apps::with_servers(args, &declared_apps);
+    let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
+    let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
-    let images_admin = images::offered(configured.level == airgapped::Level::On, host_is_local(&host));
-    let args = images::with_server(args, images_admin.as_deref());
+    let images_server = images::offered(configured.level == airgapped::Level::On, host_is_local(&host));
+    let args = images::with_server(args, images_server.as_ref());
     // Compaction at the end of a turn, when switched on, for sessions someone reads: not `exec` or
     // `review`, whose process ends with the turn (compaction.rs; compaction spec §4.3).
     let args = compaction::prepare_turn_end(args, &codex_home, model.max_model_len, !one_shot);
@@ -973,13 +1170,17 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = summary_cap::prepare(args, &codex_home);
     // The share scope header for the model server's prefix cache (share_scope.rs).
     let args = share_scope::prepare(args, &session_dir);
-    // `default` is `model_catalog.json`, already named in `config.toml`; another prompt's catalog
-    // is named for this process only, so a session it resumes keeps the prompt it recorded.
-    let args = match catalog {
-        Some(catalog) => prompt::with_catalog(args, &catalog),
-        None => args,
-    };
+    // The catalog is named on the command line for every prompt, `default` (`model_catalog.json`)
+    // included: a `.codex/config.toml` in a trusted folder (plain Codex's own, when the home is a
+    // trusted project and Ragon runs there) is a project layer that would otherwise replace the one
+    // in `config.toml`, and the agent would offer and send a model the server does not serve. Another
+    // prompt's catalog is named for this process only, so a session it resumes keeps its prompt.
+    let catalog = catalog.unwrap_or_else(|| codex_home.join("model_catalog.json"));
+    let args = prompt::with_catalog(args, &catalog);
     let args = with_local_model_args(args, &session_model);
+    // This session's endpoint, fixed for its process: a later start that rewrites `config.toml`
+    // for another server must not re-point it.
+    let args = with_endpoint_args(args, &host);
     // Refine mode in `ragon exec`: the study step runs here, and Codex gets the doing step.
     let code_tools = code_index::named_in(&code_block) == Some(code_index::TOOLS_NAME);
     let args = refine::around_exec(command, &original, args, code_tools);
@@ -987,7 +1188,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // model has to be named as configuration there or its threads get Codex's fallback model and
     // not Ragon's prompt (specs/DREAMFERENCE_RAGON_DESKTOP.md §5). The session's adapter
     // too, as for the TUI; the desktop app names the model in each `turn/start` anyway.
-    let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
     // What the loop guard does depends on the kind of process (loop_guard.rs): `exec`, which is how
     // SWE-bench and Night Shift run the agent, is left as it was unless an arm switches it on.
     let process = if app_server {
@@ -1001,6 +1201,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // Git over OpenSSL in a sandboxed Windows session: Schannel cannot reach https under the
     // sandbox's restricted token (windows_tls.rs; WINDOWS_ARM §23.4 W3).
     let args = windows_tls::with_git_openssl(args, &user_args, airgapped::full_access_selected(&user_args));
+    // A desk folder's commands find the desk environment first (desk_path.rs); a code project's do not.
+    let args = desk_path::with_desk_path(args, &user_args, &codex_home, &code_index::session_dir(&user_args), app_server);
     // The node this session picked as the least loaded of several, for the commands it runs
     // (node.rs, owner Q108): they would otherwise browse again and might land on another.
     let args = node::with_session_node(args);
@@ -1008,6 +1210,134 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());
     let args = compat_hooks::with_hooks(args, hook_plan, &codex_home);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
+}
+
+/// Browser use belongs to the terminal and the desktop's stdio app-server (§4.5).
+/// Scheduled automations also use stdio and export RAGON_AUTOMATION_ID (AUTOMATIONS §4.4).
+/// The shared socket app-server serves callers such as the web egress audit.
+fn browser_session(tui: bool, app_server: bool, automation: bool, user_args: &[String]) -> bool {
+    !automation
+        && (tui || (app_server && option_values(user_args, &["--listen"]).last().is_none_or(|url| url == "stdio://")))
+}
+
+const BROWSER_MCP_SERVER: &str = "ragon_browser";
+
+/// Environment variables `ragon browser serve` must see beyond Codex's short allow-list: where the
+/// home, configuration and air-gap seals live (§9.2), and the Unix display, profile and user
+/// systemd variables a headed or attached browser and its memory scope need (§5.1–§5.5).
+const BROWSER_FORWARDED_ENV: &[&str] = &[
+    "HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "CODEX_HOME",
+    "DREAMFERENCE_CONFIG_PATH",
+    "DREAMFERENCE_RAGON_AIRGAPPED",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
+async fn with_browser_server(
+    args: Vec<OsString>,
+    user_args: &[String],
+    codex_home: &Path,
+    tui: bool,
+    app_server: bool,
+    loader: codex_config::LoaderOverrides,
+) -> Vec<OsString> {
+    let user_args = user_args.split(|arg| arg == "--").next().unwrap_or_default();
+    let automation = std::env::var_os("RAGON_AUTOMATION_ID").is_some();
+    if !browser_session(tui, app_server, automation, user_args) {
+        return args;
+    }
+    let cli_args: Vec<String> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .take_while(|arg| arg != "--")
+        .collect();
+    let raw_overrides: Vec<String> = option_values(&cli_args, &["-c", "--config"]).map(str::to_string).collect();
+    let Ok(parsed_overrides) = codex_utils_cli::CliConfigOverrides { raw_overrides }.parse_overrides() else {
+        return args;
+    };
+    let cli_layer = codex_config::build_cli_overrides_layer(&parsed_overrides);
+    if cli_layer
+        .get("mcp_servers")
+        .and_then(|servers| servers.get(BROWSER_MCP_SERVER))
+        .is_some()
+    {
+        return args;
+    }
+    let cwd = tui.then(|| code_index::session_dir(user_args));
+    if !browser_use_enabled(codex_home, cwd, user_args, loader).await.unwrap_or(false) {
+        return args;
+    }
+    let Ok(binary) = std::env::current_exe() else { return args };
+    let Some(binary) = binary.to_str() else { return args };
+    let quoted = |text: &str| toml::Value::String(text.to_string()).to_string();
+    let forwarded: Vec<String> = BROWSER_FORWARDED_ENV.iter().map(|name| quoted(name)).collect();
+    let mut settings = vec![
+        format!("mcp_servers.{BROWSER_MCP_SERVER}.command={}", quoted(binary)),
+        format!("mcp_servers.{BROWSER_MCP_SERVER}.args=[\"browser\", \"serve\"]"),
+        format!("mcp_servers.{BROWSER_MCP_SERVER}.env_vars=[{}]", forwarded.join(", ")),
+    ];
+    if cli_layer.get("mcp_optional_startup_grace_ms").is_none() {
+        settings.push(format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS));
+    }
+    compat_tui::with_settings(args, &settings)
+}
+
+async fn browser_use_enabled(
+    codex_home: &Path,
+    cwd: Option<PathBuf>,
+    user_args: &[String],
+    mut loader: codex_config::LoaderOverrides,
+) -> anyhow::Result<bool> {
+    use codex_config::{NoopThreadConfigLoader, ProfileV2Name, loader::load_config_layers_state};
+    use codex_utils_absolute_path::AbsolutePathBuf;
+    use codex_utils_cli::CliConfigOverrides;
+
+    let mut raw_overrides: Vec<String> = option_values(user_args, &["-c", "--config"]).map(str::to_string).collect();
+    for (flag, enabled) in [("--enable", true), ("--disable", false)] {
+        if option_values(user_args, &[flag]).any(|name| name == "browser_use") {
+            raw_overrides.push(format!("features.browser_use={enabled}"));
+        }
+    }
+    let overrides = CliConfigOverrides { raw_overrides }.parse_overrides().map_err(anyhow::Error::msg)?;
+    if let Some(name) = option_values(user_args, &["-p", "--profile"]).last() {
+        let profile: ProfileV2Name = name.parse()?;
+        loader.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
+            format!("{profile}.config.toml"),
+            codex_home,
+        ));
+        loader.user_config_profile = Some(profile);
+    }
+    let stack = load_config_layers_state(
+        codex_exec_server::LOCAL_FS.as_ref(),
+        codex_home,
+        cwd.map(AbsolutePathBuf::from_absolute_path).transpose()?,
+        &overrides,
+        loader,
+        &NoopThreadConfigLoader,
+    )
+    .await?;
+    let requirements = stack.requirements_toml();
+    if requirements.allow_browser_and_computer_use == Some(false) {
+        return Ok(false);
+    }
+    if let Some(required) = requirements
+        .feature_requirements
+        .as_ref()
+        .and_then(|features| features.entries.get("browser_use"))
+    {
+        return Ok(*required);
+    }
+    let config = stack.effective_config();
+    Ok(config
+        .get("features")
+        .and_then(|features| features.get("browser_use"))
+        .is_none_or(|enabled| enabled.as_bool() == Some(true)))
 }
 
 /// Names the model as `-c model="<id>"`, for subcommands that read only `-c` overrides from the
@@ -1098,19 +1428,70 @@ pub fn removed_command(
         .copied()
 }
 
+/// The `app-server` subcommands that only write the protocol's definitions from the binary itself.
+/// A release build runs them on a machine with no Ragon node; every other `app-server` call opens
+/// sessions and needs the model.
+const APP_SERVER_GENERATORS: &[&str] = &["generate-ts", "generate-json-schema"];
+
+/// Tells whether `app-server`, followed by `rest`, only runs one of [`APP_SERVER_GENERATORS`].
+fn generates_protocol(command: &Command, rest: &[String]) -> bool {
+    command
+        .find_subcommand("app-server")
+        .and_then(|app_server| first_positional(app_server, rest))
+        .is_some_and(|index| APP_SERVER_GENERATORS.contains(&rest[index].as_str()))
+}
+
 /// Tells whether a command line talks to the model at all.
 ///
 /// `subcommand` is the index [`first_positional`] found.
-pub fn needs_model(user_args: &[String], subcommand: Option<usize>) -> bool {
+pub fn needs_model(command: &Command, user_args: &[String], subcommand: Option<usize>) -> bool {
     if user_args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
     {
         return false;
     }
-    !subcommand
-        .and_then(|index| user_args.get(index))
-        .is_some_and(|name| COMMANDS_WITHOUT_MODEL.contains(&name.as_str()))
+    let Some((index, name)) = subcommand.and_then(|index| Some((index, user_args.get(index)?))) else {
+        return true;
+    };
+    !(COMMANDS_WITHOUT_MODEL.contains(&name.as_str())
+        || name == "app-server" && generates_protocol(command, &user_args[index + 1..]))
+}
+
+/// True when the user's own `-c`/`--config` override already sets `chatgpt_base_url`; a prompt or
+/// another argument that only mentions the key does not count.
+fn sets_backend_base_url(args: &[OsString]) -> bool {
+    fn names_key(value: &str) -> bool {
+        value
+            .trim_start()
+            .strip_prefix("chatgpt_base_url")
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    }
+    let words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    words.iter().enumerate().any(|(index, word)| {
+        if word == "-c" || word == "--config" {
+            return words.get(index + 1).is_some_and(|next| names_key(next));
+        }
+        word.strip_prefix("--config=")
+            .or_else(|| word.strip_prefix("-c"))
+            .is_some_and(names_key)
+    })
+}
+
+/// Prepends `-c chatgpt_base_url="<gate>/backend-api/"` for `ragon cloud` and `ragon apply` so
+/// neither falls back to upstream's vendor URL before a TUI session has written `config.toml`.
+pub fn with_backend_base_url(args: Vec<OsString>, host: &str) -> Vec<OsString> {
+    if sets_backend_base_url(&args) {
+        return args;
+    }
+    let gate = reachable_gate(host.trim_end_matches('/'));
+    let override_val = format!("chatgpt_base_url=\"{gate}/backend-api/\"");
+    let mut iter = args.into_iter();
+    let mut out: Vec<OsString> = iter.next().into_iter().collect();
+    out.push(OsString::from("-c"));
+    out.push(OsString::from(override_val));
+    out.extend(iter);
+    out
 }
 
 /// Resolves the vLLM URL through the same tiers Dreamference's config uses: environment, then the
@@ -1460,8 +1841,9 @@ fn parse_served_model(body: &serde_json::Value) -> Option<ServedModel> {
     })
 }
 
-async fn wait_for_model(host: &str) -> anyhow::Result<(ServedModel, Vec<adapter::Adapter>)> {
-    wait_for_model_within(host, MAX_WAIT, Duration::from_secs(1)).await
+/// The wait for the model server: the cold-load wait, or the short one of a bare `--remote`.
+fn model_wait_limit(bare_remote: bool) -> Duration {
+    if bare_remote { REMOTE_WAIT } else { MAX_WAIT }
 }
 
 /// How often the wait prints its progress line.
@@ -1473,6 +1855,15 @@ fn server_down_advice(host: &str, waited: Duration) -> String {
         "❌ The model server at {host} was not ready after {} seconds.\n\
          💡 Check it with `ragon-admin server status`; if it is not running, start it with \
          `ragon-admin server start` (a cold load takes several minutes), then run `ragon` again.",
+        waited.as_secs()
+    )
+}
+
+/// What a bare `--remote` prints when the node it tried did not answer in time.
+fn remote_down_advice(host: &str, waited: Duration) -> String {
+    format!(
+        "❌ The node at {host} did not answer within {} seconds, so `ragon --remote` cannot attach.\n\
+         💡 Check that the primary is up and on your network, or name another node with `--node <node>`, then run `ragon --remote` again.",
         waited.as_secs()
     )
 }
@@ -1536,7 +1927,12 @@ async fn wait_for_model_within(
         };
         let elapsed = started.elapsed();
         if elapsed >= limit {
-            eprintln!("{}", server_down_advice(host, limit));
+            let advice = if limit == REMOTE_WAIT {
+                remote_down_advice(host, limit)
+            } else {
+                server_down_advice(host, limit)
+            };
+            eprintln!("{advice}");
             bail!("model server at {host}: {reason:#}");
         }
         if elapsed >= next_report {
@@ -1732,11 +2128,40 @@ pub fn configure_codex_home(
     let _ = std::fs::create_dir_all(codex_home.join("skills"));
     let config_path = codex_home.join("config.toml");
     let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-    let updated = updated_config_for(&existing, &catalog_path, host, accounts)?;
+    // 0.9.9 and 0.9.10 forced `features.remote_plugin = false` into `config.toml`; lift that
+    // forced setting once when upgrading to 0.9.11 (V18 / S26) so the primary's plugin mirror is
+    // enabled by default while a user's own later `remote_plugin = false` is kept.
+    // The marker is written only after `config.toml` is, so a failed write retries the lift.
+    let lifted_marker = codex_home.join(".remote-plugin-lifted");
+    let lift_due = !lifted_marker.exists();
+    let base_existing = if lift_due {
+        lift_legacy_forced_remote_plugin(&existing)
+    } else {
+        existing.clone()
+    };
+    let updated = updated_config_for(&base_existing, &catalog_path, host, accounts)?;
     if updated != existing {
         write_atomically(&config_path, updated.as_bytes())?;
     }
+    if lift_due {
+        let _ = std::fs::write(&lifted_marker, b"1\n");
+    }
     Ok(chosen_catalog)
+}
+
+/// Drops `features.remote_plugin = false` left by pre-0.9.11 launchers so Codex's default (`true`)
+/// takes effect against the primary's plugin mirror.
+fn lift_legacy_forced_remote_plugin(existing: &str) -> String {
+    let Ok(mut doc) = existing.parse::<DocumentMut>() else {
+        return existing.to_string();
+    };
+    if let Some(features) = doc.get_mut("features").and_then(|item| item.as_table_like_mut()) {
+        if features.get("remote_plugin").and_then(toml_edit::Item::as_bool) == Some(false) {
+            features.remove("remote_plugin");
+            return doc.to_string();
+        }
+    }
+    existing.to_string()
 }
 
 /// Replaces a file by writing a sibling and renaming it over the original.
@@ -1907,7 +2332,7 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     // offered a choice that cannot work and resolved that model at every thread start ("Unknown
     // model gpt-5.6-luna", 1.7 tests). Only when absent, so a user can turn it back on.
     set_if_absent(features, "guardian_approval", false);
-    // Plugins are allowed; the vendor's remote catalogue and plugin sharing are not (plugins.rs).
+    // Plugins and the primary's mirrored plugin catalogue are allowed; plugin sharing is not (plugins.rs).
     plugins::close_vendor_features(features);
     // Codex's `non_prefixed_mcp_tool_names` names an MCP server's namespace after the server alone,
     // without `mcp__`, and ragon-tools flattens only `mcp__` namespaces into function tools (patch
@@ -1973,10 +2398,41 @@ pub(crate) fn option_values<'a>(user_args: &'a [String], flags: &'a [&'a str]) -
             } else if flag.starts_with("--") {
                 arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('='))
             } else {
-                arg.strip_prefix(flag).filter(|rest| !rest.is_empty())
+                // As clap reads it, `-c=key=value` is `-c key=value`.
+                arg.strip_prefix(flag).filter(|rest| !rest.is_empty()).map(|rest| rest.strip_prefix('=').unwrap_or(rest))
             }
         })
     })
+}
+
+/// Pins the endpoint of this process on its command line, unless the user chose their own.
+///
+/// `config.toml` is shared by every session of a user and each start rewrites the provider URL to
+/// the server it found (`updated_config`). Codex reads that file again while a session runs, so a
+/// second `ragon start` against another server re-pointed the sessions already running. A `-c`
+/// override belongs to the process and outranks the file at every read: the session keeps the
+/// endpoint it started with.
+pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
+    let user_args: Vec<String> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let overrides = |key: &str| {
+        option_values(&user_args, &["-c", "--config"])
+            .any(|value| value.split_once('=').is_some_and(|(name, _)| name.trim() == key))
+    };
+    let gate = reachable_gate(host.trim_end_matches('/'));
+    let quoted = |text: String| serde_json::Value::String(text).to_string();
+    let mut injected: Vec<OsString> = Vec::new();
+    let base_key = format!("model_providers.{PROVIDER}.base_url");
+    if !overrides(&base_key) {
+        injected.extend(["-c".into(), format!("{base_key}={}", quoted(format!("{gate}/v1"))).into()]);
+    }
+    if !overrides("chatgpt_base_url") {
+        injected.extend(["-c".into(), format!("chatgpt_base_url={}", quoted(format!("{gate}/backend-api/"))).into()]);
+    }
+    let mut args = args.into_iter();
+    let mut out: Vec<OsString> = args.next().into_iter().collect();
+    out.extend(injected);
+    out.extend(args);
+    out
 }
 
 /// Puts the model options in front of the user's arguments, unless the user chose their own.
@@ -2044,6 +2500,157 @@ mod tests {
     }
 
     #[test]
+    fn browser_sessions_include_the_tui_and_desktop_and_exclude_unattended_launches() {
+        let session = |tui, app_server, args: &[&str]| browser_session(tui, app_server, false, &strings(args));
+        assert!(session(true, false, &[]));
+        assert!(session(true, false, &["resume"]));
+        assert!(session(true, false, &["fork"]));
+        assert!(session(false, true, &["app-server"]));
+        assert!(session(false, true, &["app-server", "--listen=stdio://"]));
+        assert!(!session(false, false, &["exec", "--enable", "browser_use"]));
+        assert!(!session(false, false, &["review"]));
+        assert!(!session(false, true, &["app-server", "--listen", "unix:///tmp/ragon.sock"]));
+        assert!(!session(false, true, &["app-server", "--listen=ws://localhost:3100"]));
+        assert!(!browser_session(false, true, true, &strings(&["app-server"])));
+    }
+
+    #[test]
+    async fn browser_declaration_is_session_local_and_respects_the_switch() -> anyhow::Result<()> {
+        use codex_config::LoaderOverrides;
+
+        let home = tempfile::tempdir()?;
+        let config = home.path().join("config.toml");
+        let requirements = home.path().join("requirements.toml");
+        let loader = LoaderOverrides {
+            system_requirements_path: Some(requirements.clone()),
+            ..LoaderOverrides::without_managed_config_for_tests()
+        };
+        let declare = |input: &[&str], tui, app_server| {
+            let args = std::iter::once(OsString::from("ragon")).chain(input.iter().map(OsString::from)).collect();
+            let user_args = input.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+            let loader = loader.clone();
+            let home = home.path();
+            async move { with_browser_server(args, &user_args, home, tui, app_server, loader).await }
+        };
+        let app = ["app-server"];
+        let declared = declare(&app, false, true).await;
+        let command = format!(
+            "mcp_servers.ragon_browser.command={}",
+            toml::Value::String(std::env::current_exe()?.to_string_lossy().into_owned()),
+        );
+        let expected_env = [
+            "HOME",
+            "XDG_RUNTIME_DIR",
+            "XDG_CONFIG_HOME",
+            "CODEX_HOME",
+            "DREAMFERENCE_CONFIG_PATH",
+            "DREAMFERENCE_RAGON_AIRGAPPED",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ];
+        let env_vars = format!(
+            "mcp_servers.ragon_browser.env_vars=[{}]",
+            expected_env
+                .iter()
+                .map(|name| toml::Value::String((*name).to_string()).to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        let grace = format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS);
+        assert_eq!(declared[1], "-c");
+        assert_eq!(declared[2], command.as_str());
+        assert_eq!(declared[4], "mcp_servers.ragon_browser.args=[\"browser\", \"serve\"]");
+        assert_eq!(declared[6], env_vars.as_str());
+        assert_eq!(declared[8], grace.as_str());
+        assert_eq!(declared.last().unwrap(), "app-server");
+        assert!(!config.exists());
+
+        for caller_override in [
+            &["-c", "mcp_servers.ragon_browser.url=\"http://127.0.0.1:9000/mcp\"", "app-server"][..],
+            &["--config=mcp_servers.ragon_browser.command=\"/custom/browser\"", "app-server"][..],
+            &["-c", "mcp_servers.ragon_browser={url=\"http://127.0.0.1:9000/mcp\"}", "app-server"][..],
+        ] {
+            let expected: Vec<OsString> =
+                std::iter::once(OsString::from("ragon")).chain(caller_override.iter().map(OsString::from)).collect();
+            assert_eq!(declare(caller_override, false, true).await, expected);
+        }
+        let other_server = declare(&["-c", "mcp_servers.ragon_apps.enabled=false", "app-server"], false, true).await;
+        assert_eq!(other_server[2], command.as_str());
+        assert_eq!(other_server[8], grace.as_str());
+        let prompt_mention = declare(&["--", "mcp_servers.ragon_browser.command"], true, false).await;
+        assert_eq!(prompt_mention[2], command.as_str());
+
+        let pre_set_grace = with_browser_server(
+            vec!["ragon".into(), "-c".into(), grace.clone().into(), "app-server".into()],
+            &strings(&app),
+            home.path(),
+            false,
+            true,
+            loader.clone(),
+        )
+        .await;
+        assert_eq!(
+            pre_set_grace
+                .iter()
+                .filter(|arg| arg.to_string_lossy().contains("mcp_optional_startup_grace_ms"))
+                .count(),
+            1,
+        );
+        let caller_grace = declare(&["-c", "mcp_optional_startup_grace_ms=5000", "app-server"], false, true).await;
+        assert_eq!(
+            caller_grace
+                .iter()
+                .filter(|arg| arg.to_string_lossy().contains("mcp_optional_startup_grace_ms"))
+                .count(),
+            1,
+        );
+        assert!(caller_grace.contains(&OsString::from("mcp_optional_startup_grace_ms=5000")));
+
+        assert_eq!(declare(&["--disable", "browser_use"], true, false).await, ["ragon", "--disable", "browser_use"]);
+
+        std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
+        assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+        assert_eq!(declare(&[], true, false).await, ["ragon"]);
+        assert_eq!(
+            declare(&["--enable", "browser_use", "exec"], false, false).await,
+            ["ragon", "--enable", "browser_use", "exec"],
+        );
+        assert_eq!(declare(&["--enable", "browser_use", "app-server"], false, true).await[2], command.as_str());
+        std::fs::write(&requirements, "[features]\nbrowser_use = false\n")?;
+        assert_eq!(
+            declare(&["--enable", "browser_use", "app-server"], false, true).await,
+            ["ragon", "--enable", "browser_use", "app-server"],
+        );
+
+        std::fs::remove_file(&config)?;
+        for managed in [
+            "allow_browser_and_computer_use = false\n",
+            "allow_browser_and_computer_use = false\n[features]\nbrowser_use = true\n",
+        ] {
+            std::fs::write(&requirements, managed)?;
+            assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+            assert_eq!(
+                declare(&["--enable", "browser_use", "app-server"], false, true).await,
+                ["ragon", "--enable", "browser_use", "app-server"],
+            );
+            assert_eq!(declare(&[], true, false).await, ["ragon"]);
+        }
+
+        std::fs::write(&requirements, "allow_browser_and_computer_use = true\n")?;
+        assert_eq!(declare(&app, false, true).await[2], command.as_str());
+        std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
+        assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+        std::fs::write(&requirements, "allow_browser_and_computer_use = true\n[features]\nbrowser_use = false\n")?;
+        assert_eq!(
+            declare(&["--enable", "browser_use", "app-server"], false, true).await,
+            ["ragon", "--enable", "browser_use", "app-server"],
+        );
+        Ok(())
+    }
+
+    #[test]
     fn the_catalog_entry_is_listed_without_a_chatgpt_sign_in() {
         let model = ServedModel { id: "m".into(), max_model_len: 1000, owned_by: String::new() };
         let entry = &model_catalog(&model, "prompt")["models"][0];
@@ -2103,21 +2710,25 @@ mod tests {
         unsafe { std::env::set_var(UPSTREAM_TESTS_ENV, "1") };
         let args: Vec<OsString> = ["ragon", "exec", "hello"].iter().map(OsString::from).collect();
         let prepared = prepare_args(&codex_like(), args.clone()).await;
-        let refused = prepare_args(&codex_like(), vec!["ragon".into(), "cloud".into()]).await;
+        let cloud_args: Vec<OsString> = ["ragon", "cloud", "list"].iter().map(OsString::from).collect();
+        let prepared_cloud = prepare_args(&codex_like(), cloud_args.clone()).await;
         unsafe { std::env::remove_var(UPSTREAM_TESTS_ENV) };
         assert_eq!(prepared.unwrap(), args);
-        assert!(refused.is_err(), "refused commands stay refused under Codex's tests");
+        assert_eq!(prepared_cloud.unwrap(), cloud_args);
     }
 
     #[test]
-    fn cloud_is_refused_and_the_account_commands_are_not() {
-        assert_eq!(removed(&["cloud"]), Some("cloud"));
-        assert_eq!(removed(&["cloud-tasks"]), Some("cloud-tasks"));
+    fn cloud_and_account_commands_are_allowed_and_do_not_wait_for_local_model() {
+        assert_eq!(removed(&["cloud"]), None);
+        assert_eq!(removed(&["cloud-tasks"]), None);
         assert_eq!(removed(&["login"]), None);
         assert_eq!(removed(&["logout"]), None);
         assert_eq!(removed(&["exec", "cloud"]), None);
         assert_eq!(removed(&["exec", "login"]), None);
         assert_eq!(removed(&[]), None);
+        assert!(!model_needed(&["cloud", "list"]));
+        assert!(!model_needed(&["cloud-tasks", "exec", "fix"]));
+        assert!(!model_needed(&["apply", "task_123"]));
     }
 
     /// A root command shaped like Codex's: options that take a value, flags that do not, one whose
@@ -2126,7 +2737,7 @@ mod tests {
         use clap::Arg;
         use clap::ArgAction;
         let mut command = Command::new("ragon")
-            .arg(Arg::new("config").short('c').long("config").action(ArgAction::Append))
+            .arg(Arg::new("config").short('c').long("config").action(ArgAction::Append).global(true))
             .arg(Arg::new("model").short('m').long("model"))
             .arg(Arg::new("cd").short('C').long("cd"))
             .arg(Arg::new("oss").long("oss").action(ArgAction::SetTrue))
@@ -2136,7 +2747,15 @@ mod tests {
             .arg(Arg::new("prompt"))
             .subcommand(Command::new("exec"))
             .subcommand(Command::new("login"))
-            .subcommand(Command::new("completion"));
+            .subcommand(Command::new("completion"))
+            .subcommand(
+                Command::new("app-server")
+                    .arg(Arg::new("listen").long("listen"))
+                    .arg(Arg::new("strict-config").long("strict-config").action(ArgAction::SetTrue))
+                    .subcommand(Command::new("generate-ts"))
+                    .subcommand(Command::new("generate-json-schema"))
+                    .subcommand(Command::new("daemon")),
+            );
         command.build();
         command
     }
@@ -2152,7 +2771,163 @@ mod tests {
 
     fn model_needed(args: &[&str]) -> bool {
         let args = strings(args);
-        needs_model(&args, first_positional(&codex_like(), &args))
+        needs_model(&codex_like(), &args, first_positional(&codex_like(), &args))
+    }
+
+    /// Codex's shape where it matters to `-c`: nested subcommands, an alias, a greedy `-i FILE...`
+    /// and a command line to run, whose words are not options.
+    fn nested_like() -> Command {
+        use clap::Arg;
+        use clap::ArgAction;
+        let image = || Arg::new("images").short('i').long("image").value_parser(clap::value_parser!(PathBuf)).action(ArgAction::Append);
+        let images = || image().num_args(1..);
+        let run = || Arg::new("command").num_args(0..).trailing_var_arg(true);
+        let mut command = Command::new("ragon")
+            .subcommand_negates_reqs(true)
+            .arg(Arg::new("raw_overrides").short('c').long("config").action(ArgAction::Append).global(true))
+            .arg(Arg::new("model").short('m').long("model"))
+            .arg(images())
+            .arg(Arg::new("prompt"))
+            .subcommand(
+                Command::new("exec")
+                    .visible_alias("e")
+                    .arg(Arg::new("sandbox").short('s').long("sandbox"))
+                    .arg(images())
+                    .arg(Arg::new("prompt"))
+                    .subcommand(Command::new("resume").arg(image()).arg(Arg::new("session")).arg(Arg::new("prompt")))
+                    .subcommand(Command::new("review").arg(Arg::new("prompt"))),
+            )
+            .subcommand(Command::new("resume").arg(Arg::new("session")).arg(Arg::new("prompt")))
+            .subcommand(Command::new("fork").arg(Arg::new("session")))
+            .subcommand(Command::new("review").arg(Arg::new("prompt")))
+            .subcommand(Command::new("app-server").arg(Arg::new("yes").short('y').action(ArgAction::SetTrue)))
+            .subcommand(Command::new("sandbox").arg(run()));
+        command.build();
+        command
+    }
+
+    /// The line after [`keep_root_config`], and the `-c` list Codex's own parse gives the subcommand.
+    fn kept(args: &[&str]) -> (Vec<String>, Vec<String>, clap::ArgMatches) {
+        let line: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let out = keep_root_config(&nested_like(), line).unwrap();
+        let matches = nested_like().try_get_matches_from(&out).unwrap();
+        let mut deepest = &matches;
+        while let Some((_, next)) = deepest.subcommand() {
+            deepest = next;
+        }
+        let config = deepest.get_many::<String>("raw_overrides").into_iter().flatten().cloned().collect();
+        (out.iter().map(|arg| arg.to_string_lossy().into_owned()).collect(), config, deepest.clone())
+    }
+
+    #[test]
+    fn a_c_after_the_subcommand_keeps_the_settings_before_it() {
+        for (tail, config) in [
+            (&["exec", "-c", "u=2", "hi"][..], &["l=1", "u=2"][..]),
+            (&["exec", "-cu=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "-c=u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "--config", "u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "--config=u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "hi", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "-s", "x", "-c", "v=3", "hi"], &["l=1", "u=2", "v=3"]),
+            // The user's own value of a launcher key is still the last, so it wins.
+            (&["exec", "-c", "l=9", "hi"], &["l=1", "l=9"]),
+            (&["-c", "r=0", "exec", "-c", "u=2", "hi"], &["l=1", "r=0", "u=2"]),
+            (&["e", "-c", "u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "resume", "-c", "u=2", "id"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "resume", "id"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "resume", "-c", "v=3", "id"], &["l=1", "u=2", "v=3"]),
+            (&["exec", "review", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["review", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["resume", "-c", "u=2", "id"], &["l=1", "u=2"]),
+            (&["fork", "id", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["app-server", "-c", "u=2"], &["l=1", "u=2"]),
+            // A cluster: `-y` is a flag, and `-c` takes the rest of the word.
+            (&["app-server", "-ycu=2"], &["l=1", "u=2"]),
+            // clap takes a subcommand after a prompt too.
+            (&["a prompt", "exec", "-c", "u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "--", "-cx=1"], &["l=1", "u=2"]),
+        ] {
+            assert_eq!(kept(&[&["ragon", "-c", "l=1"], tail].concat()).1, config, "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_loses_no_setting_is_left_as_it_is() {
+        for tail in [
+            &["exec", "hi"][..],
+            &["-c", "u=2", "exec", "hi"],
+            &["-m", "exec", "-c", "u=2", "hi"],
+            // Words after `--`, and the words of a command to run, are no options.
+            &["exec", "--", "-cu=2"],
+            &["--", "exec"],
+            &["sandbox", "bash", "-c", "x=1"],
+            &["sandbox", "--", "bash", "-c", "x=1"],
+        ] {
+            let line = [&["ragon", "-c", "l=1"], tail].concat();
+            assert_eq!(kept(&line).0, line);
+        }
+        // A line Codex refuses is Codex's to report.
+        let refused: Vec<OsString> = ["ragon", "-c", "l=1", "exec", "-c", "u=2", "--nope"].iter().map(OsString::from).collect();
+        assert_eq!(keep_root_config(&nested_like(), refused.clone()).unwrap(), refused);
+        // Without a setting above there is nothing to keep.
+        assert_eq!(kept(&["ragon", "exec", "-c", "u=2"]).0, ["ragon", "exec", "-c", "u=2"]);
+    }
+
+    #[test]
+    fn keeping_the_settings_leaves_the_images_and_the_prompt_alone() {
+        let images = |matches: &clap::ArgMatches| {
+            matches.get_many::<PathBuf>("images").unwrap().map(|path| path.display().to_string()).collect::<Vec<_>>()
+        };
+        let (_, config, exec) = kept(&["ragon", "-c", "l=1", "exec", "-i", "a.png", "b.png", "-c", "u=2"]);
+        assert_eq!(config, ["l=1", "u=2"]);
+        assert_eq!(images(&exec), ["a.png", "b.png"]);
+        let (_, config, exec) = kept(&["ragon", "-c", "l=1", "exec", "-i", "a.png", "-c", "u=2", "--", "-c is a flag"]);
+        assert_eq!(config, ["l=1", "u=2"]);
+        assert_eq!(images(&exec), ["a.png"]);
+        assert_eq!(exec.get_one::<String>("prompt").unwrap(), "-c is a flag");
+        // `exec resume` takes one file per `-i`, so the word after it is the session.
+        let (_, config, resume) = kept(&["ragon", "-c", "l=1", "exec", "resume", "-i", "a.png", "id", "-c", "u=2", "hi"]);
+        assert_eq!(config, ["l=1", "u=2"]);
+        assert_eq!(images(&resume), ["a.png"]);
+        assert_eq!(resume.get_one::<String>("session").unwrap(), "id");
+        assert_eq!(resume.get_one::<String>("prompt").unwrap(), "hi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_that_is_not_utf8_stays_as_it_is() {
+        use std::os::unix::ffi::OsStringExt;
+        let image = OsString::from_vec(b"a\xff.png".to_vec());
+        let mut line: Vec<OsString> = ["ragon", "-c", "l=1", "exec", "-i"].iter().map(OsString::from).collect();
+        line.extend([image.clone(), "-c".into(), "u=2".into()]);
+        let out = keep_root_config(&nested_like(), line).unwrap();
+        assert_eq!(config_levels(&nested_like())(&out).unwrap().last().unwrap(), &["l=1", "u=2"]);
+        assert!(out.contains(&image));
+    }
+
+    #[test]
+    fn only_the_protocol_generators_of_app_server_run_without_a_model() {
+        for args in [
+            &["app-server", "generate-ts", "--experimental", "--out", "dir"][..],
+            &["app-server", "generate-json-schema", "--out", "dir"],
+            &["-c", "x=1", "-m", "m", "app-server", "generate-ts"],
+            &["app-server", "--strict-config", "generate-ts"],
+            &["app-server", "--listen", "stdio://", "generate-json-schema"],
+            &["app-server", "-c", "x=1", "generate-ts"],
+        ] {
+            assert!(!model_needed(args), "{args:?}");
+        }
+        for args in [
+            &["app-server"][..],
+            &["app-server", "daemon"],
+            &["app-server", "--listen", "generate-ts"],
+            &["app-server", "daemon", "generate-ts"],
+            &["-c", "x=generate-ts", "app-server"],
+            &["exec", "generate-ts"],
+            &["generate-ts"],
+        ] {
+            assert!(model_needed(args), "{args:?}");
+        }
     }
 
     #[test]
@@ -2167,6 +2942,13 @@ mod tests {
         assert!(LAUNCHER_SUBCOMMANDS.contains(&"automations"));
         assert_eq!(first(&["-c", "x=1", "automations", "list"]), Some(2));
         assert!(!model_needed(&["automations", "list"]));
+    }
+
+    #[test]
+    fn ide_is_a_launcher_command_without_a_model() {
+        assert!(LAUNCHER_SUBCOMMANDS.contains(&"ide"));
+        assert_eq!(first(&["-c", "x=1", "ide", "install"]), Some(2));
+        assert!(!model_needed(&["ide", "install"]));
     }
 
     #[test]
@@ -2187,19 +2969,49 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_command_is_refused_after_options_too() {
-        assert_eq!(removed(&["-c", "x=1", "cloud-tasks"]), Some("cloud-tasks"));
-        assert_eq!(removed(&["--oss", "cloud"]), Some("cloud"));
-        assert_eq!(removed(&["-m", "cloud"]), None, "`cloud` is the model name here");
+    fn cloud_and_apply_receive_the_primary_gate_backend_url() {
+        let raw: Vec<OsString> = ["ragon", "apply", "task_42"].iter().map(OsString::from).collect();
+        let rewritten = with_backend_base_url(raw, "https://primary.node.internal:8000/");
+        let expected: Vec<OsString> = [
+            "ragon",
+            "-c",
+            "chatgpt_base_url=\"https://primary.node.internal:8000/backend-api/\"",
+            "apply",
+            "task_42",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(rewritten, expected);
     }
 
     #[test]
-    fn cloud_and_its_alias_are_switched_off() {
-        let args = strings(&["cloud"]);
-        let (_, reason) = removed_command(&args, Some(0)).unwrap_or_default();
-        assert!(reason.contains("private cloud"));
-        assert_eq!(removed(&["cloud-tasks", "list"]), Some("cloud-tasks"));
-        assert_eq!(removed(&["exec", "cloud"]), None);
+    fn only_a_config_override_keeps_the_users_backend_url() {
+        let args = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
+        let gate = "https://primary.node.internal:8000/";
+        for own in [
+            &["ragon", "-c", "chatgpt_base_url=\"https://x/\"", "cloud"][..],
+            &["ragon", "--config", " chatgpt_base_url = \"https://x/\"", "cloud"][..],
+            &["ragon", "--config=chatgpt_base_url=\"https://x/\"", "cloud"][..],
+            &["ragon", "-cchatgpt_base_url=\"https://x/\"", "cloud"][..],
+        ] {
+            assert_eq!(with_backend_base_url(args(own), gate), args(own), "{own:?}");
+        }
+        for mention in [
+            &["ragon", "cloud", "exec", "set chatgpt_base_url=1 in the config"][..],
+            &["ragon", "-c", "chatgpt_base_url_extra=1", "cloud"][..],
+        ] {
+            let rewritten = with_backend_base_url(args(mention), gate);
+            assert_eq!(rewritten.len(), mention.len() + 2, "{mention:?}");
+            assert_eq!(rewritten[1], OsString::from("-c"));
+        }
+    }
+
+    #[test]
+    fn cloud_options_are_not_refused() {
+        assert_eq!(removed(&["-c", "x=1", "cloud-tasks"]), None);
+        assert_eq!(removed(&["--oss", "cloud"]), None);
+        assert_eq!(removed(&["-m", "cloud"]), None, "`cloud` is the model name here");
     }
 
     #[test]
@@ -2211,6 +3023,32 @@ mod tests {
         assert!(model_needed(&[]));
         assert!(model_needed(&["exec", "fix the tests"]));
         assert!(model_needed(&["resume", "--last"]));
+    }
+
+    #[test]
+    fn a_second_start_leaves_a_running_session_on_its_endpoint() {
+        let args = |list: &[&str]| -> Vec<OsString> { list.iter().map(OsString::from).collect() };
+        let text = |out: Vec<OsString>| -> Vec<String> { out.into_iter().map(|a| a.to_string_lossy().into_owned()).collect() };
+        // The first start: its session's command line names its server, and `config.toml` agrees.
+        let first = text(with_endpoint_args(args(&["ragon", "exec", "hi"]), "http://one:8000/"));
+        assert!(first.contains(&"model_providers.ragon.base_url=\"http://one:8000/v1\"".to_string()), "{first:?}");
+        assert!(first.contains(&"chatgpt_base_url=\"http://one:8000/backend-api/\"".to_string()), "{first:?}");
+        let catalog = Path::new("/h/c.json");
+        let written = updated_config("", catalog, "http://one:8000").unwrap();
+        // A second start against another server rewrites the shared file...
+        let rewritten = updated_config(&written, catalog, "http://two:8000").unwrap();
+        assert!(rewritten.contains("http://two:8000/v1"));
+        // ...but the first session's own endpoint is on its command line, not in the file.
+        assert!(!first.iter().any(|arg| arg.contains("two")), "{first:?}");
+        // The second session is pinned to its own server.
+        let second = text(with_endpoint_args(args(&["ragon", "exec", "hi"]), "http://two:8000"));
+        assert!(second.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://two:8000/v1\""), "{second:?}");
+        // Their own override is left alone.
+        let own = text(with_endpoint_args(args(&["ragon", "-c", "chatgpt_base_url=\"http://m/\""]), "http://one:8000"));
+        assert_eq!(own.iter().filter(|arg| arg.starts_with("chatgpt_base_url")).count(), 1);
+        // The any-address gate is pinned as loopback.
+        let any = text(with_endpoint_args(args(&["ragon"]), "http://0.0.0.0:8000"));
+        assert!(any.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://127.0.0.1:8000/v1\""), "{any:?}");
     }
 
     #[test]
@@ -3034,6 +3872,22 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
+    fn legacy_forced_remote_plugin_false_is_lifted_while_explicit_true_or_later_choice_is_kept() {
+        let old = "[features]\ncode_mode = true\nremote_plugin = false\nplugin_sharing = false\n";
+        let lifted = lift_legacy_forced_remote_plugin(old);
+        let parsed: toml::Table = toml::from_str(&lifted).unwrap_or_default();
+        assert!(parsed["features"].get("remote_plugin").is_none());
+        assert_eq!(parsed["features"].get("code_mode").and_then(toml::Value::as_bool), Some(true));
+        // Once lifted, updated_config leaves a user's own remote_plugin choice untouched.
+        for choice in [true, false] {
+            let text = updated_config(&format!("[features]\nremote_plugin = {choice}\n"), Path::new("/h/c.json"), "http://x:8000")
+                .unwrap_or_default();
+            let after: toml::Table = toml::from_str(&text).unwrap_or_default();
+            assert_eq!(after["features"].get("remote_plugin").and_then(toml::Value::as_bool), Some(choice));
+        }
+    }
+
+    #[test]
     fn user_choices_in_config_are_kept() {
         // Preferences only: the update check reaches api.github.com and is forced off instead
         // (settings_that_reach_openai_are_overridden_not_just_defaulted).
@@ -3150,12 +4004,22 @@ args = ["apps", "serve", "gmail"]
         let gate = format!("https://fixture.local:{port}");
         assert_eq!(auth::secure_gate(&address, &home, "fixture", "fixture").await.unwrap(),
                    auth::Secured::Https(gate.clone()));
-        let (model, _) = wait_for_model(&gate).await.unwrap();
+        let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());
         assert_eq!(std::env::var_os(auth::CA_ENV).unwrap(), pin.into_os_string());
         let plain_port = std::env::var("RAGON_TEST_PLAIN_PORT").unwrap();
         assert!(auth::gate_has_accounts(&format!("http://fixture.local:{plain_port}")).await);
+    }
+
+    #[test]
+    async fn a_bare_remote_never_waits_the_cold_load_time_and_names_the_node() {
+        assert_eq!(model_wait_limit(false), MAX_WAIT);
+        assert_eq!(model_wait_limit(true), REMOTE_WAIT);
+        assert!(REMOTE_WAIT <= Duration::from_secs(30) && REMOTE_WAIT < MAX_WAIT);
+        let advice = remote_down_advice("https://primary.local:8000", REMOTE_WAIT);
+        assert!(advice.contains("primary.local:8000") && advice.contains("did not answer"), "{advice}");
+        assert!(!advice.contains("server start"), "{advice}");
     }
 
     #[test]
@@ -3208,7 +4072,7 @@ args = ["apps", "serve", "gmail"]
     #[test]
     fn ragon_node_never_waits_for_a_model() {
         let args = vec!["node".to_string(), "list".to_string()];
-        assert!(!needs_model(&args, Some(0)));
+        assert!(!needs_model(&codex_like(), &args, Some(0)));
     }
 
     #[test]

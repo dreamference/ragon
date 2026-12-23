@@ -17,14 +17,20 @@ const TARGET: AdminTarget = { url: "https://primary.example:3100", nodeId: NODE,
 const CA = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
 const NONCE = "123e4567-e89b-42d3-a456-426614174000";
 
-function recorder(status = 200, body = "{}") {
+function recorder(status = 200, body = "{}", headers?: Record<string, string>) {
   const seen: AdminRequest[] = [];
   const transport = async (request: AdminRequest) => {
     seen.push(request);
-    return { status, body };
+    return { status, body, ...(headers && { headers }) };
   };
   return { seen, forwarder: new AdminForwarder(async () => TARGET, transport, async () => CA) };
 }
+
+// The list a picker request asks for, on v1's path or the old route's query.
+const listOf = (address: string) => {
+  const url = new URL(address);
+  return /\/choices\/([^/]+)$/.exec(url.pathname)?.[1] ?? url.searchParams.get("list");
+};
 
 describe("the forwarder checks in the main process", () => {
   it("refuses an unlisted message type before anything is sent", async () => {
@@ -68,10 +74,123 @@ describe("the forwarder checks in the main process", () => {
     expect(JSON.parse(seen[0].body ?? "")).toEqual({ node: NODE, action: "node.power-config.show", inputs: {}, nonce: NONCE });
   });
 
+  it("sends the node name typed to switch the air gap off, inside the confirmation", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "airgap.set", inputs: { level: "off" }, nonce: NONCE, stepUp: "step-tok", nodeName: "studio" });
+    expect(seen[0].url).toBe("https://primary.example:3100/api/admin/run");
+    expect(JSON.parse(seen[0].body ?? "")).toEqual({
+      node: NODE, action: "airgap.set", inputs: { level: "off" }, nonce: NONCE, stepUp: "step-tok",
+      confirm: { action: "airgap.set", nodeId: NODE, target: NODE, nodeName: "studio" },
+    });
+  });
+
   it("sends a GET message's fields in the query", async () => {
     const { seen, forwarder } = recorder();
     await forwarder.forward({ type: "admin/audit", days: 7 });
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/audit?days=7");
+  });
+
+  it("lists a node's operations and cancels one on the v1 routes, the cancel with its request key", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/v1/operations", node: NODE });
+    await forwarder.forward({ type: "admin/v1/operations", node: NODE, state: "running", pageToken: "more" });
+    await forwarder.forward({ type: "admin/v1/cancel", node: NODE, job: "0123456789abcdef", nonce: NONCE });
+    expect(seen.map(request => [request.method, request.url])).toEqual([
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations?pageSize=200`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations?pageSize=200&state=running&pageToken=more`],
+      ["POST", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef:cancel`],
+    ]);
+    expect(seen[2].headers["Idempotency-Key"]).toBe(NONCE);
+    expect(seen[2].body).toBe("{}");
+    await expect(forwarder.forward({ type: "admin/v1/cancel", node: NODE, job: "0123456789abcdef" })).rejects.toThrow();
+  });
+
+  it("reads an operation's log on the v1 route, from the last line held", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/v1/operationLog", node: NODE, job: "0123456789abcdef" });
+    await forwarder.forward({ type: "admin/v1/operationLog", node: NODE, job: "0123456789abcdef", after: "200" });
+    expect(seen.map(request => [request.method, request.url])).toEqual([
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef/log?pageSize=200`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef/log?pageSize=200&after=200`],
+    ]);
+  });
+
+  it("forwards the review id of an Ask card dismissed before its ticket", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef" });
+    expect(seen.map(request => [request.method, request.url])).toEqual([["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews:cancel"]]);
+    expect(JSON.parse(seen[0].body ?? "")).toEqual({ review: "rv-0123456789abcdef" });
+  });
+
+  it("forwards the Ask box's review, cancel, step-up and confirmed named v1 action, and refuses a proposal naming its own risk", async () => {
+    const { seen, forwarder } = recorder();
+    const ticket = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const proposal = { node: NODE, action: "node.disable", inputs: {}, words: "Disable this node." };
+    await forwarder.forward({ type: "admin/v1/askReview", ...proposal });
+    await forwarder.forward({ type: "admin/v1/askCancel", ticket });
+    await forwarder.forward({ type: "admin/stepUp", node: NODE, action: "node.disable", inputsHash: "a".repeat(64), password: "pw", ask: ticket });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: ticket, confirm: "studio", stepUp: "step-tok" });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "dashboard.summary", inputs: {}, nonce: NONCE, ask: ticket });
+    expect(seen.map(request => [request.method, request.url])).toEqual([
+      ["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews"],
+      ["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews:cancel"],
+      ["POST", "https://primary.example:3100/api/admin/v1/session/step-ups"],
+      ["POST", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/membership:disable`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/summary`],
+    ]);
+    expect(JSON.parse(seen[0].body ?? "")).toEqual(proposal);
+    // The step-up names the review it confirms in the header, so the node audits it as the box's.
+    expect(seen[2].headers["Admin-Review"]).toBe(ticket);
+    expect(JSON.parse(seen[2].body ?? "")).toEqual({ node: NODE, action: "node.disable", inputsHash: "a".repeat(64), password: "pw" });
+    expect(seen[3].headers["Admin-Review"]).toBe(ticket);
+    expect(seen[3].headers["Idempotency-Key"]).toBe(NONCE);
+    expect(seen[3].headers["Admin-Step-Up"]).toBe("step-tok");
+    expect(JSON.parse(seen[3].body ?? "")).toEqual({
+      confirmPhrase: "studio",
+      confirm: { action: "node.disable", nodeId: NODE, target: NODE },
+    });
+    expect(seen[4].headers["Admin-Review"]).toBe(ticket);
+    expect(seen[4].body).toBeNull();
+    for (const extra of [{ risk: "read" }, { confirm: "studio" }, { stepUp: "good" }]) {
+      await expect(forwarder.forward({ type: "admin/v1/askReview", ...proposal, ...extra })).rejects.toBeInstanceOf(AdminRefusal);
+    }
+    await expect(forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: "not-a-ticket" })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(5);
+  });
+
+  it("forwards the review id or the spent ticket an Ask card names, and refuses one that is not an id", async () => {
+    const { seen, forwarder } = recorder();
+    const proposal = { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo that." };
+    const review = { ...proposal, review: "rv-0123456789abcdef" };
+    const undo = { ...proposal, undo: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" };
+    await forwarder.forward({ type: "admin/v1/askReview", ...review });
+    await forwarder.forward({ type: "admin/v1/askReview", ...undo });
+    expect(seen.map(request => JSON.parse(request.body ?? ""))).toEqual([review, undo]);
+    await expect(forwarder.forward({ type: "admin/v1/askReview", ...proposal, undo: "not-a-ticket" })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("forwards the Ask box's questions and reference reads on their v1 routes, with Retry-After in whole seconds", async () => {
+    const { seen, forwarder } = recorder(503, '{"error":{"code":"model_busy"}}', { "retry-after": "7" });
+    const question = { node: NODE, page: "accounts", focus: "node.user.invite", question: "What does this do?" };
+    expect(await forwarder.forward({ type: "admin/v1/askAdmin", ...question }))
+      .toEqual({ status: 503, body: { error: { code: "model_busy" } }, retryAfter: 7 });
+    expect(await forwarder.forward({ type: "admin/v1/adminReference", pageSize: 200, pageToken: "p2" })).toMatchObject({ retryAfter: 7 });
+    expect(seen.map(request => [request.method, request.url])).toEqual([
+      ["POST", "https://primary.example:3100/api/admin/v1/assistant/answers"],
+      ["GET", "https://primary.example:3100/api/admin/v1/assistant/reference?pageSize=200&pageToken=p2"],
+    ]);
+    expect(JSON.parse(seen[0].body ?? "")).toEqual(question);
+    expect(seen[1].body).toBeNull();
+    // Only the schema's fields go out: a history, facts or a leading dash is refused before anything is sent.
+    for (const extra of [{ history: [] }, { facts: ["x"] }, { question: "--help" }]) {
+      await expect(forwarder.forward({ type: "admin/v1/askAdmin", ...question, ...extra })).rejects.toBeInstanceOf(AdminRefusal);
+    }
+    expect(seen).toHaveLength(2);
+    const dated = recorder(503, "{}", { "retry-after": "Wed, 21 Oct 2026 07:28:00 GMT" });
+    expect(await dated.forwarder.forward({ type: "admin/v1/askAdmin", ...question })).not.toHaveProperty("retryAfter");
+    const other = recorder(503, "{}", { "retry-after": "7" });
+    expect(await other.forwarder.forward({ type: "admin/audit", days: 7 })).not.toHaveProperty("retryAfter");
   });
 
   it("is not connected without a target, and never sends plain HTTP", async () => {
@@ -95,8 +214,8 @@ describe("the forwarder checks in the main process", () => {
       async () => TARGET,
       async (request) => {
         seen.push(request);
-        if (request.url.includes("list=node.user.list")) return { status: 200, body: JSON.stringify({ items: ["ana"] }) };
-        if (request.url.includes("list=node.user.keys")) return { status: 200, body: JSON.stringify({ items: [keySelector] }) };
+        if (listOf(request.url) === "node.user.list") return { status: 200, body: JSON.stringify({ items: [{ id: "ana" }] }) };
+        if (listOf(request.url) === "node.user.keys") return { status: 200, body: JSON.stringify({ items: [{ id: keySelector }] }) };
         return { status: 200, body: JSON.stringify({ ok: true, result: { ok: true, summary: "Revoked", fields: { name: "work", last_use: null } } }) };
       },
       async () => CA,
@@ -152,8 +271,8 @@ describe("the forwarder checks in the main process", () => {
     const seen: AdminRequest[] = [];
     const forwarder = new AdminForwarder(async () => TARGET, async request => {
       seen.push(request);
-      if (request.url.includes("/api/admin/pick")) {
-        return { status: 200, body: JSON.stringify({ items: ["nightly-run-1"] }) };
+      if (listOf(request.url)) {
+        return { status: 200, body: JSON.stringify({ items: [{ id: "nightly-run-1" }] }) };
       }
       return { status: 200, body: JSON.stringify({ ok: true }) };
     }, async () => CA);
@@ -195,6 +314,49 @@ describe("the forwarder checks in the main process", () => {
   });
 });
 
+describe("what the forwarder sends on v1", () => {
+  const run = { type: "admin/run", node: NODE, action: "server.start", inputs: {}, nonce: NONCE };
+
+  it("sends a change to its route and gives the page the old route's shape", async () => {
+    const { seen, forwarder } = recorder(202, JSON.stringify({ id: "j1", state: "queued" }));
+    expect(await forwarder.forward(run)).toEqual({ status: 200, body: { ok: true, job: "j1" } });
+    expect(seen[0].url).toBe(`https://primary.example:3100/api/admin/v1/nodes/${NODE}/server:start`);
+    expect(seen[0].headers).toMatchObject({ Authorization: `Bearer ${TARGET.token}`, "Idempotency-Key": NONCE });
+  });
+
+  it("gives the page a greyed answer's reason", async () => {
+    const { forwarder } = recorder(503, JSON.stringify({ error: { code: "command_refused", message: "Not on this platform yet." } }));
+    expect(await forwarder.forward(run)).toEqual({
+      status: 200, body: { ok: false, result: { greyed: true, reason: "Not on this platform yet." } },
+    });
+  });
+
+  const primary = (statuses: Record<string, number>) => {
+    const seen: string[] = [];
+    const forwarder = new AdminForwarder(async () => TARGET, async request => {
+      const path = new URL(request.url).pathname;
+      seen.push(path);
+      const status = statuses[path] ?? 404;
+      // What `ragon web` answers for a path it hides or does not have.
+      return { status, body: status === 404 ? "Not found.\n" : "{}" };
+    }, async () => CA);
+    return { seen, forwarder };
+  };
+
+  it("says to update a primary without v1, and does not send the command to the old route", async () => {
+    const { seen, forwarder } = primary({ "/api/admin/catalogue": 200 });
+    await expect(forwarder.forward(run)).rejects.toThrow("Update the primary node");
+    expect(seen).not.toContain("/api/admin/run");
+  });
+
+  it("passes on a 404 from a primary that has v1, or that admits nothing", async () => {
+    for (const statuses of [{ "/api/admin/v1/session": 200 }, {}]) {
+      const { forwarder } = primary(statuses as Record<string, number>);
+      expect((await forwarder.forward(run)).status).toBe(404);
+    }
+  });
+});
+
 describe("the session and the trust root", () => {
   const username = "fixture-admin";
   const jwt = (aud: string, org = NODE) => `fixture.${Buffer.from(JSON.stringify({
@@ -230,7 +392,7 @@ describe("the session and the trust root", () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({
         method: "POST", url: "https://primary.example:3100/api/auth/login", ca: CA,
-        headers: { Origin: "app://-" }, body: JSON.stringify({ username, password: "fixture-password" }),
+        headers: { Origin: "https://primary.example:3100" }, body: JSON.stringify({ username, password: "fixture-password" }),
       });
       expect(await session.target()).toEqual({ ...TARGET, token });
       expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(JSON.stringify(auth));
@@ -339,6 +501,235 @@ describe("the session and the trust root", () => {
     }
   });
 
+  const METHODS = { password: true, company: null, available: true };
+  /** The node's answer about the account's sign-in, then `reply` to the password; `sent` holds the password requests. */
+  function node(reply: { status: number; body: string; headers?: Record<string, string> }, methods: unknown = METHODS) {
+    const sent: AdminRequest[] = [];
+    const transport: AdminTransport = async (request) => {
+      if (request.method === "GET") return { status: 200, body: JSON.stringify(methods) };
+      sent.push(request);
+      return reply;
+    };
+    return { sent, transport };
+  }
+  const granted = { status: 200, body: JSON.stringify({ access_token: jwt("ragon-web") }) };
+  const bindingOf = async (session: AdminSession) => {
+    const state = await session.state();
+    return state.wants ? state.binding : "";
+  };
+  /** The password typed at once for what Admin asked about. */
+  const answer = async (session: AdminSession) => session.adminSignIn("fixture-password", await bindingOf(session));
+
+  it("asks for the password once when the app holds the account but no Admin grant, and keeps the grant in memory only", async () => {
+    const { home, auth } = accountFixture();
+    try {
+      const { sent, transport } = node(granted);
+      const files = () => fs.readdirSync(home, { recursive: true }).sort();
+      const before = files();
+      const session = new AdminSession(() => home, home, transport);
+      expect(await session.state()).toEqual({ wants: "password", binding: expect.stringMatching(/^[0-9a-f]{64}$/), account: username, node: "primary.example" });
+      expect(await answer(session)).toEqual({ ok: true });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        method: "POST", url: "https://primary.example:3100/api/auth/login", ca: CA,
+        headers: { Origin: "https://primary.example:3100" }, body: JSON.stringify({ username, password: "fixture-password" }),
+      });
+      expect(await session.target()).toEqual({ ...TARGET, token: jwt("ragon-web") });
+      expect(await session.state()).toEqual({ wants: null });
+      expect(files()).toEqual(before);
+      expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(JSON.stringify(auth));
+      session.clear();
+      expect(await session.target()).toBeNull();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [{ status: 400, body: '{"error":"invalid_grant"}' }, { ok: false, reason: "password", seconds: 0 }],
+    [{ status: 400, body: '{"error":"invalid_grant"}', headers: { "retry-after": "1" } }, { ok: false, reason: "password", seconds: 1 }],
+    [{ status: 400, body: "{}", headers: { "retry-after": "64" } }, { ok: false, reason: "limited", seconds: 64 }],
+    [{ status: 400, body: "{}", headers: { "retry-after": "900" } }, { ok: false, reason: "limited", seconds: 900 }],
+    [{ status: 429, body: "{}", headers: { "retry-after": "42" } }, { ok: false, reason: "limited", seconds: 42 }],
+    [{ status: 502, body: "" }, { ok: false, reason: "unreachable" }],
+    [{ status: 200, body: JSON.stringify({ access_token: jwt("ragon") }) }, { ok: false, reason: "unreachable" }],
+  ])("says why Admin got no grant: %j", async (reply, result) => {
+    const { home } = accountFixture();
+    try {
+      const session = new AdminSession(() => home, home, node(reply).transport);
+      const asked = await session.state();
+      expect(await answer(session)).toEqual(result);
+      expect(await session.target()).toBeNull();
+      expect(await session.state()).toEqual(asked);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  const OTHER = "other-primary";
+  /** `jwt("ragon")` with other claims. */
+  const changed = (fields: Record<string, unknown>, org = NODE) => {
+    const claims = JSON.parse(Buffer.from(jwt("ragon", org).split(".")[1], "base64url").toString("utf8"));
+    return `fixture.${Buffer.from(JSON.stringify({ ...claims, ...fields })).toString("base64url")}.fixture`;
+  };
+  type Fixture = ReturnType<typeof accountFixture>;
+  const setToken = ({ home, auth }: Fixture, token: string) => {
+    auth.entries[NODE].tokens.access_token = token;
+    fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+  };
+  it.each<[string, (fixture: Fixture) => void]>([
+    ["another account on the same node", f => setToken(f, changed({ sub: "second-user", preferred_username: "second-admin" }))],
+    ["another account with the same name", f => setToken(f, changed({ sub: "second-user" }))],
+    ["a new session of the same account", f => setToken(f, changed({ "https://ragon.dev/auth": { org: NODE, sid: 2 } }))],
+    ["the same name on another node", ({ home, auth }) => {
+      fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://other.example:8000/backend-api/"');
+      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({
+        ...auth, active: OTHER, entries: { ...auth.entries, [OTHER]: { tokens: { access_token: changed({}, OTHER) } } },
+      }));
+      fs.mkdirSync(path.dirname(pinnedCaPath(home, OTHER)), { recursive: true });
+      fs.writeFileSync(pinnedCaPath(home, OTHER), CA);
+    }],
+  ])("sends no password when the active sign-in became %s while the dialog was open", async (_case, change) => {
+    const fixture = accountFixture();
+    try {
+      const { sent, transport } = node(granted);
+      const session = new AdminSession(() => fixture.home, fixture.home, transport);
+      const asked = await bindingOf(session);
+      change(fixture);
+      expect(await session.adminSignIn("fixture-password", asked)).toEqual({ ok: false, reason: "changed" });
+      expect(sent).toEqual([]);
+      expect(await session.target()).toBeNull();
+      // Asked again, for the one active now, the password goes there.
+      expect(await session.state()).toMatchObject({ wants: "password" });
+      expect(await bindingOf(session)).not.toBe(asked);
+      await answer(session);
+      expect(sent).toHaveLength(1);
+    } finally {
+      fs.rmSync(fixture.home, { recursive: true, force: true });
+    }
+  });
+
+  it("names the account and node its binding is about, as the launcher's files have them now", async () => {
+    const fixture = accountFixture();
+    try {
+      const session = new AdminSession(() => fixture.home, fixture.home, node(granted).transport);
+      expect(await session.state()).toMatchObject({ account: username, node: "primary.example" });
+      setToken(fixture, changed({ sub: "second-user", preferred_username: "second-admin", "https://ragon.dev/auth": { org: NODE, sid: 2, primary_name: "studio" } }));
+      expect(await session.state()).toMatchObject({ wants: "password", account: "second-admin", node: "studio" });
+    } finally {
+      fs.rmSync(fixture.home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["another account", { sub: "second-user", preferred_username: "second-admin" }],
+    ["a new session", { "https://ragon.dev/auth": { org: NODE, sid: 2 } }],
+    ["a new token of the same session", { iat: 1 }],
+  ])("does not know the sign-in method when the store got %s while the node answered", async (_case, fields) => {
+    const fixture = accountFixture();
+    try {
+      const bearers: (string | undefined)[] = [];
+      let replace = true;
+      const session = new AdminSession(() => fixture.home, fixture.home, async (request) => {
+        bearers.push(request.headers.Authorization);
+        if (replace) setToken(fixture, changed(fields));
+        replace = false;
+        return { status: 200, body: JSON.stringify(METHODS) };
+      });
+      expect(await session.state()).toMatchObject({ wants: "unknown", account: username });
+      expect(await session.state()).toMatchObject({ wants: "password" });
+      expect(bearers).toEqual([`Bearer ${jwt("ragon")}`, `Bearer ${changed(fields)}`]);
+    } finally {
+      fs.rmSync(fixture.home, { recursive: true, force: true });
+    }
+  });
+
+  it("takes no binding of another run, and none that is empty", async () => {
+    const { home } = accountFixture();
+    try {
+      const { sent, transport } = node(granted);
+      const earlier = await bindingOf(new AdminSession(() => home, home, transport));
+      const session = new AdminSession(() => home, home, transport);
+      for (const binding of [earlier, ""]) {
+        expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "changed" });
+      }
+      expect(sent).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("asks for no password, and sends none, without an administrator on a pinned primary", async () => {
+    const fixture = accountFixture();
+    const { home } = fixture;
+    try {
+      const { sent, transport } = node(granted);
+      const session = new AdminSession(() => home, home, transport);
+      const binding = await bindingOf(session);
+      const nothing = { wants: null };
+      setToken(fixture, changed({ "https://api.openai.com/auth": { chatgpt_plan_type: "user" } }));
+      expect(await session.state()).toEqual(nothing);
+      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
+      setToken(fixture, jwt("ragon"));
+      expect(await session.state()).toMatchObject({ wants: "password", binding });
+      fs.rmSync(pinnedCaPath(home, NODE));
+      expect(await session.state()).toEqual(nothing);
+      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
+      expect(sent).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  const COMPANY = { issuer: "https://idp.test" };
+  it.each<[string, () => Promise<{ status: number; body: string }>, string]>([
+    ["a healthy company account", async () => ({ status: 200, body: JSON.stringify({ password: false, company: COMPANY, available: true }) }), "company"],
+    ["a healthy account with a password", async () => ({ status: 200, body: JSON.stringify(METHODS) }), "password"],
+    ["an account with both", async () => ({ status: 200, body: JSON.stringify({ password: true, company: COMPANY, available: true }) }), "password"],
+    ["no answer in time", async () => { throw new Error("no answer"); }, "unknown"],
+    ["an expired access token", async () => ({ status: 401, body: '{"password":true}' }), "unknown"],
+    ["a server error", async () => ({ status: 500, body: '{"password":true}' }), "unknown"],
+    ["a node without the route", async () => ({ status: 404, body: "" }), "unknown"],
+    ["an answer that is no JSON", async () => ({ status: 200, body: "<html>" }), "unknown"],
+    ["an answer that names no method", async () => ({ status: 200, body: "{}" }), "unknown"],
+  ])("knows how the account signs in only from the node's own word: %s", async (_case, reply, wants) => {
+    const { home } = accountFixture();
+    try {
+      const seen: AdminRequest[] = [];
+      const session = new AdminSession(() => home, home, async (request) => {
+        seen.push(request);
+        return reply();
+      });
+      expect(await session.state()).toMatchObject({ wants });
+      expect(seen).toEqual([expect.objectContaining({
+        method: "GET", url: "https://primary.example:8000/ragon/v1/users/me/sign-in-methods", ca: CA, body: null,
+        headers: { Authorization: `Bearer ${jwt("ragon")}`, Accept: "application/json" },
+      })]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("gives out no grant that has run out, and wants the password when Admin is opened again", async () => {
+    const { home } = accountFixture();
+    try {
+      const ending = JSON.parse(Buffer.from(jwt("ragon-web").split(".")[1], "base64url").toString("utf8"));
+      const token = (exp: number) => `fixture.${Buffer.from(JSON.stringify({ ...ending, exp })).toString("base64url")}.fixture`;
+      let next = token(Date.now() / 1000 + 600);
+      const session = new AdminSession(() => home, home, async (request) =>
+        ({ status: 200, body: JSON.stringify(request.method === "GET" ? METHODS : { access_token: next }) }));
+      const binding = await bindingOf(session);
+      await session.adminSignIn("fixture-password", binding);
+      expect(await session.target()).not.toBeNull();
+      next = token(Date.now() / 1000 - 1);
+      await session.adminSignIn("fixture-password", binding);
+      expect(await session.target()).toBeNull();
+      expect(await session.state()).toMatchObject({ wants: "password" });
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("takes the CA from the node's entry in the pin store, by the launcher's folder name", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "admin-ca-"));
     try {
@@ -366,13 +757,13 @@ describe("the session and the trust root", () => {
     const seen: AdminRequest[] = [];
     const forwarder = new AdminForwarder(async () => current, async request => {
       seen.push(request);
-      return { status: 200, body: '{"items":["a"]}' };
+      return { status: 200, body: '{"items":[{"id":"a"}]}' };
     }, async () => CA);
     await forwarder.forward({ type: "admin/pick", node: member, list: "labs.list" });
     const run = { type: "admin/run", node: member, action: "labs.set", inputs: { switch: "b", on: true }, nonce: NONCE };
     await expect(forwarder.forward(run)).rejects.toThrow();
     await forwarder.forward({ ...run, node: NODE });
-    expect(new URL(seen[0].url).searchParams.get("node")).toBe(member);
+    expect(new URL(seen[0].url).pathname).toBe(`/api/admin/v1/nodes/${member}/choices/labs.list`);
     current = { ...TARGET, token: "replacement.sample.session" };
     await forwarder.forward(run);
     expect(seen).toHaveLength(3);
@@ -387,7 +778,10 @@ describe("the transport (a loopback server with its own certificate)", () => {
     openssl = false;
   }
   function certificate(dir: string, name: string, subject: string, san: string): { key: string; cert: string } {
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, `${name}-k.pem`), "-out", path.join(dir, `${name}-c.pem`), "-days", "1", "-subj", subject, "-addext", `subjectAltName=${san}`], { stdio: "ignore" });
+    // Apple's LibreSSL 2.8 on macOS 12 has no `req -addext`; `-config` with `-extensions v3_req` works there and on OpenSSL 3.
+    const config = path.join(dir, `${name}.cnf`);
+    fs.writeFileSync(config, `[req]\ndistinguished_name = dn\nx509_extensions = v3_req\n[dn]\n[v3_req]\nsubjectAltName = ${san}\n`);
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, `${name}-k.pem`), "-out", path.join(dir, `${name}-c.pem`), "-days", "1", "-subj", subject, "-config", config, "-extensions", "v3_req"], { stdio: "ignore" });
     return { key: fs.readFileSync(path.join(dir, `${name}-k.pem`), "utf8"), cert: fs.readFileSync(path.join(dir, `${name}-c.pem`), "utf8") };
   }
   const headers = { Authorization: "Bearer t", Origin: "app://-" };
@@ -407,7 +801,11 @@ describe("the transport (a loopback server with its own certificate)", () => {
       const port = (server.address() as AddressInfo).port;
       const url = `https://127.0.0.1:${port}/api/admin/nodes`;
       try {
-        expect(await pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null })).toEqual({ status: 200, body: '{"ok":true}' });
+        const reply = await pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null });
+        expect(reply).toMatchObject({ status: 200, body: '{"ok":true}' });
+        // The reply's headers come back lower-cased, so Retry-After can reach the Ask box.
+        expect(reply.headers?.["content-type"]).toBe("application/json");
+        expect(reply.bodyBytes).toBeUndefined();
         expect(requests).toEqual([`GET /api/admin/nodes Bearer t host=127.0.0.1:${port}`]);
         await expect(pinnedHttps({ method: "GET", url, ca: other.cert, headers, body: null })).rejects.toThrow(/pinned CA/);
         expect(requests).toHaveLength(1);
@@ -537,6 +935,32 @@ describe("the transport (a loopback server with its own certificate)", () => {
     expect(seen).toHaveLength(5);
   });
 
+  it("sends the confirm naming the target on a destructive message that stays on the old route", async () => {
+    const seen: AdminRequest[] = [];
+    const forwarder = new AdminForwarder(
+      async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
+      async (request) => {
+        seen.push(request);
+        if (listOf(request.url) === "node.user.list") {
+          return { status: 200, body: JSON.stringify({ items: [{ id: "boss" }] }) };
+        }
+        return { status: 200, body: JSON.stringify({ ok: true, result: {} }) };
+      },
+      async () => CA,
+    );
+    const nonce = "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f";
+    await forwarder.forward({ type: "admin/pick", node: NODE, list: "node.user.list" });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "backup.restore", inputs: { backup: "b1" }, nonce });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "signal.pair-code", inputs: { user: "boss", ttl: "1h" }, nonce });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "chat.pair-code", inputs: { user: "boss", ttl: "1h" }, nonce });
+    const runs = seen.filter(request => request.url.endsWith("/api/admin/run")).map(request => JSON.parse(request.body ?? "{}").confirm);
+    expect(runs).toEqual([
+      { action: "backup.restore", nodeId: NODE, target: "b1" },
+      { action: "signal.pair-code", nodeId: NODE, target: NODE },
+      { action: "chat.pair-code", nodeId: NODE, target: NODE },
+    ]);
+  });
+
   it("vets A53 cert.list, key pickers, and key revocations while refusing unpicked or malformed targets", async () => {
     const member = "323e4567-e89b-42d3-a456-426614174222";
     const keySelector = "0123456789abcdef0123456789abcdef:fedcba9876543210fedcba9876543210";
@@ -546,12 +970,12 @@ describe("the transport (a loopback server with its own certificate)", () => {
       async (request) => {
         seen.push(request);
         const url = new URL(request.url);
-        if (url.pathname === "/api/admin/pick") {
-          const list = url.searchParams.get("list");
+        const list = listOf(url.toString());
+        if (list) {
           if (list === "cert.list") return { status: 200, body: JSON.stringify({ items: [] }) };
-          if (list === "admin.keys") return { status: 200, body: JSON.stringify({ items: ["ops-monitor"] }) };
-          if (list === "node.user.list") return { status: 200, body: JSON.stringify({ items: ["ana"] }) };
-          if (list === "node.user.keys") return { status: 200, body: JSON.stringify({ items: [keySelector] }) };
+          if (list === "admin.keys") return { status: 200, body: JSON.stringify({ items: [{ id: "ops-monitor" }] }) };
+          if (list === "node.user.list") return { status: 200, body: JSON.stringify({ items: [{ id: "ana" }] }) };
+          if (list === "node.user.keys") return { status: 200, body: JSON.stringify({ items: [{ id: keySelector }] }) };
         }
         return { status: 200, body: JSON.stringify({ ok: true, result: { ok: true, fields: {} } }) };
       },
@@ -595,5 +1019,44 @@ describe("the transport (a loopback server with its own certificate)", () => {
       inputs: { key: "ops-monitor" },
       nonce,
     })).status).toBe(200);
+  });
+
+  it("C12b forwards vetted admin/v1/unlock POST to /api/admin/v1/session:unlock and passes 423 status through", async () => {
+    const { seen, forwarder: lockedForwarder } = recorder(423, JSON.stringify({ locked: "idle", error: "Locked." }));
+    const lockedReply = await lockedForwarder.forward({ type: "admin/nodes" });
+    expect(lockedReply.status).toBe(423);
+    expect(seen[0].url).toBe("https://primary.example:3100/api/admin/nodes");
+
+    const { seen: unlockSeen, forwarder: unlockForwarder } = recorder(200, JSON.stringify({ ok: true }));
+    await expect(unlockForwarder.forward({ type: "admin/v1/unlock", password: "" })).rejects.toThrow(AdminRefusal);
+    await expect(unlockForwarder.forward({ type: "admin/v1/unlock", password: "pw", extra: true })).rejects.toThrow(AdminRefusal);
+    expect(unlockSeen).toEqual([]);
+
+    const unlocked = await unlockForwarder.forward({ type: "admin/v1/unlock", password: "real-account-password" });
+    expect(unlocked).toEqual({ status: 200, body: { ok: true } });
+    expect(unlockSeen[0].method).toBe("POST");
+    expect(unlockSeen[0].url).toBe("https://primary.example:3100/api/admin/v1/session:unlock");
+  });
+
+  it("rv4: forwards lost-acknowledgement getOperation and audit.search reconciliation reads to official v1 endpoints", async () => {
+    const { seen, forwarder } = recorder(200, '{"items":[],"nextPageToken":null}');
+    await forwarder.forward({
+      type: "admin/run",
+      node: NODE,
+      action: "audit.search",
+      inputs: { action: "node.disable", from: "2026-12-15", to: "2026-12-17", result: "any" },
+      nonce: NONCE,
+    });
+    await forwarder.forward({
+      type: "admin/job",
+      node: NODE,
+      job: "0123456789abcdef",
+    });
+    expect(seen.map(req => [req.method, req.url])).toEqual([
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/audit-events?action=node.disable&from=2026-12-15&result=any&to=2026-12-17`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef`],
+    ]);
+    expect(seen[0].body).toBeNull();
+    expect(seen[1].body).toBeNull();
   });
 });

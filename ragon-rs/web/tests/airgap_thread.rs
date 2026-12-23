@@ -52,11 +52,7 @@ async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, Stri
 }
 
 async fn sign_in(server: &Arc<Server>) -> String {
-    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST);
-    let response = server::router(server.clone()).oneshot(login.body(Body::empty()).unwrap()).await.unwrap();
-    let cookie = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
-    cookie.split(';').next().unwrap().to_string()
+    format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
 }
 
 /// A thread is `on` when its own level, its folder's `dreamference.toml` or the user's level says

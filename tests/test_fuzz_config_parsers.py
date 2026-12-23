@@ -273,7 +273,7 @@ def test_each_setting_resolves_argument_then_environment_then_file_then_default(
         if rng.chance(1, 2):
             file["num_speculative_tokens"] = rng.below(50)
 
-        path.write_text(json.dumps(file))
+        path.write_text(json.dumps(file), encoding="utf-8")
         for name, value in env.items():
             monkeypatch.setenv(name, value)
         config = DreamferenceConfig(config_file=str(path), **arg)
@@ -409,7 +409,7 @@ def test_the_config_path_resolves_in_tier_order(seed, tmp_path, monkeypatch):
         ):
             path.unlink(missing_ok=True)
             if present[name]:
-                path.write_text("")
+                path.write_text("", encoding="utf-8")
         custom = rng.pick((None, "", str(custom_file)))
         env = rng.pick((None, "", str(env_file)))
         monkeypatch.delenv("DREAMFERENCE_CONFIG_PATH", raising=False)

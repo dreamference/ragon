@@ -10,12 +10,15 @@ from dreamference.remote.remote_box import RemoteBox
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import RemoteEnrolment
+from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_public_route import RemotePublicRoute
 from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.remote.remote_tunnel import RemoteTunnel
+from dreamference.remote.remote_windows_service import RemoteWindowsService
 
 __all__ = [
     "RemoteAccess",
@@ -23,10 +26,13 @@ __all__ = [
     "RemoteCertificateAuthority",
     "RemoteControlPlane",
     "RemoteEnrolment",
+    "RemoteHooks",
     "RemoteJoinScript",
     "RemoteNodePeer",
     "RemotePublicCertificate",
+    "RemotePublicRoute",
     "RemoteRelayCertificate",
     "RemoteSettings",
     "RemoteTunnel",
+    "RemoteWindowsService",
 ]

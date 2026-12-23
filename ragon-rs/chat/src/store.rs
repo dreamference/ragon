@@ -8,6 +8,7 @@
 //!   paired Discord user ids with their DM channels (specs/DREAMFERENCE_RAGON_DISCORD.md §5);
 //! - `discord-state.json`: the Gateway session to resume, and the identifies of the last day;
 //! - `discord/pairing/`: pending Discord pairing codes, apart from Telegram's;
+//! - `wechat.json`, `wechat-state.json`: WeChat's iLink binding with the consent, and its poll state;
 //! - `threads.json`: which thread each chat is on, and its recent threads;
 //! - `pairing/`: pending Telegram pairing codes, under their SHA-256 (the web crate's functions).
 //!
@@ -46,6 +47,9 @@ fn threads_file() -> std::sync::MutexGuard<'static, ()> {
     THREADS_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Secret-store file name holding the Telegram bot token (`secrets/telegram-bot-token`, Q63 / I2).
+pub const TELEGRAM_BOT_TOKEN_SECRET: &str = "telegram-bot-token";
+
 /// `telegram.json`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TelegramConfig {
@@ -56,23 +60,96 @@ pub struct TelegramConfig {
     pub users: Vec<i64>,
 }
 
+fn clean_bot_token(raw: &str) -> Option<String> {
+    let token = raw.trim();
+    (!token.is_empty() && token.contains(':') && !token.chars().any(char::is_whitespace)).then(|| token.to_string())
+}
+
 impl TelegramConfig {
     pub fn path(dir: &Path) -> PathBuf {
         dir.join("telegram.json")
     }
 
-    /// The configuration, when Telegram is set up.
-    pub fn load(dir: &Path) -> Option<TelegramConfig> {
-        let value = read_json(&Self::path(dir));
-        let token = value.get("token")?.as_str()?.to_string();
-        if token.is_empty() {
-            return None;
+    /// The secret-store path inside `dir` (`<dir>/secrets/telegram-bot-token`).
+    pub fn secret_path(dir: &Path) -> PathBuf {
+        dir.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET)
+    }
+
+    /// Candidate secret-store files under `dir` and any explicit secret roots (such as
+    /// `RAGON_NODE_DIR` or the node's isolated user home). Never consults ambient process `HOME`,
+    /// so unit tests in scratch directories stay hermetic.
+    pub fn secret_paths(dir: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
+        let mut paths = vec![Self::secret_path(dir)];
+        for root in roots {
+            let node_secret = root.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET);
+            if !paths.contains(&node_secret) {
+                paths.push(node_secret);
+            }
+            let user_secret = root.join(".config").join("dreamference").join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET);
+            if !paths.contains(&user_secret) {
+                paths.push(user_secret);
+            }
         }
-        Some(TelegramConfig {
-            token,
-            consented: value.get("consented").and_then(Value::as_u64).unwrap_or(0),
-            users: value.get("users").and_then(Value::as_array).map(|users| users.iter().filter_map(Value::as_i64).collect()).unwrap_or_default(),
-        })
+        paths
+    }
+
+    /// Paired user ids stored in `telegram.json`, regardless of whether the bot token lives in
+    /// `telegram.json` or in the secret store.
+    pub fn users_in(dir: &Path) -> Vec<i64> {
+        read_json(&Self::path(dir))
+            .get("users")
+            .and_then(Value::as_array)
+            .map(|users| users.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether `telegram.json` currently carries a non-empty inline `"token"` field.
+    pub fn has_json_token(dir: &Path) -> bool {
+        read_json(&Self::path(dir))
+            .get("token")
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.trim().is_empty())
+    }
+
+    fn read_secret_token(dir: &Path, roots: &[PathBuf]) -> Option<String> {
+        Self::secret_paths(dir, roots)
+            .into_iter()
+            .find_map(|p| std::fs::read_to_string(p).ok().and_then(|raw| clean_bot_token(&raw)))
+    }
+
+    /// The configuration, when Telegram is set up in `dir` (`dir/secrets/telegram-bot-token` or `telegram.json`).
+    pub fn load(dir: &Path) -> Option<TelegramConfig> {
+        Self::load_from_roots(dir, &[])
+    }
+
+    /// The configuration for the supervised sidecar: reads the bot token exclusively from the
+    /// secret store (`dir` or `roots`) and reads only pairing metadata (`consented`, `users`) from
+    /// `telegram.json`, so rotating or deleting the secret never leaves a legacy JSON token active.
+    pub fn load_supervised(dir: &Path, roots: &[PathBuf]) -> Option<TelegramConfig> {
+        let token = Self::read_secret_token(dir, roots)?;
+        let value = read_json(&Self::path(dir));
+        let consented = value.get("consented").and_then(Value::as_u64).unwrap_or(0);
+        let users = value
+            .get("users")
+            .and_then(Value::as_array)
+            .map(|users| users.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        Some(TelegramConfig { token, consented, users })
+    }
+
+    /// The configuration, preferring the secret store in `dir` or `roots` and falling back to an
+    /// inline `telegram.json` token for unsupervised legacy user setups.
+    pub fn load_from_roots(dir: &Path, roots: &[PathBuf]) -> Option<TelegramConfig> {
+        let value = read_json(&Self::path(dir));
+        let consented = value.get("consented").and_then(Value::as_u64).unwrap_or(0);
+        let users = value
+            .get("users")
+            .and_then(Value::as_array)
+            .map(|users| users.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        let json_token = value.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string);
+        let token = Self::read_secret_token(dir, roots).or(json_token)?;
+        Some(TelegramConfig { token, consented, users })
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -80,8 +157,146 @@ impl TelegramConfig {
         write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
     }
 
+    /// Saves the metadata and keeps the inline `"token"` `telegram.json` already holds, so a token
+    /// that lives in the secret store is never copied into the file.
+    pub fn save_keeping_json_token(&self, dir: &Path) -> std::io::Result<()> {
+        let kept = read_json(&Self::path(dir)).get("token").and_then(Value::as_str).map(str::to_string);
+        match kept {
+            Some(token) => {
+                let text = json!({ "token": token, "consented": self.consented, "users": self.users });
+                write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+            }
+            None => self.save_metadata(dir),
+        }
+    }
+
+    /// Saves only pairing metadata (`consented` and `users`, never `token`) to `telegram.json`.
+    pub fn save_metadata(&self, dir: &Path) -> std::io::Result<()> {
+        let text = json!({ "consented": self.consented, "users": self.users });
+        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+    }
+
+    /// Saves the bot token into `<dir>/secrets/telegram-bot-token` (0600 on Unix, closed ACL folder on Windows).
+    pub fn save_secret(dir: &Path, token: &str) -> std::io::Result<PathBuf> {
+        let path = Self::secret_path(dir);
+        write_private(&path, &format!("{}\n", token.trim()))?;
+        Ok(path)
+    }
+
+    /// Removes `telegram.json` and any `telegram-bot-token` secret file in `dir` or `roots`.
+    pub fn remove_all(dir: &Path, roots: &[PathBuf]) {
+        let _ = std::fs::remove_file(Self::path(dir));
+        for secret in Self::secret_paths(dir, roots) {
+            let _ = std::fs::remove_file(secret);
+        }
+    }
+
     pub fn new(token: String) -> TelegramConfig {
         TelegramConfig { token, consented: now_secs(), users: Vec::new() }
+    }
+}
+
+/// One lock for `wechat-state.json` in this process (see `WechatState::update`).
+static WECHAT_STATE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `wechat.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §6.1), 0600: what iLink's
+/// binding returned, and the consent. `"enabled": true` is what the egress audit's declared
+/// exception keys on; `ragon chat wechat off` deletes the file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WechatConfig {
+    pub bot_token: String,
+    pub ilink_bot_id: String,
+    /// The API root iLink returned; always an `https://` Tencent name (`wechat_ilink::api_root`).
+    pub baseurl: String,
+    /// The `ilink_user_id` of the person who scanned the code.
+    pub binder: String,
+    /// When the user typed `yes` to the consent (seconds since the epoch).
+    pub consented: u64,
+    /// Paired `ilink_user_id`s (the binder, at setup).
+    pub users: Vec<String>,
+}
+
+impl WechatConfig {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wechat.json")
+    }
+
+    /// The configuration, when WeChat is set up. Fails closed: no consent time, no token, no
+    /// binder, or a base URL outside Tencent's names is "not set up".
+    pub fn load(dir: &Path) -> Option<WechatConfig> {
+        Self::load_unchecked(dir).filter(|config| crate::wechat_ilink::api_root(&config.baseurl).as_deref() == Some(config.baseurl.as_str()))
+    }
+
+    /// The same without the base URL check: for a running poller, whose client was built from a
+    /// checked `load` and which only asks whether WeChat is still on and who is paired (tests build
+    /// it against a loopback stand-in).
+    pub fn load_unchecked(dir: &Path) -> Option<WechatConfig> {
+        let value = read_json(&Self::path(dir));
+        let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let config = WechatConfig {
+            bot_token: text("bot_token")?,
+            ilink_bot_id: text("ilink_bot_id")?,
+            baseurl: text("baseurl")?,
+            binder: text("ilink_user_id")?,
+            consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
+            users: value.get("users").and_then(Value::as_array).map(|users| users.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+        };
+        (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let text = json!({
+            "enabled": true,
+            "bot_token": self.bot_token,
+            "ilink_bot_id": self.ilink_bot_id,
+            "baseurl": self.baseurl,
+            "ilink_user_id": self.binder,
+            "consented": self.consented,
+            "users": self.users,
+        });
+        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+    }
+}
+
+/// `wechat-state.json`: the long poll's cursor, when the one-hour pause (`errcode -14`) ends, and
+/// whether the server refused this client version, for `ragon chat status`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WechatState {
+    pub cursor: String,
+    pub paused_until: u64,
+    pub version_refused: bool,
+}
+
+impl WechatState {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wechat-state.json")
+    }
+
+    pub fn load(dir: &Path) -> WechatState {
+        let value = read_json(&Self::path(dir));
+        WechatState {
+            cursor: value.get("cursor").and_then(Value::as_str).unwrap_or_default().to_string(),
+            paused_until: value.get("paused_until").and_then(Value::as_u64).unwrap_or(0),
+            version_refused: value.get("version_refused") == Some(&Value::Bool(true)),
+        }
+    }
+
+    /// Changes the state under this process's lock, on what the file holds now: the poller, the
+    /// renderer and `ragon chat status` all touch it, and a snapshot taken before a 35-second
+    /// poll must not undo what another writer saved meanwhile.
+    pub fn update(dir: &Path, change: impl FnOnce(&mut WechatState)) {
+        let _guard = WECHAT_STATE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = Self::load(dir);
+        let before = state.clone();
+        change(&mut state);
+        if state != before {
+            state.save(dir);
+        }
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let text = json!({ "cursor": self.cursor, "paused_until": self.paused_until, "version_refused": self.version_refused });
+        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
     }
 }
 
@@ -685,5 +900,280 @@ mod tests {
         state.rooms.insert("@owner:x".to_string(), "!r:x".to_string());
         state.save(&dir).unwrap();
         assert_eq!(MatrixState::load(&dir), state);
+    }
+
+    #[test]
+    fn telegram_loads_bot_token_from_secret_store_and_remove_all_clears_it() {
+        let root = scratch("tg-secret-store");
+        let data_dir = root.join("bridge-telegram");
+        let node_dir = root.join("node");
+        assert_eq!(TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)), None);
+
+        // Node secret store (`ProgramData\Ragon\secrets\telegram-bot-token`) configures the bridge
+        // without putting the secret in telegram.json.
+        write_private(&node_dir.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET), "111222:secret-from-node\n").unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        write_private(&TelegramConfig::path(&data_dir), r#"{"token":"","consented":99,"users":[77]}"#).unwrap();
+        let loaded = TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)).unwrap();
+        assert_eq!(loaded.token, "111222:secret-from-node");
+        assert_eq!(loaded.consented, 99);
+        assert_eq!(loaded.users, vec![77]);
+
+        // Local secret file inside `data_dir` takes precedence over `node_dir`.
+        TelegramConfig::save_secret(&data_dir, "333444:local-secret").unwrap();
+        assert_eq!(TelegramConfig::load(&data_dir).unwrap().token, "333444:local-secret");
+
+        // `remove_all` deletes `telegram.json` and every secret-store file under `data_dir` and `roots`.
+        TelegramConfig::remove_all(&data_dir, std::slice::from_ref(&node_dir));
+        assert_eq!(TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn supervised_telegram_ignores_conflicting_legacy_json_token_and_saves_only_metadata() {
+        let root = scratch("tg-sup-meta");
+        let data_dir = root.join("bridge-telegram");
+        let node_dir = root.join("node");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        // Seed a conflicting legacy token in `telegram.json` alongside a current secret-store token.
+        write_private(
+            &TelegramConfig::path(&data_dir),
+            r#"{"token":"111:legacy-json","consented":42,"users":[10,20]}"#,
+        )
+        .unwrap();
+        let secret_file = node_dir.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET);
+        write_private(&secret_file, "222:current-secret\n").unwrap();
+
+        let sup = TelegramConfig::load_supervised(&data_dir, std::slice::from_ref(&node_dir)).unwrap();
+        assert_eq!(sup.token, "222:current-secret");
+        assert_eq!(sup.users, vec![10, 20]);
+        assert_eq!(
+            TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)).unwrap().token,
+            "222:current-secret"
+        );
+
+        // Editing the user list and saving metadata strips any JSON token and keeps only metadata.
+        let mut edited = sup;
+        edited.users.retain(|u| *u != 10);
+        edited.save_metadata(&data_dir).unwrap();
+        let raw_json: Value = serde_json::from_str(&std::fs::read_to_string(TelegramConfig::path(&data_dir)).unwrap()).unwrap();
+        assert_eq!(raw_json, json!({ "consented": 42, "users": [20] }));
+        assert!(raw_json.get("token").is_none());
+        assert_eq!(TelegramConfig::users_in(&data_dir), vec![20]);
+
+        // Deleting the secret-store token immediately disables the supervised bridge.
+        std::fs::remove_file(&secret_file).unwrap();
+        assert_eq!(TelegramConfig::load_supervised(&data_dir, std::slice::from_ref(&node_dir)), None);
+        assert_eq!(TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn secret_paths_lists_the_data_dir_first_then_each_root_without_repeats() {
+        let dir = PathBuf::from("data");
+        let root = PathBuf::from("node");
+        let paths = TelegramConfig::secret_paths(&dir, &[root.clone(), root.clone()]);
+        assert_eq!(
+            paths,
+            vec![
+                dir.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+                root.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+                root.join(".config").join("dreamference").join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+            ]
+        );
+        // A root equal to the data dir adds nothing for its own secrets folder.
+        assert_eq!(TelegramConfig::secret_paths(&dir, std::slice::from_ref(&dir)).len(), 2);
+        assert_eq!(TelegramConfig::secret_paths(&dir, &[]), vec![TelegramConfig::secret_path(&dir)]);
+    }
+
+    #[test]
+    fn users_in_and_has_json_token_read_telegram_json_alone() {
+        let dir = scratch("users-in");
+        assert!(TelegramConfig::users_in(&dir).is_empty() && !TelegramConfig::has_json_token(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(TelegramConfig::path(&dir), r#"{"token":"  ","users":[7,"x",9]}"#).unwrap();
+        assert_eq!(TelegramConfig::users_in(&dir), vec![7, 9], "non-integer entries are skipped");
+        assert!(!TelegramConfig::has_json_token(&dir), "a blank token is no token");
+        std::fs::write(TelegramConfig::path(&dir), r#"{"token":"1:abc"}"#).unwrap();
+        assert!(TelegramConfig::has_json_token(&dir));
+        assert!(TelegramConfig::users_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_token_is_trimmed_and_needs_a_colon_and_no_inner_space() {
+        assert_eq!(clean_bot_token("  123:abc\n"), Some("123:abc".to_string()));
+        assert_eq!(clean_bot_token(""), None);
+        assert_eq!(clean_bot_token(" \n"), None);
+        assert_eq!(clean_bot_token("nocolon"), None);
+        assert_eq!(clean_bot_token("12 3:abc"), None);
+        assert_eq!(clean_bot_token("123:a\tbc"), None);
+    }
+
+    #[test]
+    fn wechat_state_update_merges_onto_the_file_and_skips_the_write_when_nothing_changed() {
+        let dir = scratch("wechat-state");
+        std::fs::create_dir_all(&dir).unwrap();
+        WechatState::update(&dir, |s| s.cursor = "c1".into());
+        WechatState::update(&dir, |s| s.paused_until = 42);
+        let state = WechatState::load(&dir);
+        assert_eq!((state.cursor.as_str(), state.paused_until, state.version_refused), ("c1", 42, false));
+        // A no-op change leaves the file alone (a deleted file stays deleted).
+        std::fs::remove_file(WechatState::path(&dir)).unwrap();
+        WechatState::update(&dir, |_| {});
+        assert!(!WechatState::path(&dir).exists());
+        // Only a literal true sets version_refused.
+        std::fs::write(WechatState::path(&dir), r#"{"version_refused":"true","paused_until":"x"}"#).unwrap();
+        let loose = WechatState::load(&dir);
+        assert!(!loose.version_refused && loose.paused_until == 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_token_needs_a_colon_and_no_whitespace() {
+        assert_eq!(clean_bot_token("  12:abc\n").as_deref(), Some("12:abc"));
+        for bad in ["", "   ", "nocolon", "12:ab cd"] {
+            assert!(clean_bot_token(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_bot_token_is_trimmed_and_needs_a_colon_and_no_inner_whitespace() {
+        assert_eq!(clean_bot_token("123:abc\n").as_deref(), Some("123:abc"));
+        assert_eq!(clean_bot_token("  123:abc  ").as_deref(), Some("123:abc"));
+        assert_eq!(clean_bot_token(""), None);
+        assert_eq!(clean_bot_token(" \n"), None);
+        assert_eq!(clean_bot_token("nocolon"), None);
+        assert_eq!(clean_bot_token("123: abc"), None);
+        assert_eq!(clean_bot_token("123:a\tbc"), None);
+        assert_eq!(clean_bot_token("123:abc\n456:def"), None);
+    }
+
+    #[test]
+    fn a_secret_that_is_not_a_bot_token_is_skipped_for_the_next_root() {
+        let dir = scratch("bad-secret");
+        let root = scratch("bad-secret-root");
+        for (base, text) in [(&dir, "garbage without colon"), (&root, "456:good\n")] {
+            let path = TelegramConfig::secret_path(base);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let config = TelegramConfig::load_supervised(&dir, std::slice::from_ref(&root)).expect("the root's token is used");
+        assert_eq!(config.token, "456:good");
+        assert!(TelegramConfig::load_supervised(&dir, &[]).is_none(), "the data dir's bad secret alone is not a token");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wechat_state_defaults_on_a_corrupt_file_and_update_writes_only_a_change() {
+        let dir = scratch("wechat-state-corrupt");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(WechatState::load(&dir), WechatState::default());
+        std::fs::write(WechatState::path(&dir), "{not json").unwrap();
+        assert_eq!(WechatState::load(&dir), WechatState::default());
+        // No change: the corrupt file is left as it is.
+        WechatState::update(&dir, |_| {});
+        assert_eq!(std::fs::read_to_string(WechatState::path(&dir)).unwrap(), "{not json");
+        // A change replaces it and keeps the other fields.
+        WechatState::update(&dir, |state| state.cursor = "c1".into());
+        WechatState::update(&dir, |state| state.version_refused = true);
+        let state = WechatState::load(&dir);
+        assert_eq!((state.cursor.as_str(), state.paused_until, state.version_refused), ("c1", 0, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wechat_config_needs_enabled_true_and_every_field() {
+        let dir = scratch("wechat-config");
+        std::fs::create_dir_all(&dir).unwrap();
+        let full = |extra: &str| format!(r#"{{{extra}"bot_token":"t","ilink_bot_id":"b","baseurl":"https://x.invalid","ilink_user_id":"u","consented":5,"users":["u",3,"v"]}}"#);
+        let write = |text: String| std::fs::write(WechatConfig::path(&dir), text).unwrap();
+        write(full(""));
+        assert!(WechatConfig::load_unchecked(&dir).is_none(), "no enabled flag");
+        write(full(r#""enabled":"true","#));
+        assert!(WechatConfig::load_unchecked(&dir).is_none(), "a string is not true");
+        write(full(r#""enabled":true,"#));
+        let config = WechatConfig::load_unchecked(&dir).expect("complete");
+        assert_eq!(config.users, vec!["u".to_string(), "v".to_string()], "non-string users are skipped");
+        write(full(r#""enabled":true,"#).replace(r#""consented":5"#, r#""consented":0"#));
+        assert!(WechatConfig::load_unchecked(&dir).is_none(), "consent time 0 is no consent");
+        write(full(r#""enabled":true,"#).replace(r#""bot_token":"t""#, r#""bot_token":"""#));
+        assert!(WechatConfig::load_unchecked(&dir).is_none(), "an empty token is none");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_secret_that_is_not_a_bot_token_is_skipped_for_the_next_candidate() {
+        let dir = scratch("secret-skip");
+        let root = dir.join("node");
+        let own = TelegramConfig::secret_path(&dir);
+        let node = root.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET);
+        for bad in ["", "   \n", "no-colon-here", "12:ab cd", "12:ab\ncd"] {
+            std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+            std::fs::write(&own, bad).unwrap();
+            std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+            std::fs::write(&node, "  77:good \n").unwrap();
+            let config = TelegramConfig::load_supervised(&dir, &[root.clone()]).expect(bad);
+            assert_eq!(config.token, "77:good", "{bad:?} must fall through to the node secret");
+            std::fs::remove_file(&node).unwrap();
+            assert_eq!(TelegramConfig::load_supervised(&dir, &[root.clone()]), None, "{bad:?} alone is no token");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_secret_trims_the_token_and_remove_all_clears_every_secret_path() {
+        let dir = scratch("secret-save");
+        let root = dir.join("node");
+        let path = TelegramConfig::save_secret(&dir, "  5:tok \n\n").unwrap();
+        assert_eq!(path, TelegramConfig::secret_path(&dir));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "5:tok\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let user = root.join(".config").join("dreamference").join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET);
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, "6:other\n").unwrap();
+        std::fs::write(TelegramConfig::path(&dir), "{}").unwrap();
+        TelegramConfig::remove_all(&dir, &[root.clone()]);
+        assert!(!path.exists() && !user.exists() && !TelegramConfig::path(&dir).exists());
+        assert_eq!(TelegramConfig::load_supervised(&dir, &[root]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wechat_state_defaults_on_a_missing_or_broken_file_and_only_a_true_flag_counts() {
+        let dir = scratch("wechat-state-load");
+        assert_eq!(WechatState::load(&dir), WechatState::default());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(WechatState::path(&dir), "{not json").unwrap();
+        assert_eq!(WechatState::load(&dir), WechatState::default());
+        std::fs::write(WechatState::path(&dir), r#"{"cursor":"c1","paused_until":"9","version_refused":"true"}"#).unwrap();
+        let state = WechatState::load(&dir);
+        assert_eq!((state.cursor.as_str(), state.paused_until, state.version_refused), ("c1", 0, false));
+        std::fs::write(WechatState::path(&dir), r#"{"cursor":"c2","paused_until":9,"version_refused":true}"#).unwrap();
+        let state = WechatState::load(&dir);
+        assert_eq!((state.cursor.as_str(), state.paused_until, state.version_refused), ("c2", 9, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wechat_state_update_keeps_other_fields_and_skips_a_write_when_nothing_changed() {
+        let dir = scratch("wechat-state-update");
+        WechatState::update(&dir, |_| {});
+        assert!(!WechatState::path(&dir).exists(), "an unchanged state is not written");
+        WechatState::update(&dir, |s| s.cursor = "a".into());
+        WechatState::update(&dir, |s| s.paused_until = 123);
+        WechatState::update(&dir, |s| s.version_refused = true);
+        assert_eq!(WechatState::load(&dir), WechatState { cursor: "a".into(), paused_until: 123, version_refused: true });
+        let before = std::fs::read_to_string(WechatState::path(&dir)).unwrap();
+        std::fs::write(WechatState::path(&dir), format!("{before} ")).unwrap();
+        WechatState::update(&dir, |s| s.cursor = "a".into());
+        assert_eq!(std::fs::read_to_string(WechatState::path(&dir)).unwrap(), format!("{before} "), "no rewrite when equal");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -243,15 +243,23 @@ class ScratchBridge:
     def stop(self) -> None:
         """Stops the bridge, then `ragon web`, by process group."""
         for process in reversed(self.processes):
-            if process.poll() is None:
+            if process.poll() is not None:
+                continue
+            if hasattr(os, "killpg"):
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
+                except (ProcessLookupError, OSError):
                     continue
                 try:
                     process.wait(timeout=20)
                 except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
+                    os.killpg(process.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            else:
+                process.terminate()
+                try:
+                    process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    process.kill()
         self.processes.clear()
 
     def sessions(self) -> Path:

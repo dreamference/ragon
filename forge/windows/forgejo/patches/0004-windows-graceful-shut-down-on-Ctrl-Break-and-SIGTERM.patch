@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dgxcoder <dgxcoder@dreamference.ai>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH 4/5] windows: graceful: shut down on Ctrl-Break and SIGTERM,
+ no fork-restart
+
+---
+ modules/graceful/manager_unix.go    |   2 +
+ modules/graceful/manager_windows.go | 100 ++++++++++++++++++++++++++++
+ modules/graceful/restart_unix.go    |   2 +
+ 3 files changed, 104 insertions(+)
+ create mode 100644 modules/graceful/manager_windows.go
+
+diff --git a/modules/graceful/manager_unix.go b/modules/graceful/manager_unix.go
+index 37edf79..07d3488 100644
+--- a/modules/graceful/manager_unix.go
++++ b/modules/graceful/manager_unix.go
+@@ -1,6 +1,8 @@
+ // Copyright 2019 The Gitea Authors. All rights reserved.
+ // SPDX-License-Identifier: MIT
+ 
++//go:build !windows
++
+ package graceful
+ 
+ import (
+diff --git a/modules/graceful/manager_windows.go b/modules/graceful/manager_windows.go
+new file mode 100644
+index 0000000..5b1c816
+--- /dev/null
++++ b/modules/graceful/manager_windows.go
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//go:build windows
++
++package graceful
++
++import (
++	"context"
++	"errors"
++	"os"
++	"os/signal"
++	"runtime/pprof"
++	"syscall"
++	"time"
++
++	"forgejo.org/modules/log"
++	"forgejo.org/modules/process"
++	"forgejo.org/modules/setting"
++)
++
++// On Windows the forge runs as a child of a supervisor: no systemd notifications, no inherited
++// listeners, no fork-restart. Ctrl-C/Ctrl-Break (os.Interrupt) and the console close, log-off and
++// shut-down events (delivered by Go as SIGTERM) shut it down gracefully.
++
++func (g *Manager) notify(msg systemdNotifyMsg) {}
++
++func (g *Manager) start() {
++	pprof.SetGoroutineLabels(g.managerCtx)
++	defer pprof.SetGoroutineLabels(g.ctx)
++
++	g.isChild = false
++	go g.handleSignals(g.managerCtx)
++
++	startupDone := make(chan struct{})
++	go func() {
++		defer close(startupDone)
++		g.createServerCond.L.Lock()
++		for {
++			if g.createdServer >= numberOfServersToCreate {
++				g.createServerCond.L.Unlock()
++				return
++			}
++			select {
++			case <-g.IsShutdown():
++				g.createServerCond.L.Unlock()
++				return
++			default:
++			}
++			g.createServerCond.Wait()
++		}
++	}()
++	if setting.StartupTimeout > 0 {
++		go func() {
++			select {
++			case <-startupDone:
++				return
++			case <-g.IsShutdown():
++				g.createServerCond.Signal()
++				return
++			case <-time.After(setting.StartupTimeout):
++				log.Error("Startup took too long! Shutting down")
++				g.doShutdown()
++			}
++		}()
++	}
++}
++
++func (g *Manager) handleSignals(ctx context.Context) {
++	ctx, _, finished := process.GetManager().AddTypedContext(ctx, "Graceful: HandleSignals", process.SystemProcessType, true)
++	defer finished()
++
++	signalChannel := make(chan os.Signal, 1)
++	signal.Notify(signalChannel, os.Interrupt, syscall.SIGTERM)
++	pid := os.Getpid()
++	for {
++		select {
++		case sig := <-signalChannel:
++			log.Warn("PID %d. Received %v. Shutting down...", pid, sig)
++			g.DoGracefulShutdown()
++		case <-ctx.Done():
++			log.Warn("PID: %d. Background context for manager closed - %v - Shutting down...", pid, ctx.Err())
++			g.DoGracefulShutdown()
++			return
++		}
++	}
++}
++
++// DoGracefulRestart shuts down: on Windows the supervisor starts the forge again.
++func (g *Manager) DoGracefulRestart() {
++	log.Info("PID: %d. No restart in place on Windows. Shutting down...", os.Getpid())
++	g.doShutdown()
++}
++
++// KillParent does nothing: a Windows forge is never a forked child.
++func KillParent() {}
++
++// RestartProcess is not available on Windows.
++func RestartProcess() (int, error) {
++	return 0, errors.New("restart in place is not supported on Windows")
++}
+diff --git a/modules/graceful/restart_unix.go b/modules/graceful/restart_unix.go
+index a0f3147..98d5c5c 100644
+--- a/modules/graceful/restart_unix.go
++++ b/modules/graceful/restart_unix.go
+@@ -3,6 +3,8 @@
+ 
+ // This code is heavily inspired by the archived gofacebook/gracenet/net.go handler
+ 
++//go:build !windows
++
+ package graceful
+ 
+ import (

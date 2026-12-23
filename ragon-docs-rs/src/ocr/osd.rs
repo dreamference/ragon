@@ -83,6 +83,16 @@ pub struct Osd {
     delete: Delete,
 }
 
+#[cfg(unix)]
+const LEPTONICA_LIB: &str = "liblept.so.5";
+#[cfg(unix)]
+const TESSERACT_LIB: &str = "libtesseract.so.5";
+#[cfg(not(unix))]
+const LEPTONICA_LIB: &str = "leptonica.dll";
+#[cfg(not(unix))]
+const TESSERACT_LIB: &str = "tesseract.dll";
+
+#[cfg(unix)]
 fn dlerror() -> String {
     let e = unsafe { libc::dlerror() };
     if e.is_null() {
@@ -92,6 +102,7 @@ fn dlerror() -> String {
     }
 }
 
+#[cfg(unix)]
 fn open(path: &Path) -> Result<*mut c_void> {
     let c = CString::new(path.as_os_str().as_encoded_bytes())?;
     let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
@@ -101,6 +112,7 @@ fn open(path: &Path) -> Result<*mut c_void> {
     Ok(handle)
 }
 
+#[cfg(unix)]
 fn symbol<T: Copy>(handle: *mut c_void, name: &str) -> Result<T> {
     let c = CString::new(name)?;
     let p = unsafe { libc::dlsym(handle, c.as_ptr()) };
@@ -110,12 +122,60 @@ fn symbol<T: Copy>(handle: *mut c_void, name: &str) -> Result<T> {
     Ok(unsafe { std::mem::transmute_copy(&p) })
 }
 
+#[cfg(windows)]
+fn open(path: &Path) -> Result<*mut c_void> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(file_name: *const u16) -> *mut c_void;
+    }
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16.
+    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    if handle.is_null() {
+        bail!(
+            "cannot load {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(handle)
+}
+
+#[cfg(windows)]
+fn symbol<T: Copy>(handle: *mut c_void, name: &str) -> Result<T> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *mut c_void;
+    }
+
+    let c = CString::new(name)?;
+    // SAFETY: `handle` is a loaded module and `c` is a NUL-terminated symbol name.
+    let p = unsafe { GetProcAddress(handle, c.as_ptr()) };
+    if p.is_null() {
+        bail!("Tesseract has no {name}");
+    }
+    Ok(unsafe { std::mem::transmute_copy(&p) })
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn open(path: &Path) -> Result<*mut c_void> {
+    bail!("cannot load {}: unsupported platform", path.display())
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn symbol<T: Copy>(_handle: *mut c_void, name: &str) -> Result<T> {
+    bail!("Tesseract has no {name}")
+}
+
 impl Osd {
     /// Loads the libraries from `lib_dir` and the model from `tessdata` (the folder holding
     /// `osd.traineddata`).
     pub fn load(lib_dir: &Path, tessdata: &Path) -> Result<Osd> {
-        open(&lib_dir.join("liblept.so.5"))?;
-        let tess = open(&lib_dir.join("libtesseract.so.5"))?;
+        open(&lib_dir.join(LEPTONICA_LIB))?;
+        let tess = open(&lib_dir.join(TESSERACT_LIB))?;
         let create: Create = symbol(tess, "TessBaseAPICreate")?;
         let init: Init3 = symbol(tess, "TessBaseAPIInit3")?;
         let set_variable: SetVariable = symbol(tess, "TessBaseAPISetVariable")?;
@@ -146,7 +206,8 @@ impl Osd {
                 tessdata.join("osd.traineddata").display()
             );
         }
-        let (key, value) = (CString::new("debug_file")?, CString::new("/dev/null")?);
+        let null_sink = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let (key, value) = (CString::new("debug_file")?, CString::new(null_sink)?);
         unsafe { set_variable(api, key.as_ptr(), value.as_ptr()) };
         unsafe { (osd.set_psm)(api, 0) }; // PSM_OSD_ONLY
         Ok(osd)
@@ -198,15 +259,14 @@ impl Drop for Osd {
 /// Why the OCR libraries cannot be loaded here, if they cannot: a missing file, or the name of a
 /// system library they need.
 pub fn probe(lib_dir: &Path) -> Option<String> {
-    for name in ["liblept.so.5", "libtesseract.so.5"] {
+    for name in [LEPTONICA_LIB, TESSERACT_LIB] {
         if !lib_dir.join(name).is_file() {
             return Some(format!(
                 "{name} is not installed (run `ragon-admin docs setup`)"
             ));
         }
     }
-    match open(&lib_dir.join("liblept.so.5")).and_then(|_| open(&lib_dir.join("libtesseract.so.5")))
-    {
+    match open(&lib_dir.join(LEPTONICA_LIB)).and_then(|_| open(&lib_dir.join(TESSERACT_LIB))) {
         Ok(_) => None,
         Err(e) => Some(format!("{e:#}")),
     }

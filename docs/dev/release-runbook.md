@@ -43,6 +43,28 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
 4. **The tag** is dispatched on the same main as the green draft. If main moved in between, only changes
    under `docs/`, `specs/`, `tests/` and `website/` may have landed; anything else means a new draft first.
 
+## Before the tag: `ragon update` on a spare node with bridges
+
+A release that changes how the accounts service accepts a bridge's binding key is tried on a spare node
+before the tag, never on a node anyone uses. The node runs the previous release with a Signal bridge and a
+Telegram bridge bound to a TEST account (a throwaway user made for this, never a real person's account, and a
+bot and a number made for the test).
+
+1. On the previous release, bind both bridges to the test account and send one message through each; both answer.
+2. `ragon update` on the node, from that release to the release candidate. The installer runs
+   `ragon-admin node user rekey-bridges`; its output has one `re-issued the key of ...` line per bridge and no
+   `❌`.
+3. `ragon-admin node user rekey-bridges --dry-run` lists nothing, and a second run says that no binding holds a
+   key from 0.9.9.2.
+4. `ragon signal status` shows the bridge running and connected; a message through each bridge gets an answer,
+   and its thread continues the one from step 1.
+5. The old key is refused (a request with it, kept from step 1 by the tester, gets 401 on the accounts
+   service); the journal and the installer output show no key.
+6. Failure path: stop the Signal unit's sudo access (or point a binding at a number no bridge serves), run
+   `ragon update` again; the line starts with `❌`, the old key still works, and the installer says how to retry.
+
+The step is done when all six hold; the report names the node, the two releases and the test account.
+
 ## When the rule cannot be met
 
 A planned tag whose full draft is not green 24 hours before it moves by the time that is missing. Only the

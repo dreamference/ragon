@@ -12,10 +12,13 @@ export interface AccountState {
   text: Record<string, string>;
   reachable: boolean;
   accounts: boolean;
+  passwordLogin?: boolean;
   setup: boolean;
   local: boolean;
   node: string | null;
   primary: string | null;
+  /** Company sign-in can be started on this node (the mode is on and the provider is set up). */
+  company?: boolean;
   signedIn: boolean;
   user: string | null;
   role: string | null;
@@ -31,6 +34,7 @@ export type AccountView =
   | { kind: "createFirst" }
   /** No account yet but the node is another machine: its first account is made there. */
   | { kind: "remoteSetup" }
+  | { kind: "passwordUnavailable" }
   /** Accounts on and signed out. */
   | { kind: "signIn" }
   /** The node could not be asked (a changed certificate, say): its words, Try again or Not now. */
@@ -43,6 +47,7 @@ export function accountView(state: AccountState | null): AccountView {
   if (state.reachable && state.accounts) {
     if (state.apiKey) return { kind: "none" };
     if (state.setup) return state.local ? { kind: "createFirst" } : { kind: "remoteSetup" };
+    if (state.passwordLogin === false) return { kind: "passwordUnavailable" };
     return { kind: "signIn" };
   }
   if (!state.reachable && state.error) return { kind: "unreachable", error: state.error };
@@ -53,7 +58,7 @@ export function accountView(state: AccountState | null): AccountView {
 export const isGate = (view: AccountView) => view.kind !== "none" && view.kind !== "signedIn";
 
 /** The face that cannot be put away: the agent answers nobody until someone signs in. */
-export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable";
+export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable";
 
 /** The English table, for a launcher too old to send its own and for a key it lacks. */
 export const ENGLISH: Record<string, string> = {
@@ -62,6 +67,12 @@ export const ENGLISH: Record<string, string> = {
   BackAction: "Back",
   BadName: "Usernames are 1-32 letters, digits, '.', '_' or '-'.",
   ContinueAction: "Continue",
+  CompanyCancel: "Cancel",
+  CompanyCode: "Check that this code is shown on the page that opened in your browser: {0}",
+  CompanyDenied: "The company sign-in was refused or cancelled.",
+  CompanySignIn: "Sign in with company account",
+  CompanyTimedOut: "The company sign-in took too long. Start again.",
+  CompanyWaiting: "Waiting for you to sign in and approve in the browser.",
   CreateAction: "Create account",
   CreateFirstHint: "The first account is the admin of {0}. Choose a username and a password.",
   CreateFirstTitle: "Create the first account on {0}",
@@ -78,6 +89,7 @@ export const ENGLISH: Record<string, string> = {
   PasswordMismatch: "The passwords do not match.",
   RetryAction: "Try again",
   SignInAction: "Sign in",
+  DeviceHint: "Sign in from another device with a one-time code",
   SignInHint: "With the username and password of your account",
   SignInInstead: "I already have an account",
   SignInTitle: "Sign in to {0}",
@@ -130,6 +142,20 @@ export const NAME_TAKEN = -32002;
 export const UNREACHABLE = -32003;
 
 /** What `account/signIn` resolves with (login.ts `SignInResult`). */
+/** What the main process answers to the company sign-in's start (electron/src/company-login.ts). */
+export type CompanyStartAnswer =
+  | { ok: true; loginId: string; userCode: string; timeoutMs: number }
+  | { ok: false; message: string };
+
+/** Admin's own grant: given, or why not, and for how many seconds no other password is checked (electron admin-connection.ts). */
+export type AdminWants = "password" | "company" | "unknown" | null;
+/**
+ * What Admin lacks, and for which account on which node, all from one look of the main process. The
+ * window's own account view may be older. `binding` is opaque and goes back with the password.
+ */
+export type AdminState = { wants: null } | { wants: Exclude<AdminWants, null>; binding: string; account: string; node: string };
+export type AdminSignInAnswer = { ok: true } | { ok: false; reason: "changed" | "unreachable" } | { ok: false; reason: "password" | "limited"; seconds: number };
+
 export type SignInAnswer =
   | { ok: true; username: string; role: string | null; mustChangePassword: boolean }
   | { ok: false; code: number | null; message: string };

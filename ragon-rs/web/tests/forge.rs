@@ -162,8 +162,14 @@ async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, Head
 }
 
 fn device(server: &Arc<Server>) -> (String, String) {
-    let (id, token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
+    let (id, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
     (id, format!("{}={token}", auth::DEVICE_COOKIE))
+}
+
+/// The node's own owner session: the cookie that opens the forge's pages (a bridge's device cookie
+/// opens API routes only, and a paired browser's nothing).
+fn owner(server: &Arc<Server>) -> (String, String) {
+    (String::new(), format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session()))
 }
 
 fn get(uri: &str, cookie: &str) -> Request<Body> {
@@ -176,7 +182,7 @@ async fn a_control_device_sees_the_forge_signed_in_and_never_gets_its_cookies() 
     let (url, seen) = start_stand_in().await;
     write_password(&scratch.dir);
     let server = Server::new(config(&scratch.dir, &url, Vec::new())).unwrap();
-    let (_, cookie) = device(&server);
+    let (_, cookie) = owner(&server);
 
     let (status, headers, body) = call(&server, get("/forge/dreamference/ragon?tab=1", &format!("{cookie}; other=1"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -267,9 +273,9 @@ async fn watch_devices_and_strangers_get_no_forge() {
     let (id, cookie) = device(&server);
     auth::set_scope(&server.config.state_dir, &id, auth::Scope::Watch).unwrap();
 
-    let (status, _, body) = call(&server, get("/forge/", &cookie)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body.contains("watch only"));
+    // A bridge's device cookie opens no page, and narrowed to watch it opens nothing more.
+    let (status, _, _) = call(&server, get("/forge/", &cookie)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _, _) = call(&server, get("/forge/", "ragon_device=forged")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _, _) = call(&server, Request::builder().uri("/forge/").header(header::HOST, HOST).body(Body::empty()).unwrap()).await;
@@ -317,7 +323,7 @@ async fn a_node_without_a_forge_or_with_a_wrong_password_says_so() {
     let scratch = scratch("missing");
     let (url, seen) = start_stand_in().await;
     let server = Server::new(config(&scratch.dir, &url, Vec::new())).unwrap();
-    let (_, cookie) = device(&server);
+    let (_, cookie) = owner(&server);
     let (status, _, body) = call(&server, get("/forge/", &cookie)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("ragon-admin forge on"));
@@ -332,8 +338,64 @@ async fn a_node_without_a_forge_or_with_a_wrong_password_says_so() {
 
     // A forge that is not running.
     let server = Server::new(config(&scratch.dir, "http://127.0.0.1:9", Vec::new())).unwrap();
-    let (_, cookie) = device(&server);
+    let (_, cookie) = owner(&server);
     let (status, _, body) = call(&server, get("/forge/", &cookie)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(body.contains("not answering"), "{body}");
+}
+
+/// rel11-rv3-x-webui finding 2 and rel11-rv4-x-webui's forge finding: on a supervised node the
+/// route follows the supervisor's state at each request, and signs in with the native forge's own
+/// credential (`<node dir>\forge\secrets\owner-password`), the only one a fresh Windows node has.
+/// Stopped or in a port conflict, the port in the record may be another program's (here the
+/// stand-in holds it): no sign-in and no request reach it.
+#[tokio::test]
+async fn a_supervised_node_reaches_its_forge_only_while_the_supervisor_says_running() {
+    let scratch = scratch("supervised");
+    let (url, seen) = start_stand_in().await;
+    let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+    // The configured URL would reach the stand-in; a supervised node never uses it.
+    let server = Server::new(config(&scratch.dir, &url, Vec::new())).unwrap();
+    let node_dir = scratch.dir.join("node-dir");
+    std::fs::create_dir_all(node_dir.join("node")).unwrap();
+    let state = node_dir.join("node").join("sidecars-state.json");
+    server.set_supervised(node_dir.clone());
+    let (_, cookie) = owner(&server);
+
+    for record in [
+        String::new(),
+        format!(r#"{{"id":"forge","port":{port},"state":"stopped"}}"#),
+        format!(r#"{{"id":"forge","port":{port},"state":"stopped","reason":"port {port} is taken by another program"}}"#),
+        format!(r#"{{"id":"forge","port":{port},"state":"failed"}}"#),
+        format!(r#"{{"id":"forge","port":{port},"state":"starting"}}"#),
+    ] {
+        std::fs::write(&state, format!("[{record}]")).unwrap();
+        let (status, _, body) = call(&server, get("/forge/dreamference/ragon", &cookie)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{record}: {body}");
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen.sign_ins, seen.requests.len()), (0, 0), "{record}: nothing reaches the port");
+    }
+
+    // Running, but the native forge has not made its owner yet: a per-user file (the Linux
+    // layout) is not used on a supervised node, and nothing is sent.
+    std::fs::write(&state, format!(r#"[{{"id":"forge","port":{port},"state":"running"}}]"#)).unwrap();
+    write_password(&scratch.dir);
+    let (status, _, body) = call(&server, get("/forge/dreamference/ragon", &cookie)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (_, _, forge_status) = call(&server, get("/api/forge", &cookie)).await;
+    assert!(forge_status.contains(r#""available":false"#), "{forge_status}");
+    assert_eq!(seen.lock().unwrap().sign_ins, 0);
+    std::fs::remove_dir_all(scratch.dir.join("user")).unwrap();
+
+    // The credential only in the native forge's layout: the page offers the Code view and the
+    // route signs in with it.
+    let secrets = node_dir.join("forge").join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    std::fs::write(secrets.join("owner-password"), format!("{PASSWORD}\n")).unwrap();
+    let (_, _, forge_status) = call(&server, get("/api/forge", &cookie)).await;
+    assert!(forge_status.contains(r#""available":true"#), "{forge_status}");
+    let (status, _, body) = call(&server, get("/forge/dreamference/ragon", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "page /dreamference/ragon ");
+    assert_eq!(seen.lock().unwrap().sign_ins, 1);
 }

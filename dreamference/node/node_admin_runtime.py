@@ -12,7 +12,8 @@ from typing import Final, TextIO
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from dreamference.accounts.accounts_jwt import KEY_BITS, KEY_FILE, AccountsJwt
+from dreamference.accounts.accounts_envelope_jwt import AccountsEnvelopeJwt
+from dreamference.accounts.accounts_jwt import KEY_BITS, AccountsJwt
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.file_lock import FileLock
 from dreamference.node.node_identity import NodeIdentity
@@ -37,7 +38,7 @@ class NodeAdminRuntime:
             raise ValueError("This node is not the Admin primary.")
         from dreamference.node.node_admin_hop import ENVELOPE_ISSUER
 
-        return AccountsJwt(AccountsStore.default_path().parent / KEY_FILE, issuer=ENVELOPE_ISSUER)
+        return AccountsEnvelopeJwt.open(AccountsStore.default_path().parent, ENVELOPE_ISSUER)
 
     @classmethod
     def pairing_key(cls, key: str, member: str) -> str:

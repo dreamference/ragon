@@ -1,3 +1,5 @@
+import { adminLocale, formatDateTime } from "../../../i18n";
+import { accountsText } from "./english";
 import type { AdminTransport, Inputs, Request } from "../../transport";
 
 export const inviteRoles = ["user", "admin"] as const;
@@ -37,6 +39,10 @@ export interface AccountEntry {
   devices: string[];
   sessions: SessionEntry[];
   channels: ChannelEntry[];
+  /** Seconds the sign-in lock lasts; null when the node did not report it. */
+  lockedFor: number | null;
+  userId: string | null;
+  hasPassword: boolean | null;
 }
 
 export interface RemovedEntry {
@@ -96,6 +102,7 @@ export function formatEpochUtc(epochSeconds: number | null | undefined, empty = 
     return empty;
   }
   const date = new Date(epochSeconds * 1000);
+  if (adminLocale() !== "en") return accountsText.utcTime(formatDateTime(date));
   const ymd = `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
   const hm = `${pad2(date.getUTCHours())}:${pad2(date.getUTCMinutes())}`;
   return `${ymd} ${hm} UTC`;
@@ -154,6 +161,9 @@ export function parseAccountsSnapshot(
       devices,
       sessions,
       channels,
+      userId: typeof raw.userId === "string" && raw.userId ? raw.userId : null,
+      hasPassword: typeof raw.hasPassword === "boolean" ? raw.hasPassword : null,
+      lockedFor: typeof raw.lockedFor === "number" && Number.isFinite(raw.lockedFor) ? Math.max(0, Math.floor(raw.lockedFor)) : null,
     });
   }
 
@@ -397,4 +407,42 @@ export function removedUserRequest(
 ): Request {
   if (!removed.some(item => item.selector === selector)) throw new Error("removed");
   return { node, action, inputs: { name: selector } };
+}
+
+/** One authenticated page of feedback from the primary accounts service. */
+export async function readFeedbackPage(
+  token: string, offset: number, signal: AbortSignal,
+): Promise<{ entries: Array<{ id: string; username: string; text: string }>; next: number | null }> {
+  const reply = await fetch(`/ragon/v1/feedback?offset=${offset}`, {
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error", signal,
+  });
+  if (!reply.ok) throw new Error(accountsText.feedbackUnavailable);
+  if (!reply.body) throw new Error(accountsText.feedbackMissing);
+  const reader = reply.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const chunks: string[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 4 * 1024 * 1024) throw new Error(accountsText.feedbackTooLarge);
+      chunks.push(decoder.decode(chunk.value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+  } catch (error) {
+    await reader.cancel();
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const page = JSON.parse(chunks.join(""));
+  if (!page || !Array.isArray(page.entries) || page.entries.length > 8 ||
+      !page.entries.every((e: Record<string, unknown> | null) =>
+        e && typeof e.id === "string" && typeof e.username === "string" && typeof e.text === "string") ||
+      !(page.next === null || (Number.isSafeInteger(page.next) && page.next > offset))) {
+    throw new Error(accountsText.feedbackInvalid);
+  }
+  return page;
 }

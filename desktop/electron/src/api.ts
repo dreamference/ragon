@@ -39,8 +39,17 @@ export type FromView =
   | { type: "account/state" }
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
   | { type: "account/signOut" }
+  /** Admin's own grant (admin-connection.ts): what it wants of the person, and the account's password with the `binding` it was asked under. */
+  | { type: "account/adminState" }
+  | { type: "account/adminSignIn"; password: string; binding: string }
+  /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
+  | { type: "account/companyStart" }
+  | { type: "account/companyCancel" }
   | { type: "work/target" }
   | { type: "work/airgapped"; thread: string | null }
+  /** The session's Advisor line (`ragon advise --status`) and `/advisor <question>` (`ragon advise "<question>"`), advisor.ts. */
+  | { type: "work/advisor-status" }
+  | { type: "work/advise"; question: string; cwd: string | null }
   /** `/airgapped default <level>` from the composer: the level new threads start at. */
   | { type: "work/airgapped-default"; level: "off" | "on" }
   /** An attachment for an Ask thread, written into its folder (ask.ts); the bytes base64. */
@@ -185,6 +194,8 @@ export type FromView =
   | { type: "night/note"; id: string }
   /** DESKTOP §16 B41: Scheduled's search of `night/archive/` (nightinbox.ts `searchArchive`); `archived` above reads a run or report there. */
   | { type: "night/archive"; query: string }
+  /** Scheduled automations (`automation_update`, automations.ts): through local `ragon web` or `$CODEX_HOME`. */
+  | { type: "automations/request"; method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; body?: unknown }
   | { type: "personal/read" }
   | { type: "personal/write"; text: string }
   | { type: "dialog/open-folder" }
@@ -194,6 +205,10 @@ export type FromView =
   | { type: "project/knowledge-list"; projectId: string }
   | { type: "project/knowledge-add"; projectId: string }
   | { type: "project/knowledge-remove"; projectId: string; name: string }
+  | { type: "project/folder-create"; name: string }
+  | { type: "project/folder-remove"; folder: string }
+  | { type: "project/folder-own"; folder: string }
+  | { type: "project/file-write"; folder: string; path: string; data: string }
   /** Settings › Pets: a picture of the user's own for the pet. */
   | { type: "dialog/open-image" }
   /** The pull-request tab (prs.ts): `gh` in the repository, when Settings › Git turns it on; refused at airgapped on. */
@@ -252,10 +267,17 @@ export type ForView =
 
 export interface Started {
   served_model: string | null;
+  /** The node's Slower mode label (older Mac), when the launcher left one. */
+  slower_mode?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in, canonical, as `ragon web` answers it too. */
   ask_root: string | null;
 }
+
+/** The Advisor line: on (a node resolves and the level is not off), off, or unknown (the launcher did not answer). */
+export interface AdvisorStatus { state: "on" | "off" | "unknown"; node: string | null; level: "auto" | "verdict" | "off" | null }
+/** What `/advisor <question>` came to: the advice, or the one line that says why there is none. */
+export type AdvisorAnswer = { ok: true; text: string } | { ok: false; reason: string };
 
 export interface Airgapped {
   level: "off" | "on";

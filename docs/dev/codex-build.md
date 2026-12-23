@@ -182,3 +182,21 @@ Even `cargo tree` rewrites the submodule's `Cargo.lock`. The launcher's unit tes
 `ragon-admin codex test` (`runner/codex_test_runner.py`) runs Codex's own tests on the patched tree. `codex-tests/` holds what it needs: `ragon-skips.toml` (each skipped test with its reason), `snapshots/` (Ragon's accepted versions of upstream's `.snap` files) and `patches/` (test-only diffs); none of it reaches the build `ragon` comes from.
 
 Run it with `TMPDIR` unset (or `/tmp`). The tests' private temporary directory goes under the caller's temporary root, and upstream's tests are written for `/tmp`: once a run under a longer root with `-` in it failed 17 tests for that alone (the app-server's Unix sockets past the 108-byte path limit, the external-agent migration tests' path decoding). The run warns before it starts when the root is not `/tmp`.
+
+## The plugin mirror (release build)
+
+`scripts/plugin_mirror.py build --pins .github/release-plugins-mirror.json --out dist --notes-out <file>` runs during packaging
+from 0.9.11. The repository pin manifest `.github/release-plugins-mirror.json` (refreshed at each
+Ragon release by `python scripts/plugin_mirror.py refresh`, never by a timer) records the immutable
+upstream commit SHA, snapshot date, approved HTTPS host names, upstream archive SHA-256, and a
+deterministic bundle SHA-256 for every kept plugin. Only HTTPS addresses on the approved hosts are
+fetched, redirects included, and every body, member count and total is bounded while streaming.
+Plugins whose licence is missing or outside the permissive `REDISTRIBUTABLE` allowlist are dropped
+and logged; any upstream archive mismatch, missing pinned plugin, unpinned redistributable plugin,
+size overflow or bundle checksum mismatch stops the build before the mirror is written. The archive
+`plugins-mirror.tar.zst` holds `manifest.json` (pinned date, upstream commit, archive digest, a
+SHA-256 per file), a URL-free `catalogue.json` listing only the kept plugins by mirror-local path
+with their directory metadata, and `plugins/<name>/source.tar.gz` for each kept plugin. The upstream
+destination and the drop log go to `plugins-mirror-egress.txt`, written outside `dist/` and uploaded
+as the separate `plugins-mirror-egress` artifact, never as a release asset. `plugin_mirror.py verify
+ARCHIVE` checks the archive with no network access. Nodes never fetch a catalogue.

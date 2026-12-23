@@ -38,6 +38,21 @@ pub const KEEP_UNFETCHED_S: u64 = 14 * 86_400;
 pub const AIRGAP_LEVELS: [&str; 2] = ["off", "on"];
 const MAX_OUT_LEN: usize = 201;
 
+/// Refusal when the Command Line Tools are missing on macOS: `/usr/bin/git` is a stub that opens
+/// an install dialog in front of nobody.
+pub const NO_COMMAND_LINE_TOOLS: &str = "the Command Line Tools are missing, so this node has no git \
+(`/usr/bin/git` is a stub that opens an install dialog): run `xcode-select --install` on the node, \
+then send the job again";
+
+/// Checks that git can run without a dialog: `xcode-select -p` must name the developer folder.
+pub fn git_prerequisite(xcode_select: &Path) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    match Command::new(xcode_select).arg("-p").stdin(Stdio::null()).output() {
+        Ok(out) if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty() => Ok(()),
+        _ => Err(NO_COMMAND_LINE_TOOLS.to_string()),
+    }
+}
+
 pub fn is_final(status: &str) -> bool {
     FINAL_STATUSES.contains(&status)
 }
@@ -131,11 +146,18 @@ pub struct NodePolicy {
     /// is the unelevated one, see job_exec.rs), so it refuses an air-gapped job instead of
     /// running it with the network.
     pub can_airgap: bool,
+    /// On macOS, `xcode-select` checked before accepting a job so `/usr/bin/git` never opens an
+    /// install dialog; None skips the check.
+    pub xcode_select: Option<PathBuf>,
 }
 
 impl Default for NodePolicy {
     fn default() -> Self {
-        NodePolicy { airgap: "off".into(), can_airgap: !cfg!(windows) }
+        NodePolicy {
+            airgap: "off".into(),
+            can_airgap: !cfg!(windows),
+            xcode_select: cfg!(target_os = "macos").then(|| PathBuf::from("/usr/bin/xcode-select")),
+        }
     }
 }
 
@@ -260,7 +282,7 @@ pub fn recheck(record: &Value) -> Result<(), String> {
     let mut request = record.clone();
     // The record is the validated request; `validate` must accept it back unchanged in substance.
     request.set("binds", Value::Null);
-    let again = validate(&request, &NodePolicy { airgap: "off".into(), can_airgap: true }, "")?;
+    let again = validate(&request, &NodePolicy { airgap: "off".into(), can_airgap: true, xcode_select: None }, "")?;
     for key in ["id", "repo", "commit", "command", "memory_bytes", "time_s", "lane"] {
         if again.get(key) != record.get(key) {
             return Err(format!("job {id}: its record's {key} does not match its request"));
@@ -507,6 +529,9 @@ impl Store {
     /// Accepts a request: checks it and writes its record, `queued`. Refuses an id that exists.
     pub fn submit(&self, request: &Value, node: &NodePolicy, now: &str) -> Result<Value, String> {
         let record = validate(request, node, now)?;
+        if let Some(xs) = &node.xcode_select {
+            git_prerequisite(xs)?;
+        }
         let dir = self.job_dir(id_of(&record))?;
         std::fs::create_dir_all(&self.root).map_err(|e| format!("cannot create {}: {e}", self.root.display()))?;
         // Creating the folder is the claim on the id.
@@ -636,7 +661,7 @@ mod tests {
     }
 
     fn node() -> NodePolicy {
-        NodePolicy { airgap: "off".into(), can_airgap: true }
+        NodePolicy { airgap: "off".into(), can_airgap: true, xcode_select: None }
     }
 
     #[test]
@@ -703,10 +728,10 @@ mod tests {
             let err = validate(&request(&extra), &node(), "t").unwrap_err();
             assert!(err.contains(expected), "{extra:?}: {err}");
         }
-        let windows = NodePolicy { airgap: "off".into(), can_airgap: false };
+        let windows = NodePolicy { airgap: "off".into(), can_airgap: false, xcode_select: None };
         let err = validate(&request(&[("airgapped", Value::str("on"))]), &windows, "t").unwrap_err();
         assert!(err.contains("network"), "{err}");
-        let airgapped_node = NodePolicy { airgap: "on".into(), can_airgap: true };
+        let airgapped_node = NodePolicy { airgap: "on".into(), can_airgap: true, xcode_select: None };
         let r = validate(&request(&[]), &airgapped_node, "t").unwrap();
         assert_eq!(r.get("airgapped").and_then(Value::as_str), Some("on"));
     }

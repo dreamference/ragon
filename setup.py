@@ -28,9 +28,11 @@ setup(
     # the code index's pinned tools and npm lockfile (`ragon-admin code setup`), the SWE-bench image
     # digests, the admin action catalogue the runner checks requests against, and the admin job unit.
     package_data={
+        "dreamference.accounts": ["data/common_passwords.txt.gz", "data/common_passwords.LICENSE.txt"],
         "dreamference.admin": ["admin_actions.json", "units/*"],
         "dreamference.cli": ["code_index_pins/*"],
         "dreamference.swe_bench": ["image_digests/*"],
+        "dreamference.remote": ["task_image/*"],
     },
     # Floors for requests, sentence-transformers, sqlite-vec and Pillow are the first
     # releases without a published advisory (specs/DREAMFERENCE_RAGON_DEPENDENCY_AUDIT.md).
@@ -58,6 +60,7 @@ setup(
         # pytest-xdist runs the suite on many cores (`-n auto`, docs/dev/testing.md).
         # Desk quality-set checkers (tests/desk/, specs/DREAMFERENCE_RAGON_DESK_WORK.md §9.2)
         # and desk-env tests inspect and render Word, Excel, PowerPoint and PDF outputs in CI.
+        # markdown renders the docs pages in tests/test_sidecar_docs.py.
         "dev": [
             "ruff==0.16.10",
             "mypy==2.4.0",
@@ -68,6 +71,7 @@ setup(
             "pypdf>=7.2.0",
             "pypdfium2==5.15.2; sys_platform != 'win32' or platform_machine != 'ARM64'",
             "reportlab==5.1.2",
+            "markdown>=3.7",
         ],
         # The vendor's Python SDK, unmodified: tests/test_gate_sdk_compat.py (AUTH §18). Never in the node venv.
         "sdk": ["openai>=2.0"],

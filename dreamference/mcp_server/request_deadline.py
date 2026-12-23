@@ -5,10 +5,12 @@ import os
 import socket
 import threading
 from types import TracebackType
-from typing import Self, cast
+from typing import Final, Self, cast
 
 import urllib3
 from urllib3.connection import HTTPConnection
+
+WINDOWS_OS: Final[str] = "nt"
 
 # The deadline of the call running on this thread, which its connections register with.
 _CALL = threading.local()
@@ -26,7 +28,8 @@ class RequestDeadline:
     entered, every socket a connection from `deadline_pools` opens on this thread is registered
     here (a duplicate of it, which stays valid when TLS takes the socket over); when it passes,
     each is shut down, which wakes a read blocked on it, and one opened later is shut down at
-    once. Connecting is not covered: it ends at the connect timeout for each of the host's
+    once, and after TLS wraps a socket the wrapper replaces it as the one closed on Windows.
+    Connecting is not covered: it ends at the connect timeout for each of the host's
     addresses.
     """
 
@@ -35,6 +38,7 @@ class RequestDeadline:
         self.expired = threading.Event()
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
+        self._targets: list[socket.socket] = []
         self._timer = threading.Timer(seconds, self._expire)
         self._timer.daemon = True
 
@@ -57,25 +61,54 @@ class RequestDeadline:
             for handle in self._sockets:
                 handle.close()
             self._sockets.clear()
+            self._targets.clear()
 
     def attach(self, sock: socket.socket) -> None:
         """Registers a socket the call opened, shutting it down if the deadline has passed."""
         with self._lock:
-            handle = socket.socket(fileno=os.dup(sock.fileno()))
+            handle = sock.dup()
             self._sockets.append(handle)
+            self._targets.append(sock)
             if self.expired.is_set():
-                self._shut(handle)
+                self._shut(handle, sock)
+
+    def retarget(self, old: socket.socket, new: socket.socket) -> None:
+        """Replaces `old` by `new`, the socket that owns its handle after TLS wrapped it."""
+        with self._lock:
+            for index in [i for i, target in enumerate(self._targets) if target is old]:
+                self._targets[index] = new
+                if self.expired.is_set():
+                    self._shut(self._sockets[index], new)
 
     def _expire(self) -> None:
         with self._lock:
             self.expired.set()
-            for handle in self._sockets:
-                self._shut(handle)
+            for handle, target in zip(self._sockets, self._targets, strict=False):
+                with contextlib.suppress(Exception):  # one bad target must not stop the rest
+                    self._shut(handle, target)
 
     @staticmethod
-    def _shut(handle: socket.socket) -> None:
+    def _shut(handle: socket.socket, target: socket.socket | None = None) -> None:
         with contextlib.suppress(OSError):
             handle.shutdown(socket.SHUT_RDWR)
+        if target is not None and os.name == WINDOWS_OS:
+            with contextlib.suppress(OSError):
+                handle.close()
+            owner = _owning_socket(target)
+            if owner is not None:
+                with contextlib.suppress(OSError):
+                    super(socket.socket, owner).close()
+
+
+def _owning_socket(target: object) -> socket.socket | None:
+    """The real socket behind `target`, unwrapping urllib3's SSLTransport (TLS-in-TLS)."""
+    for _ in range(8):
+        if isinstance(target, socket.socket):
+            return target
+        target = getattr(target, "socket", None)
+        if target is None:
+            return None
+    return None
 
 
 def deadline_pools(pools: dict[str, _Pool]) -> dict[str, _Pool]:
@@ -106,6 +139,14 @@ def _registering(connection: type[HTTPConnection]) -> type[HTTPConnection]:
         deadline = getattr(_CALL, "deadline", None)
         if deadline is not None:
             deadline.attach(sock)
+            self._deadline_raw = (deadline, sock)  # type: ignore[attr-defined]
         return sock
 
-    return type(connection.__name__, (connection,), {"_new_conn": new_conn})
+    def connect(self: HTTPConnection) -> None:
+        connection.connect(self)
+        registered = getattr(self, "_deadline_raw", None)
+        if registered is not None and self.sock is not None and self.sock is not registered[1]:
+            # TLS wrapping handed the raw socket's handle to the wrapper: expiry must close that.
+            registered[0].retarget(registered[1], self.sock)
+
+    return type(connection.__name__, (connection,), {"_new_conn": new_conn, "connect": connect})

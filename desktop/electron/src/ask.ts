@@ -8,11 +8,12 @@
 // thread is recognised later: a thread with one is resumed and forked in its folder, whatever the
 // page asks for, and attachments for it land there. No Electron here, so this tests on its own.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { command } from "./platform";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 
 import type { PromptSource } from "../../shared/policy";
 
@@ -118,7 +119,14 @@ export class MessagePrompts implements PromptSource {
     private readonly prompt: { name: string; text: string } | null,
     /** The configured air-gap level was `on` when the message arrived (`ragon airgapped`). */
     private readonly airgapped = false,
+    /** The desk PATH for a folder, asked of the launcher before the message was vetted (desk-path.ts). */
+    private readonly deskPaths: ReadonlyMap<string, string> = new Map(),
   ) {}
+
+  /** The PATH of a thread in `cwd` when the launcher said it is a desk folder; the window's view choice was part of that question. */
+  deskShellPath(cwd: string, _view: "files" | "code" | null): string | null {
+    return this.deskPaths.get(cwd) ?? null;
+  }
 
   composed(name: string): string {
     if (this.prompt && this.prompt.name === name) return this.prompt.text;
@@ -166,6 +174,65 @@ export class MessagePrompts implements PromptSource {
   isBridge(): boolean {
     return false;
   }
+
+  /** Whether `requirements.toml` leaves `in_app_local_automation` enabled (AUTOMATIONS §1.1 row 2). */
+  automationsEnabled(): boolean {
+    return automationsEnabledByRequirements(this.root ? path.dirname(this.root) : "");
+  }
+}
+
+let cachedProgramData: string | undefined;
+
+/**
+ * The machine's ProgramData folder, from the system (the registry's profile list, which only an
+ * administrator can write), never from the process environment: `ProgramData` there is the caller's
+ * to set, and the machine's requirements are an administrator's policy. Falls back to
+ * `C:\\ProgramData`.
+ */
+export function windowsProgramData(): string {
+  if (cachedProgramData !== undefined) return cachedProgramData;
+  let found = "C:\\ProgramData";
+  try {
+    const out = execFileSync("C:\\Windows\\System32\\reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", "/v", "ProgramData"], { encoding: "utf8", windowsHide: true, timeout: 3000 });
+    const value = /ProgramData\s+REG_(?:EXPAND_)?SZ\s+(.+)/.exec(out)?.[1]?.trim().replace(/^%SystemDrive%/i, "C:");
+    if (value && path.win32.isAbsolute(value)) found = value;
+  } catch {
+    // Keep the fallback.
+  }
+  cachedProgramData = found;
+  return found;
+}
+
+/**
+ * The requirements files that can turn `in_app_local_automation` off: the user's
+ * `<codexHome>/requirements.toml`, then the machine's (`/etc/codex/requirements.toml`, or on Windows
+ * the administrator's `<ProgramData>\\OpenAI\\Codex\\requirements.toml`). `programData` is for tests;
+ * production resolves it from the system (`windowsProgramData`), never from `process.env`.
+ */
+export function requirementsFiles(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): string[] {
+  const machine =
+    platform === "win32"
+      ? (process.platform === "win32" ? path.win32 : path.posix).join(programData ?? windowsProgramData(), "OpenAI", "Codex", "requirements.toml")
+      : "/etc/codex/requirements.toml";
+  return [...(codexHome ? [path.join(codexHome, "requirements.toml")] : []), machine];
+}
+
+/**
+ * Whether the requirements files (`requirementsFiles`) leave `in_app_local_automation` enabled. A
+ * missing or unreadable file leaves the default, on.
+ */
+export function automationsEnabledByRequirements(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): boolean {
+  const candidates = requirementsFiles(codexHome, platform, programData);
+  for (const file of candidates) {
+    try {
+      const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+      const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
+      if (features && features.in_app_local_automation === false) return false;
+    } catch {
+      // Missing or unreadable requirements file leaves the default on.
+    }
+  }
+  return true;
 }
 
 /**

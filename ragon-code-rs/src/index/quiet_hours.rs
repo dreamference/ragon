@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const BLOCKED: &str = "no index start inside background quiet hours (UTC)";
+const PAUSED: &str = "indexing is paused on this node";
 const UNREADABLE: &str = "background quiet hours could not be read: no index start";
 
 fn minutes(value: &str) -> Option<u64> {
@@ -49,7 +50,11 @@ pub(crate) fn refusal_with_clock(
     home: &Path,
     now: impl FnOnce() -> SystemTime,
 ) -> Option<&'static str> {
-    let path = home.join(".config/dreamference/config.toml");
+    let dir = home.join(".config/dreamference");
+    if dir.join("index-paused").exists() {
+        return Some(PAUSED);
+    }
+    let path = dir.join("config.toml");
     let document = match std::fs::read_to_string(path) {
         Ok(document) => document,
         Err(error) if error.kind() == ErrorKind::NotFound => return None,
@@ -94,5 +99,21 @@ mod tests {
             );
         }
         assert_eq!(contains("", 0), Ok(false));
+    }
+
+    #[test]
+    fn an_index_paused_marker_refuses_a_start_whatever_the_settings_say() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".config/dreamference");
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = || UNIX_EPOCH + std::time::Duration::from_secs(12 * 3600);
+        assert_eq!(refusal_with_clock(home.path(), now), None);
+        std::fs::write(dir.join("index-paused"), "").unwrap();
+        assert_eq!(refusal_with_clock(home.path(), now), Some(PAUSED));
+        // The marker wins over an unreadable settings file too, and removing it lifts the pause.
+        std::fs::write(dir.join("config.toml"), "[background\nquiet_hours = ").unwrap();
+        assert_eq!(refusal_with_clock(home.path(), now), Some(PAUSED));
+        std::fs::remove_file(dir.join("index-paused")).unwrap();
+        assert_eq!(refusal_with_clock(home.path(), now), Some(UNREADABLE));
     }
 }

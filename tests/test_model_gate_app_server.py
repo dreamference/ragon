@@ -6,6 +6,7 @@ All mocked: systemctl is the gate's seam, the socket folders live in the test's 
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,29 +46,42 @@ def test_the_shared_server_is_a_user_unit_of_the_gates_user(systemd, folders):
     assert ModelGate.start_app_server(8000)
     # A user unit (no User=, under ~/.config/systemd/user) runs as the user who ran the gate's start,
     # and the gate's container runs as that same uid:gid (A4).
-    text = unit_file().read_text()
+    text = unit_file().read_text(encoding="utf-8")
     assert "User=" not in text and "Group=" not in text
     gate = ModelGate.run_command(8000, "image")
-    assert gate[gate.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    if hasattr(os, "getuid") and hasattr(os, "getgid"):
+        assert gate[gate.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    else:
+        assert "--user" not in gate
     assert ("enable", model_gate.APP_SERVER_UNIT) in systemd
     assert ("restart", model_gate.APP_SERVER_UNIT) in systemd
     assert "Environment=DREAMFERENCE_VLLM_HOST=http://localhost:8000" in text
     assert "SyslogIdentifier=ragon-app-server" in text
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="ModelGate shared app-server systemd user unit and Unix domain socket path are Linux-only",
+)
 def test_the_shared_server_listens_where_ragon_web_looks_with_feedback_and_realtime_off(
     systemd, folders
 ):
     ModelGate.start_app_server(8000)
     runtime, _ = folders
     exec_start = next(
-        line for line in unit_file().read_text().splitlines() if line.startswith("ExecStart=")
+        line
+        for line in unit_file().read_text(encoding="utf-8").splitlines()
+        if line.startswith("ExecStart=")
     )
     assert "-c feedback.enabled=false" in exec_start
     assert "-c features.realtime_conversation=false" in exec_start
     assert exec_start.endswith(f"app-server --listen unix://{runtime / 'app-server.sock'}")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="ModelGate shared app-server systemd user unit lifecycle is Linux-only",
+)
 def test_an_unchanged_unit_is_started_not_restarted(systemd):
     ModelGate.start_app_server(8000)
     systemd.clear()
@@ -81,7 +95,9 @@ def test_the_socket_folders_are_private_and_not_mounted_into_the_gate(systemd, f
     runtime, daemon = folders
     assert ModelGate.prepare_app_server_dirs()
     for folder in (runtime, daemon):
-        assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+        assert folder.is_dir()
+        if os.name == "posix":
+            assert stat.S_IMODE(folder.stat().st_mode) == 0o700
     command = ModelGate.run_command(8000, "image")
     assert not any(str(folder) in word for folder in (runtime, daemon) for word in command)
     assert not any("RAGON_APP_SERVER_SOCKET" in word for word in command)
@@ -110,7 +126,7 @@ def test_without_ragon_or_systemd_nothing_is_written(systemd, monkeypatch):
 
 @pytest.mark.skipif(not APP_SERVER_RS.is_file(), reason="release install: no ragon-rs source")
 def test_the_gate_and_ragon_web_pass_the_same_settings():
-    source = APP_SERVER_RS.read_text()
+    source = APP_SERVER_RS.read_text(encoding="utf-8")
     block = re.search(r"pub const SHARED_SETTINGS[^=]*=\s*\[(.*?)\];", source, re.S)
     assert block is not None
     assert tuple(re.findall(r'"([^"]+)"', block.group(1))) == model_gate.APP_SERVER_SETTINGS

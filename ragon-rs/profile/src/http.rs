@@ -66,10 +66,118 @@ fn read_head(r: &mut BufReader<TcpStream>) -> Result<(u16, bool, Option<usize>),
         if let Some(v) = l.strip_prefix("transfer-encoding:") {
             chunked = v.contains("chunked");
         } else if let Some(v) = l.strip_prefix("content-length:") {
-            len = v.trim().parse().ok();
+            len = Some(content_length(v)?);
         }
     }
     Ok((status, chunked, len))
+}
+
+/// A Content-Length value: decimal digits only (no sign, no empty value). An invalid value is a
+/// header error, never `None`, which `read_body` would turn into read-until-EOF success.
+fn content_length(value: &str) -> Result<usize, String> {
+    let t = value.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("bad content-length".into());
+    }
+    t.parse().map_err(|_| "bad content-length".to_string())
+}
+
+/// The size on a chunk line; `from_str_radix` takes a leading `+`, so only hex digits count.
+fn chunk_size(line: &str) -> Result<usize, String> {
+    let hex = line.trim().split(';').next().unwrap_or("0");
+    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bad chunk size".into());
+    }
+    usize::from_str_radix(hex, 16).map_err(|_| "bad chunk size".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{chunk_size, content_length, read_head};
+    use std::io::{BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    fn head_of(raw: &'static str) -> Result<(u16, bool, Option<usize>), String> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(raw.as_bytes()).unwrap();
+        });
+        let mut r = BufReader::new(TcpStream::connect(addr).unwrap());
+        let out = read_head(&mut r);
+        t.join().unwrap();
+        out
+    }
+
+    #[test]
+    fn an_invalid_content_length_is_a_header_error_and_an_absent_one_is_none() {
+        assert_eq!(content_length(" 12\r\n"), Ok(12));
+        for bad in ["+5", "abc", "", "-1", "1 2", "\u{661}"] {
+            assert!(content_length(bad).is_err(), "{bad:?}");
+        }
+        for bad in ["+5", "abc"] {
+            let raw: &'static str =
+                Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\n").into());
+            assert!(head_of(raw).is_err(), "{bad:?}");
+        }
+        assert_eq!(head_of("HTTP/1.1 200 OK\r\n\r\n"), Ok((200, false, None)));
+        assert_eq!(
+            head_of("HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n"),
+            Ok((200, false, Some(7)))
+        );
+    }
+
+    #[test]
+    fn a_chunk_size_is_hex_digits_only() {
+        assert_eq!(chunk_size("1a;ext\r\n"), Ok(26));
+        for bad in ["+5", "-1", "", "\u{661}", "+"] {
+            assert!(chunk_size(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    fn serve_once(reply: &'static [u8]) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, _) = l.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = c.read(&mut buf);
+            c.write_all(reply).unwrap();
+        });
+        addr
+    }
+
+    fn fetch(reply: &'static [u8]) -> Result<String, String> {
+        super::get(&serve_once(reply), "/", std::time::Duration::from_secs(5))
+    }
+
+    #[test]
+    fn a_content_length_with_a_sign_is_an_error_not_a_read_to_close() {
+        let ok = fetch(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello world");
+        assert_eq!(ok.unwrap(), "hello");
+        for bad in ["+5", "-5", "5x", ""] {
+            let reply: &'static [u8] = Box::leak(
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\nhello world").into_bytes().into_boxed_slice(),
+            );
+            assert_eq!(fetch(reply).unwrap_err(), "bad content-length", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_chunked_body_decodes_and_a_signed_chunk_size_fails() {
+        let ok = fetch(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1;x=1\r\n!\r\n0\r\n\r\n");
+        assert_eq!(ok.unwrap(), "hello!");
+        let bad = fetch(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n");
+        assert_eq!(bad.unwrap_err(), "bad chunk size");
+    }
+
+    #[test]
+    fn a_non_200_status_and_a_bad_status_line_are_errors() {
+        assert_eq!(fetch(b"HTTP/1.1 503 X\r\nContent-Length: 0\r\n\r\n").unwrap_err(), "GET /: HTTP 503");
+        assert_eq!(fetch(b"garbage\r\n\r\n").unwrap_err(), "bad status line");
+    }
 }
 
 /// Feeds the body to `on_bytes` as it arrives, decoding chunked transfer.
@@ -88,8 +196,7 @@ fn read_body(
             {
                 return Ok(());
             }
-            let n = usize::from_str_radix(size.trim().split(';').next().unwrap_or("0"), 16)
-                .map_err(|_| "bad chunk size")?;
+            let n = chunk_size(&size)?;
             if n == 0 {
                 return Ok(());
             }

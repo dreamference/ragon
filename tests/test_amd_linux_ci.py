@@ -10,7 +10,10 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "install.sh"
@@ -31,6 +34,7 @@ NODE_BINARIES = {
     "ragon-code",
     "ragon-docs",
     "ragon-delegate",
+    "ragon-node-monitor",
     "ragon-signal",
     "ragon-automation-run-one",
     "ragon-automations",
@@ -43,7 +47,7 @@ def _words(text: str) -> set[str]:
 
 def _install_node_names() -> set[str]:
     """The names install.sh fetches for a node: REQUIRED, OPTIONAL, and its Linux-only extras."""
-    text = INSTALL_SH.read_text()
+    text = INSTALL_SH.read_text(encoding="utf-8")
     required = re.search(r'^REQUIRED="([^"]*)"', text, re.M)
     optional = re.search(r'^OPTIONAL="([^"]*)"', text, re.M)
     linux_extra = re.search(r'OPTIONAL="\$OPTIONAL ([^"]*)"', text)
@@ -56,7 +60,7 @@ def test_install_sh_node_binaries_are_the_expected_set():
 
 
 def test_package_script_stages_every_node_binary():
-    text = PACKAGE_SH.read_text()
+    text = PACKAGE_SH.read_text(encoding="utf-8")
     fixed = re.search(r"^names=\(([^)]*)\)", text, re.M)
     gated = re.search(r"^for name in ([a-z][^;]*);", text, re.M)
     assert fixed and gated, "package_ragon.sh no longer lists its archives this way"
@@ -65,14 +69,14 @@ def test_package_script_stages_every_node_binary():
 
 
 def test_build_clients_linux_target_packages_with_package_script():
-    text = BUILD_CLIENTS.read_text()
+    text = BUILD_CLIENTS.read_text(encoding="utf-8")
     # The matrix is a plain target list (a release leaves out the Mac clients it stages).
     assert re.search(r"target: .*inputs\.targets \|\| '\[\"x86_64-unknown-linux-gnu\",", text)
     assert 'scripts/package_ragon.sh "${{ matrix.target }}" "$RAGON_BIN" dist' in text
 
 
 def test_release_build_archives_every_node_binary_for_either_linux_arch():
-    text = RELEASE_BUILD.read_text()
+    text = RELEASE_BUILD.read_text(encoding="utf-8")
     # The Linux archives are named by $(uname -m), so the x86_64 and aarch64 runs stage the same list.
     assert 'target="$(uname -m)-unknown-linux-gnu"' in text
     gzipped = set(re.findall(r'dist/([a-z0-9-]+)-\$target\.gz"', text))
@@ -85,6 +89,10 @@ def test_release_build_archives_every_node_binary_for_either_linux_arch():
     assert sums == NODE_BINARIES
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="scripts/amd_linux_release_check.sh is a Linux bash script",
+)
 def test_release_check_script_is_valid_bash():
     result = subprocess.run(
         ["bash", "-n", str(RELEASE_CHECK)], capture_output=True, text=True, check=False
@@ -93,13 +101,17 @@ def test_release_check_script_is_valid_bash():
 
 
 def test_release_check_ids_are_64_token_ids():
-    ids = [int(x) for x in IDS.read_text().replace("\n", "").replace(" ", "").split(",") if x]
+    ids = [
+        int(x)
+        for x in IDS.read_text(encoding="utf-8").replace("\n", "").replace(" ", "").split(",")
+        if x
+    ]
     assert len(ids) == 64
     assert all(i >= 0 for i in ids)
 
 
 def test_platform_workflow_is_push_only_and_discovers_tests_by_name():
-    text = PLATFORM_WORKFLOW.read_text()
+    text = PLATFORM_WORKFLOW.read_text(encoding="utf-8")
     assert not re.search(r"^  pull_request", text, re.M), (
         "a pull_request trigger is public-repo unsafe"
     )
@@ -107,6 +119,8 @@ def test_platform_workflow_is_push_only_and_discovers_tests_by_name():
 
 
 def _run_check(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    if sys.platform == "win32":
+        pytest.skip("scripts/amd_linux_release_check.sh is a Linux bash script")
     full_env = {**os.environ, **(env or {})}
     return subprocess.run(
         ["bash", str(RELEASE_CHECK), *args],
@@ -152,25 +166,28 @@ def _mock_runner(path: Path, seen: Path) -> None:
         'eval "set -- ${2#bash -s -- }"\n'
         'while [ $# -gt 0 ]; do [ "$1" = --expect-ids ] && got="$2"; shift; done\n'
         'if [ "$got" = "$REFERENCE_IDS" ]; then echo \'AMD_LINUX_RELEASE_CHECK PASS\'; exit 0; fi\n'
-        "echo 'AMD_LINUX_RELEASE_CHECK FAIL smoke ids differ from the reference'; exit 1\n"
+        "echo 'AMD_LINUX_RELEASE_CHECK FAIL smoke ids differ from the reference'; exit 1\n",
+        encoding="utf-8",
     )
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
 def test_wrong_ids_fail_non_zero_and_the_reference_passes(tmp_path):
     """The local wrapper sends the expected ids to the remote check; a wrong id must fail it."""
-    reference = ",".join(IDS.read_text().replace("\n", "").replace(" ", "").split(","))
+    reference = ",".join(
+        IDS.read_text(encoding="utf-8").replace("\n", "").replace(" ", "").split(",")
+    )
     runner, seen = tmp_path / "fake-ssh", tmp_path / "seen.txt"
     _mock_runner(runner, seen)
     env = {"AMD_LINUX_SSH": str(runner), "REFERENCE_IDS": reference}
     args = ("--host", "box", "--workdir", "/w", "--bare", str(tmp_path))
 
     wrong = tmp_path / "wrong.ids"
-    wrong.write_text("1,2,3")
+    wrong.write_text("1,2,3", encoding="utf-8")
     bad = _run_check(*args, "--expect", str(wrong), env=env)
     assert bad.returncode != 0
     assert "differ from the reference" in bad.stdout
-    assert "1\\,2\\,3" in seen.read_text()
+    assert "1\\,2\\,3" in seen.read_text(encoding="utf-8")
 
     good = _run_check(*args, "--expect", str(IDS), env=env)
     assert good.returncode == 0, good.stdout

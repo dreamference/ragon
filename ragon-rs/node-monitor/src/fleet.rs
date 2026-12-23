@@ -1129,25 +1129,29 @@ mod tests {
 
     #[test]
     fn special_and_oversized_pairing_records_do_not_stall_a_valid_peer() {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::symlink;
-
         let (done, result) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let directory = tempfile::tempdir().unwrap();
             let dir = directory.path().join("nodes");
             std::fs::create_dir(&dir).unwrap();
-            let fifo = CString::new(dir.join("fifo.json").as_os_str().as_bytes()).unwrap();
-            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            #[cfg(unix)]
+            {
+                use std::ffi::CString;
+                use std::os::unix::ffi::OsStrExt;
+                use std::os::unix::fs::symlink;
+                let fifo = CString::new(dir.join("fifo.json").as_os_str().as_bytes()).unwrap();
+                assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+                let symlink_target = directory.path().join("link-target.json");
+                std::fs::write(&symlink_target, r#"{"node":"link","name":"linked"}"#).unwrap();
+                symlink(symlink_target, dir.join("link.json")).unwrap();
+            }
+            #[cfg(not(unix))]
+            std::fs::create_dir(dir.join("dir.json")).unwrap();
             std::fs::write(
                 dir.join("node-b.json"),
                 r#"{"node":"node-b","name":"paired"}"#,
             )
             .unwrap();
-            let symlink_target = directory.path().join("link-target.json");
-            std::fs::write(&symlink_target, r#"{"node":"link","name":"linked"}"#).unwrap();
-            symlink(symlink_target, dir.join("link.json")).unwrap();
             let mut oversized = br#"{"node":"oversized","name":"large"}"#.to_vec();
             oversized.resize(MAX_PAIRING_BYTES + 1, b' ');
             std::fs::write(dir.join("oversized.json"), oversized).unwrap();
@@ -1156,7 +1160,10 @@ mod tests {
             let inventory = scan_pairings(&files, dir.to_str().unwrap(), PAIR);
             assert_eq!(inventory.completeness, ScanCompleteness::Complete);
             assert_eq!(inventory.active, [OTHER]);
+            #[cfg(unix)]
             assert_eq!(inventory.retained, ["fifo", "link", "oversized"]);
+            #[cfg(not(unix))]
+            assert_eq!(inventory.retained, ["dir", "oversized"]);
 
             let address = endpoint(8000);
             let host = FakeHost {

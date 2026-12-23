@@ -1,5 +1,4 @@
-"""
-Generates docs/reference/admin.md, the `ragon-admin` command reference on the product site.
+"""Generates docs/reference/admin.md, the `ragon-admin` command reference on the product site.
 
 The page is built from the real argparse parser, not typed by hand, so it cannot drift from the
 CLI: rerun this after adding or changing a subcommand and commit the result.
@@ -8,14 +7,13 @@ CLI: rerun this after adding or changing a subcommand and commit the result.
 """
 
 import argparse
-import os
 import pathlib
 import sys
-from typing import Final, List
+from typing import Final
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController  # noqa: E402
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
 OUTPUT: Final[str] = str(
     pathlib.Path(__file__).resolve().parent.parent / "docs" / "reference" / "admin.md"
@@ -39,11 +37,13 @@ HEADER: Final[str] = (
 )
 
 
-def subparsers_of(parser: argparse.ArgumentParser) -> List[argparse._SubParsersAction]:
+def subparsers_of(parser: argparse.ArgumentParser) -> list[argparse._SubParsersAction]:
+    """Returns the subparsers actions of a parser."""
     return [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
 
 
-def option_rows(parser: argparse.ArgumentParser) -> List[str]:
+def option_rows(parser: argparse.ArgumentParser) -> list[str]:
+    """Returns the markdown table rows for a parser's options."""
     rows = []
     for action in parser._actions:
         if isinstance(action, (argparse._HelpAction, argparse._SubParsersAction)):
@@ -65,7 +65,8 @@ def option_rows(parser: argparse.ArgumentParser) -> List[str]:
     return rows
 
 
-def render(parser: argparse.ArgumentParser, path: List[str], depth: int, out: List[str]) -> None:
+def render(parser: argparse.ArgumentParser, path: list[str], depth: int, out: list[str]) -> None:
+    """Appends the reference sections of a subcommand tree to out."""
     for group in subparsers_of(parser):
         seen = set()
         helps = {a.dest: a.help for a in group._choices_actions}
@@ -76,7 +77,7 @@ def render(parser: argparse.ArgumentParser, path: List[str], depth: int, out: Li
                 continue
             seen.add(id(sub))
             aliases = [n for n, p in group.choices.items() if p is sub and n != name]
-            full = path + [name]
+            full = [*path, name]
             out.append(f"{'#' * min(depth, 4)} `ragon-admin {' '.join(full)}`\n")
             if helps.get(name):
                 out.append(
@@ -97,7 +98,7 @@ def render(parser: argparse.ArgumentParser, path: List[str], depth: int, out: Li
 def generate() -> str:
     """Returns the reference page for the CLI as it is now."""
     parser = DreamferenceCLIController.build_parser()
-    out: List[str] = [HEADER, "## Global options\n", "| Option | Description |\n|---|---|"]
+    out: list[str] = [HEADER, "## Global options\n", "| Option | Description |\n|---|---|"]
     out.extend(option_rows(parser))
     out.append("\n## Commands\n")
     render(parser, [], 3, out)
@@ -105,9 +106,9 @@ def generate() -> str:
 
 
 def main() -> None:
-    with open(OUTPUT, "w") as handle:
-        handle.write(generate())
-    print(f"wrote {OUTPUT}")
+    """Writes the reference page and says where."""
+    pathlib.Path(OUTPUT).write_text(generate(), encoding="utf-8")
+    sys.stdout.write(f"wrote {OUTPUT}\n")
 
 
 if __name__ == "__main__":

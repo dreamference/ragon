@@ -123,6 +123,8 @@ mod tests {
         assert!(!path(dir.path()).exists());
     }
 
+    // Unprivileged POSIX symlink creation is Unix-only; Windows CI runners lack SeCreateSymbolicLinkPrivilege.
+    #[cfg(unix)]
     #[test]
     fn a_planted_symlink_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();

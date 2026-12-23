@@ -127,6 +127,37 @@ table! {
     FieldConfirm => ["Confirm", "Confirmar", "Confirmar", "Bestätigen", "Confirmer"],
     SignInTitle => [
         "Sign in to {0}", "Entrar em {0}", "Iniciar sesión en {0}", "Bei {0} anmelden", "Se connecter à {0}"],
+    CompanySignIn => [
+        "Sign in with company account",
+        "Entrar com a conta da empresa",
+        "Iniciar sesión con la cuenta de la empresa",
+        "Mit dem Firmenkonto anmelden",
+        "Se connecter avec le compte d'entreprise"],
+    CompanyCode => [
+        "Check that this code is shown on the page that opened in your browser: {0}",
+        "Confira se este código aparece na página aberta no navegador: {0}",
+        "Compruebe que este código aparece en la página abierta en el navegador: {0}",
+        "Prüfen Sie, dass dieser Code auf der im Browser geöffneten Seite steht: {0}",
+        "Vérifiez que ce code s'affiche sur la page ouverte dans le navigateur : {0}"],
+    CompanyWaiting => [
+        "Waiting for you to sign in and approve in the browser.",
+        "Aguardando você entrar e aprovar no navegador.",
+        "Esperando a que inicie sesión y apruebe en el navegador.",
+        "Warte darauf, dass Sie sich im Browser anmelden und bestätigen.",
+        "En attente de votre connexion et de votre accord dans le navigateur."],
+    CompanyCancel => ["Cancel", "Cancelar", "Cancelar", "Abbrechen", "Annuler"],
+    CompanyTimedOut => [
+        "The company sign-in took too long. Start again.",
+        "A entrada pela empresa demorou demais. Comece de novo.",
+        "El inicio de sesión de la empresa tardó demasiado. Empiece de nuevo.",
+        "Die Firmenanmeldung hat zu lange gedauert. Bitte neu beginnen.",
+        "La connexion d'entreprise a pris trop de temps. Recommencez."],
+    CompanyDenied => [
+        "The company sign-in was refused or cancelled.",
+        "A entrada pela empresa foi recusada ou cancelada.",
+        "El inicio de sesión de la empresa fue rechazado o cancelado.",
+        "Die Firmenanmeldung wurde abgelehnt oder abgebrochen.",
+        "La connexion d'entreprise a été refusée ou annulée."],
     SignInHint => [
         "With the username and password of your account",
         "Com o nome de usuário e a senha da sua conta",

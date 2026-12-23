@@ -277,7 +277,7 @@ impl SnapshotStore {
     }
 
     #[cfg(unix)]
-    fn open_with_home_check(
+    pub(crate) fn open_with_home_check(
         ragon_home: &Path,
         folder: &Path,
         limits: Limits,
@@ -410,6 +410,12 @@ impl SnapshotStore {
         self.snapshot_at(task_id, None, current_epoch_secs())
     }
 
+    /// Takes a pre-tool-call snapshot unless the latest snapshot already records the exact same
+    /// folder state as a `BeforeChange` snapshot for the same `task_id`.
+    pub fn snapshot_if_changed(&self, task_id: Option<&str>) -> Result<SnapshotOutcome, UndoError> {
+        self.snapshot_if_changed_at(task_id, None, current_epoch_secs())
+    }
+
     /// Takes a `BeforeChange` snapshot with an explicit timestamp and optional human-readable label.
     #[cfg(unix)]
     pub fn snapshot_at(
@@ -418,6 +424,28 @@ impl SnapshotStore {
         label: Option<&str>,
         now_secs: u64,
     ) -> Result<SnapshotOutcome, UndoError> {
+        self.snapshot_inner(task_id, label, now_secs, false)
+    }
+
+    /// Like [`Self::snapshot_if_changed`], with an explicit Unix timestamp and optional label.
+    #[cfg(unix)]
+    pub fn snapshot_if_changed_at(
+        &self,
+        task_id: Option<&str>,
+        label: Option<&str>,
+        now_secs: u64,
+    ) -> Result<SnapshotOutcome, UndoError> {
+        self.snapshot_inner(task_id, label, now_secs, true)
+    }
+
+    #[cfg(unix)]
+    fn snapshot_inner(
+        &self,
+        task_id: Option<&str>,
+        label: Option<&str>,
+        now_secs: u64,
+        dedup_consecutive: bool,
+    ) -> Result<SnapshotOutcome, UndoError> {
         let _lock = StoreLock::acquire(&self.store_dir)?;
         ensure_bare_repo(&self.store_dir)?;
         let mut meta = self.load_metadata()?;
@@ -425,11 +453,27 @@ impl SnapshotStore {
         let walk = self
             .workspace
             .capture(&self.store_dir, self.limits.max_file_bytes, SnapshotKind::BeforeChange)?;
+        let task = normalize_task_id(task_id);
+        if dedup_consecutive
+            && let Some(last) = meta.snapshots.last()
+            && last.kind == SnapshotKind::BeforeChange
+            && last.task_id == task
+            && last.empty_dirs == walk.empty_dirs
+            && last.oversized == walk.oversized
+            && tree_exists(&self.store_dir, last.id)
+            && read_snapshot_tree(&self.store_dir, last.id).is_ok_and(|prev| prev == walk.entries)
+        {
+            return Ok(SnapshotOutcome {
+                snapshot: last.clone(),
+                store_bytes: directory_bytes(&self.store_dir)?,
+                dropped_ids: Vec::new(),
+            });
+        }
+
         let id = meta.next_id;
         meta.next_id = id_after(meta.next_id)?;
         let tree = write_snapshot_tree(&self.store_dir, id, &walk.entries)?;
 
-        let task = normalize_task_id(task_id);
         let task_start = meta.started_tasks.len() < MAX_TRACKED_TASKS
             && !meta.started_tasks.iter().any(|t| t == &task)
             && !meta.snapshots.iter().any(|s| s.task_id == task);
@@ -701,12 +745,20 @@ fn refuse_unverified_store(_: &Path, _: &Path, _: Limits, _: Option<&Path>) -> R
 // These targets refuse open before creating any private-store path.
 #[cfg(not(unix))]
 impl SnapshotStore {
-    fn open_with_home_check(home: &Path, folder: &Path, limits: Limits, system_home: Option<&Path>) -> Result<Self, UndoError> {
+    pub(crate) fn open_with_home_check(home: &Path, folder: &Path, limits: Limits, system_home: Option<&Path>) -> Result<Self, UndoError> {
         refuse_unverified_store(home, folder, limits, system_home)
     }
     pub fn list(&self) -> Result<Vec<SnapshotRecord>, UndoError> { Err(unsupported_store()) }
 
     pub fn snapshot_at(
+        &self,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: u64,
+    ) -> Result<SnapshotOutcome, UndoError> {
+        Err(unsupported_store())
+    }
+    pub fn snapshot_if_changed_at(
         &self,
         _: Option<&str>,
         _: Option<&str>,

@@ -250,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             PAGE.parent.mkdir(parents=True, exist_ok=True)
             PAGE.write_text(text, encoding="utf-8")
     except (HistoryError, KeyError, TypeError, OSError) as error:
-        print(str(error), file=sys.stderr)
+        sys.stderr.write(f"{error}\n")
         return 1
     return 0
 

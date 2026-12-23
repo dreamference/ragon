@@ -60,8 +60,8 @@ def paired(monkeypatch):
     }
     path = NodePairing.record_path(NODE_ID)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record))
-    NodePairing.known_hosts().write_text("ragon-node-x ssh-ed25519 AAAA\n")
+    path.write_text(json.dumps(record), encoding="utf-8")
+    NodePairing.known_hosts().write_text("ragon-node-x ssh-ed25519 AAAA\n", encoding="utf-8")
     requests: list[str] = []
 
     def run(cls, rec, request, **kw):
@@ -82,7 +82,7 @@ def _issue_certificate(node_id: str) -> list[Path]:
     folder.mkdir(parents=True, exist_ok=True)
     files = [folder / f"node-{node_id}{s}" for s in (".crt", ".key")]
     for file in files:
-        file.write_text("x")
+        file.write_text("x", encoding="utf-8")
     return files
 
 
@@ -114,15 +114,16 @@ def test_detach_removes_automation_pairings_by_node_id(paired, store, monkeypatc
     owners = codex_home / "web" / "owners"
     owners.mkdir(parents=True, mode=0o700)
     alias = owners / "member%20alias.json"
-    alias.write_text(json.dumps({"owner": "member alias", "node_id": NODE_ID}))
+    alias.write_text(json.dumps({"owner": "member alias", "node_id": NODE_ID}), encoding="utf-8")
     canonical = owners / f"{NODE_ID}.json"
-    canonical.write_text(json.dumps({"owner": NODE_ID}))
+    canonical.write_text(json.dumps({"owner": NODE_ID}), encoding="utf-8")
     unrelated = owners / "other.json"
     unrelated.write_text(
-        json.dumps({"owner": "other", "node_id": "0a1b2c3d-0000-4000-8000-00000000abce"})
+        json.dumps({"owner": "other", "node_id": "0a1b2c3d-0000-4000-8000-00000000abce"}),
+        encoding="utf-8",
     )
     malformed = owners / "invalid.json"
-    malformed.write_text("not JSON")
+    malformed.write_text("not JSON", encoding="utf-8")
 
     result = NodeRemove.remove("spark-2", store)
 
@@ -134,7 +135,7 @@ def test_detach_keeps_fleet_record_when_automation_cleanup_fails(paired, store, 
     monkeypatch.delenv("CODEX_HOME", raising=False)
     web = Path("~/.ragon/web").expanduser()
     web.mkdir(parents=True)
-    (web / "owners").write_text("not a directory")
+    (web / "owners").write_text("not a directory", encoding="utf-8")
 
     result = NodeRemove.remove("spark-2", store)
 
@@ -204,10 +205,10 @@ def test_wipe_here_leaves_no_ragon_data_in_the_mocked_home(tmp_path):
         target = tmp_path / folder
         target.parent.mkdir(parents=True, exist_ok=True)
         if folder.endswith(("ed25519", ".pub")):
-            target.write_text("k")
+            target.write_text("k", encoding="utf-8")
         else:
             (target / "sub").mkdir(parents=True)
-            (target / "sub" / "f").write_text("x")
+            (target / "sub" / "f").write_text("x", encoding="utf-8")
     other = tmp_path / "Documents"
     other.mkdir()
     assert NodeRemove.wipe_here(tmp_path) is True

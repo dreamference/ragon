@@ -72,10 +72,13 @@ def _home(base: Path) -> Path:
             json.dumps({"type": "session_meta", "payload": meta})
             + "\n"
             + json.dumps({"type": "event_msg", "payload": {"text": f"turn of {thread}"}})
-            + "\n"
+            + "\n",
+            encoding="utf-8",
         )
         (home / "ask" / folder / "notes").mkdir(parents=True)
-        (home / "ask" / folder / "notes" / "a.txt").write_text(f"file of {thread}")
+        (home / "ask" / folder / "notes" / "a.txt").write_text(
+            f"file of {thread}", encoding="utf-8"
+        )
         (home / "ask" / folder / "empty").mkdir()
         (home / "ask" / thread).symlink_to(folder)
         with sqlite3.connect(home / "state_5.sqlite") as db:
@@ -94,22 +97,28 @@ def _home(base: Path) -> Path:
         db.close()
         index.append(json.dumps({"id": thread, "thread_name": "t"}))
         history.append(json.dumps({"session_id": thread, "ts": n, "text": "x"}))
-    (home / "session_index.jsonl").write_text("\n".join(index) + "\n")
-    (home / "history.jsonl").write_text("\n".join(history) + "\n")
+    (home / "session_index.jsonl").write_text("\n".join(index) + "\n", encoding="utf-8")
+    (home / "history.jsonl").write_text("\n".join(history) + "\n", encoding="utf-8")
     (home / "shell_snapshots").mkdir()
-    (home / "shell_snapshots" / f"{THEIR_SIGNAL}.123.sh").write_text("export A=1\n")
+    (home / "shell_snapshots" / f"{THEIR_SIGNAL}.123.sh").write_text(
+        "export A=1\n", encoding="utf-8"
+    )
     (home / "chat").mkdir()
-    (home / "chat/threads.json").write_text(json.dumps({"chats": {"tg:1": {"thread": TELEGRAM}}}))
+    (home / "chat/threads.json").write_text(
+        json.dumps({"chats": {"tg:1": {"thread": TELEGRAM}}}), encoding="utf-8"
+    )
     (home / "config.toml").write_text(
         'model_provider = "ragon"\n[model_providers.ragon]\nname = "Ragon"\n'
-        '[projects."/home/owner/secret"]\ntrust_level = "trusted"\n'
+        '[projects."/home/owner/secret"]\ntrust_level = "trusted"\n',
+        encoding="utf-8",
     )
     return home
 
 
 def _conversation(path: Path, current: str, *recent: str) -> Path:
     path.write_text(
-        json.dumps({"current": current, "recent": [{"id": r, "title": "t"} for r in recent]})
+        json.dumps({"current": current, "recent": [{"id": r, "title": "t"} for r in recent]}),
+        encoding="utf-8",
     )
     return path
 
@@ -173,8 +182,9 @@ def test_move_copies_verifies_and_removes_losing_nothing(tmp_path):
     assert THEIR_SIGNAL in (root / "session_index.jsonl").read_text()
     assert THEIR_SIGNAL not in (home / "history.jsonl").read_text()
     assert OWNER_SIGNAL in (home / "history.jsonl").read_text()
-    assert oct((root / "state_5.sqlite").stat().st_mode & 0o777) == "0o600"
-    assert oct((tmp_path / "bk").stat().st_mode & 0o777) == "0o700"
+    if os.name != "nt":
+        assert oct((root / "state_5.sqlite").stat().st_mode & 0o777) == "0o600"
+        assert oct((tmp_path / "bk").stat().st_mode & 0o777) == "0o700"
     again = AccountsThreadMove.plan(home, root, [THEIR_SIGNAL, THEIR_OLDER], [])
     assert again["move"] == [] and again["already"] == [THEIR_SIGNAL, THEIR_OLDER]
 
@@ -214,10 +224,11 @@ def test_their_root_gets_the_model_settings_but_not_the_owners_projects(tmp_path
     home = _home(tmp_path)
     root = tmp_path / "root"
     assert AccountsThreadMove.prepare_root(home, root, "7")
-    config = (root / "config.toml").read_text()
+    config = (root / "config.toml").read_text(encoding="utf-8")
     assert "[model_providers.ragon]" in config and "secret" not in config
     assert json.loads((root / "web/served-account.json").read_text()) == {"user_id": "7"}
-    assert oct(root.stat().st_mode & 0o777) == "0o700"
+    if os.name != "nt":
+        assert oct(root.stat().st_mode & 0o777) == "0o700"
     assert AccountsThreadMove.prepare_root(home, root, "7") == []
 
 
@@ -244,9 +255,9 @@ def test_admin_move_threads_prints_one_json_line_and_writes_the_manifest(tmp_pat
     assert AccountsAdmin.run(parser.parse_args(real), store) == 0
     summary = json.loads(capsys.readouterr().out)
     assert summary["owner_threads"] == [6, 4] and summary["root_threads"] == [0, 2]
-    manifest = json.loads((tmp_path / "m.json").read_text())
+    manifest = json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))
     assert manifest["plan"]["move"] == [THEIR_SIGNAL, THEIR_OLDER]
-    served = json.loads((tmp_path / "root/web/served-account.json").read_text())
+    served = json.loads((tmp_path / "root/web/served-account.json").read_text(encoding="utf-8"))
     assert served == {"user_id": erin["user_id"]}
     assert (
         AccountsAdmin.run(parser.parse_args([*real[:-2], "--backup", str(tmp_path / "b2")]), store)
@@ -282,7 +293,10 @@ def test_restore_puts_the_owners_home_back_exactly_and_empties_their_root(tmp_pa
     assert "needs --home and --take" in capsys.readouterr().out
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reaches every folder")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="Unix multi-user 0700 home permission check (root and Windows bypass chmod 0000)",
+)
 def test_a_root_of_another_unix_user_is_refused_before_anything_and_names_the_sudo_line(
     tmp_path, capsys
 ):
@@ -305,7 +319,7 @@ def test_a_root_of_another_unix_user_is_refused_before_anything_and_names_the_su
     ]  # fmt: skip
     program = tmp_path / "bin" / "ragon-admin"
     program.parent.mkdir()
-    program.write_text("#!/bin/sh\n")
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
     program.chmod(0o755)
     try:
         # The console script names itself; a `python -c` start falls back to PATH's ragon-admin.
@@ -331,7 +345,7 @@ def test_run_as_root_what_the_move_wrote_goes_back_to_its_owners(tmp_path):
     owner, theirs = (1000, 1000), (2000, 2000)
     home, root = tmp_path / "home", tmp_path / "acct" / ".ragon"
     (home / "sessions").mkdir(parents=True)
-    (home / "old-root-file").write_text("x")
+    (home / "old-root-file").write_text("x", encoding="utf-8")
     root.mkdir(parents=True)
     rooted = {str(home / "old-root-file")}
     chowned: dict[str, tuple[int, int]] = {}
@@ -348,9 +362,9 @@ def test_run_as_root_what_the_move_wrote_goes_back_to_its_owners(tmp_path):
         chowned[str(path)] = (uid, gid)
 
     with (
-        patch("os.geteuid", return_value=0),
+        patch("os.geteuid", return_value=0, create=True),
         patch.object(AccountsThreadMove, "_owner", side_effect=owner_of),
-        patch("os.chown", side_effect=chown),
+        patch("os.chown", side_effect=chown, create=True),
     ):
         before = AccountsThreadMove.owned_by_root(home)
         assert before == {str(home / "old-root-file")}
@@ -358,11 +372,11 @@ def test_run_as_root_what_the_move_wrote_goes_back_to_its_owners(tmp_path):
         made = [home / "sessions" / "new.jsonl", root / "sessions", root / "sessions" / "t.jsonl"]
         (root / "sessions").mkdir()
         for path in (made[0], made[2]):
-            path.write_text("y")
+            path.write_text("y", encoding="utf-8")
         (root / "link").symlink_to("/etc/passwd")
         backup = tmp_path / "data" / "backups" / "move-1"
         backup.mkdir(parents=True)
-        (backup / "copy").write_text("z")
+        (backup / "copy").write_text("z", encoding="utf-8")
         rooted |= {str(p) for p in [*made, root / "link", backup, backup.parent, backup / "copy"]}
         AccountsThreadMove.hand_back(home, before)
         AccountsThreadMove.hand_back(root)
@@ -382,6 +396,7 @@ def _without_proc(lsof, run=None):
         stack.enter_context(
             patch("dreamference.accounts.accounts_thread_move.PROC_FDS", Path("/nonexistent/fd"))
         )
+        stack.enter_context(patch.object(AccountsThreadMove, "_is_windows", return_value=False))
         stack.enter_context(patch.object(AccountsThreadMove, "_lsof", return_value=lsof))
         if run is not None:
             stack.enter_context(
@@ -432,3 +447,31 @@ def test_without_proc_lsof_naming_no_holder_lets_the_move_run(tmp_path):
     assert THEIR_SIGNAL in json.dumps(AccountsThreadMove.manifest(root)["threads"])
     paths = asked[0][asked[0].index("--") + 1 :]
     assert paths and all(Path(path).exists() for path in paths)  # the root's missing ones not
+
+
+def test_windows_open_database_guard_refuses_holder_and_allows_closed(tmp_path):
+    home = _home(tmp_path)
+    root = tmp_path / "root"
+    before = AccountsThreadMove.manifest(home)
+    if os.name == "nt":
+        held = sqlite3.connect(home / "logs_2.sqlite")
+        held.execute("SELECT COUNT(*) FROM logs").fetchone()
+        try:
+            with pytest.raises(AccountsError, match=rf"process {os.getpid()} .* stop it first"):
+                AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+        finally:
+            held.close()
+        assert AccountsThreadMove.manifest(home) == before
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+        assert THEIR_SIGNAL in AccountsThreadMove.manifest(root)["threads"]
+        return
+
+    with (
+        patch("dreamference.accounts.accounts_thread_move.PROC_FDS", Path("/nonexistent/fd")),
+        patch.object(AccountsThreadMove, "_is_windows", return_value=True),
+        patch.object(AccountsThreadMove, "_windows_path_is_open", return_value=True),
+        patch.object(AccountsThreadMove, "_rm_holder_pids", return_value=["5150"]),
+        pytest.raises(AccountsError, match=r"process 5150 .* stop it first"),
+    ):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert AccountsThreadMove.manifest(home) == before

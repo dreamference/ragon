@@ -334,17 +334,17 @@ def history(tmp_path):
     repo = str(tmp_path / "repo")
     pathlib.Path(repo, "tests").mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
-    with pathlib.Path(repo, "calc.py").open("w") as handle:
+    with pathlib.Path(repo, "calc.py").open("w", encoding="utf-8") as handle:
         handle.write("def add(a, b):\n    return a - b\n")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "Calculator: add two numbers")
-    with pathlib.Path(repo, "calc.py").open("w") as handle:
+    with pathlib.Path(repo, "calc.py").open("w", encoding="utf-8") as handle:
         handle.write("def add(a, b):\n    return a + b\n")
-    with pathlib.Path(repo, "tests", "test_calc.py").open("w") as handle:
+    with pathlib.Path(repo, "tests", "test_calc.py").open("w", encoding="utf-8") as handle:
         handle.write("from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "Calculator: add returned the difference instead of the sum")
-    with pathlib.Path(repo, "README").open("w") as handle:
+    with pathlib.Path(repo, "README").open("w", encoding="utf-8") as handle:
         handle.write("calc\n")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "README: describe the calculator")
@@ -360,8 +360,8 @@ def test_the_miner_keeps_the_fix_with_its_old_lines_and_both_files(history, tmp_
         "tests/test_calc.py"
     ]
     folder = pathlib.Path(out, "cases", case["sha"])
-    assert "a - b" in (folder / "before").read_text()
-    assert "a + b" in (folder / "after").read_text()
+    assert "a - b" in (folder / "before").read_text(encoding="utf-8")
+    assert "a + b" in (folder / "after").read_text(encoding="utf-8")
     assert document["stages"]["commits"] == 3 and document["classifier"] == "subject"
 
 
@@ -379,7 +379,7 @@ def test_the_miner_asks_the_classifier_when_given_one(history, tmp_path):
 def test_score_counts_recall_and_samples_after_findings(tmp_path):
     out = str(tmp_path)
     pathlib.Path(out, "cases", "abc").mkdir(parents=True)
-    with pathlib.Path(out, "cases", "abc", "before").open("w") as handle:
+    with pathlib.Path(out, "cases", "abc", "before").open("w", encoding="utf-8") as handle:
         handle.write("x\n" * 50)
     case = {
         "sha": "abc",
@@ -389,7 +389,7 @@ def test_score_counts_recall_and_samples_after_findings(tmp_path):
         "split": "eval",
         "ranges": [{"start": 10, "end": 10, "insert": 0}],
     }
-    with pathlib.Path(out, "cases.json").open("w") as handle:
+    with pathlib.Path(out, "cases.json").open("w", encoding="utf-8") as handle:
         json.dump({"cases": [case, {**case, "sha": "dev", "split": "dev"}]}, handle)
     summary = {
         "seconds": 2.0,
@@ -424,7 +424,7 @@ def test_score_counts_recall_and_samples_after_findings(tmp_path):
             "candidates": [],
         },
     ]
-    with pathlib.Path(out, "runs.jsonl").open("w") as handle:
+    with pathlib.Path(out, "runs.jsonl").open("w", encoding="utf-8") as handle:
         handle.write("".join(json.dumps(r) + "\n" for r in rows))
     document = ev.score(out, None, "eval")
     methods = document["methods"]
@@ -435,13 +435,17 @@ def test_score_counts_recall_and_samples_after_findings(tmp_path):
     assert methods["after_findings"] == {"fanout": 1, "baseline": 0}
     sample = [
         json.loads(line)
-        for line in pathlib.Path(out, "precision_sample.jsonl").read_text().splitlines()
+        for line in pathlib.Path(out, "precision_sample.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
     ]
     assert [s["line"] for s in sample] == [3] and sample[0]["grade"] == ""
 
 
 def test_load_runs_makes_the_eval_resumable(tmp_path):
     path = tmp_path / "runs.jsonl"
-    path.write_text(json.dumps({"sha": "a", "side": "before", "method": "fanout"}) + "\n\n")
+    path.write_text(
+        json.dumps({"sha": "a", "side": "before", "method": "fanout"}) + "\n\n", encoding="utf-8"
+    )
     assert set(ev.load_runs(str(path))) == {("a", "before", "fanout")}
     assert ev.load_runs(str(tmp_path / "missing.jsonl")) == {}

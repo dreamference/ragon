@@ -9,6 +9,9 @@ pairing, and is carried out by that node's own `ragon-admin`.
 import sys
 from typing import Any, Final
 
+from dreamference.node.node_api_command import NodeApiCommand
+from dreamference.node.node_api_fallback import NodeApiFallback
+from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -144,7 +147,25 @@ class NodeRemote:
                 f"❌ {name} is not a paired node. Pair once with: ragon-admin node add {name}\n"
             )
             return 1
-        return NodePairing.run(record, request, capture=False).returncode
+        word = request.partition(" ")[0]
+        if word in NodeApiCommand.COMMANDS:
+            action = NodeApiCommand.COMMANDS[word][0]
+            verdict, reason = NodeApiRoute.settle(record["node"], action)
+            if verdict == NodeApiRoute.API:
+                return NodeApiCommand.run(record["node"], name, word)
+            if verdict == NodeApiRoute.STOP:
+                sys.stdout.write(f"❌ {name}: {reason}.\n")
+                return 1
+        else:
+            held = NodeApiRoute.credential(record["node"])
+            reason = NodeApiRoute.NO_KEY if held is None else NodeApiCommand.NOT_SENT
+        keyed = reason != NodeApiRoute.NO_KEY
+        if keyed:
+            sys.stderr.write(NodeApiRoute.fallback_line(name, reason) + "\n")
+        code = NodePairing.run(record, request, capture=False).returncode
+        if keyed:
+            NodeApiFallback.record(record["node"], request, reason, code)
+        return code
 
     @classmethod
     def status(cls, name: str) -> int:

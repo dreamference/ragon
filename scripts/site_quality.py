@@ -28,7 +28,6 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
-import fcntl
 import json
 import os
 import shutil
@@ -218,6 +217,8 @@ class Chrome:
         def wire() -> None:
             # Chrome reads commands on fd 3 and writes answers on fd 4; move both ends above 4 first so that
             # neither is overwritten when it already is 3 or 4.
+            import fcntl  # POSIX only: the Chrome pipe fds below
+
             reads = fcntl.fcntl(to_chrome_r, fcntl.F_DUPFD, 10)
             writes = fcntl.fcntl(from_chrome_w, fcntl.F_DUPFD, 10)
             os.dup2(reads, 3)

@@ -379,3 +379,12 @@ def test_dreamference_cli_controller_handle_audit_egress_passes_every_flag(monke
             "compat": True,
         },
     ]
+
+
+def test_node_enable_says_so_when_the_monitor_did_not_start(node, tmp_path, capsys):
+    node["NodeMonitorService"].setup.return_value = False
+    assert _go(tmp_path, "node", "enable") == 0
+    assert "node monitor is not running" in capsys.readouterr().out
+    node["NodeMonitorService"].setup.return_value = True
+    assert _go(tmp_path, "node", "enable") == 0
+    assert "node monitor is not running" not in capsys.readouterr().out

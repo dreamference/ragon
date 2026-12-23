@@ -75,29 +75,53 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-const STYLE: &str = r#"<style>
-main { max-width: 720px; }
-ul { list-style: none; padding: 0; margin: 0 0 1.5rem; }
-li { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--field); }
-li .name { flex: 0 0 11rem; word-break: break-word; }
-li .detail { flex: 1; min-width: 0; color: var(--muted); }
-.state { flex: 0 0 5.5rem; font-weight: 700; }
-.ok { color: #3a9d5d; } .degraded { color: #c58a00; } .down { color: #d1453b; } .off, .unknown { color: var(--muted); }
-h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
-.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0.75rem; margin: 0 0 1.5rem; }
-.chart .name { color: var(--muted); font-size: 0.85rem; word-break: break-word; }
-.chart svg { width: 100%; height: 40px; display: block; background: var(--field); }
-.chart polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; }
-a { color: var(--accent); }
-</style>"#;
-
 /// The page for a monitor document, or for the reason there is none.
 pub fn page(status: &Result<Value, String>) -> String {
+    page_for(None, status)
+}
+
+/// The page for a monitor document naming the node it describes, with read-only retry and way back.
+pub fn page_for(node_name: Option<&str>, status: &Result<Value, String>) -> String {
+    let named = status
+        .as_ref()
+        .ok()
+        .and_then(|value| value.pointer("/node/name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .or_else(|| node_name.filter(|name| !name.is_empty()));
+    let title = match named {
+        Some(name) => format!("Node status · {name}"),
+        None => "Node status".to_string(),
+    };
+    let heading = match named {
+        Some(name) => format!("Node status: {}", escape(name)),
+        None => "Node status".to_string(),
+    };
     let body = match status {
-        Err(reason) => format!("<h1>Status</h1>\n<p>The node monitor could not be read: {}.</p>", escape(reason)),
+        Err(reason) => match named {
+            Some(name) => format!(
+                "<h1>{heading}</h1>\n<p class=\"error\">The node monitor on <code>{}</code> could not be read: {}.</p>",
+                escape(name),
+                escape(reason)
+            ),
+            None => format!(
+                "<h1>{heading}</h1>\n<p class=\"error\">The node monitor could not be read: {}.</p>",
+                escape(reason)
+            ),
+        },
         Ok(value) => {
             let node = value.pointer("/node/state").and_then(Value::as_str).unwrap_or("unknown");
-            let mut out = format!("<h1>Status</h1>\n<p>Node: <strong class=\"state {0}\">{0}</strong></p>\n<ul>\n", class(node));
+            let state_class = class(node);
+            let scope = match named {
+                Some(name) => format!(
+                    "<p>Node <code>{}</code>: <strong class=\"state {state_class}\">{state_class}</strong></p>",
+                    escape(name)
+                ),
+                None => format!(
+                    "<p>Node: <strong class=\"state {state_class}\">{state_class}</strong></p>"
+                ),
+            };
+            let mut out = format!("<h1>{heading}</h1>\n{scope}\n<ul>\n");
             for item in value.get("items").and_then(Value::as_array).into_iter().flatten() {
                 let text = |key| item.get(key).and_then(Value::as_str).unwrap_or("");
                 let state = text("state");
@@ -115,8 +139,8 @@ pub fn page(status: &Result<Value, String>) -> String {
         }
     };
     crate::devices::page(
-        "Status",
-        &format!("{STYLE}\n{body}\n<p><a href=\"/\">Back to Ragon</a></p>"),
+        &title,
+        &format!("{body}\n<p><a href=\"/status\">Retry</a> · <a href=\"/\">Back to Ragon</a></p>"),
     )
 }
 
@@ -177,5 +201,63 @@ fn class(state: &str) -> &'static str {
         "down" => "down",
         "off" => "off",
         _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn class_admits_only_known_words() {
+        for ok in ["ok", "degraded", "down", "off"] {
+            assert_eq!(class(ok), ok);
+        }
+        assert_eq!(class("\"><script>"), "unknown");
+        assert_eq!(class(""), "unknown");
+    }
+
+    #[test]
+    fn escape_covers_markup_characters() {
+        assert_eq!(escape("<a href=\"x\">&</a>"), "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;");
+    }
+
+    #[test]
+    fn an_error_page_escapes_the_reason_and_the_name() {
+        let html = page_for(Some("n<1>"), &Err("bad <b>".to_string()));
+        assert!(html.contains("could not be read: bad &lt;b&gt;."));
+        assert!(html.contains("<code>n&lt;1&gt;</code>"));
+        assert!(!html.contains("bad <b>"));
+        assert!(html.contains("href=\"/status\""));
+    }
+
+    #[test]
+    fn an_unnamed_error_page_has_no_node_code() {
+        let html = page(&Err("down".to_string()));
+        assert!(html.contains("The node monitor could not be read: down."));
+        assert!(!html.contains("on <code>"));
+    }
+
+    #[test]
+    fn the_document_name_wins_over_the_argument() {
+        let doc = json!({"node": {"name": "from-doc", "state": "ok"}, "items": []});
+        let html = page_for(Some("from-arg"), &Ok(doc));
+        assert!(html.contains("Node status: from-doc"));
+        assert!(!html.contains("from-arg"));
+        let empty = json!({"node": {"name": "", "state": "ok"}, "items": []});
+        assert!(page_for(Some("from-arg"), &Ok(empty)).contains("Node status: from-arg"));
+    }
+
+    #[test]
+    fn items_are_listed_with_known_classes_and_escaped_text() {
+        let doc = json!({
+            "node": {"state": "weird"},
+            "items": [{"state": "down", "name": "<disk>", "detail": "a&b"}, {"state": "evil\"x", "name": "n"}]
+        });
+        let html = page(&Ok(doc));
+        assert!(html.contains("<strong class=\"state unknown\">unknown</strong>"));
+        assert!(html.contains("<span class=\"state down\">down</span><span class=\"name\">&lt;disk&gt;</span><span class=\"detail\">a&amp;b</span>"));
+        assert!(html.contains("<span class=\"state unknown\">evil&quot;x</span>"));
     }
 }

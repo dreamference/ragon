@@ -24,6 +24,7 @@ const MAX_IN_FLIGHT_CALLS: usize = 16;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ToolOutput {
     pub text: String,
+    pub image_png: Option<String>,
     pub is_error: bool,
 }
 
@@ -31,6 +32,15 @@ impl ToolOutput {
     pub fn ok(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            image_png: None,
+            is_error: false,
+        }
+    }
+
+    pub fn image_png(data: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            image_png: Some(data.into()),
             is_error: false,
         }
     }
@@ -38,6 +48,7 @@ impl ToolOutput {
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            image_png: None,
             is_error: true,
         }
     }
@@ -46,10 +57,22 @@ impl ToolOutput {
         Self::error(outcome.denial_message().unwrap_or(NEEDS_APPROVAL_MESSAGE))
     }
 
-    fn to_json(&self) -> Value {
+    pub fn to_json(&self) -> Value {
+        let mut content = Vec::with_capacity(2);
+        if let Some(data) = &self.image_png {
+            content.push(json!({
+                "type": "image",
+                "data": data,
+                "mimeType": "image/png",
+            }));
+        }
+        content.push(json!({
+            "type": "text",
+            "text": self.text,
+        }));
         json!({
             "isError": self.is_error,
-            "content": [{"type": "text", "text": self.text}],
+            "content": content,
         })
     }
 }
@@ -93,6 +116,8 @@ pub struct Call<'a, W: Write> {
     guard: &'a CallGuard,
     writer: &'a SharedWriter<W>,
     elicitor: &'a Elicitor,
+    /// Set for a call forwarded over the reverse channel: the client's own approval and liveness.
+    remote: Option<&'a dyn crate::reverse::CallContext>,
 }
 
 impl<'a, W: Write> Call<'a, W> {
@@ -101,7 +126,7 @@ impl<'a, W: Write> Call<'a, W> {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.guard.is_cancelled()
+        self.guard.is_cancelled() || self.remote.is_some_and(|r| !r.live())
     }
 
     #[cfg(unix)]
@@ -109,20 +134,53 @@ impl<'a, W: Write> Call<'a, W> {
         self.guard.turn()
     }
 
+    pub fn is_turn_live(&self) -> bool {
+        self.remote.is_none_or(|r| r.live()) && self.guard.is_turn_live()
+    }
+
     pub fn authorize(&self, prompt: &ApprovalPrompt) -> Outcome {
+        if let Some(remote) = self.remote {
+            // Reverse channel: only the client's own prompt answers, never a stored grant.
+            if self.is_cancelled() {
+                return Outcome::Denied(crate::elicit::DenyReason::Cancelled);
+            }
+            return remote.ask(prompt);
+        }
         self.elicitor
             .authorize(self.guard, prompt, |msg| self.writer.write_message(msg))
     }
 
     pub fn elicit_handoff(&self, origin: &str, reason: &str, step: HandoffStep) -> HandoffOutcome {
-        self.elicitor.elicit_handoff(
-            self.guard,
-            origin,
-            reason,
-            step,
-            |msg| self.writer.write_message(msg),
-        )
+        if self.remote.is_some() {
+            // A sign-in hand-off has no client prompt on the reverse channel yet: refuse.
+            return HandoffOutcome::Cancelled(crate::elicit::DenyReason::PolicyDenied);
+        }
+        self.elicitor
+            .elicit_handoff(self.guard, origin, reason, step, |msg| {
+                self.writer.write_message(msg)
+            })
     }
+}
+
+/// Runs one tool call forwarded over the reverse channel through the attach route's own dispatcher.
+/// Every approval goes to the client (`ctx.ask`), liveness is the client's attachment, and the
+/// call's thread and turn scope come from the attached session and its epoch.
+pub fn run_remote_call<F>(dispatch: &F, name: &str, arguments: &Value, ctx: &dyn crate::reverse::CallContext) -> ToolOutput
+where
+    F: Fn(&str, &Value, &Call<'_, io::Sink>) -> ToolOutput,
+{
+    let elicitor = Elicitor::default();
+    let scope = CallScope {
+        thread_id: Some(ctx.session_id().to_owned()).filter(|s| !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic())),
+        turn_id: Some(format!("remote-{}", ctx.epoch())),
+    };
+    let (guard, _) = elicitor.begin_call(None, scope);
+    let writer = SharedWriter::new(io::sink());
+    let call = Call { guard: &guard, writer: &writer, elicitor: &elicitor, remote: Some(ctx) };
+    if !ctx.live() {
+        return ToolOutput::error(crate::reverse::DETACHED_SENTENCE);
+    }
+    dispatch(name, arguments, &call)
 }
 
 struct InFlightSlot<'a>(&'a AtomicUsize);
@@ -144,13 +202,60 @@ pub fn serve() -> i32 {
     }
 }
 
+/// Adds what the session has to say to a tool result: the line about the browser choice, as
+/// Ragon's own words, and what happened to downloads and uploads, inside the untrusted frame.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn with_session_lines<G: crate::read_tools::NavigationGate>(
+    dispatcher: &crate::read_tools::BrowserDispatcher<G>,
+    mut output: ToolOutput,
+) -> ToolOutput {
+    let (notes, origin) = dispatcher
+        .session()
+        .lock()
+        .map(|mut session| {
+            if let Some(notice) = session.take_choice_notice() {
+                output.text.push_str("\n\n");
+                output.text.push_str(&notice);
+            }
+            let origin = session
+                .active_url()
+                .map(crate::read_tools::origin_for_url)
+                .unwrap_or_else(|_| "about:blank".to_owned());
+            (session.take_notes(), origin)
+        })
+        .unwrap_or_default();
+    if !notes.is_empty() {
+        // A note can carry a server-supplied file name: it stays inside the untrusted frame,
+        // never beside it (§8.1).
+        output.text.push_str("\n\n");
+        output
+            .text
+            .push_str(&crate::read_tools::frame_untrusted_page(
+                &origin,
+                &notes.join("\n"),
+            ));
+    }
+    output
+}
+
 fn serve_stdio() -> io::Result<()> {
     let home = ragon_airgapped::codex_home()
         .ok_or_else(|| io::Error::other("could not resolve CODEX_HOME"))?;
     let requirements = system_requirements_file();
     let enabled = || BrowserConfig::load(&home, &requirements).map(|config| config.enabled());
     enabled()?;
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        return run_with_feature_and_elicitor(
+            io::BufReader::new(io::stdin()),
+            io::stdout(),
+            std::env::var(turn::CHANNEL_ENV).ok(),
+            DEFAULT_TIMEOUT,
+            enabled,
+            production_dispatch(home.clone(), requirements.clone()),
+        );
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     return run_with_feature_and_elicitor(
         io::BufReader::new(io::stdin()),
         io::stdout(),
@@ -163,6 +268,42 @@ fn serve_stdio() -> io::Result<()> {
     run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |_, _| {
         SCOPE_REQUIRED.into()
     })
+}
+
+/// The attach route's tool dispatcher, shared by the local server and the reverse channel.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn production_dispatch<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    let dispatcher = crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
+    dispatch_session(home, requirements, dispatcher)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn dispatch_session<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+    dispatcher: crate::read_tools::BrowserDispatcher<crate::read_tools::ConfigNavigationGate>,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
+        crate::mutations::MutationGate::with_origin_gate(home, requirements, dispatcher.shared_origin_gate()),
+    );
+    // The closure owns the dispatcher; the watcher ends with it.
+    let dispatcher = std::sync::Arc::new(dispatcher);
+    crate::read_tools::watch_airgap(std::sync::Arc::downgrade(&dispatcher));
+    move |name: &str, arguments: &Value, call: &Call<'_, W>| {
+        dispatcher.prepare_call(call);
+        let output = dispatcher
+            .dispatch_read_tool(name, arguments, call)
+            .or_else(|| act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call))
+            .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")));
+        // Switched on during the call: its browser is gone, so its own error would mislead.
+        if let Some(refusal) = dispatcher.airgap_refusal() {
+            return refusal;
+        }
+        with_session_lines(&dispatcher, output)
+    }
 }
 
 /// `ragon browser …` from a shell. Returns the exit code.
@@ -348,12 +489,21 @@ where
                     continue;
                 };
                 let (guard, _) = elicitor.begin_turn_call(Some(id.clone()), call_scope, turn);
-                if in_flight
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                        (count < MAX_IN_FLIGHT_CALLS).then_some(count + 1)
-                    })
-                    .is_err()
-                {
+                // A compare-exchange loop: `fetch_update` is deprecated for `try_update` on the
+                // newest toolchains, and the older ones do not have `try_update` yet.
+                let reserved = loop {
+                    let count = in_flight.load(Ordering::SeqCst);
+                    if count >= MAX_IN_FLIGHT_CALLS {
+                        break false;
+                    }
+                    if in_flight
+                        .compare_exchange(count, count + 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        break true;
+                    }
+                };
+                if !reserved {
                     writer.write_message(&json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -372,6 +522,7 @@ where
                         guard: &guard,
                         writer: writer_ref,
                         elicitor: elicitor_ref,
+                        remote: None,
                     };
                     let output = dispatch_ref(&name, &arguments, &call);
                     let _ = writer_ref.write_message(&json!({
@@ -537,8 +688,7 @@ mod tests {
     #[test]
     fn checks_feature_on_each_tool_request_and_fails_closed_on_reload_error() {
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
-        let call =
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}});
+        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}});
         let input = format!("{list}\n{list}\n{call}\n{list}\n");
         let states = std::cell::RefCell::new(
             [
@@ -617,6 +767,97 @@ mod tests {
         assert!(String::from_utf8(out).unwrap().contains("-32700"));
     }
 
+    #[test]
+    fn tool_output_json_puts_the_image_first_and_denials_pick_their_message() {
+        let plain = ToolOutput::ok("done").to_json();
+        assert_eq!(plain["isError"], false);
+        assert_eq!(plain["content"].as_array().unwrap().len(), 1);
+        assert_eq!(plain["content"][0]["type"], "text");
+
+        let shot = ToolOutput::image_png("QUJD", "caption").to_json();
+        assert_eq!(shot["isError"], false);
+        assert_eq!(shot["content"][0]["type"], "image");
+        assert_eq!(shot["content"][0]["data"], "QUJD");
+        assert_eq!(shot["content"][0]["mimeType"], "image/png");
+        assert_eq!(shot["content"][1]["text"], "caption");
+
+        let err = ToolOutput::error("boom");
+        assert!(err.is_error && err.image_png.is_none());
+        assert_eq!(err.to_json()["isError"], true);
+
+        let user = ToolOutput::denied(Outcome::Denied(crate::elicit::DenyReason::UserDenied));
+        assert!(user.is_error);
+        assert_eq!(user.text, crate::elicit::DENIED_BY_USER_MESSAGE);
+        let other = ToolOutput::denied(Outcome::Denied(crate::elicit::DenyReason::TimedOut));
+        assert_eq!(other.text, NEEDS_APPROVAL_MESSAGE);
+    }
+
+    #[test]
+    fn handle_edges_default_protocol_version_unknown_method_and_disabled_list() {
+        let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"})).unwrap();
+        assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
+        let init = handle(&json!({"id": 2, "method": "initialize", "params": {"protocolVersion": 7}}))
+            .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
+
+        let unknown = handle(&json!({"id": 3, "method": "resources/list"})).unwrap();
+        assert_eq!(unknown["error"]["code"], -32601);
+        assert!(unknown["error"]["message"].as_str().unwrap().contains("resources/list"));
+        let missing = handle(&json!({"id": 4})).unwrap();
+        assert_eq!(missing["error"]["code"], -32601);
+        assert!(handle(&json!({"method": "ping"})).is_none());
+
+        let off = handle_with(
+            &json!({"id": 5, "method": "tools/list"}),
+            &|| Ok(false),
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(off["result"]["tools"].as_array().unwrap().len(), 0);
+        let call = handle_with(
+            &json!({"id": 6, "method": "tools/call", "params": {"name": "anything"}}),
+            &|| Ok(false),
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(call["error"]["code"], -32602);
+        let ping_ignores_flag = handle_with(
+            &json!({"id": 7, "method": "ping"}),
+            &|| Err(io::Error::other("unreadable")),
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(ping_ignores_flag["result"], json!({}));
+    }
+
+    #[test]
+    fn a_shared_writer_keeps_the_first_write_error_and_reports_it_once() {
+        struct Broken(io::ErrorKind);
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(self.0, "pipe gone"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let writer = SharedWriter::new(Broken(io::ErrorKind::BrokenPipe));
+        assert!(writer.take_error().is_ok());
+        assert_eq!(
+            writer.write_message(&json!({"a": 1})).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert!(writer.write_message(&json!({"a": 2})).is_err());
+        assert_eq!(writer.take_error().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert!(writer.take_error().is_ok());
+
+        let fine = SharedWriter::new(Vec::new());
+        fine.write_message(&json!({"x": 1})).unwrap();
+        assert_eq!(fine.output.lock().unwrap().as_slice(), b"{\"x\":1}\n");
+        assert!(fine.take_error().is_ok());
+    }
+
+
     #[cfg(unix)]
     mod unix_elicitation_tests {
         use super::*;
@@ -649,6 +890,9 @@ mod tests {
                     while !stop_bg.load(Ordering::SeqCst) {
                         match listener.accept() {
                             Ok((mut stream, _)) => {
+                                // BSD and macOS hand an accepted socket the listener's non-blocking mode; Linux does not.
+                                stream.set_nonblocking(false).unwrap();
+                                stream.set_read_timeout(Some(turn::SOCKET_TIMEOUT)).unwrap();
                                 let mut cmd = [0u8; 1];
                                 if stream.read_exact(&mut cmd).is_ok() {
                                     match cmd[0] {
@@ -721,7 +965,7 @@ mod tests {
 
         #[test]
         fn stdio_loop_multiplexes_elicitations_drops_old_turn_approvals_and_denies_after_turn_ended()
-        {
+         {
             let dir = tempfile::tempdir().unwrap();
             let channel = channel_in(dir.path());
             let mut turn1 = FakeTurnOwner::start(&channel, "turn-1");
@@ -906,10 +1150,7 @@ mod tests {
             let res5 = read_msg(&mut client_reader);
             assert_eq!(res5["id"], 5);
             assert_eq!(res5["result"]["isError"], true);
-            assert_eq!(
-                res5["result"]["content"][0]["text"],
-                NEEDS_APPROVAL_MESSAGE
-            );
+            assert_eq!(res5["result"]["content"][0]["text"], NEEDS_APPROVAL_MESSAGE);
 
             // 3. Turn 3 elicits, then turn_ended (ragon browser turn-ended Interrupt hook) fires
             //    BEFORE the user's "accept" arrives: server cancels and denies fail-closed.
@@ -947,10 +1188,7 @@ mod tests {
             }
             assert_eq!(res6["id"], 6);
             assert_eq!(res6["result"]["isError"], true);
-            assert_eq!(
-                res6["result"]["content"][0]["text"],
-                NEEDS_APPROVAL_MESSAGE
-            );
+            assert_eq!(res6["result"]["content"][0]["text"], NEEDS_APPROVAL_MESSAGE);
 
             drop(client_write);
             server.join().unwrap();

@@ -175,6 +175,12 @@ async fn spawn_https_owner(root: &Path, node_id: &str, primary_id: &str) -> Runn
     let (ca_pem, tls_cfg) = make_tls_bundle(&owner_dir.join("tls"), "localhost");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    // Darwin resolves `localhost` to ::1 first, so the same port is also served over IPv6 when the
+    // host has it.
+    let mut listeners = vec![listener];
+    if let Ok(v6) = TcpListener::bind(("::1", port)).await {
+        listeners.push(v6);
+    }
     let server = Server::new(Config::for_test(&owner_dir, owner_codex.clone(), port)).unwrap();
     let control = Arc::new(Control::default());
     let api = Arc::new(Api::open(
@@ -190,7 +196,7 @@ async fn spawn_https_owner(root: &Path, node_id: &str, primary_id: &str) -> Runn
     let srv = server.clone();
     let task = tokio::spawn(server::serve_with(
         srv,
-        vec![listener],
+        listeners,
         Some(tls_cfg),
         async move {
             let _ = stop_rx.await;
@@ -214,8 +220,27 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
 
     // 1. Start member owner `ragon web` over TLS with its own scheduler store and credential.
     let owner = spawn_https_owner(&scratch.0, "node-member", "node-primary").await;
-    let (_owner_dev_id, owner_hop_token) =
-        auth::add_device(&owner.server.config.state_dir, "primary-hop").unwrap();
+    // The member issues the primary's hop credential (`ragon web owner-pairing issue`): a machine
+    // credential of its own kind, since a paired browser's cookie opens nothing any more.
+    let member = Environment {
+        home: scratch.0.join("member-home"),
+        codex_home: owner.server.config.codex_home.clone(),
+        ragon: scratch.0.join("no-ragon"),
+        child_env: vec![],
+    };
+    let issued = scratch.0.join("issued-hop-cookie");
+    let issue = ["owner-pairing", "issue", "primary-hop", issued.to_str().unwrap()].map(str::to_owned);
+    assert_eq!(run_cli(&issue, member.clone()).await, 0);
+    assert_eq!(run_cli(&issue, member).await, 1, "an existing cookie file is never overwritten");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(issued.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let hop_devices = auth::load_devices(&owner.server.config.state_dir);
+    assert_eq!(hop_devices.len(), 1);
+    assert_eq!((hop_devices[0].name.as_str(), hop_devices[0].kind), ("primary-hop", auth::DeviceKind::Node));
+    let owner_hop_token = std::fs::read_to_string(&issued).unwrap().trim().strip_prefix("ragon_device=").unwrap().to_owned();
 
     // Seed a copied foreign folder on `node-member` claiming `node-other`: `views()` must filter it out!
     let copied_auto = owner
@@ -265,16 +290,20 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
     ));
     assert!(install_automations(&primary, &primary_home, primary_api));
 
-    let (_client_dev_id, client_token) =
-        auth::add_device(&primary.config.state_dir, "laptop-client").unwrap();
-    let client_cookie = format!("ragon_device={client_token}");
+    // The browser's own credential on the primary: the node's owner session (a paired browser
+    // device opens nothing now).
+    let client_cookie = format!("{}={}", auth::SESSION_COOKIE, primary.mint_internal_session());
+    // What the primary would send a member as its own credential: a device cookie the member
+    // never paired.
+    let (_client_dev_id, client_token) = auth::add_device(&primary.config.state_dir, "laptop-client").unwrap();
+    let client_device_cookie = format!("ragon_device={client_token}");
 
     // Client credential must NOT authenticate directly against `node-member`.
     let wrong_hop = OwnerPairing {
         owner: "node-member".into(),
         node_id: Some(MEMBER_NODE_ID.into()),
         url: format!("https://localhost:{}", owner.port),
-        device_cookie: client_cookie.clone(),
+        device_cookie: client_device_cookie,
         ca_pem: Some(owner.ca_pem.clone()),
         account_id: None,
         require_node_pairing: Some(true),
@@ -610,7 +639,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
 
     let owner = spawn_https_owner(&scratch.0, "node-member", "node-primary").await;
     let (owner_dev_id, owner_hop_token) =
-        auth::add_device(&owner.server.config.state_dir, "primary-hop").unwrap();
+        auth::add_device_of(&owner.server.config.state_dir, "primary-hop", auth::DeviceKind::Node).unwrap();
 
     // Member/secondary `ragon web` must fail closed on `/api/automations/index`, `/owners/...`, and foreign creates.
     let owner_cookie = format!("ragon_device={owner_hop_token}");
@@ -692,9 +721,11 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
     ));
     assert!(install_automations(&primary, &primary_home, primary_api));
 
-    let (_, ctl_tok) = auth::add_device(&primary.config.state_dir, "ctl-laptop").unwrap();
+    // The callers on the primary: device cookies that still open its API are the Signal bridges'
+    // (a paired browser opens nothing any more), one with `control` and one with `watch`.
+    let (_, ctl_tok) = auth::add_device(&primary.config.state_dir, "signal-ctl").unwrap();
     let ctl_cookie = format!("ragon_device={ctl_tok}");
-    let (watch_id, watch_tok) = auth::add_device(&primary.config.state_dir, "watch-tablet").unwrap();
+    let (watch_id, watch_tok) = auth::add_device(&primary.config.state_dir, "signal-watch").unwrap();
     auth::set_scope(&primary.config.state_dir, &watch_id, auth::Scope::Watch).unwrap();
     let watch_cookie = format!("ragon_device={watch_tok}");
 
@@ -907,6 +938,44 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         .await
         .0,
         StatusCode::UNAUTHORIZED
+    );
+    // Primary-local P5 `automation_update` mutations with `sk-ragon-bk1` succeed on unscoped local routes.
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "POST",
+                "/api/automations",
+                "sk-ragon-bk1",
+                Some(standalone_create("bridge-local", &repo, None)),
+            )
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "PATCH",
+                "/api/automations/bridge-local",
+                "sk-ragon-bk1",
+                Some(json!({ "prompt": "updated after phone YES" })),
+            )
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req("DELETE", "/api/automations/bridge-local", "sk-ragon-bk1", None)
+        )
+        .await
+        .0,
+        StatusCode::OK
     );
 
     // Cross-account isolation: pairing bound to account `8` is invisible & forbidden to account `7`.

@@ -13,7 +13,7 @@ holds, and writes the verified list the gate loads from. Adapters need the gate:
 import json
 import os
 import secrets
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Final
 
 from dreamference.hardware.adapter_installer import AdapterInstaller
@@ -38,6 +38,7 @@ FILE_MODE: Final[int] = 0o600
 GIB: Final[float] = float(1024**3)
 DEFAULT_MAX_LOADED: Final[int] = 8
 LIBRARY_PREFIX: Final[str] = "lora."
+WINDOWS_OS: Final[str] = "nt"
 
 
 def say(message: str) -> None:
@@ -216,9 +217,10 @@ class AdapterServing:
                 stale.unlink()
         for entry in adapters:
             snapshot = str(entry["snapshot"])
-            if Path(snapshot).is_absolute():
+            if Path(snapshot).is_absolute() or PurePosixPath(snapshot).is_absolute():
                 raise OSError(f"{entry['name']} is outside the hub")
-            (hub / cls.library_name(entry)).symlink_to(snapshot)
+            target = str(Path(snapshot)) if os.name == WINDOWS_OS else snapshot
+            (hub / cls.library_name(entry)).symlink_to(target, target_is_directory=True)
 
     @classmethod
     def ragon_args(

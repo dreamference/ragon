@@ -375,7 +375,7 @@ def test_set_aside_data_is_removed_only_after_the_back_window():
     recent = parent / f"data.before-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
     for folder in (old, recent):
         (folder / "git").mkdir(parents=True)
-    (parent / "data.notes").write_text("a file, not a data folder")
+    (parent / "data.notes").write_text("a file, not a data folder", encoding="utf-8")
     month_ago = time.time() - 31 * 86400
     os.utime(old, (month_ago, month_ago))
     assert ForgeMove.prune_old_data() == [old.name]
@@ -442,6 +442,10 @@ def test_old_data_goes_after_thirty_days_by_its_trailing_stamp_and_the_live_data
     assert not any(folder.exists() for folder in goes)
 
 
+@pytest.mark.skipif(
+    not hasattr(time, "tzset"),
+    reason="POSIX time.tzset() process timezone reload is unavailable on Windows",
+)
 def test_the_stamp_of_old_data_is_utc_whatever_the_time_zone(monkeypatch):
     # Thirty days and six hours ago in UTC: twelve hours behind UTC, local time would make it 29.75.
     folder = set_aside(f"data.record-{stamp(30.25)}", 0)

@@ -1,9 +1,11 @@
 // The app-server's process as AppServer runs it, against a stand-in `ragon` (test-ragon.ts).
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { ForView } from "./api";
 import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";
 
@@ -33,6 +35,60 @@ describe("the app-server's process", () => {
       expect(uncaught).toEqual([]);
     } finally {
       process.off("uncaughtException", record);
+      server.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("delivers trailing stderr and protocol lines flushed after exit", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-post-exit-it's "));
+    process.env.CODEX_HOME = path.join(dir, "home");
+    // A helper inherits stdout/stderr while the main process exits right away, and writes only once
+    // the test has seen `exit` (the file `go`), so the lines are always trailing ones.
+    const go = path.join(dir, "go");
+    const standIn = path.join(dir, "ragon");
+    fs.writeFileSync(
+      standIn,
+      [
+        "#!/bin/sh",
+        '[ "$1" = warm ] && exit 0',
+        // The folder from "$0", never written into the script: a temporary path may hold a quote.
+        'd=$(dirname "$0")',
+        "(",
+        '  while [ ! -e "$d/go" ]; do [ -d "$d" ] || exit 0; sleep 0.02; done',
+        "  echo 'launcher crash detail' >&2",
+        `  echo '{"jsonrpc":"2.0","method":"bye"}'`,
+        ") &",
+        "exit 1",
+      ].join("\n") + "\n",
+      { mode: 0o755 },
+    );
+    // macOS holds back the first run of a newly written file: under the whole suite, 2 to 3 s, more
+    // than the wait below. That one run is paid for here.
+    execFileSync(standIn, ["warm"]);
+    process.env.RAGON_BIN = standIn;
+    const delivered: ForView[] = [];
+    const server = new AppServer(null, {
+      deliver: (msg) => {
+        delivered.push(msg);
+        if (msg.channel === "work://exit") fs.writeFileSync(go, "");
+      },
+      busyChanged: () => {},
+    });
+    try {
+      server.start();
+      for (let i = 0; i < 100 && delivered.length < 3; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const exitIndex = delivered.findIndex((m) => m.channel === "work://exit" && m.payload === 1);
+      const stderrIndex = delivered.findIndex((m) => m.channel === "work://stderr" && m.payload === "launcher crash detail");
+      const msgIndex = delivered.findIndex(
+        (m) => m.channel === "work://message" && JSON.stringify(m.payload) === '{"jsonrpc":"2.0","method":"bye"}',
+      );
+      expect(exitIndex).toBeGreaterThanOrEqual(0);
+      expect(stderrIndex).toBeGreaterThan(exitIndex);
+      expect(msgIndex).toBeGreaterThan(exitIndex);
+    } finally {
       server.stop();
       fs.rmSync(dir, { recursive: true, force: true });
     }

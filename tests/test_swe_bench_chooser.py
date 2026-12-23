@@ -84,7 +84,7 @@ def write_run(root, name, patches, results, reports=None):
     directory = root / name
     (directory / "eval" / "1").mkdir(parents=True)
     (directory / "manifest.json").write_text(
-        json.dumps({"name": name, "instances": IDS, "model_name_or_path": MODEL})
+        json.dumps({"name": name, "instances": IDS, "model_name_or_path": MODEL}), encoding="utf-8"
     )
     (directory / "predictions.jsonl").write_text(
         "".join(
@@ -92,10 +92,11 @@ def write_run(root, name, patches, results, reports=None):
             + "\n"
             for i in IDS
         )
-        + '{"instance_id": "torn'
+        + '{"instance_id": "torn',
+        encoding="utf-8",
     )
     (directory / "eval" / "1" / "grading.json").write_text(
-        json.dumps({"grader": {}, "results": results})
+        json.dumps({"grader": {}, "results": results}), encoding="utf-8"
     )
     for instance_id, status in (reports or {}).items():
         path = (
@@ -110,7 +111,7 @@ def write_run(root, name, patches, results, reports=None):
         )
         path.mkdir(parents=True)
         (path / "report.json").write_text(
-            json.dumps({instance_id: {"resolved": False, "tests_status": status}})
+            json.dumps({instance_id: {"resolved": False, "tests_status": status}}), encoding="utf-8"
         )
 
 
@@ -199,7 +200,8 @@ def disk(tmp_path):
     dataset.write_text(
         "".join(
             json.dumps({"instance_id": i, "problem_statement": f"issue {i}"}) + "\n" for i in IDS
-        )
+        ),
+        encoding="utf-8",
     )
     return {"runs": runs, "dataset": dataset, "out": tmp_path / "out"}
 
@@ -260,7 +262,7 @@ def test_the_filter_then_the_pairwise_judge_scored_against_the_baselines_and_res
     shown = json.dumps(seen)
     assert "issue acme__a-2" in shown and "RATING_A" in shown
     assert "resolved" not in shown and "FAIL_TO_PASS" not in shown and "PASS_TO_PASS" not in shown
-    summary = json.loads((disk["out"] / "summary.json").read_text())
+    summary = json.loads((disk["out"] / "summary.json").read_text(encoding="utf-8"))
     per_task = summary["per_task"]
     assert per_task["acme__a-2"]["stage"] == "judge" and per_task["acme__a-2"]["chooser"] == 1.0
     assert (

@@ -29,6 +29,8 @@ pub enum Sandbox {
     None,
     /// `<ragon> -c windows.sandbox="unelevated" sandbox -P <profile> -C <tree> -- <command>`.
     Unelevated { ragon: PathBuf, profile: String },
+    /// `/usr/bin/sandbox-exec -f <job>/sandbox.sb -- <command>` (macOS; src/seatbelt.rs).
+    Seatbelt,
 }
 
 pub const DEFAULT_PERMISSION_PROFILE: &str = ":workspace";
@@ -38,6 +40,7 @@ impl Sandbox {
         match self {
             Sandbox::None => "none",
             Sandbox::Unelevated { .. } => "unelevated",
+            Sandbox::Seatbelt => "seatbelt",
         }
     }
 
@@ -60,6 +63,10 @@ impl Sandbox {
                 argv.extend(command.iter().cloned());
                 argv
             }
+            Sandbox::Seatbelt => {
+                let profile = tree.parent().unwrap_or(tree).join("sandbox.sb");
+                crate::seatbelt::wrap(&profile, command)
+            }
         }
     }
 
@@ -75,6 +82,7 @@ impl Sandbox {
                 "--permission-profile".into(),
                 profile.clone(),
             ],
+            Sandbox::Seatbelt => vec!["--sandbox".into(), "seatbelt".into()],
         }
     }
 }
@@ -242,8 +250,10 @@ fn exit_code(status: ExitStatus) -> i32 {
 fn end(child: &mut Child) {
     #[cfg(unix)]
     {
-        let group = format!("-{}", child.id());
-        let _ = Command::new("kill").args(["-TERM", "--", &group]).stderr(Stdio::null()).status();
+        use crate::footprint::{Footprint, SIGKILL, SIGTERM, SystemFootprint, signal_job};
+        let pid = child.id() as i32;
+        let pids = SystemFootprint.pids(pid, pid);
+        signal_job(pid, &pids, SIGTERM);
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
@@ -251,13 +261,14 @@ fn end(child: &mut Child) {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let _ = Command::new("kill").args(["-KILL", "--", &group]).stderr(Stdio::null()).status();
+        let pids = SystemFootprint.pids(pid, pid);
+        signal_job(pid, &pids, SIGKILL);
     }
     let _ = child.kill();
     let _ = child.wait();
 }
 
-fn run(argv: &[String], tree: &Path, log: &File, job_id: &str, stop_file: &Path) -> Ended {
+fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: &str, stop_file: &Path) -> Ended {
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -269,6 +280,9 @@ fn run(argv: &[String], tree: &Path, log: &File, job_id: &str, stop_file: &Path)
         .env("CUDA_VISIBLE_DEVICES", "")
         .env("NVIDIA_VISIBLE_DEVICES", "none")
         .env("HIP_VISIBLE_DEVICES", "");
+    if let Some(tmp) = tmpdir {
+        command.env("TMPDIR", tmp);
+    }
     let streams = log.try_clone().and_then(|out| Ok((out, log.try_clone()?)));
     let Ok((out, err)) = streams else { return Ended::Exited(127) };
     command.stdout(out).stderr(err);
@@ -305,7 +319,16 @@ fn run(argv: &[String], tree: &Path, log: &File, job_id: &str, stop_file: &Path)
     };
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ended::Exited(exit_code(status)),
+            Ok(Some(status)) => {
+                // What the command left running ends with it, as the step's Job Object does on Windows.
+                #[cfg(unix)]
+                {
+                    use crate::footprint::{Footprint, SIGKILL, SystemFootprint, signal_job};
+                    let pid = child.id() as i32;
+                    signal_job(pid, &SystemFootprint.pids(pid, 0), SIGKILL);
+                }
+                return Ended::Exited(exit_code(status));
+            }
             Ok(None) => {}
             Err(_) => return Ended::Exited(-1),
         }
@@ -414,11 +437,36 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
     if sandbox == &Sandbox::None && cfg!(windows) {
         let _ = writeln!(&*log, "--- note: no sandbox beside the Job Object (the drill binary)");
     }
+    let job_tmp = if sandbox == &Sandbox::Seatbelt {
+        let tmp = stop_file.with_file_name("tmp");
+        if let Err(e) = std::fs::create_dir_all(&tmp) {
+            record.set("note", Value::str(format!("cannot create the job's temporary folder: {e}")));
+            return 1;
+        }
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real_tmp = real(&tmp);
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/empty"));
+        let network = record.get("airgapped").and_then(Value::as_str) == Some("off");
+        let profile = crate::seatbelt::profile(&crate::seatbelt::JobSandbox {
+            tree: real(tree),
+            tmp: real_tmp.clone(),
+            home: real(&home),
+            readable: Vec::new(),
+            network,
+        });
+        if let Err(e) = std::fs::write(stop_file.with_file_name("sandbox.sb"), profile) {
+            record.set("note", Value::str(format!("cannot write the sandbox profile: {e}")));
+            return 1;
+        }
+        Some(real_tmp)
+    } else {
+        None
+    };
     let run_step = |label: &str, argv: Vec<String>| -> Result<i32, String> {
         if !label.is_empty() {
             let _ = writeln!(&*log, "\n--- {label}");
         }
-        match run(&sandbox.wrap(tree, &argv), tree, log, &id, stop_file) {
+        match run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file) {
             Ended::Exited(code) => Ok(code),
             Ended::Stopped(note) => Err(note),
         }
@@ -584,6 +632,34 @@ mod tests {
         assert_eq!(plain(PathBuf::from("/srv/jobs/d.git")), PathBuf::from("/srv/jobs/d.git"));
     }
 
+    /// A step that starts a background process and exits leaves nothing running: as on Windows,
+    /// where the step's Job Object ends with the step, what the command left ends with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_step_takes_what_it_left_running_with_it() {
+        let dir = std::env::temp_dir().join(format!("ragon-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = File::create(dir.join("log")).unwrap();
+        let script = format!("sleep 300 & echo $! > {}", dir.join("pid").display());
+        let argv = vec!["/bin/sh".to_string(), "-c".to_string(), script];
+        assert!(matches!(run(&argv, &dir, None, &log, "t", &dir.join("stop")), Ended::Exited(0)));
+        let pid: i32 = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
+        // Gone, or a zombie waiting for its new parent.
+        let gone = || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+            Err(_) => true,
+        };
+        let until = Instant::now() + Duration::from_secs(3);
+        while !gone() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left = !gone();
+        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left, "process {pid} still runs after its step ended");
+    }
+
     #[test]
     fn the_unelevated_sandbox_wraps_the_command() {
         let sandbox = Sandbox::Unelevated { ragon: PathBuf::from("ragon"), profile: ":workspace".into() };
@@ -594,6 +670,12 @@ mod tests {
         );
         assert_eq!(Sandbox::None.wrap(Path::new("t"), &["x".into()]), ["x"]);
         assert_eq!(sandbox.to_args()[..2], ["--sandbox", "unelevated"]);
+        assert_eq!(Sandbox::Seatbelt.name(), "seatbelt");
+        assert_eq!(Sandbox::Seatbelt.to_args(), ["--sandbox", "seatbelt"]);
+        assert_eq!(
+            Sandbox::Seatbelt.wrap(Path::new("/j/tree"), &["make".into(), "test".into()]),
+            ["/usr/bin/sandbox-exec", "-f", Path::new("/j").join("sandbox.sb").to_str().unwrap(), "--", "make", "test"]
+        );
     }
 
     #[test]
@@ -610,5 +692,108 @@ mod tests {
         assert_eq!(result_code(&rec("failed", Value::num(0), Value::num(5))), 5);
         assert_eq!(result_code(&rec("failed", Value::Null, Value::Null)), 1);
         assert_eq!(result_code(&rec("cancelled", Value::Null, Value::Null)), 1);
+    }
+
+    #[test]
+    fn tail_keeps_the_last_characters_of_the_trimmed_text() {
+        assert_eq!(tail("  abcdef\n", 3), "def");
+        assert_eq!(tail("ab", 10), "ab");
+        assert_eq!(tail("\u{e9}\u{e9}\u{e9}x", 2), "\u{e9}x");
+        assert_eq!(tail("", 5), "");
+    }
+
+    #[test]
+    fn a_stop_file_gives_the_note_or_the_cancelled_default() {
+        let dir = std::env::temp_dir().join(format!("rsj-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("stop");
+        assert_eq!(stop_requested(&file), None);
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(stop_requested(&file).as_deref(), Some("the job was cancelled"));
+        std::fs::write(&file, "cancelled\n").unwrap();
+        assert_eq!(stop_requested(&file).as_deref(), Some("the job was cancelled"));
+        std::fs::write(&file, " out of memory \n").unwrap();
+        assert_eq!(stop_requested(&file).as_deref(), Some("out of memory"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn admin_dir_accepts_only_a_worktree_folder_of_the_repo() {
+        let dir = std::env::temp_dir().join(format!("rsj-admin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo.git");
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(repo.join("worktrees").join("w1")).unwrap();
+        std::fs::create_dir_all(repo.join("other")).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        assert_eq!(admin_dir(&tree, &repo), None, "no .git file");
+        let point = |target: &Path| std::fs::write(tree.join(".git"), format!("gitdir: {}\n", target.display())).unwrap();
+        point(&repo.join("worktrees").join("w1"));
+        assert_eq!(admin_dir(&tree, &repo), Some(plain(std::fs::canonicalize(repo.join("worktrees/w1")).unwrap())));
+        point(&repo.join("other"));
+        assert_eq!(admin_dir(&tree, &repo), None, "not under worktrees/");
+        point(&repo.join("worktrees").join("missing"));
+        assert_eq!(admin_dir(&tree, &repo), None, "folder does not exist");
+        std::fs::write(tree.join(".git"), "not a gitdir line").unwrap();
+        assert_eq!(admin_dir(&tree, &repo), None, "wrong format");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_keeps_the_last_characters_and_trims() {
+        assert_eq!(tail("  abcdef\n", 3), "def");
+        assert_eq!(tail("abc", 10), "abc");
+        assert_eq!(tail("", 5), "");
+        // Counted in characters, never cutting a multi-byte one.
+        assert_eq!(tail("aéé€", 2), "é€");
+    }
+
+    #[test]
+    fn copy_output_resumes_from_the_offset() {
+        let root = std::env::temp_dir().join(format!("rsj-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::new(&root);
+        let id = "20261201-0000-003";
+        let mut sink = Vec::new();
+        // No output yet: nothing copied and the offset is kept.
+        assert_eq!(copy_output(&store, id, 7, &mut sink).unwrap(), 7);
+        assert!(sink.is_empty());
+        std::fs::create_dir_all(root.join(id)).unwrap();
+        std::fs::write(root.join(id).join(OUTPUT_LOG), b"first\nsecond\n").unwrap();
+        let off = copy_output(&store, id, 0, &mut sink).unwrap();
+        assert_eq!((off, sink.as_slice()), (13, &b"first\nsecond\n"[..]));
+        std::fs::OpenOptions::new().append(true).open(root.join(id).join(OUTPUT_LOG)).unwrap().write_all(b"third\n").unwrap();
+        let off = copy_output(&store, id, off, &mut sink).unwrap();
+        assert_eq!(off, 19);
+        assert!(sink.ends_with(b"third\n"));
+        assert!(copy_output(&store, "not-an-id", 0, &mut sink).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_removes_only_expired_finished_jobs() {
+        let root = std::env::temp_dir().join(format!("rsj-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::new(&root);
+        let rec = |id: &str, status: &str, finished: Option<&str>| {
+            let mut v = vec![("id".to_string(), Value::str(id)), ("status".to_string(), Value::str(status))];
+            if let Some(f) = finished {
+                v.push(("finished".to_string(), Value::str(f)));
+            }
+            Value::Object(v)
+        };
+        let old = "20261101-0000-001";
+        let fresh = "20261101-0000-002";
+        let live = "20261101-0000-003";
+        store.write(&rec(old, "done", Some("2026-11-01T00:00:00Z"))).unwrap();
+        store.write(&rec(fresh, "done", Some("2026-11-20T00:00:00Z"))).unwrap();
+        store.write(&rec(live, "running", None)).unwrap();
+        let now = jobs::parse_utc_timestamp("2026-11-21T00:00:00Z").unwrap();
+        assert_eq!(prune(&store, now), [old]);
+        assert!(!root.join(old).exists());
+        assert!(root.join(fresh).exists() && root.join(live).exists());
+        assert!(prune(&store, now).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

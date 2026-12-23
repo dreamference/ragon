@@ -1,0 +1,36 @@
+{
+  "service": "ragon-public-web",
+  "tunnel": [
+    "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
+    "-N",
+    "-i",
+    "C:\\ProgramData\\Ragon\\public-web\\tunnel_ed25519",
+    "-F",
+    "NUL",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "IdentitiesOnly=yes",
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    "UserKnownHostsFile=C:\\ProgramData\\Ragon\\public-web\\known_hosts",
+    "-R",
+    "127.0.0.1:8444:127.0.0.1:3443",
+    "-R",
+    "127.0.0.1:8480:127.0.0.1:3480",
+    "tunnel@relay.example.org"
+  ],
+  "listener": {
+    "bind": "127.0.0.1",
+    "https_port": 3443,
+    "http_port": 3480
+  },
+  "restart_seconds": 10
+}

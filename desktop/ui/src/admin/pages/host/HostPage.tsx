@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../../../clipboard";
 import { Confirmation, submit } from "../../ActionForm";
+import { askAnchor } from "../../ask/anchors";
 import { en, type Area } from "../../english";
 import {
   inputRisk,
@@ -83,6 +84,7 @@ export function HostView({
 }) {
   const checks = snapshot?.checks ?? [];
   const problems = checks.filter(item => item.state !== "ok");
+  const passed = checks.filter(item => item.state === "ok");
   const hasAutomatedFix = canSetup && problems.some(item => item.fix?.action === "host.setup");
 
   return (
@@ -91,13 +93,13 @@ export function HostView({
       {statusMessage && <p role="status">{statusMessage}</p>}
 
       <section className="admin-host-checks" aria-label={text.checksHeading}>
-        <h2>{text.checksHeading} · {node.name}</h2>
+        <h2>{text.checksHeading}</h2>
         <div className="admin-host-toolbar">
-          <button type="button" disabled={busy || Boolean(greyedReason)} onClick={onCheck}>
+          <button {...askAnchor("host", "host.check")} type="button" disabled={busy || Boolean(greyedReason)} onClick={onCheck}>
             {text.checkNode}
           </button>
           {hasAutomatedFix && (
-            <button type="button" disabled={busy || Boolean(greyedReason)} onClick={onFixAll}>
+            <button {...askAnchor("host", "host.setup")} type="button" disabled={busy || Boolean(greyedReason)} onClick={onFixAll}>
               {text.fixAll}
             </button>
           )}
@@ -121,60 +123,40 @@ export function HostView({
           <section className="admin-host-problems" aria-label={text.problemsHeading}>
             <h3>{text.problemsHeading}</h3>
             <ul>
-              {problems.map(item => (
-                <li key={`problem-${item.id}`} data-check-state={item.state}>
-                  <strong>{item.title}</strong> ({stateLabel(item.state)}): {item.explanation}{" "}
-                  {item.fix && (
-                    <button
-                      type="button"
-                      disabled={busy || Boolean(greyedReason)}
-                      onClick={() => onFixCheck(item)}
-                    >
-                      {item.fix.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix}
-                    </button>
-                  )}
-                </li>
-              ))}
+              {problems.map(item => {
+                const repair = item.fix?.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix;
+                return (
+                  <li key={`problem-${item.id}`} data-check-id={item.id} data-check-state={item.state}>
+                    <strong>{item.title}</strong> ({stateLabel(item.state)}): {item.explanation}{" "}
+                    {item.fix && (
+                      <button
+                        type="button"
+                        data-admin-control={`host-repair-${item.id}`}
+                        disabled={busy || Boolean(greyedReason)}
+                        aria-label={`${repair} ${item.title}`}
+                        onClick={() => onFixCheck(item)}
+                      >
+                        {repair}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}
 
-        {checks.length > 0 && (
-          <table>
-            <thead>
-              <tr>
-                <th>Check</th>
-                <th>Status</th>
-                <th>Details</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {checks.map(item => (
-                <tr key={item.id} data-check-id={item.id} data-check-state={item.state}>
-                  <td>{item.title}</td>
-                  <td>{stateLabel(item.state)}</td>
-                  <td>{item.explanation}</td>
-                  <td>
-                    {item.fix ? (
-                      <button
-                        type="button"
-                        disabled={busy || Boolean(greyedReason)}
-                        aria-label={`${
-                          item.fix.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix
-                        } ${item.title}`}
-                        onClick={() => onFixCheck(item)}
-                      >
-                        {item.fix.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix}
-                      </button>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                </tr>
+        {passed.length > 0 && (
+          <details className="admin-host-passed">
+            <summary>{text.passedChecks(passed.length)}</summary>
+            <ul>
+              {passed.map(item => (
+                <li key={item.id} data-check-id={item.id} data-check-state={item.state}>
+                  <strong>{item.title}</strong> ({stateLabel(item.state)}): {item.explanation}
+                </li>
               ))}
-            </tbody>
-          </table>
+            </ul>
+          </details>
         )}
       </section>
 
@@ -191,7 +173,7 @@ export function HostView({
       <section className="admin-host-helper" aria-label={text.rootHelperHeading}>
         <h2>{text.rootHelperHeading}</h2>
         <dl>
-          <dt>Status</dt>
+          <dt>{text.columnStatus}</dt>
           <dd>{helper?.installed && helper.works ? text.rootHelperReady : text.rootHelperMissing}</dd>
           <dt>{text.rootHelperVerbs}</dt>
           <dd>{helper && helper.verbs.length > 0 ? helper.verbs.join(", ") : text.rootHelperNone}</dd>
@@ -199,6 +181,7 @@ export function HostView({
         <div className="admin-host-helper-actions">
           {canHelperInstall && (
             <button
+              {...askAnchor("host", "host.root-helper.install")}
               type="button"
               disabled={busy || Boolean(greyedReason)}
               onClick={() => onShowManual("host.root-helper.install")}
@@ -208,6 +191,7 @@ export function HostView({
           )}
           {canHelperRemove && (
             <button
+              {...askAnchor("host", "host.root-helper.remove")}
               type="button"
               disabled={busy || Boolean(greyedReason)}
               onClick={() => onShowManual("host.root-helper.remove")}
@@ -224,6 +208,7 @@ export function HostView({
           <p>{text.bundleHint}</p>
           <div className="admin-host-bundle-actions">
             <button
+              {...askAnchor("host", "diag.bundle")}
               type="button"
               disabled={busy || bundleJob?.state === "queued" || bundleJob?.state === "running"}
               onClick={onMakeBundle}
@@ -337,11 +322,20 @@ export function HostPage({
     if (!bundleJob || (bundleJob.state !== "queued" && bundleJob.state !== "running")) return;
     if (!transport.jobStatus) return;
     const jobId = bundleJob.id;
+    // The status can no longer be read: stop polling and let the administrator start another bundle.
+    const giveUp = () => {
+      setBundleJob(current => (current && current.id === jobId ? { ...current, state: "failed" } : current));
+      setBundleMessage(text.bundleFailed);
+    };
     const timer = window.setTimeout(() => {
       void transport
         .jobStatus!(jobId)
         .then(next => {
-          if (!active.current || !next || next.node !== node.id) return;
+          if (!active.current) return;
+          if (!next || next.node !== node.id) {
+            giveUp();
+            return;
+          }
           setBundleJob(next);
           if (next.state === "done") {
             setBundleMessage(
@@ -356,7 +350,7 @@ export function HostPage({
           }
         })
         .catch(() => {
-          if (active.current) setBundleMessage(text.bundleFailed);
+          if (active.current) giveUp();
         });
     }, BUNDLE_POLL_MS);
     return () => window.clearTimeout(timer);

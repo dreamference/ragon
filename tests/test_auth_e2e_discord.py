@@ -5,6 +5,7 @@ Offline: a fake REST client and a fake Gateway feed the bridge's side; no networ
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -35,7 +36,7 @@ def _setup(
 ) -> Path:
     folder.mkdir(mode=0o700, exist_ok=True)
     for name, text in (("discord-test-bot-token", token), ("discord-test.json", ids)):
-        (folder / name).write_text(text + "\n")
+        (folder / name).write_text(text + "\n", encoding="utf-8")
         (folder / name).chmod(0o600)
     return folder
 
@@ -121,7 +122,7 @@ def test_a_green_run_pairs_answers_and_declines_one_approval() -> None:
     assert all(channel == "200" for channel, _ in rest.sent)
     assert sent[0] == "<@300> /pair K7Q-2MX"
     assert "e11-cafe" in sent[1]
-    assert "/tmp/ragon-e11-cafe" in sent[2]
+    assert sent[2] == "<@300> /night add e11-cafe phase 0 probe"
     # The last button is the decline: the approval round trip never approves the command.
     assert sent[3] == "<@300> a:ab12:1"
 
@@ -139,6 +140,31 @@ def test_each_missing_round_trip_fails_with_its_reason(cut: int, failure: str) -
     m = _module()
     failures = m.run(FakeRest(), FakeGateway(_green()[:cut]), IDS, PAIRING, "cafe")
     assert len(failures) == 1 and failure in failures[0]
+
+
+def _real_pairing_output(code: str) -> str:
+    """What `ragon pair discord` prints, built from the format strings in ragon-rs/src/auth/commands.rs."""
+    source = (HARNESS.parent.parent / "ragon-rs/src/auth/commands.rs").read_text()
+    lines = re.findall(
+        r'writeln!\(io\.out, "(Pairing code for \{kind\}[^"]*|Send it to the \{kind\}[^"]*)"',
+        source,
+    )
+    assert len(lines) == 2, lines
+    return (
+        "\n".join(
+            line.replace("{kind}", "discord").replace("{code}", code).replace("{minutes}", "10")
+            for line in lines
+        )
+        + "\n"
+    )
+
+
+@pytest.mark.parametrize("code", ["ABC234", "K7Q-2MX"])
+def test_the_code_is_read_from_the_real_ragon_pair_output(code: str) -> None:
+    m = _module()
+    rest = FakeRest()
+    assert m.run(rest, FakeGateway([]), IDS, _real_pairing_output(code), "cafe")
+    assert rest.sent[0][1] == f"<@300> /pair {code}"
 
 
 def test_no_pairing_code_sends_nothing() -> None:
@@ -172,8 +198,11 @@ def test_check_passes_once_set_up_and_never_prints_the_token(tmp_path: Path) -> 
 
 
 def test_a_readable_token_file_is_refused_without_printing_it(tmp_path: Path) -> None:
+    from dreamference.node.service_key import set_windows_acl
+
     secrets = _setup(tmp_path / "s", token="SECRET-TOKEN-VALUE")
     (secrets / "discord-test-bot-token").chmod(0o640)
+    set_windows_acl(secrets / "discord-test-bot-token", private=False)
     done = _harness("--check", secrets=secrets)
     assert done.returncode not in (0, 4) and "mode 600" in done.stderr
     assert "SECRET-TOKEN-VALUE" not in done.stdout + done.stderr

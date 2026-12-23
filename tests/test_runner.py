@@ -190,12 +190,14 @@ def test_agents_name_the_model_the_server_runs_not_the_configured_one(tmp_path, 
         draft_model="qwen3.8-27b-dflash2-draft",
     )
 
-    cont = json.loads(ContinueRunner(config=config).ensure_continue_config().read_text())
+    cont = json.loads(
+        ContinueRunner(config=config).ensure_continue_config().read_text(encoding="utf-8")
+    )
     assert cont["models"][0]["model"] == "served/other-model"
     assert cont["tabAutocompleteModel"]["model"] == "served/other-model"
-    assert (
-        "Model ID: served/other-model" in ClineRunner(config=config).ensure_clinerules().read_text()
-    )
+    assert "Model ID: served/other-model" in ClineRunner(
+        config=config
+    ).ensure_clinerules().read_text(encoding="utf-8")
 
 
 def test_readiness_waiter_needs_health_and_a_completion(monkeypatch):
@@ -308,9 +310,12 @@ def test_openhands_refuses_a_workspace_whose_path_docker_would_misread(
     # `-v source:target` splits on ':', so docker refused the mount with an error about its mode.
     from dreamference.runner.openhands_installer import OpenHandsInstaller
 
-    workspace = tmp_path / "a:b"
-    workspace.mkdir()
-    monkeypatch.chdir(workspace)
+    if os.name == "nt":
+        monkeypatch.setattr(Path, "cwd", classmethod(lambda cls: Path("/workspace/a:b")))
+    else:
+        workspace = tmp_path / "a:b"
+        workspace.mkdir()
+        monkeypatch.chdir(workspace)
     runner = OpenHandsRunner(config=DreamferenceConfig())
     monkeypatch.setattr(runner.vllm_manager, "check_health", lambda: True)
     monkeypatch.setattr(OpenHandsInstaller, "is_docker_available", classmethod(lambda cls: True))

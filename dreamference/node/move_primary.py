@@ -49,6 +49,7 @@ from typing import IO, Any, ClassVar, Final
 
 from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.admin.fleet_transport import FleetTransport
+from dreamference.node.service_key import WINDOWS_OS_NAME, is_private_path, set_windows_acl
 
 ACTION: Final[str] = "node.primary"
 PREFIX: Final[str] = "move-primary."
@@ -125,6 +126,10 @@ FILES: Final[tuple[str, ...]] = (
     "primaryKey",
     "accounts",
     "signingKey",
+    "jwtNext",
+    "jwtRetiring",
+    "jwtState",
+    "envelopeKey",
     "ticketKey",
     "ticketPublic",
 )
@@ -132,6 +137,11 @@ FILES: Final[tuple[str, ...]] = (
 # and the pinned key. The old primary's accounts database, held open by its accounts service, is
 # never copied, written or put back.
 FOLLOWER_FILES: Final[tuple[str, ...]] = ("advertise", "primaryKey")
+# The files that hold a secret: on Windows, whatever mode the snapshot recorded (NTFS reports a
+# synthesized 0666/0444), a restore leaves each with a private ACL.
+SECRET_FILES: Final[frozenset[str]] = frozenset(
+    {"accounts", "signingKey", "jwtNext", "jwtRetiring", "jwtState"} | {"envelopeKey", "ticketKey"}
+)
 SQLITE_SIDECARS: Final[tuple[str, ...]] = ("-journal", "-wal", "-shm")
 ACCOUNTS: Final[str] = "accounts"
 # The node steps each part of the move needs; a node with a root helper also needs TICKET_KEY.
@@ -343,7 +353,7 @@ class MovePrimary:
         Raises:
             FileNotFoundError: This node has no JWT key (it is no primary).
         """
-        from dreamference.accounts.accounts_jwt import AccountsJwt
+        from dreamference.accounts.accounts_envelope_jwt import AccountsEnvelopeJwt
         from dreamference.node.node_admin_hop import (
             ENVELOPE_ISSUER,
             ENVELOPE_LIFETIME_S,
@@ -351,7 +361,7 @@ class MovePrimary:
         )
 
         key = cls.paths()["signingKey"]
-        if not key.is_file():  # AccountsJwt would make one
+        if not key.is_file():  # the envelope signer would make one from it
             raise FileNotFoundError(key.name)
         now = int(time.time())
         claims = {
@@ -368,7 +378,7 @@ class MovePrimary:
             "exp": now + ENVELOPE_LIFETIME_S,
         }
         return {
-            "token": AccountsJwt(key, issuer="").sign(claims),
+            "token": AccountsEnvelopeJwt.open(key.parent, "", create=False).sign(claims),
             "action": action,
             "inputs": dict(inputs),
             "admin": dict(admin),
@@ -1013,6 +1023,12 @@ class MovePrimary:
     def paths(cls) -> dict[str, Path]:
         """The files the move touches on this node, by name."""
         from dreamference.accounts.accounts_jwt import KEY_FILE
+        from dreamference.accounts.accounts_key_set import (
+            ENVELOPE_FILE,
+            NEXT_FILE,
+            RETIRING_FILE,
+            STATE_FILE,
+        )
         from dreamference.accounts.accounts_store import AccountsStore
         from dreamference.node.node_admin_hop import NodeAdminHop
         from dreamference.node.node_settings import NodeSettings
@@ -1023,6 +1039,10 @@ class MovePrimary:
             "primaryKey": NodeAdminHop.primary_key_path(),
             "accounts": accounts,
             "signingKey": accounts.parent / KEY_FILE,
+            "jwtNext": accounts.parent / NEXT_FILE,
+            "jwtRetiring": accounts.parent / RETIRING_FILE,
+            "jwtState": accounts.parent / STATE_FILE,
+            "envelopeKey": accounts.parent / ENVELOPE_FILE,
             "ticketKey": accounts.parent / TICKET_KEY_FILE,
             "ticketPublic": accounts.parent / f"{TICKET_KEY_FILE}.pub",
         }
@@ -1118,17 +1138,25 @@ class MovePrimary:
         """Puts one copied file back; a file that already equals its copy is not rewritten."""
         copy = folder / name
         mode = int((folder / f"{name}.mode").read_text() or "600", 8)
+        private = name in SECRET_FILES or mode & 0o077 == 0
         if name == ACCOUNTS:
-            cls.sqlite_copy(copy, path, mode)
+            cls.sqlite_copy(copy, path, mode, private=private)
         elif not (
             path.exists()
-            and path.stat().st_mode & 0o777 == mode
+            and cls.mode_holds(path, mode, private=private)
             and path.read_bytes() == copy.read_bytes()
         ):
-            cls.write(path, copy.read_bytes(), mode)
+            cls.write(path, copy.read_bytes(), mode, private=private)
 
     @staticmethod
-    def sqlite_copy(source: Path, target: Path, mode: int) -> None:
+    def mode_holds(path: Path, mode: int, *, private: bool) -> bool:
+        """Whether `path` already has `mode`; on Windows a private file means a private ACL."""
+        if os.name != WINDOWS_OS_NAME:
+            return path.stat().st_mode & 0o777 == mode
+        return not private or is_private_path(path)  # NTFS has no POSIX mode bits
+
+    @staticmethod
+    def sqlite_copy(source: Path, target: Path, mode: int, *, private: bool | None = None) -> None:
         """Copies the database at `source` into `target` with SQLite's backup, never a rename.
 
         The target file keeps its inode, so a connection open on it sees the copied database.
@@ -1136,6 +1164,8 @@ class MovePrimary:
         target.parent.mkdir(parents=True, exist_ok=True)
         os.close(os.open(target, os.O_CREAT | os.O_RDWR, mode))
         target.chmod(mode)
+        if mode & 0o077 == 0 if private is None else private:
+            set_windows_acl(target, private=True)
         with (
             contextlib.closing(sqlite3.connect(source)) as src,
             contextlib.closing(sqlite3.connect(target)) as dst,
@@ -1194,11 +1224,13 @@ class MovePrimary:
         """
         from cryptography.hazmat.primitives import serialization
 
+        from dreamference.accounts.accounts_envelope_jwt import AccountsEnvelopeJwt
         from dreamference.accounts.accounts_jwt import AccountsJwt
         from dreamference.node.node_settings import NodeSettings
 
         paths = cls.paths()
-        signer = AccountsJwt(paths["signingKey"], issuer="")
+        AccountsJwt(paths["signingKey"], issuer="")  # the JWT key, as the accounts service makes it
+        signer = AccountsEnvelopeJwt.open(paths["signingKey"].parent, "")
         jwt_key = signer.public.public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
         ).decode("ascii")
@@ -1271,7 +1303,11 @@ class MovePrimary:
             "ticketKey": public.read_text(encoding="ascii").strip()
             if primary and public.exists()
             else "",
-            "jwtKey": cls.jwt_public(paths["signingKey"]) if primary else "",
+            "jwtKey": cls.jwt_public(
+                paths["envelopeKey"] if paths["envelopeKey"].exists() else paths["signingKey"]
+            )
+            if primary
+            else "",
             "bridgesRunning": cls.bridges_running(),
             "bridgesSetUp": cls.bridges_set_up(),
         }
@@ -1464,13 +1500,16 @@ class MovePrimary:
         return {"ok": True}
 
     @staticmethod
-    def write(path: Path, data: bytes, mode: int) -> None:
+    def write(path: Path, data: bytes, mode: int, *, private: bool | None = None) -> None:
         """Writes `data` to `path` atomically, with `mode` from the first byte."""
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, staging = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
         try:
-            os.fchmod(fd, mode)
             with os.fdopen(fd, "wb") as handle:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(handle.fileno(), mode)
+                elif mode & 0o077 == 0 if private is None else private:
+                    set_windows_acl(Path(staging), private=True)  # before any secret byte
                 handle.write(data)
             Path(staging).replace(path)
         except BaseException:

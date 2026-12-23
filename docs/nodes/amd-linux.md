@@ -1,7 +1,5 @@
 # Linux on AMD Ryzen AI Max
 
-<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 was released in December 2026. The public <code>ragon-serve-hip</code> container image ships with the 0.9.10 release.</p>
-
 Ragon can run the model on a machine with an AMD Ryzen AI Max+ 395 processor and its Radeon 8060S graphics
 (`gfx1151`) under Ubuntu 24.04. This page covers what the machine needs, the graphics memory setting that
 decides how much of the model the GPU can hold, the checks, and the problems you may meet.
@@ -94,14 +92,12 @@ that count for the install.
 
 ## Capabilities, host-memory check and measured figures
 
-<p><strong class="new-0910">New in 0.9.10</strong></p>
-
-- **Structured output**: JSON schema and constrained output are built into `ragon-serve-hip` (live structured soak and full-stage gate in final testing).
-- **Image input**: refused in 0.9.10 with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
+- **Structured output**: JSON schema and constrained output are built into `ragon-serve-hip`.
+- **Image input**: refused with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
 - **32 GiB hosts**: starting the model server on a 32 GiB machine is refused in plain words naming the installed memory, the host reserve and what the model needs.
-- **Host-memory check on carve-out machines**: because the GPU carve-out already sits outside Linux `MemTotal`, `ragon-admin host setup` sizes `vm.min_free_kbytes` to 1 % of Linux RAM (at least 64 MiB, capped at 2 GiB on unified-memory hosts) and `ragon-admin host check` verifies available Linux RAM against host-side buffers rather than counting carve-out model weights twice (final rebase onto the release head is in final testing).
+- **Host-memory check on carve-out machines**: because the GPU carve-out already sits outside Linux `MemTotal`, `ragon-admin host setup` sizes `vm.min_free_kbytes` to 1 % of Linux RAM (at least 64 MiB, capped at 2 GiB on unified-memory hosts) and `ragon-admin host check` verifies available Linux RAM against host-side buffers rather than counting carve-out model weights twice.
 
-> Measured 6 December 2026; final figures come with the release. The full-stage live gate is in final testing.
+> Measured 6 December 2026.
 
 | Metric | Measured on Ubuntu 24.04 (`gfx1151`) |
 | --- | --- |

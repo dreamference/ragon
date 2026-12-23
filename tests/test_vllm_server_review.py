@@ -39,7 +39,7 @@ def test_a_failed_compile_cache_clear_is_tried_again_on_the_next_launch(monkeypa
 
     monkeypatch.setattr(vsm, "VLLM_CACHE_HOME", tmp_path)
     (tmp_path / "torch_compile_cache").mkdir()
-    (tmp_path / ".compile_signature").write_text("old-model|mtp|3")
+    (tmp_path / ".compile_signature").write_text("old-model|mtp|3", encoding="utf-8")
     attempts = []
 
     def failing_run(cmd, **kwargs):
@@ -49,7 +49,7 @@ def test_a_failed_compile_cache_clear_is_tried_again_on_the_next_launch(monkeypa
     monkeypatch.setattr(vsm.subprocess, "run", failing_run)
     assert VLLMServerManager._reset_stale_compile_cache("qwen2.5-coder-32b") is False
     # The cache still holds the old graph, so the old signature has to stay to say so.
-    assert (tmp_path / ".compile_signature").read_text() == "old-model|mtp|3"
+    assert (tmp_path / ".compile_signature").read_text(encoding="utf-8") == "old-model|mtp|3"
     VLLMServerManager._reset_stale_compile_cache("qwen2.5-coder-32b")
     assert len(attempts) == 2
 

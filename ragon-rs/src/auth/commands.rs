@@ -238,7 +238,7 @@ fn status_base(lang: Lang) -> Value {
         Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
     json!({
         "lang": lang.code(), "text": text, "reachable": false, "accounts": false, "setup": false, "local": false,
-        "node": null, "primary": null, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null,
+        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null,
     })
 }
 
@@ -252,10 +252,12 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         doc["accounts"] = Value::Bool(info.accounts);
     }
     if doc["accounts"] == Value::Bool(true)
-        && let Some((setup, local)) = primary.setup().await
+        && let Some(setup) = primary.setup().await
     {
-        doc["setup"] = Value::Bool(setup);
-        doc["local"] = Value::Bool(local);
+        doc["setup"] = Value::Bool(setup.open);
+        doc["local"] = Value::Bool(setup.local);
+        doc["company"] = Value::Bool(setup.company);
+        doc["passwordLogin"] = Value::Bool(setup.password_login);
     }
     let entry = primary.entry();
     let session = entry.as_ref().and_then(|e| e.pointer("/tokens/access_token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
@@ -315,8 +317,9 @@ impl Primary {
             return false;
         }
         let Ok(tokens) = response.json::<Value>().await else { return false };
-        for key in ["id_token", "access_token"] {
-            if let Some(value) = tokens.get(key).cloned() {
+        // The refresh token rotates: keep the successor, or the next refresh signs the session out.
+        for key in ["id_token", "access_token", "refresh_token"] {
+            if let Some(value) = tokens.get(key).filter(|v| v.as_str().is_some_and(|text| !text.is_empty())).cloned() {
                 entry["tokens"][key] = value;
             }
         }
@@ -364,7 +367,7 @@ impl Primary {
         }
         let code = json.get("error").and_then(Value::as_str).unwrap_or("");
         Ok(Err(match (status.as_u16(), code) {
-            (_, "password_change_required") => "Your password must be changed first: sign in on the node's web page or ask its admin.".to_string(),
+            (_, "password_change_required") => PASSWORD_CHANGE_LINE.to_string(),
             (409, _) => "That username is taken.".to_string(),
             (400 | 422, _) if path.contains("/users") => "Usernames are 1-32 letters, digits, '.', '_' or '-'.".to_string(),
             (400 | 401, _) => "Wrong username or password.".to_string(),
@@ -378,10 +381,19 @@ impl Primary {
     /// # Errors
     /// The accounts server is unreachable or the entry cannot be written; a refusal is `Ok(Err(text))`.
     pub async fn sign_in(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
-        let body = json!({
+        self.password_sign_in(username, password, false).await
+    }
+
+    /// The app's policy-checked password message uses the same source restriction and failure
+    /// counter as a browser. The issued account credential keeps the launcher's client id.
+    pub(super) async fn password_sign_in(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
+        let mut body = json!({
             "grant_type": "password", "username": username, "password": password,
             "client_id": CLIENT_ID, "machine": machine_name(),
         });
+        if desktop {
+            body["surface"] = json!("desktop");
+        }
         self.store(self.token_request("/oauth/token", body).await?)
     }
 
@@ -390,7 +402,12 @@ impl Primary {
     /// # Errors
     /// As [`Primary::sign_in`].
     pub async fn create_account(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
-        let body = json!({ "username": username, "password": password, "client_id": CLIENT_ID, "machine": machine_name() });
+        self.create_account_for(username, password, false).await
+    }
+
+    pub(super) async fn create_account_for(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
+        let mut body = json!({ "username": username, "password": password, "client_id": CLIENT_ID, "machine": machine_name() });
+        if desktop { body["surface"] = json!("desktop"); }
         self.store(self.token_request("/ragon/v1/users", body).await?)
     }
 
@@ -407,9 +424,9 @@ impl Primary {
 
     /// What the gate's `GET /ragon/v1/setup` says: whether the node still needs its first account
     /// and whether this caller is on the node itself. `None` when the gate has no such page.
-    pub async fn setup(&self) -> Option<(bool, bool)> {
+    pub async fn setup(&self) -> Option<super::Setup> {
         let text = get_text(&self.client, &format!("{}/ragon/v1/setup", self.gate)).await?;
-        super::parse_setup(&text).map(|setup| (setup.open, setup.local))
+        super::parse_setup(&text)
     }
 
     /// The username and role in the id token of this primary's stored entry.
@@ -454,14 +471,15 @@ fn machine_name() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// `(username, role)` from an entry's id token, without asking the gate.
+/// `(username, role)` from an entry's id token, without asking the gate. The account service signs the
+/// role as the plan type (accounts_jwt.py); there is no top-level `role` claim.
 pub fn claims_of(entry: &Value) -> Option<(String, String)> {
     let token = entry.pointer("/tokens/id_token")?.as_str()?;
     let payload = token.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
     let claims: Value = serde_json::from_slice(&bytes).ok()?;
     let name = ["preferred_username", "username", "sub"].iter().find_map(|k| claims.get(*k)?.as_str())?;
-    let role = claims.get("role").and_then(Value::as_str).unwrap_or("user");
+    let role = claims.pointer("/https:~1~1api.openai.com~1auth/chatgpt_plan_type").and_then(Value::as_str).unwrap_or("user");
     Some((name.to_string(), role.to_string()))
 }
 
@@ -561,7 +579,27 @@ fn with_echo_off<T>(body: impl FnOnce() -> T) -> T {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn with_echo_off<T>(body: impl FnOnce() -> T) -> T {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+    };
+    // SAFETY: Win32 console mode queries/restores on STD_INPUT_HANDLE when it is a console.
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        let mut old: u32 = 0;
+        if handle == 0 || handle == INVALID_HANDLE_VALUE || GetConsoleMode(handle, &raw mut old) == 0 {
+            return body();
+        }
+        let _ = SetConsoleMode(handle, old & !ENABLE_ECHO_INPUT);
+        let result = body();
+        let _ = SetConsoleMode(handle, old);
+        result
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn with_echo_off<T>(body: impl FnOnce() -> T) -> T {
     body()
 }
@@ -691,7 +729,7 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
     Ok(Outcome::done(code))
 }
 
-/// Lists the user's sessions and bindings, or revokes one.
+/// Lists the user's sessions, or revokes one by the numeric id the list prints.
 async fn sessions(primary: &Primary, revoke: Option<&str>, io: &mut Io<'_>) -> anyhow::Result<i32> {
     if primary.bearer().is_none() {
         writeln!(io.out, "Not signed in. Run ragon login.")?;
@@ -712,20 +750,28 @@ async fn sessions(primary: &Primary, revoke: Option<&str>, io: &mut Io<'_>) -> a
         return Ok(1);
     }
     let doc: Value = response.json().await.unwrap_or(Value::Null);
-    let list = |key: &str| doc.get(key).and_then(Value::as_array).cloned().or_else(|| doc.as_array().cloned().filter(|_| key == "sessions")).unwrap_or_default();
-    let field = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).unwrap_or("-").to_string();
-    for item in list("sessions") {
+    // The accounts service's shape (accounts_store.py `sessions`, accounts_oauth.py `session_list`):
+    // {"sessions": [{"id": <integer>, "client_id", "machine", "created", "last_use": <number|null>, "current"}]}.
+    let sessions = doc.get("sessions").and_then(Value::as_array).cloned().or_else(|| doc.as_array().cloned()).unwrap_or_default();
+    let text = |item: &Value, keys: &[&str], missing: &str| {
+        keys.iter()
+            .find_map(|key| match item.get(*key) {
+                Some(Value::String(value)) => Some(value.clone()),
+                Some(Value::Number(value)) => Some(value.to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| missing.to_string())
+    };
+    for item in sessions {
+        let mark = if item.get("current").and_then(Value::as_bool).unwrap_or(false) { "  (this session)" } else { "" };
         writeln!(
             io.out,
-            "session {}  {}  {}  last used {}",
-            field(&item, "id"),
-            field(&item, "machine"),
-            field(&item, "client"),
-            field(&item, "last_used")
+            "session {}  {}  {}  last used {}{mark}",
+            text(&item, &["id"], "-"),
+            text(&item, &["machine"], "-"),
+            text(&item, &["client_id", "client"], "-"),
+            text(&item, &["last_use", "last_used"], "never")
         )?;
-    }
-    for item in list("bindings") {
-        writeln!(io.out, "binding {}  {}  {}", field(&item, "id"), field(&item, "kind"), field(&item, "last_used"))?;
     }
     Ok(0)
 }
@@ -794,15 +840,14 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 /// `ragon pair signal --identity +NUMBER --out FILE`, what `ragon signal setup` runs once the QR
 /// link is done (AUTH §14.1): the signed-in user gives the password again, the primary mints a
 /// pairing code for that user, and this machine redeems it at once with the node's service key for
-/// the Signal account. The binding (`{username, key, identity}`) goes to FILE (created `0600`, never
-/// stdout, so the prompts stay on the terminal and the key in no pipe or log), from which setup
+/// the Signal account. The binding (`{username, key, identity}`) goes to FILE (created private:
+/// [`create_secret_file`]; never stdout, so the prompts stay on the terminal and the key in no pipe or log), from which setup
 /// hands it to the bridge. Exit [`PAIR_NO_ACCOUNTS`] when the node has no accounts.
 ///
 /// # Errors
 /// The accounts server cannot be reached or FILE cannot be written.
-#[cfg(unix)]
-async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
-    use std::os::unix::fs::OpenOptionsExt;
+#[cfg(any(unix, windows))]
+async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Option<&Path>, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
         writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it)")?;
@@ -817,13 +862,20 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         writeln!(io.out, "Not signed in. Run ragon login, then ragon signal setup: a Signal bridge is bound to your account.")?;
         return Ok(Outcome::done(1));
     };
-    let password = prompt(io.out, io.input, &format!("Password for {username} (to bind Signal {identity} to it): "), true, io.tty)?;
-    if let Err(text) = primary.sign_in(&username, &password).await? {
-        writeln!(io.out, "{text}")?;
-        return Ok(Outcome::done(1));
+    // A person who signs in only with the company account has no password to give: the live session
+    // of this machine is the proof (enterprise sign-in §3, ruling 8). Anyone else re-enters it.
+    if company_only(&primary).await {
+        writeln!(io.out, "Your company sign-in is live on this machine, so no password is asked.")?;
+    } else {
+        let password = prompt(io.out, io.input, &format!("Password for {username} (to bind Signal {identity} to it): "), true, io.tty)?;
+        if let Err(text) = primary.sign_in(&username, &password).await? {
+            writeln!(io.out, "{text}")?;
+            return Ok(Outcome::done(1));
+        }
     }
-    let home = codex_home.parent().unwrap_or(codex_home);
-    let Some(service_key) = ragon_chat::bindings::service_key(home) else {
+    // The user's command reads the user's key only (in the user's profile, wherever CODEX_HOME
+    // is); the machine store is the supervised bridge's (ragon_chat::bindings::supervised_service_key).
+    let Some(service_key) = user_service_key(profile) else {
         writeln!(io.out, "This machine has no node service key (RAGON_API_KEY or ~/.config/dreamference/service-key), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.")?;
         return Ok(Outcome::done(1));
     };
@@ -834,35 +886,160 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         writeln!(io.out, "Could not get a pairing code: {} answered {}.", primary.primary_name(), status.as_u16())?;
         return Ok(Outcome::done(1));
     };
+    // The private file first: a file that cannot be made private never costs a redeemed key.
+    let mut file = create_secret_file(Path::new(&out)).with_context(|| format!("could not create {out}"))?;
     let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone() };
     let bound = match redeemer.redeem(code, SIGNAL_KIND, &identity).await {
         Ok(bound) => bound,
         Err(refused) => {
+            drop(file);
+            let _ = std::fs::remove_file(&out);
             writeln!(io.out, "{} did not bind Signal {identity} to {username} ({refused:?}): is the service key current?", primary.primary_name())?;
             return Ok(Outcome::done(1));
         }
     };
     let binding = json!({ "username": bound.username, "key": bound.key, "identity": identity }).to_string();
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out).with_context(|| format!("could not create {out}"))?;
-    file.write_all(binding.as_bytes())?;
+    if let Err(err) = file.write_all(binding.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&out);
+        return Err(err).with_context(|| format!("could not write {out}"));
+    }
     writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
     Ok(Outcome::done(0))
 }
 
-/// `ragon pair <chat kind>` on Windows: the messenger bridges are not built there yet.
+/// Whether the signed-in account has no local password and a company link: the node says so under
+/// `GET /ragon/v1/users/me/sign-in-methods`. An older node, any error or a password holder is `false`.
+async fn company_only(primary: &Primary) -> bool {
+    let Ok(response) = primary.authed(reqwest::Method::GET, "/ragon/v1/users/me/sign-in-methods").await else { return false };
+    if !response.status().is_success() {
+        return false;
+    }
+    let Ok(doc) = response.json::<Value>().await else { return false };
+    doc.get("password").and_then(Value::as_bool) == Some(false) && doc.get("company").is_some_and(Value::is_object)
+}
+
+/// Creates FILE for a secret, refusing one that exists: mode `0600` on Unix. On Windows the create
+/// call itself carries the secret's security descriptor: a protected DACL (nothing inherited from the
+/// folder) that gives full control to this account's token SID and SYSTEM only, so the file never
+/// exists with the folder's default permissions, not even before a byte is written.
 ///
 /// # Errors
-/// Never; the signature matches the Unix build.
-#[cfg(not(unix))]
-pub async fn run_pair(_args: &[String], _gate: &str, _codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
-    writeln!(io.out, "`ragon pair` is not available on Windows yet: the messenger bridges run on Linux and macOS only.")?;
-    Ok(Outcome::done(2))
+/// FILE exists or cannot be created, or (Windows) the descriptor cannot be built, or FILE's volume
+/// keeps no file permissions (FAT, exFAT: the descriptor would be dropped), in which case the
+/// new file is removed again.
+pub fn create_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        secret_dacl::create(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
+    }
+}
+
+/// `FILE_PERSISTENT_ACLS`, in a volume's file-system flags: it keeps a file's DACL.
+pub const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
+
+/// Whether a volume with the file-system FLAGS (`GetVolumeInformationByHandleW`) keeps the DACL a
+/// secret file is created with; FAT and exFAT accept the descriptor and drop it.
+#[must_use]
+pub fn volume_keeps_acls(flags: u32) -> bool {
+    flags & FILE_PERSISTENT_ACLS != 0
+}
+
+/// The protected DACL [`create_secret_file`] gives a secret on Windows, at creation.
+#[cfg(windows)]
+mod secret_dacl {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use std::path::Path;
+
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES, GetVolumeInformationByHandleW};
+
+    /// Full control for `sid` and SYSTEM, nothing inherited.
+    pub fn sddl(sid: &str) -> String {
+        format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)")
+    }
+
+    /// Creates PATH (never opening one that exists), unshared, with the secret descriptor for the
+    /// token's own user.
+    pub fn create(path: &Path) -> std::io::Result<std::fs::File> {
+        let sid = ragon_supervisor::windows_service::current_user_sid()?;
+        let sddl: Vec<u16> = sddl(&sid).encode_utf16().chain(Some(0)).collect();
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        if name[..name.len() - 1].contains(&0) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the path holds a NUL"));
+        }
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: both strings are NUL-terminated; the descriptor the conversion allocates is read by
+        // CreateFileW (which copies it into the new file) and freed with LocalFree after it; the
+        // handle CreateFileW returns is owned by the File made from it and by nothing else;
+        // GetVolumeInformationByHandleW reads that open handle and writes `flags` only.
+        unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &raw mut descriptor, std::ptr::null_mut()) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let handle = CreateFileW(name.as_ptr(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, &raw const attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+            let result = if handle == INVALID_HANDLE_VALUE {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(std::fs::File::from_raw_handle(handle as _))
+            };
+            let _ = LocalFree(descriptor);
+            let file = result?;
+            // A volume that keeps no DACL took the descriptor and dropped it: the file is open to
+            // whoever can read the folder. It is removed, before any secret is asked for.
+            let mut flags = 0u32;
+            let read = GetVolumeInformationByHandleW(
+                file.as_raw_handle() as _,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut flags,
+                std::ptr::null_mut(),
+                0,
+            ) != 0;
+            if read && super::volume_keeps_acls(flags) {
+                return Ok(file);
+            }
+            let why = if read { "its volume keeps no file permissions (FAT or exFAT?)".to_string() } else { format!("its volume cannot be asked ({})", std::io::Error::last_os_error()) };
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{} would not stay private: {why}; choose --out on an NTFS volume", path.display())))
+        }
+    }
 }
 
 /// The `login` commands that prompt for a password.
 fn asks_for_a_password(cmd: &Cmd) -> bool {
     matches!(cmd, Cmd::Screen | Cmd::CreateScreen | Cmd::Password { .. })
 }
+
+/// What a sign-in says when the account's password must be changed first (AUTH §5.4); the
+/// desktop's sign-in tells it from a wrong password by this text ([`super::signin_rpc`]).
+pub const PASSWORD_CHANGE_LINE: &str = "Your password must be changed first: sign in on the node's web page or ask its admin.";
+
+/// The words every [`https_only_line`] carries, for telling it from a wrong password.
+pub const HTTPS_ONLY_MARK: &str = " takes sign-in over https only";
 
 /// What a sign-in refused over plain HTTP (403 `https_required`, AUTH §6) prints, instead of the
 /// bare status: the gate is reached at a plain address, which a discovered node no longer is.
@@ -882,16 +1059,62 @@ pub fn no_accounts_pair_line(kind: &str) -> String {
     }
 }
 
+/// What `ragon pair signal` says on a platform that cannot create the binding file private.
+const SIGNAL_UNSUPPORTED: &str = "`ragon pair signal` is not available on this platform: it cannot create the binding file private.";
+
 /// `ragon pair <chat kind>`: asks the primary for a pairing code for this signed-in user and
 /// prints it, and leaves the chat bridge what it needs to redeem it: the gate, the node's name and
 /// the primary's CA, in the chat folder (`<codex_home>/chat`).
 ///
 /// # Errors
 /// The accounts server cannot be reached or the chat folder cannot be written.
-#[cfg(unix)]
 pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    run_pair_for_platform(args, gate, codex_home, user_profile().as_deref(), io, cfg!(any(unix, windows))).await
+}
+
+/// The signed-in user's profile (`HOME`, else `USERPROFILE`), where the user's service key lives
+/// (`.config/dreamference/service-key`). Never derived from CODEX_HOME, which may be anywhere.
+pub fn user_profile() -> Option<PathBuf> {
+    ragon_node_locator::home_dir()
+}
+
+/// The user's service key: `RAGON_API_KEY`, else the key in PROFILE (none without a profile).
+fn user_service_key(profile: Option<&Path>) -> Option<String> {
+    match profile {
+        Some(profile) => ragon_chat::bindings::service_key(profile),
+        None => std::env::var("RAGON_API_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+    }
+}
+
+/// [`run_pair`] with the user's profile ([`user_profile`]) and the Signal private-writer
+/// capability flag given, so tests choose where the user's key is and, on any platform, can
+/// exercise the refusal on a platform without a writer ([`create_secret_file`]: Unix and Windows).
+///
+/// # Errors
+/// The accounts server cannot be reached or the chat folder cannot be written.
+pub async fn run_pair_for_platform(
+    args: &[String],
+    gate: &str,
+    codex_home: &Path,
+    profile: Option<&Path>,
+    io: &mut Io<'_>,
+    signal_supported: bool,
+) -> anyhow::Result<Outcome> {
     if args.first().is_some_and(|kind| kind == SIGNAL_KIND) {
-        return pair_signal(&args[1..], gate, codex_home, io).await;
+        if !signal_supported {
+            writeln!(io.out, "{SIGNAL_UNSUPPORTED}")?;
+            return Ok(Outcome::done(2));
+        }
+        #[cfg(any(unix, windows))]
+        {
+            return pair_signal(&args[1..], gate, codex_home, profile, io).await;
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (gate, codex_home, profile);
+            writeln!(io.out, "{SIGNAL_UNSUPPORTED}")?;
+            return Ok(Outcome::done(2));
+        }
     }
     let kinds = ragon_chat::bindings::KINDS;
     let kind = match args {
@@ -920,10 +1143,44 @@ pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut I
     };
     let minutes = doc.get("expires_in").and_then(Value::as_u64).map_or(60, |secs| secs.div_ceil(60));
     ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), primary.ca_pem.as_deref())?;
+    let mut node_service_root = None;
+    if kind == "telegram" {
+        let node_root = std::env::var_os("RAGON_NODE_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                cfg!(windows).then(|| {
+                    std::env::var_os("ProgramData")
+                        .filter(|d| !d.is_empty())
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+                        .join("Ragon")
+                })
+                .filter(|r| r.join("node-id").exists())
+            });
+        if let Some(root) = node_root {
+            let _ = ragon_chat::bindings::write_primary(
+                &root.join(ragon_chat::sidecar::SIDECAR_ID),
+                &primary.gate,
+                &primary.node_name(),
+                primary.ca_pem.as_deref(),
+            );
+            node_service_root = Some(root);
+        }
+    }
     writeln!(io.out, "Pairing code for {kind}: {code}")?;
     writeln!(io.out, "Send it to the {kind} bot as a message (or /pair {code}); it works once, for {minutes} minutes.")?;
-    let home = codex_home.parent().unwrap_or(codex_home);
-    if ragon_chat::bindings::service_key(home).is_none() {
+    // The supervised bridge's key places (the node's roots, its own folder), then the user's key in
+    // PROFILE, never CODEX_HOME's parent. Without a profile its own folder stands in for the home,
+    // so nothing outside the node's and the bridge's places is read.
+    let has_service_key = match &node_service_root {
+        Some(root) => {
+            let dir = root.join(ragon_chat::sidecar::SIDECAR_ID);
+            ragon_chat::bindings::supervised_service_key(&dir, std::slice::from_ref(root), profile.unwrap_or(&dir)).is_some()
+        }
+        None => user_service_key(profile).is_some(),
+    };
+    if !has_service_key {
         writeln!(io.out, "Note: this machine has no service key (RAGON_API_KEY or ~/.config/dreamference/service-key); the bridge cannot redeem codes without it.")?;
     }
     Ok(Outcome::done(0))

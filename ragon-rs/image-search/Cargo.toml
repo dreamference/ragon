@@ -1,0 +1,51 @@
+# `ragon-image-search`, the native image search sidecar (specs/DREAMFERENCE_RAGON_NODE_SIDECARS.md,
+# 0.9.11 bar row W5; owner answers Q12, Q25, Q26 of 2026-12-15: a Rust service, no Python).
+#
+# It answers what the Linux sidecar (`dreamference/chat/image_search_service.py`) answers on
+# 127.0.0.1:8768: `GET /health`, `POST /search`, `GET /images/<id>.jpg|.json`, and asks its upstreams
+# the same way (SearXNG's image category, the SigLIP embedder's `/embeddings`, the engine's
+# `/chat/completions`). The shared conformance cases (tests/data/sidecar_conformance/image_search.json)
+# run against it with `RAGON_IMAGE_SERVICE_CMD`. Portable by design (Q77, Q78): nothing here is
+# Windows-only; the supervisor that starts it (rel11/w-shared) reads `ragon-image-search descriptor`.
+#
+# A crate of its own so `cargo test` in a copy of this folder needs no Codex workspace.
+[package]
+name = "ragon-image-search"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_image_search"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ragon-image-search"
+path = "src/main.rs"
+
+[features]
+default = []
+# The in-process SigLIP embedder on ONNX Runtime 1.28 (CPU), and DirectML on Windows on top.
+onnx = ["dep:ort", "dep:tokenizers"]
+directml = ["onnx", "ort/directml"]
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.2.17"
+httparse = "1.10"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2.12.1", default-features = false, features = ["json", "tls"] }
+url = "2.5.9"
+ort = { version = "=2.0.0-rc.13", optional = true, default-features = false, features = ["std", "download-binaries", "tls-rustls", "copy-dylibs", "api-27"] }
+tokenizers = { version = "0.22.2", optional = true, default-features = false, features = ["onig"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+
+[dev-dependencies]
+tempfile = "3.23.0"

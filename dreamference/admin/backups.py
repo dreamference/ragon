@@ -217,7 +217,8 @@ class AdminBackups:
             *,
             verb: str = "",
         ) -> tuple[dict[str, object] | None, str | None]:
-            from dreamference.accounts.accounts_jwt import KEY_FILE, AccountsJwt
+            from dreamference.accounts.accounts_envelope_jwt import AccountsEnvelopeJwt
+            from dreamference.accounts.accounts_jwt import KEY_FILE
             from dreamference.node.node_admin_hop import (
                 ADMIN_ACTION,
                 ADMIN_JOB,
@@ -254,7 +255,7 @@ class AdminBackups:
             if request_key is not None:
                 claims["rk"] = request_key
             envelope: dict[str, object] = {
-                "token": AccountsJwt(signing_key, issuer="").sign(claims),
+                "token": AccountsEnvelopeJwt.open(signing_key.parent, "").sign(claims),
                 "action": action,
                 "inputs": payload,
                 "admin": {"id": admin["id"], "username": admin["username"]},

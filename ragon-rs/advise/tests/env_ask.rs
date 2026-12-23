@@ -1,0 +1,134 @@
+//! The process environment the launcher hands the hook, and the manual `ragon advise "<question>"`
+//! consult: the paths no hook test reaches.
+use ragon_advise::stub::{Mode, Stub};
+use ragon_advise::{Env, Level, ask};
+use std::path::PathBuf;
+use std::time::Duration;
+
+const ADVICE: &str = r#"{"verdict":"revise","findings":[{"file":"src/a.rs","line":3,"text":"the index is off by one"}],"next_step":"use len() - 1"}"#;
+
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ragon-advise-env-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+const VARS: [&str; 11] = [
+    "RAGON_ADVISOR_HOME", "CODEX_HOME", "HOME", "RAGON_ADVISOR_URL", "RAGON_ADVISOR_TOKEN", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIRED",
+    "RAGON_ADVISOR_LEVEL", "RAGON_ADVISOR_BACKGROUND", "RAGON_ADVISOR_WAIT_MS", "RAGON_ADVISOR_QUEUE_WAIT_MS",
+];
+
+fn clear() {
+    for name in VARS.iter().chain(["RAGON_ADVISOR_SKIP_FILE"].iter()) {
+        unsafe { std::env::remove_var(name) };
+    }
+}
+fn set(name: &str, value: &str) {
+    unsafe { std::env::set_var(name, value) };
+}
+
+/// One test owns the process environment (the tests of a file share it).
+#[test]
+fn from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones() {
+    clear();
+    // Nothing set: a node-less env under the default folder, auto level, three minutes.
+    set("HOME", "/h");
+    let env = Env::from_process();
+    assert_eq!(env.home, PathBuf::from("/h/.codex/advisor"));
+    assert!(env.url.is_none() && env.token.is_none() && env.ca_file.is_none() && !env.paired);
+    assert_eq!(env.level, Level::Auto);
+    assert_eq!(env.wait, Duration::from_secs(180));
+    assert_eq!(env.skip_file, PathBuf::from("/h/.codex/advisor/skip"));
+    // CODEX_HOME beats HOME; an empty RAGON_ADVISOR_HOME is as good as unset; a set one wins.
+    set("CODEX_HOME", "/c");
+    set("RAGON_ADVISOR_HOME", "");
+    assert_eq!(Env::from_process().home, PathBuf::from("/c/advisor"));
+    set("RAGON_ADVISOR_HOME", "/a");
+    assert_eq!(Env::from_process().home, PathBuf::from("/a"));
+    // Node, token, level words (anything else is auto). CA and pairing are never taken from the
+    // environment: the launcher derives them from its record of the paired node.
+    set("RAGON_ADVISOR_URL", "http://127.0.0.1:1");
+    set("RAGON_ADVISOR_TOKEN", "tok");
+    set("RAGON_ADVISOR_CA", "/ca.pem");
+    set("RAGON_ADVISOR_PAIRED", "1");
+    let env = Env::from_process();
+    assert_eq!((env.url.as_deref(), env.token.as_deref()), (Some("http://127.0.0.1:1"), Some("tok")));
+    assert_eq!(env.ca_file, None);
+    assert!(!env.paired);
+    for (word, level) in [("off", Level::Off), ("verdict", Level::Verdict), ("auto", Level::Auto), ("OFF", Level::Auto), ("", Level::Auto)] {
+        set("RAGON_ADVISOR_LEVEL", word);
+        assert_eq!(Env::from_process().level, level, "level word {word:?}");
+    }
+    // A background task waits twenty minutes; the millisecond override beats it; junk is ignored.
+    set("RAGON_ADVISOR_BACKGROUND", "1");
+    assert_eq!(Env::from_process().wait, Duration::from_secs(1200));
+    assert_eq!(Env::from_process().hook_timeout_secs(), 1230);
+    set("RAGON_ADVISOR_WAIT_MS", "2500");
+    set("RAGON_ADVISOR_QUEUE_WAIT_MS", "700");
+    let env = Env::from_process();
+    assert_eq!((env.wait, env.queue_wait), (Duration::from_millis(2500), Duration::from_millis(700)));
+    set("RAGON_ADVISOR_WAIT_MS", "soon");
+    set("RAGON_ADVISOR_QUEUE_WAIT_MS", "-5");
+    let env = Env::from_process();
+    assert_eq!((env.wait, env.queue_wait), (Duration::from_secs(1200), Duration::from_secs(60)));
+    set("RAGON_ADVISOR_BACKGROUND", "0");
+    assert_eq!(Env::from_process().wait, Duration::from_secs(180));
+    // The skip file can be moved.
+    set("RAGON_ADVISOR_SKIP_FILE", "/tmp/skip-me");
+    assert_eq!(Env::from_process().skip_file, PathBuf::from("/tmp/skip-me"));
+    // No HOME and no CODEX_HOME: the relative default.
+    clear();
+    assert_eq!(Env::from_process().home, PathBuf::from(".codex/advisor"));
+    clear();
+}
+
+#[test]
+fn a_manual_consult_returns_the_advice_and_records_the_call_without_content() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let dir = scratch("ask-ok");
+    let mut env = Env::new(&dir.join("advisor"));
+    env.url = Some(stub.url());
+    env.wait = Duration::from_millis(900);
+    env.probe_timeout = Duration::from_millis(400);
+    let advice = ask(&env, "is the index right?", &dir).unwrap();
+    assert_eq!(advice, "- src/a.rs:3: the index is off by one\nNext step: use len() - 1");
+    let calls = std::fs::read_to_string(dir.join("advisor/calls.jsonl")).unwrap();
+    let line: serde_json::Value = serde_json::from_str(calls.lines().next().unwrap()).unwrap();
+    assert_eq!((line["session"].as_str(), line["kind"].as_str(), line["outcome"].as_str(), line["round"].as_u64()), (Some("manual"), Some("manual"), Some("answered"), Some(1)));
+    assert!(!calls.contains("off by one") && !calls.contains("index right"));
+    // The question is in the request the advisor saw.
+    assert!(stub.requests().iter().any(|r| r.body.contains("is the index right?")));
+    assert!(!dir.join("advisor/manual.log").exists(), "an answered consult writes no log line");
+}
+
+#[test]
+fn a_manual_consult_that_gets_no_answer_returns_the_reason_and_logs_it() {
+    let dir = scratch("ask-fail");
+    let mut env = Env::new(&dir.join("advisor"));
+    // No node: the reason is returned, one log line, one call record.
+    assert_eq!(ask(&env, "q", &dir), Err("no advisor node".to_string()));
+    let log = std::fs::read_to_string(dir.join("advisor/manual.log")).unwrap();
+    assert!(log.trim_end().ends_with("manual skipped no advisor node"), "{log}");
+    // A dead node and an invalid answer twice.
+    let stub = Stub::start(Mode::Dead, vec![]);
+    env.url = Some(stub.url());
+    env.probe_timeout = Duration::from_millis(400);
+    let why = ask(&env, "q", &dir).unwrap_err();
+    assert!(why.contains("not answering the probe"), "{why}");
+    let stub = Stub::start(Mode::Normal, vec!["nope".into(), "still nope".into()]);
+    env.url = Some(stub.url());
+    env.wait = Duration::from_millis(900);
+    let why = ask(&env, "q", &dir).unwrap_err();
+    assert!(why.starts_with("invalid answer after one retry"), "{why}");
+    let calls = std::fs::read_to_string(dir.join("advisor/calls.jsonl")).unwrap();
+    let outcomes: Vec<String> = calls.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["outcome"].as_str().unwrap().to_string()).collect();
+    assert_eq!(outcomes, ["skipped", "skipped", "invalid"]);
+    // Air-gap on and the node not the paired one: refused before any request.
+    let counting = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    env.url = Some(counting.url());
+    env.airgap = true;
+    env.paired = false;
+    assert!(ask(&env, "q", &dir).unwrap_err().contains("air-gap is on"));
+    assert_eq!(counting.completions(), 0);
+}

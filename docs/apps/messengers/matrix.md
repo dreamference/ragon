@@ -10,6 +10,12 @@ is a prerequisite:
    Your phone then gets a real certificate.
 3. Install Tailscale on your phone and sign in to the same tailnet.
 
+On a node with remote access set up (`ragon-admin remote setup`, see [Away from home](../../nodes/remote.md)),
+a new homeserver is named for the node's remote-access overlay name and reached through the overlay, on
+port 8448, so Tailscale is not needed. `ragon-admin matrix start --network tailscale` keeps Tailscale
+instead, and `--network overlay` asks for the overlay. An existing homeserver stays on its network until
+`ragon-admin matrix remove --yes`. The rest of this page describes the Tailscale setup.
+
 Then, on the node:
 
 ```bash

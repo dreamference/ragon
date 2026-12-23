@@ -33,7 +33,7 @@ FIRST_ENTRY_STATE: Final[str] = "to check"
 
 
 def test_readme_definition():
-    """The README's first paragraph is the D3 definition sentence."""
+    """The README's first paragraph is D3, which names every node platform."""
     lines = README.read_text(encoding="utf-8").splitlines()
     # The first paragraph is the first non-blank, non-markup line.
     first_para = next(

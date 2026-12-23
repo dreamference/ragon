@@ -59,7 +59,28 @@ describe("T15 usage", () => {
     const html = render(h(UsagePage, { transport: mockPrimary(), node: "n1", today: "2026-12-03" }));
     expect(html).toContain("Counts only");
     for (const g of ["User", "Group", "Day"]) expect(html).toContain(`>${g}</option>`);
-    expect(html).toMatch(/<button disabled="">Export CSV<\/button>/);
+    expect(html).toMatch(/<button[^>]* disabled="">Export CSV<\/button>/);
     expect(render(h(UsageTable, { rows: [] }))).toContain("No usage in this period.");
   });
+});
+
+it("renders Usage through the primary catalogue and reads a typed count response", async () => {
+  const { AdminPage } = await import("../../AdminShell");
+  const { connectAdmin } = await import("../../production");
+  const transport = await connectAdmin(async msg => {
+    if (msg.type === "admin/nodes") return { status: 200, body: { primary: "p", nodes: [{ id: "p", name: "Primary" }, { id: "m", name: "Member" }] } };
+    if (msg.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.usage": { risk: "read" } } } };
+    expect(msg.node).toBe("p");
+    return { status: 200, body: { ok: true, result: { fields: JSON.parse(report) } } };
+  }, true);
+  const page = render(h(AdminPage, { area: "usage", node: transport.nodes[1], session: { signedIn: true, role: "admin", accounts: true,
+    local: false, reachable: true, user: "sample", apiKey: false }, transport, openJob() {} }));
+  expect(page).toContain("<h1>Fleet usage</h1>");
+  expect(page).toContain("Show usage");
+  const accountsOff = render(h(AdminPage, { area: "usage", node: transport.nodes[0],
+    session: { signedIn: false, role: null, accounts: false, local: true, reachable: true, user: null, apiKey: false },
+    transport, openJob() {} }));
+  expect(accountsOff).not.toContain("<button");
+  expect(accountsOff).not.toContain("Show command");
+  expect(await loadUsage(transport, transport.primary, { from: "2026-12-01", to: "2026-12-02", by: "group" })).toEqual(parseReport(report));
 });

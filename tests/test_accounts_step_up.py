@@ -5,9 +5,11 @@ rules of the A14 review follow-ups 1 and 5.
 """
 
 import json
+import secrets
 import urllib.parse
 
 import pytest
+from test_accounts_store import blank_password, empty_password_account
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.accounts.accounts_step_up import LOCK_S
@@ -108,7 +110,7 @@ def test_a_success_clears_the_count(oauth, admin):
 def test_an_account_with_no_password_proves_nothing_even_when_empty_is_typed(oauth, store, admin):
     me = {"authorization": f"Bearer {admin}"}
     assert oauth.handle("GET", "/ragon/v1/users/me", me, b"")[2]["has_password"] is True
-    store.set_password("t-admin", "")  # a session opened earlier outlives the change
+    blank_password(store, "t-admin")  # a session opened earlier outlives the change
     assert oauth.handle("GET", "/ragon/v1/users/me", me, b"")[2]["has_password"] is False
     for typed in ("", "x", ADMIN_PW):
         status, body = step(oauth, admin, typed)
@@ -123,12 +125,28 @@ def test_only_a_signed_in_admin_session_may_ask(oauth, store, admin):
     assert step(oauth, "garbage", ADMIN_PW)[0] == 401
 
 
-def test_sign_in_keeps_accepting_an_empty_password_for_every_client(oauth, store):
-    store.create_user("t-first", "")  # the first account is the admin
-    store.create_user("t-plain", "")
+def test_an_empty_password_account_must_set_a_new_one_on_every_client(oauth, store):
+    empty_password_account(store, "t-first")  # the first account is the admin
+    empty_password_account(store, "t-plain")
     for name in ("t-first", "t-plain"):
         for client in ("ragon", "ragon-web"):
-            assert token_for(oauth, name, "", client=client)[0] == 200
+            status, answer = token_for(oauth, name, "", client=client)
+            assert (status, answer["error"]) == (400, "password_change_required")
+    chosen = secrets.token_urlsafe(18)
+    assert token_for(oauth, "t-first", chosen, client="ragon")[0] == 400
+    body = urllib.parse.urlencode(
+        {
+            "grant_type": "password",
+            "username": "t-first",
+            "password": "",
+            "client_id": "ragon-web",
+            "new_password": chosen,
+        }
+    ).encode()
+    headers = {"content-type": "application/x-www-form-urlencoded"}
+    assert oauth.handle("POST", "/oauth/token", headers, body)[0] == 200
+    assert token_for(oauth, "t-first", chosen, client="ragon")[0] == 200
+    assert token_for(oauth, "t-first", "", client="ragon")[0] == 400
 
 
 @pytest.mark.parametrize("client", ["Ragon-Web", " ragon-web", "RAGON-WEB ", "ragon-web\t"])
@@ -140,7 +158,7 @@ def test_a_lookalike_of_the_reserved_client_is_refused_everywhere(oauth, admin, 
         assert status == 400 and answer["error"] == "unauthorized_client"
 
 
-def test_the_first_account_made_with_an_empty_password_gets_its_session_on_ragon_web(oauth):
+def test_the_first_account_cannot_be_made_with_an_empty_password(oauth):
     fields = {
         "grant_type": "password",
         "username": "t-first",
@@ -150,4 +168,6 @@ def test_the_first_account_made_with_an_empty_password_gets_its_session_on_ragon
     }
     body = urllib.parse.urlencode(fields).encode()
     headers = {"content-type": "application/x-www-form-urlencoded", "x-ragon-local": "1"}
-    assert oauth.handle("POST", "/oauth/token", headers, body)[0] == 200
+    status, _, answer = oauth.handle("POST", "/oauth/token", headers, body)
+    assert (status, answer["error"]) == (400, "invalid_request")
+    assert "empty" in answer["error_description"]

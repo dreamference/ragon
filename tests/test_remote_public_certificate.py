@@ -35,7 +35,7 @@ def _token(text="cf-secret-token\n"):
 
     path = Path(module.CLOUDFLARE_TOKEN_FILE).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(0o600)
     return path
 
@@ -303,8 +303,15 @@ def test_lego_is_kept_private_and_executable_for_its_owner_only(monkeypatch):
     _pin(monkeypatch, _archive(("lego", b"#!/bin/sh\n")))
     binary = RemotePublicCertificate.lego()
     assert binary is not None and binary.read_bytes() == b"#!/bin/sh\n"
-    assert stat.S_IMODE(binary.stat().st_mode) == 0o700
-    assert stat.S_IMODE(binary.parent.stat().st_mode) == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(binary) and is_private_path(binary.parent)
+    else:
+        assert stat.S_IMODE(binary.stat().st_mode) == 0o700
+        assert stat.S_IMODE(binary.parent.stat().st_mode) == 0o700
     monkeypatch.setattr(
         RemotePublicCertificate, "_download", classmethod(lambda cls, url: pytest.fail("again"))
     )
@@ -318,7 +325,7 @@ def _write_account(text, staging=False):
     host = "acme-staging-v02.api.letsencrypt.org" if staging else "acme-v02.api.letsencrypt.org"
     folder = RemotePublicCertificate.folder(staging) / "accounts" / host / module.ACCOUNT_ID
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "account.json").write_text(text)
+    (folder / "account.json").write_text(text, encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -401,7 +408,7 @@ def test_a_lego_run_that_fails_or_leaves_no_certificate_is_false(monkeypatch):
     _commands(monkeypatch)
     assert RemotePublicCertificate.obtain(BOX) is False, "exit 0 but no file"
     RemotePublicCertificate.files(BOX)[0].parent.mkdir(parents=True)
-    RemotePublicCertificate.files(BOX)[0].write_text("crt")
+    RemotePublicCertificate.files(BOX)[0].write_text("crt", encoding="utf-8")
     assert RemotePublicCertificate.obtain(BOX) is True
 
 
@@ -520,7 +527,14 @@ def test_the_served_key_is_written_private_and_nothing_restarts_when_the_contain
     assert RemotePublicCertificate.serve(BOX, "crt", "key") is True
     crt, key = RemotePublicCertificate.served_files()
     assert (crt.read_text(), key.read_text()) == ("crt", "key")
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(key)
+    else:
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
 
 
 def test_a_restart_docker_refuses_is_a_failed_serve(monkeypatch):
@@ -557,7 +571,7 @@ def test_a_serve_that_never_shows_the_new_leaf_is_false_after_the_wait(monkeypat
 def test_the_served_certificate_is_due_when_it_differs_from_legos(monkeypatch):
     crt = RemotePublicCertificate.files(BOX)[0]
     crt.parent.mkdir(parents=True)
-    crt.write_text(ssl.DER_cert_to_PEM_cert(b"one"))
+    crt.write_text(ssl.DER_cert_to_PEM_cert(b"one"), encoding="utf-8")
     assert RemotePublicCertificate.due(BOX) is True, "nothing served yet"
     RemoteSettings.write_private("server/tls.crt", ssl.DER_cert_to_PEM_cert(b"one"))
     assert RemotePublicCertificate.due(BOX) is False
@@ -606,8 +620,8 @@ def test_the_timers_state_is_systemds_word_or_unknown(monkeypatch):
 def test_remote_public_certificate_install_serves_what_lego_left_on_disk(monkeypatch, tmp_path):
     certificate = tmp_path / "box.crt"
     key = tmp_path / "box.key"
-    certificate.write_text("CERT-PEM")
-    key.write_text("KEY-PEM")
+    certificate.write_text("CERT-PEM", encoding="utf-8")
+    key.write_text("KEY-PEM", encoding="utf-8")
     served = []
     monkeypatch.setattr(
         RemotePublicCertificate, "files", classmethod(lambda cls, name: (certificate, key))

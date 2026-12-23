@@ -111,8 +111,10 @@ def test_pairing_over_a_session_pins_the_host_key_authorises_the_key_and_saves_t
         "user": "owner",
         "ssh_port": 22,
     }
-    assert json.loads(NodePairing.record_path(NODE).read_text()) == record
-    assert f"ragon-node-{NODE} ssh-ed25519 AAAAone" in NodePairing.known_hosts().read_text()
+    assert json.loads(NodePairing.record_path(NODE).read_text(encoding="utf-8")) == record
+    assert f"ragon-node-{NODE} ssh-ed25519 AAAAone" in NodePairing.known_hosts().read_text(
+        encoding="utf-8"
+    )
     command, key = session.commands[-1]
     assert command.endswith("node authorize") and key == "ssh-ed25519 AAAAsender ragon-node\n"
 
@@ -189,7 +191,9 @@ def test_authorising_asks_a_windows_node_again_by_its_own_command_only(
     assert NodePairing.authorize_on_node(record, "ssh-ed25519 AAAA", NodePairing.key_path()) is (
         asked == 2
     )
-    assert len(calls) == asked
+    # `uname -s` (answered empty: not a Mac) is the one question a missing ragon-admin adds.
+    authorizing = [c for c in calls if c != "uname -s"]
+    assert len(authorizing) == asked
     assert calls[0].startswith("$HOME/") and (asked == 1 or calls[1] == "ragon node authorize")
 
 
@@ -317,7 +321,7 @@ def test_pairing_through_a_browse_offers_the_key_ssh_config_gives_the_name_typed
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: calls.append(argv) or answer(0))
     assert NodePairing.add("spark-1")
-    assert calls[0][calls[0].index("-i") + 1] == "/keys/spark"
+    assert calls[0][calls[0].index("-i") + 1] == str(Path("/keys/spark"))
     assert "owner@192.0.2.7" in calls[0]
 
 
@@ -344,7 +348,7 @@ def test_pairing_stops_when_ssh_keygen_cannot_make_the_key(monkeypatch, capsys):
 def test_a_half_written_key_pair_is_replaced_and_a_failing_ssh_keygen_is_reported(monkeypatch):
     key = NodePairing.key_path()
     key.parent.mkdir(parents=True)
-    key.write_text("private, without its public half")
+    key.write_text("private, without its public half", encoding="utf-8")
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: calls.append(argv) or answer(1))
     assert NodePairing.ensure_key() is None
@@ -388,7 +392,7 @@ def test_ssh_config_that_times_out_gives_no_user_and_the_default_key(monkeypatch
 
     monkeypatch.setattr(subprocess, "run", slow)
     user, identity = NodePairing.ssh_config("spark-1")
-    assert user is None and str(identity).endswith(".ssh/id_ed25519")
+    assert user is None and identity.as_posix().endswith(".ssh/id_ed25519")
 
 
 def test_authorising_on_the_node_fails_cleanly_when_ssh_cannot_start(monkeypatch):
@@ -408,14 +412,25 @@ def test_a_request_to_a_node_that_is_not_on_the_network_answers_255_with_the_rea
     assert result.returncode == 255 and "spark-1 is not on the network" in result.stderr
 
 
+def test_full_node_id_only_selects_its_own_pairing():
+    other = "22222222-2222-4222-8222-222222222222"
+    NodePairing._save({"node": other, "name": NODE})
+    assert NodePairing.find(NODE, browse=False) is None
+    reviewed = {"node": NODE, "name": "renamed"}
+    NodePairing._save(reviewed)
+    assert NodePairing.find(NODE, browse=False) == reviewed
+
+
 def test_a_corrupt_or_incomplete_node_record_is_skipped(tmp_path):
     folder = NodePairing.nodes_dir()
     folder.mkdir(parents=True)
-    (folder / "broken.json").write_text("{not json")
-    (folder / "partial.json").write_text(json.dumps({"node": "x"}))
-    (folder / "escaped.json").write_text(json.dumps({"node": "../../x", "address": "192.0.2.9"}))
+    (folder / "broken.json").write_text("{not json", encoding="utf-8")
+    (folder / "partial.json").write_text(json.dumps({"node": "x"}), encoding="utf-8")
+    (folder / "escaped.json").write_text(
+        json.dumps({"node": "../../x", "address": "192.0.2.9"}), encoding="utf-8"
+    )
     (folder / f"{NODE}.json").write_text(
-        json.dumps({"node": NODE, "address": "192.0.2.7", "name": "spark-1"})
+        json.dumps({"node": NODE, "address": "192.0.2.7", "name": "spark-1"}), encoding="utf-8"
     )
     assert [record["node"] for record in NodePairing.paired()] == [NODE]
 
@@ -469,7 +484,7 @@ def test_unpairing_through_the_forced_command_removes_only_the_connecting_keys_l
     NodeIdentity.ensure()
     assert NodeServe.authorize(first) and NodeServe.authorize(second)
     assert NodeServe.serve("unpair", key_tag=NodeServe.key_tag(first)) == 0
-    lines = NodeServe.authorized_keys().read_text()
+    lines = NodeServe.authorized_keys().read_text(encoding="utf-8")
     assert "AAAAfirst" not in lines and "AAAAsecond" in lines
     assert "unpaired" in capsys.readouterr().out
 
@@ -477,9 +492,9 @@ def test_unpairing_through_the_forced_command_removes_only_the_connecting_keys_l
 @pytest.mark.parametrize("tag", [None, "", "not-a-tag", "0123456789abcdef --key x"])
 def test_unpairing_without_the_connecting_keys_tag_removes_nothing(tag, capsys):
     assert NodeServe.authorize("ssh-ed25519 AAAAfirst a")
-    before = NodeServe.authorized_keys().read_text()
+    before = NodeServe.authorized_keys().read_text(encoding="utf-8")
     assert NodeServe.serve("unpair", key_tag=tag) == 1
-    assert NodeServe.authorized_keys().read_text() == before
+    assert NodeServe.authorized_keys().read_text(encoding="utf-8") == before
     assert "no such key" in capsys.readouterr().out
 
 
@@ -487,9 +502,9 @@ def test_a_users_own_line_naming_the_same_tag_is_never_removed():
     tag = NodeServe.key_tag("ssh-ed25519 AAAAfirst a")
     path = NodeServe.authorized_keys()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"ssh-ed25519 AAAAown my laptop --key {tag}\n")
+    path.write_text(f"ssh-ed25519 AAAAown my laptop --key {tag}\n", encoding="utf-8")
     assert not NodeServe.unauthorize(tag)
-    assert "AAAAown" in path.read_text()
+    assert "AAAAown" in path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("key", ["", "ssh-ed25519", "not a key at all"])
@@ -623,7 +638,7 @@ def test_model_probe_uses_overlay_peer_map_and_advertised_numeric_lan(monkeypatc
     record = {"node": NODE, "name": "paired", "overlay_name": name}
     path = NodePairing.record_path(NODE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record))
+    path.write_text(json.dumps(record), encoding="utf-8")
     before = path.read_bytes()
     commands = []
 
@@ -676,7 +691,7 @@ def test_model_probe_refuses_public_overlay_results_and_fixed_dns(monkeypatch):
     for record in (first, second):
         path = NodePairing.record_path(record["node"])
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record))
+        path.write_text(json.dumps(record), encoding="utf-8")
 
     def no_dns(*args, **kwargs):
         pytest.fail("the monitor should never use system DNS")
@@ -693,31 +708,31 @@ def test_a_record_with_an_ip_is_resolved_by_id_and_rewritten_without_the_address
     monkeypatch.setenv("HOME", str(tmp_path))
     record = {"node": NODE, "name": "spark-1", "address": "192.0.2.7", "user": "owner"}
     NodePairing.nodes_dir().mkdir(parents=True)
-    NodePairing.record_path(NODE).write_text(json.dumps(record))
+    NodePairing.record_path(NODE).write_text(json.dumps(record), encoding="utf-8")
     _browse_shows(monkeypatch, {"node": NODE, "name": "spark-1", "address": "192.0.2.99"})
     assert NodePairing.resolve(record) == "192.0.2.99"
-    assert "address" not in json.loads(NodePairing.record_path(NODE).read_text())
+    assert "address" not in json.loads(NodePairing.record_path(NODE).read_text(encoding="utf-8"))
 
 
 def test_a_renamed_node_stays_paired_and_the_record_takes_its_new_name(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     NodePairing.nodes_dir().mkdir(parents=True)
     NodePairing.record_path(NODE).write_text(
-        json.dumps({"node": NODE, "name": "old-name", "user": "owner"})
+        json.dumps({"node": NODE, "name": "old-name", "user": "owner"}), encoding="utf-8"
     )
     _browse_shows(monkeypatch, {"node": NODE, "name": "new-name", "address": "192.0.2.5"})
     record = NodePairing.find("old-name")
     assert record is not None
     command = NodePairing.ssh_command(record, "info")
     assert "owner@192.0.2.5" in command
-    saved = json.loads(NodePairing.record_path(NODE).read_text())
+    saved = json.loads(NodePairing.record_path(NODE).read_text(encoding="utf-8"))
     assert saved["name"] == "new-name" and "address" not in saved
 
 
 def test_a_record_written_by_add_carries_no_address(advertised, pairing):
     pairing["info"] = answer(0, json.dumps({"node": NODE}))
     assert NodePairing.add("spark-1", user="owner")
-    saved = json.loads(NodePairing.record_path(NODE).read_text())
+    saved = json.loads(NodePairing.record_path(NODE).read_text(encoding="utf-8"))
     assert "address" not in saved and saved["node"] == NODE and saved["name"] == "spark-1"
 
 
@@ -728,10 +743,10 @@ def test_existing_paired_info_binds_the_gate_leaf_and_refuses_unattested_replies
     NodePairing._save(record)
     alias = NodePairing.host_alias(NODE)
     key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    NodePairing.known_hosts().write_text(f"{alias} {key}\n")
+    NodePairing.known_hosts().write_text(f"{alias} {key}\n", encoding="utf-8")
     identity = NodePairing.key_path()
     identity.parent.mkdir(exist_ok=True)
-    identity.write_text("test identity")
+    identity.write_text("test identity", encoding="utf-8")
     monkeypatch.setattr(NodePairing, "resolve", lambda _: "paired.invalid")
     target = NodePairing.nodes_dir() / "model-probe" / f"{NODE}.json"
     doc = {"node": NODE, "model_probe_leaf": "public leaf fixture", "model_port": 8123}
@@ -753,13 +768,13 @@ def test_existing_paired_info_binds_the_gate_leaf_and_refuses_unattested_replies
             assert "IdentityAgent=none" in argv and f"HostKeyAlias={alias}" in argv
             assert argv[-3] == "--"
             snapshot = next(a for a in argv if a.startswith('UserKnownHostsFile="')).split('"')[1]
-            assert Path(snapshot).read_text() == f"{alias} {key}\n"
+            assert Path(snapshot).read_text(encoding="utf-8") == f"{alias} {key}\n"
             strict_calls.append(1)
         return reply
 
     monkeypatch.setattr(subprocess, "run", synthetic_peer)
     assert NodePairing.run(record, "info") == reply
-    proof = json.loads(target.read_text())
+    proof = json.loads(target.read_text(encoding="utf-8"))
     assert (proof["node"], proof["port"], proof["leaf"], proof["keys"]) == (
         NODE,
         8123,
@@ -774,7 +789,7 @@ def test_existing_paired_info_binds_the_gate_leaf_and_refuses_unattested_replies
         answer(0, "malformed"),
         answer(1, json.dumps(doc)),
     ):
-        target.write_text(json.dumps(proof))
+        target.write_text(json.dumps(proof), encoding="utf-8")
         assert NodePairing.run(record, "info") == reply
         assert not target.exists()
     # Ordinary info still works with a different transport, but its output cannot seed a pin.
@@ -783,7 +798,7 @@ def test_existing_paired_info_binds_the_gate_leaf_and_refuses_unattested_replies
     assert NodePairing.run(record, "info") == reply
     assert not target.exists()
     direct_config = True
-    NodePairing.known_hosts().write_text(f"* {key}\n")
+    NodePairing.known_hosts().write_text(f"* {key}\n", encoding="utf-8")
     assert NodePairing.run(record, "info") == reply
     assert not target.exists()
     assert len(strict_calls) == 5
@@ -804,7 +819,7 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
 
     identity = NodePairing.key_path()
     identity.parent.mkdir(parents=True, exist_ok=True)
-    identity.write_text("test identity")
+    identity.write_text("test identity", encoding="utf-8")
     NodePairing.nodes_dir().mkdir(parents=True, exist_ok=True)
 
     specs = [
@@ -855,7 +870,8 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
         ),
     ]
     NodePairing.known_hosts().write_text(
-        "".join(f"{NodePairing.host_alias(node_id)} {key}\n" for node_id, _, _ in specs)
+        "".join(f"{NodePairing.host_alias(node_id)} {key}\n" for node_id, _, _ in specs),
+        encoding="utf-8",
     )
     run = subprocess.run
     current_port = {}
@@ -920,12 +936,61 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
     assert NodePairing.model_probe_addresses(["fixed-lan"]) == {
         "fixed-lan": [f"{lan_fixed}:{DEFAULT_MODEL_PORT}"]
     }
-    NodePairing.known_hosts().write_text(f"{NodePairing.host_alias('fixed-overlay')} {key}\n")
+    NodePairing.known_hosts().write_text(
+        f"{NodePairing.host_alias('fixed-overlay')} {key}\n", encoding="utf-8"
+    )
     assert NodePairing.model_probe_addresses(["overlay-only"]) == {
         "overlay-only": [f"{overlay_only}:{DEFAULT_MODEL_PORT}"]
     }
     identity.unlink()
-    identity.write_text("rotated identity")
+    identity.write_text("rotated identity", encoding="utf-8")
     assert NodePairing.model_probe_addresses(["fixed-overlay"]) == {
         "fixed-overlay": [f"{overlay_fixed}:{DEFAULT_MODEL_PORT}"]
     }
+
+
+class MacSession(Session):
+    """A Mac node: zsh says no such file for ragon-admin; the launcher answers `node id`."""
+
+    def __init__(self, uname="Darwin\n"):
+        super().__init__(answer(0, f"{NODE}\nmac-1\nmac-1\n"))
+        self.uname = uname
+
+    def run(self, command, input_text=None):
+        self.commands.append((command, input_text))
+        if command.startswith("$HOME/.local/share/dreamference/venv/bin/ragon-admin"):
+            return answer(127, "", "zsh: no such file or directory: /Users/o/ragon-admin")
+        if command == "uname -s":
+            return answer(0, self.uname)
+        return self.id_answer if command.endswith("hostname") else self.authorize
+
+
+def test_a_mac_node_without_ragon_admin_is_paired_through_the_launcher(pairing):
+    session = MacSession()
+    record = NodePairing.pair_over_session(session)
+    assert record is not None and record["name"] == "mac-1"
+    asked = [c for c, _ in session.commands]
+    assert "$HOME/.local/bin/ragon node id && hostname" in asked
+    assert asked[-1] == "$HOME/.local/bin/ragon node authorize"
+
+
+def test_a_linux_node_without_ragon_admin_is_not_asked_for_the_launcher(pairing, capsys):
+    session = MacSession(uname="Linux\n")
+    assert NodePairing.pair_over_session(session) is None
+    assert not any(".local/bin/ragon " in c for c, _ in session.commands)
+    assert "did not report a node id" in capsys.readouterr().out
+
+
+def test_authorising_a_mac_node_asks_its_launcher_when_it_says_darwin(monkeypatch):
+    calls = []
+
+    def ssh(argv, **_):
+        calls.append(argv[-1])
+        if argv[-1].startswith("$HOME/.local/bin/ragon-admin"):
+            return answer(127, "", "zsh: no such file or directory: ragon-admin")
+        return answer(0, "Darwin\n")
+
+    monkeypatch.setattr(subprocess, "run", ssh)
+    record = {"node": NODE, "address": "192.0.2.7", "user": "owner"}
+    assert NodePairing.authorize_on_node(record, "ssh-ed25519 AAAA", NodePairing.key_path()) is True
+    assert calls[-1] == "$HOME/.local/bin/ragon node authorize"

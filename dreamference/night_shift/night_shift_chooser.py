@@ -15,11 +15,16 @@ best-of-3 33/44 and 33.0/44 against single runs of 29-31; version 2 (32.33/44) w
 3. **The pick** is the candidate with the most points (`chosen` lists every one tied at the top).
 """
 
+import ipaddress
 import json
+import os
 import random
 import re
+import ssl
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any, Final
 
 from dreamference.night_shift.chooser_candidate import ChooserCandidate
@@ -39,6 +44,9 @@ SIDE_A: Final[str] = "A"
 SIDE_B: Final[str] = "B"
 # The key the judge's model id is kept under once `/models` has named it.
 MODEL_ID_KEY: Final[str] = "id"
+HTTP_SCHEME: Final[str] = "http"
+HTTPS_SCHEME: Final[str] = "https"
+LOCALHOST: Final[str] = "localhost"
 
 # The judge's sampling, as measured: Qwen3.8's recommended settings and room for its thinking.
 JUDGE_MAX_TOKENS: Final[int] = 16384
@@ -264,6 +272,50 @@ class NightShiftChooser:
             "chosen": sorted(i for i, p in points.items() if p == top),
         }
 
+    @staticmethod
+    def gate_credential() -> str | None:
+        """The bearer the Model Gate wants of an unattended caller (AUTH §13), if there is one.
+
+        `RAGON_API_KEY` wins; else the node's service key file. None on a node without accounts.
+        """
+        key = os.environ.get("RAGON_API_KEY", "").strip()
+        if key:
+            return key
+        try:
+            from dreamference.node.service_key import ServiceKey
+        except ImportError:  # the standalone chooser test ships without the package
+            return None
+        return ServiceKey.read()
+
+    @staticmethod
+    def can_send_bearer(server: str) -> bool:
+        """Permit credentials over TLS or cleartext to a literal loopback address or localhost."""
+        try:
+            url = urllib.parse.urlsplit(server)
+        except ValueError:
+            return False
+        if url.scheme == HTTPS_SCHEME:
+            return True
+        if url.scheme != HTTP_SCHEME or not url.hostname:
+            return False
+        if url.hostname == LOCALHOST:
+            return True
+        try:
+            return ipaddress.ip_address(url.hostname).is_loopback
+        except ValueError:
+            return False
+
+    @staticmethod
+    def gate_opener() -> urllib.request.OpenerDirector:
+        """An opener with no proxy that trusts the node's own CA for an https gate (AUTH §6)."""
+        context = ssl.create_default_context()
+        ca = Path("~/.local/share/dreamference/tls/ca.pem").expanduser()
+        if ca.is_file():
+            context.load_verify_locations(cafile=str(ca))
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
+        )
+
     @classmethod
     def server_judge(
         cls,
@@ -290,14 +342,16 @@ class NightShiftChooser:
             Compare: (A, B) -> (rating of A, rating of B), or None.
         """
         base = server.rstrip("/").removesuffix("/v1") + "/v1"
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = cls.gate_opener()
+        credential = cls.gate_credential() if cls.can_send_bearer(base) else None
         model: dict[str, str] = {}
 
         def request(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
             data = None if payload is None else json.dumps(payload).encode()
-            req = urllib.request.Request(
-                base + path, data=data, headers={"Content-Type": "application/json"}
-            )
+            headers = {"Content-Type": "application/json"}
+            req = urllib.request.Request(base + path, data=data, headers=headers)
+            if credential:
+                req.add_unredirected_header("Authorization", f"Bearer {credential}")
             with opener.open(req, timeout=timeout) as response:
                 return json.loads(response.read())
 

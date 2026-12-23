@@ -136,13 +136,54 @@ export async function addTask(ragon: string, repo: unknown, task: unknown, test:
 const TIMER = path.join(".config", "systemd", "user", "ragon-night.timer");
 const WINDOW_MARKER = "# Night Shift window: ";
 
+/** The string value of `key = "value"` in a small TOML file, or null. */
+function tomlString(text: string, key: string): string | null {
+  const match = new RegExp(`^${key}\\s*=\\s*"([^"]*)"\\s*$`, "m").exec(text);
+  return match ? match[1] : null;
+}
+
 /**
- * Whether Night Shift runs by itself, and in which window: the timer `ragon-admin night enable`
- * installs (dreamference/night_shift/night_shift_scheduler.py), read from its unit file as the
- * launcher's `/night list` reads it. Nothing is run. Elsewhere than Linux there is no timer.
+ * The window of the `night-shift` automation `ragon-admin night enable` writes now
+ * (`$CODEX_HOME/automations/night-shift/automation.toml` with `ragon-automations/night-shift/ragon.toml`),
+ * as ragon-rs/src/night.rs `window_from_night_automation` reads it: `[active, window]`, or null.
  */
-export async function nightStatus(home: string, platform: NodeJS.Platform = process.platform): Promise<{ timer: "on" | "off" | "unsupported"; window: string | null }> {
+async function automationWindow(codexHome: string): Promise<{ active: boolean; window: string | null } | null> {
+  let automation: string;
+  let sidecar: string;
+  try {
+    automation = await fs.promises.readFile(path.join(codexHome, "automations", "night-shift", "automation.toml"), "utf8");
+    sidecar = await fs.promises.readFile(path.join(codexHome, "ragon-automations", "night-shift", "ragon.toml"), "utf8");
+  } catch {
+    return null;
+  }
+  if (tomlString(automation, "id") !== "night-shift" || tomlString(automation, "kind") !== "cron") return null;
+  if (tomlString(sidecar, "kind") !== "night" || tomlString(sidecar, "role") !== "window") return null;
+  const status = tomlString(automation, "status");
+  if (status !== "ACTIVE" && status !== "PAUSED") return null;
+  const rrule = tomlString(automation, "rrule") ?? "";
+  const hour = /BYHOUR=(\d{1,2})/i.exec(rrule);
+  const minute = /BYMINUTE=(\d{1,2})/i.exec(rrule);
+  const end = (tomlString(sidecar, "window_end") ?? "").trim();
+  const endOk = /^([01]\d|2[0-3]):[0-5]\d$/.test(end);
+  const startOk = hour && minute && Number(hour[1]) <= 23 && Number(minute[1]) <= 59;
+  const window = startOk && endOk ? `${hour[1].padStart(2, "0")}:${minute[1].padStart(2, "0")}-${end}` : null;
+  return { active: status === "ACTIVE", window };
+}
+
+/**
+ * Whether Night Shift runs by itself, and in which window: the `night-shift` automation
+ * `ragon-admin night enable` writes (dreamference/night_shift/night_shift_scheduler.py), else the
+ * older `ragon-night.timer` unit file a node not yet migrated still has, as the launcher's
+ * `/night list` reads them. Nothing is run. Elsewhere than Linux there is no timer.
+ */
+export async function nightStatus(
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+  codexHome: string = process.env.CODEX_HOME || path.join(home, ".ragon"),
+): Promise<{ timer: "on" | "off" | "unsupported"; window: string | null }> {
   if (platform !== "linux") return { timer: "unsupported", window: null };
+  const automation = await automationWindow(codexHome);
+  if (automation) return automation.active ? { timer: "on", window: automation.window } : { timer: "off", window: null };
   let unit: string;
   try {
     unit = await fs.promises.readFile(path.join(home, TIMER), "utf8");

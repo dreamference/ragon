@@ -1,0 +1,13 @@
+{
+  "about": "The SigLIP model the native image search ships in the release download (owner answer Q42) and loads from the node's model store (<RAGON_NODE_DIR>/models/siglip-base-patch16-224, Q33). Same weights as the Linux node's embedder (google/siglip-base-patch16-224, Apache-2.0), as the ONNX export of Xenova/siglip-base-patch16-224 (Apache-2.0), fp32 (no quantisation: the Q26 top-10 overlap bar).",
+  "name": "siglip-base-patch16-224",
+  "upstream": "google/siglip-base-patch16-224",
+  "licence": "Apache-2.0",
+  "source": "https://huggingface.co/Xenova/siglip-base-patch16-224",
+  "revision": "4649052661e53c7000355844105f8a1792088239",
+  "files": [
+    {"path": "onnx/text_model.onnx", "name": "text_model.onnx", "bytes": 441332132, "sha256": "3aa7fdbd20eaa8740cce17bf82913de641fcb632a768fed59f661cdcd0c32553"},
+    {"path": "onnx/vision_model.onnx", "name": "vision_model.onnx", "bytes": 371819850, "sha256": "f89d41bac7f4d4b87e010a467d93f98689d708916ed22f5a07f96fdfa26f475f"},
+    {"path": "tokenizer.json", "name": "tokenizer.json", "bytes": 2398744, "sha256": "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08"}
+  ]
+}

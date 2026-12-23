@@ -517,7 +517,11 @@ class SweBenchInstanceRun:
         self.container: str = self.container_name(store.name, self.instance_id)
         self.scratch: Path = store.directory / "scratch" / self.instance_id
         self.log_path: Path = store.log_path(self.instance_id)
-        self.user: str = f"{os.getuid()}:{os.getgid()}"
+        self.user: str = (
+            f"{os.getuid()}:{os.getgid()}"
+            if hasattr(os, "getuid") and hasattr(os, "getgid")
+            else ""
+        )
         self.session: str | None = None
         self.nudges_used = 0
         self.nudge_kinds: list[str] = []
@@ -1430,8 +1434,7 @@ class SweBenchInstanceRun:
             f"ragon.swe-bench.run={self.store.name}",
             "--network",
             swe_bench_settings.NETWORK_NAME,
-            "--user",
-            self.user,
+            *(["--user", self.user] if self.user else []),
             "--memory",
             self.settings.task_memory,
             "--memory-swap",

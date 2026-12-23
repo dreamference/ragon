@@ -742,9 +742,36 @@ best_of_run() {
     log "all done; reports in $D"
 }
 
+run_with_timeout() {
+    local limit="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$limit" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$limit" "$@"
+    else
+        python3 - "$limit" "$@" <<'EOF'
+import re, signal, subprocess, sys
+m = re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", sys.argv[1].strip())
+sec = float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)] if m else float(sys.argv[1])
+proc = subprocess.Popen(sys.argv[2:])
+try:
+    sys.exit(proc.wait(timeout=sec))
+except subprocess.TimeoutExpired:
+    proc.send_signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    sys.exit(124)
+EOF
+    fi
+}
+
 ask_evals_slot() {
     log "assistant evals: $ASK_EVALS_REPS repetition(s), at most $ASK_EVALS_LIMIT"
-    timeout "$ASK_EVALS_LIMIT" "$PY" "$WT/scripts/ask_evals/run.py" --reps "$(seq -s, 1 "$ASK_EVALS_REPS")" \
+    run_with_timeout "$ASK_EVALS_LIMIT" "$PY" "$WT/scripts/ask_evals/run.py" --reps "$(seq 1 "$ASK_EVALS_REPS" | paste -sd, -)" \
         --model-port "$ASK_EVALS_PORT" --ragon "$ASK_EVALS_RAGON" --out "$D/ask-evals.jsonl" \
         --runs "$HOME/.cache/dreamference/ask-evals/runs/$PREFIX" \
         --hold-gate "night $NIGHT, assistant evals" > "$D/ask-evals.txt" 2>&1
@@ -757,7 +784,7 @@ run() {
     cd "$WT" || exit 1
     rm -f "$D/failed"
     DISK_PAUSED=0
-    log "night $NIGHT from $(git -C "$WT" rev-parse --short HEAD), list $LIST ($(sha256sum "$LIST" | cut -c1-12)), arms [$ARMS], best of $BEST_OF, refine $REFINE, task limit ${TASK_TIMEOUT:-default}, image chunk $IMAGE_CHUNK${SHARD:+, shard $SHARD}${RAGON_PIN_SHA256:+, pinned ragon ${RAGON_PIN_SHA256:0:12}}"
+    log "night $NIGHT from $(git -C "$WT" rev-parse --short HEAD), list $LIST ($({ sha256sum "$LIST" 2>/dev/null || shasum -a 256 "$LIST"; } | cut -c1-12)), arms [$ARMS], best of $BEST_OF, refine $REFINE, task limit ${TASK_TIMEOUT:-default}, image chunk $IMAGE_CHUNK${SHARD:+, shard $SHARD}${RAGON_PIN_SHA256:+, pinned ragon ${RAGON_PIN_SHA256:0:12}}"
     [ "$ASK_EVALS" = 1 ] && ask_evals_slot
     if [ "$BEST_OF" -gt 1 ]; then
         best_of_run

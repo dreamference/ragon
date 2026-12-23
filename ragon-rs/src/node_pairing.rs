@@ -371,6 +371,9 @@ pub enum Served {
     Model(String, String),
     /// Inventory of verified files available for a model copy.
     ModelHave(String),
+    /// `model-sync-version <key>` (probe) and `model-sync-v2 <key>`: the verified-file transfer
+    /// (node_model_transfer.rs); a sender falls back to `model-have`/`model-receive` when refused.
+    ModelTransfer { key: String, probe: bool },
 }
 
 /// Why a node other than a Linux or Windows one (the Mac node) takes no Night Shift task from
@@ -389,6 +392,9 @@ pub fn route(words: &[String]) -> Option<Served> {
     let word = |w: &String| !w.is_empty() && !w.starts_with('-') && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '='));
     match (operation.as_str(), arguments) {
         ("info", []) => Some(Served::Info),
+        ("model-sync-version" | "model-sync-v2", [key]) if word(key) => Some(Served::ModelTransfer {
+            key: key.clone(), probe: operation == "model-sync-version",
+        }),
         ("unpair", []) => Some(Served::Unpair),
         ("status" | "start" | "stop", []) => Some(Served::Server(vec![operation.clone()])),
         ("night-submit" | "night-status" | "night-cancel" | "night-fetched", [_]) => Some(Served::Night(words.to_vec())),
@@ -474,6 +480,7 @@ pub fn run_serve_job(args: &[String]) -> i32 {
         return 2;
     };
     match served {
+        Served::ModelTransfer { key, probe } => crate::node_model_transfer::receive_windows(&key, tag, probe),
         Served::Info => match own_node_id() {
             Some(id) => {
                 println!("{}", info_json(&id, &host_name(), &user_name(), env!("CARGO_PKG_VERSION"), ragon_node_locator::DEFAULT_MODEL_PORT));
@@ -613,6 +620,24 @@ pub fn run_node_side(args: &[String]) -> i32 {
     }
 }
 
+/// What a client asks a node over its first login: (the command that prints the node id and its
+/// name, the command that authorises the key). A Linux or Mac node has `ragon-admin` (its `ragon
+/// node id` is Usage there); a Windows node has none and answers `ragon node` itself.
+const PAIR_REMOTE_COMMANDS: [(&str, &str); 2] = [
+    (
+        "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node id && hostname",
+        "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node authorize",
+    ),
+    ("ragon node id", "ragon node authorize"),
+];
+
+/// The node id and name a `node id` answer carries (two words, the first a node id).
+fn parse_node_answer(text: &str) -> Option<(String, String)> {
+    let mut words = text.split_whitespace();
+    let (id, name) = (words.next()?, words.next()?);
+    is_node_id(id).then(|| (id.to_string(), name.to_string()))
+}
+
 /// `ragon node pair <user@host> [port]`: the sender half, over the real protocol. The node's
 /// password is asked once, by ssh itself, on the terminal.
 pub fn run_pair(target: &str, port: u16) -> i32 {
@@ -627,26 +652,32 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     };
     let known = nodes_dir(&home).join("known_hosts");
     let _ = std::fs::create_dir_all(nodes_dir(&home));
-    // One login: its id and name, then the authorisation, the host key pinned by the first.
-    let probe = Command::new("ssh")
-        .args(["-p", &port.to_string(), "-o", &format!("UserKnownHostsFile={}", known.display())])
-        .args(["-o", "StrictHostKeyChecking=accept-new", "-o", "HostKeyAlias=ragon-node-pending"])
-        .arg("-n")
-        .arg(target)
-        .arg("ragon node id")
-        .stderr(Stdio::inherit())
-        .output();
-    let Ok(out) = probe else { return 1 };
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    let mut words = text.split_whitespace();
-    let (Some(id), Some(name)) = (words.next(), words.next()) else {
+    // One login: its id and name, then the authorisation, the host key pinned by the first. A
+    // Linux or Mac node answers through its `ragon-admin`; a Windows node (no ragon-admin) through
+    // its own `ragon node`. Each is tried in turn; the one that reported the id also authorises.
+    let mut found: Option<(String, String, &'static str)> = None;
+    for (id_command, authorize_command) in PAIR_REMOTE_COMMANDS {
+        let probe = Command::new("ssh")
+            .args(["-p", &port.to_string(), "-o", &format!("UserKnownHostsFile={}", known.display())])
+            .args(["-o", "StrictHostKeyChecking=accept-new", "-o", "HostKeyAlias=ragon-node-pending"])
+            .arg("-n")
+            .arg(target)
+            .arg(id_command)
+            .stderr(Stdio::null())
+            .output();
+        let Ok(out) = probe else { return 1 };
+        if let Some((id, name)) = parse_node_answer(&String::from_utf8_lossy(&out.stdout)) {
+            if out.status.success() {
+                found = Some((id, name, authorize_command));
+                break;
+            }
+        }
+    }
+    let Some((id, name, authorize_command)) = found else {
         eprintln!("{host} did not report a node id (is Ragon installed there?).");
         return 1;
     };
-    if !out.status.success() || !is_node_id(id) {
-        eprintln!("{host} did not report a node id (is Ragon installed there?).");
-        return 1;
-    }
+    let (id, name) = (id.as_str(), name.as_str());
     // Move the pending alias to the node's alias, refusing a different key than one pinned earlier.
     let all = std::fs::read_to_string(&known).unwrap_or_default();
     let keys: Vec<String> = pinned(&all, "ragon-node-pending");
@@ -666,7 +697,7 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     let mut child = match Command::new("ssh")
         .args(authorize_options(&key_path(&home), &known, id, port))
         .arg(target)
-        .arg("ragon node authorize")
+        .arg(authorize_command)
         .stdin(Stdio::piped())
         .spawn()
     {
@@ -708,6 +739,18 @@ mod tests {
     use super::*;
 
     const KEY: &str = "ssh-ed25519 AAAAfirst a";
+
+    #[test]
+    fn pair_asks_a_linux_node_through_ragon_admin_and_a_windows_node_through_ragon() {
+        // `ragon node id` is Usage (exit 2) on a Linux or Mac node: ragon-admin must come first.
+        assert!(PAIR_REMOTE_COMMANDS[0].0.contains("ragon-admin\" node id && hostname"));
+        assert!(PAIR_REMOTE_COMMANDS[0].1.ends_with("ragon-admin\" node authorize"));
+        assert_eq!(PAIR_REMOTE_COMMANDS[1], ("ragon node id", "ragon node authorize"));
+        let id = "0123abcd-0123-4abc-8abc-0123456789ab";
+        assert_eq!(parse_node_answer(&format!("{id}\nbox\n")), Some((id.into(), "box".into())));
+        assert_eq!(parse_node_answer("usage: ragon node\n"), None);
+        assert_eq!(parse_node_answer(""), None);
+    }
 
     fn command(tag: &str) -> String {
         format!("/bin/ragon node serve-job --key {tag}")

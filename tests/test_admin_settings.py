@@ -72,3 +72,21 @@ def test_get_gives_help_ranges_defaults_and_a_raw_view_without_secrets(tmp_path:
     assert "num_scheduler_steps = 4" in got["raw"] and "hf_token" not in got["raw"]
     assert AdminSettings.get("web", path)["note"]
     assert AdminSettings.get("bogus", path)["error"]
+
+
+def test_settings_runner_applies_safe_values_and_reads_redacted_file(tmp_path, monkeypatch):
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", staticmethod(lambda: path))
+    path.write_text('client_secret = "fixture-secret-value"\n', encoding="utf-8")
+    inputs = {"section": "server", "values": {"numSchedulerSteps": 4}}
+    saved = AdminRunner.run({"action": "settings.set", "inputs": inputs}, airgapped=False)
+    assert saved["ok"], (saved.get("refused"), saved.get("summary"))
+    answer = AdminRunner.run(
+        {"action": "settings.get", "inputs": {"section": "server"}}, airgapped=False
+    )
+    assert answer["ok"]
+    assert "num_scheduler_steps = 4" in answer["fields"]["raw"]
+    assert "fixture-secret-value" not in str(answer)

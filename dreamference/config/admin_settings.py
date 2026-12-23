@@ -97,7 +97,35 @@ SECTIONS: Final[dict[str, tuple[Field, ...]]] = {
         ),
     ),
     "indexes": (),
-    "sidecars": (),
+    "sidecars": (
+        Field(
+            "searchGeneral",
+            "general",
+            "bool",
+            True,
+            "Use general web search providers.",
+            False,
+            "sidecars.search",
+        ),
+        Field(
+            "searchVerticals",
+            "verticals",
+            "bool",
+            True,
+            "Use category-specific search providers.",
+            False,
+            "sidecars.search",
+        ),
+        Field(
+            "searchCacheSeconds",
+            "cache_seconds",
+            "int:0..120",
+            30,
+            "Seconds to keep results in memory. Zero disables caching.",
+            False,
+            "sidecars.search",
+        ),
+    ),
 }
 _MAX_BYTES: Final[int] = 65536
 BOOL_KIND: Final[str] = "bool"
@@ -122,7 +150,9 @@ class AdminSettings:
 
     @classmethod
     def _stored(cls, field: Field, data: dict[str, Any]) -> object:
-        source = data.get(field.table, {}) if field.table else data
+        source = data
+        for key in field.table.split(".") if field.table else ():
+            source = source.get(key, {}) if isinstance(source, dict) else {}
         return source.get(field.key, field.default) if isinstance(source, dict) else field.default
 
     @classmethod
@@ -171,7 +201,11 @@ class AdminSettings:
         data = ConfigFileStorageManager.load_config_dict(path) if path.is_file() else {}
         for name, value in values.items():
             field = by_name[name]
-            target = data.setdefault(field.table, {}) if field.table else data
+            target = data
+            for key in field.table.split(".") if field.table else ():
+                target = target.setdefault(key, {})
+                if not isinstance(target, dict):
+                    return {"error": ENGLISH["outOfRange"], "field": name}
             target[field.key] = value
         ConfigFileStorageManager.save_config_dict(path, data)
         restart = any(by_name[n].restart for n in values)

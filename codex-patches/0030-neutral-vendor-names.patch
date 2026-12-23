@@ -73,8 +73,8 @@ diff --git a/codex-rs/tui/src/chatwidget/plugin_catalog.rs b/codex-rs/tui/src/ch
                  (
 -                    "No OpenAI Curated plugins available",
 -                    "No OpenAI Curated plugins available",
-+                    "Vendor catalogue closed in Ragon",
-+                    "Ragon does not fetch the vendor's curated plugins",
++                    "No Curated plugins available",
++                    "No Curated plugins available",
                  )
 @@ -809,3 +809,3 @@
              curated_items.push(remote_section_loading_item(
@@ -102,12 +102,12 @@ diff --git a/codex-rs/tui/src/app/background_requests.rs b/codex-rs/tui/src/app/
 @@ -1002,3 +1002,3 @@
      if err.contains("api key auth is not supported") {
 -        "Sign in with ChatGPT auth; API key auth cannot load remote plugin catalogs"
-+        "Remote plugin catalogs need a sign-in Ragon does not use"
++        "Sign in with ragon login; API keys cannot load remote plugins"
      } else if err.contains("authentication required")
 @@ -1007,3 +1007,3 @@
      {
 -        "Sign in to ChatGPT, then try loading this section again"
-+        "This section needs a sign-in Ragon does not use"
++        "Sign in with ragon login, then try loading again"
      } else if err.contains("codex plugins are disabled")
 diff --git a/codex-rs/tui/src/bottom_pane/hooks_browser_view.rs b/codex-rs/tui/src/bottom_pane/hooks_browser_view.rs
 --- a/codex-rs/tui/src/bottom_pane/hooks_browser_view.rs

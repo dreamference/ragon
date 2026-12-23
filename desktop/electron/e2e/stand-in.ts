@@ -4,7 +4,7 @@
 // it is run with to `runs.jsonl`. Never the real `ragon`, never the model server.
 import fs from "node:fs";
 import path from "node:path";
-import type { Page } from "@playwright/test";
+import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { binName, writeBin } from "./node-bin";
 
 const thread = (id: string, cwd: string, name: string | null, preview: string, updatedAt: number, turns: unknown[] = []) => ({
@@ -109,6 +109,8 @@ export function writeStandIn(home: string, askRoot: string): string {
 const fs = require("fs");
 fs.appendFileSync(${JSON.stringify(path.join(home, "runs.jsonl"))}, JSON.stringify(process.argv.slice(2)) + "\\n");
 // Airgapped on while the test has left a file saying so (links.e2e.ts).
+// ragon desk shell-path <folder>: nothing printed, as the launcher answers for a code project (the PATH is left alone).
+if (process.argv[2] === "desk") process.exit(0);
 if (process.argv[2] === "airgapped") { console.log('{"level":"' + (fs.existsSync(${JSON.stringify(path.join(home, "airgapped-on"))}) ? "on" : "off") + '","tier":"default","source":"default","invalid":[]}'); process.exit(0); }
 if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); process.exit(0); }
 if (process.argv[2] === "docs") {
@@ -180,7 +182,7 @@ const config = { features: { memories: false }, memories: {}, desktop: null };
 // hooks.state as config/batchWrite leaves it: a hook is trusted once its trusted_hash is its current hash.
 const hookState = {};
 // Projects (item 13), as the server keeps them: roots in order, metadata replaced whole on update.
-const projects = [];
+const projects = fs.existsSync(${JSON.stringify(path.join(home, "projects.json"))}) ? JSON.parse(fs.readFileSync(${JSON.stringify(path.join(home, "projects.json"))}, "utf8")) : [];
 const hookOf = (key, base) => {
   const state = hookState[key] || {};
   const trustStatus = base.isManaged ? "managed" : state.trusted_hash === base.currentHash ? "trusted" : state.trusted_hash ? "modified" : "untrusted";
@@ -225,6 +227,10 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       projects.push(made);
       say({ method: "project/changed", params: { projectId: made.id, changeType: "created" } });
       return answer({ project: made });
+    }
+    case "project/read": {
+      const found = projects.find((entry) => entry.id === p.projectId);
+      return found ? answer({ project: found }) : say({ id: m.id, error: { code: -32602, message: "project not found: " + p.projectId } });
     }
     case "project/update": {
       const found = projects.find((entry) => entry.id === p.projectId);
@@ -659,18 +665,49 @@ export const runs = (home: string): string[][] => {
   }
 };
 
-/** Work in a folder: a project named after it (made once, through the project dialog), selected as the place a new chat starts. */
-export async function workIn(page: Page, folder: string): Promise<void> {
-  const name = folder.split("/").filter(Boolean).pop() ?? folder;
-  const existing = page.locator(".server-project h2", { hasText: name });
-  if ((await existing.count()) === 0) {
-    await page.getByRole("button", { name: "New project" }).first().click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await dialog.getByRole("textbox", { name: "Project name" }).fill(name);
-    await dialog.getByRole("textbox", { name: "Folder to add" }).fill(folder);
-    await page.keyboard.press("Enter");
-    await dialog.getByRole("button", { name: "Create project" }).click();
-    await existing.first().waitFor();
+/** A project made the way a user makes one: a name (and what to work on) in the New project dialog. Answers the folder Ragon gave it. */
+export async function newProject(page: Page, name: string, goal?: string): Promise<string> {
+  await page.getByRole("button", { name: "New project" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  if (goal) await dialog.getByRole("textbox", { name: "What do you want to work on?" }).fill(goal);
+  await dialog.getByRole("button", { name: "Create project" }).click();
+  await expect(dialog).toHaveCount(0);
+  const header = page.locator(".server-project h2", { hasText: name });
+  await expect(header).toBeVisible();
+  return ((await header.getAttribute("title")) ?? "").split("\n")[1] ?? "";
+}
+
+/**
+ * Deletes the folder Ragon made for the project whose folder name is `folder`, as a user would outside the app.
+ * The path comes from the scratch home alone, never from the page, and nothing is deleted unless it is a real
+ * directory whose canonical path is exactly that one under the home. Answers the path.
+ */
+export function deleteProjectFolder(home: string, folder: string): string {
+  const parent = path.join(fs.realpathSync.native(home), "ragon-projects", "local");
+  const place = path.join(parent, folder);
+  if (path.dirname(place) !== parent || !fs.lstatSync(place).isDirectory() || fs.realpathSync.native(place) !== place) {
+    throw new Error(`not a project folder of this test: ${place}`);
   }
-  await existing.first().click();
+  fs.rmSync(place, { recursive: true });
+  return place;
+}
+
+/** A folder's last part, as the project chip reads it: Windows paths use backslashes. */
+export function folderName(folder: string): string {
+  return folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
+}
+
+/** Work in a folder that exists: New chat and File › Open Folder by their keys, the folder chooser answered with `folder` (once). */
+export async function workIn(app: ElectronApplication, page: Page, folder: string): Promise<void> {
+  await app.evaluate(({ dialog }, chosen) => {
+    const real = dialog.showOpenDialog;
+    dialog.showOpenDialog = (async () => {
+      dialog.showOpenDialog = real;
+      return { canceled: false, filePaths: [chosen] };
+    }) as typeof dialog.showOpenDialog;
+  }, folder);
+  await page.keyboard.press("ControlOrMeta+n");
+  await page.keyboard.press("ControlOrMeta+o");
+  await expect(page.locator(".project-chip")).toHaveText(folderName(folder));
 }

@@ -20,10 +20,25 @@ export interface Insights {
 const TAIL = 128 * 1024;
 const MAX_FILES = 5000;
 
-/** The last total token count in a session file's tail, or 0. */
+/**
+ * The last total token count in a session file's tail, or 0. A rollout is JSON lines: each
+ * `token_count` event carries `payload.info.total_token_usage.total_tokens`. The tail may begin
+ * inside a line, so a line that is not JSON is skipped, and the layout of the usage object (any
+ * nested object in it) does not matter.
+ */
 export function lastTotal(text: string): number {
-  const matches = [...text.matchAll(/"total_token_usage":\{[^}]*"total_tokens":(\d+)/g)];
-  return matches.length ? Number(matches[matches.length - 1][1]) : 0;
+  let total = 0;
+  for (const line of text.split("\n")) {
+    if (!line.includes("total_token_usage")) continue;
+    try {
+      const event = JSON.parse(line) as { payload?: { info?: { total_token_usage?: { total_tokens?: unknown } } } };
+      const count = event.payload?.info?.total_token_usage?.total_tokens;
+      if (typeof count === "number" && Number.isFinite(count)) total = count;
+    } catch {
+      // A line cut by the tail's start, or one that is not an event.
+    }
+  }
+  return total;
 }
 
 /** The time a rollout file's name carries (`rollout-2015-10-14T12-31-38-…`), in ms. */

@@ -1,5 +1,6 @@
 //! Production startup for local Admin actions, local/member jobs, and the signed member hop.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,8 @@ use super::hop::{self, Hop};
 use super::jobs::{BUNDLE_CAP, BundleDownload, BundleError};
 
 use super::{
-    Boxed, Fleet, JobBoard, JobError, LogChunk, NodeInfo, RunAnswer, RunRequest, Runner,
+    Boxed, DurableReceipt, Fleet, JobBoard, JobError, LogChunk, NodeInfo, Receipt, RunAnswer,
+    RunRequest, Runner,
 };
 use crate::policy::AdminCatalogue;
 use crate::server::Server;
@@ -35,7 +37,10 @@ fn is_developer_action(action: &str) -> bool {
 fn allows_runtime_root(action: &str, root: &str) -> bool {
     root == "none"
         || action == "host.setup"
-        || matches!(action, "host.root-helper.install" | "host.root-helper.remove")
+        || matches!(
+            action,
+            "host.root-helper.install" | "host.root-helper.remove" | "update.full"
+        )
 }
 
 fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
@@ -52,18 +57,136 @@ fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
     sources.get(key).and_then(Value::as_bool) == Some(true)
 }
 
+fn process_home(is_windows: bool) -> Option<PathBuf> {
+    if is_windows {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    } else {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+pub(super) fn resolve_admin_executable_for(
+    home: &Path,
+    launcher: &Path,
+    env_override: Option<&OsStr>,
+    path_env: Option<&OsStr>,
+    is_windows: bool,
+) -> PathBuf {
+    if let Some(raw) = env_override.filter(|v| !v.is_empty()) {
+        let explicit = PathBuf::from(raw);
+        if explicit.is_file() {
+            return explicit;
+        }
+    }
+    let names: &[&str] = if is_windows {
+        &["ragon-admin.exe", "ragon-admin.cmd", "ragon-admin"]
+    } else {
+        &["ragon-admin"]
+    };
+    let mut dirs: Vec<PathBuf> = vec![home.join(".local/bin")];
+    if is_windows {
+        dirs.extend([
+            home.join(".local/share/dreamference/venv/Scripts"),
+            home.join("AppData/Local/dreamference/venv/Scripts"),
+            home.join("AppData/Local/Ragon/venv/Scripts"),
+            home.join("AppData/Local/Programs/dreamference/Scripts"),
+            home.join(".local/share/dreamference/venv/bin"),
+        ]);
+    } else {
+        dirs.extend([
+            home.join(".local/share/dreamference/venv/bin"),
+            home.join("Library/Application Support/dreamference/venv/bin"),
+            home.join("Library/Application Support/Ragon/venv/bin"),
+        ]);
+    }
+    if let Some(parent) = launcher.parent().filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(parent.to_path_buf());
+        if is_windows {
+            dirs.push(parent.join("Scripts"));
+        } else {
+            dirs.push(parent.join("bin"));
+        }
+    }
+    for dir in &dirs {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    if let Some(raw_path) = path_env.filter(|v| !v.is_empty()) {
+        let path_dirs: Vec<PathBuf> = if is_windows && !cfg!(windows) {
+            raw_path
+                .to_string_lossy()
+                .split(';')
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        } else {
+            std::env::split_paths(raw_path).collect()
+        };
+        for dir in path_dirs {
+            for name in names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    home.join(".local/bin").join(names[0])
+}
+
+pub(crate) fn resolve_admin_executable(home: &Path, launcher: &Path) -> PathBuf {
+    let is_windows = cfg!(windows);
+    let use_ambient = process_home(is_windows).as_deref() == Some(home);
+    let env_override = use_ambient
+        .then(|| std::env::var_os("RAGON_ADMIN_BIN"))
+        .flatten();
+    let path_env = use_ambient.then(|| std::env::var_os("PATH")).flatten();
+    resolve_admin_executable_for(
+        home,
+        launcher,
+        env_override.as_deref(),
+        path_env.as_deref(),
+        is_windows,
+    )
+}
+
 pub fn install(server: &Server, home: &Path) {
+    let home_buf = home.to_path_buf();
+    let launcher = server.config.launch.ragon.clone();
+    let resolver_home = home_buf.clone();
+    let resolver: super::warm_worker::ExecutableResolver =
+        Arc::new(move || resolve_admin_executable(&resolver_home, &launcher));
+    let read_worker = Arc::new(super::warm_worker::WarmReadWorker::with_resolver(
+        home_buf.clone(),
+        resolver.clone(),
+        ACTION_TIMEOUT,
+    ));
     let runtime = Arc::new(LocalRuntime {
-        home: home.to_path_buf(),
-        executable: home.join(".local/bin/ragon-admin"),
+        home: home_buf,
+        resolver,
         catalogue: server.policy.admin_actions.clone(),
         members: Arc::new(Semaphore::new(4)),
         locks: server.admin.shared_state(),
+        read_worker,
     });
     server.admin.jobs.set_board(runtime.clone());
     let reader = runtime.clone();
-    server.admin.jobs.set_backup_command(Arc::new(move || reader.command(&reader.executable)));
+    server
+        .admin
+        .jobs
+        .set_backup_command(Arc::new(move || reader.command(reader.executable())));
+    let emergency = Arc::new(super::emergency::AdminCommand { home: runtime.home.clone(), executable: runtime.executable() });
     server.admin.set_parts(move |parts| {
+        parts.emergency = emergency;
         parts.fleet = runtime.clone();
         parts.runner = runtime;
     });
@@ -72,10 +195,11 @@ pub fn install(server: &Server, home: &Path) {
 #[derive(Clone)]
 struct LocalRuntime {
     home: PathBuf,
-    executable: PathBuf,
+    resolver: super::warm_worker::ExecutableResolver,
     catalogue: AdminCatalogue,
     members: Arc<Semaphore>,
     locks: Arc<Mutex<super::lock::State>>,
+    read_worker: Arc<super::warm_worker::WarmReadWorker>,
 }
 
 impl Fleet for LocalRuntime {
@@ -107,6 +231,39 @@ impl Fleet for LocalRuntime {
         nodes
     }
 
+    fn reviewed_node(&self, id: &str) -> Option<NodeInfo> {
+        let local = self.local_node()?;
+        if local.id == id {
+            self.role_settings().ok()?;
+            Some(local)
+        } else if self.primary()? == local.id {
+            self.member(id)
+        } else {
+            None
+        }
+    }
+
+    fn complete_nodes(&self) -> Option<Vec<NodeInfo>> {
+        let local = self.local_node()?;
+        if self.primary()? != local.id {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        for entry in std::fs::read_dir(self.config().join("nodes")).ok()? {
+            let path = entry.ok()?.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let id = path.file_stem()?.to_str()?;
+            if id == local.id {
+                return None;
+            }
+            nodes.push(self.member(id)?);
+        }
+        nodes.push(local);
+        Some(nodes)
+    }
+
     fn primary(&self) -> Option<String> {
         let local = self.local_node()?;
         let settings = self.role_settings().ok()?;
@@ -126,13 +283,108 @@ impl Fleet for LocalRuntime {
             .is_none_or(|auth| auth.is_null() || auth == "primary")
             .then_some(local.id)
     }
+
+    fn tagged_nodes(&self, tag: &str, _fallback: &Path) -> Option<Vec<String>> {
+        super::ask_actions::read_tagged_nodes(
+            &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
+            tag,
+        )
+    }
+
+    fn rollback_nodes(&self, target: &str) -> Option<Vec<String>> {
+        if self.local_node()?.id != target {
+            return None;
+        }
+        let path = self.home.join(".local/share/dreamference/admin/update-roll.json");
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(vec![target.into()]),
+            Err(_) => return None,
+        };
+        let record: Value = serde_json::from_slice(&bytes).ok()?;
+        let nodes = record.get("nodes")?.as_array()?;
+        if nodes.is_empty() {
+            return Some(vec![target.into()]);
+        }
+        nodes.iter().rev().map(|value| value.as_str().map(str::to_owned)).collect()
+    }
+
+    fn node_revision(&self, node: &NodeInfo) -> Option<String> {
+        let member_raw = if self.local_node()?.id == node.id {
+            String::new()
+        } else {
+            std::fs::read_to_string(self.config().join("nodes").join(format!("{}.json", node.id))).ok()?
+        };
+        let tags = super::ask_actions::node_tags_in(
+            &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
+            &node.id,
+        )?;
+        Some(crate::auth::sha256_hex(&json!([node.id, node.name, member_raw, tags]).to_string()))
+    }
 }
 
 impl Runner for LocalRuntime {
+    fn availability(&self, node: String) -> Boxed<Option<Value>> {
+        let runtime = self.clone();
+        Box::pin(async move {
+            if runtime.ready().ok()?.id != node {
+                return None;
+            }
+            let payload = json!({"op": "availability"});
+            let result = match runtime.read_worker.query(&payload, RESPONSE_CAP).await {
+                Ok(answer) => answer,
+                Err(super::warm_worker::WarmError::LegacyOneshot) => {
+                    runtime.exec_json(payload, RESPONSE_CAP).await.ok()?
+                }
+                Err(_) => return None,
+            };
+            (result["ok"] == true).then(|| result["fields"]["actions"].clone())
+        })
+    }
+
+    fn choices(&self, node: String, list: String) -> Boxed<Option<Vec<String>>> {
+        let runtime = self.clone();
+        Box::pin(async move {
+            if runtime.ready().ok()?.id != node {
+                return None;
+            }
+            let payload = json!({"op": "choices", "list": list});
+            let result = match runtime.read_worker.query(&payload, RESPONSE_CAP).await {
+                Ok(answer) => answer,
+                Err(super::warm_worker::WarmError::LegacyOneshot) => {
+                    runtime.exec_json(payload, RESPONSE_CAP).await.ok()?
+                }
+                Err(_) => return None,
+            };
+            if result["ok"] != true {
+                return None;
+            }
+            let items = result["fields"]["items"].as_array()?;
+            Some(items.iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect())
+        })
+    }
+
     fn local_receipt(&self, request: &RunRequest) -> Boxed<Option<String>> {
         let runtime = self.clone();
         let request = request.clone();
+        Box::pin(async move {
+            match runtime.recover_receipt(&request, None).await {
+                Receipt::Job(job) => Some(job),
+                Receipt::Miss | Receipt::IntentChanged => None,
+            }
+        })
+    }
+
+    fn checked_receipt(&self, request: &RunRequest) -> Boxed<Receipt> {
+        let runtime = self.clone();
+        let request = request.clone();
         Box::pin(async move { runtime.recover_receipt(&request, None).await })
+    }
+
+    fn durable_receipt(&self, request: &RunRequest) -> Boxed<DurableReceipt> {
+        let runtime = self.clone();
+        let request = request.clone();
+        Box::pin(async move { runtime.recover_durable_receipt(&request).await })
     }
 
     fn reconcile_cached_job(&self, request: &RunRequest, job: &str) -> Boxed<Result<(), ()>> {
@@ -144,7 +396,10 @@ impl Runner for LocalRuntime {
             if !allows_runtime_root(&request.action, &root) {
                 return Err(());
             }
-            runtime.recover_receipt(&request, Some(&job)).await.map(|_| ()).ok_or(())
+            match runtime.recover_receipt(&request, Some(&job)).await {
+                Receipt::Job(_) => Ok(()),
+                Receipt::Miss | Receipt::IntentChanged => Err(()),
+            }
         })
     }
 
@@ -157,7 +412,10 @@ impl Runner for LocalRuntime {
                 .map_err(|_| "Could not read the primary's job receipts.".to_string())?;
             let mut local_check = request;
             local_check.node = local.id;
-            runtime.check_inline_key(&local_check).await
+            runtime.check_inline_key(&local_check, false).await.map_err(|refused| match refused {
+                RunAnswer::Failed { reason } => reason,
+                _ => INTENT_CHANGED_REASON.to_string(),
+            })
         })
     }
 
@@ -210,9 +468,9 @@ impl Runner for LocalRuntime {
                     return RunAnswer::Unavailable;
                 }
                 if !request.job
-                    && let Err(reason) = runtime.check_inline_key(&request).await
+                    && let Err(refused) = runtime.check_inline_key(&request, false).await
                 {
-                    return RunAnswer::Failed { reason };
+                    return refused;
                 }
                 return if request.job {
                     runtime.local_job(request).await
@@ -295,10 +553,11 @@ impl Runner for LocalRuntime {
                         };
                     }
                     Ok(None) => {}
-                    Err(()) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
+                    Err(ReceiptError::IntentChanged) => return intent_changed_answer(),
+                    Err(ReceiptError::Unreadable) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
                 }
-            } else if let Err(reason) = runtime.check_inline_key(&request).await {
-                return RunAnswer::Failed { reason };
+            } else if let Err(refused) = runtime.check_inline_key(&request, request.risk != "read").await {
+                return refused;
             }
             let hop_runtime = Arc::new(runtime.clone());
             let names_runtime = hop_runtime.clone();
@@ -471,9 +730,13 @@ impl LocalRuntime {
         })
     }
 
+    fn executable(&self) -> PathBuf {
+        (self.resolver)()
+    }
+
     async fn control(&self, payload: Value) -> Result<Value, ()> {
         let mut child = self
-            .command(&self.executable)
+            .command(self.executable())
             .args(["node", "admin-hop"])
             .spawn()
             .map_err(|_| ())?;
@@ -487,6 +750,9 @@ impl LocalRuntime {
         command
             .current_dir(&self.home)
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -494,7 +760,20 @@ impl LocalRuntime {
         command
     }
 
+    fn finish_short_result(result: Value) -> RunAnswer {
+        if result["ok"] == false && result["refused"] == "ownership" {
+            let reason = result["summary"]
+                .as_str()
+                .filter(|summary| !summary.trim().is_empty())
+                .unwrap_or("Could not read the primary's job receipts.")
+                .to_string();
+            return RunAnswer::Failed { reason };
+        }
+        RunAnswer::Done { result }
+    }
+
     async fn short_action(&self, request: RunRequest) -> RunAnswer {
+        let warm_eligible = super::warm_worker::is_warm_read(&self.catalogue, &request);
         let mut payload = json!({
             "action": request.action,
             "inputs": request.inputs,
@@ -506,8 +785,20 @@ impl LocalRuntime {
         if request.step_up {
             payload["stepUp"] = json!(true);
         }
+        if warm_eligible {
+            match self.read_worker.query(&payload, RESPONSE_CAP).await {
+                Ok(result) => return Self::finish_short_result(result),
+                Err(super::warm_worker::WarmError::LegacyOneshot) => {}
+                Err(super::warm_worker::WarmError::Unavailable) => return RunAnswer::Unavailable,
+                Err(super::warm_worker::WarmError::Failed) => {
+                    return RunAnswer::Done {
+                        result: json!({ "ok": false, "summary": "The node did not confirm the action's result." }),
+                    };
+                }
+            }
+        }
         let payload = payload.to_string();
-        let Ok(mut child) = self.command(&self.executable).arg("admin-exec").spawn() else {
+        let Ok(mut child) = self.command(self.executable()).arg("admin-exec").spawn() else {
             return RunAnswer::Unavailable;
         };
         let collect = async {
@@ -517,15 +808,7 @@ impl LocalRuntime {
             Ok::<_, ()>(result)
         };
         match tokio::time::timeout(ACTION_TIMEOUT, collect).await {
-            Ok(Ok(result)) if result["ok"] == false && result["refused"] == "ownership" => {
-                let reason = result["summary"]
-                    .as_str()
-                    .filter(|summary| !summary.trim().is_empty())
-                    .unwrap_or("Could not read the primary's job receipts.")
-                    .to_string();
-                RunAnswer::Failed { reason }
-            }
-            Ok(Ok(result)) => RunAnswer::Done { result },
+            Ok(Ok(result)) => Self::finish_short_result(result),
             _ => {
                 // A child that started may already have applied the action. Keep the nonce answer.
                 RunAnswer::Done {
@@ -557,12 +840,13 @@ impl LocalRuntime {
         // receipt says which job (if any) this request started; the reply's id is never taken.
         let result = match result {
             Ok(reply) if reply["ok"] == false => reply,
-            _ => return match self.local_receipt(&request).await {
-                Some(job) => RunAnswer::Started { job, member: false },
-                None => RunAnswer::Unavailable,
+            _ => return match self.checked_receipt(&request).await {
+                Receipt::Job(job) => RunAnswer::Started { job, member: false },
+                Receipt::IntentChanged => intent_changed_answer(),
+                Receipt::Miss => RunAnswer::Unavailable,
             },
         };
-        if result["refused"].as_str() == Some("no_source") {
+        if matches!(result["refused"].as_str(), Some("no_source" | "intent_changed")) {
             return RunAnswer::Done { result };
         }
         if result["greyed"] == true
@@ -582,7 +866,7 @@ impl LocalRuntime {
 
     async fn exec_json(&self, payload: Value, cap: u64) -> Result<Value, ()> {
         let mut child = self
-            .command(&self.executable)
+            .command(self.executable())
             .arg("admin-exec")
             .spawn()
             .map_err(|_| ())?;
@@ -597,7 +881,7 @@ impl LocalRuntime {
 
     fn ready(&self) -> Result<NodeInfo, JobError> {
         let local = self.local_node().ok_or(JobError::Unavailable)?;
-        if !self.owns_local() || !self.executable.is_file() {
+        if !self.owns_local() || !self.executable().is_file() {
             return Err(JobError::Unavailable);
         }
         Ok(local)
@@ -620,7 +904,10 @@ impl LocalRuntime {
         }
     }
 
-    async fn check_inline_key(&self, request: &RunRequest) -> Result<(), String> {
+    /// With `claim`, for a member's change, the primary also records the request ID as used by
+    /// this inline call: the member keeps the answer, and the primary's cancel and job paths
+    /// must know the ID is taken.
+    async fn check_inline_key(&self, request: &RunRequest, claim: bool) -> Result<(), RunAnswer> {
         if request.request_key.is_empty() {
             return Ok(());
         }
@@ -631,13 +918,28 @@ impl LocalRuntime {
             "requestKey": request.request_key,
             "inline": true,
         });
-        match self
-            .exec_json(payload, CONTROL_CAP)
-            .await
-            .and_then(|answer| receipt_job(&answer, &request.node, &request.action))
-        {
+        let mut payload = payload;
+        if claim {
+            payload["claim"] = json!(true);
+            payload["inputs"] = request.inputs.clone();
+        }
+        let reply = if super::warm_worker::is_warm_read(&self.catalogue, request) {
+            match self.read_worker.query(&payload, CONTROL_CAP).await {
+                Ok(answer) => Ok(answer),
+                Err(super::warm_worker::WarmError::LegacyOneshot) => {
+                    self.exec_json(payload, CONTROL_CAP).await
+                }
+                Err(_) => Err(()),
+            }
+        } else {
+            self.exec_json(payload, CONTROL_CAP).await
+        };
+        if reply.as_ref().is_ok_and(|answer| answer["refused"] == "intent_changed") {
+            return Err(intent_changed_answer());
+        }
+        match reply.and_then(|answer| receipt_job(&answer, &request.node, &request.action)) {
             Ok(None) => Ok(()),
-            Ok(Some(_)) | Err(()) => Err("Could not read the primary's job receipts.".into()),
+            Ok(Some(_)) | Err(()) => Err(RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() }),
         }
     }
 
@@ -646,27 +948,67 @@ impl LocalRuntime {
     /// it binds none: the helper's `{"ok": true, "node": <node>, "job": null}`, the `job` field
     /// present. An error when the store cannot be read, or binds or reserves the request for
     /// another node or action, or the answer has any other shape.
-    async fn request_receipt(&self, request: &RunRequest, op: &str) -> Result<Option<String>, ()> {
-        let payload = json!({ "op": op, "node": request.node, "action": request.action, "requestKey": request.request_key });
-        let answer = self.exec_json(payload, CONTROL_CAP).await?;
-        receipt_job(&answer, &request.node, &request.action)
+    async fn request_receipt(&self, request: &RunRequest, op: &str) -> Result<Option<String>, ReceiptError> {
+        // The inputs let the receipt store refuse a retried request id that asks for something else.
+        let payload = json!({ "op": op, "node": request.node, "action": request.action, "inputs": request.inputs, "requestKey": request.request_key });
+        let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|()| ReceiptError::Unreadable)?;
+        if answer["refused"] == "intent_changed" {
+            return Err(ReceiptError::IntentChanged);
+        }
+        receipt_job(&answer, &request.node, &request.action).map_err(|()| ReceiptError::Unreadable)
+    }
+
+    /// Finds the caller's durable job while surfacing `intent_changed` / `ownership` conflicts.
+    async fn recover_durable_receipt(&self, request: &RunRequest) -> DurableReceipt {
+        let Ok(local) = self.ready() else {
+            return DurableReceipt::None;
+        };
+        let own = local.id == request.node;
+        if !own && !(self.is_primary() && self.member(&request.node).is_some()) {
+            return DurableReceipt::None;
+        }
+        let payload = json!({
+            "op": "job.receipt",
+            "node": request.node,
+            "action": request.action,
+            "inputs": request.inputs,
+            "requestKey": request.request_key,
+        });
+        let Ok(answer) = self.exec_json(payload, CONTROL_CAP).await else {
+            return DurableReceipt::None;
+        };
+        match classify_receipt_answer(&answer, &request.node, &request.action) {
+            Ok(DurableReceipt::Replay(job)) => {
+                if !own && self.record_member_start(request, &job, "job.repair").await.is_err() {
+                    return DurableReceipt::None;
+                }
+                DurableReceipt::Replay(job)
+            }
+            Ok(other) => other,
+            Err(()) => DurableReceipt::None,
+        }
     }
 
     /// Finds the caller's durable job and restores its member index entry. A cached answer
     /// constrains the lookup to the job Web already acknowledged.
-    async fn recover_receipt(&self, request: &RunRequest, expected: Option<&str>) -> Option<String> {
-        let own = self.ready().ok()?.id == request.node;
+    async fn recover_receipt(&self, request: &RunRequest, expected: Option<&str>) -> Receipt {
+        let Ok(local) = self.ready() else { return Receipt::Miss };
+        let own = local.id == request.node;
         if !own && !(self.is_primary() && self.member(&request.node).is_some()) {
-            return None;
+            return Receipt::Miss;
         }
-        let job = self.request_receipt(request, "job.receipt").await.ok()??;
+        let job = match self.request_receipt(request, "job.receipt").await {
+            Ok(Some(job)) => job,
+            Err(ReceiptError::IntentChanged) => return Receipt::IntentChanged,
+            Ok(None) | Err(ReceiptError::Unreadable) => return Receipt::Miss,
+        };
         if expected.is_some_and(|id| id != job) {
-            return None;
+            return Receipt::Miss;
         }
-        if !own {
-            self.record_member_start(request, &job, "job.repair").await.ok()?;
+        if !own && self.record_member_start(request, &job, "job.repair").await.is_err() {
+            return Receipt::Miss;
         }
-        Some(job)
+        Receipt::Job(job)
     }
 
     /// Binds a member start in the primary's index with the request's receipt, in one claim: an
@@ -697,6 +1039,7 @@ impl LocalRuntime {
 
     async fn refresh_member(&self, record: &Value) -> Result<Value, JobError> {
         let mut clean = scrub_job_record(record.clone());
+        let saved_log = clean.as_object_mut().and_then(|map| map.remove("log"));
         let payload = json!({ "op": "job.index", "record": clean, "refresh": true });
         let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|_| JobError::Unavailable)?;
         let entry = &answer["entry"];
@@ -710,6 +1053,11 @@ impl LocalRuntime {
         }
         clean["action"] = entry["action"].clone();
         clean["admin"] = entry["admin"].clone();
+        if let Some(log) = saved_log
+            && let Some(map) = clean.as_object_mut()
+        {
+            map.insert("log".to_string(), log);
+        }
         Ok(clean)
     }
 
@@ -1224,6 +1572,50 @@ fn read_verified_bundle_file(
     Ok(bytes)
 }
 
+fn classify_receipt_answer(answer: &Value, node: &str, action: &str) -> Result<DurableReceipt, ()> {
+    if action.is_empty() || answer.get("record").is_some() {
+        return Err(());
+    }
+    if answer["ok"] == false
+        && matches!(answer["refused"].as_str(), Some("intent_changed" | "ownership"))
+    {
+        return Ok(DurableReceipt::Conflict);
+    }
+    if answer["ok"] != true {
+        return Err(());
+    }
+    if answer["node"] != node {
+        return Ok(DurableReceipt::Conflict);
+    }
+    match answer.get("job") {
+        Some(Value::Null) if answer.get("action").map_or(true, |given| given == action) => {
+            Ok(DurableReceipt::None)
+        }
+        Some(Value::String(job)) if super::jobs::is_job_id(job) => {
+            if answer["action"] == action {
+                Ok(DurableReceipt::Replay(job.clone()))
+            } else {
+                Ok(DurableReceipt::Conflict)
+            }
+        }
+        Some(Value::Null) => Ok(DurableReceipt::Conflict),
+        _ => Err(()),
+    }
+}
+
+/// Why the receipt store gave no answer to go on.
+enum ReceiptError {
+    /// The request ID already names other inputs.
+    IntentChanged,
+    Unreadable,
+}
+
+fn intent_changed_answer() -> RunAnswer {
+    RunAnswer::Done { result: json!({ "ok": false, "refused": "intent_changed", "summary": INTENT_CHANGED_REASON }) }
+}
+
+const INTENT_CHANGED_REASON: &str = "This request id was already used for different inputs.";
+
 /// The job a `job.receipt` or `job.reserve` answer names for `node` and `action`: None for the
 /// helper's miss, `{"ok": true, "node": <node>, "job": null}` with the `job` field present; the
 /// job for a hit, `{"ok": true, "job": <id>, "node": <node>, "action": <action>}`. A refusal, a
@@ -1474,6 +1866,26 @@ mod tests {
         assert_eq!(receipt_job(&with_record, node, action), Err(()));
     }
 
+    #[test]
+    fn complete_inventory_requires_readable_member_records() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config/dreamference");
+        let records = config.join("nodes");
+        std::fs::create_dir_all(&records).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let peer = "22222222-2222-4222-8222-222222222222";
+        std::fs::write(config.join("node-id"), id).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"auth":"primary"}"#).unwrap();
+        let server = Server::new(Config::for_test(home.path(), home.path().join("ragon"), 3100)).unwrap();
+        install(&server, home.path());
+        let fleet = server.admin.parts().fleet.clone();
+        assert_eq!(fleet.complete_nodes().unwrap().len(), 1);
+        std::fs::write(records.join(format!("{peer}.json")), "{").unwrap();
+        assert!(fleet.complete_nodes().is_none());
+        std::fs::remove_dir_all(records).unwrap();
+        assert!(fleet.complete_nodes().is_none());
+    }
+
     #[tokio::test]
     async fn startup_dispatches_only_the_local_node_through_admin_exec() {
         let home =
@@ -1560,6 +1972,8 @@ esac
 request=$(cat)
 if [ "$*" = "admin-exec" ]; then
   case "$request" in
+    *'"claim":true'*) : > claimed; printf '%s\n' '{miss}'; exit 0 ;;
+    *'"changed":true'*) printf '%s\n' '{changed}'; exit 0 ;;
     *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}'; exit 0 ;;
     *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
     *'"action":"node.user.stop"'*'"stepUp":true'*) printf '%s\n' '{{"ok":true,"summary":"API key revoked.","fields":{{"name":"work","last_use":null}}}}'; exit 0 ;;
@@ -1571,7 +1985,7 @@ case "$request" in
   *'"iss":"ragon-primary"'*'"node":"{member}"'*'"op":"sign"'*) printf '%s\n' '"fixture-signature"' ;;
   *) exit 1 ;;
 esac
-"#, ssh.display(), miss = receipt_reply("reserve-miss")))?;
+"#, ssh.display(), miss = receipt_reply("reserve-miss"), changed = receipt_reply("reserve-changed-inputs")))?;
             std::fs::write(&ssh, r#"#!/bin/sh
 request=$(cat)
 case "$request" in
@@ -1579,12 +1993,14 @@ case "$request" in
   *) exit 2 ;;
 esac
 case "$1:$request" in
+  admin-action:*'"unanswered":true'*) printf '%s\n' '{"ok":false,"refused":"conflict","summary":"no answer yet"}' ;;
+  'admin-job start:'*'"changedThere":true'*) printf '%s\n' 'HOP_INTENT_CHANGED' ;;
   admin-action:*'"action":"labs.list"'*) printf '%s\n' '{"ok":true,"summary":"member replied"}' ;;
   admin-action:*'"action":"dashboard.summary"'*) printf '%s\n' '{"ok":false,"refused":"update_node","summary":"This node runs 0.9.9; update it to use this page."}' ;;
   'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222","action":"server.stop"}}' ;;
   *) exit 3 ;;
 esac
-"#)?;
+"#.replace("HOP_INTENT_CHANGED", &receipts()["hopIntentChanged"].to_string()))?;
             for script in [&admin, &ssh] {
                 std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700))?;
             }
@@ -1610,6 +2026,25 @@ esac
 
             let job = RunRequest { action: "server.stop".into(), job: true, ..request.clone() };
             assert!(matches!(parts.runner.run(job).await, RunAnswer::Started { job, member: true } if job == "0123456789abcdef"));
+
+            // A request ID that already names other inputs is a conflict wherever it is found: the
+            // primary's reservation, the member's receipt, or the local start.
+            for (node, inputs) in [
+                (member, json!({ "changed": true })),
+                (member, json!({ "changedThere": true })),
+                (primary, json!({ "changed": true })),
+            ] {
+                let again = RunRequest { node: node.into(), action: "server.stop".into(), job: true, inputs, ..request.clone() };
+                let answer = parts.runner.run(again).await;
+                assert!(matches!(answer, RunAnswer::Done { result } if result["refused"] == "intent_changed"), "{node}");
+            }
+
+            // A member's change that has no answer yet is a conflict, not a failed node, and the
+            // primary holds its request ID before anything is sent.
+            let unanswered = RunRequest { action: "labs.set".into(), inputs: json!({ "unanswered": true }), risk: "change".into(), request_key: "ab".repeat(32), ..request.clone() };
+            let answer = parts.runner.run(unanswered).await;
+            assert!(matches!(answer, RunAnswer::Done { result } if result["refused"] == "conflict"));
+            assert!(home.join("claimed").is_file());
 
             let dev_member_job = RunRequest { action: "codex.build".into(), job: true, ..request.clone() };
             assert!(matches!(parts.runner.run(dev_member_job).await, RunAnswer::Done { result }
@@ -1664,5 +2099,431 @@ esac
             assert!(!valid_index_row(&bad), "{field}: {bad}");
         }
         assert!(is_node_id("node-b") && is_node_id("a.b_c-d") && !is_node_id("-node"));
+    }
+
+    #[tokio::test]
+    async fn warm_worker_serves_reads_while_every_change_spawns_a_fresh_process() {
+        let home =
+            std::env::temp_dir().join(format!("ragon-admin-warm-rt-{}", rand::random::<u64>()));
+        let config = home.join(".config/dreamference");
+        let bin = home.join(".local/bin");
+        let result = async {
+            std::fs::create_dir_all(&config)?;
+            std::fs::create_dir_all(&bin)?;
+            let id = "11111111-1111-4111-8111-111111111111";
+            std::fs::write(config.join("node-id"), id)?;
+            let script = bin.join("ragon-admin");
+            std::fs::write(
+                &script,
+                r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+if sys.argv[1:] == ["admin-exec", "--read-worker"]:
+    sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
+    sys.stdout.flush()
+    for raw in sys.stdin:
+        req = json.loads(raw)
+        if req.get("op") == "job.receipt":
+            reply = {"ok": True, "node": req["node"], "job": None}
+        else:
+            reply = {"ok": True, "fields": {"pid": os.getpid(), "mode": "warm"}}
+        sys.stdout.write(json.dumps(reply) + "\n")
+        sys.stdout.flush()
+    sys.exit(0)
+
+if sys.argv[1:] == ["admin-exec"]:
+    req = json.loads(sys.stdin.read())
+    if req.get("op") == "job.receipt":
+        sys.stdout.write(json.dumps({"ok": True, "node": req["node"], "job": None}) + "\n")
+        sys.exit(0)
+    if req.get("inputs", {}).get("slow"):
+        time.sleep(0.35)
+    sys.stdout.write(json.dumps({"ok": True, "fields": {"pid": os.getpid(), "mode": "fresh"}}) + "\n")
+    sys.exit(0)
+
+sys.exit(2)
+"#,
+            )?;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+            let server = Server::new(Config::for_test(&home, home.join("ragon"), 3102))?;
+            install(&server, &home);
+            let runner = server.admin.parts().runner.clone();
+
+            let read_req = RunRequest {
+                node: id.into(),
+                action: "labs.list".into(),
+                inputs: json!({}),
+                risk: "read".into(),
+                job: false,
+                step_up: false,
+                request_key: String::new(),
+                admin_id: "sample".into(),
+                admin_name: "sample".into(),
+            };
+            let RunAnswer::Done { result: r1 } = runner.run(read_req.clone()).await else {
+                panic!("expected read 1 done");
+            };
+            let RunAnswer::Done { result: r2 } = runner.run(read_req.clone()).await else {
+                panic!("expected read 2 done");
+            };
+            assert_eq!(r1["fields"]["mode"], "warm");
+            assert_eq!(r1["fields"]["pid"], r2["fields"]["pid"]);
+
+            // Consecutive changes while the warm worker is idle still get distinct fresh PIDs.
+            let write_req = RunRequest {
+                action: "labs.set".into(),
+                inputs: json!({"switch": "sample", "on": true}),
+                risk: "change".into(),
+                ..read_req.clone()
+            };
+            let RunAnswer::Done { result: w1 } = runner.run(write_req.clone()).await else {
+                panic!("expected write 1 done");
+            };
+            let RunAnswer::Done { result: w2 } = runner.run(write_req.clone()).await else {
+                panic!("expected write 2 done");
+            };
+            assert_eq!(w1["fields"]["mode"], "fresh");
+            assert_eq!(w2["fields"]["mode"], "fresh");
+            assert_ne!(w1["fields"]["pid"], r1["fields"]["pid"]);
+            assert_ne!(w1["fields"]["pid"], w2["fields"]["pid"]);
+
+            // A read completes on the warm worker concurrently during an in-flight change.
+            let slow_write = RunRequest {
+                inputs: json!({"switch": "sample", "on": true, "slow": true}),
+                ..write_req
+            };
+            let runner_write = runner.clone();
+            let write_task = tokio::spawn(async move { runner_write.run(slow_write).await });
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let read_started = std::time::Instant::now();
+            let RunAnswer::Done { result: r3 } = runner.run(read_req).await else {
+                panic!("expected concurrent read done");
+            };
+            assert!(read_started.elapsed() < Duration::from_millis(250));
+            assert_eq!(r3["fields"]["pid"], r1["fields"]["pid"]);
+            let RunAnswer::Done { result: w3 } = write_task.await.unwrap() else {
+                panic!("expected slow write done");
+            };
+            assert_eq!(w3["fields"]["mode"], "fresh");
+            assert_ne!(w3["fields"]["pid"], r1["fields"]["pid"]);
+
+            Ok::<_, std::io::Error>(())
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&home);
+        result.unwrap();
+    }
+
+    #[test]
+    fn resolve_admin_executable_covers_windows_and_macos_install_paths() {
+        let root = std::env::temp_dir().join(format!("ragon-admin-paths-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // 1. Windows: missing binary falls back to `.local/bin/ragon-admin.exe` (!is_file()).
+        let win_home = root.join("win-home");
+        let win_launcher = root.join("win-app/ragon.exe");
+        std::fs::create_dir_all(&win_home).unwrap();
+        let fallback_win =
+            resolve_admin_executable_for(&win_home, &win_launcher, None, None, true);
+        assert_eq!(fallback_win, win_home.join(".local/bin/ragon-admin.exe"));
+        assert!(!fallback_win.is_file());
+
+        // Windows PATH discovery (`;`-separated) with `.cmd` and `.exe` precedence.
+        let win_path_a = root.join("win-path-a");
+        let win_path_b = root.join("win-path-b");
+        std::fs::create_dir_all(&win_path_a).unwrap();
+        std::fs::create_dir_all(&win_path_b).unwrap();
+        let cmd_bin = win_path_a.join("ragon-admin.cmd");
+        std::fs::write(&cmd_bin, "@echo off\r\n").unwrap();
+        let joined_win_path = format!("{};{}", win_path_a.display(), win_path_b.display());
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            cmd_bin
+        );
+        let exe_on_path = win_path_b.join("ragon-admin.exe");
+        std::fs::write(&exe_on_path, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            cmd_bin
+        );
+        let exe_in_first = win_path_a.join("ragon-admin.exe");
+        std::fs::write(&exe_in_first, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            exe_in_first
+        );
+
+        // Windows sibling of `ragon.exe` beats PATH.
+        std::fs::create_dir_all(win_launcher.parent().unwrap()).unwrap();
+        let win_sibling = win_launcher.parent().unwrap().join("ragon-admin.exe");
+        std::fs::write(&win_sibling, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            win_sibling
+        );
+
+        // Windows AppData\Local venv\Scripts beats launcher sibling.
+        let win_appdata = win_home.join("AppData/Local/dreamference/venv/Scripts/ragon-admin.exe");
+        std::fs::create_dir_all(win_appdata.parent().unwrap()).unwrap();
+        std::fs::write(&win_appdata, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            win_appdata
+        );
+
+        // Explicit RAGON_ADMIN_BIN override wins over all locations.
+        let win_override = root.join("override-ragon-admin.exe");
+        std::fs::write(&win_override, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                Some(win_override.as_os_str()),
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            win_override
+        );
+
+        // 2. macOS: venv without `.local/bin/ragon-admin` symlink, Application Support venv, and PATH.
+        let mac_home = root.join("mac-home");
+        let mac_launcher = root.join("Ragon.app/Contents/MacOS/ragon");
+        std::fs::create_dir_all(&mac_home).unwrap();
+        let mac_path_dir = root.join("opt-homebrew-bin");
+        std::fs::create_dir_all(&mac_path_dir).unwrap();
+        let mac_brew = mac_path_dir.join("ragon-admin");
+        std::fs::write(&mac_brew, "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &mac_home,
+                &mac_launcher,
+                None,
+                Some(mac_path_dir.as_os_str()),
+                false
+            ),
+            mac_brew
+        );
+
+        let mac_app_support =
+            mac_home.join("Library/Application Support/dreamference/venv/bin/ragon-admin");
+        std::fs::create_dir_all(mac_app_support.parent().unwrap()).unwrap();
+        std::fs::write(&mac_app_support, "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &mac_home,
+                &mac_launcher,
+                None,
+                Some(mac_path_dir.as_os_str()),
+                false
+            ),
+            mac_app_support
+        );
+
+        let mac_share_venv = mac_home.join(".local/share/dreamference/venv/bin/ragon-admin");
+        std::fs::create_dir_all(mac_share_venv.parent().unwrap()).unwrap();
+        std::fs::write(&mac_share_venv, "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &mac_home,
+                &mac_launcher,
+                None,
+                Some(mac_path_dir.as_os_str()),
+                false
+            ),
+            mac_share_venv
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn installed_venv_runner_without_local_bin_symlink_serves_warm_reads_availability_and_fresh_writes() {
+        let home =
+            std::env::temp_dir().join(format!("ragon-admin-mac-venv-{}", rand::random::<u64>()));
+        let config = home.join(".config/dreamference");
+        let venv_bin = home.join("Library/Application Support/dreamference/venv/bin");
+        let result = async {
+            std::fs::create_dir_all(&config)?;
+            let id = "11111111-1111-4111-8111-111111111111";
+            std::fs::write(config.join("node-id"), id)?;
+            let server = Server::new(Config::for_test(&home, home.join("ragon"), 3103))?;
+            install(&server, &home);
+            let runner = server.admin.parts().runner.clone();
+
+            // Before `ragon-admin` is installed anywhere under `home`, availability and reads fail closed.
+            assert!(runner.availability(id.into()).await.is_none());
+            let read_req = RunRequest {
+                node: id.into(),
+                action: "labs.list".into(),
+                inputs: json!({}),
+                risk: "read".into(),
+                job: false,
+                step_up: false,
+                request_key: String::new(),
+                admin_id: "sample".into(),
+                admin_name: "sample".into(),
+            };
+            assert!(matches!(runner.run(read_req.clone()).await, RunAnswer::Unavailable));
+
+            // Install `ragon-admin` in macOS Application Support venv (no `.local/bin` link) after startup.
+            std::fs::create_dir_all(&venv_bin)?;
+            let script = venv_bin.join("ragon-admin");
+            std::fs::write(
+                &script,
+                r#"#!/usr/bin/env python3
+import json, os, sys
+
+def answer(req, mode):
+    if req.get("op") == "availability":
+        return {
+            "ok": True,
+            "fields": {
+                "platform": "darwin",
+                "actions": {"labs.list": {"state": "ready", "pid": os.getpid(), "mode": mode}},
+            },
+        }
+    return {
+        "ok": True,
+        "fields": {
+            "pid": os.getpid(),
+            "mode": mode,
+            "userprofile_matches_home": os.environ.get("USERPROFILE") == os.environ.get("HOME"),
+            "utf8": os.environ.get("PYTHONUTF8"),
+        },
+    }
+
+if sys.argv[1:] == ["admin-exec", "--read-worker"]:
+    sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
+    sys.stdout.flush()
+    for raw in sys.stdin:
+        req = json.loads(raw)
+        rid = req.pop("_rid", None)
+        rep = answer(req, "warm")
+        if rid is not None:
+            rep["_rid"] = rid
+        sys.stdout.write(json.dumps(rep) + "\n")
+        sys.stdout.flush()
+    sys.exit(0)
+
+if sys.argv[1:] == ["admin-exec"]:
+    req = json.loads(sys.stdin.read())
+    sys.stdout.write(json.dumps(answer(req, "fresh")) + "\n")
+    sys.exit(0)
+
+sys.exit(2)
+"#,
+            )?;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+
+            let avail = runner.availability(id.into()).await.expect("availability resolved");
+            let warm_pid = avail["labs.list"]["pid"].as_i64().unwrap();
+            assert_eq!(avail["labs.list"]["mode"], "warm");
+
+            let RunAnswer::Done { result: r1 } = runner.run(read_req.clone()).await else {
+                panic!("expected warm read done");
+            };
+            assert_eq!(r1["fields"]["pid"].as_i64(), Some(warm_pid));
+            assert_eq!(r1["fields"]["userprofile_matches_home"], json!(true));
+            assert_eq!(r1["fields"]["utf8"], json!("1"));
+
+            let write_req = RunRequest {
+                action: "labs.set".into(),
+                inputs: json!({"switch": "sample", "on": true}),
+                risk: "change".into(),
+                ..read_req
+            };
+            let RunAnswer::Done { result: w1 } = runner.run(write_req).await else {
+                panic!("expected fresh write done");
+            };
+            assert_eq!(w1["fields"]["mode"], json!("fresh"));
+            assert_ne!(w1["fields"]["pid"].as_i64(), Some(warm_pid));
+            assert_eq!(w1["fields"]["userprofile_matches_home"], json!(true));
+
+            Ok::<_, std::io::Error>(())
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&home);
+        result.unwrap();
+    }
+
+    #[test]
+    fn durable_receipt_maps_intent_changed_and_ownership_refusals_to_conflict() {
+        let node = "11111111-1111-4111-8111-111111111111";
+        let other_node = "22222222-2222-4222-8222-222222222222";
+        let job = "feedface00000001";
+        assert_eq!(
+            classify_receipt_answer(&json!({ "ok": true, "node": node, "job": null }), node, "fleet.run"),
+            Ok(DurableReceipt::None)
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": true, "node": node, "action": "fleet.run", "job": job }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Replay(job.into()))
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": false, "refused": "intent_changed", "summary": "different inputs" }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Conflict)
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": false, "refused": "ownership", "summary": "another node or action" }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Conflict)
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": true, "node": node, "action": "update.run", "job": job }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Conflict)
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": true, "node": other_node, "action": "fleet.run", "job": job }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Conflict)
+        );
     }
 }

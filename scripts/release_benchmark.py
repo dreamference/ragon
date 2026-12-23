@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.version and not any(e["version"] == args.version for e in items):
                 raise BenchmarkError(f"no benchmark entry for {args.version}")
     except (BenchmarkError, OSError, ValueError) as error:
-        print(str(error), file=sys.stderr)
+        sys.stderr.write(f"{error}\n")
         return 1
     return 0
 

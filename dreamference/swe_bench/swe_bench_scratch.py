@@ -20,13 +20,22 @@ import fnmatch
 import os
 import secrets
 import stat
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import BinaryIO, Final
 
 # Far beyond any patch, log or rollout an instance writes.
 READ_LIMIT: Final[int] = 256 << 20
 
 PARENT: Final[str] = ".."
+DRIVE_SEPARATOR: Final[str] = ":"
+
+# `dir_fd` and these open flags are POSIX-only; Windows (`os.name == NT`) validates each component.
+O_DIRECTORY: Final[int] = getattr(os, "O_DIRECTORY", 0)
+O_NOFOLLOW: Final[int] = getattr(os, "O_NOFOLLOW", 0)
+O_CLOEXEC: Final[int] = getattr(os, "O_CLOEXEC", 0)
+O_NONBLOCK: Final[int] = getattr(os, "O_NONBLOCK", 0)
+O_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
+NT: Final[str] = "nt"
 
 Relative = str | PurePosixPath
 
@@ -47,10 +56,56 @@ class SweBenchScratch:
         Raises:
             ValueError: For an empty or absolute path, or one with `..`.
         """
+        if os.name == NT:
+            win_path = PureWindowsPath(relative)
+            if (
+                win_path.is_absolute()
+                or win_path.drive
+                or win_path.root
+                or not win_path.parts
+                or PARENT in win_path.parts
+                or any(DRIVE_SEPARATOR in part for part in win_path.parts)
+            ):
+                raise ValueError(f"not a path below the scratch: {relative}")
+            return list(win_path.parts)
         path = PurePosixPath(relative)
         if path.is_absolute() or not path.parts or PARENT in path.parts:
             raise ValueError(f"not a path below the scratch: {relative}")
         return list(path.parts)
+
+    @classmethod
+    def _is_link(cls, path: Path) -> bool:
+        """Returns whether `path` is a symbolic link or NTFS junction without following it."""
+        return path.is_symlink() or path.is_junction()
+
+    @classmethod
+    def _resolve_directory(cls, root: Path, parts: list[str], create: bool = False) -> Path:
+        """Resolves a directory below `root` on Windows, refusing any link component.
+
+        Args:
+            root: The scratch's root (followed).
+            parts: The directories below it, none of which may be a link.
+            create: Make the missing ones.
+
+        Returns:
+            Path: The validated directory path.
+        """
+        if not stat.S_ISDIR(root.stat().st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, "not a directory", str(root))
+        current = root
+        for part in parts:
+            current = current / part
+            if cls._is_link(current):
+                raise OSError(errno.ELOOP, "link below the scratch", str(current))
+            if create:
+                with contextlib.suppress(FileExistsError):
+                    current.mkdir(mode=0o755)
+            mode = current.lstat().st_mode
+            if stat.S_ISLNK(mode) or current.is_junction():
+                raise OSError(errno.ELOOP, "link below the scratch", str(current))
+            if not stat.S_ISDIR(mode):
+                raise NotADirectoryError(errno.ENOTDIR, "not a directory", str(current))
+        return current
 
     @classmethod
     def open_directory(cls, root: Path, parts: list[str], create: bool = False) -> int:
@@ -64,14 +119,16 @@ class SweBenchScratch:
         Returns:
             int: A descriptor of the last directory; the caller closes it.
         """
-        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        if os.name == NT:
+            raise NotImplementedError("dir_fd is unavailable on Windows")
+        descriptor = os.open(root, os.O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         try:
             for part in parts:
                 if create:
                     cls.make_directory(descriptor, part)
                 child = os.open(
                     part,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
                     dir_fd=descriptor,
                 )
                 os.close(descriptor)
@@ -89,8 +146,31 @@ class SweBenchScratch:
             directory: A descriptor of its parent.
             name: Its name.
         """
+        if os.name == NT:
+            raise NotImplementedError("dir_fd is unavailable on Windows")
         with contextlib.suppress(FileExistsError):
             os.mkdir(name, 0o755, dir_fd=directory)
+
+    @classmethod
+    def _open_windows(cls, root: Path, parts: list[str], relative: Relative) -> BinaryIO:
+        """Opens a regular file for reading on Windows without following any link below `root`."""
+        directory = cls._resolve_directory(root, parts[:-1])
+        target = directory / parts[-1]
+        if cls._is_link(target):
+            raise OSError(errno.ELOOP, f"link below the scratch: {relative}")
+        mode = target.lstat().st_mode
+        if stat.S_ISLNK(mode) or target.is_junction():
+            raise OSError(errno.ELOOP, f"link below the scratch: {relative}")
+        if not stat.S_ISREG(mode):
+            raise OSError(errno.EINVAL, f"not a regular file: {relative}")
+        descriptor = os.open(target, os.O_RDONLY | O_BINARY | O_CLOEXEC)
+        try:
+            if cls._is_link(target) or not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise OSError(errno.EINVAL, f"not a regular file: {relative}")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        return os.fdopen(descriptor, "rb")
 
     @classmethod
     def open(cls, root: Path, relative: Relative) -> BinaryIO:
@@ -107,12 +187,14 @@ class SweBenchScratch:
             OSError: When it is missing, a link, or not a regular file.
         """
         parts = cls.parts(relative)
+        if os.name == NT:
+            return cls._open_windows(root, parts, relative)
         directory = cls.open_directory(root, parts[:-1])
         try:
             # Non-blocking, so a FIFO opens at once and is refused below instead of waiting.
             descriptor = os.open(
                 parts[-1],
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
                 dir_fd=directory,
             )
         finally:
@@ -145,6 +227,37 @@ class SweBenchScratch:
             return ""
 
     @classmethod
+    def _replace_windows(cls, staging_path: Path, target: Path) -> None:
+        """Replaces `target` with `staging_path`, removing a directory link at `target` first."""
+        try:
+            staging_path.replace(target)
+        except PermissionError:
+            if not cls._is_link(target):
+                raise
+            target.unlink()
+            staging_path.replace(target)
+
+    @classmethod
+    def _write_text_windows(cls, root: Path, parts: list[str], text: str) -> None:
+        """Writes `text` via a fresh staging file on Windows, replacing any link at the leaf."""
+        directory = cls._resolve_directory(root, parts[:-1], create=True)
+        target = directory / parts[-1]
+        staging_path = directory / f".{parts[-1]}.{secrets.token_hex(8)}.tmp"
+        descriptor = os.open(
+            staging_path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_BINARY | O_CLOEXEC,
+            0o644,
+        )
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(text.encode("utf-8"))
+            cls._replace_windows(staging_path, target)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                staging_path.unlink()
+            raise
+
+    @classmethod
     def write_text(cls, root: Path, relative: Relative, text: str) -> None:
         """Replaces a file (its directories are made), never writing through a link.
 
@@ -157,12 +270,15 @@ class SweBenchScratch:
             OSError: When it cannot be written.
         """
         parts = cls.parts(relative)
+        if os.name == NT:
+            cls._write_text_windows(root, parts, text)
+            return
         directory = cls.open_directory(root, parts[:-1], create=True)
         staging = f".{parts[-1]}.{secrets.token_hex(8)}.tmp"
         try:
             descriptor = os.open(
                 staging,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW | O_CLOEXEC,
                 0o644,
                 dir_fd=directory,
             )
@@ -176,6 +292,57 @@ class SweBenchScratch:
                 raise
         finally:
             os.close(directory)
+
+    @classmethod
+    def _is_entry_directory(cls, entry: os.DirEntry[str]) -> bool:
+        """Returns whether a directory entry resolves to a directory (dangling links are files)."""
+        try:
+            return entry.is_dir()
+        except OSError:
+            return not (entry.is_symlink() or entry.is_junction())
+
+    @classmethod
+    def _scan_directory_windows(
+        cls,
+        current: Path,
+        prefix: PurePosixPath,
+        pattern: str,
+        recursive: bool,
+    ) -> tuple[list[str], list[tuple[Path, PurePosixPath]]]:
+        """Scans one directory on Windows without following links into subdirectories."""
+        matched: list[str] = []
+        children: list[tuple[Path, PurePosixPath]] = []
+        with contextlib.suppress(OSError), os.scandir(current) as entries:
+            for entry in entries:
+                if entry.is_junction():
+                    continue
+                is_dir = cls._is_entry_directory(entry)
+                if is_dir and recursive and not entry.is_symlink():
+                    children.append((current / entry.name, prefix / entry.name))
+                elif not is_dir and fnmatch.fnmatchcase(entry.name, pattern):
+                    matched.append(str(prefix / entry.name))
+        return matched, children
+
+    @classmethod
+    def _files_windows(
+        cls, root: Path, relative: Relative, pattern: str, recursive: bool
+    ) -> list[str]:
+        """Lists the matching files below a directory on Windows, without entering a link."""
+        try:
+            parts = cls.parts(relative)
+            target = cls._resolve_directory(root, parts)
+        except (OSError, ValueError):
+            return []
+        found: list[str] = []
+        pending: list[tuple[Path, PurePosixPath]] = [(target, PurePosixPath(*parts))]
+        while pending:
+            current, prefix = pending.pop()
+            if current != target and cls._is_link(current):
+                continue
+            matched, children = cls._scan_directory_windows(current, prefix, pattern, recursive)
+            found.extend(matched)
+            pending.extend(children)
+        return sorted(found)
 
     @classmethod
     def files(
@@ -193,15 +360,15 @@ class SweBenchScratch:
             List[str]: Their paths relative to `root`, sorted (to pass to `open`); empty when the
             directory cannot be read.
         """
+        if os.name == NT or (fwalk := getattr(os, "fwalk", None)) is None:
+            return cls._files_windows(root, relative, pattern, recursive)
         try:
             directory = cls.open_directory(root, cls.parts(relative))
         except (OSError, ValueError):
             return []
         found = []
         try:
-            for top, directories, names, _ in os.fwalk(
-                ".", dir_fd=directory, follow_symlinks=False
-            ):
+            for top, directories, names, _ in fwalk(".", dir_fd=directory, follow_symlinks=False):
                 found += [
                     str(PurePosixPath(relative, top, name))
                     for name in names

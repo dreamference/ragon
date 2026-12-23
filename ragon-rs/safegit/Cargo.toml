@@ -3,6 +3,9 @@
 # `git` in those checkouts outside the sandbox. This crate builds every such command with the config
 # keys that execute programs turned off. No dependencies (std only) so each crate's tests run
 # without the Codex workspace; the crates that run git point at it by path.
+# Its own workspace root, so a crate that depends on it by path can build outside the Codex workspace.
+[workspace]
+
 [package]
 name = "ragon-safegit"
 version = "0.1.0"

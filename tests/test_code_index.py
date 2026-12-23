@@ -124,7 +124,7 @@ def test_an_unreadable_dotnet_package_installs_nothing(tmp_path, monkeypatch):
 def test_scip_python_installs_from_the_lockfile_without_scripts(tmp_path, monkeypatch):
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     node = tmp_path / "node"
-    node.write_text("#!/bin/sh\n")
+    node.write_text("#!/bin/sh\n", encoding="utf-8")
     calls = []
     monkeypatch.setattr(
         code_setup.shutil, "which", lambda name: str(node) if name == "node" else "/usr/bin/npm"
@@ -141,7 +141,7 @@ def test_scip_python_installs_from_the_lockfile_without_scripts(tmp_path, monkey
     assert command[1:3] == ["ci", "--ignore-scripts"]
     assert cwd == str(tmp_path / "indexers")
     assert (tmp_path / "indexers" / "package-lock.json").is_file()
-    assert str(Path(tmp_path / "indexers" / "node").readlink()) == str(node)
+    assert str(Path(tmp_path / "indexers" / "node").readlink()).removeprefix("\\\\?\\") == str(node)
 
 
 def test_no_node_keeps_python_on_the_universal_layer(tmp_path, monkeypatch):
@@ -155,7 +155,7 @@ def test_code_index_setup_install_npm_indexers_reports_a_failed_npm_ci(tmp_path,
     """A failing `npm ci` reports the failure and leaves no node link behind."""
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     node = tmp_path / "node"
-    node.write_text("#!/bin/sh\n")
+    node.write_text("#!/bin/sh\n", encoding="utf-8")
     monkeypatch.setattr(
         code_setup.shutil, "which", lambda name: str(node) if name == "node" else "/usr/bin/npm"
     )
@@ -172,7 +172,7 @@ def test_code_index_setup_install_npm_indexers_removes_a_stale_staging_link(tmp_
     """A `node.new` left by an interrupted run is replaced by the recorded link."""
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     node = tmp_path / "node"
-    node.write_text("#!/bin/sh\n")
+    node.write_text("#!/bin/sh\n", encoding="utf-8")
     monkeypatch.setattr(
         code_setup.shutil, "which", lambda name: str(node) if name == "node" else "/usr/bin/npm"
     )
@@ -185,14 +185,14 @@ def test_code_index_setup_install_npm_indexers_removes_a_stale_staging_link(tmp_
     indexers.mkdir()
     Path(indexers / "node.new").symlink_to(tmp_path / "old-node")
     assert CodeIndexSetup.install_npm_indexers() is True
-    assert str(Path(indexers / "node").readlink()) == str(node)
+    assert str(Path(indexers / "node").readlink()).removeprefix("\\\\?\\") == str(node)
     assert not os.path.lexists(indexers / "node.new")
 
 
 def test_the_npm_lockfile_pins_both_npm_indexers_by_integrity():
     import json
 
-    with Path(code_setup.INDEXERS_SOURCE_DIR, "package-lock.json").open() as handle:
+    with Path(code_setup.INDEXERS_SOURCE_DIR, "package-lock.json").open(encoding="utf-8") as handle:
         lock = json.load(handle)
     for name, version in [("scip-python", "0.6.6"), ("scip-typescript", "0.4.0")]:
         entry = lock["packages"][f"node_modules/@sourcegraph/{name}"]
@@ -309,7 +309,7 @@ def test_scip_dotnet_unpacks_the_build_for_the_recorded_sdk(tmp_path, monkeypatc
     monkeypatch.setattr(CodeIndexSetup, "dotnet_major", classmethod(lambda cls, dotnet: 9))
     assert CodeIndexSetup.install_tool(tool) is True
     dll = tmp_path / "indexers" / "scip-dotnet" / "scip-dotnet.dll"
-    assert dll.read_text() == "net8"
+    assert dll.read_text(encoding="utf-8") == "net8"
     assert (tmp_path / "indexers" / "scip-dotnet" / "Google.Protobuf.dll").is_file()
     assert CodeIndexSetup.is_installed(tool)
     # An SDK older than every build in the package installs nothing.
@@ -321,13 +321,13 @@ def test_scip_dotnet_unpacks_the_build_for_the_recorded_sdk(tmp_path, monkeypatc
 def test_toolchains_are_found_once_and_only_when_new_enough(tmp_path, monkeypatch):
     goroot = tmp_path / "go"
     (goroot / "bin").mkdir(parents=True)
-    (goroot / "bin" / "go").write_text("")
+    (goroot / "bin" / "go").write_text("", encoding="utf-8")
     jdk = tmp_path / "jdk"
     (jdk / "bin").mkdir(parents=True)
-    (jdk / "bin" / "javac").write_text("")
+    (jdk / "bin" / "javac").write_text("", encoding="utf-8")
     sdk = tmp_path / "dotnet"
     sdk.mkdir()
-    (sdk / "dotnet").write_text("")
+    (sdk / "dotnet").write_text("", encoding="utf-8")
     which = {"go": str(goroot / "bin" / "go"), "dotnet": str(sdk / "dotnet")}
     monkeypatch.setattr(code_setup.shutil, "which", lambda name: which.get(name))
     monkeypatch.setenv("JAVA_HOME", str(jdk))
@@ -347,7 +347,7 @@ def test_toolchains_are_found_once_and_only_when_new_enough(tmp_path, monkeypatc
 
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     CodeIndexSetup.record_toolchains({"go": str(goroot), "java": str(jdk)})
-    assert str(Path(tmp_path / "indexers" / "go").readlink()) == str(goroot)
+    assert str(Path(tmp_path / "indexers" / "go").readlink()).removeprefix("\\\\?\\") == str(goroot)
     # A toolchain no longer found loses its link, so ragon-code never runs a stale path.
     CodeIndexSetup.record_toolchains({"go": str(goroot)})
     assert not os.path.lexists(tmp_path / "indexers" / "java")
@@ -358,12 +358,12 @@ def test_maven_and_gradle_are_recorded_by_their_homes(tmp_path, monkeypatch):
     # indexing sandbox's PATH nor visible in it, so setup records where it really lives.
     maven = tmp_path / "sdk" / "maven-3.9.9"
     (maven / "bin").mkdir(parents=True)
-    (maven / "bin" / "mvn").write_text("")
+    (maven / "bin" / "mvn").write_text("", encoding="utf-8")
     links = tmp_path / "links"
     links.mkdir()
     Path(links / "mvn").symlink_to(maven / "bin" / "mvn")
     # A `gradle` that is a lone script, with no home around it, is not recorded.
-    (links / "gradle").write_text("")
+    (links / "gradle").write_text("", encoding="utf-8")
     which = {"mvn": str(links / "mvn"), "gradle": str(links / "gradle")}
     monkeypatch.setattr(code_setup.shutil, "which", lambda name: which.get(name))
     monkeypatch.delenv("JAVA_HOME", raising=False)
@@ -371,7 +371,9 @@ def test_maven_and_gradle_are_recorded_by_their_homes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     CodeIndexSetup.record_toolchains({"maven": str(maven)})
-    assert str(Path(tmp_path / "indexers" / "maven").readlink()) == str(maven)
+    assert str(Path(tmp_path / "indexers" / "maven").readlink()).removeprefix("\\\\?\\") == str(
+        maven
+    )
     CodeIndexSetup.record_toolchains({})
     assert not os.path.lexists(tmp_path / "indexers" / "maven")
 
@@ -384,7 +386,7 @@ def test_code_index_setup_record_toolchains_replaces_a_stale_staging_link(tmp_pa
     old, new = tmp_path / "old-go", tmp_path / "new-go"
     Path(indexers / "go.new").symlink_to(old)
     CodeIndexSetup.record_toolchains({"go": str(new)})
-    assert str(Path(indexers / "go").readlink()) == str(new)
+    assert str(Path(indexers / "go").readlink()).removeprefix("\\\\?\\") == str(new)
     assert not os.path.lexists(indexers / "go.new")
 
 

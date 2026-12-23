@@ -25,6 +25,11 @@ use crate::relay::next_internal_id;
 /// The accounts service on loopback (`ports.py` ACCOUNTS_PORT).
 pub const ACCOUNTS_ADDR: &str = "127.0.0.1:18100";
 
+/// The accounts address (and Account page URL) of a server whose sign-in back end is off: a
+/// Windows node whose pinned forwarder could not start. Every call fails at once, before any
+/// connection, so a password or token is never sent to whatever else holds the accounts port.
+pub const ACCOUNTS_OFF: &str = "";
+
 /// The OAuth client id of the browser page.
 pub const CLIENT_ID: &str = "ragon-web";
 
@@ -92,6 +97,9 @@ pub struct LiveBridgeBinding {
 struct Handoff {
     access_token: String,
     refresh_token: String,
+    /// The refresh token the browser holds: the last one it gave or was answered with. The
+    /// app-server's own refreshes rotate `refresh_token` past it.
+    browser_refresh: String,
     identity: Identity,
 }
 
@@ -134,6 +142,22 @@ pub fn form_encode(fields: &[(&str, &str)]) -> String {
 
 /// One HTTP request to the service at `addr`; the status and the JSON body (Null when empty).
 pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<(u16, Value), String> {
+    let raw = exchange(addr, method, path, headers, body).await?;
+    let (status, body) = crate::sidecars::parse_response(&raw)?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
+/// The `Retry-After` of a raw answer: the seconds a sign-in limit asks the caller to wait.
+pub fn retry_after(raw: &[u8]) -> Option<String> {
+    let head = String::from_utf8_lossy(raw.windows(4).position(|window| window == b"\r\n\r\n").map_or(raw, |end| &raw[..end])).into_owned();
+    head.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.trim().eq_ignore_ascii_case("retry-after")).map(|(_, value)| value.trim().to_string()).filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// One request to the service; the answer as it came.
+async fn exchange(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<Vec<u8>, String> {
+    if addr == ACCOUNTS_OFF {
+        return Err("the accounts service is not reachable".to_string());
+    }
     let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
         Ok(Ok(stream)) => stream,
         _ => return Err("the accounts service is not reachable".to_string()),
@@ -150,19 +174,17 @@ pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)]
         head.push_str(&format!("Content-Type: {content_type}\r\n"));
     }
     head.push_str(&format!("Content-Length: {}\r\n\r\n", payload.len()));
-    let exchange = async {
+    let sent = async {
         stream.write_all(head.as_bytes()).await?;
         stream.write_all(payload.as_bytes()).await?;
         let mut raw = Vec::new();
         (&mut stream).take(MAX_ANSWER_BYTES).read_to_end(&mut raw).await?;
         Ok::<_, std::io::Error>(raw)
     };
-    let raw = match tokio::time::timeout(ANSWER_TIMEOUT, exchange).await {
-        Ok(Ok(raw)) => raw,
-        _ => return Err("the accounts service did not answer".to_string()),
-    };
-    let (status, body) = crate::sidecars::parse_response(&raw)?;
-    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+    match tokio::time::timeout(ANSWER_TIMEOUT, sent).await {
+        Ok(Ok(raw)) => Ok(raw),
+        _ => Err("the accounts service did not answer".to_string()),
+    }
 }
 
 impl Login {
@@ -175,11 +197,67 @@ impl Login {
         call(&self.addr, "POST", "/oauth/token", &[], Some(("application/x-www-form-urlencoded", &form_encode(fields)))).await
     }
 
+    /// A company sign-in step (`enterprise.rs`), naming the browser's address for the rate limits.
+    /// `bearer` is the signed-in browser's own `Authorization`, which linking needs.
+    pub async fn enterprise(&self, step: &str, body: &Value, peer: &str, bearer: Option<&str>) -> Result<(u16, Value), String> {
+        let path = format!("/internal/enterprise/{step}");
+        let mut headers = vec![("X-Ragon-Peer", peer)];
+        headers.extend(bearer.map(|bearer| ("Authorization", bearer)));
+        call(&self.addr, "POST", &path, &headers, Some(("application/json", &body.to_string()))).await
+    }
+
+    /// A browser's own grant: the service counts wrong passwords by `peer`, the browser's
+    /// address (`X-Ragon-Peer`), and a limited answer comes back with its `Retry-After`.
+    pub async fn token_from(&self, peer: &str, fields: &[(&str, &str)]) -> Result<(u16, Value, Option<String>), String> {
+        let raw = exchange(&self.addr, "POST", "/oauth/token", &[(crate::account::RELAY_HEADER, peer)], Some(("application/x-www-form-urlencoded", &form_encode(fields)))).await?;
+        let (status, body) = crate::sidecars::parse_response(&raw)?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
+    }
+
+    /// `as_user` for a browser's device code: counted by `peer` (`X-Ragon-Peer`), answered with
+    /// the `Retry-After` of a limit.
+    pub async fn as_user_from(&self, peer: &str, method: &str, path: &str, token: &str, body: Option<&Value>) -> Result<(u16, Value, Option<String>), String> {
+        let bearer = format!("Bearer {token}");
+        let text = body.map(Value::to_string);
+        let headers = [("Authorization", bearer.as_str()), (crate::account::RELAY_HEADER, peer)];
+        let raw = exchange(&self.addr, method, path, &headers, text.as_deref().map(|text| ("application/json", text))).await?;
+        let (status, body) = crate::sidecars::parse_response(&raw)?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
+    }
+
     /// A call to the service on behalf of the signed-in user.
     pub async fn as_user(&self, method: &str, path: &str, token: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let bearer = format!("Bearer {token}");
         let text = body.map(Value::to_string);
         call(&self.addr, method, path, &[("Authorization", &bearer)], text.as_deref().map(|text| ("application/json", text))).await
+    }
+
+    /// Resolve a public admin session only from a complete, bounded identity response.
+    pub(crate) async fn public_admin_identity(&self, token: &str) -> Result<(u16, Value), String> {
+        use axum::body::Body;
+        use axum::http::{Request, header};
+        use hyper_util::rt::TokioIo;
+
+        let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| "bad bearer")?;
+        bearer.set_sensitive(true);
+        let request = Request::get("/internal/admin/identity").header(header::HOST, &self.addr)
+            .header(header::AUTHORIZATION, bearer).header(header::ACCEPT, "application/json")
+            .header(header::CONNECTION, "close")
+            .body(Body::empty()).map_err(|_| "bad identity request")?;
+        let exchange = async {
+            let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr))
+                .await.map_err(|_| "identity connection timed out")?.map_err(|_| "identity service unavailable")?;
+            let (mut client, connection) = hyper::client::conn::http1::Builder::new().max_buf_size(32 * 1024)
+                .handshake(TokioIo::new(stream)).await.map_err(|_| "identity service unavailable")?;
+            let mut driver = tokio::task::JoinSet::new();
+            driver.spawn(connection);
+            let response = client.send_request(request).await.map_err(|_| "invalid identity response")?;
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(Body::new(response.into_body()), MAX_ANSWER_BYTES as usize)
+                .await.map_err(|_| "incomplete or oversized identity response")?;
+            Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+        };
+        tokio::time::timeout(ANSWER_TIMEOUT, exchange).await.map_err(|_| "identity response timed out")?
     }
 
     /// Who the Bearer JWT is, asked of the service (so revoked sessions stop at once, after at most
@@ -235,7 +313,7 @@ impl Login {
     /// Returns how many connections were told.
     pub fn set_session(&self, access_token: &str, refresh_token: &str, identity: Identity) -> usize {
         *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { access_token: access_token.to_string(), refresh_token: refresh_token.to_string(), identity: identity.clone() });
+            Some(Handoff { access_token: access_token.to_string(), refresh_token: refresh_token.to_string(), browser_refresh: refresh_token.to_string(), identity: identity.clone() });
         let mut told = 0;
         for tx in self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values() {
             if tx.send(UpstreamMessage::text(self.login_request(access_token, &identity).to_string())).is_ok() {
@@ -243,6 +321,32 @@ impl Login {
             }
         }
         told
+    }
+
+    /// The refresh token to send for a browser's refresh. Refresh tokens rotate on use: when the
+    /// app-server's refresh already moved the session past the token the browser holds, the
+    /// session's current one goes instead. Only the exact token the browser was last given is
+    /// replaced; any other (an old or stolen one) goes through as it is, so the accounts service
+    /// applies its reuse rule to it.
+    pub fn current_refresh(&self, presented: &str) -> String {
+        let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match held.as_ref() {
+            Some(held) if held.browser_refresh == presented => held.refresh_token.clone(),
+            _ => presented.to_string(),
+        }
+    }
+
+    /// Notes the refresh token a browser was just answered with (what it holds from now on), when
+    /// `presented` was the one it held.
+    pub fn browser_answered(&self, presented: &str, answer: &Value) {
+        let Some(new) = answer.get("refresh_token").and_then(Value::as_str).filter(|t| !t.is_empty()) else { return };
+        let mut held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(held) = held.as_mut()
+            && held.browser_refresh == presented
+        {
+            held.browser_refresh = new.to_string();
+            held.refresh_token = new.to_string();
+        }
     }
 
     /// Forgets the session at logout.
@@ -291,7 +395,12 @@ impl Login {
         };
         let refresh = set.get("refresh_token").and_then(Value::as_str).unwrap_or(&held.refresh_token);
         *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { access_token: access.to_string(), refresh_token: refresh.to_string(), identity: held.identity.clone() });
+            Some(Handoff {
+                access_token: access.to_string(),
+                refresh_token: refresh.to_string(),
+                browser_refresh: held.browser_refresh.clone(),
+                identity: held.identity.clone(),
+            });
         json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -310,6 +419,13 @@ mod tests {
         assert_eq!(bearer(Some("Bearer ")), None);
         assert_eq!(bearer(Some("Basic abc")), None);
         assert_eq!(bearer(None), None);
+    }
+
+    #[test]
+    fn only_a_number_of_seconds_in_the_head_is_a_retry_after() {
+        assert_eq!(retry_after(b"HTTP/1.1 400 x\r\nRetry-After: 900\r\n\r\n{}").as_deref(), Some("900"));
+        assert_eq!(retry_after(b"HTTP/1.1 400 x\r\n\r\nRetry-After: 900\r\n"), None);
+        assert_eq!(retry_after(b"HTTP/1.1 400 x\r\nRetry-After: soon\r\n\r\n"), None);
     }
 
     #[test]

@@ -6,10 +6,14 @@ use crate::host::{Host, RealHost};
 use crate::{Item, State, Weight};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+#[cfg(not(unix))]
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const DEADLINE: Duration = Duration::from_secs(20);
@@ -28,12 +32,14 @@ pub trait ProbeChild {
     fn try_reap(&mut self) -> bool;
 }
 
+#[cfg(unix)]
 struct Process {
     child: Child,
     output: UnixStream,
     reply: Vec<u8>,
 }
 
+#[cfg(unix)]
 impl ProbeChild for Process {
     fn try_result(&mut self) -> io::Result<Option<Vec<Item>>> {
         let status = self.child.try_wait()?;
@@ -70,7 +76,64 @@ impl ProbeChild for Process {
     }
 }
 
+#[cfg(not(unix))]
+#[derive(Default)]
+struct PipeBuffer {
+    reply: Vec<u8>,
+    error: Option<io::Error>,
+}
+
+#[cfg(not(unix))]
+struct Process {
+    child: Child,
+    buffer: Arc<Mutex<PipeBuffer>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(unix))]
+impl ProbeChild for Process {
+    fn try_result(&mut self) -> io::Result<Option<Vec<Item>>> {
+        let status = self.child.try_wait()?;
+        if status.is_some()
+            && let Some(reader) = self.reader.take()
+        {
+            let _ = reader.join();
+        }
+        let mut guard = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(err) = guard.error.take() {
+            return Err(err);
+        }
+        if guard.reply.len() > MAX_REPLY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "mount reply too large",
+            ));
+        }
+        match status {
+            Some(status) if status.success() => Ok(Some(serde_json::from_slice(&guard.reply)?)),
+            Some(_) => Err(io::Error::other("mount probe exited unsuccessfully")),
+            None => Ok(None),
+        }
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        if let Ok(mut guard) = self.buffer.lock() {
+            guard.reply = Vec::new();
+        }
+    }
+
+    fn try_reap(&mut self) -> bool {
+        let reaped = matches!(self.child.try_wait(), Ok(Some(_)));
+        if reaped && let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        reaped
+    }
+}
+
 /// Re-executes the monitor with only the sources on this mount, with no shell.
+#[cfg(unix)]
 pub(crate) fn spawn(
     executable: &Path,
     root: &Path,
@@ -99,14 +162,79 @@ pub(crate) fn spawn(
     }))
 }
 
+#[cfg(not(unix))]
+pub(crate) fn spawn(
+    executable: &Path,
+    root: &Path,
+    mount: &str,
+    sources: &[Source],
+) -> io::Result<Box<dyn ProbeChild>> {
+    use std::io::Write;
+    let payload = serde_json::to_vec(sources)?;
+    let mut child = Command::new(executable)
+        .arg(COMMAND)
+        .arg(root)
+        .arg(mount)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&payload);
+        });
+    }
+    let mut stdout = child.stdout.take().expect("worker stdout is piped");
+    let buffer = Arc::new(Mutex::new(PipeBuffer::default()));
+    let shared = Arc::clone(&buffer);
+    let reader = std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.reply.len() <= MAX_REPLY_BYTES {
+                        let keep = n.min(MAX_REPLY_BYTES + 1 - guard.reply.len());
+                        guard.reply.extend_from_slice(&chunk[..keep]);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.error = Some(e);
+                    break;
+                }
+            }
+        }
+    });
+    Ok(Box::new(Process {
+        child,
+        buffer,
+        reader: Some(reader),
+    }))
+}
+
 /// Worker entry point. The blocking reads all happen here, including metadata and statvfs.
 pub fn worker(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
     let root = args.next().ok_or(io::ErrorKind::InvalidInput)?;
     let mount = args.next().ok_or(io::ErrorKind::InvalidInput)?;
     let mount = mount.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    #[cfg(unix)]
     let sources = args
         .map(|arg| serde_json::from_slice::<Source>(arg.as_encoded_bytes()))
         .collect::<Result<Vec<_>, _>>()?;
+    #[cfg(not(unix))]
+    let sources = {
+        let from_args = args
+            .map(|arg| serde_json::from_slice::<Source>(arg.as_encoded_bytes()))
+            .collect::<Result<Vec<_>, _>>()?;
+        if from_args.is_empty() {
+            serde_json::from_reader(io::stdin().lock())?
+        } else {
+            from_args
+        }
+    };
     let host = RealHost::new(PathBuf::from(root));
     let items = probe_group(&host, mount, &sources);
     serde_json::to_writer(io::stdout().lock(), &items)?;

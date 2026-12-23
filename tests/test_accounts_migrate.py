@@ -24,7 +24,7 @@ def test_render_and_update_carry_auth_primary(tmp_path):
     assert "<txt-record>auth=primary</txt-record>" in text
     assert NodeServiceFile.parse(text)["auth"] == "primary"
     assert "auth=" not in NodeServiceFile.render(8000, "n1", "1.0")
-    NodeServiceFile.service_path.write_text(text)
+    NodeServiceFile.service_path.write_text(text, encoding="utf-8")
     NodeServiceFile.update(state="ready")
     assert (NodeServiceFile.read() or {}).get("auth") == "primary"
     NodeServiceFile.update(auth_primary=False)
@@ -41,6 +41,12 @@ PRIMARY = {
     "auth": "primary",
 }
 PEMS: dict[str, bytes] = {}
+
+
+@pytest.fixture(autouse=True)
+def _no_key_registration(monkeypatch):
+    """Pinning asks the primary for the node's key (test_accounts_limiter covers it)."""
+    monkeypatch.setattr(AccountsSecondary, "ask", lambda *_a, **_k: (200, {}))
 
 
 @pytest.fixture(scope="module", autouse=True)

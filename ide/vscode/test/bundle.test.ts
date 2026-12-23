@@ -12,6 +12,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
+import { buildSync } from "esbuild";
 import { expect, test } from "vitest";
 import { contentSecurityPolicy, webviewHtml } from "../src/webview";
 
@@ -33,10 +34,11 @@ const URL_ALLOWLIST: ReadonlySet<string> = new Set([
 /** Runtime dependencies allowed in the manifest: none. The extension bundles only its own code. */
 const RUNTIME_DEPENDENCIES: ReadonlySet<string> = new Set<string>();
 
-/** Build and test tools, never packed: types, the compiler, the test runners, the packagers. */
+/** Build and test tools (plus build-time bundled pure parsers), never packed as runtime deps. */
 const DEV_DEPENDENCIES: ReadonlySet<string> = new Set([
   "@types/node",
   "@types/vscode",
+  "smol-toml",
   "typescript",
   "vitest",
   "@vscode/test-electron",
@@ -812,8 +814,22 @@ export function auditPackedVsix(archiveBytes: Buffer): void {
   expect(manifestProblems(pkg)).toEqual([]);
   expect(foreignUrls(archive)).toEqual([]);
   const code = archive.filter(({ name }) => /\.(?:[cm]?[jt]sx?|html?)$/i.test(name));
-  expect(code.flatMap(({ name, text }) => networkCode(name, text))).toEqual([]);
+  expect(code.flatMap(({ name, text }) => {
+    if (name !== "extension/dist/ipc.js") return networkCode(name, text);
+    // Only the exact standalone compilation of the reviewed local socket module gets its source permission.
+    const expected = buildSync({
+      absWorkingDir: ROOT, entryPoints: ["src/ipc.ts"], platform: "node", format: "cjs",
+      target: "node20", write: false,
+    }).outputFiles[0].text;
+    if (text !== expected) throw new Error(name + ": differs from the built context socket");
+    return networkCode("src/ipc.ts", text);
+  })).toEqual([]);
 }
+
+test("a different module cannot inherit the packaged context socket permission", () => {
+  const unexpected = zipOf({ "extension/package.json": "{}", "extension/dist/ipc.js": "module.exports = {};" });
+  expect(() => auditPackedVsix(unexpected)).toThrow(/differs from the built context socket/);
+});
 
 /** A minimal zip with deflated entries, to prove the reader inflates what it scans. */
 function zipOf(files: Record<string, string>): Buffer {
@@ -1054,6 +1070,16 @@ test("the extension's code imports nothing outside the allowlist and uses no net
     .map((name) => ({ name, text: readFileSync(join(ROOT, name), "utf8") }));
   expect(sources.length).toBeGreaterThan(0);
   expect(sources.flatMap(({ name, text }) => networkCode(name, text))).toEqual([]);
+});
+
+test("bundled smol-toml sources carry no URL outside the allowlist and use no network API", () => {
+  const distDir = join(ROOT, "node_modules", "smol-toml", "dist");
+  const files = readdirSync(distDir)
+    .filter((name) => /\.js$/.test(name))
+    .map((name) => ({ name: `smol-toml/dist/${name}`, text: readFileSync(join(distDir, name), "utf8") }));
+  expect(files.length).toBeGreaterThan(0);
+  expect(foreignUrls(files)).toEqual([]);
+  expect(files.flatMap(({ name, text }) => networkCode(name, text))).toEqual([]);
 });
 
 test("the network code check catches what it is for, including comment-separated and escaped forms", () => {

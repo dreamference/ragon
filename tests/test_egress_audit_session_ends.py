@@ -6,6 +6,7 @@ No test here runs strace or ragon: a stand-in on PATH plays strace, and the mode
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -21,7 +22,7 @@ POPEN = subprocess.Popen
 def _stand_in(tmp_path, monkeypatch, body: str) -> None:
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir(exist_ok=True)
-    strace.write_text(body)
+    strace.write_text(body, encoding="utf-8")
     strace.chmod(0o755)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
@@ -32,7 +33,9 @@ def _gone(pid: int) -> bool:
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:
-            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            state = (
+                Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+            )
         except FileNotFoundError:
             return True
         if state == "Z":
@@ -41,6 +44,10 @@ def _gone(pid: int) -> bool:
     return False
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux strace syscall egress audit and process-group teardown are Linux-only",
+)
 def test_an_exec_session_that_never_answers_is_stopped_with_what_it_started(tmp_path, monkeypatch):
     child_pid = tmp_path / "child.pid"
     _stand_in(
@@ -60,9 +67,13 @@ sleep 300
     assert time.monotonic() - started < 30
     assert replied is False and not trace.processes
     # The whole process group is stopped, not strace alone: nothing it started waits on.
-    assert _gone(int(child_pid.read_text()))
+    assert _gone(int(child_pid.read_text(encoding="utf-8")))
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux strace syscall egress audit is Linux-only",
+)
 def test_an_exec_session_that_never_answers_fails_the_audit(tmp_path, monkeypatch, capsys):
     _stand_in(tmp_path, monkeypatch, "#!/bin/sh\nexec sleep 300\n")
     monkeypatch.setattr("dreamference.audit.egress_audit.SESSION_TIMEOUT_S", 1)
@@ -70,6 +81,10 @@ def test_an_exec_session_that_never_answers_fails_the_audit(tmp_path, monkeypatc
     assert "trace failed" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux strace syscall egress audit and process-group SIGTERM/SIGKILL are Linux-only",
+)
 @pytest.mark.parametrize("web", [False, True])
 def test_a_session_that_cannot_start_is_a_failed_trace_not_a_pass(
     web, tmp_path, monkeypatch, capsys
@@ -84,6 +99,10 @@ def test_a_session_that_cannot_start_is_a_failed_trace_not_a_pass(
     assert "trace failed" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux strace syscall egress audit and process-group SIGTERM/SIGKILL are Linux-only",
+)
 def test_a_session_that_ignores_the_stop_is_killed(tmp_path, monkeypatch):
     leader_pid = tmp_path / "leader.pid"
     _stand_in(
@@ -103,7 +122,7 @@ sleep 300
     work_dir.mkdir()
     _, replied, _ = EgressAudit.trace_session("/opt/ragon", HOST, "hi", str(work_dir), "exec")
     assert replied is False
-    assert _gone(int(leader_pid.read_text()))
+    assert _gone(int(leader_pid.read_text(encoding="utf-8")))
 
 
 @pytest.fixture

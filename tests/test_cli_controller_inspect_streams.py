@@ -263,3 +263,22 @@ def test_dreamference_cli_controller_inspect_read_stream_breaks_on_done_marker(m
     assert stream["ttft"] == 2.0
     # Only the 21-token chunk is counted; the post-DONE 99-token chunk is ignored.
     assert stream["decode_tps"] == 10.0
+
+
+def test_status_names_remote_access_only_when_it_is_set_up(monkeypatch, capsys):
+    """REMOTE_ACCESS §13.2: a Remote Access row once set up, none on a node that never ran setup."""
+    from dreamference.remote.remote_access import RemoteAccess
+
+    online = {"healthy": True, "models": []}
+    monkeypatch.setattr(RemoteAccess, "summary", classmethod(lambda cls: {"set_up": False}))
+    assert "Remote Access" not in _status(monkeypatch, capsys, online, None, True)
+    facts = {
+        "set_up": True,
+        "dns_name": "box.example.org",
+        "overlay_name": "ragon-n.netbird.selfhosted",
+        "box_only": False,
+        "tunnel": "active",
+    }
+    monkeypatch.setattr(RemoteAccess, "summary", classmethod(lambda cls: facts))
+    out = _status(monkeypatch, capsys, online, None, True)
+    assert "Remote Access" in out and "box.example.org" in out and "tunnel active" in out

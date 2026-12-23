@@ -8,12 +8,20 @@
       "action": "action",
       "inputs": "inputs",
       "nonce": "uuid",
-      "stepUp": "secret?"
+      "stepUp": "secret?",
+      "nodeName": "text:256?",
+      "ask": "uuid?",
+      "confirm": "text:256?",
+      "confirmTarget": "text:256?"
     },
     "admin/stepUp": {
       "action": "action",
       "node": "nodeId",
       "inputsHash": "hash",
+      "password": "secret",
+      "ask": "uuid?"
+    },
+    "admin/v1/unlock": {
       "password": "secret"
     },
     "admin/jobs": {
@@ -25,7 +33,8 @@
       ]
     },
     "admin/job": {
-      "job": "jobId"
+      "job": "jobId",
+      "node": "nodeId?"
     },
     "admin/cancel": {
       "job": "jobId",
@@ -40,6 +49,64 @@
     "admin/pick": {
       "node": "nodeId",
       "list": "id"
+    },
+    "admin/askReview": {
+      "node": "nodeId",
+      "action": "action",
+      "inputs": "inputs",
+      "words": "text:2048",
+      "review": "text:256?",
+      "undo": "uuid?"
+    },
+    "admin/askCancel": {
+      "ticket": "uuid?",
+      "review": "text:256?",
+      "intent": "bool?"
+    },
+    "admin/v1/askReview": {
+      "node": "nodeId",
+      "action": "action",
+      "inputs": "inputs",
+      "words": "text:2048",
+      "review": "text:256?",
+      "undo": "uuid?"
+    },
+    "admin/v1/askCancel": {
+      "ticket": "uuid?",
+      "review": "text:256?",
+      "intent": "bool?"
+    },
+    "admin/v1/operation": {
+      "node": "nodeId",
+      "job": "jobId"
+    },
+    "admin/v1/askAdmin": {
+      "node": "nodeId",
+      "page": "name",
+      "focus": "id?",
+      "pendingReview": "id?",
+      "rowKind": "one:account|invitation|group|removedAccount|tag|userKey|adminKey?",
+      "rowId": "text:256?",
+      "question": "text:4000"
+    },
+    "admin/v1/adminReference": {
+      "pageSize": "int:1..200",
+      "pageToken": "text:512?"
+    },
+    "admin/v1/operations": {
+      "node": "nodeId",
+      "state": "name?",
+      "pageToken": "text:512?"
+    },
+    "admin/v1/operationLog": {
+      "node": "nodeId",
+      "job": "jobId",
+      "after": "text:20?"
+    },
+    "admin/v1/cancel": {
+      "node": "nodeId",
+      "job": "jobId",
+      "nonce": "uuid"
     }
   },
   "pickLists": {
@@ -331,6 +398,35 @@
       "network": false,
       "cuts": false,
       "wave": 1
+    },
+    "peer.info": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 2
+    },
+    "peer.night-status": {
+      "inputs": {
+        "id": "id"
+      },
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 2
+    },
+    "peer.job-list": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 2
     },
     "node.enable": {
       "inputs": {
@@ -1066,6 +1162,154 @@
       "cuts": false,
       "wave": 1
     },
+    "node.sso.show": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.preview": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.mode": {
+      "inputs": {
+        "mode": [
+          "off",
+          "optional",
+          "required"
+        ],
+        "acknowledge": "bool"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.set": {
+      "inputs": {
+        "issuer": "text?",
+        "clientId": "text?",
+        "label": "text?",
+        "webOrigin": "text?"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.secret": {
+      "inputs": {
+        "secret": "secret"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.endpoints": {
+      "inputs": {},
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": true,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.approve": {
+      "inputs": {},
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.test": {
+      "inputs": {},
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.links": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.denied": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.temp-password": {
+      "inputs": {
+        "name": "pick:node.user.list"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.approve-link": {
+      "inputs": {
+        "name": "pick:node.user.list"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.clear-deny": {
+      "inputs": {
+        "name": "name"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.user.unlock": {
+      "inputs": {
+        "name": "pick:node.user.list"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
     "remote.setup": {
       "inputs": {
         "dnsName": "hostname",
@@ -1295,6 +1539,115 @@
       "network": false,
       "cuts": false,
       "wave": 1
+    },
+    "chat.group.allow": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160"
+      },
+      "risk": "risky",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.disallow": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160"
+      },
+      "risk": "risky",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.list": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ]
+      },
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.member-add": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160",
+        "user": "text:160"
+      },
+      "risk": "risky",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.member-remove": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160",
+        "user": "text:160"
+      },
+      "risk": "risky",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.member-list": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160"
+      },
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
     },
     "chat.telegram.setup": {
       "inputs": {
@@ -1899,7 +2252,7 @@
         {
           "field": "level",
           "equals": "off",
-          "risk": "risky"
+          "risk": "danger"
         }
       ],
       "long": false,
@@ -2663,7 +3016,8 @@
     "admin.key.mint": {
       "inputs": {
         "name": "name",
-        "actions": "list:action:safe",
+        "actions": "list:action",
+        "scope": "one:read|operate|admin?",
         "expires": "duration:90d"
       },
       "risk": "danger",
@@ -2827,8 +3181,7 @@
       "root": "none",
       "network": false,
       "cuts": false,
-      "wave": 2,
-      "planned": "ADMIN_UI"
+      "wave": 2
     },
     "cert.list": {
       "inputs": {},
@@ -2960,6 +3313,127 @@
       "network": false,
       "cuts": false,
       "wave": 2
+    },
+    "node.sso.recheck.status": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.recheck.now": {
+      "inputs": {
+        "name": "pick:node.user.list?"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.recheck.interval": {
+      "inputs": {
+        "hours": "int:1..24"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.recheck.confirm": {
+      "inputs": {},
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.recheck.release": {
+      "inputs": {},
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.recheck.on": {
+      "inputs": {},
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.recheck.off": {
+      "inputs": {
+        "reason": "text"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.sso.password-policy": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.signing-key.status": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.signing-key.rotate": {
+      "inputs": {
+        "acknowledgeOldMembers": "bool?"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.signing-key.rotate-and-retire": {
+      "inputs": {
+        "acknowledgeOldMembers": "bool?"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
+    },
+    "node.signing-key.auto": {
+      "inputs": {
+        "days": "text",
+        "reason": "text?"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 3
     }
   },
   "settingsFields": {
@@ -2977,6 +3451,10 @@
       "index": "bool"
     },
     "indexes": {},
-    "sidecars": {}
+    "sidecars": {
+      "searchGeneral": "bool",
+      "searchVerticals": "bool",
+      "searchCacheSeconds": "int:0..120"
+    }
   }
 }

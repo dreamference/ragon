@@ -94,15 +94,28 @@ pub fn night_shift_active(night_dir: &Path) -> bool {
     lock_held(&night_dir.join("runner.lock"))
 }
 
+#[cfg(unix)]
+fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
 /// How many times `/proc/locks` is read before a lock counts as not held. The kernel hands the
 /// list out a page at a time; a lock taken or dropped elsewhere between two pages shifts it, so an
 /// entry at a page boundary can be missing from one read (a held lock was missed in 271 of 20,000
 /// reads while five processes took and dropped locks). A lock is held if any read shows it; all of
 /// them missing it at once was never seen.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 const PROC_LOCKS_READS: usize = 5;
 
 /// Whether any process holds a lock on `path`, from `/proc/locks`, without touching the lock.
 /// A read that misses the lock is repeated (see `PROC_LOCKS_READS`) before it counts as not held.
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn lock_held(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = std::fs::metadata(path) else {
@@ -113,8 +126,47 @@ pub fn lock_held(path: &Path) -> bool {
     })
 }
 
+#[cfg(not(unix))]
+pub fn lock_held(path: &Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(_)) => false,
+    }
+}
+
+/// Whether any process holds an exclusive lock on `path` on macOS, via `fcntl(F_GETLK)` against
+/// XNU's unified vnode advisory lock table without taking the lock.
+#[cfg(target_os = "macos")]
+pub fn lock_held(path: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut fl = libc::flock {
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+        l_type: libc::F_WRLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+    };
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut fl) };
+    rc == 0 && fl.l_type != libc::F_UNLCK as libc::c_short
+}
+
 /// `lock_held` with the reader passed in: up to `PROC_LOCKS_READS` reads, stopping at the first that
 /// lists `inode`, and at the first that cannot be read.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn lock_held_in(inode: &str, mut read: impl FnMut() -> Option<String>) -> bool {
     for _ in 0..PROC_LOCKS_READS {
         let Some(locks) = read() else {
@@ -940,14 +992,13 @@ fn watch(
                     current = Some(event.id);
                 }
             }
-            use std::os::unix::process::ExitStatusExt;
             if std::env::var_os("RAGON_DOCS_TRACE_SCOPES").is_some() {
                 eprintln!(
                     "scope {unit} ended: {status:?}, reading {current:?}, finished {}",
                     finished.len()
                 );
             }
-            let stop = match (status.code(), status.signal()) {
+            let stop = match (status.code(), exit_signal(&status)) {
                 (Some(0), _) => Stop::Done,
                 (Some(143), _) | (_, Some(15)) => Stop::Outside,
                 (Some(137), _) | (_, Some(9)) => Stop::Killed,
@@ -1188,7 +1239,6 @@ fn embed_ended(
     status: std::process::ExitStatus,
 ) -> std::result::Result<(u64, u64), Outcome> {
     let peak = read_peak(&started.peak_file);
-    use std::os::unix::process::ExitStatusExt;
     if status.success() {
         return Ok((peak, started.cap));
     }
@@ -1202,7 +1252,7 @@ fn embed_ended(
         .rev()
         .collect::<Vec<_>>()
         .join(" | ");
-    Err(match (status.code(), status.signal()) {
+    Err(match (status.code(), exit_signal(&status)) {
         (Some(143), _) | (_, Some(15)) => Outcome::Deferred("stopped (a model load?)".into()),
         (Some(137), _) | (_, Some(9)) => {
             Outcome::Failed("the embedder was killed: over its memory cap, or out of memory".into())
@@ -1799,13 +1849,23 @@ mod tests {
     fn candidate(dir: &Path, rel: &str, body: &[u8]) -> Candidate {
         let abs = dir.join(rel);
         std::fs::write(&abs, body).unwrap();
-        use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(&abs).unwrap();
+        #[cfg(unix)]
+        let mtime_ns = {
+            use std::os::unix::fs::MetadataExt;
+            meta.mtime() * 1_000_000_000 + meta.mtime_nsec()
+        };
+        #[cfg(not(unix))]
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos() as i64);
         Candidate {
             rel: rel.into(),
             abs,
             size: meta.len(),
-            mtime_ns: meta.mtime() * 1_000_000_000 + meta.mtime_nsec(),
+            mtime_ns,
             kind: FileKind::of(rel).unwrap(),
         }
     }
@@ -2097,14 +2157,27 @@ mod tests {
         std::fs::write(&events, "").unwrap();
         // The first attempt reaches 600 MiB and dies reading file 1; the second would start fresh.
         let peak = scratch.join("peak-x1");
-        let script = format!(
-            "[ -e {p} ] && exit 0; echo {} > {p}; echo '{{\"event\":\"start\",\"id\":1}}' >> {e}; exit 1",
-            600 * MIB,
-            p = peak.display(),
-            e = events.display(),
-        );
         let mut host = crate::host::fake::FakeHost::new(dir.path(), 0);
-        host.stand_in = vec!["/bin/sh".into(), "-c".into(), script];
+        #[cfg(unix)]
+        {
+            let script = format!(
+                "[ -e {p} ] && exit 0; echo {} > {p}; echo '{{\"event\":\"start\",\"id\":1}}' >> {e}; exit 1",
+                600 * MIB,
+                p = peak.display(),
+                e = events.display(),
+            );
+            host.stand_in = vec!["/bin/sh".into(), "-c".into(), script];
+        }
+        #[cfg(not(unix))]
+        {
+            let script = format!(
+                "import os, pathlib, sys; p = pathlib.Path({p:?}); e = pathlib.Path({e:?}); sys.exit(0) if p.exists() else (p.write_text('{peak}\\n'), e.write_text('{{\"event\":\"start\",\"id\":1}}\\n'), sys.exit(1))",
+                peak = 600 * MIB,
+                p = peak,
+                e = events,
+            );
+            host.stand_in = vec!["python".into(), "-c".into(), script];
+        }
         // The first scope takes the whole ceiling and stays on the books: 700 MiB are left, above
         // the floor but below the 720 MiB the second attempt needs.
         host.available = host::reserve(&host) + Kind::Extract.ceiling() + 700 * MIB;
@@ -2138,6 +2211,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn a_night_shift_lock_is_seen_without_taking_it() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!night_shift_active(dir.path()));

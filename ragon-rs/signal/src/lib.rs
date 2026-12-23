@@ -8,18 +8,28 @@
 //! launcher and as `ragon-signal …` from the binary the unit runs.
 
 pub mod agent;
+pub mod automation_tool;
 pub mod bridge;
 pub mod cli;
 pub mod command;
 pub mod envelope;
 pub mod format;
 pub mod gate;
+pub mod group_turns;
+pub mod groups;
 pub mod limits;
 pub mod migrate;
 pub mod release_signature;
 pub mod rpc;
 pub mod serve;
+mod sidecar;
+#[cfg(windows)]
+mod native_link;
 pub mod setup;
 pub mod state;
 pub mod timing;
 pub mod unit;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;

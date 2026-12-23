@@ -1,0 +1,67 @@
+{
+  "batchcomplete": "",
+  "query": {
+    "pages": {
+      "7228953": {
+        "pageid": 7228953,
+        "ns": 6,
+        "title": "File:Saturn during Equinox.jpg",
+        "index": 2,
+        "imageinfo": [
+          {
+            "thumburl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c7/Saturn_during_Equinox.jpg/330px-Saturn_during_Equinox.jpg",
+            "url": "https://upload.wikimedia.org/wikipedia/commons/c/c7/Saturn_during_Equinox.jpg",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Saturn_during_Equinox.jpg",
+            "extmetadata": {
+              "ObjectName": {
+                "value": "Saturn during Equinox"
+              },
+              "ImageDescription": {
+                "value": "This natural color view of the planet Saturn was created from images collected shortly after Cassini began its extended Equinox Mission in July 2008. (Saturn actually reached equinox on August 11, 2009.)"
+              },
+              "Artist": {
+                "value": "<a href=\"https://en.wikipedia.org/wiki/National_Aeronautics_and_Space_Administration\" class=\"extiw\" title=\"w:National Aeronautics and Space Administration\">NASA</a> / <a href=\"https://en.wikipedia.org/wiki/Jet_Propulsion_Laboratory\" class=\"extiw\" title=\"w:Jet Propulsion Laboratory\">JPL</a> / <a href=\"https://en.wikipedia.org/wiki/Space_Science_Institute\" class=\"extiw\" title=\"w:Space Science Institute\">Space Science Institute</a>"
+              },
+              "LicenseShortName": {
+                "value": "Public domain"
+              },
+              "DateTimeOriginal": {
+                "value": "2008-07-23"
+              }
+            }
+          }
+        ]
+      },
+      "29232326": {
+        "pageid": 29232326,
+        "ns": 6,
+        "title": "File:Top view of the rings of Saturn by Cassini - October 10, 2013.jpg",
+        "index": 1,
+        "imageinfo": [
+          {
+            "thumburl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/ca/Top_view_of_the_rings_of_Saturn_by_Cassini_-_October_10%2C_2013.jpg/330px-Top_view_of_the_rings_of_Saturn_by_Cassini_-_October_10%2C_2013.jpg",
+            "url": "https://upload.wikimedia.org/wikipedia/commons/c/ca/Top_view_of_the_rings_of_Saturn_by_Cassini_-_October_10%2C_2013.jpg",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Top_view_of_the_rings_of_Saturn_by_Cassini_-_October_10,_2013.jpg",
+            "extmetadata": {
+              "ObjectName": {
+                "value": "Top view of the rings of Saturn by Cassini - October 10, 2013"
+              },
+              "ImageDescription": {
+                "value": "A swing high above Saturn by NASA's Cassini spacecraft revealed this stately view of the golden-hued planet and its main rings. The view is in natural color, as human eyes would have seen it. This mosaic was made from 36 images in three color filters obtained by Cassini's imaging science subsystem on Oct. 10, 2013. The observation and resulting image mosaic were planned as one of three images for Cassini's 2013 Scientist for a Day essay contest."
+              },
+              "Artist": {
+                "value": "<a href=\"https://en.wikipedia.org/wiki/National_Aeronautics_and_Space_Administration\" class=\"extiw\" title=\"w:National Aeronautics and Space Administration\">NASA</a>/<a href=\"https://en.wikipedia.org/wiki/Jet_Propulsion_Laboratory\" class=\"extiw\" title=\"w:Jet Propulsion Laboratory\">JPL-Caltech</a>/<a href=\"https://en.wikipedia.org/wiki/Space_Science_Institute\" class=\"extiw\" title=\"w:Space Science Institute\">SSI</a>/<a href=\"https://en.wikipedia.org/wiki/Cornell_University\" class=\"extiw\" title=\"w:Cornell University\">Cornell</a>"
+              },
+              "LicenseShortName": {
+                "value": "Public domain"
+              },
+              "DateTimeOriginal": {
+                "value": "2013-10-27 23:26:53"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

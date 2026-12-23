@@ -114,7 +114,7 @@ pub fn status(night: &Path, now: SystemTime) -> Vec<Value> {
 fn report_order(name: &str) -> (&str, u64, &str) {
     let stem = name.strip_suffix(".md").unwrap_or(name);
     let (date, rest) = stem.split_at(stem.char_indices().nth(10).map_or(stem.len(), |(at, _)| at));
-    match rest.strip_prefix('-').and_then(|run| run.parse::<u64>().ok()) {
+    match rest.strip_prefix('-').and_then(|run| crate::ascii_uint::<u64>(run)) {
         Some(run) => (date, run, ""),
         None if rest.is_empty() => (date, 1, ""),
         None => (date, 0, rest),
@@ -246,5 +246,17 @@ mod tests {
         std::fs::remove_file(night.join("reports/2015-10-22.md")).unwrap();
         assert_eq!(reports_after(&night, "").1.as_deref(), Some("2015-10-21-10.md"), "the newest is the last run");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_run_number_is_not_a_run() {
+        assert_eq!(report_order("2026-01-01-2.md"), ("2026-01-01", 2, ""));
+        assert_eq!(report_order("2026-01-01-+2.md").1, 0);
+        assert_eq!(report_order("2026-01-01-\u{662}.md").1, 0);
     }
 }

@@ -11,6 +11,7 @@ home: a binding made here lives in the scratch home alone.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -56,6 +57,116 @@ def login_file() -> Path:
     return config_dir() / "messenger-live-login"
 
 
+def _windows_is_private(path: Path) -> bool:
+    from ctypes import wintypes
+
+    win_dll = ctypes.WinDLL  # type: ignore[attr-defined]
+    k32: ctypes.CDLL = win_dll("kernel32", use_last_error=True)
+    adv: ctypes.CDLL = win_dll("advapi32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.LocalFree.argtypes = [wintypes.HLOCAL]
+    adv.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    adv.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    adv.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    adv.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+
+    def sid_str(psid: int | None) -> str:
+        ptr = ctypes.c_void_p()
+        if not psid or not adv.ConvertSidToStringSidW(psid, ctypes.byref(ptr)) or not ptr.value:
+            raise OSError("ConvertSidToStringSidW failed")
+        try:
+            return ctypes.wstring_at(ptr.value)
+        finally:
+            k32.LocalFree(ptr.value)
+
+    token = wintypes.HANDLE()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        return False
+    try:
+        size = wintypes.DWORD(0)
+        adv.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
+        buf = ctypes.create_string_buffer(size.value)
+        if not adv.GetTokenInformation(token, 1, buf, size.value, ctypes.byref(size)):
+            return False
+        user_sid = sid_str(ctypes.c_void_p.from_buffer(buf).value).upper()
+    except OSError:
+        return False
+    finally:
+        k32.CloseHandle(token)
+
+    owner, dacl, sd = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    if (
+        adv.GetNamedSecurityInfoW(
+            str(path),
+            1,
+            0x05,
+            ctypes.byref(owner),
+            None,
+            ctypes.byref(dacl),
+            None,
+            ctypes.byref(sd),
+        )
+        != 0
+    ):
+        return False
+    try:
+        if sid_str(owner.value).upper() not in {user_sid, "S-1-5-32-544", "S-1-5-18"}:
+            return False
+        sddl_ptr = ctypes.c_void_p()
+        if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd.value, 1, 0x04, ctypes.byref(sddl_ptr), None
+        ):
+            return False
+        try:
+            sddl = ctypes.wstring_at(sddl_ptr.value) if sddl_ptr.value else ""
+        finally:
+            k32.LocalFree(sddl_ptr.value)
+    except OSError:
+        return False
+    finally:
+        k32.LocalFree(sd.value)
+    if not sddl or "NO_ACCESS_CONTROL" in sddl:
+        return False
+    allowed = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", user_sid}
+    for ace in re.findall(r"\(([^()]*)\)", sddl):
+        parts = ace.split(";")
+        if len(parts) == 6 and parts[0] in {"A", "XA"}:
+            who = parts[5].upper()
+            if who.startswith("S-1-15-3-") and parts[2].upper() == "0X100020":
+                continue
+            if who not in allowed:
+                return False
+    return True
+
+
 def read_private(path: Path) -> str | None:
     """A file's text when it is ours and closed to group and other, else None."""
     try:
@@ -63,6 +174,8 @@ def read_private(path: Path) -> str | None:
         text = path.read_text()
     except OSError:
         return None
+    if os.name == "nt":
+        return text if _windows_is_private(path) else None
     if info.st_mode & (stat.S_IRWXG | stat.S_IRWXO) or info.st_uid != os.getuid():
         return None
     return text

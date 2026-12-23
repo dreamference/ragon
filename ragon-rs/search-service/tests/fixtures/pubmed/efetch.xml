@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PubmedArticleSet>
+  <PubmedArticle>
+    <MedlineCitation Status="MEDLINE">
+      <PMID Version="1">36002485</PMID>
+      <Article>
+        <Journal>
+          <JournalIssue>
+            <PubDate>
+              <Year>2022</Year>
+              <Month>Aug</Month>
+            </PubDate>
+          </JournalIssue>
+          <Title>Nature</Title>
+        </Journal>
+        <ArticleTitle>Quantum error correction with silicon spin qubits.</ArticleTitle>
+        <Abstract>
+          <AbstractText>Future large-scale quantum computers will rely on quantum error correction (QEC) to protect the fragile quantum information during computation1,2. Among the possible candidate platforms for realizing quantum computing devices, the...</AbstractText>
+        </Abstract>
+        <AuthorList CompleteYN="Y">
+          <Author ValidYN="Y">
+            <LastName>Investigator11</LastName>
+            <ForeName>Research</ForeName>
+          </Author>
+          <Author ValidYN="Y">
+            <LastName>Investigator12</LastName>
+            <ForeName>Research</ForeName>
+          </Author>
+        </AuthorList>
+      </Article>
+    </MedlineCitation>
+    <PubmedData>
+      <ArticleIdList>
+        <ArticleId IdType="pubmed">36002485</ArticleId>
+        <ArticleId IdType="pmc">PMC9402442</ArticleId>
+        <ArticleId IdType="doi">10.1038/s41586-022-04986-6</ArticleId>
+      </ArticleIdList>
+    </PubmedData>
+  </PubmedArticle>
+  <PubmedArticle>
+    <MedlineCitation Status="MEDLINE">
+      <PMID Version="1">36949196</PMID>
+      <Article>
+        <Journal>
+          <JournalIssue>
+            <PubDate>
+              <Year>2023</Year>
+              <Month>Apr</Month>
+            </PubDate>
+          </JournalIssue>
+          <Title>Nature</Title>
+        </Journal>
+        <ArticleTitle>Real-time quantum error correction beyond break-even.</ArticleTitle>
+        <Abstract>
+          <AbstractText>The ambition of harnessing the quantum for computation is at odds with the fundamental phenomenon of decoherence. The purpose of quantum error correction (QEC) is to counteract the natural tendency of a complex system to decohere. This...</AbstractText>
+        </Abstract>
+        <AuthorList CompleteYN="Y">
+          <Author ValidYN="Y">
+            <LastName>Investigator21</LastName>
+            <ForeName>Research</ForeName>
+          </Author>
+          <Author ValidYN="Y">
+            <LastName>Investigator22</LastName>
+            <ForeName>Research</ForeName>
+          </Author>
+        </AuthorList>
+      </Article>
+    </MedlineCitation>
+    <PubmedData>
+      <ArticleIdList>
+        <ArticleId IdType="pubmed">36949196</ArticleId>
+        <ArticleId IdType="doi">10.1038/s41586-023-05782-6</ArticleId>
+      </ArticleIdList>
+    </PubmedData>
+  </PubmedArticle>
+</PubmedArticleSet>

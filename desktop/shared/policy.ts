@@ -50,12 +50,20 @@ export interface PromptSource {
    */
   workFolder?(cwd: string): boolean;
   /**
+   * The `PATH` a thread working in `cwd` gets for its shell commands when `cwd` is a desk folder
+   * (DESK_WORK §4.2, §6.1): the desk environment's directories ahead of the inherited `PATH`; `view`
+   * is the window's per-folder choice. null for a code project, and when it cannot tell.
+   */
+  deskShellPath?(cwd: string, view: "files" | "code" | null): string | null;
+  /**
    * The workspace sandbox the policy writes on a repository thread's `turn/start` without Full
    * Access, as the thread would get it from `sandbox: "workspace-write"`: the user's
    * `[sandbox_workspace_write]`, with no network while the thread's air gap is on. Without it, or
    * when it cannot tell, no network and no extra roots.
    */
   workspaceSandbox?(threadId: string): WorkspaceSandbox;
+  /** Whether `in_app_local_automation` is enabled by requirements (`[features] in_app_local_automation = false` turns it off). */
+  automationsEnabled?(): boolean;
 }
 
 /** What a `workspaceWrite` sandbox policy holds beside its type (the app-server's `SandboxPolicy`). */
@@ -117,6 +125,7 @@ export interface Policy {
   promptThreadConfig: ReadonlyMap<string, Readonly<JsonObject>>;
   /** The `thread/start` field naming the window's own tools (the terminal's output, the preview's console); the policy writes their definitions as `dynamicTools`. */
   windowToolsField: string;
+  bridgeWindowTools: ReadonlySet<string>;
   windowTools: ReadonlyMap<string, unknown>;
   /** The desktop window's account messages to its main process (`desktopAccount`), each with the fields it carries and their kinds. */
   desktopAccount: ReadonlyMap<string, ReadonlyMap<string, AccountField>>;
@@ -170,6 +179,30 @@ function reasons(value: JsonObject, key: string): Map<string, string> {
   }));
 }
 
+function validWindowToolSpec(name: string, spec: unknown): boolean {
+  if (!isObject(spec)) return false;
+  if (spec.type === "namespace") {
+    if (typeof spec.name !== "string" || spec.name.length === 0 || !Array.isArray(spec.tools) || spec.tools.length !== 1) return false;
+    const inner = spec.tools[0];
+    return isObject(inner) && inner.type === "function" && inner.name === name;
+  }
+  if (spec.type === undefined || spec.type === "function") return spec.name === name;
+  return false;
+}
+
+function appendDynamicTool(tools: unknown[], spec: unknown): void {
+  if (isObject(spec) && spec.type === "namespace" && typeof spec.name === "string" && Array.isArray(spec.tools)) {
+    const existing = tools.find((entry): entry is JsonObject => isObject(entry) && entry.type === "namespace" && entry.name === spec.name && Array.isArray(entry.tools));
+    if (existing) {
+      existing.tools = [...(existing.tools as unknown[]), ...spec.tools];
+      return;
+    }
+    tools.push({ ...spec, tools: [...spec.tools] });
+    return;
+  }
+  tools.push(spec);
+}
+
 /** Parses a policy file's contents, with the checks the Rust crate makes. */
 export function parsePolicy(value: unknown): Policy {
   if (!isObject(value)) throw new Error("policy.json: not an object");
@@ -203,12 +236,16 @@ export function parsePolicy(value: unknown): Policy {
       }),
     ),
     windowToolsField: string(value, "windowToolsField"),
+    bridgeWindowTools: new Set(strings(value, "bridgeWindowTools")),
     windowTools: new Map(Object.entries(isObject(value.windowTools) ? value.windowTools : (() => { throw new Error("policy.json: `windowTools` must be an object"); })()) as [string, unknown][]),
     desktopAccount: accountMessages(value.desktopAccount),
     adminActions: adminCatalogue(value.adminActions),
   };
   for (const [name, spec] of policy.windowTools) {
-    if (!isObject(spec) || spec.name !== name) throw new Error(`policy.json: the window tool \`${name}\` must carry its own name`);
+    if (!validWindowToolSpec(name, spec)) throw new Error(`policy.json: the window tool \`${name}\` must carry its own name`);
+  }
+  if (![...policy.bridgeWindowTools].every((name) => policy.windowTools.has(name))) {
+    throw new Error("policy.json: every bridge window tool must also be a window tool");
   }
   if (![...policy.scratchPrompts].every((name) => policy.namedPrompts.has(name))) {
     throw new Error("policy.json: every scratch prompt must also be a named prompt");
@@ -548,7 +585,8 @@ class AdminVetter {
         if (optional || kind === "bool") continue;
         throw new AdminRefusal(`\`${owner}\`: \`${key}\` is missing`);
       }
-      const why = this.value(kind, given[key], given);
+      const grantKind = owner === "admin.key.mint" && key === "actions" && !own(given, "scope") ? "list:action:safe" : kind;
+      const why = this.value(grantKind, given[key], given);
       if (why) throw new AdminRefusal(`\`${owner}\`: \`${key}\` is ${why}`);
     }
   }
@@ -705,7 +743,32 @@ function confine(policy: Policy, params: JsonObject, folder: string): void {
   params.sandbox = policy.scratchSandbox;
 }
 
+/** The thread-opening field that carries the window's "Show as code / Show as files" choice; the policy reads it and removes it. */
+export const DESK_VIEW_FIELD = "deskView";
+
+/** The configuration key that sets the `PATH` of a thread's shell commands (Codex's `shell_environment_policy`). */
+export const DESK_PATH_KEY = "shell_environment_policy.set.PATH";
+
 function vetThreadParams(policy: Policy, method: string, original: JsonObject, prompts: PromptSource): JsonObject {
+  // The window's choice is read here and never sent on. A `PATH` is never taken from the page: the
+  // override is built from the folder alone, and only for a desk folder.
+  const asked: JsonObject = { ...original };
+  const viewAsked = asked[DESK_VIEW_FIELD];
+  delete asked[DESK_VIEW_FIELD];
+  if (viewAsked !== undefined && viewAsked !== "files" && viewAsked !== "code") throw new Error(`\`${DESK_VIEW_FIELD}\` must be "files" or "code"`);
+  const vetted = vetThreadFields(policy, method, asked, prompts);
+  // Only a folder the page named and the policy left alone: an Ask thread's scratch folder replaces
+  // the page's, and an Ask thread does no desk work.
+  const path = typeof vetted.cwd === "string" && vetted.cwd === asked.cwd ? prompts.deskShellPath?.(vetted.cwd, (viewAsked as "files" | "code" | undefined) ?? null) : null;
+  if (typeof path === "string") {
+    const config = isObject(vetted.config) ? { ...vetted.config } : {};
+    config[DESK_PATH_KEY] = path;
+    vetted.config = config;
+  }
+  return vetted;
+}
+
+function vetThreadFields(policy: Policy, method: string, original: JsonObject, prompts: PromptSource): JsonObject {
   const params: JsonObject = { ...original };
   for (const field of policy.droppedThreadFields) delete params[field];
   // A resumed or forked Ask thread stays where it was started, unless a fork continues it in a Work
@@ -727,11 +790,19 @@ function vetThreadParams(policy: Policy, method: string, original: JsonObject, p
     const names = params[policy.windowToolsField];
     delete params[policy.windowToolsField];
     if (!Array.isArray(names) || !names.every((name) => typeof name === "string")) throw new Error(`\`${policy.windowToolsField}\` must list tool names`);
-    const tools = (names as string[]).map((name) => {
+    const seen = new Set<string>();
+    const tools: unknown[] = [];
+    for (const name of names as string[]) {
       const spec = policy.windowTools.get(name);
       if (spec === undefined) throw new Error(`no window tool named "${name}"`);
-      return spec;
-    });
+      if (prompts.isBridge() && !policy.bridgeWindowTools.has(name)) {
+        throw new Error(`a phone bridge does not offer the window tool "${name}"`);
+      }
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (name === "automation_update" && prompts.automationsEnabled?.() === false) continue;
+      appendDynamicTool(tools, spec);
+    }
     if (tools.length) params.dynamicTools = tools;
   }
   // At `on` the thread starts without plugins, whatever the page asked (`config` is dropped).

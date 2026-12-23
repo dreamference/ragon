@@ -76,10 +76,11 @@
 <div class="fit-cmd"><span class="fit-cmd-os">macOS y Linux</span><pre class="fit-pre" dir="ltr"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre><button type="button" class="copy" aria-label="Copiar: macOS y Linux" data-done="Copiado" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh">Copiar</button></div>
 <div class="fit-cmd"><span class="fit-cmd-os">Windows con PowerShell</span><pre class="fit-pre" dir="ltr"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre><button type="button" class="copy" aria-label="Copiar: Windows con PowerShell" data-done="Copiado" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex">Copiar</button></div>
 </div>
+<p class="fit-intro">Estos comandos solo comprueban tu equipo y no instalan nada. Para instalar, usa el comando de la página de instalación: <a href="/docs/get-started/installation/">Instalar</a></p>
 <div class="fit-scroll">
 <table class="fit-table" aria-label="¿Funcionará en mi equipo?">
 <thead><tr><th scope="col">Chip y memoria</th><th scope="col">Nivel</th><th scope="col">Lectura</th><th scope="col">Escritura</th><th scope="col">Conversaciones</th><th scope="col">Fecha de medición</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">10</span> <span class="fit-kind">medido</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">Con proyecciones Q4 activas por defecto, la escritura de respuestas cortas alcanza 103.1 tok/s (medido el 6 de diciembre de 2026; optimizaciones de velocidad en pruebas finales). Aún sin entrada de imagen.</p></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Nodo de entrada</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">Lee y escribe entre 1.6 y 2.0 veces más rápido que un ejecutor local general en el mismo equipo; carga en caliente en 5.63 s y memoria en reposo a 32K de 24.74 GiB (medido el 6 de diciembre de 2026; prueba prolongada en fase final).</p></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-na">aún no medido</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Nodo de entrada</td><td><span class="fit-na">aún no medido</span></td><td><span class="fit-na">aún no medido</span></td><td><span class="fit-na">aún no medido</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Nodo de entrada</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">estimado</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">estimado</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">Solo cliente</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">10</span> <span class="fit-kind">medido</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">Con proyecciones Q4 activas por defecto, la escritura de respuestas cortas alcanza 103.1 tok/s (medido el 6 de diciembre de 2026). Aún sin entrada de imagen.</p></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Nodo de entrada</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">Lee y escribe entre 1.6 y 2.0 veces más rápido que un ejecutor local general en el mismo equipo; carga en caliente en 5.63 s y memoria en reposo a 32K de 24.74 GiB (medido el 6 de diciembre de 2026).</p></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-na">aún no medido</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Nodo de entrada</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">estimado</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">estimado</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-30</td></tr></tbody>
 </table>
 </div>
 </section>
@@ -115,7 +116,7 @@
 <p class="bench-note">Decodificación a 45.8 tok/s, lectura de 32K a 450 tok/s, carga en caliente en 1.95 s y 24.1 GiB de memoria en reposo a 32K sobre 128 GB con Ubuntu 24.04 (medido el 6 de diciembre de 2026). <a href="/docs/nodes/amd-linux/">Método</a></p>
 </td>
 <td data-p="Tareas de programación resueltas">
-<p class="bench-note">Las ejecuciones de tareas de código y la verificación completa del nodo en vivo están en pruebas finales. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Método</a></p>
+<p class="bench-note">Los resultados de tareas de código para este equipo aún no se han publicado. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Método</a></p>
 </td>
 </tr>
 <tr>
@@ -127,7 +128,7 @@
 <p class="bench-note">Decodificación de un flujo a 41.9 tok/s (37.9 tok/s al escribir 400 tokens, 58.4 tok/s en 2 flujos), lectura de 32K a 507 tok/s, carga en caliente en 5.63 s y 24.74 GiB en reposo a 32K sobre 128 GB (medido el 6 de diciembre de 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Método</a></p>
 </td>
 <td data-p="Tareas de programación resueltas">
-<p class="bench-note">Entre 1.6 y 2.0 veces la velocidad de lectura y escritura de un ejecutor local general en el mismo equipo; prueba nocturna y revisión de memoria en pruebas finales. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Método</a></p>
+<p class="bench-note">Entre 1.6 y 2.0 veces la velocidad de lectura y escritura de un ejecutor local general en el mismo equipo. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Método</a></p>
 </td>
 </tr>
 <tr>
@@ -137,13 +138,13 @@
 <div class="bb" style="--w:100%"><span class="bnm">M5 Max, 128 GB de memoria</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
 <div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, 64 GB de memoria</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
 </div>
-<p class="bench-note">Soporte completo en macOS 27.2+ con proyecciones Q4 y Neural Engine activos por defecto; escritura corta arriba, lectura de 32K a 934 tok/s en M5 Max y primer token de 4 flujos en 0.691 s en M5 Pro (medido el 6 de diciembre de 2026; mejoras de velocidad y remedición final en pruebas finales). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Método</a></p>
+<p class="bench-note">Soporte completo en macOS 27.2+ con proyecciones Q4 y Neural Engine activos por defecto; escritura corta arriba, lectura de 32K a 934 tok/s en M5 Max y primer token de 4 flujos en 0.691 s en M5 Pro (medido el 6 de diciembre de 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Método</a></p>
 </td>
 <td data-p="Tareas de programación resueltas">
 <div class="bbs">
 <div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
 </div>
-<p class="bench-note">Prueba de calidad Q4 en M5 Max (medido el 6 de diciembre de 2026); la salida estructurada en Metal está en pruebas finales. Aún sin entrada de imagen. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Método</a></p>
+<p class="bench-note">Prueba de calidad Q4 en M5 Max (medido el 6 de diciembre de 2026). Aún sin entrada de imagen. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Método</a></p>
 </td>
 </tr>
 </tbody>
@@ -563,19 +564,6 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
-<!-- Data: docs/rbrb.json -->
-<section id="rbrb" class="rbrb">
-<h2 class="rbrb-headline">Cuánto del desarrollo de Ragon genera Ragon</h2>
-<div class="rbrb-text">
-<p class="rbrb-latest"><!-- rbrb:latest --><span class="rbrb-value">10.15 %</span></p>
-<p class="rbrb-sentence">Esta es la proporción de los tokens de desarrollo detrás de nuestros commits que Ragon generó por sí mismo, en la última semana cerrada.</p>
-<p class="rbrb-week">Última semana cerrada: 2026-W47</p>
-</div>
-<figure class="rbrb-figure">
-<table class="rbrb-table" aria-label="Proporción de tokens de desarrollo de Ragon por semana ISO"><tbody><tr><th scope="row">2026-W45</th><td>0.00 %</td></tr><tr><th scope="row">2026-W46</th><td>11.72 %</td></tr><tr><th scope="row">2026-W47</th><td>10.15 %</td></tr><tr><th scope="row">2026-W48 ○</th><td>14.49 %</td></tr><tr><th scope="row">2026-W49 ○</th><td>0.81 %</td></tr><tr><th scope="row">2026-W50 ○</th><td>0.01 %</td></tr><tr><th scope="row">2026-W51 ○</th><td>2.10 %</td></tr><tr><th scope="row">2026-W52 ○</th><td>0.39 %</td></tr></tbody></table>
-<figcaption class="rbrb-caption">Proporción de tokens de desarrollo generados por Ragon, por semana ISO. Un punto hueco es una semana que aún está en curso.</figcaption>
-</figure>
-</section>
 <section id="proof" class="proof">
 <h2 class="proof-headline">Su código se queda en su escritorio.</h2>
 <p class="proof-summary">La comprobación de salida, audit egress, cuenta las conexiones salientes del nodo, y el número es cero.</p>
@@ -609,7 +597,7 @@ ragon</code></pre>
 <details class="faq-item"><summary>¿De verdad no cuesta nada?</summary><p>Nada por el programa ni por el modelo. Ragon es de código abierto bajo la AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">lea LICENSE en GitHub</a>), y los pesos del modelo se pueden usar gratis. Usted paga el equipo y la electricidad que consume.</p></details>
 <details class="faq-item"><summary>¿Qué necesito además del equipo?</summary><p>En DGX Spark: DGX OS 7 o Ubuntu 24.04, Docker con NVIDIA Container Toolkit, Python 3 y Git. En Linux con AMD Ryzen AI Max, Ubuntu 24.04 con reserva de memoria GPU en firmware y Docker. En Mac con Apple silicon, macOS 27.2 o posterior; en Windows 11 con AMD Ryzen AI Max, PowerShell (sin Docker). <code>ragon-admin host check</code> te indica qué falta.</p></details>
 <details class="faq-item"><summary>¿Sale algo alguna vez a internet?</summary><p>Solo lo que usted o el asistente piden: una búsqueda web a través de un servicio de búsqueda que se ejecuta en su propio equipo, y las descargas la primera vez que se usa. Con <code>/airgapped on</code>, todo eso se desactiva.</p></details>
-<details class="faq-item"><summary>¿Qué modelo se ejecuta?</summary><p>Qwen3.8-27B, servido por nuestro motor ragon-serve con un pequeño asistente de predicción llamado drafter (NVFP4 en DGX Spark; HIP en AMD Ryzen AI Max; Metal con proyecciones Q4 y Neural Engine activos por defecto en Apple silicon). KV paginada, bifurcación real y salida estructurada JSON-schema integradas (salida estructurada en Metal en pruebas finales), y <code>--auto-prefix</code> desactivado por defecto. Los nodos AMD y Apple silicon rechazan entradas de imagen.</p></details>
+<details class="faq-item"><summary>¿Qué modelo se ejecuta?</summary><p>Qwen3.8-27B, servido por nuestro motor ragon-serve con un pequeño asistente de predicción llamado drafter (NVFP4 en DGX Spark; HIP en AMD Ryzen AI Max; Metal con proyecciones Q4 y Neural Engine activos por defecto en Apple silicon). KV paginada, bifurcación real y salida estructurada JSON-schema integradas, y <code>--auto-prefix</code> desactivado por defecto. Los nodos AMD y Apple silicon rechazan entradas de imagen.</p></details>
 <details class="faq-item"><summary>¿Puedo usar un portátil como cliente?</summary><p>Sí. Activa el nodo en tu DGX Spark, AMD Ryzen AI Max (Linux o Windows 11) o Mac con Apple silicon, instala el cliente en tu portátil y vincúlalos en tu red local.</p></details>
 <details class="faq-item"><summary>¿Puedo usar Ragon desde un navegador?</summary><p>Ejecuta <code>ragon web start</code> y <code>ragon web open</code> en tu equipo para abrir Ask and Work en el navegador; el modo Admin está disponible en la misma interfaz para los administradores del nodo.</p></details>
 <details class="faq-item"><summary>¿En qué se diferencian Ask and Work?</summary><p>Usa Ask para preguntas. Usa Work para ejecutar un agente en un proyecto, revisar sus cambios y responder cuando pida aprobación (Work añade habilidades de documentos y adjuntos, y Admin gestiona nodos, modelos, cuentas y copias de seguridad).</p></details>
@@ -709,7 +697,6 @@ ragon</code></pre>
 <li><a href="https://github.com/dreamference/ragon/discussions">Debates</a></li>
 <li><a href="/docs/reference/architecture/">Arquitectura</a></li>
 <li><a href="/docs/reference/swe-bench-history/">Historial de SWE-bench</a></li>
-<li><a href="#rbrb">Cuota de desarrollo</a></li>
 </ul>
 </div>
 <div class="footer-col">
@@ -717,7 +704,7 @@ ragon</code></pre>
 <ul>
 <li><a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Licencia</a></li>
 <li><a href="/en/privacy/">Privacidad</a></li>
-<li><a href="/en/privacy/#cookies" data-needs="cookies" hidden>Configuración de cookies</a></li>
+<li><a href="/en/privacy/#optout" data-needs="cookies" hidden>Configuración de cookies</a></li>
 </ul>
 </div>
 <div class="footer-guides"><h3>Guías</h3><ul>

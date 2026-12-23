@@ -25,6 +25,8 @@
 #
 # Portable to macOS's /bin/bash 3.2: no associative arrays, mapfile, timeout, date -d, python, jq.
 set -u
+# shellcheck source=node_gate_evidence.sh
+. "$(cd "$(dirname "$0")" && pwd)/node_gate_evidence.sh"
 
 # --- Thresholds. Spec §8: "they may tighten, never silently loosen" (pinned by tests/test_mac_node_gate.py).
 GATE_MEMORY_GB=128                    # MN5: the 128 GB Mac Studio is the gate box
@@ -58,10 +60,12 @@ G7_TURN_LIMIT_S=600
 # launchd's 10 s restart throttle and the slowest measured start, rounded up. Spec §8.
 G16_RESTART_LIMIT_S=180
 
-# Not in this release's scope (owner ruling 12-11; specs/DREAMFERENCE_RELEASE_0.9.10.md, Known
-# limitations): recorded as `scope`, not run, not a failure. A release that ships one removes it here.
-SCOPE_RELEASE="0.9.10"
-SCOPE_CHECKS="G8 G17"
+# Not in this release's scope: recorded as `scope`, not run, not a failure. 0.9.10 left G8 (image
+# input) and G17 (macOS egress audit) out (owner ruling 12-11); 0.9.11 ships both (Mac depth, image
+# input and the audit), so nothing is exempt and `--stage full` runs every row. A release that
+# leaves a check out names it here.
+SCOPE_RELEASE="0.9.11"
+SCOPE_CHECKS=""
 
 ENGINE_CHECKS="G4 G5 G6 G7 G8 G15 G19 G20"
 CLIENT_CHECKS="G2 G3 G7 G9 G10 G11 G12 G13 G14"
@@ -77,6 +81,13 @@ LAUNCHCTL="${LAUNCHCTL:-launchctl}"
 FDESETUP="${FDESETUP:-fdesetup}"
 STAT="${STAT:-stat}"
 ENGINE_PID_CMD="${ENGINE_PID_CMD:-pgrep -x ragon-serve}"
+LSOF="${LSOF:-lsof}"
+PS="${PS:-ps}"
+SHASUM="${SHASUM:-shasum -a 256}"
+# The node's own ragon, the file the daemon runs (install.sh: root-owned in the prefix's bin).
+NODE_RAGON="${NODE_RAGON:-/usr/local/lib/ragon/bin/ragon}"
+# The node's `engine` link (install.sh: engine -> engine-<version> under the prefix): the update moves it.
+ENGINE_LINK="${ENGINE_LINK:-/usr/local/lib/ragon/engine}"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 CLIENT_TWIN="${CLIENT_TWIN:-$here/mac_node_gate_client.sh}"
@@ -124,6 +135,7 @@ stamp="$(TZ=UTC date +%Y%m%dT%H%M%SZ)"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/mac-node-gate.XXXXXX")" || exit 2
 trap 'rm -rf "$work"' EXIT
+node_gate_prepare
 rows="$work/rows.tsv"
 plan="$work/plan.txt"
 : > "$rows"
@@ -148,6 +160,7 @@ run() {
 # ev CHECK KEY: a value from the check's evidence file ("" when absent).
 ev() {
   [ -n "$evidence_dir" ] && [ -f "$evidence_dir/$1.env" ] || return 0
+  node_gate_prov_ok "$evidence_dir/$1.env" || return 0
   awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$evidence_dir/$1.env"
 }
 
@@ -367,15 +380,51 @@ check_G17() {
   fi
 }
 
+# The process that listens on the engine's port, its executable and the resolved engine folder:
+# identity, not a name search, so another ragon-serve (a stray, the old engine) never stands in.
+engine_listener() { "$LSOF" -nP "-iTCP:${engine_url##*:}" -sTCP:LISTEN -Fp 2>/dev/null | sed -n 's/^p//p' | head -n 1; }
+engine_exe_of() { "$PS" -o comm= -p "$1" 2>/dev/null | sed 's/^ *//' | head -n 1; }
+engine_dir_real() { (cd -P "$ENGINE_LINK" 2>/dev/null && pwd); }
+file_sum() { $SHASUM "$1" 2>/dev/null | awk '{print $1}'; }
+
+# One snapshot of the node: link, engine folder, ragon sum, listener pid and its executable.
+g18_snapshot() {
+  g_link="$(readlink "$ENGINE_LINK" 2>/dev/null || true)"
+  g_sum="$(file_sum "$NODE_RAGON")"
+  g_pid="$(engine_listener)"
+  g_exe=""; [ -n "$g_pid" ] && g_exe="$(engine_exe_of "$g_pid")"
+  g_want="$(engine_dir_real)/bin/ragon-serve"
+}
+
 check_G18() {
-  # `ragon update` over the running node, then the forced failure. G18.env keys: rolled_back (1/0).
-  run G18 "$RAGON" update
-  if [ "$dry_run" -eq 1 ]; then record G18 dry "ragon update listed; rollback from ${evidence_dir:-<evidence dir>}/G18.env"; return; fi
+  # `ragon update` over the running node, then a release that really fails (G18_FAIL_CMD).
+  if [ "$dry_run" -eq 1 ]; then planned G18 "$RAGON update"; planned G18 "${G18_FAIL_CMD:-<G18_FAIL_CMD: an update to a release whose engine does not serve>}"; record G18 dry "ragon update, then a failing release, listed; each step checks the engine link, the node's ragon, and the process listening on the port"; return; fi
+  if [ -z "${G18_FAIL_CMD:-}" ]; then record G18 fail "G18_FAIL_CMD is not set: the rollback needs a real failing release, not a flag"; return; fi
+  local g_link g_sum g_pid g_exe g_want
+  local b_link b_sum b_pid
+  g18_snapshot; b_link="$g_link"; b_sum="$g_sum"; b_pid="$g_pid"
   if ! "$RAGON" update > "$work/G18.log" 2>&1; then record G18 fail "ragon update exit $?: $(tail -n 1 "$work/G18.log")"; return; fi
   models_ok || { record G18 fail "no /v1/models after the update"; return; }
-  need_evidence G18 || return
+  g18_snapshot
+  local a_link="$g_link" a_sum="$g_sum" a_pid="$g_pid"
+  # The update must move the node itself: link, ragon, and a NEW process that listens and runs the
+  # new engine. An old engine still answering after a client-only update is a failure.
+  if [ -z "$a_link" ] || [ "$a_link" = "$b_link" ]; then record G18 fail "the engine link $ENGINE_LINK is still ${a_link:-missing} after the update: the node was not updated"; return; fi
+  if [ -z "$a_sum" ] || [ "$a_sum" = "$b_sum" ]; then record G18 fail "the node's ragon $NODE_RAGON did not change: the node was not updated"; return; fi
+  if [ -z "$a_pid" ] || [ "$a_pid" = "$b_pid" ]; then record G18 fail "no new process listens on the port after the update (pid ${a_pid:-none}, before ${b_pid:-none}): the daemon was not restarted"; return; fi
+  if [ "$g_exe" != "$g_want" ]; then record G18 fail "the listener $a_pid runs ${g_exe:-nothing}, not the new engine $g_want"; return; fi
+  # The forced failure: a release whose engine never serves must exit non-zero, say it rolled back,
+  # and leave the updated node as it was, serving.
+  local out="$work/G18.fail.log"
+  if sh -c "$G18_FAIL_CMD" > "$out" 2>&1; then record G18 fail "the failing release was accepted: $G18_FAIL_CMD exited 0"; return; fi
+  grep -qi 'rolled back' "$out" || { record G18 fail "the failing release did not report a rollback: $(tail -n 1 "$out")"; return; }
+  g18_snapshot
+  if [ "$g_link" != "$a_link" ]; then record G18 fail "after the failed release the engine link is $g_link, not $a_link"; return; fi
+  if [ "$g_sum" != "$a_sum" ]; then record G18 fail "after the failed release the node's ragon is not the one that was running"; return; fi
+  models_ok || { record G18 fail "no /v1/models after the rollback"; return; }
+  if [ -z "$g_pid" ] || [ "$g_exe" != "$g_want" ]; then record G18 fail "after the rollback the listener runs ${g_exe:-nothing}, not $g_want"; return; fi
   local bad="" good=""
-  expect G18 rolled_back eq 1
+  good=" engine=$b_link->$a_link pid=$b_pid->$a_pid rollback=ok"
   conclude G18
 }
 
@@ -464,7 +513,7 @@ failed=0
   echo
   if [ "$dry_run" -eq 1 ]; then echo "**DRY RUN: nothing was changed; this is not a gate result.**"; echo; fi
   echo "- stage: $stage$( [ "$stage" = preview ] && echo ' (S3: stand-in engine; G4-G8, G15, G19, G20 wait for the Metal engine)')"
-  echo "- not in $SCOPE_RELEASE scope (recorded, not run, not a failure): $SCOPE_CHECKS"
+  if [ -n "$SCOPE_CHECKS" ]; then echo "- not in $SCOPE_RELEASE scope (recorded, not run, not a failure): $SCOPE_CHECKS"; fi
   echo "- host: $os; engine: $engine_url; candidate: ${candidate:-not given}"
   echo "- evidence: ${evidence_dir:-none}; client results: ${client_results:-<twin run here, dry>}"
   echo

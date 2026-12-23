@@ -60,40 +60,43 @@ def write_run(directory: Path) -> None:
         "model_name_or_path": MODEL,
         "instances": INSTANCES,
     }
-    (directory / "manifest.json").write_text(json.dumps(manifest))
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (directory / "instances").mkdir()
     lines = []
     for instance_id, (status, patch, _) in RUN.items():
         (directory / "instances" / f"{instance_id}.json").write_text(
-            json.dumps({"instance_id": instance_id, "status": status, "wall_s": 60})
+            json.dumps({"instance_id": instance_id, "status": status, "wall_s": 60}),
+            encoding="utf-8",
         )
         lines.append(
             json.dumps(
                 {"instance_id": instance_id, "model_name_or_path": MODEL, "model_patch": patch}
             )
         )
-    (directory / "predictions.jsonl").write_text("\n".join(lines) + "\n")
+    (directory / "predictions.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     graded = {
         i: dict(result, test_patch_failed=False) for i, (_, _, result) in RUN.items() if result
     }
     (directory / "eval" / "1").mkdir(parents=True)
     (directory / "eval" / "1" / "grading.json").write_text(
-        json.dumps({"grader": {}, "results": graded})
+        json.dumps({"grader": {}, "results": graded}), encoding="utf-8"
     )
 
 
 def recount(directory: Path) -> dict:
     """Counts the run from its files alone: predictions, instance states and the grading."""
-    manifest = json.loads((directory / "manifest.json").read_text())
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     predictions = {}
-    for line in (directory / "predictions.jsonl").read_text().splitlines():
+    for line in (directory / "predictions.jsonl").read_text(encoding="utf-8").splitlines():
         try:
             predictions[json.loads(line)["instance_id"]] = json.loads(line)
         except ValueError:
             continue
-    results = json.loads((directory / "eval" / "1" / "grading.json").read_text())["results"]
+    results = json.loads((directory / "eval" / "1" / "grading.json").read_text(encoding="utf-8"))[
+        "results"
+    ]
     states = {
-        i: json.loads((directory / "instances" / f"{i}.json").read_text())["status"]
+        i: json.loads((directory / "instances" / f"{i}.json").read_text(encoding="utf-8"))["status"]
         for i in manifest["instances"]
     }
     graded = [i for i in manifest["instances"] if i in results]
@@ -160,9 +163,11 @@ def test_the_report_counts_match_a_recount_of_the_raw_files(results_dir):
 def test_a_missing_prediction_and_a_torn_line_leave_the_report_consistent(results_dir):
     directory = results_dir / "r2"
     write_run(directory)
-    lines = (directory / "predictions.jsonl").read_text().splitlines()
+    lines = (directory / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
     kept = [line for line in lines if "acme__widget-4" not in line]
-    (directory / "predictions.jsonl").write_text("\n".join(kept) + '\n{"instance_id": "acme__wid')
+    (directory / "predictions.jsonl").write_text(
+        "\n".join(kept) + '\n{"instance_id": "acme__wid', encoding="utf-8"
+    )
     text = check_against_recount(directory)
     summary = SweBenchReport.summary(SweBenchRunStore("r2"))
     assert summary["finished"] == 6
@@ -183,12 +188,12 @@ def test_swe_bench_run_store_states_reads_instance_states_by_id_and_skips_unread
         assert states[instance_id]["status"] == RUN[instance_id][0]
     # An unreadable state file is skipped: the id is absent, the others stay.
     unreadable = directory / "instances" / f"{INSTANCES[0]}.json"
-    unreadable.write_text("not json")
+    unreadable.write_text("not json", encoding="utf-8")
     states = store.states()
     assert INSTANCES[0] not in states
     assert set(states) == set(INSTANCES) - {INSTANCES[0]}
     # A run without an instances directory has no states at all.
     bare = SweBenchRunStore("r4")
     (results_dir / "r4").mkdir(parents=True)
-    (results_dir / "r4" / "manifest.json").write_text(json.dumps({"name": "r4"}))
+    (results_dir / "r4" / "manifest.json").write_text(json.dumps({"name": "r4"}), encoding="utf-8")
     assert bare.states() == {}

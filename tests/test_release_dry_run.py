@@ -7,10 +7,18 @@ drift) and that nothing in it can tag, sign with the release key or publish.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
+import shutil
+import stat
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Final
 
+import pytest
 import yaml
 
 ROOT: Final = Path(__file__).resolve().parent.parent
@@ -20,11 +28,13 @@ BUILD_JOBS: Final = {
     "release-note-row",
     "python-dist",
     "desktop",
+    "desk-bundles",
     "ragon",
     "windows",
     "ragon-clients",
     "mac-engine",
     "desktop-mac",
+    "ide-extension",
 }
 PUBLISHING: Final = (
     "gh release",
@@ -33,11 +43,13 @@ PUBLISHING: Final = (
     "RELEASE_SIGNING_KEY",
     "ssh-keygen",
     "attest-build-provenance",
+    "ovsx",
+    "OVSX_PAT",
 )
 
 
 def workflow(name: str) -> dict[Any, Any]:
-    data = yaml.safe_load((WORKFLOWS / name).read_text())
+    data = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -56,11 +68,27 @@ def granted(data: dict[Any, Any]) -> list[dict[str, str]]:
     return blocks
 
 
+def test_workflow_conditions_use_the_caller_event() -> None:
+    # Reusable workflows inherit github.event_name from the caller.
+    comparison = re.compile(
+        r"""github\.event_name\s*==\s*['"]workflow_call['"]|"""
+        r"""['"]workflow_call['"]\s*==\s*github\.event_name""",
+        re.IGNORECASE,
+    )
+    for path in sorted(WORKFLOWS.iterdir()):
+        if path.suffix not in {".yaml", ".yml"}:
+            continue
+        for job_id, job in workflow(path.name)["jobs"].items():
+            for node in [job, *job.get("steps", [])]:
+                condition = str(node.get("if", ""))
+                assert not comparison.search(condition), f"{path.name} / {job_id}: {condition}"
+
+
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
-    assert set(jobs) == {"validate", "mac-clients", "build", "release"}
+    assert set(jobs) == {"validate", "mac-clients", "build", "suites", "release", "open-vsx"}
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
-    assert jobs["release"]["needs"] == ["validate", "build", "mac-clients"]
+    assert jobs["release"]["needs"] == ["validate", "build", "mac-clients", "suites"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
     # Every input the release dispatch takes for its builds reaches the shared workflow.
     inputs = trigger(workflow("release.yml"))["workflow_dispatch"]["inputs"]
@@ -74,6 +102,56 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         "mac_clients",
     }:
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
+
+
+def test_the_extension_reaches_open_vsx_only_after_a_published_release() -> None:
+    # Row I11 of specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md: the upload runs after `release`, never
+    # for a draft or a pre-release, and from the run's own .vsix; the shared build never asks for it.
+    jobs = workflow("release.yml")["jobs"]
+    upload = jobs["open-vsx"]
+    assert upload["needs"] == ["release"]
+    assert upload["uses"] == "./.github/workflows/ide-extension.yml"
+    assert upload["with"]["publish"] is True
+    for condition in (
+        "inputs.build_ide_extension",
+        "needs.release.result == 'success'",
+        "!inputs.draft",
+        "!inputs.prerelease",
+    ):
+        assert condition in upload["if"], condition
+    assert upload["secrets"] == {"OVSX_PAT": "${{ secrets.OVSX_PAT }}"}
+    release_inputs = trigger(workflow("release.yml"))["workflow_dispatch"]["inputs"]
+    build_inputs = trigger(workflow("release-build.yml"))["workflow_call"]["inputs"]
+    assert release_inputs["build_ide_extension"]["default"] is False
+    assert build_inputs["build_ide_extension"]["default"] is False
+    build = workflow("release-build.yml")["jobs"]["ide-extension"]
+    assert build["uses"] == "./.github/workflows/ide-extension.yml"
+    assert "inputs.build_ide_extension" in build["if"]
+    assert "publish" not in build["with"] and "secrets" not in build
+    ide_workflow = workflow("ide-extension.yml")
+    dispatch_inputs = trigger(ide_workflow)["workflow_dispatch"]["inputs"]
+    assert set(dispatch_inputs) == {"version", "publish", "artifact_run_id"}
+    extension = ide_workflow["jobs"]
+    assert extension["vsix"]["if"] == "${{ !inputs.publish }}"
+    assert "environment" not in extension["vsix"]
+    assert extension["open-vsx"]["if"] == "${{ inputs.publish }}"
+    assert extension["open-vsx"]["environment"] == "release"
+    assert "uses: actions/download-artifact" in (WORKFLOWS / "ide-extension.yml").read_text(
+        encoding="utf-8"
+    )
+    # One asset name in the script that packs it, the workflow that uploads it and the command that
+    # downloads it (`ragon ide install`), and one extension id in the manifest and that command.
+    root = WORKFLOWS.parent.parent
+    assert 'out="ragon-vscode-$version.vsix"' in (
+        root / "ide" / "vscode" / "scripts" / "package.sh"
+    ).read_text(encoding="utf-8")
+    assert "ragon-vscode-$VERSION.vsix" in (WORKFLOWS / "ide-extension.yml").read_text(
+        encoding="utf-8"
+    )
+    installer = (root / "ragon-rs" / "src" / "ide_install.rs").read_text(encoding="utf-8")
+    assert 'format!("ragon-vscode-{}.vsix"' in installer
+    manifest = json.loads((root / "ide" / "vscode" / "package.json").read_text(encoding="utf-8"))
+    assert f'EXTENSION_ID: &str = "{manifest["publisher"]}.{manifest["name"]}";' in installer
 
 
 def test_only_the_release_job_can_write_and_only_a_dispatch_starts_it() -> None:
@@ -102,7 +180,7 @@ def test_the_shared_build_holds_every_build_and_publishes_nothing() -> None:
     assert set(build["jobs"]) == BUILD_JOBS
     for block in granted(build):
         assert set(block.values()) <= {"read"}, block
-    text = (WORKFLOWS / "release-build.yml").read_text()
+    text = (WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
     for word in PUBLISHING:
         assert word not in text, word
     # The release's defaults are the shared workflow's, so a dry run that passes none builds them.
@@ -128,6 +206,7 @@ def test_the_dry_run_runs_by_hand_and_the_timer_and_calls_the_same_build_and_cal
     assert build["needs"] == "gate"
     # Every platform: the clients and the Mac dmgs, which a release dispatch leaves to an input.
     assert build["with"]["build_clients"] is True
+    assert build["with"]["build_ide_extension"] is True
     # Never the release environment, so never the Apple identity either.
     assert build["with"]["sign"] is False
     assert not {"run_tests", "build_windows", "build_desktop", "build_ragon"} & set(build["with"])
@@ -135,7 +214,7 @@ def test_the_dry_run_runs_by_hand_and_the_timer_and_calls_the_same_build_and_cal
 
 def test_the_dry_run_cannot_tag_sign_or_publish() -> None:
     dry = workflow("release-dry-run.yml")
-    text = (WORKFLOWS / "release-dry-run.yml").read_text()
+    text = (WORKFLOWS / "release-dry-run.yml").read_text(encoding="utf-8")
     for word in PUBLISHING:
         assert word not in text, word
     assert "environment:" not in text
@@ -160,7 +239,7 @@ def test_a_scheduled_run_is_skipped_when_main_has_not_moved() -> None:
 
 def test_the_report_opens_updates_and_closes_one_issue() -> None:
     report = workflow("release-dry-run.yml")["jobs"]["report"]
-    assert report["needs"] == ["gate", "build"]
+    assert report["needs"] == ["gate", "build", "suites"]
     assert report["if"].startswith("${{ !cancelled()")
     assert report["env"]["TITLE"] == "Release dry run failing"
     run = str(report["steps"][0]["run"])
@@ -186,3 +265,327 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
         fetch = script.index("node node_modules/electron/install.js")
         assert script.index("npm ci") < fetch < script.index("npm test"), name
         assert all(m.start() > fetch for m in re.finditer(r"npm test|vitest", script)), name
+
+
+def test_the_release_build_tests_every_ragon_rs_package() -> None:
+    """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails.
+
+    The export's codex-rs workspace holds the launcher and every crate reachable from it by path
+    dependency, minus the ones the export excludes (those declare their own `[workspace]`). A `-p`
+    naming anything else makes Cargo abort package selection; such a crate is tested by manifest.
+    """
+    import tomllib
+
+    root = ROOT / "ragon-rs"
+    manifests = {
+        path.parent: tomllib.loads(path.read_text(encoding="utf-8"))
+        for path in [root / "Cargo.toml", *root.glob("*/Cargo.toml")]
+    }
+    names = {d: m["package"]["name"] for d, m in manifests.items()}
+
+    def path_deps(directory: Path) -> list[Path]:
+        manifest = manifests[directory]
+        tables = [manifest, *manifest.get("target", {}).values()]
+        specs = [
+            spec
+            for table in tables
+            for kind in ("dependencies", "dev-dependencies", "build-dependencies")
+            for spec in table.get(kind, {}).values()
+        ]
+        paths = [
+            (directory / spec["path"]).resolve()
+            for spec in specs
+            if isinstance(spec, dict) and "path" in spec
+        ]
+        return [path for path in paths if path in manifests]
+
+    reachable, queue = set(), [root.resolve()]
+    while queue:
+        directory = queue.pop()
+        if directory not in reachable:
+            reachable.add(directory)
+            queue.extend(path_deps(directory))
+    standalone = {d for d, m in manifests.items() if "workspace" in m}
+    members = {names[d] for d in reachable - standalone}
+    leaves = {names[d] for d in set(manifests) - reachable - standalone}
+    exported = {names[d] for d in standalone}
+    # The export excludes exactly the standalone crates from its workspace.
+    builder = (ROOT / "dreamference/runner/codex_branded_builder.py").read_text(encoding="utf-8")
+    excluded = set(
+        re.findall(r'"ragon/([\w-]+)"', builder.split("exclude = [", 1)[1].split("]", 1)[0])
+    )
+    assert excluded <= {d.name for d in standalone}
+
+    steps = {
+        step["name"]: step["run"]
+        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))[
+            "jobs"
+        ]["ragon"]["steps"]
+        if "name" in step and "run" in step
+    }
+    selected = set(re.findall(r"-p (\S+)", steps["Test every ragon-rs crate"]))
+    assert selected == members, (
+        selected ^ members,
+        "-p must name exactly the exported workspace's members",
+    )
+
+    def looped(step: str) -> set[str]:
+        loop = re.search(r"for crate in ([^;]+); do", steps[step])
+        assert loop and "--manifest-path" in steps[step]
+        return {"ragon-" + c for c in loop.group(1).split()}
+
+    assert looped("Test the standalone ragon-rs crates in the export") == exported
+    leaf_step = steps["Test the leaf ragon-rs crates"]
+    assert set(re.findall(r"-p (\S+)", leaf_step)) == leaves
+    listed = set(re.findall(r'"ragon/([\w-]+)"', leaf_step))
+    assert listed == {d.name for d in manifests if names[d] in leaves}
+
+
+def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:
+    """The e2e step feeds the look and theme specs.
+
+    The guard fails on any skip outside the fixture-bound specs.
+    """
+    run = next(
+        step["run"]
+        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))[
+            "jobs"
+        ]["desktop"]["steps"]
+        if step.get("name") == "Electron e2e specs"
+    )
+    assert 'export RAGON_LOOK_DIR="$RUNNER_TEMP/look"' in run
+    assert run.index("RAGON_LOOK_DIR") < run.index("npm run e2e")
+    assert run.index("RAGON_E2E_CHROME") < run.index("npm run e2e")
+    exempt = re.search(r"grep -vE '([^']+)'", run)
+    assert exempt is not None
+    fixture_specs = {
+        "gate-signin",
+        "node-pieces",
+        "node-chat",
+        "admin-entry",
+        "web-signin",
+        "gate-forge",
+        "admin-style-shots",
+    }
+    assert set(exempt.group(1).split("|")) == fixture_specs
+    e2e = ROOT / "desktop" / "electron" / "e2e"
+    admin = (e2e / "admin-entry.e2e.ts").read_text(encoding="utf-8")
+    fixture = re.search(r"const (\w+) = process\.env\.RAGON_GATE_ADMIN_CASE;", admin)
+    assert fixture and f"test.skip(!{fixture[1]}," in admin
+    # Every spec that skips on an env var is either fed here or exempt above.
+    skipping = {
+        path.stem.removesuffix(".e2e")
+        for path in e2e.glob("*.e2e.ts")
+        if re.search(
+            r"test\.skip\([^)]*(RAGON_GATE_E7_DIR|RAGON_E2E_NODE|\bout\b|dir\b)",
+            path.read_text(encoding="utf-8"),
+        )
+    }
+    assert skipping - (fixture_specs | {"look", "theme"}) == set()
+
+
+def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
+    steps = workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+    step = next(
+        s
+        for s in steps
+        if s.get("working-directory") == "desktop/electron" and "npm test" in s["run"]
+    )
+    assert (
+        step["env"]["RAGON_REAL_BIN"] == "${{ github.workspace }}/desktop/electron/resources/ragon"
+    )
+    lines = step["run"].splitlines()
+    assert lines.index('test -x "$RAGON_REAL_BIN"') < lines.index("npm test")
+
+
+def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
+    """Audit row 46: the Electron specs and the Admin/Ask suites run in CI, headed, and fail on a skip."""
+    steps = {s.get("name"): s for s in workflow("release-build.yml")["jobs"]["desktop"]["steps"]}
+    desktop = workflow("release-build.yml")["jobs"]["desktop"]
+    # A disabled step or job runs nothing and reports green: none of the e2e steps may carry an `if`.
+    assert "if" not in desktop or "false" not in str(desktop["if"]).lower()
+    for name in ("Electron e2e specs", "Admin and Ask browser suites"):
+        assert "if" not in steps[name], name
+        assert steps[name].get("continue-on-error") in (None, False), name
+    electron = steps["Electron e2e specs"]["run"]
+    assert "xvfb-run -a npm run e2e" in electron
+    assert "|| true" not in electron
+    guard = next(line for line in electron.splitlines() if "grep -E '^ +- +[0-9]+ '" in line)
+    assert guard.rstrip().endswith("exit 1; fi")
+    admin = steps["Admin and Ask browser suites"]["run"]
+    on_disk = {
+        p.relative_to(ROOT / "desktop" / "ui").as_posix()
+        for p in (ROOT / "desktop" / "ui" / "src" / "admin").rglob("*.e2e.mjs")
+    }
+    assert on_disk
+    for spec in on_disk:
+        assert spec in admin, spec
+    assert "node --test" in admin and "CHROMIUM_EXECUTABLE" in admin
+    qa = (WORKFLOWS / "windows-qa.yml").read_text(encoding="utf-8")
+    assert "npm run e2e" in qa
+    assert "if ($env:E2E_SKIP_OK -ne 'true') { throw $note }" in qa
+
+
+def test_the_desktop_job_runs_every_admin_e2e_mjs_suite() -> None:
+    """Admin .e2e.mjs suites match neither Vitest nor Playwright; only a `node --test` line runs them."""
+    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))["jobs"][
+        "desktop"
+    ]["steps"]
+    ui = ROOT / "desktop" / "ui"
+    on_disk = {p.relative_to(ui).as_posix() for p in (ui / "src" / "admin").rglob("*.e2e.mjs")}
+    assert on_disk
+    commands = [
+        line.strip()
+        for s in steps
+        if s.get("working-directory") == "desktop/ui"
+        for line in s.get("run", "").splitlines()
+        if line.strip().startswith("node --test ")  # a commented-out line starts with '#'
+    ]
+    assert len(commands) == 1
+    command = re.sub(r"\s+#.*$", "", commands[0])
+    # The step runs in desktop/ui, so the arguments must be paths relative to it, as Node receives them.
+    args = command.split()[2:]
+    assert set(args) == on_disk and len(args) == len(on_disk)
+    assert all((ui / a).is_file() for a in args)
+
+
+# The `--jq` filters of the step, evaluated for a box without `jq`; any other filter fails.
+_JQ_STANDIN: Final = """import json, sys
+
+expression, path = sys.argv[1:]
+with open(path, encoding="utf-8") as handle:
+    doc = json.load(handle)
+filters = {
+    '(.head_repository.full_name == .repository.full_name)'
+    ' and (.event | startswith("pull_request") | not)'
+    ' and (.path == ".github/workflows/release.yml")': lambda d: (
+        d["head_repository"]["full_name"] == d["repository"]["full_name"]
+        and not d["event"].startswith("pull_request")
+        and d["path"] == ".github/workflows/release.yml"
+    ),
+    "(.isDraft | not) and (.isPrerelease | not)": lambda d: (
+        not d["isDraft"] and not d["isPrerelease"]
+    ),
+}
+sys.stdout.buffer.write(b"true\\n" if filters[expression](doc) else b"false\\n")
+"""
+
+
+def _run_post_draft_step(
+    tmp_path: Path,
+    version: str,
+    run_id: str,
+    run_doc: dict[str, Any],
+    release_doc: dict[str, Any],
+    tamper_vsix: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    step = next(
+        s
+        for s in workflow("ide-extension.yml")["jobs"]["open-vsx"]["steps"]
+        if s.get("name") == "Artifact from a published draft release run"
+    )
+    work = tmp_path / "work"
+    (work / "ragon-rs").mkdir(parents=True)
+    key = tmp_path / "signer"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test-signer", "-f", str(key)],
+        check=True,
+    )
+    pub = Path(f"{key}.pub").read_text(encoding="utf-8").strip()
+    (work / "ragon-rs" / "release-signing.pub").write_text(f"{pub}\n")
+
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir(exist_ok=True)
+    (fixtures / "run.json").write_text(json.dumps(run_doc))
+    (fixtures / "release.json").write_text(json.dumps(release_doc))
+    vsix_name = f"ragon-vscode-{version}.vsix"
+    vsix_bytes = b"PK\x03\x04genuine-vsix"
+    digest = hashlib.sha256(vsix_bytes).hexdigest()
+    sums = f"{digest}  {vsix_name}\n"
+    sums_path = fixtures / "SHA256SUMS"
+    sums_path.write_text(sums, encoding="utf-8", newline="\n")
+    subprocess.run(
+        ["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "ragon-release", str(sums_path)],
+        check=True,
+    )
+    artifact_vsix = b"PK\x03\x04tampered" if tamper_vsix else vsix_bytes
+    (fixtures / vsix_name).write_bytes(artifact_vsix)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    # The stand-in `gh` filters with `jq` where there is one, else with the same two filters here.
+    filter_command = "jq -r"
+    if shutil.which("jq") is None:
+        script = fixtures / "filter.py"
+        script.write_text(_JQ_STANDIN, encoding="utf-8")
+        filter_command = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+    gh = bin_dir / "gh"
+    gh.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        f'fixtures="{fixtures.as_posix()}"\n'
+        'if [[ "$1" == api ]]; then '
+        f'{filter_command} "${{!#}}" "$fixtures/run.json"; exit 0; fi\n'
+        'if [[ "$1" == release && "$2" == view ]]; then '
+        f'{filter_command} "${{!#}}" "$fixtures/release.json"; exit 0; fi\n'
+        'if [[ "$1" == run && "$2" == download ]]; then\n'
+        "  mkdir -p ragon-vscode\n"
+        f'  cp "$fixtures/{vsix_name}" "ragon-vscode/{vsix_name}"\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [[ "$1" == release && "$2" == download ]]; then\n'
+        '  cp "$fixtures/SHA256SUMS" "$fixtures/SHA256SUMS.sig" release-sums/\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 2\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_REPOSITORY": "dreamference/ragon",
+        "VERSION": version,
+        "ARTIFACT_RUN_ID": run_id,
+    }
+    return subprocess.run(
+        [shutil.which("bash"), "-euo", "pipefail", "-c", str(step["run"])],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("hide_jq", [False, True])
+def test_post_draft_open_vsx_dispatch_verifies_run_release_state_and_signed_sums(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hide_jq: bool
+) -> None:
+    if hide_jq:
+        which = shutil.which
+        monkeypatch.setattr(shutil, "which", lambda name: None if name == "jq" else which(name))
+    trusted_run = {
+        "head_repository": {"full_name": "dreamference/ragon"},
+        "repository": {"full_name": "dreamference/ragon"},
+        "event": "workflow_dispatch",
+        "path": ".github/workflows/release.yml",
+    }
+    published = {"isDraft": False, "isPrerelease": False}
+    ok = _run_post_draft_step(tmp_path / "ok", "0.9.11.1", "42", trusted_run, published)
+    assert ok.returncode == 0, ok.stderr + ok.stdout
+
+    # Rejects pre-release version, pull_request run, unpublished draft, and tampered artifact.
+    rc = _run_post_draft_step(tmp_path / "rc", "0.9.11-rc.1", "42", trusted_run, published)
+    assert rc.returncode != 0
+    pr_run = {**trusted_run, "event": "pull_request"}
+    pr = _run_post_draft_step(tmp_path / "pr", "0.9.11", "42", pr_run, published)
+    assert pr.returncode != 0
+    draft = _run_post_draft_step(
+        tmp_path / "draft", "0.9.11", "42", trusted_run, {"isDraft": True, "isPrerelease": False}
+    )
+    assert draft.returncode != 0
+    bad = _run_post_draft_step(
+        tmp_path / "bad", "0.9.11", "42", trusted_run, published, tamper_vsix=True
+    )
+    assert bad.returncode != 0

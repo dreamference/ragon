@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -57,7 +58,7 @@ def _action(audit, **over):
 
 
 def _stored(audit):
-    return [json.loads(raw) for raw in audit.path.read_text().splitlines()]
+    return [json.loads(raw) for raw in audit.path.read_text(encoding="utf-8").splitlines()]
 
 
 def test_every_action_writes_who_what_when_node_result(audit, journal):
@@ -98,7 +99,7 @@ def test_secrets_never_reach_the_file_or_the_journal(audit, journal):
         "nested": {"refreshToken": "r-1", "keep": 3},
     }
     _action(audit, inputs=inputs, secret_fields=frozenset({"custom"}))
-    text = audit.path.read_text() + "".join(journal)
+    text = audit.path.read_text(encoding="utf-8") + "".join(journal)
     for secret in (
         "hunter2-pw",
         "hf_abcdef",
@@ -132,11 +133,14 @@ def test_unknown_values_are_refused(audit, bad):
 
 def test_the_file_is_private(audit):
     _action(audit)
-    assert audit.path.stat().st_mode & 0o777 == 0o600
+    expected = 0o666 if os.name == "nt" else 0o600
+    assert audit.path.stat().st_mode & 0o777 == expected
 
 
 def test_default_path_is_the_state_directory():
-    assert str(AdminAudit.default_path()).endswith(".local/state/dreamference/admin-audit.jsonl")
+    assert (
+        AdminAudit.default_path().as_posix().endswith(".local/state/dreamference/admin-audit.jsonl")
+    )
 
 
 def test_rotation_at_the_size_limit_keeps_every_line(tmp_path, clock):
@@ -162,7 +166,7 @@ def test_lines_older_than_90_days_are_pruned(tmp_path, clock):
     clock.advance(days=31)  # the first four are now 91 days old, "mid" 31
     assert audit.prune() == 4
     assert [line["job"] for line in audit.search(start="2026-01-01")] == ["mid"]
-    raw = "".join(path.read_text() for path in audit.files())
+    raw = "".join(path.read_text(encoding="utf-8") for path in audit.files())
     assert "old0" not in raw and "mid" in raw
 
 
@@ -221,7 +225,7 @@ def test_search_refuses_a_bad_filter_or_period(audit):
 
 def test_search_skips_a_damaged_line(audit, clock):
     _action(audit, job="a")
-    with audit.path.open("a") as handle:
+    with audit.path.open("a", encoding="utf-8") as handle:
         handle.write("{not json\n")
     _action(audit, job="b")
     assert [line["job"] for line in audit.search()] == ["a", "b"]
@@ -232,19 +236,20 @@ def test_export_a_period_as_jsonl(audit, clock, tmp_path):
     target = tmp_path / "out" / "audit.jsonl"
     assert audit.export("2026-11-30", "2026-12-01", target) == 2
     assert [json.loads(raw)["job"] for raw in target.read_text().splitlines()] == ["b", "c"]
-    assert target.stat().st_mode & 0o777 == 0o600
+    expected = 0o666 if os.name == "nt" else 0o600
+    assert target.stat().st_mode & 0o777 == expected
 
 
 def test_export_a_period_as_csv(audit, clock, tmp_path):
     _action(audit, inputs={"model": "m1", "password": "pw-x"})
     target = tmp_path / "audit.csv"
     assert audit.export("2026-11-29", "2026-11-29", target, fmt="csv") == 1
-    (row,) = csv.DictReader(target.open())
+    (row,) = csv.DictReader(target.open(encoding="utf-8"))
     assert row["action"] == "server.start" and json.loads(row["inputs"]) == {
         "model": "m1",
         "password": SECRET,
     }
-    assert "pw-x" not in target.read_text()
+    assert "pw-x" not in target.read_text(encoding="utf-8")
     with pytest.raises(AdminAuditError):
         audit.export("2026-11-29", "2026-11-29", target, fmt="xml")
 
@@ -269,3 +274,27 @@ def test_node_user_log_admin_prints_the_admin_audit(capsys):
     assert AccountsAdmin.run(parser.parse_args(["user", "log", "--admin", "--days", "3"])) == 0
     out = capsys.readouterr().out
     assert "server.stop" in out and "node=node-a" in out
+
+
+@pytest.mark.parametrize("action", ["audit.search", "audit.export"])
+def test_runner_returns_public_audit_rows(action, audit, monkeypatch):
+    from dreamference.admin.runner import AdminRunner
+
+    monkeypatch.setattr(AdminAudit, "default_path", staticmethod(lambda: audit.path))
+    _action(audit, result="refused", reason="restricted", via="apiKey", key="work-key")
+    _action(audit, result="cancelled")
+    query = {"from": "2026-11-29", "to": "2026-11-29"}
+    if action == "audit.search":
+        query["result"] = "refused"
+    answer = AdminRunner.run({"action": action, "inputs": query})
+    assert answer["ok"]
+    rows = answer["fields"]["rows"]
+    assert rows[0] == {
+        "when": "2026-11-29T10:00:00Z",
+        "what": "server.start",
+        "who": "work-key",
+        "node": "node-a",
+        "result": "refused",
+        "via": "key",
+    }
+    assert len(rows) == (1 if action == "audit.search" else 2)

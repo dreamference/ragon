@@ -1,0 +1,9 @@
+{
+  "results": [
+    {
+      "url": "https://learn.microsoft.com/en-us/dotnet/csharp/fundamentals/program-structure/",
+      "title": "General structure of a C# program - C#",
+      "description": "General structure of a C# program Summarize this article for me In this article Tip New to developing software. You build C# programs from these core building blocks: namespaces organize your types, types (classes, structs, interfaces, enums, and delegates) define behavior and data, and statements and expressions perform work at run time. A."
+    }
+  ]
+}

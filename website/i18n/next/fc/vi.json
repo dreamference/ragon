@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Ragon chưa được kiểm nghiệm trên thế hệ chip này ({chip}); tạm thời máy có thể dùng Ragon làm máy khách nối tới một nút.",
   "fc.next_node": "Cài đặt nút bằng install.sh --role node (trên Windows, install.ps1 -Role node).",
   "fc.next_client": "Cài đặt máy khách bằng install.sh (hoặc install.ps1 trên Windows) rồi kết nối tới một nút trong mạng.",
-  "fc.next_free_disk": "Giải phóng thêm khoảng {disk_short_gb} GB dung lượng đĩa trước khi cài đặt nút."
+  "fc.next_free_disk": "Giải phóng thêm khoảng {disk_short_gb} GB dung lượng đĩa trước khi cài đặt nút.",
+  "fc.cmd.install_note": "Các lệnh này chỉ kiểm tra máy của bạn và không cài đặt gì. Để cài đặt, dùng lệnh trên trang cài đặt:"
 }

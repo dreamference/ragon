@@ -3,6 +3,7 @@
 import base64
 import json
 import stat
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -31,12 +32,22 @@ def signer(tmp_path):
 def test_the_key_is_created_once_with_mode_0600_and_reused(tmp_path):
     first = signer(tmp_path)
     key = tmp_path / "state" / "signing-key.pem"
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(key)
+    else:
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
     before = key.read_bytes()
     key.chmod(0o644)
     second = signer(tmp_path)
     assert second.kid == first.kid and key.read_bytes() == before
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    if os.name == "nt":
+        assert is_private_path(key)
+    else:
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
     # A token of the first load verifies with the second: one key pair, never rotated.
     assert second.verify(first.sign(first.claims(USER, "c", 1, "m"))) is not None
 
@@ -58,6 +69,13 @@ def test_the_claims_carry_every_name_codex_reads(tmp_path):
         "machine": "laptop",
         "sid": 7,
     }
+
+
+def test_the_claims_are_the_ones_ragon_web_reads(tmp_path):
+    """`ragon web` ties the desktop app's session to `sid` (ragon-rs/web/src/app_session.rs)."""
+    vector = Path(__file__).parent.parent / "ragon-rs/web/vectors/access-token.json"
+    claims = signer(tmp_path).claims(USER, "client-x", 7, "laptop", now=1000)
+    assert claims == json.loads(vector.read_text())["claims"]
 
 
 def test_a_token_is_rs256_and_its_payload_reads_without_padding(tmp_path):

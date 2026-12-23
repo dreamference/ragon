@@ -18,6 +18,18 @@ pub const NO_SUCH_JOB: &str = "admin.noSuchJob";
 pub const JOB_UNREADABLE: &str = "admin.jobUnreadable";
 pub const LOCKED_IDLE: &str = "admin.lockedIdle";
 pub const WRONG_PASSWORD: &str = "admin.wrongPassword";
+pub const RATE_LIMITED: &str = "admin.rateLimited";
+pub const ASK_RATE: &str = "admin.askRate";
+pub const ASK_ADVISOR: &str = "admin.askAdvisor";
+pub const ASK_BUSY: &str = "admin.askBusy";
+pub const ASK_CREDENTIAL: &str = "admin.askCredential";
+pub const ASK_TOO_LONG: &str = "admin.askTooLong";
+pub const ASK_PAGE_INPUT: &str = "admin.askPageInput";
+pub const ASK_STALE: &str = "admin.askStale";
+pub const ASK_MISMATCH: &str = "admin.askMismatch";
+pub const ASK_USED: &str = "admin.askUsed";
+pub const OUTCOME_UNCONFIRMED: &str = "admin.outcomeUnconfirmed";
+pub const ASK_CONFIRM: &str = "admin.askConfirm";
 
 /// The English text of a key.
 pub fn english(key: &str) -> &'static str {
@@ -39,6 +51,18 @@ pub fn english(key: &str) -> &'static str {
         JOB_UNREADABLE => "The job could not be read now: its node may be off the network.",
         LOCKED_IDLE => "Admin mode locked after 30 minutes without activity. Type your password to continue.",
         WRONG_PASSWORD => "The password is wrong.",
+        RATE_LIMITED => "Too many requests from this credential. Try again after the wait in Retry-After.",
+        ASK_RATE => "The box has asked for too many actions in the last minute. Try again shortly.",
+        ASK_ADVISOR => "Ask explains and takes you to the right page; it does not change settings itself. Make the change on that page.",
+        ASK_BUSY => "The box is already carrying out an action. Wait for it to finish.",
+        ASK_CREDENTIAL => "That request looks like it holds a password, key or code, so it was not kept. Enter secrets only in the page's own masked field.",
+        ASK_TOO_LONG => "That request is too long for the box (at most 2,048 bytes).",
+        ASK_PAGE_INPUT => "That value is entered in the page's own field, never through the box.",
+        ASK_STALE => "That review is no longer valid. Nothing ran. Ask again for a fresh review.",
+        ASK_MISMATCH => "That submission does not match its review. Nothing ran. Ask again for a fresh review.",
+        ASK_USED => "That review was already used. Nothing ran again.",
+        OUTCOME_UNCONFIRMED => "That request was already handed to the node and its answer was lost, so it was not run again. Check Jobs and Audit before sending a new request.",
+        ASK_CONFIRM => "Type the confirmation shown in the review to continue.",
         _ => "",
     }
 }
@@ -50,4 +74,30 @@ pub fn say(key: &str, values: &[(&str, &str)]) -> String {
         text = text.replace(&format!("{{{name}}}"), value);
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_ask_key_has_english_text() {
+        for key in [ASK_TOO_LONG, ASK_PAGE_INPUT, ASK_STALE, ASK_MISMATCH, ASK_USED, OUTCOME_UNCONFIRMED, ASK_CONFIRM, ASK_BUSY, BUSY] {
+            assert!(!english(key).is_empty(), "{key}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_is_empty() {
+        assert_eq!(english("admin.nope"), "");
+        assert_eq!(say("admin.nope", &[("a", "b")]), "");
+    }
+
+    #[test]
+    fn say_fills_every_placeholder_and_leaves_others() {
+        let text = say(BUSY, &[("admin", "Ann"), ("action", "restart"), ("node", "n1")]);
+        assert!(text.starts_with("Ann is running restart on n1 since "));
+        assert!(text.contains("{since}"));
+        assert_eq!(say(BUSY, &[]), english(BUSY));
+    }
 }

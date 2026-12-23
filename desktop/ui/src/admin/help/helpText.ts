@@ -1,8 +1,9 @@
 // Help texts, docs links and the "Ask Ragon" context for Admin mode (RQ-43.1, RQ-43.2, RQ-43.3).
 // English source until the translation table lands; every value below is keyed so the table can take it in one step.
+import { localized } from "../../i18n";
 import type { Action } from "../transport";
 
-export const helpEn = {
+export const helpEn = localized({
   ask: "Ask Ragon",
   askHint: "Opens Ask with this page's context. Ragon explains and suggests; it never runs an admin action.",
   docs: "Read the documentation",
@@ -33,7 +34,7 @@ export const helpEn = {
     "cert.revoke.cert": "The certificate entry selected from the fleet certificate inventory.",
     "admin.key.revoke.key": "The name of the scoped Admin API key to revoke.",
   } as Record<string, string>,
-};
+});
 
 /** The key of one field's help text. */
 export const fieldKey = (action: string, field: string): string => `${action}.${field}`;

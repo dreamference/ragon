@@ -1,0 +1,17 @@
+{
+  "realm": "@REALM@",
+  "enabled": true,
+  "clients": [
+    {
+      "clientId": "@CLIENT@",
+      "secret": "@CLIENT_SECRET@",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["@CALLBACK@"],
+      "attributes": {"pkce.code.challenge.method": "S256"}
+    }
+  ]
+}

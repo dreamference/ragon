@@ -596,7 +596,9 @@ def test_t9_production_resolver_uses_paired_node_id_and_strict_ssh(monkeypatch):
     NodeSettings.set_self_primary()
     path = NodePairing.record_path(NODE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"node": NODE, "user": "sample", "address": "stale.example"}))
+    path.write_text(
+        json.dumps({"node": NODE, "user": "sample", "address": "stale.example"}), encoding="utf-8"
+    )
     calls = []
 
     def resolve(cls, record):
@@ -785,12 +787,12 @@ def test_the_member_lock_and_executable_work_without_fcntl(monkeypatch, tmp_path
     )
     monkeypatch.setitem(sys.modules, "msvcrt", fake)
     monkeypatch.setattr("sys.platform", "win32")
-    with Path(tmp_path / "lock").open("w+") as handle:
+    with Path(tmp_path / "lock").open("w+", encoding="utf-8") as handle:
         Serve.lock_exclusive(handle)
     assert locked == [(1, 1)]
     scripts = tmp_path / "Scripts"
     scripts.mkdir()
-    (scripts / "ragon-admin.exe").write_text("")
+    (scripts / "ragon-admin.exe").write_text("", encoding="utf-8")
     monkeypatch.setattr("sys.executable", str(tmp_path / "python.exe"))
     assert Serve.admin_executable() == str(scripts / "ragon-admin.exe")
 
@@ -1096,7 +1098,7 @@ def test_a_job_folder_without_a_readable_record_holds_the_node_while_its_unit_ma
 
     nonces = _Nonces()
     job = _started(units, nonces)
-    (AdminJobs.job_dir(job) / "record.json").write_text("{not json")
+    (AdminJobs.job_dir(job) / "record.json").write_text("{not json", encoding="utf-8")
     assert _answer(nonces("chat.start"))["refused"] == "busy_unreadable"
     units.active.clear()
     assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
@@ -1155,7 +1157,8 @@ def test_signed_linux_inline_action_locks_in_real_child(member, units, monkeypat
         "        assert not competing\n"
         "    return AdminRunner.labs_set(inputs)\n"
         "AdminRunner.HANDLERS['labs.set'] = change\n"
-        "sys.exit(AdminRunner.main())\n"
+        "sys.exit(AdminRunner.main())\n",
+        encoding="utf-8",
     )
     child.chmod(0o700)
     repo = str(Path(__file__).resolve().parents[1])
@@ -1179,7 +1182,7 @@ def test_member_inline_action_reusing_job_request_key_runs_nothing(member, units
     units.active.clear()
     AdminJobs.finish(started["job"], "done")
     reused = _envelope("chat.stop", nonce="n-inline-1", request_key=key)
-    assert _answer(reused)["refused"] == "changed"
+    assert _answer(reused)["refused"] == "intent_changed"
     assert member == []
     fresh = _envelope("chat.stop", nonce="n-inline-2", request_key="d" * 64)
     assert _answer(fresh) == {"ok": True, "summary": "done"}
@@ -1330,3 +1333,31 @@ def test_job_start_binds_non_empty_admin_and_holds_change_lock_until_terminal(me
     active_units.discard(unit)
     allowed = _answer(_envelope("backup.set", {"every": "day", "at": "02:30"}, nonce="chg-after"))
     assert allowed["ok"] is True
+
+
+def test_member_inline_receipt_answers_past_the_lock_and_holds_its_request_id(
+    member, units, monkeypatch
+):
+    from dreamference.admin.job_units import NativeJobUnits
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.admin.runner import AdminRunner
+
+    # `server.stop` is greyed on Windows; this test is about the request id, not the platform.
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda cls: "linux"))
+    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
+
+    key, inputs = "d" * 64, {"switch": "diffusion_sidecar", "on": True}
+    kept = {"ok": True, "summary": "switched", "fields": {}, "log": [], "once": {}}
+    with AdminJobs.request_receipts() as db:
+        AdminJobs.claim_inline(db, key, AdminJobs.intent("labs.set", inputs))
+        AdminJobs.settle_inline(db, key, kept)
+    # The ID ran inline: it cannot start a job.
+    other = _envelope("server.stop", op="admin-job.start", nonce="n-reuse", request_key=key)
+    assert _answer(other, "start")["refused"] == "intent_changed"
+    started = _envelope("server.stop", op="admin-job.start", nonce="n-hold", request_key="f" * 64)
+    assert _answer(started, "start")["ok"] is True
+    # A job holds the node now; the retry of the settled change still gets its answer.
+    retry = _envelope("labs.set", inputs, nonce="n-retry", request_key=key)
+    assert _answer(retry) == kept
+    changed = _envelope("labs.set", {**inputs, "on": False}, nonce="n-changed", request_key=key)
+    assert _answer(changed)["refused"] == "intent_changed"

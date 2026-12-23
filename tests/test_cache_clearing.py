@@ -18,8 +18,8 @@ def _layout(tmp_path, monkeypatch):
         dream / "vllm",
     ]:
         path.mkdir(parents=True)
-        (path / "f").write_text("x")
-    (hf / "token").write_text("hf_secret")
+        (path / "f").write_text("x", encoding="utf-8")
+    (hf / "token").write_text("hf_secret", encoding="utf-8")
     monkeypatch.setenv("HF_HOME", str(hf))
     monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", dream / "tensorizer")
     return hf, dream
@@ -38,7 +38,7 @@ def test_clearing_the_model_cache_keeps_the_huggingface_token(tmp_path, monkeypa
     hf, dream = _layout(tmp_path, monkeypatch)
     assert ModelDownloader.clear_cache() is True
     assert not (hf / "hub").exists() and not (dream / "tensorizer").exists()
-    assert (hf / "token").read_text() == "hf_secret"
+    assert (hf / "token").read_text(encoding="utf-8") == "hf_secret"
     assert (dream / "ragon-codex" / "target" / "f").exists()
 
 
@@ -63,7 +63,10 @@ def test_paths_resolved_from_home_at_import_are_redirected_in_tests():
         codex_branded_builder.INSTALL_DIR,
         codex_branded_builder.PATH_LINK,
     ):
-        assert not str(path).startswith(REAL_HOME + os.sep), path
+        # On Windows the redirected home is a temp directory under the real home (AppData\Local\Temp),
+        # so "not under the real home" cannot tell them apart there; the redirect is the HOME check.
+        if not os.environ["HOME"].startswith(REAL_HOME + os.sep):
+            assert not str(path).startswith(REAL_HOME + os.sep), path
         assert str(path).startswith(os.environ["HOME"]), path
 
 
@@ -79,7 +82,7 @@ def test_a_hub_kept_on_another_disk_through_a_link_is_emptied_and_stays_linked(
     (hf / "hub").symlink_to(disk)
     assert ModelDownloader.clear_cache() is True
     assert (hf / "hub").is_symlink() and disk.is_dir() and list(disk.iterdir()) == []
-    assert (hf / "token").read_text() == "hf_secret"
+    assert (hf / "token").read_text(encoding="utf-8") == "hf_secret"
 
 
 def test_the_hub_cli_fallback_gets_the_token_in_its_environment_not_its_argv(monkeypatch):
@@ -118,9 +121,11 @@ def test_a_linked_cache_that_cannot_be_emptied_is_told_how_to_empty_it_not_unlin
     link.symlink_to(disk)
     monkeypatch.setattr(ModelDownloader, "_empty_dir", classmethod(lambda cls, path: False))
     assert ModelDownloader._remove_cache_dir(link) is False
+    import shlex
+
     advice = capsys.readouterr().out
     assert f"rm -rf {link}\n" not in advice
-    assert f"sudo find {link}/ -mindepth 1 -delete" in advice
+    assert f"sudo find {shlex.quote(f'{link}/')} -mindepth 1 -delete" in advice
 
 
 def test_the_removal_advice_for_a_path_with_a_space_names_that_path_alone(
@@ -154,7 +159,7 @@ def test_model_downloader_empty_dir_removes_contents_and_keeps_the_directory(tmp
     directory = tmp_path / "hub"
     sub = directory / "models--x"
     sub.mkdir(parents=True)
-    (sub / "weight").write_text("x")
-    (directory / "token").write_text("hf_secret")
+    (sub / "weight").write_text("x", encoding="utf-8")
+    (directory / "token").write_text("hf_secret", encoding="utf-8")
     assert ModelDownloader._empty_dir(directory) is True
     assert directory.is_dir() and list(directory.iterdir()) == []

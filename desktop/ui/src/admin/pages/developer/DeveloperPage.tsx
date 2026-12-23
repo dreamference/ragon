@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { Confirmation, submit } from "../../ActionForm";
-import { en, type Area } from "../../english";
+import { askAnchor } from "../../ask/anchors";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Confirmation, FieldFrame, Once, describedBy, fieldHint, fieldProblem, keepsDraft, numberInput, submit } from "../../ActionForm";
+import { Help } from "../../help/Help";
+import { catalogueText, en, type Area } from "../../english";
 import {
   inputRisk,
   needsStepUp,
@@ -42,6 +44,7 @@ export function DeveloperSettings({ node, enabled, onChange }: {
       <h2>{text.settingsHeading} · {node.name}</h2>
       <label>
         <input
+          {...askAnchor("settings", "settings.developer")}
           type="checkbox"
           checked={enabled}
           onChange={event => onChange(event.target.checked)}
@@ -55,19 +58,27 @@ export function DeveloperSettings({ node, enabled, onChange }: {
   );
 }
 
-function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText }: {
+export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText, error, area, emptyChoices, choiceLabel }: {
   actionId: string;
+  area: Action["area"];
+  error?: string;
   fieldKey: string;
   label: string;
   kind: string | string[];
   value: Inputs[string] | undefined;
   rawText: string;
+  emptyChoices?: string;
+  choiceLabel?(value: string): string;
   picks(list: string): string[];
   update(next?: Inputs[string]): void;
   updateRawText(next: string): void;
 }) {
   const base = typeof kind === "string" ? kind.replace(/\?$/, "") : "";
   const required = !(typeof kind === "string" && kind.endsWith("?"));
+  const id = `admin-dev-${actionId}-${fieldKey}`.replace(/[^A-Za-z0-9_-]/g, "-");
+  const hint = fieldHint(kind);
+  const help = <Help action={{ id: actionId, area }} field={fieldKey} />;
+  const aria = { "aria-invalid": error ? true : undefined, "aria-describedby": describedBy(id, hint, error), "aria-required": required || undefined };
 
   if (Array.isArray(kind) || base.startsWith("one:") || base.startsWith("pick:")) {
     const options = Array.isArray(kind)
@@ -76,32 +87,36 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
         ? base.slice(4).split("|")
         : picks(base.slice(5));
     return (
-      <label>
-        {label}
+      <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>
         <select
+          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
           aria-label={label}
           required={required}
+          {...aria}
           value={typeof value === "string" ? value : ""}
           onChange={event => update(event.target.value || undefined)}
         >
           <option value="">{en.choose}</option>
-          {options.map(option => <option key={option} value={option}>{option}</option>)}
+          {options.map(option => <option key={option} value={option}>{choiceLabel?.(option) ?? option}</option>)}
         </select>
-      </label>
+      </FieldFrame>
     );
   }
 
   if (base === "bool") {
     return (
-      <label>
-        <input
-          type="checkbox"
-          checked={value === true}
-          onChange={event => update(event.target.checked)}
-        />
-        {" "}
-        {label}
-      </label>
+      <div className="admin-field" data-field={id}>
+        <label>
+          <input {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+            type="checkbox"
+            checked={value === true}
+            onChange={event => update(event.target.checked)}
+          />
+          {" "}
+          {label}
+        </label>
+        {help}
+      </div>
     );
   }
 
@@ -111,17 +126,18 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
       : base.slice("list:one:".length).split("|");
     const selected = Array.isArray(value) ? value : [];
     return (
-      <fieldset className="admin-list-field">
-        <legend>{label}</legend>
+      <fieldset {...askAnchor("developer", `${actionId}.${fieldKey}`)} className="admin-list-field" data-field={id} aria-describedby={describedBy(id, undefined, error)}>
+        <legend>{label}{required && <> <span className="admin-required" aria-hidden="true">{en.fieldRequired}</span></>}</legend>
         {choices.length === 0 ? (
-          <p className="admin-help">{text.noRuns}</p>
+          <p className="admin-help">{emptyChoices ?? text.noRuns}</p>
         ) : (
           choices.map(choice => {
             const checked = selected.includes(choice);
             return (
               <label key={`${actionId}-${fieldKey}-${choice}`}>
-                <input
+                <input data-ask-part={`${actionId}.${fieldKey}`}
                   type="checkbox"
+                  value={choiceLabel && choice}
                   checked={checked}
                   onChange={event => {
                     const next = event.target.checked
@@ -131,57 +147,84 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
                   }}
                 />
                 {" "}
-                {choice}
+                {choiceLabel?.(choice) ?? choice}
               </label>
             );
           })
         )}
+        {help}
+        {error && <p className="admin-field-error" id={`${id}-error`} role="alert">{error}</p>}
       </fieldset>
     );
   }
 
   if (base === "list:sweInstance") {
     return (
-      <label>
-        {label}
+      <FieldFrame id={id} label={label} required={required} help={help} error={error}>
         <input
+          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
           type="text"
           aria-label={label}
+          {...aria}
           value={rawText}
           autoComplete="off"
           onChange={event => updateRawText(event.target.value)}
         />
-      </label>
+      </FieldFrame>
     );
   }
 
   const range = base.match(/^int:(-?\d+)\.\.(-?\d+)$/)?.slice(1);
   return (
-    <label>
-      {label}
-      <input
-        type={range ? "number" : "text"}
+    <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>
+      <input {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+        type={range ? "number" : base === "time" ? "time" : base === "secret" ? "password" : "text"}
         aria-label={label}
         min={range?.[0]}
         max={range?.[1]}
         required={required}
+        {...aria}
         autoComplete="off"
-        value={value === undefined ? "" : String(value)}
+        value={value === undefined || (typeof value === "number" && Number.isNaN(value)) ? "" : String(value)}
         onChange={event =>
-          update(
-            event.target.value === ""
-              ? undefined
-              : range
-                ? event.target.valueAsNumber
-                : event.target.value,
-          )
+          update(range ? numberInput(event.target) : event.target.value === "" ? undefined : event.target.value)
         }
       />
-    </label>
+    </FieldFrame>
   );
 }
 
-function DeveloperActionCard({ action, node, session, transport, picksOf, openJob, onCompleted }: {
+/** A run's summary and, when it started a job, a direct way back to that job after the drawer is closed. */
+export function RunOutcome({ summary, job, openJob, alert = false }: { summary: string; job?: string; openJob(id: string): void; alert?: boolean }) {
+  if (!summary && !job) return null;
+  return <p role={alert ? "alert" : "status"}>{summary}{job && <>{" "}
+    <button type="button" data-admin-control="developer-view-job" onClick={() => openJob(job)}>{text.viewJob}</button></>}</p>;
+}
+
+/** One tool family: a heading with a short explanation, folded until opened so the page stays short. */
+export function DeveloperFamily({ title, note, children }: { title: string; note: string; children: ReactNode }) {
+  return <details className="admin-developer-group" aria-label={title}>
+    <summary><h3 aria-level={2}>{title}</h3></summary>
+    <p className="admin-help">{note}</p>
+    {children}
+  </details>;
+}
+
+/** A card on its own, or folded under its label inside a long family. */
+function Fold({ folded, label, untitled, children }: { folded?: boolean; label: string; untitled?: boolean; children: ReactNode }) {
+  return folded
+    ? <details className="admin-action" aria-label={label}><summary><h4 aria-level={3}>{label}</h4></summary>{children}</details>
+    : <section className="admin-action" aria-label={label}>{!untitled && <h4 aria-level={3}>{label}</h4>}{children}</section>;
+}
+
+export function TypedActionConfirmation(props: Parameters<typeof Confirmation>[0]) {
+  const { action, node, inputs } = props;
+  if (!action.catalogueForm) return <Confirmation {...props} />;
+  const target = action.catalogueForm.target(node, inputs);
+  return <Confirmation {...props} verb={catalogueText.confirmTarget(action.label, target)} />;
+}
+
+export function TypedActionCard({ action, node, session, transport, picksOf, openJob, onCompleted, folded }: {
   action: Action;
   node: NodeInfo;
   session: Session;
@@ -189,13 +232,19 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
   picksOf(list: string): string[];
   openJob(id: string): void;
   onCompleted?(): void;
+  folded?: boolean;
 }) {
   const [inputs, setInputs] = useState<Inputs>({});
   const [rawLists, setRawLists] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Request>();
   const [required, setRequired] = useState(false);
   const [summary, setSummary] = useState("");
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [alerting, setAlerting] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  const [job, setJob] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [once, setOnce] = useState<Record<string, string>>();
   const [greyed, setGreyed] = useState(false);
   const active = useRef(false);
 
@@ -208,6 +257,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
     setPending(undefined);
     setRequired(false);
     setBusy(true);
+    setJob(undefined);
     try {
       const answer = await submit(transport, request, proof);
       if (!active.current) return;
@@ -218,22 +268,54 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
         return;
       }
       setSummary(answer.summary);
+      setOnce(answer.once);
       if (answer.greyed) {
         setGreyed(true);
         return;
       }
+      if (keepsDraft(answer)) {
+        setSummary(`${answer.summary} ${en.notDone}`);
+        setAlerting(true);
+        return;
+      }
+      setJob(answer.job);
       if (answer.job) openJob(answer.job);
       onCompleted?.();
       setInputs({});
       setRawLists({});
     } catch {
-      if (active.current) setSummary(en.failed);
+      if (active.current) { setSummary(`${en.failed} ${en.notDone}`); setAlerting(true); }
     } finally {
       if (active.current) setBusy(false);
     }
   }
 
   function buildPreparedInputs(): { values: Inputs } | { error: string } {
+    const problems: Record<string, string> = {};
+    for (const [key, field] of entries) {
+      const base = typeof field.kind === "string" ? field.kind.replace(/\?$/, "") : "";
+      const required = !(typeof field.kind === "string" && field.kind.endsWith("?"));
+      if (base === "list:sweInstance") {
+        const parsed = parseInstancesInput(rawLists[key] ?? "");
+        if ("error" in parsed) problems[key] = parsed.error;
+        else if (required && parsed.items.length === 0) problems[key] = en.fieldEnter(field.label);
+        continue;
+      }
+      if (base.startsWith("list:")) {
+        const chosen = inputs[key];
+        if (required && !(Array.isArray(chosen) && chosen.length > 0)) problems[key] = en.fieldChoose(field.label);
+        continue;
+      }
+      const problem = fieldProblem(field.kind, field.label, inputs[key]);
+      if (problem) problems[key] = problem;
+    }
+    setErrors(problems);
+    const first = Object.keys(problems)[0];
+    if (first) {
+      const id = `admin-dev-${action.id}-${first}`.replace(/[^A-Za-z0-9_-]/g, "-");
+      form.current?.querySelector<HTMLElement>(`[data-field="${id}"] input, [data-field="${id}"] select`)?.focus();
+      return { error: en.fieldCheck };
+    }
     const values: Inputs = { ...inputs };
     for (const [key, field] of Object.entries(action.inputs)) {
       const base = typeof field.kind === "string" ? field.kind.replace(/\?$/, "") : "";
@@ -249,7 +331,8 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
     if (action.id === "audit.egress" && values.surface === "docs") {
       delete values.prompt;
     }
-    const validationError = validateDeveloperInputs(action.id, values);
+    const validationError = action.catalogueForm ? action.catalogueForm.validate(values, picksOf)
+      : validateDeveloperInputs(action.id, values);
     if (validationError) return { error: validationError };
     return { values };
   }
@@ -268,39 +351,54 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
     <DeveloperField
       key={key}
       actionId={action.id}
+      area={action.area}
+      error={errors[key]}
       fieldKey={key}
       label={field.label}
       kind={field.kind}
+      choiceLabel={field.choiceLabel}
       value={inputs[key]}
       rawText={rawLists[key] ?? ""}
       picks={picksOf}
-      update={value =>
+      emptyChoices={action.catalogueForm && catalogueText.emptyChoices}
+      update={value => {
+        setErrors(previous => {
+          if (!(key in previous)) return previous;
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
         setInputs(previous => {
           const next = { ...previous };
           if (value === undefined) delete next[key];
           else next[key] = value;
           return next;
-        })
-      }
+        });
+      }}
       updateRawText={raw => setRawLists(previous => ({ ...previous, [key]: raw }))}
     />
   );
 
+  const unavailable = action.catalogueForm?.unavailable;
   return (
-    <section className="admin-action" aria-label={action.label}>
-      <h4>{action.label}</h4>
+    <Fold folded={folded} label={action.label} untitled={!!action.catalogueForm}>
       {NETWORK_DEVELOPER_ACTIONS.has(action.id) && (
         <p className="admin-help">{text.networkNote}</p>
       )}
       <form
+        ref={form}
+        noValidate
         onSubmit={event => {
           event.preventDefault();
-          if (busy || greyed) return;
+          if (busy || greyed || unavailable) return;
           const prepared = buildPreparedInputs();
           if ("error" in prepared) {
             setSummary(prepared.error);
+            setJob(undefined);
+            setAlerting(true);
             return;
           }
+          setAlerting(false);
           const request: Request = { action: action.id, node: node.id, inputs: prepared.values };
           const risk = inputRisk(action, prepared.values);
           if (risk === "risky" || risk === "danger") setPending(request);
@@ -314,15 +412,17 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
             {advancedEntries.map(renderEntry)}
           </details>
         )}
-        <button disabled={busy || greyed}>{action.label}</button>
+        <button {...askAnchor("developer", action.id)} data-admin-control={action.id} disabled={busy || greyed || !!unavailable}>{action.label}</button>
       </form>
-      <details>
+      {unavailable && <p>{unavailable}</p>}
+      {action.command(inputs) && <details>
         <summary>{en.command}</summary>
         <code>{action.command(inputs)}</code>
-      </details>
-      {summary && <p role="status">{summary}</p>}
+      </details>}
+      {once && <Once values={once} close={() => setOnce(undefined)} />}
+      <RunOutcome summary={summary} job={job} openJob={openJob} alert={alerting} />
       {pending && (
-        <Confirmation
+        <TypedActionConfirmation
           action={action}
           inputs={pending.inputs}
           node={node}
@@ -340,7 +440,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
           }
         />
       )}
-    </section>
+    </Fold>
   );
 }
 
@@ -426,7 +526,6 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
   return (
     <div className="admin-developer">
       <section className="admin-developer-header" aria-label={text.title}>
-        <h2>{text.title} · {node.name}</h2>
         <p>{text.jobsNote}</p>
         {openArea && (
           <button type="button" onClick={() => openArea("jobs")}>{text.openJobs}</button>
@@ -434,46 +533,42 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
       </section>
 
       {egressActions.length > 0 && (
-        <section className="admin-developer-group" aria-label={text.sectionEgress}>
-          <h3>{text.sectionEgress}</h3>
+        <DeveloperFamily title={text.sectionEgress} note={text.sectionEgressNote}>
           {egressActions.map(action => (
-            <DeveloperActionCard
+            <TypedActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
             />
           ))}
-        </section>
+        </DeveloperFamily>
       )}
 
       {buildActions.length > 0 && (
-        <section className="admin-developer-group" aria-label={text.sectionBuilds}>
-          <h3>{text.sectionBuilds}</h3>
+        <DeveloperFamily title={text.sectionBuilds} note={text.sectionBuildsNote}>
           {buildActions.map(action => (
-            <DeveloperActionCard
+            <TypedActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
             />
           ))}
-        </section>
+        </DeveloperFamily>
       )}
 
       {codexTestActions.length > 0 && (
-        <section className="admin-developer-group" aria-label={text.sectionCodexTests}>
-          <h3>{text.sectionCodexTests}</h3>
+        <DeveloperFamily title={text.sectionCodexTests} note={text.sectionCodexTestsNote}>
           {codexTestActions.map(action => (
-            <DeveloperActionCard
+            <TypedActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
             />
           ))}
-        </section>
+        </DeveloperFamily>
       )}
 
       {sweActions.length > 0 && (
-        <section className="admin-developer-group" aria-label={text.sectionSweBench}>
-          <h3>{text.sectionSweBench}</h3>
+        <DeveloperFamily title={text.sectionSweBench} note={text.sectionSweBenchNote}>
           <section className="admin-swe-status" aria-label={text.sweBenchStatusHeading}>
-            <h4>{text.sweBenchStatusHeading}</h4>
+            <h4 aria-level={3}>{text.sweBenchStatusHeading}</h4>
             {sweStatus?.greyedReason ? (
               <p role="status">{sweStatus.greyedReason}</p>
             ) : sweStatus ? (
@@ -492,13 +587,14 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
             )}
           </section>
           {sweActions.map(action => (
-            <DeveloperActionCard
+            <TypedActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
               onCompleted={refreshSwe}
+              folded
             />
           ))}
-        </section>
+        </DeveloperFamily>
       )}
     </div>
   );

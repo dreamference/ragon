@@ -340,12 +340,55 @@ pub mod fake {
         pub started: Mutex<Vec<(String, u64, Vec<String>)>>,
         /// `freeze`, `thaw` and `stop` calls, in order.
         pub actions: Mutex<Vec<String>>,
-        /// What a started scope runs instead of its command (`true` by default).
+        /// What a started scope runs instead of its command (`true` on Unix, `cmd /c exit /b 0` on Windows).
         pub stand_in: Vec<String>,
+        /// Optional file written before spawning `stand_in` (for simulated peak files).
+        pub stand_in_write: Option<(PathBuf, String)>,
         pub dir: PathBuf,
     }
 
     impl FakeHost {
+        #[cfg(windows)]
+        fn system32(tool: &str) -> String {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+            format!(r"{root}\System32\{tool}")
+        }
+
+        pub fn exit_stand_in(code: i32) -> Vec<String> {
+            #[cfg(windows)]
+            {
+                vec![
+                    Self::system32("cmd.exe"),
+                    "/c".to_string(),
+                    format!("exit /b {code}"),
+                ]
+            }
+            #[cfg(not(windows))]
+            {
+                if code == 0 {
+                    vec!["true".to_string()]
+                } else {
+                    vec!["sh".to_string(), "-c".to_string(), format!("exit {code}")]
+                }
+            }
+        }
+
+        pub fn sleep_stand_in(_seconds: &str) -> Vec<String> {
+            #[cfg(windows)]
+            {
+                vec![
+                    Self::system32("ping.exe"),
+                    "-n".to_string(),
+                    "2".to_string(),
+                    "127.0.0.1".to_string(),
+                ]
+            }
+            #[cfg(not(windows))]
+            {
+                vec!["sleep".to_string(), _seconds.to_string()]
+            }
+        }
+
         pub fn new(dir: &Path, available_gib: u64) -> Self {
             FakeHost {
                 available: available_gib * GIB,
@@ -354,7 +397,8 @@ pub mod fake {
                 slice_max: Mutex::new(None),
                 started: Mutex::new(Vec::new()),
                 actions: Mutex::new(Vec::new()),
-                stand_in: vec!["true".to_string()],
+                stand_in: Self::exit_stand_in(0),
+                stand_in_write: None,
                 dir: dir.to_path_buf(),
             }
         }
@@ -390,6 +434,9 @@ pub mod fake {
                 cap,
                 current: 0,
             });
+            if let Some((path, contents)) = &self.stand_in_write {
+                std::fs::write(path, contents)?;
+            }
             Ok(Command::new(&self.stand_in[0])
                 .args(&self.stand_in[1..])
                 .spawn()?)

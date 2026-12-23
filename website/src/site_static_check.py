@@ -40,7 +40,6 @@ HOOK_IDS: Final[dict[str, str]] = {
     "docs-map-use": "fragment target of one column of the new page's docs map",
     "docs-map-run": "fragment target of one column of the new page's docs map",
     "docs-map-build": "fragment target of one column of the new page's docs map",
-    "rbrb-chart-title": "the RBRB chart's SVG <title>, its accessible name",
 }
 # An id on one of these elements is a fragment target (a section, a landmark, a heading): it needs no rule.
 # Elements whose text is kept (inline CSS and JS), and the <link> kinds and media elements that load a file.

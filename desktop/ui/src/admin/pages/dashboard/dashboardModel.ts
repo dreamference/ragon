@@ -1,3 +1,4 @@
+import { adminLocale } from "../../../i18n";
 import { areas, type Area } from "../../english";
 import type { Action, Inputs, NodeInfo } from "../../transport";
 import { dashboardText as t } from "./dashboardText";
@@ -356,7 +357,9 @@ export function buildProblems(
   for (const alert of alerts) {
     const card = cardById.get(alert.node);
     const name = card?.name ?? alert.node;
-    const msg = alert.message || t.problemText[alert.kind](name);
+    // The node's own sentence is English; another language shows the same problem in its own words.
+    const msg = adminLocale() !== "en" && Object.hasOwn(t.problemText, alert.kind)
+      ? t.problemText[alert.kind](name) : alert.message || t.problemText[alert.kind](name);
     put(alert.kind, alert.node, name, msg, alert.detail);
   }
   const newest = newestVersion(cards);

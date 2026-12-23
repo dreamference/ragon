@@ -76,7 +76,7 @@ const ICO_IMAGES = [
   ["32x32.png", 32],
   ["tray@2.5x.png", 40],
   ["tray@3x.png", 48],
-  ["64x64.png", 64],
+  ["../../../ragon-rs/web/static/ragon-app-icon.png", 64],
   ["128x128.png", 128],
   ["128x128@2x.png", 256],
 ];

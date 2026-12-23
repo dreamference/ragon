@@ -1,5 +1,7 @@
 """`ragon-admin searxng {start,status}`: its exit codes, and the node told only of a running SearXNG."""
 
+import sys
+
 import pytest
 
 from dreamference.chat.searxng_sidecar import SearxngSidecar
@@ -28,6 +30,8 @@ def test_status_exits_with_the_state_of_the_engines(monkeypatch, capsys, code):
         return [f"engine state {code}"], code
 
     monkeypatch.setattr(SearxngStatus, "report_lines", classmethod(report))
+    # The container report is the Linux one; macOS reads the launchd daemon (test_mac_sidecars.py).
+    monkeypatch.setattr(sys, "platform", "linux")
     assert SearxngCommand.run("status") == code
     assert asked == [SEARXNG_URL]
     assert f"engine state {code}" in capsys.readouterr().out

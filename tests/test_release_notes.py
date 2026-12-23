@@ -5,6 +5,7 @@ that is missing or unfinished must stop the release, and the text must survive G
 every newline as a line break.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -213,6 +214,8 @@ def test_a3_language_registry_matches_release_notes_languages(notes):
 
 
 def _run_release_step(job, name, cwd, **env):
+    if sys.platform == "win32":
+        pytest.skip("release workflow run: blocks target ubuntu-latest bash")
     step = next(step for step in job["steps"] if step.get("name") == name)
     step_env = {**os.environ, "VERSION": "9.9.9", **env}
     step_env["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), step_env["PATH"]))
@@ -237,7 +240,7 @@ def test_the_test_release_runs_the_row_and_bundle_gates(tmp_path):
         for step in publish["jobs"]["release"]["steps"]
         if step.get("uses", "").startswith("actions/download-artifact@")
     )
-    assert download["with"]["pattern"] == "!release-note-row-*"
+    assert download["with"]["pattern"] == "!{release-note-row-*,plugins-mirror-egress}"
     assert download["with"]["merge-multiple"] is True
     assert "release-note-row" in jobs["python-dist"]["needs"]
     assert any(
@@ -320,10 +323,21 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
     wheel = artifacts / "ragon-9.9.9.whl"
-    wheel.touch()
+    wheel.write_bytes(b"wheel")
     # The node engines the release always requires (--require in release.yml).
-    (artifacts / "ragon-engine-9.9.9-windows-gfx1151.zip").touch()
-    (artifacts / "ragon-engine-macos-arm64-9.9.9.tar.gz").touch()
+    (artifacts / "ragon-engine-9.9.9-windows-gfx1151.zip").write_bytes(b"win")
+    (artifacts / "ragon-engine-macos-arm64-9.9.9.tar.gz").write_bytes(b"mac")
+    # The WSL distribution tarballs are required too.
+    (artifacts / "ragon-sidecars-9.9.9-windows-x86_64.zip").write_bytes(b"side")
+    (artifacts / "ragon-wsl-amd64.tar.gz").write_bytes(b"wsl")
+    (artifacts / "ragon-wsl-arm64.tar.gz").write_bytes(b"wsl")
+    # The asset check also wants a non-empty SHA256SUMS listing every file, and its signature.
+    sums = "".join(
+        f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
+        for f in sorted(artifacts.iterdir())
+    )
+    (tmp_path / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    (tmp_path / "SHA256SUMS.sig").write_bytes(b"sig")
     gh = tmp_path / "gh"
     gh.write_text(
         '#!/bin/sh\nif [ "$2" = list ]; then echo v9.9.8; else '

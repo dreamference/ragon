@@ -1,6 +1,18 @@
 {
  "comment": "Spec 3.3 counted 37 host()===electron sites; this list is every place that tests the host, including web tests and theme, phone, resume (57 at the 12-03 base). Checked by host-inventory.test.ts: messages and sites must match the code exactly.",
  "messages": {
+  "account/adminSignIn": {
+   "ide": "none"
+  },
+  "account/adminState": {
+   "ide": "none"
+  },
+  "account/companyCancel": {
+   "ide": "none"
+  },
+  "account/companyStart": {
+   "ide": "none"
+  },
   "account/signIn": {
    "ide": "real"
   },
@@ -26,6 +38,9 @@
    "ide": "none"
   },
   "ask/upload": {
+   "ide": "none"
+  },
+  "automations/request": {
    "ide": "none"
   },
   "board/read": {
@@ -280,6 +295,18 @@
   "preview/reload": {
    "ide": "none"
   },
+  "project/file-write": {
+   "ide": "none"
+  },
+  "project/folder-create": {
+   "ide": "none"
+  },
+  "project/folder-own": {
+   "ide": "none"
+  },
+  "project/folder-remove": {
+   "ide": "none"
+  },
   "project/knowledge-add": {
    "ide": "none"
   },
@@ -352,6 +379,12 @@
   "window/take": {
    "ide": "none"
   },
+  "work/advise": {
+   "ide": "real"
+  },
+  "work/advisor-status": {
+   "ide": "real"
+  },
   "work/airgapped": {
    "ide": "real"
   },
@@ -420,7 +453,7 @@
   {
    "file": "App.tsx",
    "in": "App",
-   "text": "const windowToolFields = (): Record<string, unknown> => (prefsRef.current.agentReadsWindow ? { windo",
+   "text": "const tools = threadWindowTools(bridge.host() === \"electron\", prefsRef.current.agentReadsWindow, HOS",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },
@@ -493,6 +526,13 @@
    "text": "if (chatRepo && bridge.host() === \"web\") {",
    "decision": "keep",
    "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch; hiding the view is the ide view row's"
+  },
+  {
+   "file": "boot.tsx",
+   "in": "?",
+   "text": "startTheme(browserThemeHost(host() === \"electron\" ? \"electron\" : \"web\", STORAGE_KEY));",
+   "decision": "keep",
+   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },
   {
    "file": "bridge.ts",
@@ -636,6 +676,13 @@
   },
   {
    "file": "bridge.ts",
+   "in": "projectFolders",
+   "text": "inDesktop: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: the desktop main process makes the folder on this computer; ide and web take ragon web's routes on the node"
+  },
+  {
+   "file": "bridge.ts",
    "in": "forgeAvailable",
    "text": "if (host() !== \"web\") return false;",
    "decision": "ide",
@@ -652,6 +699,20 @@
    "file": "bridge.ts",
    "in": "docsCall",
    "text": "if (host() === \"ide\") throw new Error(\"The local file index is not in the editor.\");",
+   "decision": "ide",
+   "note": "gains the ide branch: the web branch would fetch or open a window, and the ide host answers the message instead"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "automationsCall",
+   "text": "if (host() === \"electron\") return send<T>({ type: \"automations/request\", method, path, body });",
+   "decision": "keep",
+   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "automationsCall",
+   "text": "if (host() === \"ide\") throw new Error(\"Scheduled automations are not managed in the editor.\");",
    "decision": "ide",
    "note": "gains the ide branch: the web branch would fetch or open a window, and the ide host answers the message instead"
   },
@@ -757,13 +818,6 @@
    "file": "bridge.ts",
    "in": "telegram",
    "text": "if (host() === \"electron\") return false;",
-   "decision": "keep",
-   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
-  },
-  {
-   "file": "main.tsx",
-   "in": "?",
-   "text": "startTheme(browserThemeHost(host() === \"electron\" ? \"electron\" : \"web\", STORAGE_KEY));",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },

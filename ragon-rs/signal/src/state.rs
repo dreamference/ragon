@@ -19,21 +19,21 @@ use crate::gate::Owner;
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().ok_or_else(|| std::io::Error::other("no parent folder"))?;
     std::fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!(".{}.{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), std::process::id()));
+    let temporary = dir.join(format!(".signal-{:032x}.tmp", rand::random::<u128>()));
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        use std::io::Write;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    std::fs::rename(&temporary, path)
+    let mut file = options.open(&temporary)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = result.and_then(|_| std::fs::rename(&temporary, path));
+    if result.is_err() { let _ = std::fs::remove_file(temporary); }
+    result
 }
 
 /// `bridge.json`: how the bridge is set up.
@@ -53,6 +53,8 @@ pub struct Config {
     pub node: String,
     /// signal-cli's launcher script, and the environment it needs (JAVA_HOME, library path).
     pub signal_cli: PathBuf,
+    /// Arguments before signal-cli options (the bundled JVM launcher uses these).
+    pub signal_cli_args: Vec<String>,
     pub signal_cli_env: Vec<(String, String)>,
     pub signal_cli_version: String,
     /// Whether the served model takes images (`ModelSpec.supports_vision`); without it images are
@@ -83,6 +85,7 @@ impl Config {
             "port": self.port,
             "node": self.node,
             "signalCli": self.signal_cli,
+            "signalCliArgs": self.signal_cli_args,
             "signalCliEnv": self.signal_cli_env.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
             "signalCliVersion": self.signal_cli_version,
             "vision": self.vision,
@@ -117,6 +120,12 @@ impl Config {
             port: value.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).unwrap_or(3100),
             node: text("node").unwrap_or_default(),
             signal_cli: PathBuf::from(text("signalCli").ok_or("bridge.json names no signal-cli")?),
+            signal_cli_args: match value.get("signalCliArgs") {
+                None => Vec::new(),
+                Some(args) => args.as_array().ok_or("invalid signalCliArgs")?.iter()
+                    .map(|arg| arg.as_str().map(str::to_owned).ok_or("invalid signalCliArgs"))
+                    .collect::<Result<_, _>>()?,
+            },
             signal_cli_env: value
                 .get("signalCliEnv")
                 .and_then(Value::as_array)
@@ -333,6 +342,7 @@ mod tests {
             port: 3100,
             node: "gx10".to_string(),
             signal_cli: PathBuf::from("/opt/ragon/signal-cli-0.14.9/bin/signal-cli"),
+            signal_cli_args: Vec::new(),
             signal_cli_env: vec![("JAVA_HOME".to_string(), "/opt/ragon/jdk-25.0.4.1+1-jre".to_string())],
             signal_cli_version: "0.14.9".to_string(),
             vision: true,
@@ -375,9 +385,11 @@ mod tests {
         // `setup --refresh` installs this binary.
         let mut old = sample().to_json();
         let object = old.as_object_mut().unwrap();
+        object.remove("signalCliArgs");
         object.remove("instance");
         object.remove("user");
         let config = Config::from_json(&old).unwrap();
+        assert!(config.signal_cli_args.is_empty());
         assert_eq!((config.instance, config.user), (None, None));
         assert_eq!(config.account, "+15550000");
     }
@@ -419,6 +431,85 @@ mod tests {
             assert_eq!(mode, 0o644);
         }
         assert!(!dir.join("run/.status.json.tmp").exists(), "written under a temporary name, then renamed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn leftovers(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".signal-")).collect()
+    }
+
+    #[test]
+    fn write_private_replaces_the_file_and_leaves_no_temporary() {
+        let dir = scratch("wp-ok");
+        let path = dir.join("bridge.json");
+        write_private(&path, b"one").unwrap();
+        write_private(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert!(leftovers(&dir).is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn write_private_removes_its_temporary_when_the_rename_fails() {
+        let dir = scratch("wp-fail");
+        // A directory at the target makes the final rename fail.
+        let path = dir.join("target");
+        std::fs::create_dir_all(path.join("inner")).unwrap();
+        assert!(write_private(&path, b"x").is_err());
+        assert!(leftovers(&dir).is_empty());
+        assert!(path.join("inner").is_dir());
+    }
+
+    #[test]
+    fn signal_cli_args_round_trip_through_bridge_json() {
+        let mut config = sample();
+        config.signal_cli_args = vec!["-jar".to_string(), "signal cli.jar".to_string()];
+        let back = Config::from_json(&config.to_json()).unwrap();
+        assert_eq!(back.signal_cli_args, vec!["-jar".to_string(), "signal cli.jar".to_string()]);
+    }
+
+    #[test]
+    fn invalid_signal_cli_args_are_refused() {
+        for bad in [serde_json::json!("-jar"), serde_json::json!(["-jar", 7]), serde_json::json!({"a": 1})] {
+            let mut value = sample().to_json();
+            value.as_object_mut().unwrap().insert("signalCliArgs".to_string(), bad);
+            assert!(Config::from_json(&value).is_err());
+        }
+    }
+
+    #[test]
+    fn signal_cli_args_must_be_a_list_of_strings() {
+        let mut json = sample().to_json();
+        json["signalCliArgs"] = serde_json::json!(["--a", "b"]);
+        assert_eq!(Config::from_json(&json).unwrap().signal_cli_args, vec!["--a".to_string(), "b".to_string()]);
+        assert_eq!(Config::from_json(&sample().to_json()).unwrap().signal_cli_args, Vec::<String>::new());
+        json["signalCliArgs"] = serde_json::json!("--a");
+        assert!(Config::from_json(&json).is_err(), "a bare string is not a list");
+        json["signalCliArgs"] = serde_json::json!(["--a", 3]);
+        assert!(Config::from_json(&json).is_err(), "every entry is a string");
+    }
+
+    #[test]
+    fn a_failed_private_write_leaves_the_old_file_and_no_temporary() {
+        let dir = scratch("failedwrite");
+        let target = dir.join("bridge.json");
+        write_private(&target, b"old").unwrap();
+        // A directory in the way makes the final rename fail.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("inner")).unwrap();
+        assert!(write_private(&blocked, b"new").is_err());
+        assert!(blocked.is_dir());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        let stray: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".signal-")).collect();
+        assert!(stray.is_empty(), "temporary left behind: {stray:?}");
+        write_private(&target, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

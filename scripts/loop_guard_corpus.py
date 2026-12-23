@@ -43,7 +43,7 @@ def joined(parts: object) -> str:
 
 def rollout_texts(path: Path) -> Iterator[tuple[str, str]]:
     """The model's texts in one Codex rollout: (kind, text)."""
-    with path.open(errors="replace") as handle:
+    with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             if ROLLOUT_MARK not in line:
                 continue
@@ -67,7 +67,7 @@ def exec_log_texts(path: Path) -> Iterator[tuple[str, str]]:
         "command_execution": ("command", "command"),
         "reasoning": ("reasoning", "text"),
     }
-    with path.open(errors="replace") as handle:
+    with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             if not line.startswith("{"):
                 continue
@@ -96,7 +96,7 @@ def main() -> int:
         for path in sorted(runs.glob("*/scratch/*/codex-home/sessions/**/*.jsonl"))
     ]
     sources += [(path, exec_log_texts) for path in sorted(runs.glob("*/logs/*.jsonl"))]
-    with args.output.open("w") as out:
+    with args.output.open("w", encoding="utf-8") as out:
         seen = write_corpus(out, sources)
     print(  # noqa: T201 - the corpus size
         f"{len(seen)} texts from {len(sources)} files"

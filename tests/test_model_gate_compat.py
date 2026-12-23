@@ -71,6 +71,18 @@ def test_parameters_the_engine_rejects_are_removed_with_a_note():
     assert Compat.sanitize("/v1/responses", b"not json") == (b"not json", None)
 
 
+def test_the_session_key_reaches_the_engine():
+    """The engine binds a conversation's session by `prompt_cache_key`; dropping it cost a full re-read."""
+    body = json.dumps(
+        {"model": "m", "prompt_cache_key": "thread-1", "store": False, "input": []}
+    ).encode()
+    cleaned, note = Compat.sanitize("/v1/responses", body)
+    assert json.loads(cleaned)["prompt_cache_key"] == "thread-1"
+    assert "prompt_cache_key" not in (note or "")
+    keyed = json.dumps({"model": "m", "prompt_cache_key": "chat-1", "messages": []}).encode()
+    assert Compat.sanitize("/v1/chat/completions", keyed) == (keyed, None)
+
+
 def test_the_limit_headers_say_nothing_is_reached():
     headers = dict(Compat.limit_headers(now=1000))
     assert headers["x-codex-primary-used-percent"] == "0"
@@ -123,7 +135,9 @@ def test_the_stubs_answer_with_the_signed_in_user_and_the_rest_is_unknown_url():
 
 
 def test_cors_is_only_for_the_listed_origins_and_never_a_wildcard(tmp_path):
-    (tmp_path / "web-origins.json").write_text(json.dumps(["https://node.local:3100", "*"]))
+    (tmp_path / "web-origins.json").write_text(
+        json.dumps(["https://node.local:3100", "*"]), encoding="utf-8"
+    )
     allowed = Compat.origins(str(tmp_path))
     assert allowed == ["app://-", "https://node.local:3100"]
     assert Compat.cors_headers("https://evil.example", allowed) == []
@@ -162,7 +176,9 @@ class Engine(BaseHTTPRequestHandler):
 def gate(tmp_path):
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
-    (tmp_path / "web-origins.json").write_text(json.dumps(["https://node.local:3100"]))
+    (tmp_path / "web-origins.json").write_text(
+        json.dumps(["https://node.local:3100"]), encoding="utf-8"
+    )
     loop = asyncio.new_event_loop()
     service = ModelGateService(
         ("127.0.0.1", 0), ("127.0.0.1", upstream.server_address[1]), str(tmp_path)

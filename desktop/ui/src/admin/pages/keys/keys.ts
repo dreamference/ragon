@@ -134,7 +134,7 @@ export const keysActions: Action[] = [
   {
     id: "cert.list",
     area: "keys",
-    label: keysText.certListLabel,
+    get label() { return keysText.certListLabel; },
     risk: "read",
     inputs: {},
     effect: node => en.page(keysText.certListLabel, node),
@@ -143,7 +143,7 @@ export const keysActions: Action[] = [
   {
     id: "admin.key.list",
     area: "keys",
-    label: keysText.adminKeyListLabel,
+    get label() { return keysText.adminKeyListLabel; },
     risk: "read",
     inputs: {},
     effect: node => en.page(keysText.adminKeyListLabel, node),
@@ -152,9 +152,9 @@ export const keysActions: Action[] = [
   {
     id: "admin.key.revoke",
     area: "keys",
-    label: keysText.adminKeyRevokeLabel,
+    get label() { return keysText.adminKeyRevokeLabel; },
     risk: "change",
-    inputs: { key: { label: keysText.adminKeyField, kind: "pick:admin.keys" } },
+    inputs: { key: { get label() { return keysText.adminKeyField; }, kind: "pick:admin.keys" } },
     effect: (node, inputs) => keysText.revokeAdminEffect(String(inputs.key ?? ""), node),
     command: () => "",
   },
@@ -163,36 +163,42 @@ export const keysActions: Action[] = [
 export const mockKeysStopAction: Action = {
   id: "node.user.stop",
   area: "keys",
-  label: keysText.stopRegularKeyLabel,
+  get label() { return keysText.stopRegularKeyLabel; },
   risk: "risky",
   inputs: {
-    name: { label: en.name, kind: "pick:node.user.list" },
-    device: { label: "Device", kind: "pick:node.user.devices?" },
-    key: { label: keysText.revokeRegularButton, kind: "pick:node.user.keys?" },
-    session: { label: "Session", kind: "pick:node.user.sessions?" },
+    name: { get label() { return en.name; }, kind: "pick:node.user.list" },
+    device: { get label() { return keysText.deviceField; }, kind: "pick:node.user.devices?" },
+    key: { get label() { return keysText.revokeRegularButton; }, kind: "pick:node.user.keys?" },
+    session: { get label() { return keysText.sessionField; }, kind: "pick:node.user.sessions?" },
   },
   effect: (node, inputs) =>
     keysText.revokeRegularEffect(String(inputs.key ?? ""), String(inputs.name ?? ""), node),
   command: () => "",
 };
 
+/** Adds a help entry that reads its text when asked, so a language switch shows at once. */
+function lazyHelp(table: Record<string, string>, key: string, read: () => string): void {
+  if (key in table) return;
+  Object.defineProperty(table, key, { get: read, enumerable: true, configurable: true });
+}
+
 export function registerKeysHelp(target: {
   actionHelp: Record<string, string>;
   fieldHelp: Record<string, string>;
 }): void {
-  target.actionHelp["cert.list"] ??= keysText.certListHelp;
-  target.actionHelp["cert.renew"] ??= keysText.certRenewHelp;
-  target.actionHelp["cert.revoke"] ??= keysText.certRevokeHelp;
-  target.fieldHelp["cert.renew.cert"] ??= keysText.certFieldHelp;
-  target.fieldHelp["cert.revoke.cert"] ??= keysText.certFieldHelp;
-  target.actionHelp["admin.key.list"] ??= keysText.adminKeyListHelp;
-  target.actionHelp["admin.key.revoke"] ??= keysText.adminKeyRevokeHelp;
-  target.fieldHelp["admin.key.revoke.key"] ??= keysText.adminKeyFieldHelp;
-  target.actionHelp["node.user.stop"] ??= keysText.userStopHelp;
-  target.fieldHelp["node.user.stop.name"] ??= keysText.userStopNameHelp;
-  target.fieldHelp["node.user.stop.device"] ??= keysText.userStopDeviceHelp;
-  target.fieldHelp["node.user.stop.key"] ??= keysText.userStopKeyHelp;
-  target.fieldHelp["node.user.stop.session"] ??= keysText.userStopSessionHelp;
+  lazyHelp(target.actionHelp, "cert.list", () => keysText.certListHelp);
+  lazyHelp(target.actionHelp, "cert.renew", () => keysText.certRenewHelp);
+  lazyHelp(target.actionHelp, "cert.revoke", () => keysText.certRevokeHelp);
+  lazyHelp(target.fieldHelp, "cert.renew.cert", () => keysText.certFieldHelp);
+  lazyHelp(target.fieldHelp, "cert.revoke.cert", () => keysText.certFieldHelp);
+  lazyHelp(target.actionHelp, "admin.key.list", () => keysText.adminKeyListHelp);
+  lazyHelp(target.actionHelp, "admin.key.revoke", () => keysText.adminKeyRevokeHelp);
+  lazyHelp(target.fieldHelp, "admin.key.revoke.key", () => keysText.adminKeyFieldHelp);
+  lazyHelp(target.actionHelp, "node.user.stop", () => keysText.userStopHelp);
+  lazyHelp(target.fieldHelp, "node.user.stop.name", () => keysText.userStopNameHelp);
+  lazyHelp(target.fieldHelp, "node.user.stop.device", () => keysText.userStopDeviceHelp);
+  lazyHelp(target.fieldHelp, "node.user.stop.key", () => keysText.userStopKeyHelp);
+  lazyHelp(target.fieldHelp, "node.user.stop.session", () => keysText.userStopSessionHelp);
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

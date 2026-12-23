@@ -12,4 +12,6 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _scratch_home_below_every_folder(tmp_path_factory, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("root-home")))
+    scratch = str(tmp_path_factory.mktemp("root-home"))
+    monkeypatch.setenv("HOME", scratch)
+    monkeypatch.setenv("USERPROFILE", scratch)

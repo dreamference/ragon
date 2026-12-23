@@ -69,10 +69,16 @@ netbird service start >/dev/null 2>&1 || true
 for _ in $(seq 30); do netbird status >/dev/null 2>&1 && break; sleep 0.5; done
 netbird down >/dev/null 2>&1 || true
 netbird up --management-url "$MGMT" --setup-key-file "$work/key" --hostname "$PEER"
+connected=0
 for _ in $(seq 40); do
-  netbird status 2>/dev/null | grep -q 'Management: Connected' && break
+  if netbird status 2>/dev/null | grep -q 'Management: Connected'; then connected=1; break; fi
   sleep 1
 done
+if [ "$connected" != 1 ]; then
+  echo "NetBird did not reach the node's management in 40 seconds; this machine is not on the overlay yet."
+  echo "Check the setup key (one use, limited time) and that this machine can reach the box; then ask for a new line."
+  exit 1
+fi
 if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
   home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
   cfg="$home/.ssh/config"

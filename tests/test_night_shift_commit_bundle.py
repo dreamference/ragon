@@ -42,7 +42,7 @@ def receiving(request, tmp_path):
 
 
 def _commit(clone, name: str) -> str:
-    (clone / name).write_text(f"{name}\n")
+    (clone / name).write_text(f"{name}\n", encoding="utf-8")
     git(clone, "add", name)
     git(clone, "commit", "-q", "-m", f"Add {name}")
     return git(clone, "rev-parse", "HEAD").stdout.strip()
@@ -88,6 +88,10 @@ def test_a_missing_bundle_fails_the_commit(receiving, tmp_path):
     assert _branch(r) == r["head_id"]
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "mkfifo"),
+    reason="POSIX named pipes (os.mkfifo) do not exist on Windows",
+)
 def test_a_bundle_that_is_a_pipe_is_refused_without_waiting_on_it(receiving, tmp_path):
     # Nothing ever writes to the pipe: reading it would block the night run for good.
     r = receiving

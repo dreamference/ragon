@@ -20,7 +20,7 @@ import threading
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.swe_bench import swe_bench_settings
+from dreamference.swe_bench import swe_bench_settings, swe_bench_text
 from dreamference.swe_bench.swe_bench_scratch import SweBenchScratch
 
 COMMAND_EXECUTION_TEXT: Final[str] = "command_execution"
@@ -424,7 +424,7 @@ class SweBenchRunStore:
     @classmethod
     def _read(cls, path: Path) -> dict[str, Any] | None:
         try:
-            record = json.loads(path.read_text())
+            record = json.loads(swe_bench_text.read_text(path))
         except (OSError, ValueError):
             return None
         return record if isinstance(record, dict) else None
@@ -433,5 +433,7 @@ class SweBenchRunStore:
     def _write(cls, path: Path, record: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         staging = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        staging.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+        staging.write_text(
+            json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
         Path(staging).replace(path)

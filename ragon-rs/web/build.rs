@@ -22,7 +22,11 @@ fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=RAGON_WEB_UI_DIST");
+    println!("cargo:rerun-if-changed=static/design.css");
+    println!("cargo:rerun-if-changed=static/pair.css");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("ui_assets.rs");
+    let output_dir = out.parent().expect("output directory");
+    let mut access_css = String::new();
     let mut files = Vec::new();
     if let Some(dist) = std::env::var_os("RAGON_WEB_UI_DIST").filter(|dist| !dist.is_empty()) {
         // Absolute, so `include_bytes!` finds the files from OUT_DIR; not canonical, because on
@@ -31,7 +35,14 @@ fn main() {
         assert!(dist.join("index.html").is_file(), "RAGON_WEB_UI_DIST={} has no index.html", dist.display());
         println!("cargo:rerun-if-changed={}", dist.display());
         walk(&dist, &dist, &mut files);
+        if dist.join("access-fonts.css").is_file() {
+            access_css = std::fs::read_to_string(dist.join("access-fonts.css")).expect("read bundled fonts");
+            files.retain(|(name, _)| name != "access-fonts.css");
+        }
     }
+    access_css.push_str(include_str!("static/design.css"));
+    access_css.push_str(include_str!("static/pair.css"));
+    std::fs::write(output_dir.join("pair.css"), access_css).expect("write public stylesheet");
     let mut code = String::from("pub static UI_ASSETS: &[(&str, &[u8])] = &[\n");
     for (name, path) in &files {
         println!("cargo:rerun-if-changed={}", path.display());

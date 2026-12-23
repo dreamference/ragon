@@ -6,13 +6,15 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
 import { boardFile, postText, readBoards } from "./board";
+import { requireReal } from "./real-ragon";
 
-/** A board file as `ext/agent-message-board` (local.rs) lays it out. */
+/** The extension's own DDL (fixtures/agent-message-board-schema.sql: `SCHEMA` of local.rs, checked below). */
+const SCHEMA = fs.readFileSync(path.join(__dirname, "fixtures", "agent-message-board-schema.sql"), "utf8");
+
+/** A board file as `ext/agent-message-board` (local.rs) lays it out: its schema, then rows. */
 function boardDb(file: string): void {
   const db = new DatabaseSync(file);
-  db.exec(`CREATE TABLE deleted_boards (board TEXT PRIMARY KEY NOT NULL);
-    CREATE TABLE channels (board TEXT NOT NULL, name TEXT NOT NULL, name_search TEXT NOT NULL, created_at TEXT NOT NULL, timestamp INTEGER NOT NULL, author TEXT NOT NULL, PRIMARY KEY(board,name));
-    CREATE TABLE posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, board TEXT NOT NULL, id TEXT NOT NULL, channel TEXT NOT NULL, root TEXT NOT NULL, author TEXT NOT NULL, timestamp INTEGER NOT NULL, body_search TEXT NOT NULL, payload TEXT NOT NULL, request_id TEXT NOT NULL, request TEXT NOT NULL);`);
+  db.exec(SCHEMA);
   db.exec(`INSERT INTO channels VALUES ('b1', 'retry', 'retry', '2015-10-18T09:00:00Z', 1000, '/root');
     INSERT INTO channels VALUES ('gone', 'old', 'old', '2015-10-01T09:00:00Z', 10, '/root');
     INSERT INTO deleted_boards VALUES ('gone');`);
@@ -51,5 +53,24 @@ describe("the agent message board", () => {
   it("reads a post's text from its payload", () => {
     expect(postText('{"metadata":{},"text":"hi"}')).toBe("hi");
     expect(postText("not json")).toBe("");
+  });
+});
+
+// The schema above is a copy of the extension's `SCHEMA` constant. Where the patched Codex source is
+// at hand (RAGON_CODEX_SRC, else the repository's sibling `codex/` checkout) it is compared with the
+// copy, so a column the extension adds or renames fails here; with
+// RAGON_REQUIRE_REAL=1 a missing source fails instead of skipping (no workflow sets it yet, and
+// release-build.yml has no Codex source here, so this test skips there).
+describe("the board's schema copy", () => {
+  it("is the extension's SCHEMA", (context) => {
+    const candidates = [process.env.RAGON_CODEX_SRC, path.resolve(__dirname, "../../../codex"), path.resolve(__dirname, "../../../../codex")].filter((dir): dir is string => !!dir);
+    const file = candidates.map((dir) => path.join(dir, "codex-rs/ext/agent-message-board/src/local.rs")).find((candidate) => fs.existsSync(candidate));
+    if (!file) {
+      if (requireReal()) throw new Error("RAGON_REQUIRE_REAL=1 but the Codex source (RAGON_CODEX_SRC) has no ext/agent-message-board");
+      return context.skip();
+    }
+    const found = /const SCHEMA: &str = "\n([\s\S]*?)";/.exec(fs.readFileSync(file, "utf8"));
+    expect(found, "SCHEMA constant not found in local.rs").not.toBeNull();
+    expect((found as RegExpExecArray)[1]).toBe(SCHEMA);
   });
 });

@@ -118,39 +118,30 @@ def test_an_ordinary_browser_tab_is_unchanged() -> None:
     assert record["openTarget"] is None
 
 
-def test_unpaired_telegram_launch_pairs_shows_code_and_then_runs_launch_check() -> None:
+def test_a_signed_out_telegram_launch_keeps_the_sign_in_form_and_asks_no_pairing() -> None:
+    # Launch pairing was retired with every other pairing (web sign-in rulings A, B3): the locked
+    # page's sign-in form stays, nothing is fetched, nothing connects, the deep link waits.
     record = run(
         LAUNCH,
-        [
-            {"pending": "req-99", "code": "482 913"},
-            {"status": "pending", "ok": False},
-            {"status": "approved", "ok": True},
-            {"ok": True},
-        ],
+        [],
         search="?open=thread:0123abcd&approval=1",
         unpaired=True,
+        reloadable=True,
     )
-    assert record["openTargetBeforeCheck"] is None
-    assert record["body"] == "Approve this device in the bot | 482 913"
-    assert record["fetches"] == [
-        {"url": "/api/telegram/launch-pair", "body": {"initData": INIT_DATA}},
-        {
-            "url": "/api/telegram/launch-pair?pending=req-99",
-            "headers": {"X-Telegram-Init-Data": INIT_DATA},
-        },
-        {
-            "url": "/api/telegram/launch-pair?pending=req-99",
-            "headers": {"X-Telegram-Init-Data": INIT_DATA},
-        },
-        {"url": "/api/telegram/check", "body": {"initData": INIT_DATA}},
-    ]
-    assert record["sockets"] == 1
-    assert record["openTarget"] == {
-        "kind": "thread",
-        "threadId": "0123abcd",
-        "approval": True,
-    }
-    assert record["replaced"] == "/"
+    assert record["fetches"] == []
+    assert record["body"] is None
+    assert record["sockets"] == 0
+    assert record["reloads"] == 0
+    assert record["openTarget"] is None
+    assert record["finalSearch"] == "?open=thread:0123abcd&approval=1"
+
+
+def test_a_launch_check_answered_401_leaves_the_page_and_never_pairs() -> None:
+    record = run(LAUNCH, {"__status": 401}, search="?open=repos")
+    assert record["fetches"] == [{"url": "/api/telegram/check", "body": {"initData": INIT_DATA}}]
+    assert record["body"] is None
+    assert record["sockets"] == 0
+    assert record["openTarget"] is None
 
 
 def test_deep_links_are_read_and_stripped_only_after_launch_check_and_validated() -> None:
@@ -176,24 +167,6 @@ def test_deep_links_are_read_and_stripped_only_after_launch_check_and_validated(
         assert record["openTargetBeforeCheck"] is None
         assert record["openTarget"] == expected
         assert record["replaced"] == "/"
-
-
-def test_locked_page_reload_preserves_deep_link_query_for_reloaded_app_page() -> None:
-    record = run(
-        LAUNCH,
-        [
-            {"pending": "req-99", "code": "482 913"},
-            {"status": "approved", "ok": True},
-            {"ok": True},
-        ],
-        search="?open=thread:0123abcd&approval=1",
-        unpaired=True,
-        reloadable=True,
-    )
-    assert record["reloads"] == 1
-    assert record["openTarget"] is None
-    assert record["finalSearch"] == "?open=thread:0123abcd&approval=1"
-    assert record["replacedHistory"] == ["/?open=thread:0123abcd&approval=1"]
 
 
 def test_tg_web_app_data_hash_is_stripped_even_when_session_storage_throws() -> None:

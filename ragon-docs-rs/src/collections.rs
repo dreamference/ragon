@@ -89,7 +89,6 @@ impl DocsToml {
     /// Writes the file whole (a temporary file renamed over it), mode 600.
     pub fn save_to(&self, path: &Path) -> Result<()> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -99,11 +98,14 @@ impl DocsToml {
         let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let staging = path.with_extension(format!("toml.{}-{n}.new", std::process::id()));
         let written = (|| -> Result<()> {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&staging)?;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&staging)?;
             file.write_all(HEADER.as_bytes())?;
             file.write_all(toml::to_string_pretty(self)?.as_bytes())?;
             file.sync_all()?;
@@ -128,16 +130,17 @@ impl DocsToml {
         path: &Path,
         change: impl FnOnce(&mut DocsToml) -> Result<T>,
     ) -> Result<(DocsToml, T)> {
-        use std::os::unix::fs::OpenOptionsExt;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let lock = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(path.with_extension("toml.lock"))?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let lock = opts.open(path.with_extension("toml.lock"))?;
         crate::host::flock(&lock, true)?;
         let mut docs = DocsToml::load_from(path)?;
         let before = docs.clone();
@@ -462,11 +465,14 @@ mod tests {
         );
         assert_eq!(again.removed_defaults, vec!["downloads".to_string()]);
         assert!(again.get("documents").unwrap().default);
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         // The user may add it back explicitly.
         again
             .add(&home.join("Downloads"), Some("downloads"), &home)
@@ -515,9 +521,12 @@ mod tests {
         assert!(is_project_knowledge(&longest, &codex));
         assert!(!is_project_knowledge(&too_long, &codex));
         // An agent home named through a link holds the same knowledge folders.
-        let link = home.join("agent-link");
-        std::os::unix::fs::symlink(&codex, &link).unwrap();
-        assert!(is_project_knowledge(&knowledge, &link));
+        #[cfg(unix)]
+        {
+            let link = home.join("agent-link");
+            std::os::unix::fs::symlink(&codex, &link).unwrap();
+            assert!(is_project_knowledge(&knowledge, &link));
+        }
         // A walk of the knowledge folder skips every secret folder but the one it is in.
         let skipped = secret_dirs_in(&knowledge, &home, &codex);
         assert!(!skipped.contains(&home.join(".ragon")));
@@ -562,6 +571,8 @@ mod tests {
             .is_err());
     }
 
+    // Unprivileged POSIX symlink creation is Unix-only; Windows CI runners lack SeCreateSymbolicLinkPrivilege.
+    #[cfg(unix)]
     #[test]
     fn a_home_named_through_a_link_is_still_refused_with_its_secret_folders() {
         let dir = tempfile::tempdir().unwrap();
@@ -749,24 +760,33 @@ mod tests {
     #[test]
     fn a_save_writes_its_own_staging_file_mode_600() {
         // Another writer's staging file, left behind or half written, mode 644: not reused.
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("docs.toml");
         let stale = dir.path().join("docs.toml.new");
         std::fs::write(&stale, "half written").unwrap();
-        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         let mut docs = DocsToml::default();
         docs.collections
             .push(Collection::new("notes", dir.path().join("notes")));
         docs.save_to(&path).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         assert_eq!(DocsToml::load_from(&path).unwrap().collections.len(), 1);
         assert_eq!(std::fs::read_to_string(&stale).unwrap(), "half written");
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert_eq!(left.len(), 2, "no staging file of its own is left");
     }
 
+    // Unprivileged POSIX symlink creation is Unix-only; Windows CI runners lack SeCreateSymbolicLinkPrivilege.
+    #[cfg(unix)]
     #[test]
     fn a_secret_folder_kept_elsewhere_through_a_link_is_still_secret() {
         // `~/.ssh` and `~/.config` as links into a dotfiles folder: the folders they point to are

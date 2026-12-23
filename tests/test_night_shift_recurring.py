@@ -31,7 +31,7 @@ def test_a_template_is_written_whole_and_checked(tmp_path: Path) -> None:
         and daily["weekday"] is None
     )
     assert weekly["weekday"] == "fri" and weekly["test"] is None
-    on_disk = json.loads((night / "recurring" / f"{daily['id']}.json").read_text())
+    on_disk = json.loads((night / "recurring" / f"{daily['id']}.json").read_text(encoding="utf-8"))
     assert on_disk == daily
     assert [entry["id"] for entry in NightShiftRecurring.templates(night)] == [
         daily["id"],
@@ -50,6 +50,30 @@ def test_a_template_is_written_whole_and_checked(tmp_path: Path) -> None:
     assert NightShiftRecurring.drop(night, weekly["id"]) is True
     assert NightShiftRecurring.drop(night, weekly["id"]) is False
     assert NightShiftRecurring.drop(night, "../../etc") is False
+
+
+def test_templates_added_within_one_clock_tick_keep_insertion_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from dreamference.night_shift import night_shift_recurring as recurring_module
+
+    frozen = datetime(2026, 12, 18, 3, 0, 0, 125000, tzinfo=UTC)
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return frozen if tz is None else frozen.astimezone(tz)
+
+    monkeypatch.setattr(recurring_module, "datetime", FrozenDatetime)
+    night = tmp_path / "night"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    added = [NightShiftRecurring.add(night, repo, f"Task {idx}", "daily") for idx in range(8)]
+    assert [entry["id"] for entry in NightShiftRecurring.templates(night)] == [
+        entry["id"] for entry in added
+    ]
 
 
 def test_a_template_is_due_once_a_day_on_its_day() -> None:

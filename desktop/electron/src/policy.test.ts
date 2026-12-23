@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { AdminRefusal, POLICY, adminEffective, airgapThread, levelMatters, namedPrompt, parsePolicy, threadPlace, vetAdminInputs, vetAdminMessage, vetDesktopAccount, vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
+import { AdminRefusal, DESK_PATH_KEY, DESK_VIEW_FIELD, POLICY, adminEffective, airgapThread, levelMatters, namedPrompt, parsePolicy, threadPlace, vetAdminInputs, vetAdminMessage, vetDesktopAccount, vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
 
@@ -23,6 +23,7 @@ interface Case {
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
   bridge?: boolean;
+  automations?: "on" | "off";
   workspaceSandbox?: Partial<WorkspaceSandbox>;
 }
 
@@ -67,6 +68,7 @@ describe("the policy", () => {
     let repoThreads = new Map<string, string>();
     let repoFullAccess = new Set<string>();
     let bridge = false;
+    let automationsOn = true;
     let workspace: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
     const stub: PromptSource = {
       composed: (name) => `PROMPT:${name}`,
@@ -79,10 +81,13 @@ describe("the policy", () => {
       isBridge: () => bridge,
       workspaceSandbox: () => workspace,
       workFolder: (cwd) => cwd.startsWith("WORK/"),
+      automationsEnabled: () => automationsOn,
     };
     for (const testCase of vectors.cases) {
       expect(["off", "on"], testCase.name).toContain(testCase.airgapped ?? "off");
+      expect(["on", "off"], testCase.name).toContain(testCase.automations ?? "on");
       on = testCase.airgapped === "on";
+      automationsOn = (testCase.automations ?? "on") === "on";
       repoCheckouts = new Map(Object.entries(testCase.repoCheckouts ?? {}));
       repoThreads = new Map(Object.entries(testCase.repoThreads ?? {}));
       repoFullAccess = new Set(testCase.repoFullAccess ?? []);
@@ -213,6 +218,8 @@ describe("the policy", () => {
     expect(() => parsePolicy({ ...file, promptThreadConfig: { ask: null } })).toThrow();
     expect(() => parsePolicy({ ...file, windowTools: null })).toThrow();
     expect(() => parsePolicy({ ...file, windowTools: { bad: {} } })).toThrow();
+    expect(() => parsePolicy({ ...file, windowTools: { automation_update: { type: "namespace", name: "codex_app", tools: [{ type: "function", name: "other" }] } } })).toThrow();
+    expect(() => parsePolicy({ ...file, bridgeWindowTools: ["not_a_window_tool"] })).toThrow();
     expect(() => parsePolicy({ ...file, repoPrompts: ["unnamed"] })).toThrow();
     expect(() => parsePolicy({ ...file, repoPrompts: ["ask"] })).toThrow();
     expect(() => parsePolicy({ ...file, airgappedRefusedRequests: [...file.airgappedRefusedRequests, "not/allowed"] })).toThrow(/must be allowed at off/);
@@ -247,15 +254,15 @@ describe("the desktop window's account messages (desktopAccount)", () => {
         }
       }, testCase.name).toThrow();
       const carried = testCase.message && typeof testCase.message === "object" && !Array.isArray(testCase.message) ? (testCase.message as Record<string, unknown>) : {};
-      for (const key of ["username", "password", "confirm"]) {
+      for (const key of ["username", "password", "confirm", "binding"]) {
         const value = carried[key];
         if (typeof value === "string" && value.length > 0) expect(refusal.includes(value), `${testCase.name}: the refusal names ${key}'s value`).toBe(false);
       }
     }
   });
 
-  it("names the three messages and loads no field kind it does not know", () => {
-    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/signIn", "account/signOut", "account/state"]);
+  it("names the seven messages and loads no field kind it does not know", () => {
+    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/adminSignIn", "account/adminState", "account/companyCancel", "account/companyStart", "account/signIn", "account/signOut", "account/state"]);
     expect([...(POLICY.desktopAccount.get("account/signIn")?.keys() ?? [])].sort()).toEqual(["mode", "password", "username"]);
     const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
     const withFields = (fields: unknown) => ({ ...file, desktopAccount: { messages: { "account/x": fields } } });
@@ -404,5 +411,38 @@ describe("what the policy refuses or pins without a conformance case", () => {
   it("will not load a policy.json whose phone bridge may send a request the page may not", () => {
     const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
     expect(() => parsePolicy({ ...file, bridgeAllowedRequests: [...file.bridgeAllowedRequests, "account/login/start"] })).toThrow(/every request a phone bridge may send must be allowed/);
+  });
+});
+
+describe("the desk folder's PATH (DESK_WORK §4.2, §6.1)", () => {
+  const DESK: PromptSource = { ...PLAIN, deskShellPath: (cwd, view) => ((cwd.startsWith("/desk/") && view !== "code") || view === "files" ? "/DESK/bin:/usr/bin" : null) };
+  const vet = (method: string, params: Record<string, unknown>, source: PromptSource = DESK) => vetOutgoing({ id: 1, method, params }, new Set(), source).params as Record<string, any>;
+
+  it("sets the PATH of a thread opened in a desk folder, on every thread opener, and never takes one from the page", () => {
+    for (const method of ["thread/start", "thread/resume", "thread/fork"]) {
+      expect(vet(method, { threadId: "t1", cwd: "/desk/budget", config: { [DESK_PATH_KEY]: "/evil" } }).config[DESK_PATH_KEY], method).toBe("/DESK/bin:/usr/bin");
+    }
+  });
+
+  it("leaves a code project and a thread without a folder alone", () => {
+    expect(vet("thread/start", { cwd: "/work/repo" }).config).toBeUndefined();
+    expect(vet("thread/resume", { threadId: "t1" }).config).toBeUndefined();
+    expect(vet("thread/start", { cwd: "/desk/budget" }, PLAIN).config).toBeUndefined();
+  });
+
+  it("lets the header's choice decide per folder, and does not send it on", () => {
+    const code = vet("thread/start", { cwd: "/desk/budget", [DESK_VIEW_FIELD]: "code" });
+    expect(code.config).toBeUndefined();
+    expect(DESK_VIEW_FIELD in code).toBe(false);
+    expect(vet("thread/start", { cwd: "/work/repo", [DESK_VIEW_FIELD]: "files" }).config[DESK_PATH_KEY]).toBe("/DESK/bin:/usr/bin");
+    expect(() => vet("thread/start", { cwd: "/desk/x", [DESK_VIEW_FIELD]: "sideways" })).toThrow(/must be "files" or "code"/);
+  });
+
+  it("gives an Ask thread, whose scratch folder replaces the page's, no override, and keeps the air gap's config beside it", () => {
+    expect(vet("thread/start", { cwd: "/desk/budget", prompt: "ask" }).config).toBeUndefined();
+    const sealed: PromptSource = { ...DESK, airgappedOn: () => true };
+    const config = vet("thread/start", { cwd: "/desk/x" }, sealed).config;
+    expect(config["features.plugins"]).toBe(false);
+    expect(config[DESK_PATH_KEY]).toBe("/DESK/bin:/usr/bin");
   });
 });

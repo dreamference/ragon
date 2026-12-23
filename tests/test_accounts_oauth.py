@@ -4,10 +4,12 @@ import base64
 import hashlib
 import http.client
 import json
+import secrets
 import threading
 import urllib.parse
 
 import pytest
+from test_accounts_store import empty_password_account
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.accounts.accounts_jwt import ACCESS_LIFETIME_S
@@ -42,7 +44,7 @@ def oauth(store, tmp_path, lines):
 def users(store):
     store.create_user("t-alice", ALICE_PW)
     store.create_user("t-bob", BOB_PW)
-    store.create_user("t-empty", "")
+    empty_password_account(store, "t-empty")
 
 
 def post_form(oauth, path, fields):
@@ -111,23 +113,22 @@ def test_the_password_grant_answers_a_token_set_codex_can_read(oauth, users, sto
     )
 
 
-def test_the_password_grant_takes_json_and_an_empty_password(oauth, users):
-    status, _, body = post_json(
-        oauth,
-        "/oauth/token",
-        {"grant_type": "password", "username": "t-empty", "password": "", "client_id": "c"},
-    )
+def test_an_empty_password_account_must_set_a_new_one_at_its_next_password_grant(oauth, users):
+    grant = {"grant_type": "password", "username": "t-empty", "password": "", "client_id": "c"}
+    status, _, body = post_json(oauth, "/oauth/token", grant)
+    assert (status, body["error"]) == (400, "password_change_required")
+    assert "access_token" not in body
+    chosen = secrets.token_urlsafe(18)
+    status, _, body = post_json(oauth, "/oauth/token", {**grant, "new_password": ""})
+    assert (status, body["error"]) == (400, "invalid_request")
+    status, _, body = post_json(oauth, "/oauth/token", {**grant, "new_password": chosen})
     assert status == 200 and codex_claims(body["access_token"])["email"] == "t-empty"
-    assert sign_in(oauth, "t-empty", "")["refresh_token"]
-    status, _, body = post_form(
-        oauth,
-        "/oauth/token",
-        {"grant_type": "password", "username": "t-empty", "password": "x", "client_id": "c"},
-    )
+    assert sign_in(oauth, "t-empty", chosen)["refresh_token"]
+    status, _, body = post_json(oauth, "/oauth/token", grant)
     assert (status, body["error"]) == (400, "invalid_grant")
 
 
-def test_refresh_with_codex_json_body_keeps_the_refresh_token(oauth, users):
+def test_refresh_with_codex_json_body_offers_a_successor_and_keeps_the_first_valid(oauth, users):
     first = sign_in(oauth, "t-alice", ALICE_PW)
     status, _, body = post_json(
         oauth,
@@ -139,7 +140,7 @@ def test_refresh_with_codex_json_body_keeps_the_refresh_token(oauth, users):
         },
     )
     assert status == 200
-    assert body["refresh_token"] == first["refresh_token"]
+    assert body["refresh_token"] and body["refresh_token"] != first["refresh_token"]
     assert codex_claims(body["id_token"])[CODEX_AUTH_CLAIM]["chatgpt_plan_type"] == "admin"
     assert codex_claims(body["access_token"])["aud"] == CODEX_CLIENT
     # Codex treats a 400 invalid_grant as permanent: a revoked token answers exactly that.
@@ -245,7 +246,7 @@ def test_the_create_flag_and_the_users_route_make_an_account(oauth, users, store
     )
     assert (status, body["error"]) == (400, "invalid_request")  # already exists
     status, _, body = post_json(
-        oauth, "/ragon/v1/users", {"username": "t-dave", "password": "", "machine": "desk"}
+        oauth, "/ragon/v1/users", {"username": "t-dave", "password": "d", "machine": "desk"}
     )
     assert status == 200 and codex_claims(body["id_token"])["email"] == "t-dave"
     assert codex_claims(body["id_token"])["aud"] == "ragon"
@@ -253,7 +254,7 @@ def test_the_create_flag_and_the_users_route_make_an_account(oauth, users, store
     assert (status, body["error"]["code"]) == (400, "invalid_request")
     status, _, body = post_json(oauth, "/ragon/v1/users", {"username": "x"})
     assert (status, body["error"]["type"]) == (400, "invalid_request_error")
-    assert store.verify_password("t-dave", "") is not None
+    assert store.verify_password("t-dave", "d") is not None
 
 
 def test_revoke_takes_codex_body_for_a_refresh_or_an_access_token(oauth, users):
@@ -362,8 +363,10 @@ def test_password_change(oauth, users, store):
     assert call(oauth, "POST", path, token, {"current": ALICE_PW})[0] == 400
     assert call(oauth, "GET", path, token)[0] == 405
     status, _, body = call(oauth, "POST", path, token, {"current": ALICE_PW, "new": ""})
+    assert (status, body["error"]["code"]) == (400, "invalid_request")
+    status, _, body = call(oauth, "POST", path, token, {"current": ALICE_PW, "new": "n"})
     assert (status, body) == (200, {"changed": True})
-    assert store.verify_password("t-alice", "") is not None
+    assert store.verify_password("t-alice", "n") is not None
     assert store.verify_password("t-alice", ALICE_PW) is None
 
 
@@ -635,7 +638,17 @@ def post_json_from(oauth, path, fields, extra):
 
 def test_the_setup_route_says_whether_the_first_account_is_still_to_make(oauth, store):
     status, _, body = oauth.handle("GET", "/ragon/v1/setup", {}, b"")
-    assert (status, body) == (200, {"setup": True, "local": False, "node": "box"})
+    assert (status, body) == (
+        200,
+        {
+            "setup": True,
+            "local": False,
+            "node": "box",
+            "company": False,
+            "accounts": True,
+            "password_login": True,
+        },
+    )
     assert oauth.handle("GET", "/ragon/v1/setup", LOCAL, b"")[2]["local"] is True
     store.ensure_service_account("node-1")  # `node migrate` alone leaves the first account to make
     assert oauth.handle("GET", "/ragon/v1/setup", {}, b"")[2]["setup"] is True
@@ -712,7 +725,7 @@ def test_the_create_grant_from_the_node_makes_the_first_account(store, tmp_path,
     fields = {
         "grant_type": "password",
         "username": "t-alice",
-        "password": "",
+        "password": "a",
         "client_id": CODEX_CLIENT,
         "create": "true",
     }
@@ -778,7 +791,7 @@ def test_the_first_account_through_the_service_registers_the_node_as_primary(
     assert not NodeSettings.auth_primary()
     oauth = AccountsService.build(store, tmp_path / "state" / "signing-key.pem")
     assert (
-        post_json_from(oauth, "/ragon/v1/users", {"username": "t-alice", "password": ""}, LOCAL)[0]
+        post_json_from(oauth, "/ragon/v1/users", {"username": "t-alice", "password": "a"}, LOCAL)[0]
         == 200
     )
     assert NodeSettings.auth_primary()
@@ -794,7 +807,7 @@ def test_right_after_the_first_account_its_user_can_pair_a_phone(store, tmp_path
         accounts_service.NodeIdentity, "read", classmethod(lambda cls: "0123abcd-node")
     )
     oauth = AccountsService.build(store, tmp_path / "state" / "signing-key.pem")
-    made = post_json_from(oauth, "/ragon/v1/users", {"username": "t-alice", "password": ""}, LOCAL)
+    made = post_json_from(oauth, "/ragon/v1/users", {"username": "t-alice", "password": "a"}, LOCAL)
     assert made[0] == 200
     signed_in = made[2]["access_token"]
     assert call(oauth, "GET", "/ragon/v1/bindings", signed_in)[2] == {"bindings": []}
@@ -906,6 +919,43 @@ def test_the_authorize_url_sends_the_browser_to_the_sign_in_page(oauth):
     status, headers, _ = oauth.handle("GET", f"/oauth/authorize?{query}", {}, b"")
     assert status == 302
     assert headers["Location"] == f"https://box.local:3100/oauth/authorize?{query}"
+
+
+def test_authorize_info_identifies_only_verified_registered_clients(oauth, admin_token):
+    callback = "https://node-alpha.local:3100/forge/user/oauth2/ragon/callback"
+    status, _, reg = post_json(
+        oauth,
+        "/ragon/v1/nodes/forgejo",
+        {
+            "node_id": NODE,
+            "secret_hash": "a" * 64,
+            "redirect_uris": [callback],
+        },
+        admin_token,
+    )
+    assert status == 200
+    client_id = reg["client_id"]
+
+    query = urllib.parse.urlencode({"client_id": client_id, "redirect_uri": callback})
+    status, _, info = oauth.handle("GET", f"/oauth/authorize/info?{query}", {}, b"")
+    assert status == 200
+    assert info == {
+        "verified": True,
+        "application": "Forgejo",
+        "host": "node-alpha.local",
+    }
+
+    bad_uri = urllib.parse.urlencode(
+        {"client_id": client_id, "redirect_uri": "https://evil.invalid/cb"}
+    )
+    assert oauth.handle("GET", f"/oauth/authorize/info?{bad_uri}", {}, b"")[2] == {
+        "verified": False
+    }
+
+    bad_client = urllib.parse.urlencode({"client_id": "Spoofed App", "redirect_uri": callback})
+    assert oauth.handle("GET", f"/oauth/authorize/info?{bad_client}", {}, b"")[2] == {
+        "verified": False
+    }
 
 
 @pytest.fixture
@@ -1128,3 +1178,191 @@ def test_mint_own_key_records_ordinary_provenance_in_same_transaction(oauth, use
         ).fetchone()[0]
         == 1
     )
+
+
+def test_remote_feedback_and_updates_require_authorized_accounts(oauth, store, admin_token):
+    bob = sign_in(oauth, "t-bob", BOB_PW)["access_token"]
+    feedback = "/ragon/v1/feedback"
+    switch = "/ragon/v1/update-policy"
+    admin = {"authorization": f"Bearer {admin_token}"}
+    regular = {"authorization": f"Bearer {bob}"}
+    assert post_json(oauth, feedback, {"text": "private"})[0] == 401
+    assert post_json(oauth, feedback, {"text": "private"}, bob)[0] == 201
+    assert oauth.handle("GET", feedback, regular, b"")[0] == 403
+    listed = oauth.handle("GET", feedback, admin, b"")[2]
+    assert [entry["text"] for entry in listed["entries"]] == ["private"]
+    assert post_json(oauth, switch, {"enabled": True}, bob)[0] == 403
+    assert oauth.handle("GET", switch, {}, b"")[2] == {"enabled": False}
+    assert post_json(oauth, switch, {"enabled": True}, admin_token)[0] == 200
+    assert oauth.handle("GET", switch, {}, b"")[2] == {"enabled": True}
+
+
+def test_site_registration_refuses_unknown_overlay_before_creating_service(
+    oauth, store, admin_token
+):
+    route = "/ragon/v1/nodes"
+    primary = {"site_role": "primary", "node_id": oauth.signer.node_id}
+    assert post_json(oauth, route, primary, admin_token)[0] == 200
+    assert post_json(oauth, route, {**primary, "node_id": NODE}, admin_token)[0] == 403
+    secondary = {"site_role": "secondary", "node_id": NODE, "site": "office", "over_overlay": True}
+    assert post_json(oauth, route, secondary, admin_token)[0] == 403
+    assert store.service_name(NODE) not in [u["username"] for u in store.list_users()]
+
+
+def test_registered_secondary_requires_actual_overlay_peer(oauth, store, admin_token, monkeypatch):
+    from dreamference.node.node_pairing import NodePairing
+
+    route = "/ragon/v1/nodes"
+    assert (
+        post_json(
+            oauth, route, {"site_role": "primary", "node_id": oauth.signer.node_id}, admin_token
+        )[0]
+        == 200
+    )
+    site = "office.overlay.invalid"
+    monkeypatch.setattr(NodePairing, "is_overlay_name", lambda value: value == site)
+    monkeypatch.setattr(NodePairing, "_monitor_overlay_peers", lambda names: {site: "peer"})
+    data = {"node_id": NODE, "site_role": "secondary", "site": site}
+    headers = {"authorization": f"Bearer {admin_token}", "content-type": "application/json"}
+    raw = json.dumps(data).encode()
+    assert oauth.handle("POST", route, {**headers, "x-ragon-site-peer": "different"}, raw)[0] == 403
+    assert oauth.handle("POST", route, {**headers, "x-ragon-site-peer": "peer"}, raw)[0] == 200
+
+
+def test_users_list_is_admin_only_and_personal_usage_answers(oauth, users, store):
+    alice = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    bob = sign_in(oauth, "t-bob", BOB_PW)["access_token"]
+    service_key = post_json(oauth, "/ragon/v1/nodes", {"node_id": NODE})[2]["key"]
+
+    assert call(oauth, "GET", "/ragon/v1/users")[0] == 401
+    assert call(oauth, "GET", "/ragon/v1/users", bob)[0] == 403
+    assert call(oauth, "GET", "/ragon/v1/users", service_key)[0] == 403
+
+    status, _, body = call(oauth, "GET", "/ragon/v1/users", alice)
+    assert status == 200
+    names = [u["username"] for u in body["users"]]
+    assert "t-alice" in names and "t-bob" in names
+    assert all("password_hash" not in u and "tokens" not in u for u in body["users"])
+
+    status, _, own_usage = call(oauth, "GET", "/ragon/v1/users/me/usage", bob)
+    assert status == 200 and "usage" in own_usage
+
+
+def test_browser_password_lock_is_per_account_and_address(oauth, store, lines, monkeypatch):
+    now = [2_000_000_000]
+    monkeypatch.setattr("dreamference.accounts.accounts_store.time.time", lambda: now[0])
+    password, wrong = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+    user = store.create_user("reader", password)
+    other = store.create_user("guest", password)
+    request = {
+        "client_id": "ragon-web",
+        "username": "reader",
+        "password": password,
+        "browser_home": user["user_id"],
+    }
+    source, neighbor = "192.168.1.2", "192.168.1.3"
+    assert oauth.password_grant(request, "unknown")[0] == 200
+    assert oauth.password_grant(request, "203.0.113.1")[0] == 200
+    cookie = oauth.password_grant(request, source)[2]["browser_cookie"]
+    for failure in range(1, 11):
+        status, headers, _ = oauth.password_grant({**request, "password": wrong}, source)
+        assert status == 400
+        wait = 900 if failure == 10 else 2 ** (failure - 1)
+        assert int(headers["Retry-After"]) == wait
+        assert oauth.password_grant(request, source)[0] == 400
+        if failure < 10:
+            now[0] += wait
+    assert oauth.password_grant(request, neighbor)[0] == 200
+    assert (
+        oauth.password_grant(
+            {**request, "username": "guest", "browser_home": other["user_id"]}, source
+        )[0]
+        == 200
+    )
+    assert store.browser_account(cookie) == user["user_id"]
+    now[0] += 899
+    assert oauth.password_grant(request, source)[1]["Retry-After"] == "1"
+    now[0] += 1
+    assert oauth.password_grant(request, source)[0] == 200
+    assert sum("event=signin" in line for line in lines) == 27
+    assert all(secret not in line for line in lines for secret in (password, wrong, cookie))
+
+
+def test_remembered_browser_uses_the_listed_revocable_password_session(oauth, store):
+    password = secrets.token_urlsafe(24)
+    user = store.create_user("reader", password)
+    grant = {"client_id": "ragon-web", "username": "reader", "password": password}
+    assert "browser_cookie" not in oauth.password_grant({**grant, "browser_home": "other"})[2]
+    status, _, body = oauth.password_grant({**grant, "browser_home": user["user_id"]})
+    cookie = body["browser_cookie"]
+    headers = {"authorization": f"Bearer {cookie}"}
+    assert status == 200 and oauth.handle("POST", "/oauth/browser/session", headers, b"")[2] == {
+        "user_id": user["user_id"]
+    }
+    sessions = call(oauth, "GET", "/ragon/v1/users/me/sessions", body["access_token"])[2][
+        "sessions"
+    ]
+    device = next(session for session in sessions if session["current"])
+    assert device["machine"] == "Browser"
+    assert (
+        call(oauth, "DELETE", f"/ragon/v1/users/me/sessions/{device['id']}", body["access_token"])[
+            0
+        ]
+        == 200
+    )
+    assert oauth.handle("POST", "/oauth/browser/session", headers, b"")[0] == 401
+    assert store.sessions(user["user_id"]) == []
+
+
+def test_dot_only_key_names_are_refused_at_mint_and_dotted_names_revoke(oauth, users):
+    """Audit row 21: a name of only dots cannot be revoked from the page (dot segments), so it is never minted."""
+    token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    for bad in (".", "..", "..."):
+        status, _, body = call(oauth, "POST", KEYS, token, {"name": bad})
+        assert (status, body["error"]["code"]) == (400, "invalid_request")
+    assert call(oauth, "GET", KEYS, token)[2] == {"keys": []}
+    for good in ("a.b", ".hidden", "v1.."):
+        assert call(oauth, "POST", KEYS, token, {"name": good})[0] == 200
+        assert call(oauth, "DELETE", KEYS + "/" + good, token) == (200, {}, {"revoked": 1})
+
+
+def test_an_internet_session_refreshes_and_a_password_change_ends_it(oauth, users, store):
+    """Row 74 security review: the node's internet sign-in (`public_front.rs`) as the primary sees it.
+
+    The grant, the session check (`/oauth/userinfo`), the refresh with exactly the fields
+    `LiveAccounts::refresh` sends, the end at a password change (the LAN session kept), and a
+    revoke of an ended token answering 200 every time, so the node's revoke queue never stalls.
+    """
+    from dreamference.accounts.accounts_store import PUBLIC_WEB_MACHINE
+
+    grant = {
+        "grant_type": "password",
+        "username": "t-alice",
+        "password": ALICE_PW,
+        "client_id": "ragon-web",
+        "machine": PUBLIC_WEB_MACHINE,
+    }
+    status, _, first = post_form(oauth, "/oauth/token", grant)
+    assert status == 200, first
+    assert call(oauth, "GET", "/oauth/userinfo", first["access_token"])[0] == 200
+    refresh = {
+        "grant_type": "refresh_token",
+        "refresh_token": first["refresh_token"],
+        "client_id": "ragon-web",
+    }
+    status, _, renewed = post_form(oauth, "/oauth/token", refresh)
+    assert status == 200, renewed
+    assert renewed["access_token"] and renewed["refresh_token"] != first["refresh_token"]
+    assert call(oauth, "GET", "/oauth/userinfo", renewed["access_token"])[0] == 200
+    status, _, lan = post_form(oauth, "/oauth/token", {**grant, "machine": "Browser"})
+    assert status == 200, lan
+    store.set_password("t-alice", "alice-new-pass-3")
+    assert call(oauth, "GET", "/oauth/userinfo", renewed["access_token"])[0] == 401
+    status, _, _ = post_form(
+        oauth, "/oauth/token", {**refresh, "refresh_token": renewed["refresh_token"]}
+    )
+    assert status in (400, 401, 403)
+    assert call(oauth, "GET", "/oauth/userinfo", lan["access_token"])[0] == 200
+    for _ in range(2):
+        ended = {"token": renewed["refresh_token"], "client_id": "ragon-web"}
+        assert post_form(oauth, "/oauth/revoke", ended)[0] == 200

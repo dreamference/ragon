@@ -1,0 +1,13 @@
+# The pinned forge release the macOS build is made from (specs/DREAMFERENCE_RAGON_NODE_SIDECARS.md
+# M2, docs/dev/macos-forge.md). Sourced by the scripts here and read by the workflow; change the
+# tag, the commit and the toolchain together, and bump FORGE_PIN_SERIAL.
+FORGE_PIN_SERIAL=1
+FORGE_REPO=https://codeberg.org/forgejo/forgejo.git
+FORGE_TAG=v15.0.11
+FORGE_COMMIT=753f7edc775a97e66cd13d410404d5edc99b6b04
+# Go as the release's go.mod asks (toolchain go1.26.10), fetched from go.dev and checked by sum.
+GO_VERSION=1.26.10
+GO_DARWIN_ARM64_SHA256=0b5183492292ada170f9b561a834863808dd02edba599e4ad0e89899330020b3
+NODE_MAJOR=24
+# SQLite, as the node uses it; the tags upstream's own sqlite test target uses.
+FORGE_TAGS="sqlite sqlite_unlock_notify"

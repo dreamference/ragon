@@ -51,7 +51,7 @@ QUERIES = [
 
 
 def _write(path, lines):
-    path.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+    path.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
 
 
 def test_score_counts_hits_at_one_and_five_by_class(tmp_path):
@@ -92,7 +92,7 @@ def test_a_query_with_no_saved_result_is_a_miss_and_listed(tmp_path):
 
 def test_main_scores_a_saved_file_offline(tmp_path, capsys):
     q = tmp_path / "q.json"
-    q.write_text(json.dumps({"queries": QUERIES}))
+    q.write_text(json.dumps({"queries": QUERIES}), encoding="utf-8")
     f = tmp_path / "r.jsonl"
     _write(f, [{"id": "a", "results": [{"url": "https://docs.python.org/"}]}])
     assert se.main(["score", "--set", str(q), "--results", str(f), "--json"]) == 0
@@ -101,7 +101,7 @@ def test_main_scores_a_saved_file_offline(tmp_path, capsys):
 
 def test_live_mode_runs_the_binary_and_saves_results(tmp_path, monkeypatch, capsys):
     q = tmp_path / "q.json"
-    q.write_text(json.dumps({"queries": QUERIES[:2]}))
+    q.write_text(json.dumps({"queries": QUERIES[:2]}), encoding="utf-8")
     calls = []
 
     def fake(binary, query):
@@ -112,5 +112,5 @@ def test_live_mode_runs_the_binary_and_saves_results(tmp_path, monkeypatch, caps
     out = tmp_path / "out.jsonl"
     assert se.main(["live", "--set", str(q), "--out", str(out), "--delay", "0"]) == 0
     assert [c[1] for c in calls] == ["qa", "qb"]
-    assert len(out.read_text().splitlines()) == 2
+    assert len(out.read_text(encoding="utf-8").splitlines()) == 2
     assert "documentation" in capsys.readouterr().out

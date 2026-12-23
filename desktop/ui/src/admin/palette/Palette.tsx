@@ -1,4 +1,6 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Dialog } from "../ActionForm";
+import type { Area } from "../english";
 import type { Action } from "../transport";
 import { closed, commandsFor, filterCommands, opensPalette, press, typed, type Command, type PaletteState } from "./commands";
 import { palette } from "./strings";
@@ -13,35 +15,65 @@ export function PaletteView({ commands, state, setState, choose }: {
   const active = shown[state.index];
   useEffect(() => { if (state.open) input.current?.focus(); }, [state.open]);
   if (!state.open) return null;
-  return <div role="dialog" aria-modal="true" aria-label={palette.title} className="admin-palette"
+  return <Dialog title={palette.title} close={() => setState(closed)} className="admin-palette"
     onKeyDown={event => {
-      if (event.key === "Enter" && active) { event.preventDefault(); choose(active); setState(closed); return; }
+      if (event.key === "Enter" && active) { event.preventDefault(); setState(closed); choose(active); return; }
       const next = press(state, event.key, shown.length);
       if (next !== state) { event.preventDefault(); setState(next); }
     }}>
-    <input ref={input} role="combobox" aria-expanded="true" aria-controls={`${id}-list`} aria-autocomplete="list"
+    <input ref={input} data-admin-control="palette-query" role="combobox" aria-expanded="true" aria-controls={`${id}-list`} aria-autocomplete="list"
       aria-label={palette.input} aria-activedescendant={active ? `${id}-${state.index}` : undefined}
       value={state.query} onChange={event => setState(typed(state, event.target.value))} />
     <p id={`${id}-hint`} className="admin-palette-hint">{palette.hint}</p>
     <ul id={`${id}-list`} role="listbox" aria-label={palette.list}>
       {shown.map((command, index) => <li key={command.id} id={`${id}-${index}`} role="option"
-        aria-selected={index === state.index} onClick={() => { choose(command); setState(closed); }}>{command.label}</li>)}
+        aria-selected={index === state.index} data-admin-control={`palette-${command.id}`} onClick={() => { setState(closed); choose(command); }}>{command.label}</li>)}
     </ul>
     <p role="status" aria-live="polite" className="admin-palette-status">{shown.length ? palette.count(shown.length) : palette.none}</p>
-  </div>;
+    <button type="button" data-admin-control="palette-close" onClick={() => setState(closed)}>{palette.close}</button>
+  </Dialog>;
 }
 
 /** Ctrl or Cmd with K toggles the palette anywhere in Admin; `choose` navigates to the command's area and action. */
-export function CommandPalette({ catalogue, choose }: { catalogue: Action[]; choose(command: Command): void }) {
+export function CommandPalette({ catalogue, visibleAreas, choose }: {
+  catalogue: Action[]; visibleAreas: readonly Area[]; choose(command: Command): void;
+}) {
   const [state, setState] = useState<PaletteState>(closed);
+  const opener = useRef<HTMLElement | null>(null);
+  const open = useCallback((from: Element | null) => {
+    opener.current = from instanceof HTMLElement ? from : null;
+    setState({ ...closed, open: true });
+  }, []);
+  useEffect(() => {
+    if (state.open) return;
+    if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+    opener.current = null;
+  }, [state.open]);
   useEffect(() => {
     const listen = (event: KeyboardEvent) => {
-      if (!opensPalette(event)) return;
+      if (!opensPalette(event) || event.defaultPrevented || event.repeat) return;
+      const modal = document.querySelector("dialog[open]");
+      if (modal && !modal.classList.contains("admin-palette")) return;
       event.preventDefault();
-      setState(current => (current.open ? closed : { ...closed, open: true }));
+      if (state.open) setState(closed);
+      else open(document.activeElement);
     };
+    const closeOnBack = () => setState(closed);
     window.addEventListener("keydown", listen);
-    return () => window.removeEventListener("keydown", listen);
-  }, []);
-  return <PaletteView commands={commandsFor(catalogue)} {...{ state, setState, choose }} />;
+    window.addEventListener("popstate", closeOnBack);
+    return () => {
+      window.removeEventListener("keydown", listen);
+      window.removeEventListener("popstate", closeOnBack);
+    };
+  }, [open, state.open]);
+
+  return <>
+    <button type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"
+      data-admin-control="palette-open" onClick={event => open(event.currentTarget)}>{palette.search}</button>
+    <PaletteView commands={commandsFor(catalogue).filter(command => visibleAreas.includes(command.area))}
+      state={state} setState={setState} choose={command => {
+        if (command.action) opener.current = null;
+        choose(command);
+      }} />
+  </>;
 }

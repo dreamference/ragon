@@ -15,7 +15,9 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -38,6 +40,10 @@ from dreamference.vllm_server import (
 )
 
 INSTALL_SH = Path(__file__).resolve().parent.parent / "install.sh"
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="install.sh is a POSIX shell installer"
+)
 TARGET = "aarch64-unknown-linux-gnu"
 
 
@@ -154,9 +160,12 @@ def release_keys(tmp_path_factory):
         )
         KEYS[name] = folder / name
     installer = folder / "install.sh"
-    public = KEYS["release"].with_suffix(".pub").read_text().strip()
+    public = KEYS["release"].with_suffix(".pub").read_text(encoding="utf-8").strip()
     installer.write_text(
-        RELEASE_KEYS_LINE.sub(f"RELEASE_KEYS='{public}'", INSTALL_SH.read_text(), count=1)
+        RELEASE_KEYS_LINE.sub(
+            f"RELEASE_KEYS='{public}'", INSTALL_SH.read_text(encoding="utf-8"), count=1
+        ),
+        encoding="utf-8",
     )
     KEYS["installer"] = installer
     yield KEYS
@@ -295,6 +304,7 @@ exit 0
     # answers --version with the .deb's own bytes, beside a sandbox-profile script that logs
     # to $HOME/sandbox.log (FAKE_DPKG_FAIL: unpacking fails).
     "dpkg-deb": r"""
+[ -n "$REAL_DPKG_DEB" ] && exec "$REAL_DPKG_DEB" "$@"
 [ -n "$FAKE_DPKG_FAIL" ] && { echo "dpkg-deb: error: not a Debian format archive" >&2; exit 2; }
 [ "$1" = -x ] || exit 1
 mkdir -p "$3/usr/lib/ragon" "$3/usr/share/icons/hicolor/256x256/apps"
@@ -334,6 +344,7 @@ exit 1
     # the one FAKE_ADMIN_HANGUP names; FAKE_NO_VENV is a python3
     # without ensurepip until python3-venv is installed.
     "python3": r"""
+[ -n "$REAL_PYTHON3" ] && exec "$REAL_PYTHON3" "$@"
 if [ "$1 $2" = "-m venv" ]; then
     if [ -n "$FAKE_NO_VENV" ] && [ ! -f "$HOME/venv-installed" ]; then
         mkdir -p "$3";
@@ -385,6 +396,10 @@ def run_install(
     stand-in root tools above, and no controlling terminal (its own session), unless
     `terminal_input` is given: then standard input is a pseudo-terminal that is fed that text.
     """
+    if sys.platform == "win32":
+        pytest.skip(
+            "install.sh is the Linux/macOS POSIX shell installer (Windows uses install.ps1)"
+        )
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
     # Without a driver nvidia-smi fails; it is never left out of the fake bin, where the real one
@@ -402,16 +417,17 @@ def run_install(
         *FAKE_TOOLS.items(),
     ]
     for name, script in tools:
-        (fake_bin / name).write_text(f"#!/bin/sh\n{script.strip()}\n")
+        (fake_bin / name).write_text(f"#!/bin/sh\n{script.strip()}\n", encoding="utf-8")
         (fake_bin / name).chmod(0o755)
     pci_dir = Path(home) / "fakepci"
     shutil.rmtree(pci_dir, ignore_errors=True)
     pci_dir.mkdir()
     for number, (vendor, device) in enumerate(pci):
-        slot = pci_dir / f"0000:0{number}:00.0"
+        slot_name = f"0000-0{number}-00.0" if os.name == "nt" else f"0000:0{number}:00.0"
+        slot = pci_dir / slot_name
         slot.mkdir()
-        (slot / "vendor").write_text(vendor + "\n")
-        (slot / "device").write_text(device + "\n")
+        (slot / "vendor").write_text(vendor + "\n", encoding="utf-8")
+        (slot / "device").write_text(device + "\n", encoding="utf-8")
     env = {
         "HOME": str(home),
         "PATH": f"{fake_bin}:/usr/bin:/bin",
@@ -436,7 +452,11 @@ def run_install(
             env=env,
             capture_output=True,
             text=True,
-            **({"input": installer.read_text()} if piped else {"stdin": subprocess.DEVNULL}),
+            **(
+                {"input": installer.read_text(encoding="utf-8")}
+                if piped
+                else {"stdin": subprocess.DEVNULL}
+            ),
             timeout=120,
             check=False,
             start_new_session=True,
@@ -475,7 +495,7 @@ def node_release(**kwargs):
 
 def logged(home, name):
     path = Path(home) / name
-    return path.read_text() if path.exists() else ""
+    return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
 def test_the_client_is_installed_from_the_release_checked_and_linked(tmp_path, release_server):
@@ -516,6 +536,26 @@ def test_the_link_folder_is_named_when_it_is_not_on_the_path(tmp_path, release_s
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "is not on your PATH" not in result.stdout
+
+
+def test_the_path_hint_names_the_shell_profile_and_the_line_to_add(tmp_path, release_server):
+    result = run_install(
+        tmp_path,
+        release_server(binaries()),
+        "--role",
+        "client",
+        env_extra={"SHELL": "/bin/zsh"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    line = f'export PATH="{tmp_path / ".local/bin"}:$PATH"'
+    assert f"echo '{line}' >> ~/.zprofile" in result.stdout
+
+
+def test_a_client_done_message_names_the_mac_node_and_a_next_step(tmp_path, release_server):
+    result = run_install(tmp_path, release_server(binaries()), "--role", "client")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "a Mac" in result.stdout and "--role node" in result.stdout
+    assert "ragon node use <address>" in result.stdout
 
 
 def test_a_release_with_the_code_index_installs_it_too(tmp_path, release_server):
@@ -578,10 +618,10 @@ def test_omitting_runner_archive_listed_in_signed_manifest_fails_without_partial
     existing.mkdir()
     bin_dir = existing / ".local/share/dreamference/ragon/bin"
     bin_dir.mkdir(parents=True)
-    (bin_dir / "ragon").write_text("#!/bin/sh\necho old-ragon\n")
+    (bin_dir / "ragon").write_text("#!/bin/sh\necho old-ragon\n", encoding="utf-8")
     result_existing = run_install(existing, release_server(assets), "--role", "client")
     assert result_existing.returncode == 1
-    assert (bin_dir / "ragon").read_text() == "#!/bin/sh\necho old-ragon\n"
+    assert (bin_dir / "ragon").read_text(encoding="utf-8") == "#!/bin/sh\necho old-ragon\n"
     assert not (bin_dir / "ragon-automation-run-one").exists()
 
 
@@ -786,10 +826,10 @@ def test_a_named_version_is_fetched_by_its_tag(tmp_path, release_server, version
 
 def test_a_real_file_on_the_path_is_left_alone(tmp_path, release_server):
     (tmp_path / ".local/bin").mkdir(parents=True)
-    (tmp_path / ".local/bin/ragon").write_text("mine")
+    (tmp_path / ".local/bin/ragon").write_text("mine", encoding="utf-8")
     result = run_install(tmp_path, release_server(binaries()), "--role", "client")
     assert result.returncode == 0
-    assert (tmp_path / ".local/bin/ragon").read_text() == "mine"
+    assert (tmp_path / ".local/bin/ragon").read_text(encoding="utf-8") == "mine"
     assert "is not a link; leaving it" in result.stdout
 
 
@@ -814,21 +854,23 @@ def test_an_unknown_argument_is_refused_before_anything_is_downloaded(tmp_path, 
     assert server.requests == []
 
 
-def _an_m2_mac(home):
-    """A stand-in sysctl for an Apple M2 Ultra, which the Mac node checks refuse on any host."""
+def _a_small_m3_mac(home):
+    """A stand-in sysctl for an Apple M3 Max with 32 GB, which the Mac node checks refuse on any host."""
+    if os.name == "nt":
+        pytest.skip("install.sh targets POSIX hosts (Linux/macOS); Windows uses install.ps1")
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
     (fake_bin / "sysctl").write_text(
         "#!/bin/bash\n"
-        'case "$*" in *brand_string*) echo "Apple M2 Ultra";; *arm64*) echo 1;;'
-        " *memsize*) echo 137438953472;; *) exit 1;; esac\n"
+        'case "$*" in *brand_string*) echo "Apple M3 Max";; *arm64*) echo 1;;'
+        " *memsize*) echo 34359738368;; *) exit 1;; esac\n"
     )
     (fake_bin / "sysctl").chmod(0o755)
 
 
 def test_role_both_is_the_node(tmp_path, release_server):
     # A node is a client of itself too, so `both` is taken as the node: the Mac node checks run.
-    _an_m2_mac(tmp_path)
+    _a_small_m3_mac(tmp_path)
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "both", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1 and "this Mac cannot be a Ragon node" in result.stderr
@@ -907,11 +949,11 @@ def test_a_mac_that_fails_the_node_checks_is_refused_before_the_release_is_asked
 ):
     # No opt-in variable since the node gate G1 passed (tests/test_install_mac_node.py has the rest):
     # the checks run first, and a refusal asks nothing of the release.
-    _an_m2_mac(tmp_path)
+    _a_small_m3_mac(tmp_path)
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1
-    assert "needs an Apple M5 or later" in result.stdout + result.stderr
+    assert "a Mac node needs an Apple M5 or later chip" in result.stdout + result.stderr
     assert "Nothing was installed." in result.stderr
     assert server.requested_assets() == []
 
@@ -969,7 +1011,7 @@ def test_a_mac_gets_the_desktop_app_from_its_own_dmg_with_no_quarantine(
     result = run_install(tmp_path, server, uname_s="Darwin", uname_m=uname_m)
     assert result.returncode == 0, result.stdout + result.stderr
     app = tmp_path / "Applications/Ragon.app"
-    assert (app / "Contents/Info.plist").read_text() == f"the {arch} app"
+    assert (app / "Contents/Info.plist").read_text(encoding="utf-8") == f"the {arch} app"
     assert (tmp_path / ".local/bin/ragon").is_symlink()
     other = "x64" if arch == "arm64" else "arm64"
     assert not asset_requested(server, f"Ragon-9.9.9-{other}-preview.dmg")
@@ -984,16 +1026,16 @@ def test_a_mac_gets_the_desktop_app_from_its_own_dmg_with_no_quarantine(
     assert f"Installed the desktop app: {app}" in result.stdout
     # The record `ragon update` reads to update the app too (update.rs, APP_RECORD).
     record = tmp_path / ".local/share/dreamference/ragon/desktop-app"
-    assert record.read_text() == f"path={app}\nversion=v9.9.9\n"
+    assert record.read_text(encoding="utf-8") == f"path={app}\nversion=v9.9.9\n"
 
 
 def test_running_it_again_replaces_the_app_in_place(tmp_path, release_server):
     stale = tmp_path / "Applications/Ragon.app/Contents"
     stale.mkdir(parents=True)
-    (stale / "left-over").write_text("from the last release")
+    (stale / "left-over").write_text("from the last release", encoding="utf-8")
     result = run_install(tmp_path, release_server(mac_release()), uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (stale / "Info.plist").read_text() == "the arm64 app"
+    assert (stale / "Info.plist").read_text(encoding="utf-8") == "the arm64 app"
     assert not (stale / "left-over").exists()
     assert sorted(path.name for path in (tmp_path / "Applications").iterdir()) == ["Ragon.app"]
 
@@ -1037,7 +1079,9 @@ def test_the_dmg_is_told_from_its_blockmap(tmp_path, release_server):
     assets["Ragon-9.9.9-arm64-preview.dmg"] = b"the arm64 app"
     result = run_install(tmp_path, release_server(sign(assets)), uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "Applications/Ragon.app/Contents/Info.plist").read_text() == "the arm64 app"
+    assert (tmp_path / "Applications/Ragon.app/Contents/Info.plist").read_text(
+        encoding="utf-8"
+    ) == "the arm64 app"
 
 
 def test_a_dmg_with_no_sha256sums_to_check_it_against_is_left_out(tmp_path, release_server):
@@ -1114,8 +1158,8 @@ FIRMWARE_JSON = """{
 
 def fresh_gb10(home):
     """What a GX10 out of the box has: updates waiting, no python3-venv, not in the docker group."""
-    (home / "upgrades").write_text(UPGRADES)
-    (home / "firmware.json").write_text(FIRMWARE_JSON)
+    (home / "upgrades").write_text(UPGRADES, encoding="utf-8")
+    (home / "firmware.json").write_text(FIRMWARE_JSON, encoding="utf-8")
     return {"FAKE_NO_VENV": "1", "FAKE_GROUPS": "tester adm sudo"}
 
 
@@ -1238,7 +1282,7 @@ def test_the_reboot_is_asked_for_only_when_an_update_went_in(
     # Both updates failing used to end with "Reboot now to finish the updates" all the same.
     env = {**fresh_gb10(tmp_path), "FAKE_SUDO": "password"}
     for name in failing:
-        (tmp_path / name).write_text("")
+        (tmp_path / name).write_text("", encoding="utf-8")
     result = run_install(
         tmp_path,
         release_server(node_release()),
@@ -1282,7 +1326,8 @@ def test_a_cuda_package_is_named_among_nvidias_updates(tmp_path, release_server)
     env = fresh_gb10(tmp_path)
     (tmp_path / "upgrades").write_text(
         "Inst cuda-compat-13-0 [13.0.1-1] (13.0.2-1 cuda-ubuntu2404-sbsa [arm64])\n"
-        "Inst libc6 [2.39-0ubuntu8.4] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-updates [arm64])\n"
+        "Inst libc6 [2.39-0ubuntu8.4] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-updates [arm64])\n",
+        encoding="utf-8",
     )
     result = run_install(tmp_path, release_server(node_release()), gpu="NVIDIA GB10", env_extra=env)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1295,7 +1340,7 @@ def test_a_device_with_several_newer_firmware_releases_is_one_update(tmp_path, r
     one = '          "Version" : "1.22"\n        }\n'
     two = '          "Version" : "1.22"\n        },\n        {\n          "Version" : "1.21"\n        }\n'
     assert one in FIRMWARE_JSON
-    (tmp_path / "firmware.json").write_text(FIRMWARE_JSON.replace(one, two))
+    (tmp_path / "firmware.json").write_text(FIRMWARE_JSON.replace(one, two), encoding="utf-8")
     result = run_install(tmp_path, release_server(node_release()), gpu="NVIDIA GB10", env_extra=env)
     out = result.stdout
     assert result.returncode == 0, out + result.stderr
@@ -1303,7 +1348,7 @@ def test_a_device_with_several_newer_firmware_releases_is_one_update(tmp_path, r
 
 
 def test_a_failed_step_is_named_in_the_summary_and_the_exit_code(tmp_path, release_server):
-    (tmp_path / "groups-db").write_text("tester docker\n")
+    (tmp_path / "groups-db").write_text("tester docker\n", encoding="utf-8")
     result = run_install(
         tmp_path,
         release_server(node_release()),
@@ -1390,7 +1435,7 @@ WITH_DOCS = (
 def test_a_node_installs_the_file_index_and_what_it_loads(tmp_path, release_server):
     # ragon-docs is a binary of the release; its PDFium, ONNX Runtime and model (about 320 MB)
     # come from `ragon-admin docs setup`, before the main model.
-    (tmp_path / "groups-db").write_text("tester docker\n")
+    (tmp_path / "groups-db").write_text("tester docker\n", encoding="utf-8")
     result = run_install(
         tmp_path,
         release_server(node_release(names=WITH_DOCS)),
@@ -1415,7 +1460,7 @@ def test_a_node_installs_the_file_index_and_what_it_loads(tmp_path, release_serv
     # A failed download is a failed step, named, and the rest goes on.
     home = tmp_path / "failing"
     home.mkdir()
-    (home / "groups-db").write_text("tester docker\n")
+    (home / "groups-db").write_text("tester docker\n", encoding="utf-8")
     result = run_install(
         home,
         release_server(node_release(names=WITH_DOCS)),
@@ -1489,6 +1534,98 @@ def test_a_node_reinstalls_a_wheel_of_the_same_version(tmp_path, release_server)
     assert any("--force-reinstall" in args and "--no-deps" in args for args in wheel), pip
 
 
+def _real_wheel(folder):
+    """The repository's real wheel, built by setuptools from setup.py (its dependencies not fetched)."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "wheel",
+            "--no-deps",
+            "--no-build-isolation",
+            "-q",
+            "--disable-pip-version-check",
+            "-w",
+            str(folder),
+            str(INSTALL_SH.parent),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return next(folder.glob("dreamference-*.whl"))
+
+
+def _installed_satisfies(metadata, requirement):
+    try:
+        return requirement.specifier.contains(metadata.version(requirement.name), prereleases=True)
+    except metadata.PackageNotFoundError:
+        return False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="install.sh is POSIX")
+def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(tmp_path, release_server):
+    wheel = _real_wheel(tmp_path / "wheel")
+    # The venv install.sh would make, made by the real python; a .pth hands it this interpreter's
+    # packages as the offline wheelhouse of a release bundle would hand it the dependencies.
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
+    site = next((venv / "lib").glob("python*/site-packages"))
+    (site / "deps.pth").write_text(
+        "\n".join(p for p in sys.path if p.endswith("site-packages")) + "\n"
+    )
+    # Every dependency the wheel declares must exist: it is installed in the test's own environment
+    # (the dev install), at a version that satisfies the wheel's specifier.
+    from importlib import metadata
+
+    from packaging.requirements import Requirement
+
+    with zipfile.ZipFile(wheel) as archive:
+        meta = next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
+        declared = [
+            Requirement(line.split(":", 1)[1].strip())
+            for line in archive.read(meta).decode().splitlines()
+            if line.startswith("Requires-Dist:")
+        ]
+    unmet = [
+        str(r)
+        for r in declared
+        if r.marker is None or r.marker.evaluate({"extra": ""})
+        if not _installed_satisfies(metadata, r)
+    ]
+    assert not unmet, f"the wheel declares dependencies this environment lacks: {unmet}"
+    assets = binaries(signed=False, node_fit=True)
+    assets[wheel.name] = wheel.read_bytes()
+    bundle = tmp_path / "bundle"
+    (bundle / "wheelhouse").mkdir(parents=True)
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        "--role",
+        "node",
+        "--no-advertise",
+        "--no-host-setup",
+        "--no-model",
+        "--no-app",
+        env_extra={
+            "REAL_PYTHON3": sys.executable,
+            "RAGON_VENV": str(venv),
+            "PIP_NO_INDEX": "1",
+            "PIP_NO_DEPS": "1",
+            "PIP_FIND_LINKS": str(bundle / "wheelhouse"),
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    admin = tmp_path / ".local/bin/ragon-admin"
+    assert admin.is_symlink() and admin.resolve() == (venv / "bin/ragon-admin").resolve()
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    for argv in (["--help"], ["host", "check", "--help"], ["node", "id"]):
+        done = subprocess.run(
+            [str(admin), *argv], env=env, capture_output=True, text=True, cwd=tmp_path
+        )
+        assert done.returncode == 0, (argv, done.stdout[-300:], done.stderr[-600:])
+
+
 def test_node_package_upgrade_runs_guarded_migration_after_installing_the_wheel(
     tmp_path, release_server
 ):
@@ -1507,6 +1644,25 @@ def test_node_package_upgrade_runs_guarded_migration_after_installing_the_wheel(
     assert upgraded.stdout.index("Installed ragon-admin v9.9.9") < upgraded.stdout.index(
         "Night Shift migration did not complete"
     )
+
+
+def test_node_package_upgrade_reissues_the_bridge_keys_and_a_failure_only_warns(
+    tmp_path, release_server
+):
+    options = ("--role", "node", "--no-advertise", "--no-host-setup", "--no-model", "--no-app")
+    initial = run_install(tmp_path, release_server(node_release(), tag="v9.9.8"), *options)
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    assert "rekey-bridges" not in logged(tmp_path, "admin.log")
+
+    upgraded = run_install(
+        tmp_path,
+        release_server(node_release()),
+        *options,
+        env_extra={"FAKE_ADMIN_FAIL": "node user"},
+    )
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    assert "node user rekey-bridges" in logged(tmp_path, "admin.log").splitlines()
+    assert "kept a binding key the accounts service refuses" in upgraded.stdout
 
 
 def test_a_bundle_with_a_wheelhouse_installs_the_node_without_a_package_index(
@@ -1548,6 +1704,10 @@ def test_an_option_without_its_value_is_named(tmp_path, release_server):
         assert f"{option} needs a value" in result.stderr, result.stderr
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="install.sh is the Linux/macOS POSIX shell installer (Windows uses install.ps1)",
+)
 def test_help_under_a_pipe_says_where_the_help_is(tmp_path):
     # Under `curl … | bash -s -- --help` there is no file to read the header from: awk was given
     # `bash` and the script ended with awk's error and exit 2.
@@ -1565,6 +1725,10 @@ def test_help_under_a_pipe_says_where_the_help_is(tmp_path):
     assert "bash install.sh --help" in result.stdout and result.stderr == ""
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="install.sh is the Linux/macOS POSIX shell installer (Windows uses install.ps1)",
+)
 def test_help_from_the_file_prints_its_header(tmp_path):
     result = subprocess.run(
         ["bash", str(INSTALL_SH), "--help"],
@@ -1634,7 +1798,7 @@ def release_install(tmp_path, monkeypatch):
     def place(*names):
         (install_dir / "bin").mkdir(parents=True, exist_ok=True)
         for name in names:
-            path = install_dir / "bin" / name
+            path = install_dir / "bin" / (name + codex_branded_builder.EXE_SUFFIX)
             path.write_text("#!/bin/sh\n")
             path.chmod(0o755)
 
@@ -1754,7 +1918,9 @@ def host(monkeypatch):
     monkeypatch.setattr(
         host_safety_setup.Path,
         "exists",
-        lambda self: state["swap_file_exists"] if str(self) == "/swap.img" else path_exists(self),
+        lambda self: (
+            state["swap_file_exists"] if self.as_posix() == "/swap.img" else path_exists(self)
+        ),
     )
     # The machine's own /etc/apparmor.d must not decide a test: a CI runner's image has a profile
     # for bwrap where this machine has none, and the fix then loads that one instead of ours.
@@ -1891,11 +2057,12 @@ def test_the_swap_check_counts_only_swap_on_disk(tmp_path, monkeypatch):
     (tmp_path / "swaps").write_text(
         "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
         "/swap.img                               file\t\t67108860\t4334852\t\t-2\n"
-        "/dev/zram0                              partition\t67108860\t0\t\t100\n"
+        "/dev/zram0                              partition\t67108860\t0\t\t100\n",
+        encoding="utf-8",
     )
 
     def fake_open(self, *a, **k):
-        return real_open(tmp_path / "swaps" if str(self) == "/proc/swaps" else self, *a, **k)
+        return real_open(tmp_path / "swaps" if self.as_posix() == "/proc/swaps" else self, *a, **k)
 
     monkeypatch.setattr(Path, "open", fake_open)
     assert round(VLLMServerManager._swap_total_gb()) == 64  # not 128: zram is not counted
@@ -1932,12 +2099,16 @@ def test_a_user_outside_the_docker_group_is_added_to_it(host):
 
 def test_docker_access_is_read_from_the_socket_then_the_group(monkeypatch, tmp_path):
     socket = tmp_path / "docker.sock"
-    socket.write_text("")
+    socket.write_text("", encoding="utf-8")
     monkeypatch.setattr(host_safety_setup, "DOCKER_SOCKET", str(socket))
     monkeypatch.setattr(HostSafetySetup, "_user", classmethod(lambda cls: "someone"))
     monkeypatch.setattr(host_safety_setup.os, "access", lambda path, mode: False)
     group = type("Group", (), {"gr_mem": ["other"]})
-    monkeypatch.setattr(host_safety_setup.grp, "getgrnam", lambda name: group)
+    monkeypatch.setattr(
+        host_safety_setup,
+        "grp",
+        type("Grp", (), {"getgrnam": staticmethod(lambda name: group)})(),
+    )
     assert HostSafetySetup._may_use_docker() is False
     group.gr_mem = ["other", "someone"]
     assert HostSafetySetup._may_use_docker() is True
@@ -1975,7 +2146,7 @@ def test_a_sandbox_that_only_works_under_the_ide_is_fixed_with_an_apparmor_profi
     (step,) = HostSafetySetup.steps()
     install, load = step["commands"]
     assert install[:2] == ["install", "-m"] and install[-1] == "/etc/apparmor.d/ragon-bwrap"
-    assert "profile ragon-bwrap" in Path(install[-2]).read_text() and load == [
+    assert "profile ragon-bwrap" in Path(install[-2]).read_text(encoding="utf-8") and load == [
         "apparmor_parser",
         "-r",
         "/etc/apparmor.d/ragon-bwrap",
@@ -1990,7 +2161,7 @@ def test_a_sandbox_that_only_works_under_the_ide_is_fixed_with_an_apparmor_profi
 
     monkeypatch.setattr(host_safety_setup.subprocess, "run", fake_run)
     SandboxPrerequisite.decision_path().parent.mkdir(parents=True, exist_ok=True)
-    SandboxPrerequisite.decision_path().write_text('{"sandbox": "off"}')
+    SandboxPrerequisite.decision_path().write_text('{"sandbox": "off"}', encoding="utf-8")
     assert HostSafetySetup.setup() is True
     assert ran == [["sudo", *install], ["sudo", *load]]
     assert not SandboxPrerequisite.decision_path().exists()  # the "turn it off" answer is void
@@ -2179,11 +2350,12 @@ def test_a_swap_file_left_off_by_an_interrupted_resize_is_finished(host):
 def test_a_swap_file_is_known_by_fstab(tmp_path, monkeypatch):
     fstab = tmp_path / "fstab"
     fstab.write_text(
-        "# comment /swap.img none swap\nUUID=1 / ext4 defaults 0 1\n/swap.img\tnone\tswap\tsw\t0\t0\n"
+        "# comment /swap.img none swap\nUUID=1 / ext4 defaults 0 1\n/swap.img\tnone\tswap\tsw\t0\t0\n",
+        encoding="utf-8",
     )
     monkeypatch.setattr(host_safety_setup, "FSTAB", str(fstab))
     assert HostSafetySetup.is_swap_file("/swap.img") is True
-    fstab.write_text("UUID=1 / ext4 defaults 0 1\n")
+    fstab.write_text("UUID=1 / ext4 defaults 0 1\n", encoding="utf-8")
     monkeypatch.setattr(host_safety_setup.shutil, "which", lambda name: None)  # and no blkid
     assert HostSafetySetup.is_swap_file("/swap.img") is False
 
@@ -2248,12 +2420,12 @@ def test_swap_areas_are_read_from_proc_swaps(tmp_path, monkeypatch):
         "/swap.img                               file\t\t67108860\t4334852\t\t-2\n"
         "/dev/zram0                              partition\t8388604\t0\t\t100\n"
     )
-    (tmp_path / "swaps").write_text(text)
+    (tmp_path / "swaps").write_text(text, encoding="utf-8")
     monkeypatch.setattr(
         host_safety_setup.Path,
         "open",
         lambda self, *a, **k: real_open(
-            tmp_path / "swaps" if str(self) == "/proc/swaps" else self, *a, **k
+            tmp_path / "swaps" if self.as_posix() == "/proc/swaps" else self, *a, **k
         ),
     )
     areas = HostSafetySetup.swap_areas()
@@ -2370,10 +2542,12 @@ def nothing_installed(home):
 def test_the_installer_trusts_the_keys_ragon_update_compiles_in():
     keys = [
         line
-        for line in (INSTALL_SH.parent / "ragon-rs/release-signing.pub").read_text().splitlines()
+        for line in (INSTALL_SH.parent / "ragon-rs/release-signing.pub")
+        .read_text(encoding="utf-8")
+        .splitlines()
         if line.strip() and not line.startswith("#")
     ]
-    embedded = RELEASE_KEYS_LINE.search(INSTALL_SH.read_text()).group(0)
+    embedded = RELEASE_KEYS_LINE.search(INSTALL_SH.read_text(encoding="utf-8")).group(0)
     assert keys and embedded == f"RELEASE_KEYS='{chr(10).join(keys)}'"
 
 
@@ -2498,6 +2672,8 @@ def test_a_new_key_that_endorses_itself_is_refused(tmp_path, release_server):
 def test_without_ssh_keygen_a_signed_release_stops_and_names_the_package(tmp_path, release_server):
     # No opt-out (§3): a machine without OpenSSH's client is told what to install, never let past
     # the check. Include /bin because macOS keeps bash and other required tools there.
+    if os.name == "nt":
+        pytest.skip("install.sh targets POSIX hosts (Linux/macOS); Windows uses install.ps1")
     tools = tmp_path / "tools-without-ssh-keygen"
     tools.mkdir()
     for directory in (Path("/usr/bin"), Path("/bin")):
@@ -2601,7 +2777,8 @@ def test_a_dropped_download_is_a_retry_not_a_missing_asset(tmp_path, release_ser
     curl.write_text(
         "#!/bin/bash\n"
         'case "$*" in *codex-code-mode-host-*.gz*) exit 92 ;; esac\n'
-        f'exec {real_curl} "$@"\n'
+        f'exec {real_curl} "$@"\n',
+        encoding="utf-8",
     )
     curl.chmod(0o755)
     result = run_install(tmp_path, server, "--role", "client")
@@ -2629,7 +2806,7 @@ SANDBOX_RESTRICTED = "restricted-sysctl"
 def restricted_sysctl(home):
     """A stand-in for kernel.apparmor_restrict_unprivileged_userns, set to 1 (Ubuntu 24.04+)."""
     path = Path(home) / SANDBOX_RESTRICTED
-    path.write_text("1\n")
+    path.write_text("1\n", encoding="utf-8")
     return {"RAGON_USERNS_SYSCTL": str(path)}
 
 
@@ -2649,8 +2826,8 @@ def test_a_linux_client_gets_the_desktop_app_unpacked_with_ragon_app_on_the_path
     ).stdout
     assert answer.strip() == "Ragon app 9.9.9 arm64"
     record = tmp_path / ".local/share/dreamference/ragon/desktop-app"
-    assert record.read_text() == f"path={app}\nversion=v9.9.9\n"
-    entry = (tmp_path / ".local/share/applications/ragon-app.desktop").read_text()
+    assert record.read_text(encoding="utf-8") == f"path={app}\nversion=v9.9.9\n"
+    entry = (tmp_path / ".local/share/applications/ragon-app.desktop").read_text(encoding="utf-8")
     assert f'Exec="{app}/Ragon" %U' in entry and "Icon=ragon-app" in entry
     assert (tmp_path / ".local/share/icons/hicolor/256x256/apps/ragon-app.png").is_file()
     assert "Installed the desktop app" in result.stdout
@@ -2662,7 +2839,7 @@ def test_the_client_and_the_app_are_the_same_release(tmp_path, release_server):
     assets = linux_release()
     result = run_install(tmp_path, release_server(assets))
     assert result.returncode == 0, result.stdout + result.stderr
-    record = (tmp_path / ".local/share/dreamference/ragon/desktop-app").read_text()
+    record = (tmp_path / ".local/share/dreamference/ragon/desktop-app").read_text(encoding="utf-8")
     assert "version=v9.9.9" in record
     # The deb of release 9.9.9 is what was unpacked, and the client binaries come from the same tag.
     assert (
@@ -2684,6 +2861,60 @@ def test_a_screenless_node_gets_the_app_too_and_is_told(tmp_path, release_server
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / ".local/bin/ragon-app").is_symlink()
     assert "no screen" in result.stdout
+
+
+def _real_deb(tmp_path):
+    """A .deb made by the real dpkg-deb, laid out as the desktop job's Forge deb maker lays it out.
+
+    The executable's name and the package's folder under /usr/lib come from desktop/electron/app.json
+    (`executable`, `packageName`), the file the Forge config reads them from.
+    """
+    app = json.loads(
+        (INSTALL_SH.parent / "desktop" / "electron" / "app.json").read_text(encoding="utf-8")
+    )
+    tree = tmp_path / "debtree"
+    folder = tree / "usr" / "lib" / app["packageName"]
+    folder.mkdir(parents=True)
+    (folder / app["executable"]).write_text(
+        '#!/bin/sh\n[ "$1" = --version ] && echo "Ragon 9.9.9"\n'
+    )
+    (folder / "install-sandbox-profile.sh").write_text(
+        '#!/bin/sh\necho "profile for $0" >> "$HOME/sandbox.log"\n'
+    )
+    for name in (app["executable"], "install-sandbox-profile.sh"):
+        (folder / name).chmod(0o755)
+    icons = tree / "usr/share/icons/hicolor/256x256/apps"
+    icons.mkdir(parents=True)
+    (icons / "ragon.png").write_bytes(b"png")
+    (tree / "DEBIAN").mkdir()
+    (tree / "DEBIAN" / "control").write_text(
+        "Package: ragon\nVersion: 9.9.9\nArchitecture: arm64\nMaintainer: Ragon <a@example.org>\n"
+        "Description: test\n"
+    )
+    deb = tmp_path / "ragon_9.9.9_arm64.deb"
+    subprocess.run(
+        ["dpkg-deb", "--build", "--root-owner-group", str(tree), str(deb)],
+        check=True,
+        capture_output=True,
+    )
+    return deb.read_bytes()
+
+
+@pytest.mark.skipif(shutil.which("dpkg-deb") is None, reason="needs the real dpkg-deb")
+def test_a_real_deb_is_unpacked_by_the_real_dpkg_deb_and_the_app_answers(tmp_path, release_server):
+    assets = binaries(signed=False, target=TARGET)
+    assets["ragon_9.9.9_arm64.deb"] = _real_deb(tmp_path)
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        env_extra={"REAL_DPKG_DEB": shutil.which("dpkg-deb"), "DISPLAY": ":0"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    app = tmp_path / ".local/share/dreamference/ragon/app"
+    assert (tmp_path / ".local/bin/ragon-app").resolve() == (app / "Ragon").resolve()
+    assert (app / "install-sandbox-profile.sh").is_file()
+    assert "ragon-app --version: Ragon 9.9.9" in result.stdout
+    assert "Installed the desktop app" in result.stdout
 
 
 def test_the_sandbox_profile_is_written_when_sudo_needs_no_password(tmp_path, release_server):
@@ -2750,7 +2981,7 @@ def test_a_deb_that_will_not_unpack_leaves_the_client_installed_and_the_step_fai
 def test_running_it_again_replaces_the_linux_app_in_place(tmp_path, release_server):
     app = tmp_path / ".local/share/dreamference/ragon/app"
     app.mkdir(parents=True)
-    (app / "stale").write_text("old")
+    (app / "stale").write_text("old", encoding="utf-8")
     result = run_install(tmp_path, release_server(linux_release()))
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (app / "stale").exists() and (app / "Ragon").is_file()
@@ -2779,20 +3010,24 @@ def strix_machine(home, **facts):
     for number, target in enumerate(("0", gfx)):
         node = home / "kfd" / str(number)
         node.mkdir(parents=True)
-        (node / "properties").write_text(f"simd_count 80\ngfx_target_version {target}\n")
+        (node / "properties").write_text(
+            f"simd_count 80\ngfx_target_version {target}\n", encoding="utf-8"
+        )
     card = home / "drm" / "card0" / "device"
     card.mkdir(parents=True)
-    (card / "vendor").write_text("0x1002\n")
-    (card / "mem_info_vram_total").write_text(f"{vram}\n")
-    (card / "mem_info_gtt_total").write_text(f"{gtt}\n")
+    (card / "vendor").write_text("0x1002\n", encoding="utf-8")
+    (card / "mem_info_vram_total").write_text(f"{vram}\n", encoding="utf-8")
+    (card / "mem_info_gtt_total").write_text(f"{gtt}\n", encoding="utf-8")
     (home / "dev" / "dri").mkdir(parents=True)
     if devices:
-        (home / "dev" / "kfd").write_text("")
-        (home / "dev" / "dri" / "renderD128").write_text("")
+        (home / "dev" / "kfd").write_text("", encoding="utf-8")
+        (home / "dev" / "dri" / "renderD128").write_text("", encoding="utf-8")
     (home / "meminfo").write_text(
-        f"MemTotal:       {mem_kb} kB\nMemAvailable:   {mem_kb - 2000000} kB\n"
+        f"MemTotal:       {mem_kb} kB\nMemAvailable:   {mem_kb - 2000000} kB\n", encoding="utf-8"
     )
-    (home / "cmdline").write_text(f"BOOT_IMAGE=/vmlinuz root=UUID=x ro {cmdline}\n")
+    (home / "cmdline").write_text(
+        f"BOOT_IMAGE=/vmlinuz root=UUID=x ro {cmdline}\n", encoding="utf-8"
+    )
     return {
         "RAGON_KFD_NODES": str(home / "kfd"),
         "RAGON_DRM_DIR": str(home / "drm"),
@@ -2800,6 +3035,12 @@ def strix_machine(home, **facts):
         "RAGON_MEMINFO": str(home / "meminfo"),
         "RAGON_CMDLINE": str(home / "cmdline"),
     }
+
+
+POWER_HINT = (
+    'for the node to return after a power loss, set "Restore on AC power loss" / '
+    '"Power on after power failure" in the PC\'s firmware; Ragon cannot set it'
+)
 
 
 def run_strix(
@@ -2822,7 +3063,7 @@ def run_strix(
 
 
 def test_a_strix_halo_is_a_node_by_default_and_prints_its_facts(tmp_path, release_server):
-    (tmp_path / "groups-db").write_text("tester docker video render\n")
+    (tmp_path / "groups-db").write_text("tester docker video render\n", encoding="utf-8")
     result = run_strix(tmp_path, release_server, machine={"cmdline": "ttm.pages_limit=31457280"})
     out = result.stdout
     assert result.returncode == 0, out + result.stderr
@@ -2839,6 +3080,8 @@ def test_a_strix_halo_is_a_node_by_default_and_prints_its_facts(tmp_path, releas
     admin = logged(tmp_path, "admin.log")
     assert "host setup" in admin and "model download" in admin and "server start" in admin
     assert admin.index("host setup") < admin.index("model download") < admin.index("server start")
+    # An AMD node is told once what its firmware needs after a power cut.
+    assert out.count(POWER_HINT) == 1
 
 
 def test_a_strix_halo_user_outside_the_gpu_groups_is_offered_usermod(tmp_path, release_server):
@@ -2851,7 +3094,7 @@ def test_a_strix_halo_user_outside_the_gpu_groups_is_offered_usermod(tmp_path, r
 
 
 def test_a_strix_halo_without_the_gpu_devices_fails_the_step(tmp_path, release_server):
-    (tmp_path / "groups-db").write_text("tester docker video render\n")
+    (tmp_path / "groups-db").write_text("tester docker video render\n", encoding="utf-8")
     result = run_strix(tmp_path, release_server, machine={"devices": False})
     out = result.stdout
     assert result.returncode == 1
@@ -2908,7 +3151,7 @@ def test_a_strix_halo_with_the_wrong_carve_out_is_refused_as_a_node(
 
 
 def test_a_strix_halo_64gb_entry_machine_passes_as_an_entry_node(tmp_path, release_server):
-    (tmp_path / "groups-db").write_text("tester docker video render\n")
+    (tmp_path / "groups-db").write_text("tester docker video render\n", encoding="utf-8")
     machine = {"vram": 36 * GIB, "gtt": 20 * GIB, "mem_kb": 26 * 1024 * 1024}
     result = run_strix(tmp_path, release_server, machine=machine)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -2953,7 +3196,7 @@ def test_the_client_message_names_both_node_platforms(tmp_path, release_server):
 def test_the_memory_thresholds_of_install_and_the_platform_module_agree():
     from dreamference.hardware import gpu_platform
 
-    script = Path(KEYS["installer"]).read_text()
+    script = Path(KEYS["installer"]).read_text(encoding="utf-8")
     for name in ("FULL_MIN_VRAM_GB", "FULL_MIN_RAM_GB", "ENTRY_MIN_VRAM_GB", "ENTRY_MIN_RAM_GB"):
         value = getattr(gpu_platform, f"STRIX_{name}")
         assert f"STRIX_{name}={value:.0f}" in script, name
@@ -3052,7 +3295,7 @@ def test_unsigned_fit_scripts_are_never_run(tmp_path, release_server, source):
             bundle.mkdir()
             for name, body in assets.items():
                 (bundle / name).write_bytes(body)
-            (bundle / "VERSION").write_text("this-fixture\n")
+            (bundle / "VERSION").write_text("this-fixture\n", encoding="utf-8")
             args = ["--from", str(bundle)]
     server = release_server(assets, tag=tag)
     result = run_install(tmp_path, server, *args, installer=installer, piped=source == "legacy")
@@ -3070,7 +3313,8 @@ def test_a_node_install_stops_on_short_disk_before_the_model_and_no_model_only_w
     shutil.copy(FIT_FIXTURES / "fit-table.json", fixtures / "fit-table.json")
     (fixtures / "df").write_text(
         "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
-        "/dev/nvme0n1p2 976490576 924061776 52428800 95% /home\n"
+        "/dev/nvme0n1p2 976490576 924061776 52428800 95% /home\n",
+        encoding="utf-8",
     )
     env = {"RAGON_FIT_FIXTURES": str(fixtures)}
     assets = node_release()
@@ -3126,7 +3370,9 @@ def test_checkout_provision_checks_the_copied_fit_script(
         def rsync(self, source, destination):
             shutil.copytree(source, destination)
             if tamper:
-                (Path(destination) / "fit.sh").write_text('touch "$HOME/fit-ran"\n')
+                (Path(destination) / "fit.sh").write_text(
+                    'touch "$HOME/fit-ran"\n', encoding="utf-8"
+                )
             return subprocess.CompletedProcess([], 0, "", "")
 
         def run(self, command, **kwargs):
@@ -3164,7 +3410,7 @@ def test_a_release_fleet_bundle_refreshes_incomplete_caches_and_installs_offline
     bundleroot = tmp_path / "bundles"
     cache = bundleroot / "bundle-v9.9.9"
     cache.mkdir(parents=True)
-    (cache / f"ragon-{TARGET}.sha256sums").write_text("incomplete download\n")
+    (cache / f"ragon-{TARGET}.sha256sums").write_text("incomplete download\n", encoding="utf-8")
     assets = node_release()
     assets["install.sh"] = Path(KEYS["installer"]).read_bytes()
     sign(assets)
@@ -3245,12 +3491,14 @@ def cached_fleet_release(tmp_path, monkeypatch, case):
     bundleroot = tmp_path / "bundles"
     cache = bundleroot / "bundle-v9.9.9"
     cache.mkdir(parents=True)
-    (cache / "VERSION").write_text("v9.9.9\n")
+    (cache / "VERSION").write_text("v9.9.9\n", encoding="utf-8")
     for name, body in _cached_release_assets(case).items():
         (cache / name).write_bytes(body)
 
     monkeypatch.setattr(
-        release_signature, "RELEASE_KEYS", (KEYS["release"].with_suffix(".pub").read_text(),)
+        release_signature,
+        "RELEASE_KEYS",
+        (KEYS["release"].with_suffix(".pub").read_text(encoding="utf-8"),),
     )
     monkeypatch.setattr(fleet_bundle, "BUNDLE_ROOT", str(bundleroot))
     monkeypatch.setattr(FleetBundle, "target", classmethod(lambda cls: TARGET))
@@ -3259,9 +3507,13 @@ def cached_fleet_release(tmp_path, monkeypatch, case):
     monkeypatch.setattr(fleet_bundle.shutil, "which", lambda name: "/usr/bin/gh")
     remote = tmp_path / "remote"
     remote.mkdir()
-    monkeypatch.setattr(node_provisioner, "REMOTE_BUNDLE_DIR", str(remote))
+    monkeypatch.setattr(node_provisioner, "REMOTE_BUNDLE_DIR", remote.as_posix())
     monkeypatch.setattr(NodeProvisioner, "_resolve_hosts", lambda self: True)
     monkeypatch.setattr(NodeProvisioner, "_reprobe", lambda *args: True)
+    if sys.platform == "win32":
+        monkeypatch.setattr(
+            node_provisioner.FleetModelPlan, "plan", classmethod(lambda cls, model: {})
+        )
 
     run = subprocess.run
 
@@ -3284,9 +3536,15 @@ def cached_fleet_release(tmp_path, monkeypatch, case):
 
         def run(self, command, **kwargs):
             actions.append("install command")
+            git_bash = Path(r"C:\Program Files\Git\usr\bin\bash.exe")
+            use_git_bash = sys.platform == "win32" and git_bash.is_file()
+            bash_bin = str(git_bash) if use_git_bash else "bash"
+            child_env = {**os.environ, "HOME": str(tmp_path)}
+            if use_git_bash:
+                child_env["PATH"] = f"{git_bash.parent}{os.pathsep}{child_env.get('PATH', '')}"
             return run(
-                ["bash", "-c", command],
-                env={**os.environ, "HOME": str(tmp_path)},
+                [bash_bin, "-c", command],
+                env=child_env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -3325,7 +3583,7 @@ def test_fleet_provision_authenticates_the_cached_release_before_running_it(
     # cannot reclassify that bundle as an unsigned checkout.
     source = "this" if case == "changed-installer" else "release=9.9.9"
     if source == "this":
-        (cache / "VERSION").write_text("this-fixture\n")
+        (cache / "VERSION").write_text("this-fixture\n", encoding="utf-8")
     result = NodeProvisioner(["test-node"], {"source": source}).run()
     if error is None:
         assert result == 0
@@ -3366,4 +3624,52 @@ def test_a_release_without_signed_fit_sh_refuses_node_install(tmp_path, release_
     assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
     assert logged(tmp_path, "sudo.log") == ""
     assert logged(tmp_path, "apt.log") == ""
+    assert nothing_installed(tmp_path)
+
+
+def test_the_plugin_mirror_is_checked_against_sha256sums_and_installed(tmp_path, release_server):
+    assets = binaries(signed=False)
+    assets["plugins-mirror.tar.zst"] = b"zstd-plugin-mirror-payload"
+    result = run_install(tmp_path, release_server(sign(assets)), "--role", "client")
+    assert result.returncode == 0, result.stdout + result.stderr
+    mirror = tmp_path / ".local/share/dreamference/ragon/plugins-mirror.tar.zst"
+    assert mirror.read_bytes() == b"zstd-plugin-mirror-payload"
+    expected_mode = 0o644
+    mode_mask = 0o777
+    assert (mirror.stat().st_mode & mode_mask) == expected_mode
+
+
+def test_a_corrupt_plugin_mirror_stops_the_install_before_anything_is_placed(
+    tmp_path, release_server
+):
+    assets = binaries(signed=False)
+    assets["plugins-mirror.tar.zst"] = b"good-mirror"
+    signed = sign(assets)
+    signed["plugins-mirror.tar.zst"] = b"tampered-mirror"
+    result = run_install(tmp_path, release_server(signed), "--role", "client")
+    assert result.returncode == 1
+    assert "plugins-mirror.tar.zst does not match its checksum in SHA256SUMS" in result.stderr
+    assert nothing_installed(tmp_path)
+    assert not (tmp_path / ".local/share/dreamference/ragon/plugins-mirror.tar.zst").exists()
+
+
+def test_a_plugin_mirror_listed_in_sha256sums_but_missing_from_the_release_stops_the_install(
+    tmp_path, release_server
+):
+    assets = binaries(signed=False)
+    assets["plugins-mirror.tar.zst"] = b"good-mirror"
+    signed = sign(assets)
+    del signed["plugins-mirror.tar.zst"]
+    result = run_install(tmp_path, release_server(signed), "--role", "client")
+    assert result.returncode == 1
+    assert "SHA256SUMS lists plugins-mirror.tar.zst, but release" in result.stderr
+    assert nothing_installed(tmp_path)
+
+
+def test_an_unlisted_plugin_mirror_on_a_signed_release_stops_the_install(tmp_path, release_server):
+    signed = binaries()
+    signed["plugins-mirror.tar.zst"] = b"unlisted-mirror"
+    result = run_install(tmp_path, release_server(signed), "--role", "client")
+    assert result.returncode == 1
+    assert "SHA256SUMS has no checksum for plugins-mirror.tar.zst" in result.stderr
     assert nothing_installed(tmp_path)

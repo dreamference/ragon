@@ -18,6 +18,7 @@ use std::io;
 use std::path::Path;
 
 pub mod budget;
+pub mod builtin;
 pub mod catalog;
 pub mod config_entries;
 pub mod frontmatter;
@@ -136,12 +137,16 @@ pub struct Started {
 /// then, so an unattended run does not swallow them.
 pub fn start(machine: &Machine, interactive: bool, stamp: &str) -> Started {
     let mut settings = Settings::load(&machine.codex_home);
+    let materialised = builtin::materialise(&machine.codex_home);
     let plan = catalog::plan(machine, &settings);
     let mut started = Started {
         lines: Vec::new(),
         glossary: settings.glossary.unwrap_or(glossary::DEFAULT_ON) && plan.offers_foreign_skill(),
     };
 
+    if let Err(error) = materialised {
+        started.lines.push(format!("Skills: ragon's own skills could not be written: {error}"));
+    }
     match links::rebuild(&machine.skills_root(), &plan.link_sets(&machine.home), stamp) {
         Ok(rebuilt) if !rebuilt.quarantined.is_empty() => started.lines.push(format!(
             "Skills: {} found under a from-* name that ragon did not put there; moved to {}",
@@ -527,6 +532,8 @@ mod tests {
     #[test]
     fn the_budget_lines_say_when_the_catalogue_is_nearly_full_or_over() {
         let fixture = Fixture::new("start-budget");
+        // Ragon's own desk skills are last in line to be left out; this test is about the others.
+        Settings { sources_off: ["ragon".to_string()].into(), ..Settings::default() }.save(&fixture.codex_home).unwrap();
         fixture.skill(".ragon/skills/mine", "mine", "");
         for index in 0..6 {
             fixture.skill(&format!(".hermes/skills/cat/h{index}"), &format!("h{index}"), "");
@@ -611,5 +618,58 @@ mod tests {
         assert!(remove(&machine, "pdf").is_ok());
         assert!(!fixture.home.join(".ragon/skills/pdf").exists());
         assert!(fixture.home.join(".claude/skills/pdf/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn start_says_so_when_ragons_own_skills_cannot_be_written_and_carries_on() {
+        let fixture = Fixture::new("start-builtin-blocked");
+        std::fs::write(builtin::folder(&fixture.codex_home), "in the way").unwrap();
+        fixture.skill(".ragon/skills/mine", "mine", "");
+        let started = start(&fixture.machine(), false, "t1");
+        assert!(started.lines.iter().any(|line| line.starts_with("Skills: ragon's own skills could not be written")), "{:?}", started.lines);
+        assert!(!fixture.codex_home.join("skills/from-ragon/doc").exists());
+    }
+
+    #[test]
+    fn a_second_start_leaves_ragons_own_links_and_files_as_they_were() {
+        let fixture = Fixture::new("start-ragon-restart");
+        let first = start(&fixture.machine(), false, "t1");
+        assert!(first.lines.is_empty(), "{:?}", first.lines);
+        let link = fixture.codex_home.join("skills/from-ragon/doc");
+        let target = std::fs::read_link(&link).unwrap();
+        let second = start(&fixture.machine(), false, "t2");
+        assert!(second.lines.is_empty(), "{:?}", second.lines);
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        // Nothing was quarantined by the second start.
+        assert!(!fixture.codex_home.join("skills").join(links::QUARANTINE_DIR).exists());
+    }
+
+    #[test]
+    fn switching_the_ragon_source_off_removes_its_links_at_the_next_start() {
+        let fixture = Fixture::new("start-ragon-source-off");
+        start(&fixture.machine(), false, "t1");
+        assert!(fixture.codex_home.join("skills/from-ragon/doc/SKILL.md").is_file());
+        Settings { sources_off: ["ragon".to_string()].into(), ..Settings::default() }.save(&fixture.codex_home).unwrap();
+        let started = start(&fixture.machine(), false, "t2");
+        assert!(started.lines.is_empty(), "{:?}", started.lines);
+        assert!(!fixture.codex_home.join("skills/from-ragon/doc").exists());
+        // The written files stay: switching a source off does not delete them.
+        assert!(builtin::folder(&fixture.codex_home).join("doc/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn a_state_from_before_the_desk_skills_gets_them_without_touching_the_users_own() {
+        // A 0.9.10 home: a skill of the user's own and a link set for another agent, no builtin folder.
+        let fixture = Fixture::new("start-from-0910");
+        fixture.skill(".ragon/skills/mine", "mine", "");
+        fixture.skill(".claude/skills/deploy", "deploy", "");
+        assert!(!builtin::folder(&fixture.codex_home).exists());
+        let started = start(&fixture.machine(), false, "t1");
+        assert!(started.lines.is_empty(), "{:?}", started.lines);
+        for name in builtin::names() {
+            assert!(fixture.codex_home.join("skills/from-ragon").join(name).join("SKILL.md").is_file(), "{name}");
+        }
+        assert!(fixture.home.join(".ragon/skills/mine/SKILL.md").is_file());
+        assert!(fixture.codex_home.join("skills/from-claude/deploy/SKILL.md").is_file());
     }
 }

@@ -30,6 +30,14 @@ pub const POLICY_JSON: &str = include_str!("../policy.json");
 
 /// Where the policy layer gets what the UI may only name: a prompt's composed text, and a new
 /// scratch folder for an Ask thread.
+/// The thread-opening field that carries the window's "Show as code / Show as files" choice for the
+/// folder; the policy reads it and removes it.
+pub const DESK_VIEW_FIELD: &str = "deskView";
+
+/// The configuration key that sets the `PATH` of a thread's shell commands (Codex's
+/// `shell_environment_policy`), as `airgappedThreadConfig` names its keys.
+pub const DESK_PATH_KEY: &str = "shell_environment_policy.set.PATH";
+
 pub trait PromptSource: Send + Sync {
     /// The system prompt a session under `name` receives, exactly as `ragon prompt show <name>
     /// --composed` prints it.
@@ -45,6 +53,13 @@ pub trait PromptSource: Send + Sync {
     /// thread's act, and a thread being opened has no level of its own yet, so both ask with None;
     /// a `!` command asks for its thread. An implementation that cannot tell answers true.
     fn airgapped_on(&self, thread_id: Option<&str>) -> bool;
+    /// The `PATH` a thread working in `cwd` gets for its shell commands when `cwd` is a desk folder
+    /// (specs/DREAMFERENCE_RAGON_DESK_WORK.md §4.2, §6.1): the desk environment's directories ahead
+    /// of the inherited `PATH`. `view` is the window's per-folder choice (`files` or `code`). `None`
+    /// for a code project, and for a source that knows no desk folders.
+    fn desk_shell_path(&self, _cwd: &str, _view: Option<&str>) -> Option<String> {
+        None
+    }
     /// Whether `cwd` is an existing checkout recorded in `$CODEX_HOME/chat-repos/index.json` under
     /// `$CODEX_HOME/chat-repos/`: `Some(read_only)` when recorded, `None` otherwise.
     /// A source that knows no checkouts answers None.
@@ -70,12 +85,23 @@ pub trait PromptSource: Send + Sync {
     fn work_folder(&self, _cwd: &str) -> bool {
         false
     }
+    /// Whether `path` may be a root of a project the page creates or changes: in `ragon web`, only
+    /// a folder Ragon made for the served account (project_folders.rs, the New project dialog).
+    /// None: no rule here (the app's own main process, an editor's panel).
+    fn project_root(&self, _path: &str) -> Option<bool> {
+        None
+    }
     /// The workspace sandbox the policy writes on a repository thread's `turn/start` without Full
     /// Access, as the thread `thread_id` would get it from `sandbox: "workspace-write"`: the user's
     /// `[sandbox_workspace_write]` in `$CODEX_HOME/config.toml`, with no network while the thread's
     /// air gap is on. A source that cannot tell answers no network and no extra roots.
     fn workspace_sandbox(&self, _thread_id: &str) -> WorkspaceSandbox {
         WorkspaceSandbox::default()
+    }
+    /// Whether `in_app_local_automation` is enabled by requirements (`[features]
+    /// in_app_local_automation = false` in `requirements.toml` turns it off, AUTOMATIONS §1.1 row 2).
+    fn automations_enabled(&self) -> bool {
+        true
     }
 }
 
@@ -116,6 +142,9 @@ pub struct Policy {
     pub bridge_allowed_requests: BTreeSet<String>,
     pub allowed_notifications: BTreeSet<String>,
     pub thread_openers: BTreeSet<String>,
+    /// Requests whose `roots` the source judges (`ragon web`: only a folder Ragon made for the
+    /// served account, project_folders.rs).
+    pub project_root_requests: BTreeSet<String>,
     pub dropped_thread_fields: Vec<String>,
     pub prompt_field: String,
     pub prompt_openers: BTreeSet<String>,
@@ -147,17 +176,19 @@ pub struct Policy {
     /// up (Codex refuses a server with neither a command nor a url); a disabled server never starts.
     pub prompt_thread_config: BTreeMap<String, Map<String, Value>>,
     /// The field of `thread/start` in which the UI names the window's own tools it answers
-    /// (`windowTools`: the terminal's output, the preview's console; DESKTOP_PARITY §4.5, the
-    /// owner's decision 5). The policy, not the UI, writes their definitions as `dynamicTools`.
+    /// (`windowTools`: the terminal's output, the preview's console, `automation_update`). The
+    /// policy, not the UI, writes their definitions as `dynamicTools`.
     pub window_tools_field: String,
+    pub bridge_window_tools: BTreeSet<String>,
     pub window_tools: BTreeMap<String, Value>,
     /// The desktop window's account messages to its main process (`desktopAccount`), each with
     /// the fields it carries; `ragon web` has none, the desktop app vets them with the same cases.
     pub desktop_account: BTreeMap<String, BTreeMap<String, AccountField>>,
     /// The HTTP feed for a bound admin's fleet-monitor notices.
     pub monitor_notices: MonitorNotices,
-    /// The HTTP device-pairing routes and referrer policy under PW-33 (`devicePairing`).
-    pub device_pairing: DevicePairing,
+    /// The browser's one way in, the account sign-in, and the pairing routes it replaced
+    /// (`browserSignIn`).
+    pub browser_sign_in: BrowserSignIn,
     /// Admin mode's action catalogue (`adminActions`), checked at parse time.
     pub admin_actions: AdminCatalogue,
 }
@@ -175,10 +206,13 @@ impl MonitorNotices {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DevicePairing {
-    pub path: String,
-    pub script_path: String,
-    pub referrer_policy: String,
+pub struct BrowserSignIn {
+    /// Where the page posts the username and password.
+    pub sign_in_path: String,
+    /// The cookie that alone opens the UI's pages to a browser.
+    pub device_cookie: String,
+    /// The pairing routes that no longer exist: each answers 404 to every caller.
+    pub removed_paths: Vec<String>,
 }
 
 /// What one field of an account message may hold (policy.json `desktopAccount`).
@@ -252,10 +286,59 @@ fn string(value: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("policy.json: `{key}` must be a string"))
 }
 
+/// Checks one entry of `windowTools`: either a plain `{"type": "function", "name": name, ...}` or a
+/// namespaced tool `{"type": "namespace", "name": "<ns>", "tools": [{"type": "function", "name": name, ...}]}`.
+fn valid_window_tool_spec(name: &str, spec: &Value) -> bool {
+    let Some(object) = spec.as_object() else { return false };
+    match object.get("type").and_then(Value::as_str) {
+        Some("namespace") => {
+            let ns_ok = object.get("name").and_then(Value::as_str).is_some_and(|ns| !ns.is_empty());
+            let Some(tools) = object.get("tools").and_then(Value::as_array) else { return false };
+            ns_ok
+                && tools.len() == 1
+                && tools[0].get("type").and_then(Value::as_str) == Some("function")
+                && tools[0].get("name").and_then(Value::as_str) == Some(name)
+        }
+        Some("function") | None => object.get("name").and_then(Value::as_str) == Some(name),
+        _ => false,
+    }
+}
+
+/// Appends `spec` to `tools`, merging tools that share a `namespace` entry into one namespace spec.
+fn append_dynamic_tool(tools: &mut Vec<Value>, spec: Value) {
+    if spec.get("type").and_then(Value::as_str) == Some("namespace")
+        && let Some(ns) = spec.get("name").and_then(Value::as_str)
+        && let Some(new_tools) = spec.get("tools").and_then(Value::as_array)
+        && let Some(existing) = tools.iter_mut().find(|entry| {
+            entry.get("type").and_then(Value::as_str) == Some("namespace")
+                && entry.get("name").and_then(Value::as_str) == Some(ns)
+        })
+        && let Some(list) = existing.get_mut("tools").and_then(Value::as_array_mut)
+    {
+        list.extend(new_tools.iter().cloned());
+        return;
+    }
+    tools.push(spec);
+}
+
+/// Whether a top-level key of `policy.json` is a rule of one listener's own: any `internet` key,
+/// or a public, overlay or listener key that lists, allows, refuses or explains requests.
+pub fn listener_rule_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key.contains("internet")
+        || (["public", "overlay", "listener"].iter().any(|word| key.contains(word))
+            && ["request", "refus", "allow", "reason", "deny", "notification"].iter().any(|word| key.contains(word)))
+}
+
 impl Policy {
     /// Parses a policy file.
     pub fn parse(text: &str) -> Result<Policy, String> {
         let value: Value = serde_json::from_str(text).map_err(|err| format!("policy.json: {err}"))?;
+        // One policy for every listener (PUBLIC_WEB PW-36): a rule keyed to where a request came
+        // from would be read by nothing here, so it is refused rather than ignored.
+        if let Some(key) = value.as_object().and_then(|object| object.keys().find(|key| listener_rule_key(key))) {
+            return Err(format!("policy.json: `{key}`: the policy has no rules of its own for a listener"));
+        }
         let monitor_notices = value
             .get("monitorNotices")
             .filter(|value| value.is_object())
@@ -264,24 +347,26 @@ impl Policy {
         if !notice_path.starts_with('/') {
             return Err("policy.json: `monitorNotices.path` must start with /".to_string());
         }
-        let device_pairing = value
-            .get("devicePairing")
+        let browser_sign_in = value
+            .get("browserSignIn")
             .filter(|value| value.is_object())
-            .ok_or_else(|| "policy.json: `devicePairing` must be an object".to_string())?;
-        let pair_path = string(device_pairing, "path")?;
-        let pair_script_path = string(device_pairing, "scriptPath")?;
-        let pair_referrer_policy = string(device_pairing, "referrerPolicy")?;
-        if !pair_path.starts_with('/') || !pair_script_path.starts_with('/') {
-            return Err("policy.json: `devicePairing` paths must start with /".to_string());
-        }
-        if pair_referrer_policy != "no-referrer" {
-            return Err("policy.json: `devicePairing.referrerPolicy` must be `no-referrer` (PW-33)".to_string());
+            .ok_or_else(|| "policy.json: `browserSignIn` must be an object".to_string())?;
+        let sign_in_path = string(browser_sign_in, "signInPath")?;
+        let device_cookie = string(browser_sign_in, "deviceCookie")?;
+        let removed_paths = strings(browser_sign_in, "removedPaths")?;
+        if !sign_in_path.starts_with('/')
+            || device_cookie.is_empty()
+            || removed_paths.is_empty()
+            || removed_paths.iter().any(|path| !path.starts_with('/') || *path == sign_in_path)
+        {
+            return Err("policy.json: `browserSignIn` needs an absolute signInPath, a deviceCookie and absolute removedPaths".to_string());
         }
         let policy = Policy {
             allowed_requests: strings(&value, "allowedRequests")?.into_iter().collect(),
             bridge_allowed_requests: strings(&value, "bridgeAllowedRequests")?.into_iter().collect(),
             allowed_notifications: strings(&value, "allowedNotifications")?.into_iter().collect(),
             thread_openers: strings(&value, "threadOpeners")?.into_iter().collect(),
+            project_root_requests: strings(&value, "projectRootRequests")?.into_iter().collect(),
             dropped_thread_fields: strings(&value, "droppedThreadFields")?,
             prompt_field: string(&value, "promptField")?,
             prompt_openers: strings(&value, "promptOpeners")?.into_iter().collect(),
@@ -337,6 +422,7 @@ impl Policy {
                 Some(_) => return Err("policy.json: `promptThreadConfig` must be an object".to_string()),
             },
             window_tools_field: string(&value, "windowToolsField")?,
+            bridge_window_tools: strings(&value, "bridgeWindowTools")?.into_iter().collect(),
             window_tools: value
                 .get("windowTools")
                 .and_then(Value::as_object)
@@ -349,17 +435,16 @@ impl Policy {
                 path: notice_path,
                 role: string(monitor_notices, "role")?,
             },
-            device_pairing: DevicePairing {
-                path: pair_path,
-                script_path: pair_script_path,
-                referrer_policy: pair_referrer_policy,
-            },
+            browser_sign_in: BrowserSignIn { sign_in_path, device_cookie, removed_paths },
             admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
         };
         for (name, spec) in &policy.window_tools {
-            if spec.get("name").and_then(Value::as_str) != Some(name.as_str()) {
+            if !valid_window_tool_spec(name, spec) {
                 return Err(format!("policy.json: the window tool `{name}` must carry its own name"));
             }
+        }
+        if !policy.bridge_window_tools.iter().all(|name| policy.window_tools.contains_key(name)) {
+            return Err("policy.json: every bridge window tool must also be a window tool".to_string());
         }
         if !policy.scratch_prompts.is_subset(&policy.named_prompts) {
             return Err("policy.json: every scratch prompt must also be a named prompt".to_string());
@@ -464,6 +549,19 @@ impl Policy {
                         format!("airgapped is on: {method} fetches a plugin or a marketplace with git outside the sandbox. Run ragon airgapped default off to install one.")
                     }));
                 }
+                if self.project_root_requests.contains(&method)
+                    && let Some(roots) = object.get("params").and_then(|params| params.get("roots")).filter(|roots| !roots.is_null())
+                {
+                    // Roots that are not a list of `{path}` are judged as an empty path: refused
+                    // wherever the source has a rule, never passed on unread.
+                    let paths: Vec<&str> = match roots.as_array() {
+                        Some(list) => list.iter().map(|root| root.get("path").and_then(Value::as_str).unwrap_or_default()).collect(),
+                        None => vec![""],
+                    };
+                    if paths.into_iter().any(|path| prompts.project_root(path) == Some(false)) {
+                        return Err("a project's folder is the one Ragon made for it on this node".to_string());
+                    }
+                }
                 let opener = self.thread_openers.contains(&method);
                 let names_prompt =
                     object.get("params").and_then(Value::as_object).is_some_and(|params| params.contains_key(&self.prompt_field));
@@ -540,6 +638,32 @@ impl Policy {
     }
 
     fn vet_thread_params(&self, method: &str, params: &Map<String, Value>, prompts: &dyn PromptSource) -> Result<Map<String, Value>, String> {
+        // The window's per-folder choice rides in `deskView`; it is read here and never sent on. A
+        // `PATH` is never taken from the page: the override is built from the folder the vetted
+        // thread will work in (a scratch folder replaces the page's), and only for a desk folder.
+        let mut params = params.clone();
+        let view = match params.remove(DESK_VIEW_FIELD) {
+            None => None,
+            Some(Value::String(view)) if view == "files" || view == "code" => Some(view),
+            Some(_) => return Err(format!("`{DESK_VIEW_FIELD}` must be \"files\" or \"code\"")),
+        };
+        let asked_cwd = params.get("cwd").cloned();
+        let mut vetted = self.vet_thread_fields(method, &params, prompts)?;
+        // Only a folder the page named and the policy left alone: an Ask thread's scratch folder
+        // replaces the page's, and an Ask thread does no desk work.
+        let kept = vetted.get("cwd").is_some() && vetted.get("cwd") == asked_cwd.as_ref();
+        if let Some(path) = vetted.get("cwd").and_then(Value::as_str).filter(|_| kept).and_then(|cwd| prompts.desk_shell_path(cwd, view.as_deref())) {
+            let mut config = match vetted.remove("config") {
+                Some(Value::Object(config)) => config,
+                _ => Map::new(),
+            };
+            config.insert(DESK_PATH_KEY.to_string(), Value::String(path));
+            vetted.insert("config".to_string(), Value::Object(config));
+        }
+        Ok(vetted)
+    }
+
+    fn vet_thread_fields(&self, method: &str, params: &Map<String, Value>, prompts: &dyn PromptSource) -> Result<Map<String, Value>, String> {
         let mut params = params.clone();
         for field in &self.dropped_thread_fields {
             params.remove(field);
@@ -576,6 +700,7 @@ impl Policy {
             let Value::Array(names) = names else {
                 return Err(format!("`{}` must list tool names", self.window_tools_field));
             };
+            let mut seen = BTreeSet::new();
             let mut tools = Vec::new();
             for name in names {
                 let Some(name) = name.as_str() else {
@@ -584,7 +709,16 @@ impl Policy {
                 let Some(spec) = self.window_tools.get(name) else {
                     return Err(format!("no window tool named \"{name}\""));
                 };
-                tools.push(spec.clone());
+                if prompts.is_bridge() && !self.bridge_window_tools.contains(name) {
+                    return Err(format!("a phone bridge does not offer the window tool \"{name}\""));
+                }
+                if !seen.insert(name.to_string()) {
+                    continue;
+                }
+                if name == "automation_update" && !prompts.automations_enabled() {
+                    continue;
+                }
+                append_dynamic_tool(&mut tools, spec.clone());
             }
             if !tools.is_empty() {
                 params.insert("dynamicTools".to_string(), Value::Array(tools));
@@ -1328,6 +1462,10 @@ impl AdminVetter<'_> {
                 }
                 return Err(format!("`{owner}`: `{key}` is missing"));
             };
+            // Unscoped requests retain the legacy safe-action set.
+            let kind = if owner == "admin.key.mint" && key == "actions" && !given.contains_key("scope") {
+                Ok("list:action:safe")
+            } else { kind };
             if let Some(why) = self.value(kind, item, given) {
                 return Err(format!("`{owner}`: `{key}` is {why}"));
             }
@@ -1377,6 +1515,7 @@ mod tests {
         repo_full_access: Mutex<BTreeSet<String>>,
         bridge: std::sync::atomic::AtomicBool,
         workspace: Mutex<WorkspaceSandbox>,
+        automations: std::sync::atomic::AtomicBool,
     }
 
     impl PromptSource for Stub {
@@ -1411,6 +1550,9 @@ mod tests {
         }
         fn workspace_sandbox(&self, _thread_id: &str) -> WorkspaceSandbox {
             self.workspace.lock().unwrap().clone()
+        }
+        fn automations_enabled(&self) -> bool {
+            self.automations.load(std::sync::atomic::Ordering::Relaxed)
         }
     }
 
@@ -1474,7 +1616,7 @@ mod tests {
             }
         }
         let names: Vec<&str> = policy.desktop_account.keys().map(String::as_str).collect();
-        assert_eq!(names, ["account/signIn", "account/signOut", "account/state"]);
+        assert_eq!(names, ["account/adminSignIn", "account/adminState", "account/companyCancel", "account/companyStart", "account/signIn", "account/signOut", "account/state"]);
     }
 
     #[test]
@@ -1497,8 +1639,32 @@ mod tests {
 
     #[test]
     fn every_conformance_vector_holds() {
+        run_vectors(&Policy::embedded());
+    }
+
+    /// The public listener runs the LAN listener's policy (PUBLIC_WEB PW-36, PW8): the server
+    /// both listeners share holds one `Policy`, and the conformance vectors (Full Access and "never
+    /// ask" among them) hold for a policy built the way the public application's server builds it.
+    #[test]
+    fn the_public_listeners_policy_passes_the_same_vectors_and_has_no_rules_of_its_own() {
+        let value: Value = serde_json::from_str(POLICY_JSON).unwrap();
+        for key in value.as_object().unwrap().keys() {
+            assert!(!listener_rule_key(key), "{key}");
+        }
+        run_vectors(&Policy::parse(POLICY_JSON).unwrap());
+        for key in ["internetRefusedRequests", "publicAllowedRequests", "overlayRefusalReasons"] {
+            let mut value: Value = serde_json::from_str(POLICY_JSON).unwrap();
+            value[key] = serde_json::json!(["thread/start"]);
+            let err = Policy::parse(&value.to_string()).unwrap_err();
+            assert!(err.contains(key), "{err}");
+        }
+        // Full Access and "never ask": a Work thread the user made Full Access runs without a sandbox.
         let vectors: Value = serde_json::from_str(include_str!("../vectors/outgoing.json")).unwrap();
-        let policy = Policy::embedded();
+        assert!(vectors["cases"].as_array().unwrap().iter().any(|case| case.get("repoFullAccess").is_some()));
+    }
+
+    fn run_vectors(policy: &Policy) {
+        let vectors: Value = serde_json::from_str(include_str!("../vectors/outgoing.json")).unwrap();
         let stub = Stub {
             made: Mutex::new(0),
             airgapped: Default::default(),
@@ -1507,6 +1673,7 @@ mod tests {
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
+            automations: std::sync::atomic::AtomicBool::new(true),
         };
         let cases = vectors["cases"].as_array().unwrap();
         assert!(cases.len() >= 25);
@@ -1536,6 +1703,9 @@ mod tests {
                 .map(|ids| ids.iter().map(|id| id.as_str().unwrap().to_string()).collect())
                 .unwrap_or_default();
             stub.bridge.store(case.get("bridge").and_then(Value::as_bool).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+            let automations = case.get("automations").and_then(Value::as_str).unwrap_or("on");
+            assert!(matches!(automations, "on" | "off"), "{name}: automations is on or off");
+            stub.automations.store(automations == "on", std::sync::atomic::Ordering::Relaxed);
             // The user's workspace sandbox (`workspaceSandbox`), no network and no extra roots when absent.
             let workspace = case.get("workspaceSandbox");
             let flag = |key: &str| workspace.and_then(|w| w.get(key)).and_then(Value::as_bool).unwrap_or(false);
@@ -1572,6 +1742,50 @@ mod tests {
         let mut value: Value = serde_json::from_str(POLICY_JSON).unwrap();
         value["airgappedRefusalReasons"] = serde_json::json!({"thread/list": "no"});
         assert!(Policy::parse(&value.to_string()).is_err(), "a reason for a request not refused at on");
+    }
+
+    /// A project's roots are vetted by the source (`ragon web`: only a folder Ragon made for the
+    /// account); a source with no rule leaves them, and an update that sends no roots is not judged.
+    #[test]
+    fn a_projects_roots_are_judged_by_the_source() {
+        struct Own(Option<bool>);
+        impl PromptSource for Own {
+            fn composed(&self, name: &str) -> Result<String, String> {
+                Ok(name.to_string())
+            }
+            fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+                Err("none".to_string())
+            }
+            fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+                None
+            }
+            fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+                false
+            }
+            fn repo_checkout(&self, _cwd: &str) -> Option<bool> {
+                None
+            }
+            fn repo_thread_cwd(&self, _thread_id: &str) -> Option<String> {
+                None
+            }
+            fn project_root(&self, path: &str) -> Option<bool> {
+                self.0.map(|rule| rule && path.starts_with("/own/"))
+            }
+        }
+        let policy = Policy::embedded();
+        let create = |path: &str| serde_json::json!({"id": 1, "method": "project/create", "params": {"name": "p", "roots": [{"path": path}], "idempotencyKey": "k"}});
+        let update = |roots: serde_json::Value| serde_json::json!({"id": 2, "method": "project/update", "params": {"projectId": "p1", "name": "q", "roots": roots}});
+        let ruled = Own(Some(true));
+        assert!(policy.vet_outgoing(&create("/own/p"), &mut HashSet::new(), &ruled).is_ok());
+        assert!(policy.vet_outgoing(&create("/etc"), &mut HashSet::new(), &ruled).is_err());
+        assert!(policy.vet_outgoing(&update(serde_json::json!([{"path": "/own/p"}, {"path": "/home/x"}])), &mut HashSet::new(), &ruled).is_err());
+        assert!(policy.vet_outgoing(&serde_json::json!({"id": 3, "method": "project/update", "params": {"projectId": "p1", "name": "q"}}), &mut HashSet::new(), &ruled).is_ok());
+        assert!(policy.vet_outgoing(&create("/etc"), &mut HashSet::new(), &Own(None)).is_ok());
+        // Roots in another shape are not passed on unread.
+        assert!(policy.vet_outgoing(&update(serde_json::json!("/etc")), &mut HashSet::new(), &ruled).is_err());
+        assert!(policy.vet_outgoing(&update(serde_json::json!([{"dir": "/etc"}])), &mut HashSet::new(), &ruled).is_err());
+        assert!(policy.vet_outgoing(&update(serde_json::json!({"path": "/etc"})), &mut HashSet::new(), &ruled).is_err());
+        assert_eq!(policy.project_root_requests.iter().map(String::as_str).collect::<Vec<_>>(), ["project/create", "project/update"]);
     }
 
     /// The level asked for is the named thread's: a `!` command names one, an install does not.
@@ -1620,6 +1834,7 @@ mod tests {
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
+            automations: std::sync::atomic::AtomicBool::new(true),
         };
         let vet = |method: &str, thread: &str, cwd: &str| {
             let message = serde_json::json!({"id": 1, "method": method, "params": {"threadId": thread, "cwd": cwd, "sandbox": "danger-full-access", "permissions": ":danger-full-access", "runtimeWorkspaceRoots": ["/"]}});
@@ -1655,6 +1870,74 @@ mod tests {
     }
 
     /// A resumed thread's prompt is the one its folder is named for, up to the `-` before its hex.
+    /// A source that knows one desk folder: any folder named `/desk/...` is one, unless the window chose code.
+    struct Desk;
+    impl PromptSource for Desk {
+        fn composed(&self, name: &str) -> Result<String, String> {
+            Ok(name.to_string())
+        }
+        fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+            Ok("/desk/scratch".to_string())
+        }
+        fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+            None
+        }
+        fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+            false
+        }
+        fn desk_shell_path(&self, cwd: &str, view: Option<&str>) -> Option<String> {
+            (cwd.starts_with("/desk/") && view != Some("code") || view == Some("files")).then(|| "/DESK/bin:/usr/bin".to_string())
+        }
+    }
+
+    #[test]
+    fn a_thread_opened_in_a_desk_folder_gets_the_path_override_and_the_page_cannot_name_one() {
+        let policy = Policy::embedded();
+        let vet = |method: &str, params: Value| policy.vet_outgoing(&serde_json::json!({"id": 1, "method": method, "params": params}), &mut HashSet::new(), &Desk).unwrap();
+        for method in ["thread/start", "thread/resume", "thread/fork"] {
+            let out = vet(method, serde_json::json!({"threadId": "t1", "cwd": "/desk/budget"}));
+            assert_eq!(out["params"]["config"][DESK_PATH_KEY], "/DESK/bin:/usr/bin", "{method}");
+        }
+        // A code project, a thread without a folder: nothing is added.
+        assert_eq!(vet("thread/start", serde_json::json!({"cwd": "/work/repo"}))["params"].get("config"), None);
+        assert_eq!(vet("thread/resume", serde_json::json!({"threadId": "t1"}))["params"].get("config"), None);
+        // The header's choice decides per folder and is not sent on; the page's own `config` is dropped.
+        let code = vet("thread/start", serde_json::json!({"cwd": "/desk/budget", "deskView": "code"}));
+        assert_eq!(code["params"].get("config"), None);
+        assert_eq!(code["params"].get(DESK_VIEW_FIELD), None);
+        let files = vet("thread/start", serde_json::json!({"cwd": "/work/repo", "deskView": "files", "config": {"shell_environment_policy.set.PATH": "/evil"}}));
+        assert_eq!(files["params"]["config"][DESK_PATH_KEY], "/DESK/bin:/usr/bin");
+        let wrong = serde_json::json!({"id": 1, "method": "thread/start", "params": {"cwd": "/desk/x", "deskView": "sideways"}});
+        assert!(policy.vet_outgoing(&wrong, &mut HashSet::new(), &Desk).is_err());
+        // An Ask thread's scratch folder replaces the page's folder: no desk work, no override.
+        let ask = vet("thread/start", serde_json::json!({"cwd": "/desk/budget", "prompt": "ask"}));
+        assert_ne!(ask["params"]["cwd"], "/desk/budget");
+        assert_eq!(ask["params"].get("config").and_then(|c| c.get(DESK_PATH_KEY)), None);
+        // Other config (the air gap's) is kept beside the PATH.
+        struct Sealed;
+        impl PromptSource for Sealed {
+            fn composed(&self, name: &str) -> Result<String, String> {
+                Ok(name.to_string())
+            }
+            fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+                Err("none".to_string())
+            }
+            fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+                None
+            }
+            fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+                true
+            }
+            fn desk_shell_path(&self, _cwd: &str, _view: Option<&str>) -> Option<String> {
+                Some("/DESK".to_string())
+            }
+        }
+        let message = serde_json::json!({"id": 1, "method": "thread/start", "params": {"cwd": "/desk/x"}});
+        let config = policy.vet_outgoing(&message, &mut HashSet::new(), &Sealed).unwrap()["params"]["config"].clone();
+        assert_eq!(config["features.plugins"], false);
+        assert_eq!(config[DESK_PATH_KEY], "/DESK");
+    }
+
     #[test]
     fn a_resumed_thread_s_prompt_is_read_from_its_folder_s_whole_name() {
         struct Folder(&'static str);
@@ -1706,6 +1989,8 @@ mod tests {
             ("repoPrompts", serde_json::json!(["ask"]), "a prompt that is both a repo and a scratch prompt"),
             ("promptOpeners", serde_json::json!(["turn/start"]), "a prompt opener that opens no thread"),
             ("windowTools", serde_json::json!({"x": {"name": "y"}}), "a window tool under another name"),
+            ("windowTools", serde_json::json!({"automation_update": {"type": "namespace", "name": "codex_app", "tools": [{"type": "function", "name": "wrong"}]}}), "a namespaced window tool under another name"),
+            ("bridgeWindowTools", serde_json::json!(["not_a_window_tool"]), "a bridge window tool that is not a window tool"),
         ] {
             let mut value = policy.clone();
             value[field] = broken;
@@ -1895,12 +2180,14 @@ mod tests {
         }
         for entry in [
             Value::Null,
-            serde_json::json!({"path": "/pair", "scriptPath": "/pair.js", "referrerPolicy": "origin"}),
-            serde_json::json!({"path": "pair", "scriptPath": "/pair.js", "referrerPolicy": "no-referrer"}),
-            serde_json::json!({"path": "/pair", "scriptPath": "pair.js", "referrerPolicy": "no-referrer"}),
+            serde_json::json!({"signInPath": "api/auth/login", "deviceCookie": "c", "removedPaths": ["/pair"]}),
+            serde_json::json!({"signInPath": "/api/auth/login", "deviceCookie": "", "removedPaths": ["/pair"]}),
+            serde_json::json!({"signInPath": "/api/auth/login", "deviceCookie": "c", "removedPaths": []}),
+            serde_json::json!({"signInPath": "/api/auth/login", "deviceCookie": "c", "removedPaths": ["pair"]}),
+            serde_json::json!({"signInPath": "/api/auth/login", "deviceCookie": "c", "removedPaths": ["/api/auth/login"]}),
         ] {
             let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
-            file["devicePairing"] = entry;
+            file["browserSignIn"] = entry;
             assert!(Policy::parse(&file.to_string()).is_err());
         }
     }

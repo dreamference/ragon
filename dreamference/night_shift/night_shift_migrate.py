@@ -93,23 +93,45 @@ class NightShiftMigrate:
         """Checks `/proc/locks` for an active flock on `lock_path` without taking the lock.
 
         One read can miss a held lock while other processes lock and unlock (see
-        `PROC_LOCKS_READS`), so a miss is read again before it counts.
+        `PROC_LOCKS_READS`), so a miss is read again before it counts. Hosts without
+        `/proc/locks` (macOS) probe with a shared non-blocking flock on a fresh descriptor,
+        released at once; only an exclusive holder makes it fail.
         """
         try:
             st = lock_path.stat()
         except OSError:
             return False
+        if not hasattr(os, "major"):
+            return cls._probe_flock(lock_path)
         key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}".lower()
         for _ in range(PROC_LOCKS_READS):
             try:
                 locks_text = Path("/proc/locks").read_text(encoding="utf-8")
             except OSError:
-                return False
+                return cls._probe_flock(lock_path)
             if any(
                 any(field.lower() == key for field in line.split())
                 for line in locks_text.splitlines()
             ):
                 return True
+        return False
+
+    @classmethod
+    def _probe_flock(cls, lock_path: Path) -> bool:
+        """Returns whether another open file description holds an exclusive flock."""
+        try:
+            import fcntl
+        except ImportError:
+            return False
+        try:
+            with lock_path.open("rb") as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(handle, fcntl.LOCK_UN)
+        except OSError:
+            return False
         return False
 
     @classmethod
@@ -188,11 +210,12 @@ class NightShiftMigrate:
         recovery = {"window": window, "timer_state": state, "units": units}
         NightShiftAutomations.atomic_write_bytes(path, json.dumps(recovery).encode("utf-8"))
         # The journal must survive a crash before either unit can be removed.
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        if hasattr(os, "O_DIRECTORY"):
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         return recovery
 
     @classmethod

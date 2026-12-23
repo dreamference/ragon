@@ -77,7 +77,14 @@ impl Source {
             bail!("only http and https URLs, drive:<file id> and local paths are sources");
         }
         if lower.starts_with("file://") {
-            return Ok(Source::Local(percent_decode(&text[7..])));
+            let decoded = percent_decode(&text[7..]);
+            #[cfg(windows)]
+            let decoded = if decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
+                decoded[1..].to_string()
+            } else {
+                decoded
+            };
+            return Ok(Source::Local(decoded));
         }
         Ok(Source::Local(text.to_string()))
     }
@@ -86,12 +93,21 @@ impl Source {
 /// The session's working directory from a call's `_meta` (`sandbox_cwd`, a `file:` URI).
 pub fn sandbox_cwd(meta: &Value) -> Option<PathBuf> {
     let uri = meta.get(SANDBOX_STATE_META)?.get("sandbox_cwd")?.as_str()?;
-    let path = match uri.strip_prefix("file://") {
-        Some(rest) => percent_decode(rest.trim_start_matches("localhost")),
+    let decoded = match uri.strip_prefix("file://") {
+        Some(rest) => {
+            let decoded = percent_decode(rest.trim_start_matches("localhost"));
+            #[cfg(windows)]
+            let decoded = if decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
+                decoded[1..].to_string()
+            } else {
+                decoded
+            };
+            decoded
+        }
         None => uri.to_string(),
     };
-    let path = PathBuf::from(path);
-    path.is_absolute().then_some(path)
+    let path = PathBuf::from(&decoded);
+    (path.is_absolute() || decoded.starts_with('/')).then_some(path)
 }
 
 fn percent_decode(text: &str) -> String {
@@ -183,7 +199,12 @@ pub fn fetch_binary() -> Option<PathBuf> {
         return Some(PathBuf::from(path));
     }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let path = exe.parent()?.join("ragon-fetch");
+    let bin = if cfg!(windows) {
+        "ragon-fetch.exe"
+    } else {
+        "ragon-fetch"
+    };
+    let path = exe.parent()?.join(bin);
     path.is_file().then_some(path)
 }
 
@@ -304,12 +325,14 @@ fn read_full(input: &mut std::fs::File, buffer: &mut [u8]) -> std::io::Result<us
 }
 
 fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -759,10 +782,16 @@ mod tests {
             .unwrap_err()
             .contains("does not exist"));
         // A link out of the workspace is judged where it leads.
-        std::os::unix::fs::symlink(home.join("elsewhere/d.pdf"), work.join("link.pdf")).unwrap();
-        assert!(resolve_local("link.pdf", &work, &collections, &home).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("elsewhere/d.pdf"), work.join("link.pdf"))
+                .unwrap();
+            assert!(resolve_local("link.pdf", &work, &collections, &home).is_err());
+        }
     }
 
+    // Unprivileged POSIX symlink creation is Unix-only; Windows CI runners lack SeCreateSymbolicLinkPrivilege.
+    #[cfg(unix)]
     #[test]
     fn a_workspace_reached_through_a_link_is_judged_where_it_leads() {
         let dir = tempfile::tempdir().unwrap();
@@ -789,15 +818,18 @@ mod tests {
             std::fs::read(dir.path().join("copy")).unwrap(),
             b"%PDF-1.4\nhello"
         );
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(dir.path().join("copy"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(dir.path().join("copy"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
         std::fs::write(dir.path().join("html"), b"<html>404</html>").unwrap();
         assert!(
             copy_checked(&dir.path().join("html"), &dir.path().join("c2"), 1 << 20)

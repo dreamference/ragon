@@ -163,10 +163,26 @@ pub struct Opened {
 }
 
 fn stamp(path: &std::path::Path) -> (u64, i64) {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path)
-        .map(|m| (m.size(), m.mtime_nsec() + m.mtime() * 1_000_000_000))
-        .unwrap_or((0, 0))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path)
+            .map(|m| (m.size(), m.mtime_nsec() + m.mtime() * 1_000_000_000))
+            .unwrap_or((0, 0))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(path)
+            .map(|m| {
+                let ns = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos() as i64);
+                (m.len(), ns)
+            })
+            .unwrap_or((0, 0))
+    }
 }
 
 /// The collections to search, kept open between queries (the MCP server keeps one).

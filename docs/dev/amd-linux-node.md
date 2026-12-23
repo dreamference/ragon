@@ -1,6 +1,6 @@
 # Linux node on Strix Halo (gfx1151)
 
-Developer notes for the Linux-on-AMD node platform in 0.9.10. The user-facing setup is in
+Developer notes for the Linux-on-AMD node platform. The user-facing setup is in
 [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md). This page says what runs where, which files
 hold the platform rules, and why the memory path is what it is.
 

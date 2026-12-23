@@ -1,8 +1,5 @@
 # Ragon in VS Code
 
-!!! note "New in 0.9.10"
-    0.9.10 was released in December 2026; the release installer installs 0.9.10.1. The Ragon extension for VS Code (`dreamference.ragon`) ships from 0.9.10.
-
 The Ragon extension brings the same agent you run at a terminal into an editor window: a panel
 with your threads, plans, diffs, approvals and composer. This page covers installing it, what it
 does, how it finds `ragon`, remote windows and privacy.
@@ -39,7 +36,7 @@ turn.
 ### From Open VSX
 
 In an editor that uses Open VSX, open the Extensions view and search for **Ragon**
-(`dreamference.ragon`), or install it from a terminal once Ragon 0.9.10 is installed:
+(`dreamference.ragon`), or install it from a terminal once Ragon is installed:
 
 ```bash
 ragon ide install
@@ -47,12 +44,12 @@ ragon ide install
 
 ### Offline from the release `.vsix`
 
-Download `ragon-<version>.vsix` from the GitHub
+Download `ragon-vscode-<version>.vsix` from the GitHub
 [release page](https://github.com/dreamference/ragon/releases) and install it in the editor with
 **Extensions: Install from VSIX...**, or at a terminal:
 
 ```bash
-code --install-extension ragon-<version>.vsix
+code --install-extension ragon-vscode-<version>.vsix
 ```
 
 The `.vsix` is one platform-neutral package for every operating system, shipped as an unsigned

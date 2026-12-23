@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Ba a riga an gwada Ragon a kan wannan zuri'ar guntu ({chip}) ba; a halin yanzu za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
   "fc.next_node": "Shigar da kumburin ta install.sh --role node (a Windows, install.ps1 -Role node).",
   "fc.next_client": "Shigar da abokin ciniki ta install.sh (ko install.ps1 a kan Windows) sannan ka haɗa zuwa kumburi a cibiyar sadarwarka.",
-  "fc.next_free_disk": "Samar da kusan {disk_short_gb} GB na ƙarin sararin diski kafin shigar da kumburin."
+  "fc.next_free_disk": "Samar da kusan {disk_short_gb} GB na ƙarin sararin diski kafin shigar da kumburin.",
+  "fc.cmd.install_note": "Waɗannan umarnin suna duba na'urarka kawai, ba sa shigar da komai. Don shigarwa, yi amfani da umarnin shafin shigarwa:"
 }

@@ -53,6 +53,23 @@ AUTH_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_auth.py")
 AUTH_FILE: Final[str] = "auth.json"
 # What it answers for an upstream Codex (model list, limit headers, stubs, CORS), copied beside it too.
 COMPAT_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_compat.py")
+# Placement and secondaries for remote sessions (§7.2 of the remote-sessions spec), copied too.
+PLACEMENT_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_placement.py")
+# Remote control through the primary (§7.4): the S23 rules, the relay registry, its WSS hub,
+# the router's WebSocket link and the wiring, each stdlib only.
+CONTROL_SOURCES: Final[tuple[Path, ...]] = tuple(
+    Path(__file__).with_name(name)
+    for name in (
+        "model_gate_control_access.py",
+        "model_gate_relay.py",
+        "model_gate_relay_link.py",
+        "model_gate_router.py",
+        "model_gate_control.py",
+    )
+)
+PAUSE_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_pause.py")
+# Cloud tasks as node jobs (§7.5 of the remote-sessions spec), copied too.
+CLOUD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_cloud.py")
 
 ENGINE_BIND_ADDRESS: Final[str] = "127.0.0.1"
 PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
@@ -92,6 +109,8 @@ APP_SERVER_SETTINGS: Final[tuple[str, ...]] = (
 )
 # Owner-only, as Codex requires of its socket folders.
 PRIVATE_DIR_MODE: Final[int] = 0o700
+# Writable sub-folder of the gate root for state the gate writes while running.
+RUNTIME_DIR: Final[str] = "runtime"
 # Characters that make systemd read an `ExecStart=` word only when it is quoted.
 UNIT_QUOTED: Final[str] = "\"'\\"
 
@@ -158,8 +177,11 @@ class ModelGate:
             f"--memory={GATE_MEMORY}",
             f"--memory-swap={GATE_MEMORY}",
             f"--cpus={GATE_CPUS}",
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
+            *(
+                ["--user", f"{os.getuid()}:{os.getgid()}"]
+                if hasattr(os, "getuid") and hasattr(os, "getgid")
+                else []
+            ),
             "--label",
             "ragon.model-gate=1",
             "-e",
@@ -167,6 +189,8 @@ class ModelGate:
             "-v",
             f"{GATE_DIR}:{CONTAINER_STATE_DIR}:ro",
             *AdapterServing.gate_mounts(),
+            *cls.runtime_mounts(),
+            *cls.cloud_mounts(),
             "--entrypoint",
             "python3",
             docker_image,
@@ -178,6 +202,51 @@ class ModelGate:
             "--state",
             CONTAINER_STATE_DIR,
         ]
+
+    @classmethod
+    def runtime_mounts(cls) -> list[str]:
+        """Writable sub-mount for the files the gate keeps while it runs (`paused.json`, last nodes).
+
+        The gate root stays `:ro`, so these files would otherwise fail to write and be lost.
+
+        Returns:
+            list[str]: Volume flags, or empty when the folder cannot be made private.
+        """
+        host_dir = GATE_DIR / RUNTIME_DIR
+        try:
+            host_dir.mkdir(parents=True, mode=PRIVATE_DIR_MODE, exist_ok=True)
+            if host_dir.is_symlink() or not host_dir.is_dir():
+                return []
+            host_dir.chmod(PRIVATE_DIR_MODE)
+        except OSError:
+            return []
+        return ["-v", f"{host_dir}:{CONTAINER_STATE_DIR}/{RUNTIME_DIR}:rw"]
+
+    @classmethod
+    def cloud_mounts(cls) -> list[str]:
+        """Writable sub-mounts for cloud task state and spool when `cloud.json` is enabled.
+
+        The gate root itself stays `:ro` so the container cannot modify its own service files.
+
+        Returns:
+            list[str]: Volume flags when cloud tasks are on, otherwise empty.
+        """
+        from dreamference.vllm_server.model_gate_cloud import SPOOL_DIR, STORE_DIR, CloudTasks
+
+        if not CloudTasks(str(GATE_DIR)).enabled():
+            return []
+        mounts: list[str] = []
+        for sub in (STORE_DIR, SPOOL_DIR):
+            host_dir = GATE_DIR / sub
+            try:
+                host_dir.mkdir(parents=True, mode=PRIVATE_DIR_MODE, exist_ok=True)
+                if host_dir.is_symlink() or not host_dir.is_dir():
+                    return []
+                host_dir.chmod(PRIVATE_DIR_MODE)
+            except OSError:
+                return []
+            mounts.extend(["-v", f"{host_dir}:{CONTAINER_STATE_DIR}/{sub}:rw"])
+        return mounts
 
     @classmethod
     def start(cls, port: int, docker_image: str) -> bool:
@@ -202,6 +271,10 @@ class ModelGate:
             LISTENER_SOURCE,
             AUTH_SOURCE,
             COMPAT_SOURCE,
+            PLACEMENT_SOURCE,
+            *CONTROL_SOURCES,
+            PAUSE_SOURCE,
+            CLOUD_SOURCE,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
         cls.stage_tls()
@@ -275,7 +348,8 @@ class ModelGate:
         Returns:
             Path: `$XDG_RUNTIME_DIR/ragon`, `/run/user/<uid>/ragon` when the variable is unset.
         """
-        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
         return Path(runtime) / APP_SERVER_SOCKET[0]
 
     @classmethod
@@ -294,7 +368,8 @@ class ModelGate:
         Returns:
             Path: `/tmp/codex-daemon-<euid>`.
         """
-        return Path(f"/tmp/codex-daemon-{os.geteuid()}")
+        euid = os.geteuid() if hasattr(os, "geteuid") else 0
+        return Path(f"/tmp/codex-daemon-{euid}")
 
     @classmethod
     def prepare_app_server_dirs(cls) -> bool:
@@ -308,7 +383,7 @@ class ModelGate:
         for folder in (cls.app_server_runtime_dir(), cls.app_server_daemon_dir()):
             try:
                 folder.mkdir(mode=PRIVATE_DIR_MODE, exist_ok=True)
-                if folder.stat().st_uid != os.geteuid():
+                if hasattr(os, "geteuid") and folder.stat().st_uid != os.geteuid():
                     return False
                 folder.chmod(PRIVATE_DIR_MODE)
             except OSError:

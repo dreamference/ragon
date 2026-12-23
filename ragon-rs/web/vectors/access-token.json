@@ -1,0 +1,25 @@
+{
+  "_comment": "The claims of an access token as dreamference/accounts/accounts_jwt.py makes them (tests/test_accounts_jwt.py compares), read by ragon web for the desktop app's session (src/app_session.rs).",
+  "claims": {
+    "iss": "https://box.local:8000",
+    "sub": "u1",
+    "aud": "client-x",
+    "iat": 1000,
+    "exp": 4600,
+    "email": "t-alice",
+    "name": "t-alice",
+    "preferred_username": "t-alice",
+    "https://api.openai.com/auth": {
+      "chatgpt_plan_type": "admin",
+      "chatgpt_user_id": "u1",
+      "chatgpt_account_id": "u1",
+      "user_id": "u1"
+    },
+    "https://ragon.dev/auth": {
+      "org": "node-1",
+      "primary_name": "box",
+      "machine": "laptop",
+      "sid": 7
+    }
+  }
+}

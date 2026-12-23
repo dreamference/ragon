@@ -1,0 +1,170 @@
+"""A stand-in `docker` executable with state: the one process boundary the sidecar tests fake.
+
+`FakeDocker.install(tmp_path, monkeypatch)` puts a `docker` script first on PATH. The script keeps
+containers and networks in a JSON file, answers `inspect`, `network`, `run`, `start`, `rm` and
+`exec` the way Docker does for them, and logs every argv, so a test runs the real sidecar classes
+and reads back the exact commands they issued. `exec` runs its command only when
+`FAKE_DOCKER_SERVER_PORT` names the port where a stand-in for the container's server (8000) listens.
+"""
+
+import json
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+import time
+
+# tests/conftest.py guards `subprocess.run` against a real docker command; the guard is bypassed
+# by the originals taken here at import, which is safe because PATH then holds only this stand-in.
+_REAL = {
+    name: getattr(subprocess, name)
+    for name in ("run", "call", "check_call", "check_output", "Popen")
+}
+
+_SCRIPT = """#!{python}
+import json, os, sys
+root = os.environ["FAKE_DOCKER_DIR"]
+state_path = os.path.join(root, "state.json")
+state = json.load(open(state_path)) if os.path.exists(state_path) else {{"containers": {{}}, "networks": []}}
+argv = sys.argv[1:]
+with open(os.path.join(root, "argv.log"), "a") as log:
+    log.write(json.dumps(argv) + "\\n")
+def save():
+    json.dump(state, open(state_path, "w"))
+def fail(message):
+    sys.stderr.write(message + "\\n")
+    sys.exit(1)
+if argv[:2] == ["network", "inspect"]:
+    sys.exit(0 if argv[2] in state["networks"] else 1)
+if argv[:2] == ["network", "create"]:
+    state["networks"].append(argv[2]); save(); sys.exit(0)
+if argv[0] == "inspect":
+    box = state["containers"].get(argv[1])
+    if box is None:
+        fail("Error: No such object: " + argv[1])
+    print(box["status"] if "State.Status" in argv[-1] else box["network"])
+    sys.exit(0)
+if argv[0] == "run":
+    name = argv[argv.index("--name") + 1]
+    network = argv[argv.index("--network") + 1] if "--network" in argv else "bridge"
+    if network != "bridge" and network not in state["networks"]:
+        fail("docker: network " + network + " not found")
+    if name in state["containers"]:
+        fail("docker: Conflict. The container name " + name + " is already in use")
+    if os.environ.get("FAKE_DOCKER_RUN_FAILS"):
+        fail("docker: " + os.environ["FAKE_DOCKER_RUN_FAILS"])
+    state["containers"][name] = {{"status": "running", "network": network}}
+    save(); print("0123456789ab"); sys.exit(0)
+if argv[0] == "start":
+    if argv[1] not in state["containers"]:
+        fail("Error: No such container: " + argv[1])
+    state["containers"][argv[1]]["status"] = "running"; save(); sys.exit(0)
+if argv[:2] == ["rm", "-f"]:
+    state["containers"].pop(argv[2], None); save(); sys.exit(0)
+if argv[0] == "exec":
+    port = os.environ.get("FAKE_DOCKER_SERVER_PORT")
+    if port is None:
+        sys.exit(0)
+    import subprocess
+    detached = argv[1] == "-d"
+    command = [word.replace(":8000", ":" + port) for word in argv[3 if detached else 2:]]
+    if detached:
+        # As in Docker, the caller does not wait; the exit code is kept for `detached_exit`.
+        quiet = subprocess.DEVNULL
+        keep = (
+            "import os, subprocess, sys; code = subprocess.run(sys.argv[2:]).returncode; "
+            "open(sys.argv[1] + '.part', 'w').write(str(code)); "
+            "os.replace(sys.argv[1] + '.part', sys.argv[1])"
+        )
+        done = os.path.join(root, "detached.exit")
+        subprocess.Popen(
+            [sys.executable, "-c", keep, done, *command], stdin=quiet, stdout=quiet, stderr=quiet
+        )
+        sys.exit(0)
+    sys.exit(subprocess.run(command).returncode)
+fail("fake docker: unhandled " + repr(argv))
+"""
+
+
+def _through_python(real, script: pathlib.Path):
+    """`real` (a subprocess function), starting the stand-in where the argv says `docker`."""
+
+    def call(argv, *args, **kwargs):
+        if isinstance(argv, list) and argv and argv[0] == "docker":
+            argv = [sys.executable, str(script), *argv[1:]]
+        return real(argv, *args, **kwargs)
+
+    return call
+
+
+class FakeDocker:
+    """The state directory of one installed fake `docker`."""
+
+    def __init__(self, root: pathlib.Path) -> None:
+        self.root = root
+
+    @classmethod
+    def install(cls, root: pathlib.Path, monkeypatch) -> "FakeDocker":
+        """Creates the script and puts it first on PATH.
+
+        Args:
+            root (pathlib.Path): An empty directory of the test's.
+            monkeypatch: The pytest fixture.
+
+        Returns:
+            FakeDocker: The handle.
+        """
+        bin_dir = root / "bin"
+        bin_dir.mkdir(parents=True)
+        script = bin_dir / "docker"
+        script.write_text(_SCRIPT.format(python=sys.executable), encoding="utf-8")
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}" + os.environ["PATH"])
+        monkeypatch.setenv("FAKE_DOCKER_DIR", str(root))
+        originals = dict(_REAL)
+        # `os.name`, not `sys.platform`: a test may claim to be on Linux. Windows cannot start a
+        # `#!` script, so its interpreter is named in place of `docker`; the `.cmd` beside it is
+        # what `shutil.which("docker")` finds.
+        if os.name == "nt":
+            (bin_dir / "docker.cmd").write_text(
+                f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8"
+            )
+            originals = {name: _through_python(real, script) for name, real in _REAL.items()}
+        for name, original in originals.items():
+            monkeypatch.setattr(subprocess, name, original)
+        return cls(root)
+
+    def argv(self) -> list[list[str]]:
+        """Every docker command run so far.
+
+        Returns:
+            list[list[str]]: The argvs, in order.
+        """
+        path = self.root / "argv.log"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def detached_exit(self, limit: float = 30.0) -> int:
+        """Waits until the `exec -d` command ended.
+
+        Args:
+            limit (float): Seconds to wait before the test fails.
+
+        Returns:
+            int: The command's exit code.
+        """
+        path = self.root / "detached.exit"
+        end = time.monotonic() + limit
+        while not path.exists():
+            assert time.monotonic() < end, f"the detached command still runs after {limit} s"
+            time.sleep(0.02)
+        return int(path.read_text())
+
+    def containers(self) -> dict:
+        """The containers that exist now.
+
+        Returns:
+            dict: Name to `{status, network}`.
+        """
+        path = self.root / "state.json"
+        return json.loads(path.read_text())["containers"] if path.exists() else {}

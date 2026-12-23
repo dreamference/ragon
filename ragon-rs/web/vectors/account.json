@@ -2,9 +2,34 @@
   "comment": "Conformance cases for policy.json's `desktopAccount` (specs/DREAMFERENCE_AUTH.md \u00a78.3): the messages the desktop window may send its main process about the account. Every implementation runs every case: an accepted message is forwarded unchanged, a refused one is answered with an error that names no value it carried (the case's password must not appear in it). ragon-rs/web/src/policy.rs and desktop/electron/src/policy.ts both run them.",
   "cases": [
     {
+      "name": "a sign-in message cannot supply the network verdict",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "member", "password": "", "surface": "desktop"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in message cannot select the home that a browser device opens",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "member", "password": "", "browser_home": "other"},
+      "accept": false
+    },
+    {
       "name": "the account state is asked with nothing else",
       "message": {"type": "account/state"},
       "accept": true
+    },
+    {
+      "name": "starting the company sign-in carries nothing else",
+      "message": {"type": "account/companyStart"},
+      "accept": true
+    },
+    {
+      "name": "cancelling the company sign-in carries nothing else",
+      "message": {"type": "account/companyCancel"},
+      "accept": true
+    },
+    {
+      "name": "a company sign-in start with a field is refused",
+      "message": {"type": "account/companyStart", "password": "sentinel-company-field"},
+      "accept": false
     },
     {
       "name": "signing out carries nothing else",
@@ -119,6 +144,61 @@
     {
       "name": "a password that is a list is refused",
       "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "password": ["pw"]},
+      "accept": false
+    },
+    {
+      "name": "pairing a device is not an account message: the page has one way in, a name and a password",
+      "message": {"type": "account/pair", "code": "ABCD1234"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in in the pair mode is refused: the mode list has no pairing",
+      "message": {"type": "account/signIn", "mode": "pair", "username": "ada", "password": "pw"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in carrying a pairing code is refused",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "password": "pw", "pairingCode": "ABCD1234"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in carrying a token instead of a password is refused",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "token": "sentinel-token"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in with a password and a token is refused: a token is no way in",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "password": "pw", "token": "sentinel-token"},
+      "accept": false
+    },
+    {
+      "name": "whether Admin wants the password is asked with nothing else",
+      "message": {"type": "account/adminState"},
+      "accept": true
+    },
+    {
+      "name": "Admin's grant for the account signed in takes its password and what the question was about",
+      "message": {"type": "account/adminSignIn", "password": "sentinel-admin-password", "binding": "opaque"},
+      "accept": true
+    },
+    {
+      "name": "Admin's grant cannot name another account",
+      "message": {"type": "account/adminSignIn", "username": "other", "password": "sentinel-admin-password", "binding": "opaque"},
+      "accept": false
+    },
+    {
+      "name": "Admin's grant without a password is refused",
+      "message": {"type": "account/adminSignIn", "binding": "opaque"},
+      "accept": false
+    },
+    {
+      "name": "Admin's grant is refused when the password comes without what it was asked for",
+      "message": {"type": "account/adminSignIn", "password": "sentinel-admin-password"},
+      "accept": false
+    },
+    {
+      "name": "a device session without an account is refused",
+      "message": {"type": "account/deviceSession"},
       "accept": false
     }
   ]

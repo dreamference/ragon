@@ -17,8 +17,8 @@
   "fc.estimated": "na estimate",
   "fc.not_measured": "dem never check am",
   "fc.os.any": "Windows abi Linux",
-  "fc.compare.apple_m5_max": "As Q4 projection dey on by default, short-answer writing dey reach 103.1 tok/s (dem measure am 6 December 2026; speed port dem dey final testing). Picture input never dey yet.",
-  "fc.compare.amd_windows": "E dey read and write 1.6 reach 2.0 times faster pass general local runner for di same machine; warm load na 5.63 s and 32K idle memory na 24.74 GiB (dem measure am 6 December 2026; soak test dey final testing).",
+  "fc.compare.apple_m5_max": "As Q4 projection dey on by default, short-answer writing dey reach 103.1 tok/s (dem measure am 6 December 2026). Picture input never dey yet.",
+  "fc.compare.amd_windows": "E dey read and write 1.6 reach 2.0 times faster pass general local runner for di same machine; warm load na 5.63 s and 32K idle memory na 24.74 GiB (dem measure am 6 December 2026).",
   "fc.reason.full": "Dis machine ({chip}, {memory}, {os}) dey run Ragon as full node.",
   "fc.reason.entry": "Dis machine ({chip}, {memory}, {os}) dey run Ragon as entry node: na di same speed for each chat like di 128 GB model, just say di chats for one time go dey fewer.",
   "fc.reason.client_memory": "{memory} no reach to hold di model wit space to work; dis machine fit use Ragon as client for one node.",
@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Dem never check Ragon for dis chip generation ({chip}); for now e fit use Ragon as client for one node.",
   "fc.next_node": "Install di node wit install.sh --role node (for Windows, install.ps1 -Role node).",
   "fc.next_client": "Install di client wit install.sh (abi install.ps1 for Windows) make you connect am to node wey dey your network.",
-  "fc.next_free_disk": "Komot like {disk_short_gb} GB extra space for disk before you install di node."
+  "fc.next_free_disk": "Komot like {disk_short_gb} GB extra space for disk before you install di node.",
+  "fc.cmd.install_note": "Dis commands only dey check your machine, dem no dey install anything. To install am, use di command for di install page:"
 }

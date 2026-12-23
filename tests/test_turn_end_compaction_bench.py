@@ -163,7 +163,9 @@ class Rollout:
         )
 
     def write(self, path):
-        path.write_text("".join(json.dumps(record) + "\n" for record in self.records))
+        path.write_text(
+            "".join(json.dumps(record) + "\n" for record in self.records), encoding="utf-8"
+        )
         return path
 
 
@@ -668,7 +670,9 @@ def test_report_rebuilds_the_results_from_the_rollouts_left_on_disk(tmp_path):
     rollout = Rollout()
     build(rollout)
     rollout.write(session_dir / "rollout-2020-10-13T09-00-00-x.jsonl")
-    (out / "meta.json").write_text(json.dumps({"order": [label], "limit": 94_144}))
+    (out / "meta.json").write_text(
+        json.dumps({"order": [label], "limit": 94_144}), encoding="utf-8"
+    )
     (out / label / "session.json").write_text(
         json.dumps(
             {
@@ -680,14 +684,15 @@ def test_report_rebuilds_the_results_from_the_rollouts_left_on_disk(tmp_path):
                 "turn_end_threshold": 64_750,
                 "probe_note": None,
             }
-        )
+        ),
+        encoding="utf-8",
     )
     assert bench.main(["report", "--out", str(out)]) == 0
-    results = json.loads((out / "results.json").read_text())
+    results = json.loads((out / "results.json").read_text(encoding="utf-8"))
     (session,) = results["sessions"]
     assert session["counts"] == {"pre-turn": 0, "mid-turn": 0, "turn-end": 1}
     assert session["compactions"][0]["wall_s"] == 30.0
-    assert "click-on-1" in (out / "report.md").read_text()
+    assert "click-on-1" in (out / "report.md").read_text(encoding="utf-8")
 
 
 def test_the_stand_in_answers_titles_compactions_and_steers_turn_two_into_a_shell_call():
@@ -773,7 +778,8 @@ def test_drop_first_compactions_are_read_from_their_log(tmp_path):
                 {"accepted": True, "outputs": 3},
             ]
         )
-        + "\nbroken\n"
+        + "\nbroken\n",
+        encoding="utf-8",
     )
     assert bench.drops_of(tmp_path) == {
         "attempts": 3,

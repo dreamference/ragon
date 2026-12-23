@@ -16,12 +16,12 @@ const prefsFile = (home: string) => path.join(home, ".local", "share", "dev.drea
 const storedVersions = (home: string) => (JSON.parse(fs.readFileSync(prefsFile(home), "utf-8")) as { messageVersions?: Record<string, string[]> }).messageVersions ?? {};
 
 test("B39: Edit and Edit in a new chat keep the message as sent; ‹ n / m › opens each version's thread", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
     const { fetcher } = projectFolders(home);
     const composer = page.locator(".composer textarea");
     await mode(page, "Work");
-    await workIn(page, fetcher);
+    await workIn(app, page, fetcher);
     await composer.fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".item.agent")).toHaveCount(1, { timeout: 15_000 });

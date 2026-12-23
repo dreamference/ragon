@@ -27,6 +27,7 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.runner.safe_git import SafeGit
 
 SLUG_SAFE_PUNCTUATION: Final[str] = "._-"
+WINDOWS_OS_NAME: Final[str] = "nt"
 IPV6_SEPARATOR: Final[str] = ":"
 SSH_CONNECTION_LOST: Final[int] = 255
 COMMAND_SEPARATOR: Final[str] = "--"
@@ -71,13 +72,14 @@ class NodeJobSender:
             str: Its name on the node: the folder name and a digest of this machine and the
             path, so two checkouts of the same name do not share a job repository.
         """
-        digest = hashlib.sha1(
-            f"{NodeIdentity.read() or ''}:{os.path.realpath(repo)}".encode()
-        ).hexdigest()[:10]
-        name = "".join(
-            c if c.isalnum() or c in SLUG_SAFE_PUNCTUATION else "-"
-            for c in Path(os.path.realpath(repo)).name
-        )
+        if os.name == WINDOWS_OS_NAME and repo.startswith("/"):
+            resolved = repo.rstrip("/") or "/"
+            raw_name = resolved.rsplit("/", 1)[-1]
+        else:
+            resolved = os.path.realpath(repo).removeprefix("\\\\?\\")
+            raw_name = Path(resolved).name
+        digest = hashlib.sha1(f"{NodeIdentity.read() or ''}:{resolved}".encode()).hexdigest()[:10]
+        name = "".join(c if c.isalnum() or c in SLUG_SAFE_PUNCTUATION else "-" for c in raw_name)
         return f"{name.strip('.-') or 'repo'}-{digest}"[:80]
 
     @classmethod
@@ -289,13 +291,15 @@ class NodeJobSender:
         import argparse
 
         parser = argparse.ArgumentParser(add_help=False, prog="ragon-admin node run")
-        parser.add_argument("--memory", default=None)
-        parser.add_argument("--time", default=None)
-        parser.add_argument("--test", default=None)
-        parser.add_argument("--gpu", action="store_true")
-        parser.add_argument("--setup", default=None)
-        parser.add_argument("--out", default=None)
-        parser.add_argument("--bind", action="append", default=[])
+        parser.add_argument("--memory", default=None, help="Memory limit for the job")
+        parser.add_argument("--time", default=None, help="Time limit for the job")
+        parser.add_argument("--test", default=None, help="The test command to run")
+        parser.add_argument("--gpu", action="store_true", help="Ask for a GPU")
+        parser.add_argument("--setup", default=None, help="The setup command to run first")
+        parser.add_argument("--out", default=None, help="Where the job writes its output")
+        parser.add_argument(
+            "--bind", action="append", default=[], help="A path to bind into the job (repeatable)"
+        )
         if COMMAND_SEPARATOR in words:
             at = words.index(COMMAND_SEPARATOR)
             return parser.parse_args(words[:at]), words[at + 1 :]

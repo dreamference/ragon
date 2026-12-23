@@ -62,6 +62,7 @@ HOP_TEXT: Final[dict[str, str]] = {
     "hop.nonce_unavailable": "This node could not record the action envelope. Try again.",
     "hop.receipt_unavailable": "This node could not record the job request. Try again.",
     "hop.changed": "The request does not match the signed action envelope.",
+    "hop.intent_changed": "This request id was already used for different inputs.",
     "hop.pair_again": "Pair this node again from its current primary.",
     "hop.no_primary_key": "This node holds no key of its primary; pair it from the primary first.",
     "hop.update_node": "This node runs {version}; update it to use this page.",
@@ -348,7 +349,11 @@ class NodeAdminHop:
 
     @classmethod
     def hop_inline_key_checked(cls, envelope: dict) -> dict | None:
-        """Refuses an inline action whose request key already belongs to a job start here."""
+        """What an inline action's request key settles before the node's change lock is asked.
+
+        A key of a job start, or of other inputs, is refused; a key whose answer is kept gets that
+        answer, also while a job holds the node. None: carry the action on.
+        """
         from dreamference.admin.jobs import AdminJobs
 
         key = envelope.get("requestKey")
@@ -361,10 +366,13 @@ class NodeAdminHop:
         try:
             with AdminJobs.request_receipts() as db:
                 if AdminJobs.has_job_claim(db, key):
-                    return cls.hop_refused("changed")
+                    return cls.hop_refused("intent_changed")
+                intent = AdminJobs.intent(envelope["action"], envelope.get("inputs", {}))
+                if not AdminJobs.same_intent(db, key, intent):
+                    return cls.hop_refused("intent_changed")
+                return AdminJobs.kept_inline(db, key)
         except (OSError, ValueError, sqlite3.Error):
             return cls.hop_refused("receipt_unavailable")
-        return None
 
     @staticmethod
     def hop_request_key_bound(envelope: dict, claims: dict) -> bool:
@@ -399,15 +407,21 @@ class NodeAdminHop:
         refusal = cls.hop_start_vet(envelope["action"])
         if refusal is not None:
             return refusal
-        key = envelope["requestKey"]
+        key, action = envelope["requestKey"], envelope["action"]
         try:
             with AdminJobs.request_receipts() as db:
-                found = cls.hop_receipt_hit(AdminJobs.receipt(db, key))
+                intent = AdminJobs.intent(action, envelope.get("inputs", {}))
+                receipt = AdminJobs.receipt(db, key)
+                # Also for a key with no job here: an inline change may have used it.
+                other_action = receipt is not None and receipt["action"] != action
+                if other_action or not AdminJobs.same_intent(db, key, intent):
+                    return cls.hop_refused("intent_changed")
+                found = cls.hop_receipt_hit(receipt)
                 if found is not None:
                     return found
 
                 def bind(record: Mapping[str, Any]) -> None:
-                    AdminJobs.bind_receipt(db, key, record)
+                    AdminJobs.bind_receipt(db, key, record, intent)
 
                 return cls.hop_exclusive(
                     envelope, lambda checked: cls.hop_job_start(checked, before_unit=bind)

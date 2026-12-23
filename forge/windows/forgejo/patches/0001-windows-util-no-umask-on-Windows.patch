@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dgxcoder <dgxcoder@dreamference.ai>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH 1/5] windows: util: no umask on Windows
+
+---
+ modules/util/file_unix.go      |  2 ++
+ modules/util/file_unix_test.go |  2 ++
+ modules/util/file_windows.go   | 12 ++++++++++++
+ 3 files changed, 16 insertions(+)
+ create mode 100644 modules/util/file_windows.go
+
+diff --git a/modules/util/file_unix.go b/modules/util/file_unix.go
+index b722eee..79a29c8 100644
+--- a/modules/util/file_unix.go
++++ b/modules/util/file_unix.go
+@@ -1,6 +1,8 @@
+ // Copyright 2022 The Gitea Authors. All rights reserved.
+ // SPDX-License-Identifier: MIT
+ 
++//go:build !windows
++
+ package util
+ 
+ import (
+diff --git a/modules/util/file_unix_test.go b/modules/util/file_unix_test.go
+index 228c64f..d60082a 100644
+--- a/modules/util/file_unix_test.go
++++ b/modules/util/file_unix_test.go
+@@ -1,6 +1,8 @@
+ // Copyright 2022 The Gitea Authors. All rights reserved.
+ // SPDX-License-Identifier: MIT
+ 
++//go:build !windows
++
+ package util
+ 
+ import (
+diff --git a/modules/util/file_windows.go b/modules/util/file_windows.go
+new file mode 100644
+index 0000000..6143eb4
+--- /dev/null
++++ b/modules/util/file_windows.go
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//go:build windows
++
++package util
++
++import "os"
++
++// ApplyUmask sets the mode as asked: Windows has no umask, and os.Chmod only keeps the read-only bit.
++func ApplyUmask(f string, newMode os.FileMode) error {
++	return os.Chmod(f, newMode)
++}

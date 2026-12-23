@@ -165,7 +165,7 @@ def test_stop_refuses_unknown_targets(fx: Fixture) -> None:
 
 def test_stop_regular_key_binds_one_account_and_excludes_secrets(fx: Fixture) -> None:
     store = fx.store
-    other = store.create_user("other", "")
+    other = store.create_user("other", "a-long-test-pass-1")
     key = store.mint_key("ana", "shared")
     other_key = store.mint_key("other", "shared")
     store.verify_key(key)

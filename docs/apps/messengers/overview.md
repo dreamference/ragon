@@ -1,6 +1,6 @@
 # Phone messengers
 
-You can ask Ragon questions from your phone, through **Signal**, **Matrix**, **Telegram** or **Discord**.
+You can ask Ragon questions from your phone, through **Signal**, **Matrix**, **Telegram**, **Discord**, **KakaoTalk** or **WeChat**.
 A question you send becomes an Ask chat on the node, the same kind `ragon web` opens, and the
 answer comes back in the same chat.
 
@@ -14,15 +14,36 @@ anywhere. When one is on, `ragon-admin audit egress` lists it in every report as
 | **Matrix** | Your own homeserver on the node, reached over your tailnet. | `ragon-admin matrix start`, then `ragon chat start` | `ragon chat stop`, `ragon-admin matrix stop` |
 | **Telegram** | Less private: messages pass through Telegram's servers unencrypted. | `ragon chat telegram setup`, then `ragon chat start` | `ragon chat telegram off` |
 | **Discord** | The least private: Discord keeps every message, unencrypted, with your account. | `ragon chat discord setup`, then `ragon chat start` | `ragon chat discord off` |
+| **KakaoTalk** | Not private: Kakao reads every message, unencrypted. Needs the [hooks name](kakaotalk.md). | `ragon chat kakao setup`, then `ragon chat start` | `ragon chat kakao off` |
+| **WeChat** | Not private: Tencent reads every message, unencrypted. Through Tencent's ClawBot plugin. | `ragon chat wechat setup`, then `ragon chat start` | `ragon chat wechat off` |
 
 All of them need `ragon web` running on the node (`ragon web start`). The air gap applies to the
-three that leave the machine. At `/airgapped on`, Signal sends nothing, not even a read receipt, and
-Telegram and Discord pause. When the air gap is off again, Signal tells you what you missed. Matrix keeps
+five that leave the machine. At `/airgapped on`, Signal sends nothing, not even a read receipt, and
+Telegram, Discord, KakaoTalk and WeChat pause. When the air gap is off again, Signal tells you what you missed. Matrix keeps
 working, because its homeserver is on the node and has no route out.
+
+Setup pages: [KakaoTalk](kakaotalk.md) and [WeChat](wechat.md). Looking for WeChat with a third-party client instead? That is not part of Ragon and is against WeChat's terms; see the [add-on page](../../messengers-wechat-addon.md), after reading the warning at its top.
 
 **Matrix, Telegram and Discord are previews.** They are tested against stand-ins of a homeserver,
 of Telegram's Bot API and of Discord's API and Gateway, not yet against the real services. Signal has been used with a real account and
 is not a preview.
+
+## Updated from 0.9.9.2: re-issue the bridge keys {#bridge-keys-from-0992}
+
+This applies only to a node updated from 0.9.9.2 that has a Signal or Telegram bridge bound to an account. The accounts service of 0.9.10.1 and later accepts a bridge's binding key only if it was minted by that version, so a key minted by 0.9.9.2 is refused: the bridge shows `webConnected` false or a 401 in its log, and your phone gets no answer. Nodes that were never on 0.9.9.2 are not affected.
+
+`ragon update` fixes this for you: the installer runs `ragon-admin node user rekey-bridges`, which mints a new key for each bridge bound by 0.9.9.2, hands it to the bridge, restarts the bridge and revokes the old key. The key travels on a pipe or into a private file and never on a command line or in the output. Its output has one `re-issued the key of ...` line per bridge; a line that starts with `❌` marks a bridge that could not be handed its key, which keeps its old key and is retried on the next run. Do not use `unbind` or `bind` for this: a binding made by 0.9.9.2 is refused ("revoke key ... before unbinding or re-pairing") while its key is live, and `rekey-bridges` is the one step that replaces the key and the binding together.
+
+To preview, or to repeat the step after a failure, run it on the node:
+
+```bash
+ragon-admin node user rekey-bridges --dry-run   # only list the bindings
+ragon-admin node user rekey-bridges
+```
+
+If a line says that a bridge's unit did not start again, the new key is already in place; start it with the `sudo systemctl start <unit>` the line names. If `ragon-admin` is still the old release and has no `rekey-bridges`, run `ragon update` again first. A second run says that no binding holds a key from 0.9.9.2. Phones and threads are not touched.
+
+Check: `ragon signal status` shows the bridge running and connected, and a message to Note to Self gets an answer.
 
 ## How a phone chat behaves
 
@@ -71,8 +92,8 @@ is not a preview.
   otherwise `sudo apt install tesseract-ocr`. It reads every installed language; add one with
   `sudo apt install tesseract-ocr-<code>` (for example `tesseract-ocr-por`).
 
-- **Account isolation and cross-chat history** (available in 0.9.9.2): every messenger pairing belongs to a local Ragon account ([Accounts](../../nodes/accounts.md)), keeping each person's threads and files separate on a shared node. Within your own account, a conversation in one messenger can search and read earlier Ask threads and phone conversations read-only (`ragon threads list`, `ragon threads show`).
-- **Fleet health notices** (<strong class="new-0910">New in 0.9.10</strong> — released in December 2026): bridges paired to an `admin` account receive concise node and fleet health notices from [Node monitoring](../../nodes/monitoring.md).
+- **Account isolation and cross-chat history**: every messenger pairing belongs to a local Ragon account ([Accounts](../../nodes/accounts.md)), keeping each person's threads and files separate on a shared node. Within your own account, a conversation in one messenger can search and read earlier Ask threads and phone conversations read-only (`ragon threads list`, `ragon threads show`).
+- **Fleet health notices**: bridges paired to an `admin` account receive concise node and fleet health notices from [Node monitoring](../../nodes/monitoring.md).
 - **Signal and attachments.** For images in Note to Self to reach Ragon, the bridge lets
   signal-cli download the attachments your account receives (Signal offers no way to fetch one
   later). Every attachment that is not yours in Note to Self is deleted as it arrives, and the

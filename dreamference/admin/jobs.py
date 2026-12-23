@@ -20,6 +20,7 @@ import codecs
 import copy
 import hashlib
 import heapq
+import hmac
 import json
 import os
 import re
@@ -35,12 +36,15 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime, timedelta
-from io import TextIOWrapper
-from pathlib import Path
+from io import IncrementalNewlineDecoder, TextIOWrapper
+from pathlib import Path, PurePosixPath
 from threading import Thread
 from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 
+from dreamference.admin import catalogue
+from dreamference.admin.job_units import NativeJobUnits
 from dreamference.config.file_lock import FileLock
+from dreamference.node.service_key import set_windows_acl
 
 JOB_ID: Final[re.Pattern] = re.compile(r"[0-9a-f]{16}")
 PRUNE_RECORD: Final[re.Pattern[str]] = re.compile(r"\.prune-([0-9a-f]{16})-[0-9]+-[0-9]+")
@@ -52,10 +56,19 @@ _LF: Final[str] = "\n"
 _CRLF: Final[str] = "\r\n"
 # The result envelope's field that is shown once and never stored (§4.3).
 ONCE_FIELD: Final[str] = "once"
-RECEIPT_LIFE: Final = timedelta(minutes=10)
+# A submitted command answers its retry with the same job for a day (Admin REST API contract).
+RECEIPT_LIFE: Final = timedelta(hours=24)
+INTENT_KEY_BYTES: Final = 32
+# The catalogue's type of an input whose absence means false.
+BOOL_KIND: Final = "bool"
+INTENT_COLUMN: Final = "intent"
+LOG_FIELD: Final[str] = "log"
+PRESENT_LOG_TAIL: Final[int] = 200
+PRESENT_LOG_TAIL_BYTES: Final[int] = 65_536
+PRESENT_LOG_LINE_CHARS: Final[int] = 1_024
 # A destination reserved before a member start outlives the member's own receipt, which the
 # member writes up to an envelope's life (two minutes) and a hop's timeout after the reservation.
-RESERVATION_LIFE: Final = timedelta(minutes=15)
+RESERVATION_LIFE: Final = RECEIPT_LIFE + timedelta(minutes=5)
 
 NO_CANCEL_ACTIONS: Final[frozenset[str]] = frozenset(
     {"forge.restore", "node.user.import", "node.migrate", "fleet.import", "backup.restore"}
@@ -138,11 +151,24 @@ TEXT: Final[dict[str, str]] = {
 }
 
 
+WINDOWS_OS_NAME = "nt"
+
+
 class AdminJobs:
     """The record, the unit, progress, cancel, pruning and the primary's index of Admin mode jobs."""
 
     _WORKER_GUARD: ClassVar[threading.Lock] = threading.Lock()
     _ACTIVE_WORKERS: ClassVar[set[str]] = set()
+    CLOUD_JOB_ACTION: ClassVar[str] = "cloud.node_job"
+
+    @classmethod
+    def internal_handler(cls, action: object) -> Callable[..., Mapping[str, Any]] | None:
+        """Return the unit worker for a node-internal job action not exposed in the catalogue."""
+        if action != cls.CLOUD_JOB_ACTION:
+            return None
+        from dreamference.remote.cloud_job_consumer import run_unit_job
+
+        return run_unit_job
 
     # -- where things live -----------------------------------------------------------------------
 
@@ -181,6 +207,7 @@ class AdminJobs:
         for folder in (store, directory) if directory != store else (store,):
             folder.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
             folder.chmod(PRIVATE_DIR_MODE)
+            set_windows_acl(folder, private=True)
         return directory
 
     @staticmethod
@@ -190,7 +217,7 @@ class AdminJobs:
         Returns:
             int: A descriptor; a file it creates is 0600 whatever the umask.
         """
-        return os.open(path, flags, PRIVATE_MODE)
+        return os.open(path, flags | getattr(os, "O_BINARY", 0), PRIVATE_MODE)
 
     @classmethod
     def job_dir(cls, job_id: object) -> Path:
@@ -259,14 +286,16 @@ class AdminJobs:
     def user_bus_environment(cls) -> dict[str, str]:
         """Returns: Dict[str, str]: The environment in which `systemctl --user` finds the user's manager."""
         environment = dict(os.environ)
-        runtime = f"/run/user/{os.getuid()}"
-        if not environment.get("XDG_RUNTIME_DIR") and Path(runtime).is_dir():
-            environment["XDG_RUNTIME_DIR"] = runtime
+        getuid = getattr(os, "getuid", None)
+        if callable(getuid):
+            runtime = f"/run/user/{getuid()}"
+            if not environment.get("XDG_RUNTIME_DIR") and Path(runtime).is_dir():
+                environment["XDG_RUNTIME_DIR"] = runtime
         return environment
 
     @classmethod
     def systemctl(cls, arguments: Sequence[str]) -> subprocess.CompletedProcess:
-        """Runs `systemctl --user` with the arguments.
+        """Runs `systemctl --user` with the arguments, or its equivalent on macOS and Windows.
 
         Args:
             arguments: What follows `systemctl --user`.
@@ -274,6 +303,8 @@ class AdminJobs:
         Returns:
             CompletedProcess: Its outcome, text mode.
         """
+        if NativeJobUnits.needed():
+            return NativeJobUnits.control(arguments, cls.jobs_dir())
         return subprocess.run(
             ["systemctl", "--user", *arguments],
             capture_output=True,
@@ -326,7 +357,7 @@ class AdminJobs:
         """
         state = str(cls.jobs_dir())
         for path in (admin_bin, state):
-            if not Path(path).is_absolute() or any(char in path for char in "\n\r%\\ \t"):
+            if not PurePosixPath(path).is_absolute() or any(char in path for char in "\n\r%\\ \t"):
                 raise ValueError(f"cannot write a unit for the path {path!r}")
         template = (Path(__file__).parent / "units" / UNIT_TEMPLATE).read_text()
         return template.replace("{admin}", admin_bin).replace("{state}", state)
@@ -341,6 +372,10 @@ class AdminJobs:
         Returns:
             bool: True when the file was written.
         """
+        if NativeJobUnits.needed():
+            # launchd and Task Scheduler take a definition per job, written when it starts.
+            NativeJobUnits.admin_bin = admin_bin
+            return False
         text = cls.render_unit(admin_bin)
         target = cls.unit_dir() / UNIT_TEMPLATE
         try:
@@ -396,8 +431,8 @@ class AdminJobs:
             return None
 
     @classmethod
-    def _pending_record(cls, store_fd: int, job_id: str) -> dict[str, Any] | None:
-        for name in os.listdir(store_fd):
+    def _pending_record(cls, store_fd: int | Path, job_id: str) -> dict[str, Any] | None:
+        for name in cls._list_dir_at(store_fd):
             match = PRUNE_RECORD.fullmatch(name)
             if match and match[1] == job_id:
                 record = cls._read_record_at(store_fd, name, job_id)
@@ -406,26 +441,103 @@ class AdminJobs:
         return None
 
     @staticmethod
+    def _has_dir_fd() -> bool:
+        return (
+            hasattr(os, "O_DIRECTORY")
+            and hasattr(os, "O_NOFOLLOW")
+            and os.open in os.supports_dir_fd
+            and os.listdir in os.supports_fd
+        )
+
+    @staticmethod
+    def _list_dir_at(directory: int | Path) -> list[str]:
+        return (
+            os.listdir(directory)  # noqa: PTH208
+            if isinstance(directory, int)
+            else os.listdir(str(directory))  # noqa: PTH208
+        )
+
+    @staticmethod
+    def _stat_dir_at(directory: int | Path) -> os.stat_result:
+        return os.fstat(directory) if isinstance(directory, int) else directory.lstat()
+
+    @staticmethod
+    def _stat_child_at(directory: int | Path, name: str) -> os.stat_result:
+        if isinstance(directory, int):
+            return os.stat(name, dir_fd=directory, follow_symlinks=False)
+        return (directory / name).lstat()
+
+    @staticmethod
+    def _unlink_at(directory: int | Path, name: str) -> None:
+        if isinstance(directory, int):
+            os.unlink(name, dir_fd=directory)
+        else:
+            (directory / name).unlink()
+
+    @staticmethod
+    def _rmdir_at(directory: int | Path, name: str) -> None:
+        if isinstance(directory, int):
+            os.rmdir(name, dir_fd=directory)
+        else:
+            (directory / name).rmdir()
+
+    @staticmethod
+    def _rename_at(src_dir: int | Path, src_name: str, dst_dir: int | Path, dst_name: str) -> None:
+        if isinstance(src_dir, int) and isinstance(dst_dir, int):
+            os.rename(src_name, dst_name, src_dir_fd=src_dir, dst_dir_fd=dst_dir)
+        elif isinstance(src_dir, Path) and isinstance(dst_dir, Path):
+            (src_dir / src_name).replace(dst_dir / dst_name)
+
+    @classmethod
+    def _fsync_dir(cls, directory: Path) -> None:
+        if cls._has_dir_fd():
+            with suppress(OSError), cls._directory_fd(directory) as dir_fd:
+                if isinstance(dir_fd, int):
+                    os.fsync(dir_fd)
+
+    @classmethod
     @contextmanager
-    def _directory_fd(path: Path | str, *, dir_fd: int | None = None) -> Iterator[int]:
-        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    def _directory_fd(
+        cls, path: Path | str, *, dir_fd: int | Path | None = None
+    ) -> Iterator[int | Path]:
+        if cls._has_dir_fd() and not isinstance(dir_fd, Path):
+            descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            try:
+                yield descriptor
+            finally:
+                os.close(descriptor)
+            return
+        target = (dir_fd / path) if isinstance(dir_fd, Path) else Path(path)
+        if target.is_symlink():
+            raise OSError("refusing symlinked job store path")
+        if not stat.S_ISDIR(target.lstat().st_mode):
+            raise NotADirectoryError(str(target))
+        yield target
+
+    @staticmethod
+    def _read_json_fd(directory: int, name: str) -> object:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(name, flags, dir_fd=directory)
         try:
-            yield descriptor
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return None
+            with os.fdopen(descriptor, closefd=False) as handle:
+                return json.load(handle)
         finally:
             os.close(descriptor)
 
-    @staticmethod
-    def _read_record_at(directory: int, name: str, job_id: str) -> dict[str, Any] | None:
+    @classmethod
+    def _read_record_at(
+        cls, directory: int | Path, name: str, job_id: str
+    ) -> dict[str, Any] | None:
         try:
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            descriptor = os.open(name, flags, dir_fd=directory)
-            try:
-                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            if isinstance(directory, int):
+                record = cls._read_json_fd(directory, name)
+            else:
+                target = directory / name
+                if target.is_symlink() or not stat.S_ISREG(target.lstat().st_mode):
                     return None
-                with os.fdopen(descriptor, closefd=False) as handle:
-                    record = json.load(handle)
-            finally:
-                os.close(descriptor)
+                record = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return record if isinstance(record, dict) and record.get("id") == job_id else None
@@ -446,9 +558,7 @@ class AdminJobs:
             os.fsync(handle.fileno())
         staging.chmod(PRIVATE_MODE)
         staging.replace(directory / RECORD_FILE)
-        if hasattr(os, "O_DIRECTORY"):
-            with cls._directory_fd(directory) as dir_fd:
-                os.fsync(dir_fd)
+        cls._fsync_dir(directory)
 
     @classmethod
     def update(
@@ -497,22 +607,22 @@ class AdminJobs:
         return f".prune-{job_id}-{identity.st_dev}-{identity.st_ino}"
 
     @classmethod
-    def _job_at(cls, store_fd: int, job_id: str) -> tuple[dict[str, Any], str] | None:
+    def _job_at(cls, store_fd: int | Path, job_id: str) -> tuple[dict[str, Any], str] | None:
         try:
             with cls._directory_fd(job_id, dir_fd=store_fd) as job_fd:
                 record = cls._read_record_at(job_fd, RECORD_FILE, job_id)
                 if record:
-                    return record, cls._prune_name(job_id, os.fstat(job_fd))
+                    return record, cls._prune_name(job_id, cls._stat_dir_at(job_fd))
         except OSError:
             return None
         return None
 
     @classmethod
-    def _history_at(cls, store_fd: int) -> tuple[list[tuple[dict[str, Any], str]], set[str]]:
+    def _history_at(cls, store_fd: int | Path) -> tuple[list[tuple[dict[str, Any], str]], set[str]]:
         """Return the sorted history and each job's inode-bound prune record name."""
         records: dict[str, tuple[dict[str, Any], str]] = {}
         pending: dict[str, tuple[dict[str, Any], str]] = {}
-        for name in os.listdir(store_fd):
+        for name in cls._list_dir_at(store_fd):
             match = PRUNE_RECORD.fullmatch(name)
             if match:
                 record = cls._read_record_at(store_fd, name, match[1])
@@ -789,7 +899,7 @@ class AdminJobs:
             cls._directory_fd(cls.jobs_dir()) as store_fd,
             cls._directory_fd(job_id, dir_fd=store_fd) as job_fd,
         ):
-            os.unlink(SECRETS_FILE, dir_fd=job_fd)
+            cls._unlink_at(job_fd, SECRETS_FILE)
 
     @classmethod
     def forget_secrets(cls, job_id: str) -> dict[str, Any]:
@@ -817,10 +927,11 @@ class AdminJobs:
         """Serializes start claims and retains durable receipts across history pruning.
 
         One row binds a caller's request (the digest of the user and the run nonce) to the job
-        it started, for ten minutes: the primary's own jobs and member bindings on the primary,
+        it started, for a day: the primary's own jobs and member bindings on the primary,
         and the jobs a member started for a signed request on the member. On the primary a
         second table reserves a request's destination (node and action) before a member hop,
         so a retry whose first outcome is unknown can only go where the first attempt went.
+        A receipt of a job started here also keeps a keyed digest of its inputs (`intent`).
         """
         directory = cls.private_dir(cls.jobs_dir())
         path = directory / ".requests.sqlite"
@@ -834,12 +945,85 @@ class AdminJobs:
                 "CREATE TABLE IF NOT EXISTS start_reservations "
                 "(request TEXT PRIMARY KEY, node TEXT, action TEXT, expires INTEGER)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS inline_receipts "
+                "(request TEXT PRIMARY KEY, intent TEXT, answer TEXT, expires INTEGER)"
+            )
             db.execute("BEGIN IMMEDIATE")
+            columns = [row[1] for row in db.execute("PRAGMA table_info(start_receipts)")]
+            if INTENT_COLUMN not in columns:
+                db.execute("ALTER TABLE start_receipts ADD COLUMN intent TEXT")
+            columns = [row[1] for row in db.execute("PRAGMA table_info(start_reservations)")]
+            if INTENT_COLUMN not in columns:
+                db.execute("ALTER TABLE start_reservations ADD COLUMN intent TEXT")
             now = int(cls.now().timestamp())
             db.execute("DELETE FROM start_receipts WHERE expires <= ?", (now,))
             db.execute("DELETE FROM start_reservations WHERE expires <= ?", (now,))
+            db.execute("DELETE FROM inline_receipts WHERE expires <= ?", (now,))
             yield db
             db.commit()
+
+    @classmethod
+    def _intent_key(cls) -> bytes:
+        """The node's receipt key, created once: a whole file is linked into place or nothing."""
+        directory = cls.private_dir(cls.jobs_dir())
+        path = directory / ".intent.key"
+        if not path.exists():
+            fresh = directory / f".intent.key.{secrets.token_hex(8)}"
+            with os.fdopen(
+                cls.private_open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "wb"
+            ) as out:
+                out.write(secrets.token_bytes(INTENT_KEY_BYTES))
+            with suppress(FileExistsError):
+                os.link(fresh, path)
+            fresh.unlink()
+        with os.fdopen(cls.private_open(path, os.O_RDONLY), "rb") as stream:
+            key = stream.read()
+        if len(key) != INTENT_KEY_BYTES:
+            raise ValueError("unreadable receipt key")
+        return key
+
+    @classmethod
+    def intent(cls, action: str, inputs: Mapping[str, Any]) -> str:
+        """A digest of what a request asks for, keyed by a node-private key.
+
+        Inputs may hold passwords and tokens, so a plain digest would let a reader of the
+        store guess the short ones.
+        """
+        key = cls._intent_key()
+        section = catalogue.load_catalogue()["actions"]
+        asked = [action, cls._canonical(section, action, inputs)]
+        text = json.dumps(asked, sort_keys=True, separators=(",", ":"))
+        return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
+
+    @classmethod
+    def _canonical(
+        cls, actions: Mapping[str, Any], action: str, inputs: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """The inputs with every omitted boolean as false, as Web compares them in memory."""
+        result = dict(inputs)
+        for name, kind in actions.get(action, {}).get("inputs", {}).items():
+            if kind == BOOL_KIND:
+                result.setdefault(name, False)
+        inner, nested = result.get("action"), result.get("inputs")
+        if isinstance(inner, str) and inner in actions and isinstance(nested, Mapping):
+            result["inputs"] = cls._canonical(actions, inner, nested)
+        return result
+
+    @staticmethod
+    def same_intent(db: sqlite3.Connection, key: str, intent: str) -> bool:
+        """Whether a request's receipt, or its reservation, was for these inputs.
+
+        One without a digest (from an earlier version, or a repair that knew no inputs) passes.
+        """
+        row = (
+            db.execute("SELECT intent FROM start_receipts WHERE request = ?", (key,)).fetchone()
+            or db.execute(
+                "SELECT intent FROM start_reservations WHERE request = ?", (key,)
+            ).fetchone()
+            or db.execute("SELECT intent FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        )
+        return row is None or row[0] is None or hmac.compare_digest(row[0], intent)
 
     @staticmethod
     def receipt(db: sqlite3.Connection, key: str) -> dict[str, str] | None:
@@ -856,6 +1040,46 @@ class AdminJobs:
             "SELECT node, action FROM start_reservations WHERE request = ?", (key,)
         ).fetchone()
         return None if row is None else {"node": row[0], "action": row[1]}
+
+    @classmethod
+    def claim_inline(
+        cls, db: sqlite3.Connection, key: str, intent: str
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Claims a request key for one inline run.
+
+        Returns:
+            Whether this caller is the first, and for a later one the answer kept, if any.
+        """
+        row = db.execute("SELECT answer FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        if row is not None:
+            return False, None if row[0] is None else json.loads(row[0])
+        expires = int((cls.now() + RECEIPT_LIFE).timestamp())
+        db.execute("INSERT INTO inline_receipts VALUES (?, ?, NULL, ?)", (key, intent, expires))
+        return True, None
+
+    @staticmethod
+    def has_inline_claim(db: sqlite3.Connection, key: str) -> bool:
+        """Whether an inline change has used this request key."""
+        row = db.execute("SELECT 1 FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        return row is not None
+
+    @staticmethod
+    def kept_inline(db: sqlite3.Connection, key: str) -> dict[str, Any] | None:
+        """The answer kept for an inline run's key, or None."""
+        row = db.execute("SELECT answer FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        return None if row is None or row[0] is None else json.loads(row[0])
+
+    @staticmethod
+    def settle_inline(db: sqlite3.Connection, key: str, answer: Mapping[str, Any] | None) -> None:
+        """Keeps an inline run's answer, or drops the claim of one that did not run (None).
+
+        Once-only values and the log are never stored.
+        """
+        if answer is None:
+            db.execute("DELETE FROM inline_receipts WHERE request = ?", (key,))
+            return
+        kept = json.dumps({**answer, "once": {}, "log": []})
+        db.execute("UPDATE inline_receipts SET answer = ? WHERE request = ?", (kept, key))
 
     @classmethod
     def has_job_claim(cls, db: sqlite3.Connection, key: str) -> bool:
@@ -895,7 +1119,12 @@ class AdminJobs:
 
     @classmethod
     def reserve(
-        cls, db: sqlite3.Connection, key: str, node: str, action: str
+        cls,
+        db: sqlite3.Connection,
+        key: str,
+        node: str,
+        action: str,
+        intent: str | None = None,
     ) -> dict[str, str] | None:
         """Commits a request's destination before it is sent anywhere, unless it has one.
 
@@ -908,15 +1137,22 @@ class AdminJobs:
         found = cls.check_request(db, key, node, action)
         if found is None and cls.reservation(db, key) is None:
             db.execute(
-                "INSERT INTO start_reservations VALUES (?, ?, ?, ?)",
-                (key, node, action, int((cls.now() + RESERVATION_LIFE).timestamp())),
+                "INSERT INTO start_reservations (request, node, action, expires, intent) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (key, node, action, int((cls.now() + RESERVATION_LIFE).timestamp()), intent),
             )
             db.commit()
         return found
 
     @classmethod
-    def bind_receipt(cls, db: sqlite3.Connection, key: str, record: Mapping[str, Any]) -> None:
-        """Commits a request's receipt for a job (before its unit starts), ten minutes long.
+    def bind_receipt(
+        cls,
+        db: sqlite3.Connection,
+        key: str,
+        record: Mapping[str, Any],
+        intent: str | None = None,
+    ) -> None:
+        """Commits a request's receipt for a job (before its unit starts), a day long.
 
         The receipt replaces the request's reservation in the same commit.
 
@@ -927,9 +1163,15 @@ class AdminJobs:
         bound = (str(record["node"]), str(record["id"]), str(record["action"]))
         if cls.check_request(db, key, bound[0], bound[2], bound[1]) is not None:
             return
+        if intent is None:  # a member start: the digest was taken when it was reserved
+            row = db.execute(
+                "SELECT intent FROM start_reservations WHERE request = ?", (key,)
+            ).fetchone()
+            intent = None if row is None else row[0]
         db.execute(
-            "INSERT INTO start_receipts VALUES (?, ?, ?, ?, ?)",
-            (key, *bound, int((cls.now() + RECEIPT_LIFE).timestamp())),
+            "INSERT INTO start_receipts (request, node, job, action, expires, intent) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (key, *bound, int((cls.now() + RECEIPT_LIFE).timestamp()), intent),
         )
         db.execute("DELETE FROM start_reservations WHERE request = ?", (key,))
         db.commit()
@@ -1068,7 +1310,9 @@ class AdminJobs:
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
         path = cls.job_dir(job_id) / LOG_FILE
         with cls.locked(job_id):
-            with os.fdopen(cls.private_open(path, flags), "a", encoding="utf-8") as handle:
+            with os.fdopen(
+                cls.private_open(path, flags), "a", encoding="utf-8", newline="\n"
+            ) as handle:
                 handle.write(payload)
             cls._cap_log_unlocked(path, LOG_CAP_BYTES)
 
@@ -1240,24 +1484,52 @@ class AdminJobs:
         cls, read_fds: Sequence[int], job_id: str, hidden: Mapping[str, Any]
     ) -> None:
         """Drains captured unit stdout and stderr pipes into the serialized job log."""
+        if os.name == WINDOWS_OS_NAME and len(read_fds) > 1:
+            # Windows selects only on sockets (whatever manager the job is told it has):
+            # one thread per pipe, each blocking on its read.
+            readers = [
+                Thread(target=cls._drain_unit_output, args=((fd,), job_id, hidden), daemon=True)
+                for fd in read_fds
+            ]
+            for reader in readers:
+                reader.start()
+            for reader in readers:
+                reader.join()
+            return
         compiled = cls._compile_needles(hidden)
-        incremental_utf8 = codecs.getincrementaldecoder("utf-8")
         selector = selectors.DefaultSelector()
         try:
             for read_fd in read_fds:
                 selector.register(
                     read_fd,
                     selectors.EVENT_READ,
-                    {"decoder": incremental_utf8("replace"), "scrubbed": "", "raw": ""},
+                    {"decoder": cls._unit_output_decoder(), "scrubbed": "", "raw": ""},
                 )
             while selector.get_map():
-                for key, _ in selector.select():
+                for key, _ in cls._ready(selector):
                     cls._drain_ready_key(selector, key, job_id, hidden, compiled)
         finally:
             for key in list(selector.get_map().values()):
                 with suppress(OSError):
                     os.close(int(key.fd))
             selector.close()
+
+    @staticmethod
+    def _unit_output_decoder() -> codecs.IncrementalDecoder:
+        """Returns: a UTF-8 decoder for unit output; on Windows it folds the CRLF a text-mode child writes."""
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        if os.name == WINDOWS_OS_NAME:
+            return cast(
+                codecs.IncrementalDecoder, IncrementalNewlineDecoder(decoder, translate=True)
+            )
+        return decoder
+
+    @staticmethod
+    def _ready(selector: selectors.BaseSelector) -> list[tuple[selectors.SelectorKey, int]]:
+        """Returns: the pipes to read now; on Windows the thread's one pipe, whose read blocks."""
+        if os.name == WINDOWS_OS_NAME:
+            return [(key, selectors.EVENT_READ) for key in list(selector.get_map().values())]
+        return selector.select()
 
     @staticmethod
     def _redirect_standard_fds(mapping: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -1290,7 +1562,7 @@ class AdminJobs:
         """Wraps `write_fd` in a write-through UTF-8 text stream that owns the descriptor."""
         stream = cast(
             TextIOWrapper,
-            os.fdopen(write_fd, "w", encoding="utf-8", errors="replace", buffering=1),
+            os.fdopen(write_fd, "w", encoding="utf-8", errors="replace", buffering=1, newline="\n"),
         )
         stream.reconfigure(write_through=True)
         return stream
@@ -1414,7 +1686,8 @@ class AdminJobs:
         lock_path = directory / WORKER_LOCK_FILE
         key = str(lock_path.resolve())
         descriptor = cls.private_open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-        with suppress(OSError):
+        # Windows has no `fchmod` (Python before 3.13): the job folder's ACL keeps it private.
+        with suppress(OSError, AttributeError):
             os.fchmod(descriptor, PRIVATE_MODE)
         with os.fdopen(descriptor, "a") as handle:
             try:
@@ -1509,6 +1782,8 @@ class AdminJobs:
         Returns:
             int: 0 when the job is done, 1 otherwise.
         """
+        NativeJobUnits.limit_run_time()
+        NativeJobUnits.contain_children()
         with cls.worker_lock(job_id) as held:
             if not held:
                 return 1
@@ -1736,8 +2011,7 @@ class AdminJobs:
         try:
             with cls._directory_fd(cls.jobs_dir()) as store_fd:
                 history, _ = cls._history_at(store_fd)
-                # A directory descriptor (no path race with pruning): Path cannot list one.
-                names = os.listdir(store_fd)  # noqa: PTH208
+                names = cls._list_dir_at(store_fd)
                 folders = [name for name in names if JOB_ID.fullmatch(name)]
         except FileNotFoundError:
             return None
@@ -1751,6 +2025,37 @@ class AdminJobs:
             if cls.holds_node(record) and changing(record):
                 return record
         return None
+
+    @classmethod
+    def _present_log_tail(cls, job_id: str) -> list[str]:
+        """Reads at most the last 200 lines / 64 KiB of `log.txt`, clipping overlong lines."""
+        path = cls.job_dir(job_id) / LOG_FILE
+        try:
+            with path.open("rb") as handle:
+                size = handle.seek(0, os.SEEK_END)
+                if size <= 0:
+                    return []
+                start = max(0, size - PRESENT_LOG_TAIL_BYTES)
+                handle.seek(start)
+                data = handle.read(PRESENT_LOG_TAIL_BYTES)
+        except OSError:
+            return []
+        if start > 0:
+            newline = data.find(b"\n")
+            if newline != -1 and newline + 1 < len(data):
+                data = data[newline + 1 :]
+        raw_lines = data.decode("utf-8", "replace").splitlines()[-PRESENT_LOG_TAIL:]
+        kept_rev: list[str] = []
+        used_bytes = 0
+        for line in reversed(raw_lines):
+            clipped = line[:PRESENT_LOG_LINE_CHARS]
+            cost = len(clipped.encode("utf-8", "replace")) + 1
+            if kept_rev and used_bytes + cost > PRESENT_LOG_TAIL_BYTES:
+                break
+            kept_rev.append(clipped)
+            used_bytes += cost
+        kept_rev.reverse()
+        return kept_rev
 
     @staticmethod
     def present(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -1771,6 +2076,12 @@ class AdminJobs:
             shown["result"] = cleaned_result
         if shown.get("state") == STATE_CANCELLED and AdminJobs.holds_node(record):
             shown["state"] = STATE_RUNNING
+        job_id = shown.get("id")
+        if LOG_FIELD not in shown and isinstance(job_id, str) and JOB_ID.fullmatch(job_id):
+            with suppress(OSError, ValueError):
+                tail = AdminJobs._present_log_tail(job_id)
+                if tail:
+                    shown[LOG_FIELD] = tail
         return shown
 
     @classmethod
@@ -1999,7 +2310,10 @@ class AdminJobs:
 
     @classmethod
     def prune(cls) -> list[str]:
-        """Removes the ended jobs the history no longer keeps, with their logs.
+        """Removes the ended jobs the history no longer keeps, with their logs and units.
+
+        On launchd and Windows an ended job's service or task is removed first; a job whose
+        unit is not known to be gone keeps its folder until a later prune.
 
         Returns:
             List[str]: The ids removed.
@@ -2014,33 +2328,35 @@ class AdminJobs:
                     for record, name in history
                     if record["id"] in to_remove
                     and not cls.holds_node(record)
+                    # The unit goes before its folder: the definition names what to remove.
+                    and NativeJobUnits.release(record["id"], cls.jobs_dir())
                     and cls._prune_job(store_fd, name, record)
                 ]
         except OSError:
             return []
 
     @classmethod
-    def _prune_job(cls, store_fd: int, pending: str, record: Mapping[str, Any]) -> bool:
+    def _prune_job(cls, store_fd: int | Path, pending: str, record: Mapping[str, Any]) -> bool:
         job_id = record["id"]
         try:
             try:
-                os.stat(job_id, dir_fd=store_fd, follow_symlinks=False)
+                cls._stat_child_at(store_fd, job_id)
             except FileNotFoundError:
                 # A previous prune may have removed the directory before dropping its record.
                 with suppress(FileNotFoundError):
-                    os.unlink(pending, dir_fd=store_fd)
+                    cls._unlink_at(store_fd, pending)
                 return False
             with cls._directory_fd(job_id, dir_fd=store_fd) as job_fd:
-                if cls._prune_name(job_id, os.fstat(job_fd)) != pending:
+                if cls._prune_name(job_id, cls._stat_dir_at(job_fd)) != pending:
                     return False
                 if not cls._stage_prune_at(store_fd, job_fd, pending, record):
                     return False
-                current = os.stat(job_id, dir_fd=store_fd, follow_symlinks=False)
+                current = cls._stat_child_at(store_fd, job_id)
                 if cls._prune_name(job_id, current) != pending:
                     return False
-                os.rmdir(job_id, dir_fd=store_fd)
+                cls._rmdir_at(store_fd, job_id)
             with suppress(FileNotFoundError):
-                os.unlink(pending, dir_fd=store_fd)
+                cls._unlink_at(store_fd, pending)
         except OSError:
             # A stray directory, replacement or concurrent cleanup can prevent removal.
             return False
@@ -2048,9 +2364,13 @@ class AdminJobs:
 
     @classmethod
     def _stage_prune_at(
-        cls, store_fd: int, job_fd: int, pending: str, record: Mapping[str, Any]
+        cls,
+        store_fd: int | Path,
+        job_fd: int | Path,
+        pending: str,
+        record: Mapping[str, Any],
     ) -> bool:
-        children = os.listdir(job_fd)
+        children = cls._list_dir_at(job_fd)
         recorded = RECORD_FILE in children
         directory, name = (job_fd, RECORD_FILE) if recorded else (store_fd, pending)
         if cls._read_record_at(directory, name, record["id"]) != record:
@@ -2058,11 +2378,11 @@ class AdminJobs:
         for child in children:
             if child != RECORD_FILE:
                 with suppress(FileNotFoundError):
-                    os.unlink(child, dir_fd=job_fd)
+                    cls._unlink_at(job_fd, child)
         # Move the existing record before rmdir. A failure leaves it readable through
         # the store without rewriting through the job's name.
         if recorded:
-            os.rename(RECORD_FILE, pending, src_dir_fd=job_fd, dst_dir_fd=store_fd)
+            cls._rename_at(job_fd, RECORD_FILE, store_fd, pending)
         return True
 
     # -- the primary's index ---------------------------------------------------------------------
@@ -2074,6 +2394,7 @@ class AdminJobs:
         path = cls.index_path(home)
         path.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
         path.parent.chmod(PRIVATE_DIR_MODE)
+        set_windows_acl(path.parent, private=True)
         lock = cls.private_open(
             path.with_name(f".{INDEX_FILE}.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND
         )
@@ -2112,8 +2433,7 @@ class AdminJobs:
             os.fsync(out.fileno())
         staging.chmod(PRIVATE_MODE)
         staging.replace(path)
-        with cls._directory_fd(path.parent) as directory:
-            os.fsync(directory)
+        cls._fsync_dir(path.parent)
 
     @classmethod
     def check_index(cls, entries: Sequence[Mapping[str, Any]]) -> None:

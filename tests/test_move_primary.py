@@ -45,11 +45,19 @@ GROUP = (OLD, NEW, MEMBER, OTHER)
 def at(home: Path) -> Iterator[None]:
     """Runs the block as the node whose home is `home`."""
     before = os.environ["HOME"]
+    before_profile = os.environ.get("USERPROFILE")
     os.environ["HOME"] = str(home)
+    if os.name == "nt":
+        os.environ["USERPROFILE"] = str(home)
     try:
         yield
     finally:
         os.environ["HOME"] = before
+        if os.name == "nt":
+            if before_profile is None:
+                os.environ.pop("USERPROFILE", None)
+            else:
+                os.environ["USERPROFILE"] = before_profile
 
 
 @pytest.fixture(scope="module")
@@ -125,7 +133,7 @@ class FakeGroup:
         if node == MEMBER:
             MovePrimary.write(paths["accounts"], b"SQLite format 3\x00member", 0o600)
         if node != OTHER:
-            (home / "helper").write_text("")
+            (home / "helper").write_text("", encoding="utf-8")
 
     def public(self, node: str) -> str:
         """The node's JWT public key, PEM."""
@@ -139,7 +147,7 @@ class FakeGroup:
     def ticket_public(self, node: str) -> str:
         """The node's `admin-ticket` public key, or empty."""
         path = self.homes[node] / ".local/share/dreamference/accounts/admin-ticket.pub"
-        return path.read_text().strip() if path.exists() else ""
+        return path.read_text(encoding="utf-8").strip() if path.exists() else ""
 
     def accepts(self, signer: str, node: str) -> bool:
         """Whether `node`'s real hop check takes an envelope signed by `signer`."""
@@ -314,7 +322,7 @@ def test_a_member_hop_verifies_against_the_key_the_move_wrote(group):
     assert not group.accepts(OLD, MEMBER)
     assert not group.accepts(OLD, NEW), "the sealed new primary still takes the old one's envelope"
     pem = group.homes[MEMBER] / ".config/dreamference/primary-jwt.pub.pem"
-    assert pem.stat().st_mode & 0o777 == 0o644
+    assert pem.is_file() if os.name == "nt" else pem.stat().st_mode & 0o777 == 0o644
 
 
 def primaries(run: FakeGroup) -> list[str]:
@@ -475,12 +483,12 @@ def test_the_old_primarys_open_accounts_store_keeps_its_writes_through_a_roll_ba
     path = group.homes[OLD] / ".local/share/dreamference/accounts/accounts.db"
     path.unlink()
     store = AccountsStore(path, primary_name="old", audit_sink=lambda _line: None)
-    store.create_user("admin", "")
+    store.create_user("admin", "a-long-test-pass-1")
     real = group.execute
 
     def failing(signer: str, node: str, action: str, inputs: dict) -> dict:
         if action == mp.FOLLOW and node == OLD and inputs.get("primaryId") == NEW:
-            store.create_user("during", "")
+            store.create_user("during", "a-long-test-pass-1")
         if action == mp.SEAL:
             raise ConnectionError(node)
         return real(signer, node, action, inputs)
@@ -492,7 +500,7 @@ def test_the_old_primarys_open_accounts_store_keeps_its_writes_through_a_roll_ba
     assert answer["primary"] == OLD
     assert "rolled back" in answer["summary"], answer["summary"]
     assert answer["manual"] == []
-    store.create_user("after", "")
+    store.create_user("after", "a-long-test-pass-1")
     assert users_in(path) == ["admin", "after", "during"]
     assert all("accounts" not in p.name for p in group.homes[OLD].joinpath(mp.STATE_DIR).rglob("*"))
 
@@ -624,6 +632,7 @@ def test_a_node_left_un_rolled_back_keeps_its_copies(group):
 def test_snapshot_copies_only_the_named_files(tmp_path, monkeypatch):
     """Review finding 1: a node keeps (and so puts back) only the files the move changes there."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     move = {"move": "ab" * 8}
     assert not MovePrimary.node_step(mp.SNAPSHOT, move)["ok"]
     assert not MovePrimary.node_step(mp.SNAPSHOT, {**move, "files": ["passwd"]})["ok"]
@@ -847,7 +856,7 @@ def test_the_relay_signs_only_a_node_step_while_its_move_is_open(group, monkeypa
         from dreamference.node.node_identity import NodeIdentity
 
         NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
-        NodeIdentity.path().write_text("00000000-0000-4000-8000-000000000001\n")
+        NodeIdentity.path().write_text("00000000-0000-4000-8000-000000000001\n", encoding="utf-8")
         assert MovePrimary.node_step(mp.RELAY, good)["summary"] == mp.TEXT["relay_closed"]
         (Path.home() / mp.STATE_DIR / move).mkdir(parents=True)
         assert MovePrimary.node_step(mp.RELAY, good)["summary"] == mp.TEXT["relay_closed"]
@@ -916,7 +925,7 @@ def set_up_bridges(*names: str) -> None:
     for name in names:
         unit = MovePrimary.unit_path(mp.BRIDGE_UNITS[name])
         unit.parent.mkdir(parents=True, exist_ok=True)
-        unit.write_text("[Unit]\n")
+        unit.write_text("[Unit]\n", encoding="utf-8")
 
 
 @pytest.fixture
@@ -933,6 +942,7 @@ def test_only_the_chat_bridge_moves_with_its_own_stop_and_start():
 
 def test_the_bridges_stop_under_the_move_and_start_again(tmp_path, monkeypatch, two_bridges):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows resolves `~` from this
     MovePrimary.wire_here()
     chat, matrix = two_bridges
     units = Units(monkeypatch, {chat, matrix})

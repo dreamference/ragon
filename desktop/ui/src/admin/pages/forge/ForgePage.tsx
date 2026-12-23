@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
+import { askAnchor } from "../../ask/anchors";
 import { openWebLink } from "../../../bridge";
+import { copyText } from "../../../clipboard";
 import { ActionForm } from "../../ActionForm";
 import { en } from "../../english";
 import type { AdminTransport, NodeInfo, Session } from "../../transport";
 import { forgeText as text } from "./english";
 import {
+  fixed,
   formatBytes,
   formatEpochUtc,
   loadForge,
@@ -63,6 +66,17 @@ function BackupSection({ backup }: { backup: ForgeBackupState | null }) {
   </>;
 }
 
+/** The forge address folded away under the link, with its own Copy and an announced result. */
+export function ForgeAddress({ url, copy = copyText }: { url: string; copy?(value: string): Promise<boolean> }) {
+  const [copied, setCopied] = useState<boolean>();
+  return <details className="admin-forge-address">
+    <summary>{text.forgeAddress}</summary>
+    <code>{url}</code>{" "}
+    <button type="button" data-admin-control="forge-copy-address" onClick={() => void copy(url).then(setCopied, () => setCopied(false))}>{text.copyAddress}</button>
+    <p role="status">{copied === undefined ? "" : copied ? text.addressCopied : text.copyFailed}</p>
+  </details>;
+}
+
 export function ForgeCardView({ node, status, storage, onOpenLink }: {
   node: string;
   status: ForgeStatus | null;
@@ -72,10 +86,10 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
   const backup = storage?.backup ?? status?.backup ?? null;
   const link = status?.link ?? { url: null, refusal: "unavailable" as const };
   return <section className="admin-forge" aria-label={text.title}>
-    <h2>{text.title} · {node}</h2>
+    <h2>{text.status}</h2>
     <dl>
-      <dt>{text.status}</dt><dd>{statusLine(status)}</dd>
-      <dt>{text.role}</dt><dd>{roleLine(status)}</dd>
+      <dt>{text.status}</dt><dd {...askAnchor("forge", "fact.forge.service-state")}>{statusLine(status)}</dd>
+      <dt>{text.role}</dt><dd {...askAnchor("forge", "fact.forge.role")}>{roleLine(status)}</dd>
       <dt>{text.repositories}</dt>
       <dd>
         {!status
@@ -91,7 +105,7 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
                       const tags = [repo.private ? text.repositoryPrivate : text.repositoryShared];
                       if (repo.archived) tags.push(text.repositoryArchived);
                       if (repo.mirror) tags.push(text.repositoryMirror);
-                      return `${repo.name} (${tags.join(", ")})`;
+                      return text.repositoryTags(repo.name, tags.join(", "));
                     })
                     .join("; ")}
       </dd>
@@ -103,26 +117,26 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
     <p>{text.repositoryNote}</p>
 
     <h3>{text.adminPages}</h3>
-    {link.url ? <p>
-      <a href={link.url} target="_blank" rel="noopener noreferrer" onClick={event => {
+    {link.url ? <>
+      <p><a href={link.url} target="_blank" rel="noopener noreferrer" data-admin-control="forge-open-admin" onClick={event => {
         if (!onOpenLink) return;
         event.preventDefault();
         onOpenLink(link.url!);
-      }}>{text.openForge(node)}</a>{" "}
-      <code>{link.url}</code>
-    </p> : <p role="status">{link.refusal === "unauthorized" ? text.linkUnauthorized : text.linkUnavailable}</p>}
+      }}>{text.openForge(node)} <span className="admin-help">{text.newTab}</span></a></p>
+      <ForgeAddress key={link.url} url={link.url} />
+    </> : <p role="status">{link.refusal === "unauthorized" ? text.linkUnauthorized : text.linkUnavailable}</p>}
 
     <h3>{text.storage}</h3>
     {storage ? <>
       <dl>
         <dt>{text.storageTotal}</dt>
-        <dd>{formatBytes(storage.usage.total)} ({text.storageBudget(storage.budgetGb.toFixed(0))})</dd>
+        <dd>{formatBytes(storage.usage.total)} ({text.storageBudget(fixed(storage.budgetGb, 0))})</dd>
         <dt>{text.storageRepositories}</dt><dd>{formatBytes(storage.usage.repositories)}</dd>
         <dt>{text.storageLogs}</dt><dd>{formatBytes(storage.usage.logs_artefacts)}</dd>
         <dt>{text.storageDumps}</dt><dd>{formatBytes(storage.usage.dumps)}</dd>
         <dt>{text.storageOther}</dt><dd>{formatBytes(storage.usage.other)}</dd>
         <dt>{text.storageFree}</dt>
-        <dd>{storage.freeGb !== null ? text.storageFreeGb(storage.freeGb.toFixed(1)) : text.unavailable}</dd>
+        <dd>{storage.freeGb !== null ? text.storageFreeGb(fixed(storage.freeGb, 1)) : text.unavailable}</dd>
       </dl>
       {storage.warnings.map(warning => <p key={warning} role="status">{warning}</p>)}
     </> : <p>{text.storageUnavailable}</p>}
@@ -171,7 +185,7 @@ export function ForgePage({ node, session, transport, openJob }: {
   if (snapshot?.greyedReason) {
     return <>
       <section className="admin-forge" aria-label={text.title}>
-        <h2>{text.title} · {node.name}</h2>
+        <h2>{text.status}</h2>
         <p role="status">{snapshot.greyedReason}</p>
         <h3>{text.adminPages}</h3>
         <p role="status">{text.linkUnavailable}</p>

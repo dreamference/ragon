@@ -1,4 +1,5 @@
 import { needsStepUp, type AdminTransport } from "../../transport";
+import { energyText } from "./text";
 
 export const periods = ["24h", "7d", "30d"] as const;
 export type Period = (typeof periods)[number];
@@ -12,7 +13,10 @@ export interface EnergyReadings {
 }
 export interface EnergyView {
   telemetry: EnergyReadings | null;
+  telemetryUnavailable?: true;
   quietHours: QuietHours | null;
+  unavailableReason?: string | null;
+  quietHoursUnavailable?: boolean;
 }
 
 const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -35,6 +39,19 @@ function energyDay(value: unknown): DayEnergy {
   return { day, wh: number(row?.estimated_wh) };
 }
 
+function resolveUnavailableReason(code: unknown): string {
+  switch (code) {
+    case "node_unreachable":
+      return energyText.nodeUnreachable;
+    case "node_unpaired":
+      return energyText.nodeUnpaired;
+    case "unsupported":
+      return energyText.telemetryUnsupported;
+    default:
+      return energyText.telemetryUnavailable;
+  }
+}
+
 export function parseEnergy(fields: Record<string, unknown> | undefined): EnergyView {
   if (!fields) throw new Error("report");
   const span = fields.quiet_hours as Partial<QuietHours> | null;
@@ -44,12 +61,23 @@ export function parseEnergy(fields: Record<string, unknown> | undefined): Energy
         !validQuietHours(span.from, span.to)) throw new Error("quiet hours");
     quietHours = { from: span.from, to: span.to };
   }
-  return { telemetry: parseTelemetry(fields), quietHours };
+  const telemetry = parseTelemetry(fields);
+  const explicitUnavailable =
+    fields.telemetry_unavailable === true || typeof fields.telemetry_reason_code === "string";
+  const unavailableReason = explicitUnavailable
+    ? resolveUnavailableReason(fields.telemetry_reason_code)
+    : null;
+  const quietHoursUnavailable = fields.quiet_hours_unavailable === true;
+  return {
+    telemetry,
+    quietHours,
+    ...(explicitUnavailable ? { telemetryUnavailable: true as const } : {}),
+    ...(unavailableReason ? { unavailableReason, quietHoursUnavailable } : {}),
+  };
 }
 
 function parseTelemetry(fields: Record<string, unknown>): EnergyReadings | null {
-  if (fields.telemetry_unavailable === true ||
-      !Array.isArray(fields.series) || !Array.isArray(fields.energy_per_day)) return null;
+  if (!Array.isArray(fields.series) || !Array.isArray(fields.energy_per_day)) return null;
   try {
     return {
       readings: fields.series.map(reading),
@@ -64,7 +92,16 @@ function parseTelemetry(fields: Record<string, unknown>): EnergyReadings | null 
 export async function loadEnergy(transport: AdminTransport, node: string, period: Period): Promise<EnergyView> {
   if (!periods.includes(period)) throw new Error("period");
   const answer = await transport.run({ node, action: "energy.show", inputs: { node, period } });
-  if (needsStepUp(answer) || answer.ok === false) throw new Error("energy.show");
+  if (needsStepUp(answer)) throw new Error("energy.show");
+  if (answer.greyed) {
+    return {
+      telemetry: null,
+      quietHours: null,
+      unavailableReason: energyText.telemetryUnsupported,
+      quietHoursUnavailable: true,
+    };
+  }
+  if (answer.ok === false) throw new Error("energy.show");
   return parseEnergy(answer.fields);
 }
 
@@ -72,6 +109,6 @@ export async function saveQuietHours(transport: AdminTransport, node: string, sp
   if (span && !validQuietHours(span.from, span.to)) throw new Error("time");
   const { from, to } = span ?? { from: "00:00", to: "00:00" };
   const answer = await transport.run({ node, action: "quiet-hours.set", inputs: { node, from, to } });
-  if (needsStepUp(answer) || answer.ok === false) throw new Error("quiet-hours.set");
+  if (needsStepUp(answer) || answer.greyed || answer.ok === false) throw new Error("quiet-hours.set");
   return answer.summary;
 }

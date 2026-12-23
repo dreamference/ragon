@@ -24,10 +24,12 @@ from dreamference.accounts.accounts_store import (
     KEY_STORE_UNAVAILABLE,
     KEY_UNAVAILABLE,
     PASSWORD_EMPTY,
+    PASSWORD_NONE,
     ROLE_ADMIN,
     ROLE_USER,
     AccountsStore,
 )
+from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.groups import AccountsGroups
 from dreamference.accounts.invites import KIND_INVITE, AccountsInvites, Sender
 from dreamference.accounts.lifecycle import AccountLifecycle
@@ -37,6 +39,7 @@ ACCOUNTS_PREFIXES: Final[tuple[str, str]] = ("node.user.", "node.group.")
 ACCOUNTS_ACTIONS: Final[frozenset[str]] = frozenset(
     {
         "node.user.list",
+        "node.user.usage",
         "node.user.invite",
         "node.user.invites",
         "node.user.invite-revoke",
@@ -236,7 +239,10 @@ class AdminAccounts:
         except (OSError, sqlite3.Error, AccountsError):
             return {"ok": False, "summary": TEXT["unavailable"], "refused": "ownership"}
         try:
-            if needs_step_up and store.password_state(actor["username"], "") == PASSWORD_EMPTY:
+            if needs_step_up and store.password_state(actor["username"], "") in (
+                PASSWORD_EMPTY,
+                PASSWORD_NONE,
+            ):
                 return {"ok": False, "summary": TEXT["no_password"], "refused": "step_up"}
             return self._run_action(store, actor["username"], action, inputs, stepped=stepped)
         except AccountsError as error:
@@ -279,6 +285,7 @@ class AdminAccounts:
         routes: dict[str, Callable[[], dict[str, Any]]] = {
             "node.user.list": lambda: self._user_list(store, bool(inputs.get("sessions", False))),
             "node.user.invites": lambda: self._invites_list(store.db),
+            "node.user.usage": lambda: self._usage(store, inputs),
             "node.user.invite": lambda: self._user_invite(store, admin, inputs, stepped=stepped),
             "node.user.invite-revoke": lambda: self._user_invite_revoke(
                 store, admin, str(inputs["invite"])
@@ -305,6 +312,32 @@ class AdminAccounts:
         if route is None:
             raise AccountsError(TEXT["unavailable"])
         return route()
+
+    def _usage(self, store: AccountsStore, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Return primary-held counts for the selected period and grouping."""
+        from dreamference.accounts.usage import BY_GROUP, BY_USER, UsageCounters
+
+        by = str(inputs.get("by") or BY_USER)
+        groups = AccountsGroups(self.groups_path).user_groups() if by == BY_GROUP else {}
+        rows = [
+            {
+                "key": row[by],
+                "devices": row["devices"],
+                "sessions": row["sessions"],
+                "tokens": row["tokens"],
+                "keys": row["api_keys"],
+            }
+            for row in UsageCounters(store).report(
+                str(inputs.get("from") or ""),
+                str(inputs.get("to") or ""),
+                by,
+                groups,
+            )
+        ]
+        return {
+            "summary": json.dumps({"rows": rows}, separators=(",", ":")),
+            "fields": {"rows": rows},
+        }
 
     def _invites_list(self, db: sqlite3.Connection) -> dict[str, Any]:
         invites = self._read_invites(db)
@@ -344,6 +377,7 @@ class AdminAccounts:
         groups_map, membership, fleet_limits = self._read_groups_raw()
         groups_obj = AccountsGroups(self.groups_path) if self.groups_path.exists() else None
         raw_users = store.list_users(sessions=False)
+        unlocks = AccountsUnlocks(store)
         users_out: list[dict[str, Any]] = []
         for row in raw_users:
             username = row["username"]
@@ -369,6 +403,12 @@ class AdminAccounts:
                 "limits": own_limits,
                 "effectiveLimits": effective,
             }
+            if not row["service"]:
+                entry["userId"] = str(uid)
+                entry["hasPassword"] = row["has_password"]
+                locked_for = unlocks.locked_for(username)
+                entry["locked"] = locked_for > 0
+                entry["lockedFor"] = locked_for
             if include_sessions and not row["service"]:
                 sessions = store.sessions(uid)
                 entry["sessions"] = [

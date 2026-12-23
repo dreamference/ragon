@@ -182,6 +182,11 @@ jobs:
         working-directory: desktop/ui
         run: |
           npm ci
+          npm run typecheck
+          # Packaged without ragon (BUNDLED=false) there is no launcher to test against.
+          if [[ "$BUNDLED" == "true" ]]; then
+            export RAGON_BIN="$GITHUB_WORKSPACE/desktop/electron/resources/ragon" RAGON_RELEASE_GATE=1
+          fi
           npm test
       # As the Linux job, but `package` instead of `make`: the dmg is made below, after the checks.
       # Forge writes out/Ragon-darwin-<arch>/Ragon.app, flips the fuses and signs it ad hoc.
@@ -194,9 +199,12 @@ jobs:
           # here, with one retry, before any test; a no-op when it is already there.
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
           npm run typecheck
+          if [[ "$BUNDLED" == "true" ]]; then
+            export RAGON_BIN="$GITHUB_WORKSPACE/desktop/electron/resources/ragon" RAGON_RELEASE_GATE=1
+          fi
           npm test
           npm run package
-          npx vitest run src/credentials.test.ts
+          npm run test:bundles
           echo "APP=$PWD/out/Ragon-darwin-${{ matrix.arch }}/Ragon.app" >> "$GITHUB_ENV"
 
       # The Developer ID, after `package`: its postPackage hook flips the fuses, which leaves an
@@ -258,9 +266,15 @@ jobs:
       - name: Start the app
         run: |
           scratch="$(mktemp -d)"
+          # `ragon app-server` answers the app only once its model server does: a stand-in one.
+          python3 scripts/audit_model_server.py "$scratch/model-port" &
+          model=$!
+          trap 'kill "$model" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 600); do [[ -s "$scratch/model-port" ]] && break; sleep 0.1; done
+          port="$(cat "$scratch/model-port")"
           set +e
           CODEX_HOME="$scratch/codex-home" RAGON_APP_AUDIT=8 ELECTRON_ENABLE_LOGGING=1 \
-            DREAMFERENCE_VLLM_HOST=http://127.0.0.1:9 \
+            DREAMFERENCE_VLLM_HOST="http://127.0.0.1:$port" \
             "$APP/Contents/MacOS/Ragon" --use-mock-keychain > "$scratch/out.log" 2>&1 &
           pid=$!
           ragon_seen=false

@@ -79,7 +79,6 @@ PRIVACY_SLUG: Final[str] = "privacy"
 COOKIES_SWITCH: Final[str] = "WEBSITE_COOKIES"
 COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
-RBRB_DATA: Final[Path] = WEBSITE_DIR.parent / "docs" / "rbrb.json"
 FIT_TABLE_FILE: Final[Path] = WEBSITE_DIR.parent / "release" / "fit-table.json"
 FIT_CMD_UNIX: Final[str] = (
     "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh"
@@ -90,7 +89,7 @@ FIT_CMD_WINDOWS: Final[str] = (
 FIT_FAMILY_NAMES: Final[dict[str, str]] = {
     "nvidia-gb10": "NVIDIA DGX Spark",
     "apple-m5": "Apple M5",
-    "apple-m2": "Apple M2",
+    "apple-silicon": "Apple M1 to M4",
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",
 }
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
@@ -489,15 +488,17 @@ class WebsiteBuilder:
         cls.check_front_styles(out_dir, fresh, css_text, js_text)
         next_dir.mkdir(parents=True, exist_ok=True)
         css, js = next_dir / "next.css", next_dir / "next.js"
-        css.write_text(css_text, encoding="utf-8")
-        js.write_text(js_text, encoding="utf-8")
+        css.write_text(css_text, encoding="utf-8", newline="\n")
+        js.write_text(js_text, encoding="utf-8", newline="\n")
         written = [css, js]
         for path, text in [*fresh, *old]:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, encoding="utf-8", newline="\n")
             written.append(path)
-        (out_dir / "sitemap.xml").write_text(cls.sitemap(languages, privacy=True), encoding="utf-8")
-        (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8")
+        (out_dir / "sitemap.xml").write_text(
+            cls.sitemap(languages, privacy=True), encoding="utf-8", newline="\n"
+        )
+        (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8", newline="\n")
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
 
     @classmethod
@@ -538,39 +539,6 @@ class WebsiteBuilder:
             )
         for line in problems:
             sys.stderr.write(f"warning: {line}\n")
-
-    @classmethod
-    def rbrb_share(cls, point: dict[str, Any]) -> float:
-        """Return one week's share in percent, from its two token counts (as ``scripts/rbrb.py`` computes it)."""
-        ragon = point["ragon_generated_tokens"]
-        total = ragon + point["other_generated_tokens"]
-        return 100.0 * ragon / total if total else 0.0
-
-    @classmethod
-    def rbrb_rows(cls, points: list[dict[str, Any]]) -> str:
-        """Render the weekly shares as selectable text, including the provisional marker."""
-        rows = []
-        for point in points:
-            week = html.escape(point["week"])
-            marker = " ○" if point.get("provisional") else ""
-            rows.append(
-                f'<tr><th scope="row">{week}{marker}</th><td>{cls.rbrb_share(point):.2f} %</td></tr>'
-            )
-        return "".join(rows)
-
-    @classmethod
-    def rbrb_values(cls) -> dict[str, str]:
-        """Return the RBRB tokens of a page: the newest closed week's share, its week and the weekly rows.
-
-        The latest value is the newest point without ``provisional``, as the README's "latest" line shows it.
-        """
-        points = json.loads(RBRB_DATA.read_text(encoding="utf-8"))["points"]
-        latest = [p for p in points if not p.get("provisional")][-1]
-        return {
-            "[[rbrb:latest]]": f"{cls.rbrb_share(latest):.2f} %",
-            "[[rbrb:week]]": latest["week"],
-            "[[rbrb:rows]]": cls.rbrb_rows(points),
-        }
 
     @classmethod
     def _fit_os_label(
@@ -650,6 +618,10 @@ class WebsiteBuilder:
         na_html = f'<span class="fit-na">{html.escape(strings["fc.not_measured"])}</span>'
         rows_html: list[str] = []
         for row in table["rows"]:
+            if row["tier"] != "client" and not any(
+                key in row for key in ("read_tps", "write_tps", "conversations")
+            ):
+                continue  # a machine with no recorded figure is left out, never shown as "not measured yet"
             family_id = str(row["family"])
             family_label = FIT_FAMILY_NAMES.get(family_id, family_id)
             os_label = cls._fit_os_label(row, families, strings)
@@ -797,7 +769,6 @@ class WebsiteBuilder:
         values["[[editor_marks]]"] = cls.editor_marks() if "[[editor_marks]]" in text else ""
         values["[[release]]"] = cls.latest_release()
         values["[[stars]]"] = cls.star_badge()
-        values.update(cls.rbrb_values())
         if "[[fit:rows]]" in text:
             values.update(cls.fit_values(strings))
         for token, value in values.items():
@@ -977,11 +948,11 @@ class WebsiteBuilder:
             )
         for path, text in pages:
             cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
-        css.write_text(css_text, encoding="utf-8")
-        js.write_text(js_text, encoding="utf-8")
+        css.write_text(css_text, encoding="utf-8", newline="\n")
+        js.write_text(js_text, encoding="utf-8", newline="\n")
         for path, text in pages:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, encoding="utf-8", newline="\n")
             written.append(path)
         return written
 
@@ -1016,7 +987,7 @@ class WebsiteBuilder:
                 size += asset.stat().st_size
         if size > SIZE_BUDGET_BYTES:
             raise ValueError(
-                f"{path.relative_to(out_dir)} with its assets is {size} bytes "
+                f"{path.relative_to(out_dir).as_posix()} with its assets is {size} bytes "
                 f"({size / 1024:.1f} KB), over the {SIZE_BUDGET_BYTES}-byte budget ({SIZE_BUDGET_BYTES // 1024} KB)"
             )
 
@@ -1060,10 +1031,12 @@ class WebsiteBuilder:
                 targets.append((out_dir / "index.html", True))
             for path, is_root in targets:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(cls.render(language, languages, is_root), encoding="utf-8")
+                path.write_text(
+                    cls.render(language, languages, is_root), encoding="utf-8", newline="\n"
+                )
                 written.append(path)
-        (out_dir / "sitemap.xml").write_text(cls.sitemap(languages), encoding="utf-8")
-        (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8")
+        (out_dir / "sitemap.xml").write_text(cls.sitemap(languages), encoding="utf-8", newline="\n")
+        (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8", newline="\n")
         if cls.next_enabled():
             written.extend(cls.build_next(out_dir))
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
@@ -1122,7 +1095,7 @@ class WebsiteBuilder:
         """
         if not BUILD_NAME.fullmatch(build):
             raise ValueError(f"build name {build!r} must be letters, digits, '.', '_' or '-'")
-        (site / BUILD_FILE).write_text(f"{build}\n", encoding="utf-8")
+        (site / BUILD_FILE).write_text(f"{build}\n", encoding="utf-8", newline="\n")
         meta = f'<meta name="build" content="{build}">'
         stamped = []
         for page in sorted(site.rglob("*.html")):
@@ -1130,7 +1103,9 @@ class WebsiteBuilder:
             head = re.search(r"<head(?:\s[^>]*)?>", text, re.I)
             if head is None or BUILD_META.search(text):
                 continue
-            page.write_text(text[: head.end()] + meta + text[head.end() :], encoding="utf-8")
+            page.write_text(
+                text[: head.end()] + meta + text[head.end() :], encoding="utf-8", newline="\n"
+            )
             stamped.append(page)
         return stamped
 

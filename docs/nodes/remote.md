@@ -32,6 +32,12 @@ it can ask for your password; with `--yes` it never waits for one and stops at t
 so. Run it again at any time to update. It never touches anything on the box that is not the
 relay's.
 
+Three options change what `setup` does: `--ca-scope <domain>` names the domain the node's new certificate
+authority may sign under (by default the parent of the box's name); `--narrow-ca` remakes a wide authority
+from an earlier release, limited to the box's and the relay's names, and reissues the certificates, so every
+enrolled client must join again; `--box-only` deploys the box and stops, running nothing on this node (no
+container, tunnel or `sudo`).
+
 Check it:
 
 ```bash
@@ -42,6 +48,13 @@ ragon-admin remote peers      # the devices that have joined
 `ragon-admin remote revoke <peer>` removes a device: its key is forgotten at once and it can no
 longer reach the DGX Spark. `ragon-admin remote remove` takes the relay and the tunnel down but keeps your
 enrolments; add `--purge` to delete everything.
+
+On a Mac or Windows primary, where `ragon-admin` is not installed, the same three steps are
+`ragon node remote setup <the relay box's DNS name> [--ssh <alias>] [--ca-scope <domain>] [--narrow-ca] [--yes]`, `ragon node remote status`
+and `ragon node remote remove [--purge] [--yes]`. They do what the `ragon-admin remote` commands do and
+can be run again at any time. The box's name must be a DNS name: an IP address is refused. `remove` without
+`--purge` keeps the control plane, the certificate authority and every enrolment; with `--purge` they go too,
+and the authority is taken out of the machine's trust store.
 
 Nothing in remote access stores an address for a device: `ragon` and `ragon-admin` find the DGX Spark by
 its name in the overlay every time.
@@ -156,6 +169,34 @@ On the DGX Spark, `ragon-admin remote peers` lists the device, and `ragon-admin 
 whether it is connected directly or through the relay box (a relayed connection works but is slower).
 A phone is checked by opening the [web UI](../apps/web.md) at the DGX Spark's overlay name.
 
+Once remote access is set up, `ragon-admin status` also shows a **Remote Access** row: the box's DNS
+name, the overlay name and the tunnel's state. When only the box is set up it reads "box only" and
+points at `ragon-admin remote status`. A node that never ran `ragon-admin remote setup` shows no row.
+
+## How do I run a session on the primary from another computer?
+
+On a computer signed in to your primary, a bare `--remote` sends the session to the primary:
+
+```bash
+ragon --remote                  # the session runs on the primary
+```
+
+The connection trusts the certificate your computer pinned for the primary when you signed in. If your
+model gate is a different node and its CA certificate is configured and readable, the connection trusts
+that certificate too. It uses your signed-in account, so there is nothing to paste. An explicit address
+after `--remote` goes to Codex unchanged, without your account's token.
+
+In 0.9.11 a normal installation does not choose between several nodes: the primary runs the session
+itself. `--node` and `ragon node remote place` belong to that unfinished part; see
+[Sessions on other nodes](remote-sessions.md).
+
+If the model of the primary is not up, or a benchmark or maintenance keeps it from taking sessions, the
+session can be refused, with the reason.
+
+To watch or drive a Codex host from your own computer, `ragon --remote <address> --watch <host id>`
+and `ragon relay-forward` carry the connection to the primary under the same pinned certificate;
+see [the launcher notes](../dev/launcher.md#remote-control-through-the-primary).
+
 ## What if it does not work?
 
 - **`ragon node remote join` finds no DGX Spark:** the code is for a computer on
@@ -200,6 +241,38 @@ ragon-admin node power-cycle new-gx10       # off for 20 seconds, on, then waits
 still answers; `--force` overrides that. It checks the plug's state after each step and, if it
 cannot switch the plug back on, says so loudly so that you can do it by hand. The plug and node names
 are kept in `~/.config/dreamference/node-power.json`.
+
+## Cloud tasks on your nodes
+
+`ragon cloud` runs background coding tasks as isolated jobs on your own nodes rather than on a
+vendor's servers. Tasks run on Linux nodes only: one placed on a macOS or Windows node ends as
+failed, because the sandbox there is not proven yet. Turn cloud tasks on and register an environment on the primary:
+
+```bash
+ragon-admin cloud on
+ragon-admin cloud environments add my-app https://forge.local/team/my-app.git
+ragon-admin cloud status
+```
+
+Turn cloud tasks on on each secondary node (`ragon-admin cloud on`) so its gate accepts jobs placed
+by the primary. `cloud on` also starts a small timer that picks up placed jobs and resends finished
+results every 15 seconds: a user timer (`ragon-cloud-consumer.timer`) on Linux, a launchd agent
+(`ai.ragon.cloud-consumer`) on a Mac. `ragon-admin cloud tick` does one round by hand. From any signed-in client, submit a task, close the client, and inspect or apply
+the diff when you return:
+
+```bash
+ragon cloud exec "fix the flaky parser test"
+ragon cloud list
+ragon apply <task_id>
+```
+
+When a messenger bridge is enabled (`sync_notices_to`), a short notice arrives when the task
+finishes.
+
+On a Linux node each task gets a network namespace whose only way out is the primary's gate. The
+node needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the node install sets) and IPv6
+available in the kernel: the host side of each task's link has IPv6 switched off, and a node where
+either switch cannot be set or read back refuses the task rather than running it unfenced.
 
 ## What does this change about privacy?
 

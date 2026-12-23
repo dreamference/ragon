@@ -52,30 +52,39 @@ def first_added(root: Path, relative: str) -> dict[str, int]:
     return added
 
 
+def _section_untranslated(
+    root: Path, section_dir: Path, now: float
+) -> list[tuple[str, str, float]]:
+    """Return (section, key, age in hours) for the keys this section's languages lack."""
+    section = section_dir.name
+    english_file = section_dir / f"{ENGLISH}.json"
+    sources = {english_file: json.loads(english_file.read_text(encoding="utf-8"))}
+    pending = root / "website" / "src" / "next" / "pending" / f"{section}.json"
+    if pending.is_file():
+        sources[pending] = json.loads(pending.read_text(encoding="utf-8"))
+    languages = [
+        json.loads(f.read_text(encoding="utf-8"))
+        for f in sorted(section_dir.glob("*.json"))
+        if f.stem != ENGLISH
+    ]
+    late: list[tuple[str, str, float]] = []
+    for source, strings in sources.items():
+        dates = first_added(root, source.relative_to(root).as_posix())
+        for key in strings:
+            if all(key in language for language in languages) and languages:
+                continue
+            added = dates.get(key)
+            age = 0.0 if added is None else max(0.0, (now - added) / SECONDS_PER_HOUR)
+            late.append((section, key, age))
+    return late
+
+
 def untranslated(root: Path, now: float) -> list[tuple[str, str, float]]:
     """Return (section, key, age in hours) for every key some language of its section lacks."""
     i18n = root / "website" / "i18n" / "next"
     late: list[tuple[str, str, float]] = []
     for section_dir in sorted(p for p in i18n.iterdir() if p.is_dir()):
-        section = section_dir.name
-        english_file = section_dir / f"{ENGLISH}.json"
-        sources = {english_file: json.loads(english_file.read_text(encoding="utf-8"))}
-        pending = root / "website" / "src" / "next" / "pending" / f"{section}.json"
-        if pending.is_file():
-            sources[pending] = json.loads(pending.read_text(encoding="utf-8"))
-        languages = [
-            json.loads(f.read_text(encoding="utf-8"))
-            for f in sorted(section_dir.glob("*.json"))
-            if f.stem != ENGLISH
-        ]
-        for source, strings in sources.items():
-            dates = first_added(root, source.relative_to(root).as_posix())
-            for key in strings:
-                if all(key in language for language in languages) and languages:
-                    continue
-                added = dates.get(key)
-                age = 0.0 if added is None else max(0.0, (now - added) / SECONDS_PER_HOUR)
-                late.append((section, key, age))
+        late.extend(_section_untranslated(root, section_dir, now))
     return late
 
 

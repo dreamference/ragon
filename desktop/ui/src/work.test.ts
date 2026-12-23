@@ -241,6 +241,15 @@ describe("a scripted session", () => {
     expect(state).toBe(opened);
   });
 
+  it("a hook's warning reaches the notices, the same one once, and model-only entries do not", () => {
+    const warning = "Undo is unavailable for this change: Desk undo requires verified private storage permissions and handle-relative workspace access on this platform. Changes made by this tool call cannot be undone.";
+    const hook = (entries: { kind: string; text: string }[]) => note("hook/completed", { threadId: "t1", turnId: "turn1", run: { id: "h1", eventName: "preToolUse", status: "completed", entries } });
+    const told = run([hook([{ kind: "warning", text: warning }]), hook([{ kind: "warning", text: warning }])], opened);
+    expect(told.notices).toEqual([warning]);
+    expect(run([hook([{ kind: "context", text: "for the model" }, { kind: "feedback", text: "also" }])], opened)).toBe(opened);
+    expect(run([hook([{ kind: "error", text: "the hook failed" }])], told).notices).toEqual([warning, "the hook failed"]);
+  });
+
   it("a notice whose cause is gone is taken back, and the same notice does not stack up", () => {
     const told = run([
       { type: "notice", message: "Name the project folder for the new thread." },

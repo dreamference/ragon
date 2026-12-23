@@ -277,6 +277,7 @@ def test_imports_under_the_main_guard_are_not_load_requirements(tmp_path):
     module.write_text(
         "import torch\nfrom transformers.utils import x\n"
         "def f():\n    import numpy\n"
-        "if __name__ == '__main__':\n    import dllm\n    from dllm import utils\n"
+        "if __name__ == '__main__':\n    import dllm\n    from dllm import utils\n",
+        encoding="utf-8",
     )
     assert _imports_outside_main_guard(str(module)) == {"torch", "transformers", "numpy"}

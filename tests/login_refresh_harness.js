@@ -1,0 +1,46 @@
+// Runs the shipped ragon-rs/web/static/login.js on a DOM stub against a fake accounts server that
+// rotates its refresh tokens like the real one. Reads {js, reloads, appSession} as JSON on stdin; the
+// browser's localStorage survives the reloads. Prints the stored session and every call the page made.
+const vm = require("vm");
+let raw = "";
+process.stdin.on("data", (c) => (raw += c));
+process.stdin.on("end", async () => {
+  const input = JSON.parse(raw);
+  const store = { "ragon.session": JSON.stringify({ access_token: "at1", refresh_token: "rt1", at: 0 }) };
+  const localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
+  // Server side: the chain of refresh tokens of one session. A presented token that an earlier
+  // rotation (the app-server's) replaced is answered with the session's newest tokens.
+  let chain = ["rt1"];
+  for (let i = 0; i < input.advancedByAppServer; i++) chain.push("rt" + (chain.length + 1));
+  const sent = [];
+  const fetch = async (path, init) => {
+    const body = init.body ? JSON.parse(init.body) : {};
+    sent.push({ method: init.method, path, refresh: body.refresh_token || null, bearer: (init.headers || {}).Authorization || null });
+    let answer = null;
+    if (path.endsWith("/refresh")) {
+      if (chain.includes(body.refresh_token)) {
+        chain.push("rt" + (chain.length + 1));
+        const n = chain.length;
+        answer = { access_token: "at" + n, refresh_token: "rt" + n };
+      }
+    } else if (path.endsWith("/session")) {
+      answer = {};
+    }
+    return { ok: answer !== null, status: answer !== null ? 200 : 401, json: async () => answer || {} };
+  };
+  const make = () => ({ children: [], listeners: {}, hidden: false, value: "", textContent: "", className: "", dataset: {}, style: {},
+    classList: { add() {}, remove() {} }, appendChild(c) { return c; }, addEventListener() {}, setAttribute() {}, focus() {}, removeAttribute() {} });
+  for (let i = 0; i < input.reloads; i++) {
+    const els = {};
+    const document = { getElementById: (id) => (els[id] ||= make()), createElement: make, querySelector: () => make(),
+      querySelectorAll: () => [], documentElement: { lang: "en", dataset: input.appSession ? { appSession: "1" } : {} } };
+    els["ragon-i18n"] = Object.assign(make(), { textContent: "{}" });
+    const location = { pathname: "/login", search: "", href: "", assign() {}, replace() {} };
+    const sandbox = { document, localStorage, fetch, location, history: { replaceState() {} }, console: { warn() {}, log() {} },
+      window: {}, navigator: { language: "en" }, URLSearchParams, Promise, JSON, Date, Object, Array, Error, String, Number, setTimeout, encodeURIComponent };
+    sandbox.window = sandbox;
+    vm.runInNewContext(input.js, sandbox);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  console.log(JSON.stringify({ stored: JSON.parse(store["ragon.session"] || "null"), sent }));
+});

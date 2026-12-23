@@ -225,12 +225,26 @@ export interface Listed extends ManagedWorktree {
   modified: number;
 }
 
+/**
+ * `git worktree list --porcelain` with NUL separators. Git older than 2.36 (the stock Apple Git on macOS 12) has no `-z`
+ * for it: that git answers "unknown switch", and its newline form is turned into the same NUL form (a path holding a
+ * newline cannot be told apart there, which that git cannot list in any way).
+ */
+async function porcelainList(sourceRoot: string): Promise<string> {
+  try {
+    return await git(sourceRoot, ["worktree", "list", "--porcelain", "-z"]);
+  } catch (error) {
+    if (!/unknown switch|unknown option|usage:/i.test((error as Error).message)) throw error;
+    return (await git(sourceRoot, ["worktree", "list", "--porcelain"])).replace(/\r?\n/g, "\0");
+  }
+}
+
 /** The source repository's managed worktrees under `worktreeRoot` (the crate's `list`). */
 export async function list(sourceCwd: string, worktreeRoot: string): Promise<Listed[]> {
   const sourceRoot = await top(sourceCwd);
   // Compared as the file system has them: git lists long names, and the root may be an 8.3 short name on Windows.
   const rootDir = await userFs.resolvedPath(checkWorktreeRoot(worktreeRoot));
-  const text = await git(sourceRoot, ["worktree", "list", "--porcelain", "-z"]);
+  const text = await porcelainList(sourceRoot);
   const found: Listed[] = [];
   for (const record of text.split("\0\0")) {
     const fields = record.split("\0").filter(Boolean);

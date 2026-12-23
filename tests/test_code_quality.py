@@ -56,14 +56,25 @@ SINGLE_FILE_CONTAINER_SCRIPTS: Final[frozenset[str]] = frozenset(
         "dreamference/chat/image_search_service.py",  # dreamference-image-search, python:3-slim
         "dreamference/chat/gmail_search_service.py",  # dreamference-gmail, stdlib only
         "dreamference/vllm_server/diffusion_openai_service.py",  # bind-mounted entrypoint
+        "dreamference/vllm_server/model_gate_placement.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_relay.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_relay_link.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_router.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_cloud.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_control_access.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_control.py",  # staged beside the gate's service, stdlib only
     }
 )
 
 
 def tool_binary(name: str) -> str | None:
     """Return the tool beside this interpreter, else the one on PATH, else None."""
-    beside = Path(sys.executable).parent / name
-    return str(beside) if beside.is_file() else shutil.which(name)
+    scripts = Path(sys.executable).parent
+    beside = scripts / name
+    if beside.is_file():
+        return str(beside)
+    found = shutil.which(name, path=str(scripts))
+    return found if found is not None else shutil.which(name)
 
 
 def tool_version(binary: str) -> str:
@@ -275,6 +286,19 @@ def test_no_finding_count_rises_above_the_baseline():
     check_ratchet(counts, BASELINE_PATH, "the code standard", FIX_HINT, UPDATE_HINT)
 
 
+def test_tool_binary_resolves_executable_beside_interpreter(tmp_path, monkeypatch):
+    suffix = ".exe" if sys.platform == "win32" else ""
+    fake_py = tmp_path / f"python{suffix}"
+    fake_py.write_text("", encoding="utf-8")
+    fake_tool = tmp_path / f"ruff{suffix}"
+    fake_tool.write_text("", encoding="utf-8")
+    fake_tool.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(fake_py))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    resolved = tool_binary("ruff")
+    assert resolved is not None and Path(resolved).resolve() == fake_tool.resolve()
+
+
 def test_the_ratchet_counts_a_new_file_from_zero():
     counts = Counter(
         {("dreamference/new_module.py", "D103"): 1, ("dreamference/old.py", "E501"): 2}
@@ -286,7 +310,9 @@ def test_the_ratchet_counts_a_new_file_from_zero():
 
 def test_a_fall_warns_with_the_update_command_and_a_rise_fails(tmp_path):
     baseline_path = tmp_path / "baseline.json"
-    baseline_path.write_text(json.dumps({"counts": {"dreamference/old.py": {"E501": 3}}}))
+    baseline_path.write_text(
+        json.dumps({"counts": {"dreamference/old.py": {"E501": 3}}}), encoding="utf-8"
+    )
     with pytest.warns(UserWarning, match="--update-baseline"):
         check_ratchet(
             Counter({("dreamference/old.py", "E501"): 2}), baseline_path, "x", "fix", UPDATE_HINT

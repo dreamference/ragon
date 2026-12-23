@@ -15,6 +15,7 @@ import datetime
 import hashlib
 import ipaddress
 import os
+import select
 import shutil
 import socket
 import ssl
@@ -365,7 +366,11 @@ class ModelGateTls:
             except (BlockingIOError, InterruptedError):
                 pass
             ready: asyncio.Future[None] = loop.create_future()
-            loop.add_reader(connection.fileno(), cls.wake, ready)
+            try:
+                loop.add_reader(connection.fileno(), cls.wake, ready)
+            except NotImplementedError:
+                await asyncio.to_thread(select.select, [connection], [], [], SNIFF_TIMEOUT_S)
+                continue
             try:
                 await ready
             finally:

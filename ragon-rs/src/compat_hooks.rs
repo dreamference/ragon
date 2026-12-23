@@ -219,17 +219,13 @@ pub fn shim_command(exe: &Path, command: &str) -> String {
     shim_command_for(exe, command, cfg!(windows))
 }
 
-/// [`shim_command`] for either shell. A POSIX shell elsewhere: the command as one shell word,
-/// readable in Codex's `/hooks` review. `cmd.exe /C` on Windows (Codex's hook runner), which knows
-/// no single quotes, expands `%VAR%` even inside double quotes and reads `&|<>^()` as operators:
-/// there the command goes as a hex word ([`hex_word`]) that no shell rule touches, and the program
-/// in double quotes ([`crate::compaction::quote_program`]).
+/// Keep the user's command as one word. Windows passes it as hex inside the encoded launcher
+/// script, so neither the outer shell nor PowerShell interprets it.
 pub fn shim_command_for(exe: &Path, command: &str, windows: bool) -> String {
-    let exe = exe.display().to_string();
     if windows {
-        format!("{} compat hook-shim --hex {}", crate::compaction::quote_program(&exe, true), hex_word(command))
+        crate::compaction::windows_hook_command(exe, &format!("compat hook-shim --hex {}", hex_word(command)))
     } else {
-        format!("{} compat hook-shim -- {}", shell_word(&exe), shell_word(command))
+        format!("{} compat hook-shim -- {}", shell_word(&exe.display().to_string()), shell_word(command))
     }
 }
 
@@ -443,11 +439,68 @@ pub fn prepare(
     plan
 }
 
+/// The pre-write folder snapshot hook of desk work (`ragon desk snapshot`, SPEC DESK_WORK §7.3)
+/// as one trusted `PreToolUse` group on `Bash|apply_patch`. The hook snapshots desk folders into
+/// `$CODEX_HOME/desk/undo/<folder-id>/` and exits `0` with empty stdout, leaving Codex's native
+/// approval and sandbox decisions untouched.
+pub fn snapshot_group(exe: &Path, windows: bool) -> Group {
+    let command = if windows {
+        crate::compaction::windows_hook_command(exe, "desk snapshot")
+    } else {
+        format!("{} desk snapshot", shell_word(&exe.display().to_string()))
+    };
+    Group {
+        event: "PreToolUse".to_string(),
+        matcher: Some("Bash|apply_patch".to_string()),
+        handlers: vec![Handler { command, timeout: DEFAULT_TIMEOUT_S, status_message: None }],
+        trusted: true,
+        context_limit: None,
+    }
+}
+
+/// The look reminder hook of desk work (`ragon desk look-hook`, SPEC DESK_WORK §5.2) as two trusted
+/// groups: a `PostToolUse` on the shell and `view_image` that records the pages a `ragon desk
+/// check` rendered, and a `Stop` that blocks the end of a turn once when none of them was viewed.
+pub fn look_groups(exe: &Path, windows: bool) -> Vec<Group> {
+    let command = if windows {
+        crate::compaction::windows_hook_command(exe, "desk look-hook")
+    } else {
+        format!("{} desk look-hook", shell_word(&exe.display().to_string()))
+    };
+    [("PostToolUse", Some("Bash|view_image")), ("Stop", None)]
+        .into_iter()
+        .map(|(event, matcher)| Group {
+            event: event.to_string(),
+            matcher: matcher.map(str::to_string),
+            handlers: vec![Handler { command: command.clone(), timeout: 10, status_message: None }],
+            trusted: true,
+            context_limit: None,
+        })
+        .collect()
+}
+
 /// Finish the session's hook override after all launcher MCP declarations are in the arguments.
 pub fn with_hooks(args: Vec<std::ffi::OsString>, plan: Plan, codex_home: &Path) -> Vec<std::ffi::OsString> {
+    let bare = std::env::var_os(crate::compat_print::BARE_ENV).is_some();
+    with_hooks_in(args, plan, codex_home, bare, cfg!(windows))
+}
+
+fn with_hooks_in(
+    args: Vec<std::ffi::OsString>,
+    plan: Plan,
+    codex_home: &Path,
+    bare: bool,
+    windows: bool,
+) -> Vec<std::ffi::OsString> {
+    let mut plan = plan;
+    // Desk work hooks (`ragon desk snapshot` pre-write undo capture and `ragon desk look-hook`
+    // rendered-page reminder) run in every non-bare session mode.
+    if !bare && let Ok(exe) = std::env::current_exe() {
+        plan.groups.push(snapshot_group(&exe, windows));
+        plan.groups.extend(look_groups(&exe, windows));
+    }
     #[cfg(unix)]
     let (plan, mut settings) = {
-        let mut plan = plan;
         let environment = std::env::current_exe().ok().and_then(|exe| {
             let nonce: [u8; 12] = rand::random();
             let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -606,7 +659,7 @@ pub fn translate_output(stdout: &str, event: &str) -> (String, Vec<String>) {
 /// The shell a user's hook command runs in, as Claude Code runs it: `/bin/sh -c` on Unix. On
 /// Windows Claude Code runs hooks in Git Bash; so does the shim when it finds one
 /// (`CLAUDE_CODE_GIT_BASH_PATH`, as Claude Code reads it, or the `bash.exe` beside `git.exe` on
-/// `PATH`), and otherwise `cmd.exe /C`, Codex's own hook shell, given the command as it is written.
+/// `PATH`), and otherwise `cmd.exe /C`, given the user's command as it is written.
 fn hook_shell(command: &str) -> std::process::Command {
     #[cfg(windows)]
     {
@@ -855,29 +908,261 @@ mod tests {
     }
 
     #[test]
+    fn the_look_reminder_adds_a_shell_recorder_and_a_stop_beside_the_users_hooks() {
+        let exe = Path::new("/opt/Ragon Tools/ragon");
+        let mut plan = Plan::default();
+        plan.groups.push(Group {
+            event: "Stop".into(),
+            matcher: None,
+            handlers: vec![Handler { command: "./project-hook".into(), timeout: 30, status_message: None }],
+            trusted: false,
+            context_limit: None,
+        });
+        plan.groups.extend(look_groups(exe, false));
+        let events: Vec<&str> = plan.groups.iter().map(|group| group.event.as_str()).collect();
+        assert_eq!(events, ["Stop", "PostToolUse", "Stop"]);
+        assert_eq!(plan.groups[1].matcher.as_deref(), Some("Bash|view_image"));
+        assert_eq!(plan.groups[2].matcher, None);
+        let command = "'/opt/Ragon Tools/ragon' desk look-hook";
+        assert!(plan.groups[1..].iter().all(|group| group.trusted && group.handlers[0].command == command));
+        assert!(!plan.groups[0].trusted && plan.groups[0].handlers[0].command == "./project-hook");
+        // Codex reads the setting: user hooks stay, ours are trusted next to them.
+        let parsed: toml::Table = toml::from_str(&setting(&plan).unwrap()).unwrap();
+        let hooks = &parsed["hooks"];
+        assert_eq!(hooks["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(hooks["PostToolUse"][0]["matcher"].as_str(), Some("Bash|view_image"));
+        assert_eq!(hooks["PostToolUse"][0]["hooks"][0]["command"].as_str(), Some(command));
+        assert_eq!(hooks["state"].as_table().unwrap().len(), 2);
+    }
+
+    fn hooks_setting(args: &[std::ffi::OsString]) -> Option<toml::Table> {
+        let text = args.iter().filter_map(|arg| arg.to_str()).find(|arg| arg.starts_with("hooks="))?;
+        toml::from_str(text).ok()
+    }
+
+    #[test]
+    fn a_default_session_registers_the_desk_snapshot_and_look_hooks_beside_the_users_hooks() {
+        let home = std::path::PathBuf::from("/tmp/ragon-home-unused");
+        let mut plan = Plan::default();
+        plan.groups.push(Group {
+            event: "Stop".into(),
+            matcher: None,
+            handlers: vec![Handler { command: "./project-hook".into(), timeout: 30, status_message: None }],
+            trusted: false,
+            context_limit: None,
+        });
+        for windows in [false, true] {
+            let plan = Plan { groups: plan.groups.clone(), ..Plan::default() };
+            let args = with_hooks_in(vec!["ragon".into()], plan, &home, false, windows);
+            let parsed = hooks_setting(&args).expect("desk hooks registered");
+            let hooks = &parsed["hooks"];
+            let pre = hooks["PreToolUse"].as_array().unwrap();
+            assert_eq!(pre.len(), 1);
+            assert_eq!(pre[0]["matcher"].as_str(), Some("Bash|apply_patch"));
+            let post = hooks["PostToolUse"].as_array().unwrap();
+            assert_eq!(post.len(), 1);
+            let stop = hooks["Stop"].as_array().unwrap();
+            assert_eq!(stop.len(), 2);
+            assert_eq!(stop[0]["hooks"][0]["command"].as_str(), Some("./project-hook"));
+            let exe = std::env::current_exe().unwrap();
+            for (group, args) in [(&pre[0], "desk snapshot"), (&post[0], "desk look-hook"), (&stop[1], "desk look-hook")] {
+                let command = group["hooks"][0]["command"].as_str().unwrap();
+                if windows {
+                    let program = crate::compaction::powershell_literal(&exe.to_string_lossy());
+                    let script = crate::compaction::decode_windows_hook_script(command).unwrap();
+                    assert_eq!(script, format!("$ErrorActionPreference='Stop'; & {program} {args}; exit $LASTEXITCODE"));
+                } else {
+                    assert_eq!(command, format!("{} {args}", shell_word(&exe.to_string_lossy())));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bare_session_registers_no_desk_hooks() {
+        let args = with_hooks_in(vec!["ragon".into()], Plan::default(), Path::new("/tmp/ragon-home-unused"), true, false);
+        assert!(hooks_setting(&args).is_none());
+        assert!(args.iter().filter_map(|arg| arg.to_str()).all(|arg| !arg.contains("desk snapshot")));
+    }
+
+    #[test]
+    fn on_windows_the_desk_commands_invoke_the_launcher() {
+        let exe = Path::new(r"C:\Program Files\Ragon's bin\ragon.exe");
+        let groups = look_groups(exe, true);
+        let snap = snapshot_group(exe, true);
+        for (command, args) in [
+            (&snap.handlers[0].command, "desk snapshot"),
+            (&groups[0].handlers[0].command, "desk look-hook"),
+            (&groups[1].handlers[0].command, "desk look-hook"),
+        ] {
+            let script = crate::compaction::decode_windows_hook_script(command).unwrap();
+            assert_eq!(script, format!(r"$ErrorActionPreference='Stop'; & 'C:\Program Files\Ragon''s bin\ragon.exe' {args}; exit $LASTEXITCODE"));
+        }
+        assert_eq!(snap.event, "PreToolUse");
+        assert_eq!(snap.matcher.as_deref(), Some("Bash|apply_patch"));
+        assert!(snap.trusted);
+    }
+
+    #[test]
+    fn snapshot_hook_matchers_match_pinned_codex_write_tool_hook_names() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src/tools/hook_names.rs");
+        let source = std::fs::read_to_string(&file).unwrap_or_else(|err| panic!("{}: {err}", file.display()));
+        assert!(
+            source.contains("name: \"apply_patch\".to_string()"),
+            "pinned Codex apply_patch canonical HookToolName changed in {}",
+            file.display()
+        );
+        assert!(
+            source.contains("Self::new(\"Bash\")"),
+            "pinned Codex Bash canonical HookToolName changed in {}",
+            file.display()
+        );
+        let snap = snapshot_group(Path::new("/opt/ragon"), false);
+        let matchers: Vec<&str> = snap.matcher.as_deref().unwrap().split('|').collect();
+        assert_eq!(matchers, ["Bash", "apply_patch"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_hook_end_to_end_via_ragon_desk_run_captures_and_restores_without_ask_or_deny() {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        let home = root.path().join("home");
+        let codex_home = home.join(".ragon");
+        let desk = home.join("Documents/Ragon");
+        let code = home.join("repo");
+        builder.create(&home).unwrap();
+        builder.create(&codex_home).unwrap();
+        std::fs::create_dir_all(&desk).unwrap();
+        std::fs::create_dir_all(&code).unwrap();
+        std::fs::write(code.join("Cargo.toml"), b"[package]\nname = \"x\"\n").unwrap();
+
+        let target = desk.join("proposal.docx");
+        std::fs::write(&target, b"original-proposal").unwrap();
+
+        // Code project PreToolUse produces empty stdout, exit 0, and creates no undo store.
+        let code_payload = json!({
+            "session_id": "thr-code",
+            "turn_id": "turn-1",
+            "cwd": code.to_str().unwrap(),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": "rm -rf Cargo.toml" },
+            "tool_use_id": "call-code",
+        })
+        .to_string();
+        let mut out = Vec::new();
+        assert_eq!(
+            ragon_desk::snapshot::run_hook_with_io(
+                code_payload.as_bytes(),
+                &mut out,
+                Some(&codex_home),
+                Some(&code),
+                Some(&home),
+                None,
+                None,
+                ragon_desk::undo::Limits::default(),
+            ),
+            0
+        );
+        assert!(out.is_empty());
+        assert!(!codex_home.join("desk/undo").exists());
+
+        // Desk folder PreToolUse snapshots before overwrite, emits empty stdout (no ask/deny),
+        // and `ragon desk undo` restores the prior file contents.
+        let desk_payload = json!({
+            "session_id": "thr-desk",
+            "turn_id": "turn-1",
+            "cwd": desk.to_str().unwrap(),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "apply_patch",
+            "tool_input": { "command": "*** Begin Patch\n*** Update File: proposal.docx\n*** End Patch\n" },
+            "tool_use_id": "call-desk",
+        })
+        .to_string();
+        let mut desk_out = Vec::new();
+        assert_eq!(
+            ragon_desk::snapshot::run_hook_with_io(
+                desk_payload.as_bytes(),
+                &mut desk_out,
+                Some(&codex_home),
+                Some(&desk),
+                Some(&home),
+                None,
+                None,
+                ragon_desk::undo::Limits::default(),
+            ),
+            0
+        );
+        assert!(desk_out.is_empty());
+
+        std::fs::write(&target, b"overwritten-proposal").unwrap();
+        assert_eq!(
+            ragon_desk::run(
+                &["undo".into(), "-C".into(), desk.to_str().unwrap().into()],
+                Some(&codex_home),
+            ),
+            0
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"original-proposal");
+    }
+
+    #[test]
     fn the_trust_hash_is_the_one_codex_computes() {
         use codex_config::HookHandlerConfig;
         use codex_config::MatcherGroup;
         #[derive(serde::Serialize)]
-        struct Identity {
-            event_name: &'static str,
+        struct Identity<'a> {
+            event_name: &'a str,
             #[serde(flatten)]
             group: MatcherGroup,
         }
-        let handler = Handler { command: "/opt/ragon compat hook-shim -- x".into(), timeout: 30, status_message: Some("s".into()) };
-        let group = MatcherGroup {
-            matcher: Some("Edit|Write".to_string()),
-            hooks: vec![HookHandlerConfig::Command {
-                command: handler.command.clone(),
-                command_windows: None,
-                timeout_sec: Some(30),
-                r#async: false,
-                status_message: Some("s".to_string()),
-                additional_context_limit: None,
+
+        let exe = Path::new(r"C:\Ragon's bin\ragon.exe");
+        let mut groups = look_groups(exe, true);
+        groups.push(snapshot_group(exe, true));
+        groups.push(memory_group(&crate::compat_memory::hook_command_for(exe, true)));
+        groups.push(Group {
+            event: "PreToolUse".into(),
+            matcher: None,
+            handlers: vec![Handler {
+                command: crate::compat_permissions::guard_command_for(exe, &[], true),
+                timeout: DEFAULT_TIMEOUT_S,
+                status_message: None,
             }],
-        };
-        let value = toml::Value::try_from(Identity { event_name: "post_tool_use", group }).unwrap();
-        assert_eq!(trust_hash("PostToolUse", Some("Edit|Write"), &handler, None), codex_config::version_for_toml(&value));
+            trusted: true,
+            context_limit: None,
+        });
+        groups.push(Group {
+            event: "PostToolUse".into(),
+            matcher: Some("Edit|Write".into()),
+            handlers: vec![Handler {
+                command: shim_command_for(exe, "echo hook", true),
+                timeout: 30,
+                status_message: Some("s".into()),
+            }],
+            trusted: true,
+            context_limit: None,
+        });
+        for Group { event, matcher, handlers, context_limit, .. } in groups {
+            let handler = &handlers[0];
+            let group = MatcherGroup {
+                matcher: matcher.clone(),
+                hooks: vec![HookHandlerConfig::Command {
+                    command: handler.command.clone(),
+                    command_windows: None,
+                    timeout_sec: Some(u64::try_from(handler.timeout).unwrap()),
+                    r#async: false,
+                    status_message: handler.status_message.clone(),
+                    additional_context_limit: context_limit.map(|limit| usize::try_from(limit).unwrap()),
+                }],
+            };
+            let value = toml::Value::try_from(Identity { event_name: &event_label(&event), group }).unwrap();
+            assert_eq!(trust_hash(&event, matcher.as_deref(), handler, context_limit), codex_config::version_for_toml(&value));
+        }
     }
 
     #[test]
@@ -929,14 +1214,13 @@ mod tests {
     }
 
     #[test]
-    fn on_windows_the_shim_names_the_command_by_a_hex_word_and_the_program_in_double_quotes() {
-        // cmd.exe would expand %PATH%, cut at & and |, and keep single quotes as text.
+    fn on_windows_the_shim_passes_the_command_as_a_hex_word() {
         let command = r#"echo "%PATH%" & npm run lint | findstr ^x 'y' (z) — é"#;
-        let exe = Path::new(r"C:\Users\Jane Doe (x86)\AppData\Local\Programs\Ragon\bin\ragon.exe");
+        let exe = Path::new(r"C:\Ragon's tools\ragon.exe");
         let line = shim_command_for(exe, command, true);
-        let prefix = r#""C:\Users\Jane Doe (x86)\AppData\Local\Programs\Ragon\bin\ragon.exe" compat hook-shim --hex "#;
-        assert!(line.starts_with(prefix), "{line}");
-        let word = &line[prefix.len()..];
+        let script = crate::compaction::decode_windows_hook_script(&line).unwrap();
+        let (_, args) = script.split_once(r"& 'C:\Ragon''s tools\ragon.exe' compat hook-shim --hex ").unwrap();
+        let (word, _) = args.split_once(';').unwrap();
         assert!(word.bytes().all(|byte| byte.is_ascii_hexdigit()), "{word}");
         assert_eq!(from_hex_word(word).as_deref(), Some(command));
         assert_eq!(from_hex_word("6"), None);

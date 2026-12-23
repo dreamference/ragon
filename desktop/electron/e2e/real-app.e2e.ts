@@ -1,0 +1,142 @@
+// The PACKAGED app against the REAL `ragon` (audit row 47). The other specs in this folder run the
+// unpackaged main process against stand-in.ts, which answers any unknown JSON-RPC method with an empty
+// list and ignores unknown flags, so a renamed app-server method, a flag `ragon` no longer takes, a
+// fuse that is off or a Chromium that cannot start its sandbox would leave them green. These five start
+// what `npm run package` leaves in out/Ragon-linux-<arch>/ (fuses flipped, asar integrity on, the
+// `ragon` of the release build inside resources/) and drive it over the debug port (debug-port.ts):
+// the real `ragon app-server` talks to a model server of ours (real-stub.ts) through
+// DREAMFERENCE_VLLM_HOST, and nothing is scripted but that model's answer.
+//
+// Skipped unless RAGON_REAL_E2E=1 (the release build's desktop job sets it after `npm run make`, with the
+// Chromium sandbox profile installed and a display). RAGON_GATE_APP names another packaged executable.
+//   RAGON_E2E_APP_ARGS   extra flags for a box that cannot run the sandbox (`--no-sandbox`); CI sets none,
+//                        so the sandbox is the one the user's install has.
+// Sign-in and Admin mode stay with the gate's specs (gate-signin.e2e.ts, node-pieces.e2e.ts), which run
+// the same packaged app against a real node; this build has no accounts service to sign in to.
+import { expect, test } from "@playwright/test";
+import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
+import { startStub, type Stub } from "./real-stub";
+
+const out = path.join(__dirname, "..", "out");
+/** The packaged executable: RAGON_GATE_APP, else the Linux build `npm run package` left. */
+function packaged(): string | null {
+  if (process.env.RAGON_GATE_APP) return process.env.RAGON_GATE_APP;
+  try {
+    for (const dir of fs.readdirSync(out).filter((name) => name.startsWith("Ragon-linux-"))) {
+      const exe = path.join(out, dir, "Ragon");
+      if (fs.existsSync(exe)) return exe;
+    }
+  } catch {
+    // No out/ folder.
+  }
+  return null;
+}
+
+const exe = packaged();
+test.skip(process.env.RAGON_REAL_E2E !== "1", "the packaged-app specs only (RAGON_REAL_E2E=1, after `npm run package`)");
+
+test("the packaged binary has the fuses forge.config.js flips, so the stand-in specs' unpackaged Electron is not what ships", async () => {
+  expect(exe, "no packaged app: run `npm run package` first").not.toBeNull();
+  const wire = await getCurrentFuseWire(exe!);
+  const state = (name: keyof typeof FuseV1Options) => FuseState[wire[FuseV1Options[name]] as number];
+  expect({
+    RunAsNode: state("RunAsNode"),
+    EnableCookieEncryption: state("EnableCookieEncryption"),
+    EnableNodeOptionsEnvironmentVariable: state("EnableNodeOptionsEnvironmentVariable"),
+    EnableNodeCliInspectArguments: state("EnableNodeCliInspectArguments"),
+    EnableEmbeddedAsarIntegrityValidation: state("EnableEmbeddedAsarIntegrityValidation"),
+    OnlyLoadAppFromAsar: state("OnlyLoadAppFromAsar"),
+    GrantFileProtocolExtraPrivileges: state("GrantFileProtocolExtraPrivileges"),
+    WasmTrapHandlers: state("WasmTrapHandlers"),
+  }).toEqual({
+    RunAsNode: "DISABLE",
+    EnableCookieEncryption: "ENABLE",
+    EnableNodeOptionsEnvironmentVariable: "DISABLE",
+    EnableNodeCliInspectArguments: "DISABLE",
+    EnableEmbeddedAsarIntegrityValidation: "ENABLE",
+    OnlyLoadAppFromAsar: "ENABLE",
+    GrantFileProtocolExtraPrivileges: "DISABLE",
+    WasmTrapHandlers: "ENABLE",
+  });
+  // RunAsNode off, seen from outside: the binary does not behave as `node` when asked to.
+  const asNode = spawnSync(exe!, ["-e", "console.log('ran as node')"], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: 30_000 });
+  expect(`${asNode.stdout}`).not.toContain("ran as node");
+});
+
+test("the `ragon` inside the package is the release build's and answers its own app-server flags", () => {
+  const bundled = path.join(path.dirname(exe!), "resources", "ragon");
+  expect(fs.existsSync(bundled), `${bundled} (the build bundles ragon beside the asar)`).toBe(true);
+  const version = execFileSync(bundled, ["--version"], { encoding: "utf8", timeout: 30_000 }).trim();
+  expect(version).toMatch(/^ragon \d+\.\d+\.\d+/);
+  const resource = fs.readFileSync(path.join(path.dirname(exe!), "resources", "ragon.version"), "utf8").trim();
+  expect(version).toContain(resource);
+  // The flags main process passes (src/server.ts) are ones the real binary knows: a stand-in takes any.
+  const help = spawnSync(bundled, ["-c", "features.code_mode_host=true", "app-server", "--help"], { encoding: "utf8", timeout: 30_000 });
+  expect(help.status, help.stderr).toBe(0);
+});
+
+test.describe("the app on its bundled ragon and a model of ours", () => {
+  let stub: Stub;
+  let app: DrivenApp | null = null;
+  test.beforeEach(async () => {
+    stub = await startStub("pong");
+  });
+  test.afterEach(async () => {
+    await closeDriven(app);
+    app = null;
+    await stub.close();
+  });
+
+  const start = async (): Promise<DrivenApp> => {
+    // The first-run page (its own spec) is marked seen; everything else the real app decides.
+    const welcomed = (home: string) => {
+      const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
+      fs.mkdirSync(prefs, { recursive: true });
+      fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
+      fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
+    };
+    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stub.url, RAGON_HIDDEN: "1" }, 90_000, welcomed);
+    return app;
+  };
+
+  test("an Ask turn: the page reaches the real app-server, which asks the model and the answer comes back", async () => {
+    test.setTimeout(240_000);
+    const { page } = await start();
+    const box = page.getByPlaceholder("Ask anything…");
+    await expect(box).toBeVisible({ timeout: 90_000 });
+    await box.fill("Is the real app-server there?");
+    await page.getByRole("button", { name: "Send" }).click();
+    // The model's answer is on the page: initialize, thread/start and turn/start were all valid for the real server.
+    await expect(page.getByText("pong").first()).toBeVisible({ timeout: 120_000 });
+    // And the real session asked our model with the question inside the request.
+    expect(stub.requests.length).toBeGreaterThan(0);
+    expect(stub.requests.some((body) => JSON.stringify(body).includes("Is the real app-server there?"))).toBe(true);
+  });
+
+  test("the window's own app-server is up and the page shows no connection error", async () => {
+    test.setTimeout(180_000);
+    const { page } = await start();
+    await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 90_000 });
+    // Work lists projects and threads with methods only the real server answers truthfully.
+    await page.getByRole("button", { name: "Mode", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: /^Work/ }).click();
+    await expect.poll(() => page.url(), { timeout: 30_000 }).toBe("app://-/index.html#work");
+    await page.waitForTimeout(3_000);
+    const text = await page.locator("body").innerText();
+    expect(text).not.toMatch(/unknown (variant|method)|invalid request|could not start|app-server (exited|stopped)/i);
+  });
+
+  test("Settings › Connections, the device's page, opens on the real app", async () => {
+    test.setTimeout(180_000);
+    const { page } = await start();
+    await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 90_000 });
+    await page.keyboard.press("ControlOrMeta+,");
+    const settings = page.getByRole("region", { name: "Settings" });
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Connections", exact: true }).click();
+    await expect(settings.getByRole("group", { name: "Pairing and remote access" })).toBeVisible({ timeout: 30_000 });
+  });
+});

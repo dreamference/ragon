@@ -77,6 +77,7 @@ fn git_repo(root: &Path) -> Repo {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn standalone_index_checks_node_config_before_host_admission() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join(".config/dreamference");
@@ -1005,6 +1006,7 @@ fn an_untrusted_repository_never_builds_java_or_dotnet() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn indexing_from_inside_a_sandbox_queues_a_request() {
     let f = common::fixture();
     // The fixture's runner points XDG_RUNTIME_DIR at an empty directory: no systemd bus, as
@@ -1022,6 +1024,7 @@ fn indexing_from_inside_a_sandbox_queues_a_request() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_session_exits_with_its_parent_and_a_second_one_at_once() {
     let f = common::fixture();
     let mut parent = Command::new("sleep").arg("5").spawn().unwrap();
@@ -1108,5 +1111,36 @@ fn queries_run_inside_the_read_only_sandbox() {
             .modified()
             .unwrap(),
         index_before
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "linux"))]
+fn non_linux_refuses_index_and_session_while_queries_pass() {
+    let f = common::fixture();
+    for args in [&["index"][..], &["session"][..]] {
+        let (code, out) = f.run(args);
+        assert_ne!(code, 0, "{args:?}: {out}");
+        assert!(
+            out.contains("indexing runs on Linux only for now"),
+            "{args:?}: {out}"
+        );
+    }
+    assert!(!f.repo.state_dir().join("code_index.requests").exists());
+    let (code, def_out) = f.run(&["def", "make_circle"]);
+    assert_eq!(code, 0, "{def_out}");
+    assert!(
+        def_out.contains("exact shapes/geometry.py:26  shapes.geometry.make_circle"),
+        "{def_out}"
+    );
+    let (code, refs_out) = f.run(&["refs", "make_circle"]);
+    assert_eq!(code, 0, "{refs_out}");
+    assert!(refs_out.contains("exact shapes/cli.py:9"), "{refs_out}");
+    let (code, status_out) = f.run(&["status"]);
+    assert_eq!(code, 0, "{status_out}");
+    assert!(
+        status_out.contains("universal: codebase-memory")
+            && !status_out.contains("`ragon-code index`"),
+        "{status_out}"
     );
 }

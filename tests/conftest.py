@@ -7,6 +7,9 @@ Below: no real `docker` command that changes something, no sudo and no systemd u
 """
 
 import os
+import re
+import shutil
+import socketserver
 import sys
 import threading
 from pathlib import Path
@@ -211,6 +214,22 @@ def _no_wifi_reading(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_host_strix_sysfs(tmp_path_factory, monkeypatch):
+    # Whether this machine is an AMD Strix Halo must not decide a test (`gpu_platform` reads
+    # `/sys/bus/pci/devices`, `/sys/class/kfd`, `/sys/class/drm` and `/dev`, none of which hold an
+    # AMD GPU on a GB10 or a CI runner). A test of the Strix Halo path sets `DREAMFERENCE_PLATFORM`
+    # or its own fake sysfs tree, which lands later and wins.
+    from dreamference.hardware import gpu_platform
+
+    empty = tmp_path_factory.mktemp("no-strix-sysfs")
+    monkeypatch.setattr(gpu_platform, "PCI_DEVICES_DIR", empty / "pci")
+    monkeypatch.setattr(gpu_platform, "KFD_NODES_DIR", empty / "kfd")
+    monkeypatch.setattr(gpu_platform, "DRM_ROOT", empty / "drm")
+    monkeypatch.setattr(gpu_platform, "DEVICE_ROOT", empty / "dev")
+    monkeypatch.delenv(gpu_platform.PLATFORM_ENV, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _skip_sandbox_gate(monkeypatch):
     monkeypatch.setattr(
         SandboxPrerequisite, "gate", classmethod(lambda cls, command, subcommand: True)
@@ -270,12 +289,127 @@ from dreamference.config.airgapped_resolver import AirgappedResolver  # noqa: E4
 REAL_AIRGAPPED_BINARY = AirgappedResolver.binary
 
 
+FAKE_RAGON_AIRGAPPED_PY = """#!python
+import json, os, pathlib, re, sys
+
+log_path = os.environ.get("FAKE_RAGON_AIRGAPPED_LOG", "")
+if log_path:
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write(" ".join(sys.argv[1:]) + "\\n")
+
+args = sys.argv[3:]
+thread = ""
+cwd = os.getcwd()
+pid = ""
+idx = 0
+while idx + 1 < len(args):
+    flag, val = args[idx], args[idx + 1]
+    if flag == "--thread":
+        thread = val
+    elif flag == "--cwd":
+        cwd = val
+    elif flag == "--sealed-by":
+        pid = val
+    idx += 2
+
+def level_of(raw):
+    return "off" if raw.strip().lower() == "off" else "on"
+
+def sealed():
+    if not pid:
+        return False
+    seal_dir = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/nonexistent") / "ragon-airgapped"
+    if not seal_dir.is_dir():
+        return False
+    return any(p.is_file() and p.read_text(encoding="utf-8").strip() == pid for p in seal_dir.iterdir())
+
+def decided(lvl, tier):
+    if lvl == "off" and sealed():
+        lvl, tier = "on", "sealed"
+    print(json.dumps({"level": lvl, "tier": tier, "source": "stand-in", "invalid": []}))
+    sys.exit(0)
+
+home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or str(pathlib.Path.home())
+codex_home = os.environ.get("CODEX_HOME") or os.path.join(home, ".ragon")
+if thread:
+    session_file = pathlib.Path(codex_home) / "airgapped" / thread
+    if session_file.is_file():
+        decided(level_of(session_file.read_text(encoding="utf-8")), "session")
+
+env_level = os.environ.get("DREAMFERENCE_RAGON_AIRGAPPED", "")
+if env_level:
+    decided(level_of(env_level), "environment")
+
+level = ""
+cfg_paths = [
+    os.environ.get("DREAMFERENCE_CONFIG_PATH") or os.path.join(cwd, "dreamference.toml"),
+    os.path.join(home, ".config", "dreamference", "config.toml"),
+]
+for cfg in cfg_paths:
+    p = pathlib.Path(cfg)
+    if not p.is_file():
+        continue
+    found = ""
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if re.match(r"^\\s*\\[", line):
+            break
+        m = re.match(r"^\\s*ragon_airgapped\\s*=\\s*(.*)", line)
+        if m:
+            found = re.sub(r"\\s*#.*", "", m.group(1)).strip()
+            if len(found) >= 2 and found[0] == '"' and found[-1] == '"':
+                found = found[1:-1]
+            break
+    if not found:
+        continue
+    if level_of(found) == "on":
+        level = "on"
+    elif not level:
+        level = "off"
+
+if level:
+    decided(level, "config")
+decided("off", "default")
+"""
+
+
 @pytest.fixture(scope="session")
 def fake_ragon_airgapped(tmp_path_factory) -> str:
-    script = tmp_path_factory.mktemp("fake-ragon") / "ragon"
+    folder = tmp_path_factory.mktemp("fake-ragon")
+    if os.name == "nt":
+        return str(write_python_standin(folder, "ragon", FAKE_RAGON_AIRGAPPED_PY))
+    script = folder / "ragon"
     script.write_text(FAKE_RAGON_AIRGAPPED)
     script.chmod(0o755)
     return str(script)
+
+
+def write_python_standin(directory: Path, name: str, body: str) -> Path:
+    """Write a cross-platform stand-in executable backed by `sys.executable`."""
+    lines = body.splitlines()
+    if lines and lines[0].startswith("#!"):
+        lines = lines[1:]
+    script_body = "\n".join(lines) + "\n"
+    if os.name == "nt":
+        import tempfile
+
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as src:
+            (Path(src) / name).write_text(
+                "#!python\n" + script_body, encoding="utf-8", newline="\n"
+            )
+            maker = ScriptMaker(src, str(directory))
+            maker.clobber = True
+            maker.executable = sys.executable
+            made = maker.make(name)
+        exe_candidates = [Path(p) for p in made if p.lower().endswith(".exe")]
+        return exe_candidates[0] if exe_candidates else Path(made[0])
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / name
+    script.write_text(f"#!{sys.executable}\n" + script_body, encoding="utf-8", newline="\n")
+    script.chmod(0o755)
+    return script
 
 
 @pytest.fixture(autouse=True)
@@ -302,6 +436,7 @@ def _refuse_real_docker(monkeypatch, request):
                 Path(str(program)).name == "docker"
                 and _changes_something(argv)
                 and not _throwaway_forge(request, argv)
+                and not _throwaway_keycloak(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -319,7 +454,16 @@ def _refuse_real_docker(monkeypatch, request):
             # machine's network, which a benchmark night or an SSH session depends on.
             if Path(str(program)).name in ("nmcli", "iw") and _changes_network(argv):
                 raise AssertionError(f"a test tried to change the network: {argv!r}; mock it")
-            if Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg"):
+            loopback_ssh = (
+                Path(str(program)).name == "ssh"
+                and request.node.get_closest_marker("loopback_ssh")
+                and isinstance(argv, (list, tuple))
+                and ("-G" in argv or any(str(word).endswith("@127.0.0.1") for word in argv))
+            )  # `ssh -G` only prints the config; the other form reaches this machine's loopback
+            if (
+                Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg")
+                and not loopback_ssh
+            ):
                 raise AssertionError(
                     f"a test tried to run a real {Path(str(program)).name}: {argv!r}; mock it"
                 )
@@ -401,6 +545,25 @@ def _throwaway_forge(request, argv) -> bool:
     return any(THROWAWAY_FORGE_PREFIX in w for w in words) or words[1:2] == ["pull"]
 
 
+# The throwaway Keycloak of tests/test_accounts_enterprise_keycloak.py: a test marked
+# `keycloak_container`, run only when RAGON_KEYCLOAK_CONTAINER_TESTS=1, may start, remove and exec into
+# containers (and make networks) of its own name, never pulling.
+KEYCLOAK_CONTAINER_MARK: str = "keycloak_container"
+THROWAWAY_KEYCLOAK_PREFIX: str = "ragon-keycloak-test-"
+
+
+def _throwaway_keycloak(request, argv) -> bool:
+    if not request.node.get_closest_marker(KEYCLOAK_CONTAINER_MARK) or not isinstance(
+        argv, (list, tuple)
+    ):
+        return False
+    words = [str(w) for w in argv]
+    named = any(w.startswith(THROWAWAY_KEYCLOAK_PREFIX) for w in words)
+    plain = [w for w in words[1:] if not w.startswith("-")][:2]
+    networks = plain[:1] == ["network"] and plain[1:] in (["create"], ["rm"])
+    return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["stop"]) or networks)
+
+
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)
 # may run the installed binary and, when the model server answers, reach it. Registered in pyproject.toml.
 INSTALLED_BINARY_MARK: str = "installed_binary"
@@ -419,11 +582,12 @@ def _installed_binary(program) -> str:
     text = str(program)
     if not text:
         return ""
-    located = text if os.sep in text else (shutil.which(text) or "")
+    separators = (os.sep, os.altsep) if os.altsep else (os.sep,)
+    located = text if any(sep in text for sep in separators) else (shutil.which(text) or "")
     if not located:
         return ""
     # `~` means the real home here, whatever HOME a test has set.
-    if located == "~" or located.startswith("~" + os.sep):
+    if located == "~" or any(located.startswith("~" + sep) for sep in separators):
         located = REAL_HOME + located[1:]
     for candidate in (os.path.abspath(located), os.path.realpath(located)):  # noqa: PTH100
         if any(candidate == d or candidate.startswith(d + os.sep) for d in INSTALLED_BINARY_DIRS):
@@ -600,6 +764,22 @@ def _isolate_home(tmp_path_factory, monkeypatch):
     # Continue config with a test model the machine does not serve. Each test gets its own home.
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
+    if sys.platform == "win32":
+        from dreamference.node.service_key import is_private_path, set_windows_acl
+
+        basetemp = tmp_path_factory.getbasetemp()
+        if not is_private_path(basetemp):
+            set_windows_acl(basetemp, private=True)
+            set_windows_acl(home, private=True)
+        # Windows expands `~` from USERPROFILE (then HOMEDRIVE/HOMEPATH), not HOME, and keeps its
+        # per-user state under APPDATA/LOCALAPPDATA: point all of them into the test's home.
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.delenv("HOMEDRIVE", raising=False)
+        monkeypatch.delenv("HOMEPATH", raising=False)
+        (home / "AppData" / "Roaming").mkdir(parents=True)
+        (home / "AppData" / "Local").mkdir(parents=True)
+        monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+        monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     # The HuggingFace cache follows these before HOME; a user's own setting would lead a test
     # that builds a docker command into creating folders in the real cache.
     for name in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME"):
@@ -738,3 +918,541 @@ def vllm_recipes(monkeypatch):
     for key, fields in VLLM_TEST_RECIPES.items():
         monkeypatch.setitem(ModelMatrixRegistry.MATRIX, key, ModelSpec(**fields))
     return VLLM_TEST_RECIPES
+
+
+# --- macOS: tests that act on Linux-only facilities (see rel11-d-macos-tests) ---
+# Each entry names the test functions of one file that need Linux (systemd, /proc, GNU tools, the
+# root helper, an OS API Darwin lacks); on Linux they are collected and run exactly as before, on
+# any other platform they are skipped with the reason. A test that fails on macOS for another
+# reason is NOT listed here: it stays red so a real Mac failure stands out.
+LINUX_ONLY_TESTS = {
+    "test_admin_backups.py": (
+        "node backups run through the Linux root helper",
+        (
+            "test_member_job_marks_unknown_on_disconnect_and_recovers",
+            "test_member_job_rejects_mismatched_start_and_status_records",
+            "test_runner_executes_paired_member_destinations_and_fleet_backups_over_signed_hop",
+            "test_runner_refuses_unknown_and_inactive_accounts_and_allows_accounts_off_owner",
+        ),
+    ),
+    "test_admin_exec.py": (
+        "the job runs the Linux root helper",
+        ("test_a44_host_setup_runs_only_verified_helper_verbs",),
+    ),
+    "test_admin_root.py": (
+        "the root helper needs GNU flock/sha256sum and /proc",
+        (
+            "test_a_bad_ticket_is_refused_and_the_verb_does_not_run",
+            "test_a_code_minted_by_the_emergency_page_backend_matches_the_real_helper_once",
+            "test_a_job_id_works_once_and_the_used_file_is_root_s_and_pruned",
+            "test_a_marker_line_of_another_live_job_stays_when_this_one_ends",
+            "test_a_stale_marker_of_a_dead_process_is_ignored",
+            "test_an_emergency_count_that_cannot_be_written_refuses_even_the_right_code",
+            "test_an_expired_or_missing_emergency_code_is_no_match",
+            "test_bridge_unit_installs_a_binary_the_signed_sums_list",
+            "test_bridge_unit_refuses_a_binary_the_pinned_release_key_does_not_vouch_for",
+            "test_bridge_unit_remove_disables_only_the_named_instance_and_names_are_checked",
+            "test_desktop_profile_takes_no_path_and_loads_only_its_own_text",
+            "test_emergency_check_needs_no_ticket_and_uses_the_code_up",
+            "test_five_wrong_emergency_codes_delete_the_file_even_for_the_right_one_after",
+            "test_mdns_service_writes_only_the_pinned_text_then_removes_it",
+            "test_overlay_client_refuses_a_ca_other_than_the_one_the_ticket_names",
+            "test_overlay_client_refuses_something_that_is_not_one_certificate",
+            "test_package_installs_only_a_package_on_the_pinned_list",
+            "test_parallel_wrong_emergency_codes_still_stop_at_five",
+            "test_power_counts_an_unreadable_user_manager_as_a_running_job",
+            "test_power_is_not_refused_by_its_own_job_unit_or_an_empty_answer",
+            "test_power_is_not_refused_by_the_tickets_own_job_or_an_empty_marker",
+            "test_power_is_refused_while_a_job_runs_unless_the_ticket_names_force",
+            "test_power_passes_with_no_marker_and_refuses_a_marker_that_is_a_link",
+            "test_power_refuses_while_a_user_side_admin_job_unit_runs_unless_forced",
+            "test_power_refuses_while_the_marker_names_another_job_unless_forced",
+            "test_power_runs_the_fixed_command_for_each_of_its_two_actions",
+            "test_primary_key_set_replaces_the_pin_and_the_old_key_stops_working",
+            "test_the_marker_is_removed_when_the_verb_fails_or_the_ticket_is_refused_late",
+            "test_the_marker_is_written_by_the_helper_before_the_verb_and_removed_on_success",
+        ),
+    ),
+    "test_amd_linux_ci.py": (
+        "the workflow step uses GNU sed escapes (Linux runner)",
+        ("test_wrong_ids_fail_non_zero_and_the_reference_passes",),
+    ),
+    "test_amd_linux_release_check.py": (
+        "the AMD Linux release check is a Linux CI script (bash 4, GNU tools)",
+        (
+            "test_ctest_failure_fails",
+            "test_host_device_gid_is_passed_once_to_docker",
+            "test_local_image_requires_no_pull_and_must_exist",
+            "test_missing_gpu_device_fails_the_quick_check",
+            "test_passes_and_prints_one_line",
+            "test_wrong_id_fails_non_zero",
+        ),
+    ),
+    "test_auth_e2e_script.py": (
+        "the script uses GNU date and bash 4, and runs on Linux CI",
+        (
+            "test_a_broken_owner_step_fails_e11",
+            "test_a_client_without_the_app_or_a_display_blocks_the_run",
+            "test_a_green_fake_run_writes_masked_evidence_and_removes_the_user",
+            "test_a_hung_node_command_fails_its_step_at_the_step_timeout",
+            "test_a_real_run_with_an_unreachable_node_is_blocked",
+            "test_a_red_fake_run_still_removes_the_test_user",
+            "test_a_set_up_e11_pipes_the_pairing_to_the_bot_and_a_person_file_does_not_count",
+            "test_a_stale_driven_pass_does_not_carry_over",
+            "test_e0d_reads_the_password_without_a_tty",
+            "test_e13_revokes_a_fresh_key_on_the_primary_and_checks_the_secondary",
+            "test_e14_needs_the_refusal_count_to_rise_on_both_nodes",
+            "test_e7_with_a_client_drives_the_packaged_app_and_stages_the_user_there",
+            "test_login_status_runs_over_plain_ssh_and_the_sign_in_steps_get_a_pty",
+            "test_the_release_version_defaults_to_the_primarys",
+            "test_without_the_owner_step_e11_is_not_run_and_the_gate_stays_green",
+        ),
+    ),
+    "test_cli_night_handlers.py": (
+        "Night Shift runs on Linux boxes (automations are Linux-only)",
+        (
+            "test_every_add_reports_a_refused_task",
+            "test_every_add_uses_the_first_cadence_flag_that_is_set",
+            "test_every_add_without_a_cadence_flag_is_daily",
+            "test_every_drop_exit_code",
+            "test_every_list_prints_one_json_line_per_template",
+        ),
+    ),
+    "test_desktop.py": (
+        "the sandbox profile is AppArmor (Linux only)",
+        ("test_the_script_changes_nothing_when_nothing_is_needed",),
+    ),
+    "test_desktop_qa_release_tag.py": (
+        "the QA script needs xvfb-run and GNU tools (Linux runner)",
+        (
+            "test_exec_leg_preserves_error_line_when_other_nodes_follow",
+            "test_exec_leg_retries_transient_mdns_browse_miss_then_passes",
+        ),
+    ),
+    "test_egress_audit_forge_and_host.py": (
+        "the host probe needs systemctl",
+        ("test_the_audit_asks_the_configured_model_server_when_none_is_given",),
+    ),
+    "test_night_local_arm.py": (
+        "the night script uses GNU date -I s",
+        ("test_an_arms_engine_flags_and_environment_reach_its_container_and_nothing_else",),
+    ),
+    "test_night_shift.py": (
+        "Night Shift runs on Linux boxes (systemd, /proc)",
+        (
+            "test_a_busy_app_server_holds_the_run_back_and_a_stale_marker_is_pruned",
+            "test_a_ragon_replaced_by_a_rebuild_still_counts",
+            "test_a_ragon_web_that_is_not_the_installed_ragon_keeps_its_marker",
+            "test_enable_writes_absolute_paths_and_the_window",
+            "test_the_desktop_apps_bundled_ragon_is_recognised_as_an_app_server",
+        ),
+    ),
+    "test_night_shift_host.py": (
+        "Night Shift host probes read /proc",
+        (
+            "test_a_held_build_lock_is_heavy_work_and_a_free_one_is_not",
+            "test_active_index_and_upstream_test_units_are_heavy_work",
+            "test_heavy_work_is_still_reported_when_systemctl_cannot_be_run",
+        ),
+    ),
+    "test_night_shift_migrate.py": (
+        "Night Shift runs on Linux boxes (systemd, /proc/locks)",
+        (
+            "test_alternate_store_cannot_cut_over_the_users_legacy_timer",
+            "test_cutover_and_undo_hold_the_runner_and_user_unit_locks",
+            "test_failed_unit_restore_and_unsettled_commands_preserve_recovery_journal",
+            "test_failed_update_cutover_retries_with_original_enablement",
+            "test_linux_enable_cuts_over_legacy_timer_when_scheduler_is_ready",
+            "test_migrate_preserves_queue_bytes_records_last_queued_is_idempotent_and_undoes_losslessly",
+            "test_owner_enable_or_disable_voids_stale_cutover_journal",
+            "test_refused_retry_keeps_legacy_schedule_and_reports_no_registration",
+            "test_update_migration_cuts_over_once_and_preserves_a_later_undo",
+            "test_update_migration_retries_after_failure_or_deferral",
+            "test_update_preserves_pre_guard_undo",
+            "test_update_preserves_window_and_undo_from_an_unstamped_migration",
+            "test_update_query_error_leaves_legacy_units_untouched",
+        ),
+        "darwin",
+    ),
+    "test_night_shift_timer.py": (
+        "Night Shift runs on Linux boxes (systemd timer)",
+        (
+            "test_enable_without_lingering_warns_that_the_timer_needs_a_login",
+            "test_status_shows_the_next_run_a_run_in_progress_and_each_repositorys_queue",
+        ),
+    ),
+    "test_node_branches.py": (
+        "the askpass peer check uses SO_PEERCRED (Linux only)",
+        (
+            "test_askpass_gives_another_user_nothing_and_keeps_answering",
+            "test_askpass_peer_check_wants_this_uid_and_fails_closed",
+        ),
+    ),
+    "test_node_serve_admin.py": (
+        "node serve admin acts need Linux (macOS refuses them by design)",
+        (
+            "test_a_cancelled_job_holds_the_node_until_its_unit_stopped",
+            "test_a_failed_or_interrupted_job_lets_the_node_go",
+            "test_a_held_member_still_reads_energy_and_labs_and_refuses_their_changes",
+            "test_a_job_folder_half_pruned_never_holds_the_node",
+            "test_a_job_folder_without_a_readable_record_holds_the_node_while_its_unit_may_run",
+            "test_a_job_whose_unit_failed_at_start_lets_the_node_go_at_once",
+            "test_a_member_job_holds_the_node_until_it_ends",
+            "test_a_member_start_without_a_receipt_store_starts_nothing",
+            "test_a_node_step_of_the_primary_is_not_held_back",
+            "test_a_queued_job_whose_unit_is_not_up_yet_holds_the_node_for_its_grace",
+            "test_a_retried_member_start_answers_the_first_job_and_starts_one_unit",
+            "test_a_unit_that_cannot_be_read_keeps_the_node_held",
+            "test_an_unreadable_job_store_refuses_every_change",
+            "test_job_start_binds_non_empty_admin_and_holds_change_lock_until_terminal",
+            "test_member_inline_action_reusing_job_request_key_runs_nothing",
+            "test_signed_linux_inline_action_locks_in_real_child",
+            "test_signed_member_protected_job_refuses_cancellation",
+            "test_t9_production_signs_for_a_member_enrolled_over_node_authorize",
+            "test_the_hold_survives_a_restart_of_the_primary_and_a_lost_connection",
+        ),
+    ),
+    "test_package_version.py": (
+        "the workflow stamp step uses GNU sed -i (Linux runner)",
+        ("test_the_stamped_wheel_reads_back_as_the_release",),
+    ),
+    "test_release_signing_workflow.py": (
+        "the workflow step uses bash 4 (mapfile) on a Linux runner",
+        (
+            "test_a_missing_secret_stops_the_release_before_anything_is_signed",
+            "test_a_secret_that_is_not_a_release_key_stops_the_release",
+            "test_a_transition_the_trusted_key_did_not_sign_stops_the_release",
+            "test_after_a_rotation_the_new_key_signs_and_the_transition_ships",
+            "test_the_step_signs_every_file_and_attests_them_with_the_signature",
+        ),
+    ),
+    "test_server_start_refusals.py": (
+        "os.posix_fadvise exists on Linux only",
+        ("test_the_eviction_counts_the_models_files_and_skips_its_directories",),
+    ),
+    "test_support_bundle.py": (
+        "the support bundle runs the Linux root helper",
+        (
+            "test_t37_fail_closed_on_wrong_node_unowned_job_and_redaction_failure",
+            "test_t37_planted_secrets_absent_and_bundle_offered_as_download_only",
+        ),
+    ),
+    "test_swe_bench_coverage_scratch.py": (
+        "reads /proc/self/fd",
+        ("test_a_listing_that_fails_midway_returns_what_it_has_and_closes_the_directory",),
+    ),
+    "test_swe_bench_night_script.py": (
+        "the night script is a Linux box script (GNU date/df/sed, bash 4)",
+        (
+            "test_a_lease_no_restore_ends_lets_the_gpu_lock_go_by_itself",
+            "test_a_local_arms_night_unit_gets_an_hour_to_stop_and_others_the_default",
+            "test_a_patch_that_is_not_mounted_stops_the_sglang_arm_before_any_probe",
+            "test_a_phase_merge_not_in_force_stops_the_sglang_arm",
+            "test_a_pinned_series_builds_from_its_own_chains_unit",
+            "test_a_pinned_series_builds_ragon_once_records_it_and_never_rebuilds",
+            "test_an_unpinned_ref_neither_builds_nor_records",
+            "test_max_parallel_reaches_the_nights_config_and_not_the_smoke",
+            "test_restore_keep_stops_the_arms_and_keeps_the_gpu_lock_for_the_night",
+            "test_restore_keep_with_no_lease_is_a_plain_restore",
+            "test_runtime_patches_need_a_serve_py_that_mounts_them",
+            "test_start_needs_disk_for_one_chunk_of_the_largest_repository",
+            "test_start_passes_the_shard_to_the_unit_but_never_to_a_smoke",
+            "test_start_refuses_a_turn_end_night_where_only_one_arm_pins_the_key",
+            "test_start_refuses_when_an_arm_fails_its_smoke_and_touches_nothing_else",
+            "test_start_smokes_every_arm_with_its_own_options_before_the_unit",
+            "test_start_stops_at_the_first_arm_that_fails_its_smoke",
+            "test_the_engine_ab_serves_each_arm_on_the_remote_machine_and_restores_production",
+            "test_the_image_cache_reaches_the_nights_and_the_smokes_settings",
+            "test_the_next_night_adopts_the_lease_so_the_gpu_lock_is_never_let_go",
+            "test_the_night_folder_reaches_the_helper_and_the_unit",
+            "test_the_night_holds_the_engines_gpu_lock_from_its_first_serve_until_production_is_back",
+            "test_the_sglang_arm_mounts_the_runtime_patch_and_proves_the_phase_merge_before_it_is_ready",
+            "test_without_runtime_patches_the_sglang_arm_starts_as_before",
+        ),
+    ),
+    "test_typing.py": (
+        "mypy on darwin flags os.posix_fadvise (Linux-only attribute) in a ratchet locked on Linux",
+        ("test_no_mypy_error_count_rises_above_the_baseline",),
+    ),
+    "test_vllm_server_probes.py": (
+        "os.posix_fadvise exists on Linux only",
+        (
+            "test_eviction_counts_only_the_files_the_kernel_took_the_advice_for",
+            "test_eviction_skips_a_file_it_cannot_open_and_the_rest_still_count",
+        ),
+    ),
+    "test_ask_evals.py": (
+        "the night script swe_bench_ab.sh is a Linux box script (bash 4)",
+        ("test_a_switched_on_slot_runs_before_the_arms_and_holds_the_gate",),
+    ),
+    "test_fleet_hub_fetch.py": (
+        "the donor's key commands run GNU sed -i on a Linux node",
+        (
+            "test_the_lan_copy_key_only_reads_the_folder_and_only_from_the_lan",
+            "test_the_lan_copy_leaves_the_donors_own_key_when_its_file_has_no_final_newline",
+        ),
+        "darwin",
+    ),
+    "test_accounts_thread_move.py": (
+        "the open-database check scans /proc/*/fd (accounts_thread_move.py _refuse_open)",
+        ("test_dry_run_changes_nothing_and_an_open_database_refuses_the_move",),
+        "darwin",
+    ),
+    "test_node_pairing.py": (
+        "the paired model-probe trust is Linux-only (node_model_probe.py PairedModelTrust.current)",
+        (
+            "test_existing_paired_info_binds_the_gate_leaf_and_refuses_unattested_replies",
+            "test_model_probe_carries_validated_enrolled_port_across_topologies",
+        ),
+    ),
+    "test_model_gate_tls.py": (
+        "the paired model-probe trust is Linux-only (node_model_probe.py PairedModelTrust.current)",
+        ("test_enrolled_non_default_gate_resolves_and_authenticates_each_topology",),
+    ),
+    "test_swe_bench_chooser_v2.py": (
+        "the test runs the container's script on the host, which needs GNU `timeout` (absent on macOS)",
+        (
+            "test_the_four_stages_in_containers_scored_beside_v1_and_resumed",
+            "test_the_fake_model_needs_no_server",
+        ),
+    ),
+    "test_codex_branded_builder.py": (
+        "build_docs_index builds only on Linux (codex_branded_builder.py)",
+        ("test_ragon_docs_builds_from_its_own_crate_installs_its_runtime_and_is_linked",),
+    ),
+    "test_weekly_prerelease.py": (
+        "the release script uses bash 4 (mapfile), which a Linux runner has",
+        (
+            "test_a_full_release_still_needs_every_windows_asset",
+            "test_a_linux_and_mac_pre_release_is_signed_without_any_windows_file",
+            "test_a_pre_release_without_a_linux_or_mac_asset_is_stopped",
+            "test_a_release_with_windows_keeps_and_signs_its_powershell_scripts",
+            "test_any_other_windows_file_stops_the_pre_release_before_it_is_published",
+        ),
+    ),
+    "test_remote_access.py": (
+        "remote access needs OpenSSL 3 (x509 -ext, req -addext); the system openssl of macOS is LibreSSL 3.3",
+        (
+            "test_a_certificate_for_the_overlay_name_is_kept_until_it_is_due",
+            "test_a_handshake_tells_the_node_from_a_stranger_and_from_nothing",
+            "test_the_ca_is_name_constrained_and_signs_only_what_it_may",
+            "test_the_cas_folders_are_private_and_names_compare_as_dns_names_do",
+            "test_with_the_public_certificate_443_must_serve_exactly_the_installed_leaf",
+        ),
+    ),
+    "test_remote_certificate_inventory.py": (
+        "remote access needs OpenSSL 3 (x509 -ext, req -addext); the system openssl of macOS is LibreSSL 3.3",
+        (
+            "test_box_only_setup_does_not_report_old_control_plane_files",
+            "test_inventory_checks_model_and_overlay_certificates_without_reading_keys",
+            "test_inventory_reports_expiry_of_scoped_private_leaf",
+            "test_overlay_anchor_excluded_subtree_takes_precedence_over_permitted_scope",
+            "test_overlay_anchor_requires_critical_dns_scope",
+        ),
+    ),
+}
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skips the Linux-only tests (LINUX_ONLY_TESTS) when the suite runs on another platform.
+
+    An entry may name further platforms after its tests; there they run.
+    """
+    _skip_windows_posix_tests(items)
+    if sys.platform == "linux":
+        return
+    for item in items:
+        entry = LINUX_ONLY_TESTS.get(item.path.name)
+        if entry and item.originalname in entry[1] and sys.platform not in entry[2:]:
+            item.add_marker(pytest.mark.skip(reason=f"Linux only: {entry[0]}"))
+
+
+# --- Windows (rel11-d-windows-tests): what a native Windows node cannot do in a test ---
+# Windows is "not linux", so everything in LINUX_ONLY_TESTS is skipped there too. On top of it:
+# (1) no import error is ever turned into a skip: modules and tests import fcntl/pwd lazily or
+#     guarded, so a collection error on Windows is a real one;
+# (2) a test function whose own source calls a POSIX-only API is skipped with the group's reason.
+# A test that fails on Windows for any other reason is NOT listed: it stays red and goes on the
+# box list (scratch/reports/rel11-win3-proofs.md). RAGON_TEST_SIMULATE_WINDOWS=1 applies (2) on
+# Linux with those modules blocked (and applies the source-group skips), which is how the collection
+# fix was proved without a box.
+_POSIX_ONLY_MODULES = ("fcntl", "pwd", "grp", "termios", "resource", "pty", "tty", "syslog")
+_WINDOWS_ONLY_TEST_GROUPS = (
+    (
+        "user and group ids (os.getuid/chown/pwd/grp) do not exist on Windows",
+        re.compile(r"os\.(getuid|geteuid|getgid|getegid|setuid|chown|lchown)\b|\bpwd\.|\bgrp\."),
+    ),
+    (
+        "process groups, fork, fifos, ptys (os.fork/killpg/setsid/mkfifo/pty/fcntl) do not exist on Windows",
+        re.compile(
+            r"os\.(fork|killpg|setsid|getpgid|getpgrp|setpgid|mkfifo|openpty|forkpty)\b"
+            r"|\bpty\.|\btermios\b|\bresource\.|\bfcntl\."
+        ),
+    ),
+    (
+        "directory file descriptors (os.O_DIRECTORY) do not exist on Windows",
+        re.compile(r"os\.O_DIRECTORY\b"),
+    ),
+    (
+        "POSIX signals (SIGKILL/SIGHUP/SIGUSR1/SIGALRM...) do not exist on Windows",
+        re.compile(
+            r"signal\.(SIGKILL|SIGHUP|SIGUSR1|SIGUSR2|SIGALRM|SIGSTOP|SIGCONT|SIGPIPE|SIGQUIT|alarm|setitimer)\b"
+        ),
+    ),
+)
+
+
+def _windows_like() -> bool:
+    return sys.platform == "win32" or os.environ.get("RAGON_TEST_SIMULATE_WINDOWS") == "1"
+
+
+def _skip_windows_posix_tests(items):
+    """Skips the tests whose own source calls a POSIX-only API (Windows only)."""
+    import inspect
+
+    if not _windows_like():
+        return
+    for item in items:
+        func = getattr(item, "function", None)
+        if func is None:
+            continue
+        try:
+            source = inspect.getsource(func)
+        except (OSError, TypeError):
+            continue
+        for reason, pattern in _WINDOWS_ONLY_TEST_GROUPS:
+            if pattern.search(source):
+                item.add_marker(pytest.mark.skip(reason=f"Windows: {reason}"))
+                break
+
+
+_DOCKER_STUB_MODULES = {
+    "test_vllm_server",
+    "test_ragon_serve_engine",
+    "test_launch_recipes",
+    "test_adapter_serving",
+    "test_amd_platform",
+    "test_sglang_phase_merge",
+    "test_model_gate",
+}
+
+
+@pytest.fixture(autouse=True)
+def _docker_stand_in_where_docker_is_absent(request, monkeypatch):
+    """Builds Docker launch commands on a host that is not Linux (a Mac has no docker).
+
+    The tests assert the command a node would run, never that a daemon answers. Linux hosts keep
+    the real check whether or not docker is installed (it is itself under test); a test that
+    wants "no docker" sets its own answer.
+    """
+    if request.module.__name__.split(".")[-1] not in _DOCKER_STUB_MODULES:
+        return
+    if sys.platform != "linux":
+        monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+
+
+def _bind_without_reverse_lookup(self):
+    """`HTTPServer.server_bind` without `socket.getfqdn`, which takes 35 s on a Mac for 127.0.0.1."""
+    socketserver.TCPServer.server_bind(self)
+    self.server_name, self.server_port = self.server_address[:2]
+
+
+def _names_under(path: str) -> list[str]:
+    """Names directly under a folder, empty when it cannot be listed."""
+    try:
+        return [entry.name for entry in os.scandir(path)]
+    except OSError:
+        return []
+
+
+def _profile_listing() -> set[str]:
+    """Entries two levels under the real profile (Windows), the places a test would create state."""
+    found: set[str] = set()
+    for top in _names_under(os.fspath(REAL_HOME)):
+        found.add(top)
+        found.update(f"{top}/{sub}" for sub in _names_under(os.fspath(Path(REAL_HOME) / top)))
+    return found
+
+
+_PROFILE_AT_START: set[str] | None = None
+
+
+def pytest_sessionstart(session):
+    """Windows: remember the real profile's entries so the end of the run can compare."""
+    global _PROFILE_AT_START
+    if sys.platform == "win32" and not hasattr(session.config, "workerinput"):
+        _PROFILE_AT_START = _profile_listing()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Windows: fail the run if a test created anything in the real profile."""
+    if _PROFILE_AT_START is None or hasattr(session.config, "workerinput"):
+        return
+    gained = sorted(_profile_listing() - _PROFILE_AT_START)
+    if gained:
+        sys.stderr.write(f"\nthe run created entries in the real profile: {gained[:40]}\n")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_configure(config):
+    """macOS: a short temp folder for a Unix socket, and no reverse lookup when a test server binds.
+
+    The per-user temp folder of a Mac is ~100 characters, which with a test's folder passes the 104
+    bytes of a Unix socket's path; a loopback bind that asks DNS for its own name stalls for 35 s.
+    Linux runs are untouched.
+    """
+    if sys.platform != "darwin":
+        return
+    import http.server
+
+    http.server.HTTPServer.server_bind = _bind_without_reverse_lookup
+    if config.option.basetemp or hasattr(config, "workerinput"):
+        return
+    base = Path("/tmp") / f"pt-{os.getpid()}"
+    config.option.basetemp = base
+    config.add_cleanup(lambda: shutil.rmtree(base, ignore_errors=True))
+
+
+class FakeDocker:
+    """The little of docker the Ask conformance rig asks: images, inspect, run, rm."""
+
+    def __init__(self, images=("busybox",)):
+        self.images, self.up, self.calls = list(images), False, []
+        self.stopped = self.mine = False
+        self.can_pull = True
+
+    def __call__(self, *argv):
+        import subprocess
+
+        self.calls.append(argv)
+        out, code = "", 0
+        if argv[0] == "images":
+            out = "\n".join(self.images)
+        elif argv[0] == "inspect":
+            if not (self.up or self.stopped):
+                code = 1
+            elif "Labels" in argv[2]:
+                out = "1" if self.mine else ""
+            else:
+                out = "true" if self.up else "false"
+        elif argv[0] == "pull":
+            code = 0 if self.can_pull else 1
+            if self.can_pull:
+                self.images.append(argv[1])
+        elif argv[0] == "run":
+            self.up = self.mine = True
+        elif argv[0] == "rm":
+            self.up = self.stopped = False
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+
+@pytest.fixture(autouse=True)
+def ask_docker(request, monkeypatch):
+    """The Ask conformance tests stage a running forge through a docker that is not real."""
+    if not request.module.__name__.startswith("test_ask_conformance"):
+        return None
+    import ask_conformance_stage_a as stage_a
+
+    fake = FakeDocker()
+    monkeypatch.setattr(stage_a, "_docker", fake)
+    return fake

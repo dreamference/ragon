@@ -2,6 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { submit } from "../../ActionForm";
+import { unavailableArea } from "../../english";
 import { mockPrimary, type Action, type AdminTransport, type Request, type Result, type StepUpRequired } from "../../transport";
 import { StorageView } from "./StoragePage";
 import { cleanKinds, cleanRequest, parseUsage, readUsage, usageKinds, warningFor, type Usage } from "./usage";
@@ -87,4 +88,18 @@ describe("T15 storage", () => {
     await expect(transport.run({ node: transport.primary, action: "storage.clean", inputs: { kind: "sessions" } })).rejects.toThrow();
     expect(home.sessions).toBe(before.sessions);
   });
+});
+
+it("mounts the storage, night and power pages only for the offered node actions", async () => {
+  const { AdminPage } = await import("../../AdminShell");
+  const { connectAdmin } = await import("../../production");
+  const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
+    { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
+    { status: 200, body: { actions: { "night.status": {risk: "read"}, "storage.usage": {risk: "read"}, "node.reboot": {risk: "danger"} } } }, true);
+  const props = { session: { signedIn: true, role: "admin", accounts: true, local: false, reachable: true, user: "sample", apiKey: false },
+    node: transport.nodes[0], transport, openJob() {} };
+  for (const [area, label] of [["storage", "Reading disk use"], ["night", "Reading the Night Shift schedule"], ["services", "Force while a job runs"]] as const) {
+    expect(render(h(AdminPage, { area, ...props }))).toContain(label);
+    expect(render(h(AdminPage, { area, ...props, transport: { ...transport, catalogue: () => [] } }))).toContain(unavailableArea[area][0]);
+  }
 });

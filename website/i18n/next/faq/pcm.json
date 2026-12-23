@@ -9,7 +9,7 @@
   "faq.q4": "Anything dey go di internet?",
   "faq.a4": "Na only wetin you or di helper ask for: web search through search service wey dey run for your own machine, and di downloads for di first use. With <code>/airgapped on</code>, all of am dey off.",
   "faq.q5": "Which model e dey run?",
-  "faq.a5": "Qwen3.8-27B, wey di ragon-serve engine dey serve with small guessing helper wey dem call drafter (NVFP4 for DGX Spark; HIP for AMD Ryzen AI Max; Metal with Q4 projection and Neural Engine wey dey on by default for Apple silicon). Paged KV, true fork and JSON-schema structured output dey inside (Metal structured output dey final testing), and <code>--auto-prefix</code> dey off by default. AMD and Apple silicon node dem dey refuse picture input.",
+  "faq.a5": "Qwen3.8-27B, wey di ragon-serve engine dey serve with small guessing helper wey dem call drafter (NVFP4 for DGX Spark; HIP for AMD Ryzen AI Max; Metal with Q4 projection and Neural Engine wey dey on by default for Apple silicon). Paged KV, true fork and JSON-schema structured output dey inside, and <code>--auto-prefix</code> dey off by default. AMD and Apple silicon node dem dey refuse picture input.",
   "faq.q6": "I fit use laptop as client?",
   "faq.a6": "Yes na. On di node for your DGX Spark, AMD Ryzen AI Max (Linux abi Windows 11) abi Apple silicon Mac, install di client for your laptop and pair di two for your local network.",
   "faq.q7": "I fit use Ragon from browser?",

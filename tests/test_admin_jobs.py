@@ -11,7 +11,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event
 
 import pytest
@@ -57,7 +57,23 @@ class FakeServiceManager:
 @pytest.fixture
 def manager(monkeypatch):
     fake = FakeServiceManager()
+    monkeypatch.setattr(jobs_module.NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
     monkeypatch.setattr(AdminJobs, "systemctl", classmethod(lambda cls, arguments: fake(arguments)))
+    if os.name == "nt":
+        # A unit file names POSIX paths and refuses a backslash: show it a POSIX job folder.
+        render = AdminJobs.render_unit.__func__
+        jobs_dir = AdminJobs.jobs_dir.__func__
+
+        def render_unit(cls, admin_bin):
+            monkeypatch.setattr(
+                cls, "jobs_dir", classmethod(lambda c: PurePosixPath("/var/lib/ragon/jobs"))
+            )
+            try:
+                return render(cls, admin_bin)
+            finally:
+                monkeypatch.setattr(cls, "jobs_dir", classmethod(jobs_dir))
+
+        monkeypatch.setattr(AdminJobs, "render_unit", classmethod(render_unit))
     return fake
 
 
@@ -83,6 +99,10 @@ def test_the_store_lives_under_the_test_home():
     assert AdminJobs.jobs_dir() == Path("~/.local/state/dreamference/admin-jobs").expanduser()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the systemd template unit is Linux-only by design: its state path must not hold a backslash",
+)
 def test_start_writes_the_record_and_starts_the_template_unit(manager):
     record = start()
     assert len(record["id"]) == 16 and int(record["id"], 16) >= 0
@@ -93,7 +113,7 @@ def test_start_writes_the_record_and_starts_the_template_unit(manager):
     unit = f"ragon-admin-job@{record['id']}.service"
     assert ["start", "--no-block", unit] in manager.calls
     assert ["daemon-reload"] in manager.calls
-    template = (AdminJobs.unit_dir() / "ragon-admin-job@.service").read_text()
+    template = (AdminJobs.unit_dir() / "ragon-admin-job@.service").read_text(encoding="utf-8")
     assert f"ExecStart={ADMIN_BIN} admin-exec --job %i" in template
     assert "StandardOutput=journal" in template
     assert "StandardError=journal" in template
@@ -104,6 +124,10 @@ def test_start_writes_the_record_and_starts_the_template_unit(manager):
     assert "{" not in template
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the systemd template unit is Linux-only by design: its state path must not hold a backslash",
+)
 def test_the_template_is_written_once(manager):
     start()
     start()
@@ -190,6 +214,10 @@ def test_failed_job_file_setup_rolls_back(monkeypatch, failed_file, cleanup_fail
     assert not list(AdminJobs.jobs_dir().glob("*/.secrets.json"))
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX umask 0777 directory mode semantics; Windows NTFS ignores umask",
+)
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_failed_job_directory_chmod_preserves_setup_error(monkeypatch, cleanup_fails):
     chmod = Path.chmod
@@ -235,7 +263,12 @@ def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     directory = AdminJobs.job_dir(record["id"])
     assert record["inputs"] == {"model": "m1", "token": "<secret>"}
     assert "s3cret" not in (directory / "record.json").read_text()
-    assert oct((directory / ".secrets.json").stat().st_mode & 0o777) == "0o600"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(directory / ".secrets.json")
+    else:
+        assert oct((directory / ".secrets.json").stat().st_mode & 0o777) == "0o600"
     seen = {}
 
     def function(inputs, progress, log):
@@ -248,7 +281,7 @@ def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     stored = AdminJobs.read(record["id"])
     assert stored["state"] == "done"
     assert stored["result"] == {"ok": True, "summary": "done"}
-    every_file = "".join(path.read_text() for path in directory.iterdir())
+    every_file = "".join(path.read_text(encoding="utf-8") for path in directory.iterdir())
     assert "s3cret" not in every_file and "a-token-shown-once" not in every_file
 
 
@@ -363,7 +396,7 @@ def test_secrets_are_written_under_the_job_lock(monkeypatch):
 
     def check_locked_dump(obj, handle, *args, **kwargs):
         lock_path = secrets_fds[handle.fileno()].with_name(".lock")
-        with lock_path.open("a") as probe:
+        with lock_path.open("a", encoding="utf-8") as probe:
             try:
                 jobs_module.FileLock.lock(probe, wait=False)
             except BlockingIOError:
@@ -375,7 +408,7 @@ def test_secrets_are_written_under_the_job_lock(monkeypatch):
     monkeypatch.setattr(jobs_module.json, "dump", check_locked_dump)
     record = AdminJobs.create("node-a", "models.download", {"hfToken": SECRET}, ADMIN)
     assert blocked == [True]
-    with (AdminJobs.job_dir(record["id"]) / ".lock").open("a") as probe:
+    with (AdminJobs.job_dir(record["id"]) / ".lock").open("a", encoding="utf-8") as probe:
         jobs_module.FileLock.lock(probe, wait=False)
         jobs_module.FileLock.unlock(probe)
 
@@ -535,14 +568,17 @@ def test_execute_discards_secrets_under_lock_for_an_unreadable_record(monkeypatc
     assert secrets_path.is_file()
     other_id = f"{int(record['id'], 16) ^ 1:016x}"
     record_contents = "{" if damage == "corrupt" else json.dumps({**record, "id": other_id})
-    record_path.write_text(record_contents)
+    record_path.write_text(record_contents, encoding="utf-8")
     assert AdminJobs.read(record["id"]) is None
 
     unlink = os.unlink
 
     def check_locked_unlink(path, *, dir_fd=None):
         if Path(path).name == secrets_path.name:
-            with (directory / ".lock").open("a") as probe, pytest.raises(BlockingIOError):
+            with (
+                (directory / ".lock").open("a", encoding="utf-8") as probe,
+                pytest.raises(BlockingIOError),
+            ):
                 jobs_module.FileLock.lock(probe, wait=False)
         unlink(path, dir_fd=dir_fd)
 
@@ -552,7 +588,7 @@ def test_execute_discards_secrets_under_lock_for_an_unreadable_record(monkeypatc
     monkeypatch.setattr(os, "unlink", check_locked_unlink)
     assert AdminJobs.execute(record["id"], unexpected_action) == 1
     assert not secrets_path.exists()
-    assert record_path.read_text() == record_contents
+    assert record_path.read_text(encoding="utf-8") == record_contents
 
 
 def test_cancel_stops_the_unit_and_the_function_cannot_overwrite_it(manager):
@@ -630,11 +666,18 @@ def private_files(directory):
 
 def every_text(home):
     """Every byte written under the test home, as text, but the 0600 secrets kept until the start."""
-    return "".join(
-        path.read_bytes().decode("utf-8", "replace")
-        for path in home.rglob("*")
-        if path.is_file() and path.name != ".secrets.json"
-    )
+    chunks = []
+    for path in home.rglob("*"):
+        if not path.is_file() or path.name == ".secrets.json":
+            continue
+        try:
+            chunks.append(path.read_bytes().decode("utf-8", "replace"))
+        except PermissionError:
+            # Windows refuses a read of a lock sentinel another handle holds a byte-range lock on;
+            # those files are empty. Any other unreadable file must still fail the check.
+            if sys.platform != "win32" or not path.name.endswith(".lock"):
+                raise
+    return "".join(chunks)
 
 
 def test_t12_a_secret_in_an_exception_reaches_neither_the_log_nor_the_record(manager):
@@ -916,12 +959,22 @@ def test_the_store_folders_and_files_are_private_whatever_the_umask(manager):
     finally:
         os.umask(previous)
     directory = AdminJobs.job_dir(record["id"])
-    assert AdminJobs.jobs_dir().stat().st_mode & 0o777 == 0o700
     modes = private_files(directory)
-    assert modes.pop(directory) == 0o700
-    assert {path.name for path in modes} >= {"record.json", "log.txt", ".lock"}
-    assert set(modes.values()) == {0o600}
-    assert AdminJobs.index_path().stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(AdminJobs.jobs_dir())
+        assert is_private_path(directory)
+        modes.pop(directory)
+        assert {path.name for path in modes} >= {"record.json", "log.txt", ".lock"}
+        assert all(is_private_path(path) for path in modes)
+        assert is_private_path(AdminJobs.index_path())
+    else:
+        assert AdminJobs.jobs_dir().stat().st_mode & 0o777 == 0o700
+        assert modes.pop(directory) == 0o700
+        assert {path.name for path in modes} >= {"record.json", "log.txt", ".lock"}
+        assert set(modes.values()) == {0o600}
+        assert AdminJobs.index_path().stat().st_mode & 0o777 == 0o600
 
 
 def test_a_job_id_never_builds_a_path_outside_the_store():
@@ -1107,6 +1160,10 @@ def test_pruning_retries_after_final_directory_removal_fails(
     assert not list(AdminJobs.jobs_dir().iterdir())
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX rmdir(2) ENOTDIR semantics; Win32 RemoveDirectoryW removes directory symlinks",
+)
 def test_pruning_does_not_follow_a_job_directory_substituted_during_removal(
     manager, clock, monkeypatch, tmp_path
 ):
@@ -1117,7 +1174,7 @@ def test_pruning_does_not_follow_a_job_directory_substituted_during_removal(
     outside = tmp_path / "outside"
     outside.mkdir()
     target = tmp_path / "target"
-    target.write_text("untouched")
+    target.write_text("untouched", encoding="utf-8")
     target.chmod(0o644)
     staging = outside / f".record.json.{os.getpid()}.tmp"
     staging.symlink_to(target)
@@ -1134,7 +1191,7 @@ def test_pruning_does_not_follow_a_job_directory_substituted_during_removal(
         patch.setattr(os, "rmdir", rmdir)
         assert AdminJobs.prune() == []
 
-    assert target.read_text() == "untouched"
+    assert target.read_text(encoding="utf-8") == "untouched"
     assert target.stat().st_mode & 0o777 == 0o644
     assert list(outside.iterdir()) == [staging]
     assert staging.is_symlink()
@@ -1158,9 +1215,9 @@ def test_pruning_does_not_follow_a_job_directory_substituted_during_removal(
 def test_the_log_keeps_its_end_under_the_cap(manager):
     record = start()
     path = AdminJobs.job_dir(record["id"]) / "log.txt"
-    path.write_text("".join(f"line {n:06d}\n" for n in range(1000)))
+    path.write_text("".join(f"line {n:06d}\n" for n in range(1000)), encoding="utf-8")
     assert AdminJobs.cap_log(record["id"], cap=1000)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert len(text) <= 1000 and text.endswith("line 000999\n") and text.startswith("line ")
     assert not AdminJobs.cap_log(record["id"], cap=1000)
     assert jobs_module.LOG_CAP_BYTES == 5 * 1024 * 1024
@@ -1169,7 +1226,7 @@ def test_the_log_keeps_its_end_under_the_cap(manager):
 def test_capping_preserves_a_concurrent_log_hook_append(manager, monkeypatch):
     job_id = start()["id"]
     path = AdminJobs.job_dir(job_id) / jobs_module.LOG_FILE
-    path.write_text("old line\n" * 200 + "recent line\n")
+    path.write_text("old line\n" * 200 + "recent line\n", encoding="utf-8")
     writer_ready = Event()
     lock = jobs_module.FileLock.lock
     open_path = Path.open
@@ -1209,14 +1266,14 @@ def test_capping_preserves_a_concurrent_log_hook_append(manager, monkeypatch):
         assert AdminJobs.cap_log(job_id, cap=1000)
         pending[0].result(timeout=5)
 
-    assert path.read_text().endswith("recent line\nconcurrent line\n")
+    assert path.read_text(encoding="utf-8").endswith("recent line\nconcurrent line\n")
 
 
 def test_capping_preserves_a_concurrent_unit_output_append(manager, monkeypatch):
     monkeypatch.setattr(jobs_module, "LOG_CAP_BYTES", 1000)
     job_id = start(inputs={"model": "m1", "token": SECRET}, secret_fields=("token",))["id"]
     path = AdminJobs.job_dir(job_id) / jobs_module.LOG_FILE
-    path.write_text("old line\n" * 200 + "recent line\n")
+    path.write_text("old line\n" * 200 + "recent line\n", encoding="utf-8")
     writer_blocked = Event()
     lock = jobs_module.FileLock.lock
     open_path = Path.open
@@ -1257,7 +1314,7 @@ def test_capping_preserves_a_concurrent_unit_output_append(manager, monkeypatch)
         return {"ok": True}
 
     assert AdminJobs.execute(job_id, function) == 0
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert len(text.encode()) <= 1000
     assert SECRET not in text
     lines = text.splitlines()
@@ -1340,11 +1397,20 @@ def test_index_lock_enforces_private_parent_permissions(existing):
     if existing:
         parent.mkdir(parents=True)
         parent.chmod(0o775)
+        if os.name == "nt":
+            from dreamference.node.service_key import set_windows_acl
+
+            set_windows_acl(parent, private=False)
 
     previous = os.umask(0o002)
     try:
         with AdminJobs.index_locked():
-            assert parent.stat().st_mode & 0o777 == 0o700
+            if os.name == "nt":
+                from dreamference.node.service_key import is_private_path
+
+                assert is_private_path(parent)
+            else:
+                assert parent.stat().st_mode & 0o777 == 0o700
     finally:
         os.umask(previous)
 
@@ -1352,10 +1418,14 @@ def test_index_lock_enforces_private_parent_permissions(existing):
 def test_records_and_the_index_survive_a_restart_of_the_web_server(manager):
     record = start()
     AdminJobs.index_record(record)
-    reloaded = importlib.reload(jobs_module).AdminJobs
-    assert reloaded.read(record["id"])["action"] == "models.download"
-    assert [entry["id"] for entry in reloaded.index_list()] == [record["id"]]
-    importlib.reload(jobs_module)
+    original = jobs_module.AdminJobs
+    try:
+        reloaded = importlib.reload(jobs_module).AdminJobs
+        assert reloaded.read(record["id"])["action"] == "models.download"
+        assert [entry["id"] for entry in reloaded.index_list()] == [record["id"]]
+    finally:
+        # A reload makes a second class; the importers keep the first, so put it back.
+        jobs_module.AdminJobs = original
 
 
 def test_the_index_lists_running_jobs_first_and_filters(manager, clock):
@@ -1430,7 +1500,7 @@ def test_the_index_refuses_entries_that_are_not_well_formed(manager):
     with pytest.raises(ValueError):
         AdminJobs.index_record({"id": "0123456789abcdef", "node": "bad node\n"})
     AdminJobs.index_path().parent.mkdir(parents=True, exist_ok=True)
-    AdminJobs.index_path().write_text("not json")
+    AdminJobs.index_path().write_text("not json", encoding="utf-8")
     assert AdminJobs.index_list() == []
     assert json.loads(json.dumps(AdminJobs.index_entries())) == []
 
@@ -1458,7 +1528,7 @@ def test_failed_running_replace_preserves_secrets_for_one_retry(manager, monkeyp
 
     def fail_claim(path, target):
         if target == destination:
-            assert json.loads(path.read_text())["state"] == "running"
+            assert json.loads(path.read_text(encoding="utf-8"))["state"] == "running"
             raise OSError("record replace failed")
         return replace(path, target)
 
@@ -1470,7 +1540,9 @@ def test_failed_running_replace_preserves_secrets_for_one_retry(manager, monkeyp
         patch.setattr(Path, "replace", fail_claim)
         assert AdminJobs.execute(job_id, handler) == 1
     assert not calls and AdminJobs.read(job_id)["state"] == "queued"
-    assert json.loads((directory / ".secrets.json").read_text()) == {"token": SECRET}
+    assert json.loads((directory / ".secrets.json").read_text(encoding="utf-8")) == {
+        "token": SECRET
+    }
     assert AdminJobs.execute(job_id, handler) == 0
     assert AdminJobs.execute(job_id, handler) == 1
     assert calls == [inputs]
@@ -1618,3 +1690,106 @@ def test_bundle_present_verification_and_prune(manager, monkeypatch):
     pruned = AdminJobs.prune()
     assert job_id in pruned
     assert not bundle_path.exists()
+
+
+def test_job_store_and_index_work_without_posix_dir_fd_or_getuid(monkeypatch, tmp_path):
+    for attr in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "getuid"):
+        monkeypatch.delattr(os, attr, raising=False)
+    real_listdir = os.listdir
+
+    def windows_listdir(path):
+        if isinstance(path, int):
+            raise TypeError("Windows listdir requires a path")
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", windows_listdir)
+    assert AdminJobs._has_dir_fd() is False
+    assert isinstance(AdminJobs.user_bus_environment(), dict)
+    assert AdminJobs.records() == []
+
+    record = AdminJobs.create(
+        "node-win", "backup.now", {"token": "s3cr3t"}, ADMIN, ("token",), True
+    )
+    job_id = record["id"]
+    assert AdminJobs.read(job_id)["inputs"] == {"token": "<secret>"}
+    assert [r["id"] for r in AdminJobs.records()] == [job_id]
+    AdminJobs.index_record(record)
+    assert [r["id"] for r in AdminJobs.index_entries()] == [job_id]
+
+    AdminJobs.finish(job_id, "done", {"ok": True, "summary": "ok"})
+    assert AdminJobs.read(job_id)["state"] == "done"
+
+    # Symlinked record files are refused on the Path fallback too.
+    sym_id = "abcdef0123456789"
+    sym_dir = AdminJobs.job_dir(sym_id)
+    sym_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"id": sym_id, "state": "done"}), encoding="utf-8")
+    (sym_dir / "record.json").symlink_to(outside)
+    assert AdminJobs.read(sym_id) is None
+    (sym_dir / "record.json").unlink()
+    sym_dir.rmdir()
+
+    future = AdminJobs.now() + timedelta(days=95)
+    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda cls: future))
+    assert job_id in AdminJobs.prune()
+    assert AdminJobs.records() == []
+
+
+def test_job_store_tolerates_macos_directory_fsync_enotsup(monkeypatch):
+    import errno
+    import stat as stat_mod
+
+    real_fsync = os.fsync
+
+    def darwin_fsync(fd: int) -> None:
+        if stat_mod.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.ENOTSUP, "Operation not supported on directory")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", darwin_fsync)
+    record = AdminJobs.create("node-mac", "backup.now", {}, ADMIN, (), True)
+    AdminJobs.index_record(record)
+    AdminJobs.finish(record["id"], "done", {"ok": True, "summary": "ok"})
+    assert AdminJobs.read(record["id"])["state"] == "done"
+    assert [r["id"] for r in AdminJobs.index_entries()] == [record["id"]]
+
+
+def test_f7_present_attaches_scrubbed_log_lines_for_reloaded_job_drawer(manager):
+    record = start(
+        action="diag.bundle",
+        inputs={"node": "node-a", "token": "keep-secret"},
+        secret_fields=("token",),
+    )
+    job_id = record["id"]
+
+    def work(_inputs, progress, log):
+        progress(50, "Collecting diagnostics")
+        log("First diagnostic line")
+        log("Auth keep-secret value")
+        log("Second diagnostic line")
+        return {"ok": True, "summary": "Support bundle ready."}
+
+    assert AdminJobs.execute(job_id, work) == 0
+    manager.active.discard(AdminJobs.unit_name(job_id))
+
+    raw = AdminJobs.read(job_id)
+    assert "log" not in raw
+    shown = AdminJobs.present(raw)
+    assert shown["log"] == [
+        "First diagnostic line",
+        "Auth <secret> value",
+        "Second diagnostic line",
+    ]
+
+    # Overlong multi-megabyte log tails are clipped in both line width and total bytes so
+    # member status records stay far below the 1 MiB admin-exec request cap.
+    log_path = AdminJobs.job_dir(job_id) / jobs_module.LOG_FILE
+    huge_lines = "".join(f"line-{idx:04d}-" + ("x" * 8000) + "\n" for idx in range(250))
+    log_path.write_text(huge_lines, encoding="utf-8")
+    bounded = AdminJobs.present(AdminJobs.read(job_id))
+    assert "log" in bounded and len(bounded["log"]) > 0
+    assert all(len(line) <= jobs_module.PRESENT_LOG_LINE_CHARS for line in bounded["log"])
+    total_bytes = sum(len(line.encode("utf-8")) + 1 for line in bounded["log"])
+    assert total_bytes <= jobs_module.PRESENT_LOG_TAIL_BYTES
+    assert bounded["log"][-1].startswith("line-0249-")

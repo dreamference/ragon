@@ -1,0 +1,117 @@
+{
+  "forge.status": {
+    "backup": {
+      "at": 1764890000,
+      "errorCode": null,
+      "latestHeld": null,
+      "ok": true,
+      "recorded": true,
+      "sentTo": [
+        "node-b"
+      ],
+      "set": "forge-20261205-063000"
+    },
+    "enabled": true,
+    "frozen": false,
+    "githubMirror": {
+      "at": 1764900000,
+      "enabled": true,
+      "failedCount": 0,
+      "heldCount": 0,
+      "ok": true,
+      "stopped": false
+    },
+    "host": "gx10-1a2b",
+    "nodeId": "node-primary-1",
+    "ownerReady": true,
+    "recordName": null,
+    "repositories": [
+      {
+        "archived": false,
+        "mirror": false,
+        "name": "owner/alpha",
+        "private": false
+      }
+    ],
+    "repositoriesReadable": true,
+    "repositoryCount": 1,
+    "role": "record",
+    "running": true,
+    "webPort": 3100,
+    "webShared": true
+  },
+  "forge.storage": {
+    "backup": {
+      "at": 1764890000,
+      "errorCode": null,
+      "latestHeld": null,
+      "ok": true,
+      "recorded": true,
+      "sentTo": [
+        "node-b"
+      ],
+      "set": "forge-20261205-063000"
+    },
+    "budgetGb": 10.0,
+    "freeGb": 215.4,
+    "usage": {
+      "dumps": 0,
+      "logs_artefacts": 512,
+      "other": 0,
+      "repositories": 2048,
+      "total": 2560
+    },
+    "warnings": []
+  },
+  "night.status": {
+    "enabled": true,
+    "finished": [
+      {
+        "decision": "taken",
+        "id": "t0",
+        "status": "done",
+        "text": "Earlier job"
+      }
+    ],
+    "items": [
+      {
+        "enabled": true,
+        "finishedCount": 1,
+        "id": "schedule",
+        "kind": "schedule",
+        "pausedUntil": null,
+        "queuedCount": 2,
+        "reportCount": 1,
+        "window": "22:00-06:00"
+      },
+      {
+        "id": "t1",
+        "kind": "task",
+        "status": "queued",
+        "text": "Check the build"
+      },
+      {
+        "id": "t2",
+        "kind": "task",
+        "status": "interrupted",
+        "text": "Rerun the slow suite"
+      }
+    ],
+    "queue": [
+      {
+        "id": "t1",
+        "status": "queued",
+        "text": "Check the build"
+      },
+      {
+        "id": "t2",
+        "status": "interrupted",
+        "text": "Rerun the slow suite"
+      }
+    ],
+    "reports": [
+      "2026-12-01.md"
+    ],
+    "window": "22:00-06:00"
+  }
+}

@@ -88,6 +88,8 @@ export function AvatarMenu(props: {
   initial: string;
   /** The account line: who is signed in, on which node. */
   line: string;
+  /** The signed-in user's name alone, as the account line's own field. */
+  user?: string;
   settingsKey: string;
   shortcutsKey: string;
   onSettings: () => void;
@@ -113,7 +115,7 @@ export function AvatarMenu(props: {
       </button>
       {open ? (
         <span className="menu avatar-menu" role="menu" aria-label={props.label}>
-          <span className="menu-line account-line" role="presentation">{props.line}</span>
+          <span className="menu-line account-line" role="presentation" data-account-user={props.user}>{props.line}</span>
           <button role="menuitem" onClick={done(props.onSettings)}>Settings<span className="menu-key">{props.settingsKey}</span></button>
           <span className="menu-anchor" role="presentation">
             <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}>Help<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
@@ -230,6 +232,18 @@ export function ActivitySidebar(props: {
   );
 }
 
+/** Where focus goes on a key inside the open palette: Tab wraps at both ends, arrows walk the options; null leaves the key alone. */
+export function paletteFocusTarget(count: number, active: number, key: string, shift: boolean): number | null {
+  if (count < 1) return null;
+  if (key === "Tab") {
+    if (shift) return active <= 0 ? count - 1 : null;
+    return active >= count - 1 ? 0 : null;
+  }
+  if (key === "ArrowDown") return Math.min(count - 1, active + 1);
+  if (key === "ArrowUp") return Math.max(0, active - 1);
+  return null;
+}
+
 export interface PaletteChat { id: string; title: string; key: string | null; summary?: string }
 
 /** The centred search palette (R14): chats, Quick actions, Settings. */
@@ -248,7 +262,14 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
   };
   return (
     <div className="dialog-backdrop palette-backdrop" onClick={props.onClose}>
-      <section className="dialog palette" role="dialog" aria-label="Search" onClick={(event) => event.stopPropagation()}>
+      <section className="dialog palette" role="dialog" aria-modal="true" aria-label="Search" onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, button"));
+          const target = paletteFocusTarget(items.length, items.indexOf(document.activeElement as HTMLElement), event.key, event.shiftKey);
+          if (target === null) return;
+          event.preventDefault();
+          items[target]?.focus();
+        }}>
         <label className="palette-field">
           <Icon name="search" size={16} />
           <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
@@ -279,12 +300,13 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
 }
 
 /** The sidebar's foot (Q4, Q17): node status where Codex shows its usage line, the air-gapped mark beside it. */
-export function SidebarFoot(props: { node: { text: string; tone: "ok" | "warn"; detail: string } | null; airgapped: { level: string; source: string } | null; children?: ReactNode }) {
-  if (!props.node && !props.airgapped && !props.children) return null;
+export function SidebarFoot(props: { node: { text: string; tone: "ok" | "warn"; detail: string } | null; airgapped: { level: string; source: string } | null; advisor?: { state: string; text: string } | null; children?: ReactNode }) {
+  if (!props.node && !props.airgapped && !props.advisor && !props.children) return null;
   return (
     <div className="sidebar-foot" role="contentinfo" aria-label="Node status">
       {props.node ? <span className={`node-status ${props.node.tone}`} title={props.node.detail}><span className="status-dot-inline" aria-hidden="true" />{props.node.text}</span> : null}
       {props.airgapped ? <span className="airgap-mark" title={`${props.airgapped.source}`}><Icon name="shield" size={12} />Air-gapped</span> : null}
+      {props.advisor ? <span className={`advisor-line ${props.advisor.state}`} role="status">Advisor: {props.advisor.text}</span> : null}
       {props.children}
     </div>
   );

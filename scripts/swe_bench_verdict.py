@@ -28,9 +28,15 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any, Final
+
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from dreamference.swe_bench import swe_bench_text  # noqa: E402
 
 DEFAULT_MARGIN: Final[float] = 3.0
 DEFAULT_ALPHA: Final[float] = 0.05
@@ -38,6 +44,8 @@ PER: Final[int] = 100
 PASS: Final[int] = 0
 FAIL: Final[int] = 1
 ERROR: Final[int] = 2
+# --candidate-commit: the commit the candidate run was built from, all 40 hex digits.
+FULL_COMMIT: Final = re.compile(r"^[0-9a-f]{40}$")
 
 
 class VerdictError(Exception):
@@ -47,7 +55,7 @@ class VerdictError(Exception):
 def read_slice(path: Path) -> list[str]:
     """The slice's instance ids, in file order, without comments, blanks or repeats."""
     ids: list[str] = []
-    for line in path.read_text().splitlines():
+    for line in swe_bench_text.read_text(path).splitlines():
         line = line.split("#", 1)[0].strip()
         if line and line not in ids:
             ids.append(line)
@@ -71,7 +79,7 @@ def report_files(source: Path) -> list[Path]:
 def report_results(path: Path) -> dict[str, bool]:
     """One report's per-instance verdicts (`True` resolved)."""
     try:
-        data: Any = json.loads(path.read_text())
+        data: Any = json.loads(swe_bench_text.read_text(path))
     except (OSError, ValueError) as error:
         raise VerdictError(f"{path} is not readable JSON: {error}") from error
     if not isinstance(data, dict):
@@ -180,7 +188,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--margin", type=float, default=DEFAULT_MARGIN, help="instances per 100")
     parser.add_argument("--alpha", type=float, default=DEFAULT_ALPHA)
     parser.add_argument("--json", action="store_true", help="print the verdict as JSON")
+    parser.add_argument(
+        "--candidate-commit",
+        default="",
+        help="the full commit the candidate run was built from; recorded with the verdict "
+        "(the weekly pre-release releases only that commit)",
+    )
     args = parser.parse_args(argv)
+    commit = args.candidate_commit.strip().lower()
+    if commit and not FULL_COMMIT.match(commit):
+        sys.stderr.write(f"❌ --candidate-commit {commit!r} is not a full 40-digit commit id\n")
+        return ERROR
     try:
         slice_ids = read_slice(args.slice)
         counts = paired(slice_ids, load_run(args.baseline), load_run(args.candidate))
@@ -188,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"❌ {error}", file=sys.stderr)  # noqa: T201
         return ERROR
     result = verdict(counts, args.margin, args.alpha)
+    if commit:
+        result["candidate_commit"] = commit
     if args.json:
         print(json.dumps(result, indent=2, default=str))  # noqa: T201
     else:

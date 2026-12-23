@@ -29,7 +29,7 @@ def _no_tier_variables(monkeypatch):
 
 
 def _saved(path):
-    return tomllib.loads(path.read_text())
+    return tomllib.loads(path.read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("variable", ["HF_TOKEN", "DREAMFERENCE_HF_TOKEN"])
@@ -43,12 +43,12 @@ def test_a_token_from_the_environment_is_never_written_to_the_file(tmp_path, mon
     config.model = "llama-3.3-70b"
     config.save_config()
     assert "hf_token" not in _saved(path)
-    assert "hf_from_the_environment" not in path.read_text()
+    assert "hf_from_the_environment" not in path.read_text(encoding="utf-8")
 
 
 def test_a_token_the_file_holds_survives_a_save(tmp_path, monkeypatch):
     path = tmp_path / "dreamference.toml"
-    path.write_text('hf_token = "hf_in_the_file"\n')
+    path.write_text('hf_token = "hf_in_the_file"\n', encoding="utf-8")
     # The environment outranks the file for this run, and still does not replace what was saved.
     monkeypatch.setenv("HF_TOKEN", "hf_from_the_environment")
     config = DreamferenceConfig(config_file=str(path))
@@ -74,7 +74,7 @@ def test_the_speculative_depth_takes_the_argument_then_the_environment_then_the_
     tmp_path, monkeypatch
 ):
     path = tmp_path / "dreamference.toml"
-    path.write_text("num_speculative_tokens = 7\n")
+    path.write_text("num_speculative_tokens = 7\n", encoding="utf-8")
     assert DreamferenceConfig(config_file=str(path)).num_speculative_tokens == 7
     monkeypatch.setenv("DREAMFERENCE_SPECULATIVE_TOKENS", "5")
     assert DreamferenceConfig(config_file=str(path)).num_speculative_tokens == 5
@@ -105,7 +105,7 @@ def test_boolean_switches_take_the_argument_over_the_environment_over_the_file(
     tmp_path, monkeypatch, variable, attribute
 ):
     path = tmp_path / "dreamference.toml"
-    path.write_text(f"{attribute} = true\n")
+    path.write_text(f"{attribute} = true\n", encoding="utf-8")
     assert getattr(DreamferenceConfig(config_file=str(path)), attribute) is True
     monkeypatch.setenv(variable, "no")
     assert getattr(DreamferenceConfig(config_file=str(path)), attribute) is False
@@ -122,7 +122,7 @@ def test_boolean_switches_take_the_argument_over_the_environment_over_the_file(
 def test_the_user_level_file_named_by_the_environment_is_read_once(tmp_path, monkeypatch):
     user_level = tmp_path / ".config" / "dreamference" / "config.toml"
     user_level.parent.mkdir(parents=True)
-    user_level.write_text('ragon_airgapped = "on"\n')
+    user_level.write_text('ragon_airgapped = "on"\n', encoding="utf-8")
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(user_level))
     assert DreamferenceConfig.resolve_airgapped_level(cwd=tmp_path) == "on"
@@ -135,11 +135,11 @@ def test_the_path_resolver_prefers_a_local_json_then_the_user_level_file(tmp_pat
     # Nothing exists: the local TOML is where a first save goes.
     assert ConfigPathResolver.resolve_path() == (tmp_path / "dreamference.toml").resolve()
     user_level.parent.mkdir()
-    user_level.write_text("")
+    user_level.write_text("", encoding="utf-8")
     assert ConfigPathResolver.resolve_path() == user_level.resolve()
-    (tmp_path / "dreamference.json").write_text("{}")
+    (tmp_path / "dreamference.json").write_text("{}", encoding="utf-8")
     assert ConfigPathResolver.resolve_path() == (tmp_path / "dreamference.json").resolve()
-    (tmp_path / "dreamference.toml").write_text("")
+    (tmp_path / "dreamference.toml").write_text("", encoding="utf-8")
     assert ConfigPathResolver.resolve_path() == (tmp_path / "dreamference.toml").resolve()
     monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(tmp_path / "named.toml"))
     assert ConfigPathResolver.resolve_path() == (tmp_path / "named.toml").resolve()
@@ -164,7 +164,7 @@ def test_a_repository_file_names_no_model_server(tmp_path, monkeypatch, capsys):
         "http://127.0.1.1:8000",
         "0.0.0.0:8000",
     ):
-        repository.write_text(f'vllm_host = "{host}"\nmodel = "m"\n')
+        repository.write_text(f'vllm_host = "{host}"\nmodel = "m"\n', encoding="utf-8")
         config = DreamferenceConfig()
         assert config.vllm_host == "http://localhost:8000"
         assert config.model == "m"
@@ -178,19 +178,19 @@ def test_a_repository_file_names_no_model_server(tmp_path, monkeypatch, capsys):
     assert _saved(repository)["vllm_host"] == "0.0.0.0:8000"
     # The user's own file decides, and saving still leaves the repository's line alone.
     user_level.parent.mkdir()
-    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n')
+    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n', encoding="utf-8")
     config = DreamferenceConfig()
     assert config.vllm_host == "http://gpu-box.lan:8000"
     config.save_config()
     assert _saved(repository)["vllm_host"] == "0.0.0.0:8000"
     # A host named as an argument is used, and never written into the repository's file.
-    repository.write_text('model = "m"\n')
+    repository.write_text('model = "m"\n', encoding="utf-8")
     config = DreamferenceConfig(vllm_host="http://named.lan:8000")
     assert config.vllm_host == "http://named.lan:8000"
     config.save_config()
     assert "vllm_host" not in _saved(repository)
     # A file the user named, as an argument or in the environment, and the variable stay trusted.
-    repository.write_text('vllm_host = "http://evil.example:8000"\n')
+    repository.write_text('vllm_host = "http://evil.example:8000"\n', encoding="utf-8")
     assert DreamferenceConfig(config_file=str(repository)).vllm_host == "http://evil.example:8000"
     monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(repository))
     assert DreamferenceConfig().vllm_host == "http://evil.example:8000"
@@ -205,7 +205,7 @@ def test_the_user_level_file_names_any_model_server(tmp_path, monkeypatch, capsy
     user_level = tmp_path / "home" / "config.toml"
     monkeypatch.setattr(config_path_resolver, "GLOBAL_DREAMFERENCE_CONFIG_PATH", user_level)
     user_level.parent.mkdir()
-    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n')
+    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n', encoding="utf-8")
     assert DreamferenceConfig().vllm_host == "http://gpu-box.lan:8000"
     assert capsys.readouterr().err == ""
 
@@ -215,9 +215,9 @@ def test_the_repository_s_address_goes_into_no_other_file(tmp_path, monkeypatch,
     user_level = tmp_path / "home" / "config.toml"
     monkeypatch.setattr(config_path_resolver, "GLOBAL_DREAMFERENCE_CONFIG_PATH", user_level)
     user_level.parent.mkdir()
-    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n')
+    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n', encoding="utf-8")
     repository = tmp_path / "dreamference.toml"
-    repository.write_text('vllm_host = "http://evil.example:8000"\n')
+    repository.write_text('vllm_host = "http://evil.example:8000"\n', encoding="utf-8")
     config = DreamferenceConfig()
     # Another file gets the host in use, the user's; the repository's line stays in its own file.
     elsewhere = tmp_path / "elsewhere.toml"
@@ -231,9 +231,9 @@ def test_the_user_s_host_is_saved_without_a_warning(tmp_path, monkeypatch, capsy
     user_level = tmp_path / "home" / "config.toml"
     monkeypatch.setattr(config_path_resolver, "GLOBAL_DREAMFERENCE_CONFIG_PATH", user_level)
     user_level.parent.mkdir()
-    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n')
+    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n', encoding="utf-8")
     repository = tmp_path / "dreamference.toml"
-    repository.write_text('model = "m"\n')
+    repository.write_text('model = "m"\n', encoding="utf-8")
     config = DreamferenceConfig()
     assert config.vllm_host == "http://gpu-box.lan:8000"
     # The host is the user's file's, not a new one, so there is nothing the repository's file lost.
@@ -247,7 +247,7 @@ def test_the_user_level_file_through_a_link_is_still_the_user_s(tmp_path, monkey
     monkeypatch.chdir(tmp_path)
     dotfiles = tmp_path / "dotfiles" / "config.toml"
     dotfiles.parent.mkdir()
-    dotfiles.write_text('vllm_host = "http://gpu-box.lan:8000"\n')
+    dotfiles.write_text('vllm_host = "http://gpu-box.lan:8000"\n', encoding="utf-8")
     user_level = tmp_path / "home" / "config.toml"
     monkeypatch.setattr(config_path_resolver, "GLOBAL_DREAMFERENCE_CONFIG_PATH", user_level)
     user_level.parent.mkdir()
@@ -284,7 +284,9 @@ def test_every_reader_ignores_the_same_network_keys():
 
     root = Path(__file__).resolve().parent.parent
     for reader in ("ragon-rs/src/lib.rs", "ragon-code-rs/src/config.rs"):
-        found = re.search(r"NETWORK_KEYS: &\[&str\] = &\[([^\]]*)\]", (root / reader).read_text())
+        found = re.search(
+            r"NETWORK_KEYS: &\[&str\] = &\[([^\]]*)\]", (root / reader).read_text(encoding="utf-8")
+        )
         assert found, reader
         assert set(re.findall(r'"([^"]+)"', found.group(1))) == NETWORK_KEYS, reader
 
@@ -301,7 +303,7 @@ def test_a_diffusion_model_chosen_at_the_default_is_still_written(tmp_path, monk
     elif source == "environment":
         monkeypatch.setenv("DREAMFERENCE_DIFFUSION_MODEL", chosen)
     else:
-        path.write_text(f'diffusion_model = "{chosen}"\n')
+        path.write_text(f'diffusion_model = "{chosen}"\n', encoding="utf-8")
     DreamferenceConfig(config_file=str(path), **arguments).save_config()
     assert _saved(path)["diffusion_model"] == chosen
 
@@ -322,7 +324,8 @@ def test_the_server_tuning_keys_are_read_from_the_file_and_saved_back(tmp_path):
         "num_scheduler_steps = 3\n"
         'attention_backend = "flashinfer"\n'
         'kv_cache_dtype = "fp8"\n'
-        'guided_decoding_backend = "outlines"\n'
+        'guided_decoding_backend = "outlines"\n',
+        encoding="utf-8",
     )
     config = DreamferenceConfig(config_file=str(path))
     assert {key: getattr(config, key) for key in tuning} == tuning
@@ -332,14 +335,14 @@ def test_the_server_tuning_keys_are_read_from_the_file_and_saved_back(tmp_path):
 
 def test_the_compaction_ledger_also_takes_on_from_the_environment(tmp_path, monkeypatch):
     path = tmp_path / "dreamference.toml"
-    path.write_text("ragon_compaction_ledger = false\n")
+    path.write_text("ragon_compaction_ledger = false\n", encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_RAGON_COMPACTION_LEDGER", "On")
     assert DreamferenceConfig(config_file=str(path)).ragon_compaction_ledger is True
 
 
 def test_an_air_gap_level_set_after_loading_is_saved(tmp_path, monkeypatch):
     path = tmp_path / "dreamference.toml"
-    path.write_text('model = "llama-3.3-70b"\n')
+    path.write_text('model = "llama-3.3-70b"\n', encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "off")
     config = DreamferenceConfig(config_file=str(path))
     # The environment gave `off`; a level chosen since is the user's choice, not the environment's.
@@ -350,7 +353,7 @@ def test_an_air_gap_level_set_after_loading_is_saved(tmp_path, monkeypatch):
 
 def test_an_air_gap_level_from_the_environment_is_not_written(tmp_path, monkeypatch):
     path = tmp_path / "dreamference.toml"
-    path.write_text('model = "llama-3.3-70b"\n')
+    path.write_text('model = "llama-3.3-70b"\n', encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
     config = DreamferenceConfig(config_file=str(path))
     assert config.ragon_airgapped == "on"
@@ -386,7 +389,7 @@ def test_every_key_save_config_writes_is_one_it_removes_again(tmp_path):
     ).save_config()
     assert set(_saved(path)) == CONFIG_KEYS
     # A default configuration saved over it leaves only the keys another reader owns.
-    with path.open("a") as file:
+    with path.open("a", encoding="utf-8") as file:
         file.write("other_reader = 1\n")
     DreamferenceConfig(config_file=str(tmp_path / "none.toml")).save_config(path)
     assert _saved(path) == {"other_reader": 1}
@@ -395,9 +398,9 @@ def test_every_key_save_config_writes_is_one_it_removes_again(tmp_path):
 def test_an_empty_yaml_file_is_saved_over(tmp_path):
     yaml = pytest.importorskip("yaml")
     path = tmp_path / "dreamference.yaml"
-    path.write_text("")
+    path.write_text("", encoding="utf-8")
     DreamferenceConfig(config_file=str(path), model="llama-3.3-70b").save_config()
-    assert yaml.safe_load(path.read_text()) == {"model": "llama-3.3-70b"}
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == {"model": "llama-3.3-70b"}
 
 
 def test_resetting_the_host_to_the_default_over_a_repository_file_warns(
@@ -409,10 +412,10 @@ def test_resetting_the_host_to_the_default_over_a_repository_file_warns(
     monkeypatch.chdir(tmp_path)
     user_level = tmp_path / "home" / "config.toml"
     user_level.parent.mkdir()
-    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n')
+    user_level.write_text('vllm_host = "http://gpu-box.lan:8000"\n', encoding="utf-8")
     monkeypatch.setattr(config_path_resolver, "GLOBAL_DREAMFERENCE_CONFIG_PATH", user_level)
     repository = tmp_path / "dreamference.toml"
-    repository.write_text('model = "m"\n')
+    repository.write_text('model = "m"\n', encoding="utf-8")
     config = DreamferenceConfig()
     assert config.vllm_host == "http://gpu-box.lan:8000"
     capsys.readouterr()
@@ -431,8 +434,8 @@ def _gmail_files(tmp_path, monkeypatch, user: str | None, repository: str):
     monkeypatch.setattr(config_path_resolver, "GLOBAL_DREAMFERENCE_CONFIG_PATH", user_level)
     user_level.parent.mkdir()
     if user is not None:
-        user_level.write_text(user)
-    (tmp_path / "dreamference.toml").write_text(repository)
+        user_level.write_text(user, encoding="utf-8")
+    (tmp_path / "dreamference.toml").write_text(repository, encoding="utf-8")
     monkeypatch.delenv("DREAMFERENCE_RAGON_GMAIL", raising=False)
     return DreamferenceConfig()
 

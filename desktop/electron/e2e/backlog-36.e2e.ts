@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers, mode } from "./apps";
 import { main, open, readPrefs } from "./backlog-session";
-import { projectFolders, received } from "./stand-in";
+import { newProject, received } from "./stand-in";
 
 test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
@@ -16,20 +16,13 @@ const sent = (home: string, method: string) => received(home).filter((line) => l
 
 test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and deletes them for good after naming them", async () => {
   const { page, home, close } = await open();
-  const { fetcher } = projectFolders(home);
   try {
     await mode(page, "Work");
     const row = (text: string) => page.locator(".sidebar .thread-row", { hasText: text }).first();
     const bar = page.getByRole("toolbar", { name: "Chosen chats" });
 
     // A project to move threads into.
-    await page.getByRole("button", { name: "New project" }).click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await dialog.getByRole("textbox", { name: "Project name" }).fill("Launch");
-    await dialog.getByRole("textbox", { name: "Folder to add" }).fill(fetcher);
-    await dialog.getByRole("textbox", { name: "Folder to add" }).press("Enter");
-    await dialog.getByRole("button", { name: "Create project" }).click();
-    await expect(page.locator(".server-project h2", { hasText: "Launch" })).toBeVisible();
+    await newProject(page, "Launch");
 
     // Ctrl-click chooses without opening; a second Ctrl-click takes one out again.
     await row("flaky retry").locator(".thread").click({ modifiers: ["ControlOrMeta"] });

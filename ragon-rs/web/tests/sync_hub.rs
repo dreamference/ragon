@@ -96,11 +96,7 @@ async fn ask(server: &Arc<Server>, method: &str, uri: &str, credential: &str, bo
 }
 
 async fn sign_in(server: &Arc<Server>) -> String {
-    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST);
-    let response = server::router(server.clone()).oneshot(login.body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
+    format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
 }
 
 /// A paired sync agent: its id and its `Bearer` credential.
@@ -109,9 +105,10 @@ fn agent(server: &Arc<Server>, name: &str) -> (String, String) {
     (id, format!("Bearer {secret}"))
 }
 
-/// A paired browser: its id and its cookie header.
+/// A paired device that is no agent: its id and its cookie header. Only a Signal bridge's device
+/// cookie opens anything now, so it is named like one.
 fn browser(server: &Arc<Server>, name: &str) -> (String, String) {
-    let (id, token) = auth::add_device(&server.config.state_dir, name).unwrap();
+    let (id, token) = auth::add_device(&server.config.state_dir, &format!("signal-{name}")).unwrap();
     (id, format!("{}={token}", auth::DEVICE_COOKIE))
 }
 
@@ -184,7 +181,7 @@ async fn a_caller_is_an_agent_by_its_secret_and_a_browser_or_the_owner_by_cookie
     let (agent_id, secret) = agent(&server, "laptop");
     let (_, control) = browser(&server, "tablet");
     let (watch_id, watch) = browser(&server, "phone");
-    auth::set_scope(&server.config.state_dir, "phone", auth::Scope::Watch).unwrap();
+    auth::set_scope(&server.config.state_dir, "signal-phone", auth::Scope::Watch).unwrap();
     let caller = |body: &Value| (body["caller"]["agent"].as_bool().unwrap(), body["caller"]["scope"].as_str().unwrap().to_string(), body["caller"]["device"].as_str().unwrap().to_string());
 
     let (status, body) = ask(&server, "GET", "/api/sync/status", &secret, "").await;
@@ -332,4 +329,58 @@ async fn a_command_goes_to_the_threads_owner_or_for_a_new_thread_to_the_sync_dev
     assert_eq!(status, StatusCode::NOT_FOUND, "nor is a device nobody paired");
     let (status, _) = command(&server, &control, json!({ "kind": "send", "thread": "00000000-0000-4000-8000-000000000000", "text": "hi" })).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "an unknown thread has no owner");
+}
+
+#[tokio::test]
+async fn sync_probe_answers_structured_off_without_404_or_writing_disk() {
+    let (scratch, off_server) = world("probe-off", false);
+    let owner = sign_in(&off_server).await;
+    let (status, body) = ask(&off_server, "GET", "/api/sync", &owner, "").await;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "enabled": false })));
+    assert!(!sync_store::hub_dir(&off_server.config.codex_home).exists(), "probing while off writes nothing");
+    drop(scratch);
+
+    let (_scratch_on, on_server) = world("probe-on", true);
+    let on_owner = sign_in(&on_server).await;
+    let (on_status, on_body) = ask(&on_server, "GET", "/api/sync", &on_owner, "").await;
+    assert_eq!((on_status, on_body), (StatusCode::OK, json!({ "enabled": true })));
+}
+
+#[tokio::test]
+async fn sync_notices_route_serves_primary_gate_cloud_task_notices() {
+    let (scratch, server) = world("cloud-notices-route", true);
+    let gate_dir = scratch.dir.join("user/.local/state/dreamference/model-gate");
+    std::fs::create_dir_all(&gate_dir).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        gate_dir.join("cloud-notices.json"),
+        serde_json::to_string(&json!({
+            "seq": 1,
+            "items": [{
+                "id": 1,
+                "task_id": "task_abc123",
+                "node_id": "sec-1",
+                "status": "completed",
+                "environment_label": "acme",
+                "title": "do not leak without preview",
+                "at": now,
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let owner = sign_in(&server).await;
+    let (status, body) = ask(&server, "GET", "/api/sync/notices?after=0", &owner, "").await;
+    assert_eq!(status, StatusCode::OK);
+    let items = body["notices"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["kind"], "cloud_task");
+    assert_eq!(items[0]["text"], "Cloud task done: acme (task_abc123) · open");
+    let latest = body["latest"].as_u64().unwrap();
+    let (_, again) = ask(&server, "GET", &format!("/api/sync/notices?after={latest}"), &owner, "").await;
+    assert_eq!(again["notices"], json!([]));
 }

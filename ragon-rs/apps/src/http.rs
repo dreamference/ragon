@@ -120,7 +120,9 @@ pub fn parse_download(raw: &[u8]) -> Result<Download, String> {
         })
     };
     let body = &raw[split + 4..];
-    if let Some(promised) = header("content-length").and_then(|value| value.parse::<usize>().ok()) {
+    if let Some(length) = header("content-length") {
+        // `parse` takes a leading `+`: a length is ASCII digits only.
+        let promised = Some(length.as_str()).filter(|v| v.bytes().all(|b| b.is_ascii_digit())).and_then(|v| v.parse::<usize>().ok()).ok_or("bad content length")?;
         if body.len() < promised {
             return Err(format!("the reply was cut short ({} of {promised} bytes)", body.len()));
         }
@@ -140,7 +142,8 @@ fn decode(text: &str) -> String {
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at] == b'%'
-            && let Some(value) = text.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            && let Some(value) = text.get(at + 1..at + 3).filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
         {
             out.push(value);
             at += 3;
@@ -179,8 +182,12 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
     loop {
         let end = body.windows(2).position(|window| window == b"\r\n").ok_or("bad chunk")?;
         let size_text = String::from_utf8_lossy(&body[..end]);
-        let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
-            .map_err(|_| "bad chunk size")?;
+        let size_hex = size_text.split(';').next().unwrap_or("").trim();
+        // `from_str_radix` takes a leading `+`: only hex digits are a size.
+        if !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("bad chunk size".into());
+        }
+        let size = usize::from_str_radix(size_hex, 16).map_err(|_| "bad chunk size")?;
         body = &body[end + 2..];
         if size == 0 {
             return Ok(out);
@@ -209,7 +216,114 @@ pub fn encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_is_not_a_hex_digit_a_chunk_size_or_a_length() {
+        assert_eq!(decode("a%20b"), "a b");
+        assert_eq!(decode("a%+Fb"), "a%+Fb");
+        assert_eq!(dechunk(b"3\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
+        assert!(dechunk(b"+3\r\nabc\r\n0\r\n\r\n").is_err());
+        let signed = b"HTTP/1.1 200 OK\r\nContent-Length: +3\r\n\r\nabcdef";
+        let plain = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef";
+        assert!(parse_download(signed).is_err());
+        assert!(parse_download(plain).is_ok());
+    }
+    #[test]
+    fn a_content_length_that_is_not_plain_digits_is_refused() {
+        for bad in ["", "abc", "3x", "-3", "1_0", " "] {
+            let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\nabcdef");
+            assert_eq!(parse_download(raw.as_bytes()).unwrap_err(), "bad content length", "length {bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_reply_without_a_length_or_shorter_than_promised_is_judged_on_the_body() {
+        let none = parse_download(b"HTTP/1.1 200 OK\r\nX-Ragon-File-Name: a%20b.txt\r\n\r\nabc").unwrap();
+        assert_eq!((none.status, none.name.as_str(), none.body.as_slice()), (200, "a b.txt", b"abc".as_slice()));
+        let cut = parse_download(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc").unwrap_err();
+        assert_eq!(cut, "the reply was cut short (3 of 9 bytes)");
+        let exact = parse_download(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\nabc").unwrap();
+        assert_eq!(exact.body, b"abc");
+    }
+
+    #[test]
+    fn a_chunk_size_takes_extensions_but_not_blanks_or_non_hex() {
+        assert_eq!(dechunk(b"3;ext=1\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
+        assert_eq!(dechunk(b"A\r\n0123456789\r\n0\r\n\r\n").unwrap(), b"0123456789");
+        for bad in [&b"\r\nabc\r\n0\r\n\r\n"[..], b"g\r\nabc\r\n0\r\n\r\n", b"-1\r\nabc\r\n"] {
+            assert_eq!(dechunk(bad).unwrap_err(), "bad chunk size");
+        }
+        assert_eq!(dechunk(b"5\r\nabc").unwrap_err(), "truncated chunk");
+        assert_eq!(dechunk(b"3").unwrap_err(), "bad chunk");
+    }
+
+    #[test]
+    fn decode_keeps_a_broken_or_split_escape_as_it_came() {
+        assert_eq!(decode("100%"), "100%");
+        assert_eq!(decode("a%4"), "a%4");
+        assert_eq!(decode("%zz"), "%zz");
+        assert_eq!(decode("%C3%A9"), "é");
+        assert_eq!(decode("é%4é"), "é%4é");
+    }
+
     use std::net::TcpListener;
+
+    #[test]
+    fn a_content_length_with_extra_junk_is_refused_and_an_exact_one_is_read() {
+        for bad in ["", "abc", "-3", "3.5", "0x3", "3 4", "99999999999999999999999999"] {
+            let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\nabc");
+            assert_eq!(parse_download(raw.as_bytes()).unwrap_err(), "bad content length", "{bad:?}");
+        }
+        let exact = parse_download(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\nabc").unwrap();
+        assert_eq!(exact.body, b"abc");
+        let none = parse_download(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+        assert_eq!((none.status, none.body.len()), (204, 0));
+    }
+
+    #[test]
+    fn a_reply_at_the_read_cap_or_without_a_head_is_refused() {
+        let big = vec![b'x'; MAX_DOWNLOAD_BYTES];
+        assert!(parse_download(&big).unwrap_err().contains("50 MiB"));
+        assert_eq!(parse_download(b"HTTP/1.1 200 OK\r\nA: b").unwrap_err(), "no end of headers");
+        assert_eq!(parse_download(b"HTTP/1.1\r\n\r\n").unwrap_err(), "no status line");
+    }
+
+    #[test]
+    fn chunk_sizes_take_upper_case_hex_and_extensions_and_refuse_junk() {
+        let body = b"A\r\n0123456789\r\n0;ext=1\r\n\r\n";
+        assert_eq!(dechunk(body).unwrap(), b"0123456789");
+        assert_eq!(dechunk(b"3;x=y\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
+        for bad in ["\r\nabc\r\n", "-3\r\nabc\r\n", "g\r\nabc\r\n", "3 3\r\nabc\r\n"] {
+            assert_eq!(dechunk(bad.as_bytes()).unwrap_err(), "bad chunk size", "{bad:?}");
+        }
+        assert_eq!(dechunk(b"5\r\nabc").unwrap_err(), "truncated chunk");
+        assert_eq!(dechunk(b"3\r\nabc").unwrap_err(), "bad chunk");
+    }
+
+    #[test]
+    fn a_percent_escape_that_is_cut_or_not_hex_stays_as_written() {
+        assert_eq!(decode("%4A%4a"), "JJ");
+        assert_eq!(decode("100%"), "100%");
+        assert_eq!(decode("a%4"), "a%4");
+        assert_eq!(decode("%zz%4"), "%zz%4");
+        assert_eq!(decode("%é1"), "%é1");
+        assert_eq!(decode(&encode("naïve file.txt")), "naïve file.txt");
+    }
+
+    #[test]
+    fn a_download_with_a_bad_length_or_chunk_is_refused_with_its_reason() {
+        let reply = |length: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nabc").into_bytes();
+        for bad in ["", "3x", "-1", "0x3", " +3"] {
+            assert_eq!(parse_download(&reply(bad)).err().as_deref(), Some("bad content length"), "{bad:?}");
+        }
+        assert!(parse_download(&reply("3")).unwrap().body == b"abc");
+        assert_eq!(parse_download(&reply("10")).err().as_deref(), Some("the reply was cut short (3 of 10 bytes)"));
+        assert_eq!(dechunk(b"\r\nabc").err().as_deref(), Some("bad chunk size"));
+        assert_eq!(dechunk(b"zz\r\n").err().as_deref(), Some("bad chunk size"));
+        assert_eq!(dechunk(b"3;ext=1\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
+        assert_eq!(dechunk(b"5\r\nab").err().as_deref(), Some("truncated chunk"));
+        assert_eq!(dechunk(b"3").err().as_deref(), Some("bad chunk"));
+    }
 
     #[test]
     fn a_download_keeps_its_bytes_name_and_type() {

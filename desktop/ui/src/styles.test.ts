@@ -7,13 +7,19 @@
 
 import { describe, expect, it } from "vitest";
 
-import css from "./styles.css?raw";
+import admin from "./admin/admin.css?inline";
+import logo from "../../../ragon-rs/web/static/ragon-app-icon.png?inline";
+import design from "../../../ragon-rs/web/static/design.css?raw";
+import fonts from "./fonts.css?raw";
+import entry from "./main.tsx?raw";
+import workspace from "./styles.css?raw";
 import interLicence from "./fonts/OFL-Inter.txt?raw";
 import monoLicence from "./fonts/OFL-JetBrainsMono.txt?raw";
 import readableLicence from "./fonts/OFL-AtkinsonHyperlegible.txt?raw";
 import { READABLE_FONT, cleanAppearance } from "./prefs";
 import iconsLicence from "./icons.LICENSE.txt?raw";
 
+const css = design + fonts + workspace;
 const bundledFonts = Object.keys(import.meta.glob("./fonts/*.woff2"));
 
 /** The declarations of the first rule whose selector is exactly `selector`. */
@@ -39,6 +45,16 @@ const SPEC_TOKENS = [
 const rules = css.replace(/\r\n/g, "\n").replace(/\/\*[\s\S]*?\*\//g, "");
 
 describe("the look", () => {
+  it("embeds the shared Admin logo for the development renderer", () => {
+    expect(logo).toMatch(/^data:image\/png;base64,/);
+    expect(admin).toContain(logo);
+  });
+
+  it("loads the same design sheet as the public Admin pages", () => {
+    expect(entry).toContain('import "../../../ragon-rs/web/static/design.css";');
+    expect(workspace).not.toMatch(/^\s*--canvas:/m);
+  });
+
   it("keeps every token of §3.6 on :root, with the specified radii and durations", () => {
     const root = block(":root");
     for (const token of SPEC_TOKENS) expect(root.has(token), token).toBe(true);
@@ -105,5 +121,15 @@ describe("the look", () => {
     expect(css).toMatch(/font-family: "Atkinson Hyperlegible";[^}]*font-weight: 400;/);
     expect(css).toMatch(/font-family: "Atkinson Hyperlegible";[^}]*font-weight: 700;/);
     expect(cleanAppearance({ fontUi: READABLE_FONT }).fontUi).toBe(READABLE_FONT);
+  });
+  it("lays the Settings navigation out as a column and keeps the chat pane out of a second row (#80)", () => {
+    expect(rules).toMatch(/\.settings-view \.settings-sidebar \{[^}]*flex-direction: column;/);
+    expect(rules).toMatch(/\.work:has\(> \.page\) > \.thread-pane \{ display: contents; \}/);
+    expect(rules).toMatch(/\.work:has\(> \.page\) > \.thread-pane > :not\(\.bar\):not\(\.toasts\) \{ display: none; \}/);
+    expect(rules).toMatch(/\.thread-pane > \.bar \{[^}]*grid-row: 1;/);
+  });
+  it("sizes the answers' files dialog only: the header's Files button shares its class", () => {
+    expect(rules).toMatch(/\.dialog\.ask-files \{[^}]*width: min\(640px/);
+    expect(rules).not.toMatch(/(^|[}\n,])\s*\.ask-files\s*[{,]/);
   });
 });

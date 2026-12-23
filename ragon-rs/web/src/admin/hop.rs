@@ -106,9 +106,18 @@ fn canonical(value: &Value) -> String {
 pub fn reply(line: &str) -> Option<Reply> {
     let value: Value = serde_json::from_str(line.trim()).ok()?;
     value["ok"].as_bool()?;
+    if value["ok"] == false
+        && value["greyed"] == true
+        && value["refused"] != "update_node"
+        && value["reason"].as_str().is_some_and(|reason| !reason.trim().is_empty())
+    {
+        return Some(Reply::Result(value));
+    }
     let summary = value["summary"].as_str().unwrap_or("").to_string();
     match value["refused"].as_str() {
         Some("update_node") => Some(Reply::Update { summary }),
+        // A conflict with the member's receipt: the caller's to hear as such, not a failed node.
+        Some("intent_changed" | "conflict") => Some(Reply::Result(value)),
         Some(_) => Some(Reply::Refused { summary }),
         None => Some(Reply::Result(value)),
     }
@@ -204,6 +213,9 @@ impl Hop {
             {
                 RunAnswer::Done { result: value }
             }
+            Some(Reply::Result(value)) if matches!(value["refused"].as_str(), Some("intent_changed" | "conflict")) => {
+                RunAnswer::Done { result: value }
+            }
             Some(Reply::Result(value)) if request.job => {
                 match super::jobs::started_job(&value, &request.node, &request.action) {
                     Some(job) => RunAnswer::Started { job, member: true },
@@ -237,6 +249,21 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::*;
+
+    /// The hash of the signed request against hand-written canonical text and digests that the
+    /// Python member checks too (`tests/test_remote_admin_hop_wire.py`).
+    #[test]
+    fn inputs_hash_matches_the_shared_vectors() {
+        let file: Value = serde_json::from_str(include_str!("../../../tests/fixtures/hop_hash_vectors.json")).unwrap();
+        let vectors = file["vectors"].as_array().unwrap();
+        assert!(!vectors.is_empty());
+        for vector in vectors {
+            let action = vector["action"].as_str().unwrap();
+            let canonical_text = canonical(&json!({ "action": action, "inputs": vector["inputs"] }));
+            assert_eq!(canonical_text, vector["canonical"].as_str().unwrap());
+            assert_eq!(inputs_hash(action, &vector["inputs"]), vector["ih"].as_str().unwrap(), "{action}");
+        }
+    }
 
     struct Fake(AtomicU64);
     impl Clock for Fake {

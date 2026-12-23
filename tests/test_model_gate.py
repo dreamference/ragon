@@ -43,7 +43,9 @@ SERVICE = Path(model_gate.__file__).with_name("model_gate_service.py")
 
 def write(directory: Path, name: str, record) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / name).write_text(record if isinstance(record, str) else json.dumps(record))
+    (directory / name).write_text(
+        record if isinstance(record, str) else json.dumps(record), encoding="utf-8"
+    )
 
 
 def run_record(**overrides):
@@ -538,16 +540,27 @@ def test_a_chunked_request_body_reaches_the_engine_whole(live):
     assert StandIn.seen[-1][3] == b"hello world"
 
 
+def _drain_ready(client: socket.socket) -> bytes:
+    client.setblocking(False)
+    chunks = []
+    with contextlib.suppress(BlockingIOError, OSError):
+        while chunk := client.recv(65536):
+            chunks.append(chunk)
+    client.setblocking(True)
+    client.settimeout(10)
+    return b"".join(chunks)
+
+
 def test_a_kept_alive_connection_cannot_carry_a_second_request_past_the_gate(live):
     StandIn.second_chunk.set()
     with socket.create_connection(("127.0.0.1", live["port"]), timeout=10) as client:
         client.sendall(b"GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n")
         time.sleep(0.3)
+        answer = _drain_ready(client) if sys.platform == "win32" else b""
         # The gate closes meanwhile; the client tries the same connection again.
         write(live["state"], RUN_FILE, run_record())
         with contextlib.suppress(OSError):
             client.sendall(b"POST /v1/responses HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}")
-        answer = b""
         try:
             while chunk := client.recv(65536):
                 answer += chunk
@@ -655,7 +668,7 @@ def test_the_probe_answers_from_the_gate_itself(live, monkeypatch):
 def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
     """The file is copied into the engine's image and run there, without the package."""
     copy = tmp_path / "model_gate_service.py"
-    copy.write_text(SERVICE.read_text())
+    copy.write_text(SERVICE.read_text(encoding="utf-8"), encoding="utf-8")
     # The adapter rules, the guard, the TLS port, the credential check and the compat answers travel beside it.
     for helper in (
         "model_gate_adapters.py",
@@ -664,8 +677,18 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         "model_gate_listener.py",
         "model_gate_auth.py",
         "model_gate_compat.py",
+        "model_gate_placement.py",
+        "model_gate_control_access.py",
+        "model_gate_relay.py",
+        "model_gate_relay_link.py",
+        "model_gate_router.py",
+        "model_gate_control.py",
+        "model_gate_pause.py",
+        "model_gate_cloud.py",
     ):
-        (tmp_path / helper).write_text(SERVICE.with_name(helper).read_text())
+        (tmp_path / helper).write_text(
+            SERVICE.with_name(helper).read_text(encoding="utf-8"), encoding="utf-8"
+        )
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
@@ -748,7 +771,14 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
     )
     assert ModelGate.start(8000, "image")
     assert (model_gate.GATE_DIR / "model_gate_service.py").read_text() == SERVICE.read_text()
-    for rules in ("model_gate_adapters.py", "model_gate_guard.py", "model_gate_auth.py"):
+    staged = ("model_gate_adapters.py", "model_gate_guard.py", "model_gate_auth.py")
+    for rules in (
+        *staged,
+        "model_gate_placement.py",
+        "model_gate_router.py",
+        "model_gate_pause.py",
+        "model_gate_cloud.py",
+    ):
         assert (model_gate.GATE_DIR / rules).read_text() == SERVICE.with_name(rules).read_text()
     assert calls[0] == ["docker", "rm", "-f", "dreamference-gate-8000"]
     assert calls[1][:3] == ["docker", "run", "-d"]
@@ -804,8 +834,10 @@ def test_status_says_when_no_gate_answers():
 # -- `server start` puts the engine behind it -----------------------------------------------------
 
 
-def test_behind_the_gate_the_engine_listens_on_loopback_at_the_internal_port():
+def test_behind_the_gate_the_engine_listens_on_loopback_at_the_internal_port(monkeypatch):
     mgr = VLLMServerManager()
+    # Docker is a host fact; this test is about the launch flags, not about Docker being installed.
+    monkeypatch.setattr(mgr, "is_docker_available", lambda: True)
     gated = mgr.build_launch_command(model="qwen3.8-27b-nvfp4-dflash2", gate=True)
     plain = mgr.build_launch_command(model="qwen3.8-27b-nvfp4-dflash2")
 
@@ -1054,7 +1086,8 @@ def test_the_gate_forwards_the_auth_routes_to_the_accounts_service_even_while_a_
         {"client_id": "c", "grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
     ).encode()
     with post(port, "/oauth/token", refresh) as response:
-        assert json.loads(response.read())["refresh_token"] == tokens["refresh_token"]
+        successor = json.loads(response.read())["refresh_token"]
+        assert successor and successor != tokens["refresh_token"]
     # The caller's Authorization reaches the accounts service as it was sent.
     me = urllib.request.Request(
         f"http://127.0.0.1:{port}/ragon/v1/users/me",
@@ -1123,6 +1156,74 @@ def test_only_the_auth_routes_go_to_the_accounts_service():
         assert not ModelGateService.is_account_route(path), path
 
 
+DEVICE_CODE = "/api/accounts/deviceauth/usercode"
+DEVICE_POLL = "/api/accounts/deviceauth/token"
+
+
+def test_only_the_device_sign_ins_own_requests_are_account_routes(tmp_path):
+    service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 0), str(tmp_path))
+    for method, path in (
+        ("POST", DEVICE_CODE),
+        ("POST", DEVICE_POLL),
+        ("POST", DEVICE_POLL + "?x=1"),
+        ("GET", "/codex/device"),
+    ):
+        assert service.is_device_route(method, path), (method, path)
+    for method, path in (
+        ("GET", DEVICE_CODE),
+        ("DELETE", DEVICE_POLL),
+        ("POST", "/codex/device"),
+        ("POST", "/api/accounts/deviceauth"),
+        ("POST", "/api/accounts/deviceauth/approve"),
+        ("POST", DEVICE_CODE + "/x"),
+        ("POST", "/api/accounts/other"),
+        ("POST", "/oauth/device/code"),
+        ("POST", "/oauth/device/approve"),
+    ):
+        assert not service.is_device_route(method, path), (method, path)
+        assert not ModelGateService.is_account_route(path), path
+
+
+def test_a_device_sign_in_goes_through_the_gate_and_its_neighbours_do_not(accounts_live):
+    port = accounts_live["port"]
+    with post(port, DEVICE_CODE, b'{"client_id": "ragon"}') as response:
+        started = json.loads(response.read())
+    assert set(started) == {"device_auth_id", "user_code", "interval"}
+    poll = {name: started[name] for name in ("device_auth_id", "user_code")}
+    with pytest.raises(urllib.error.HTTPError) as pending:
+        post(port, DEVICE_POLL, json.dumps(poll).encode())
+    assert pending.value.code == 403, "pending, in the accounts service's own words"
+    # The page Codex names sends the browser to the primary's own web page.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.request("GET", "/codex/device")
+    page = connection.getresponse()
+    assert (page.status, page.getheader("Location")) == (302, "https://box.local:3100/device")
+    connection.close()
+    assert StandIn.seen == [], "the engine saw none of them"
+    # A neighbour is no sign-in route: it goes where every other path goes.
+    with contextlib.suppress(urllib.error.HTTPError):
+        post(port, "/api/accounts/deviceauth/approve", b"{}")
+    assert [path for _method, path, *_ in StandIn.seen] == ["/api/accounts/deviceauth/approve"]
+
+
+def test_a_secondarys_gate_offers_no_device_sign_in(accounts_live):
+    """The exchange is bound to the primary's issuer: these go where every other path goes."""
+    write(accounts_live["state"], "node.json", {"node_id": "id-2", "secondary": True})
+    port = accounts_live["port"]
+    for path in (DEVICE_CODE, DEVICE_POLL):
+        with contextlib.suppress(urllib.error.HTTPError):
+            post(port, path, b'{"client_id": "ragon"}')
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.request("GET", "/codex/device")
+    assert connection.getresponse().getheader("Location") is None
+    connection.close()
+    assert [path for _method, path, *_ in StandIn.seen] == [
+        DEVICE_CODE,
+        DEVICE_POLL,
+        "/codex/device",
+    ]
+
+
 # -- the first account is made on the node itself (specs/DREAMFERENCE_AUTH.md §8.6) ------------
 
 
@@ -1136,6 +1237,7 @@ def test_the_gate_marks_a_loopback_caller_and_drops_a_forged_mark():
     assert remote.endswith(b"Content-Length: 2\r\n\r\n")
     local = ModelGateService.mark_local(head, True)
     assert local.lower().count(b"x-ragon-local") == 1
+    # The gate's own mark comes first: nothing a client sends can hide it.
     assert local.startswith(b"POST /ragon/v1/users HTTP/1.1\r\nX-Ragon-Local: 1\r\nHost: box\r\n")
     assert local.endswith(b"Content-Length: 2\r\n\r\n")
     for peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "127.0.0.2"):
@@ -1212,7 +1314,14 @@ def test_a_browser_that_ragon_web_relays_is_on_the_node_only_when_it_is():
 def test_through_the_gate_the_setup_route_sees_a_caller_on_the_node(accounts_live):
     url = f"http://127.0.0.1:{accounts_live['port']}/ragon/v1/setup"
     with urllib.request.urlopen(url, timeout=10) as response:
-        assert json.loads(response.read()) == {"setup": True, "local": True, "node": "box"}
+        assert json.loads(response.read()) == {
+            "setup": True,
+            "local": True,
+            "node": "box",
+            "company": False,
+            "accounts": True,
+            "password_login": True,
+        }
 
 
 def accounts_unit(monkeypatch, tmp_path, codes=None):
@@ -1236,7 +1345,7 @@ def test_server_start_installs_the_accounts_unit_and_restarts_it_every_time(monk
     service, calls = accounts_unit(monkeypatch, tmp_path)
     assert service.ensure_running()
     unit = tmp_path / "units" / "ragon-accounts.service"
-    text = unit.read_text()
+    text = unit.read_text(encoding="utf-8")
     assert f"ExecStart={sys.executable} -m dreamference.accounts.accounts_service\n" in text
     assert "--secondary" not in text
     assert calls == [
@@ -1256,7 +1365,7 @@ def test_a_secondary_runs_the_accounts_unit_as_a_secondary(monkeypatch, tmp_path
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: "node-p"))
     service, _ = accounts_unit(monkeypatch, tmp_path)
     assert service.ensure_running()
-    text = (tmp_path / "units" / "ragon-accounts.service").read_text()
+    text = (tmp_path / "units" / "ragon-accounts.service").read_text(encoding="utf-8")
     assert "-m dreamference.accounts.accounts_service --secondary\n" in text
 
 
@@ -1353,6 +1462,10 @@ def test_vllm_server_manager_start_server_hands_the_guard_to_the_psi_unit(monkey
     assert mgr.psi_guard_running is False
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="executes /ragon/v1/install.sh updater route through POSIX /bin/sh -s",
+)
 def test_the_install_script_runs_ragon_update_and_nothing_else(live, tmp_path):
     # Spec A9 (owner Q3): patch 0045 points the managed daemon's updater at this route, which it
     # pipes to `/bin/sh -s`; the script updates through `ragon update` only.
@@ -1366,12 +1479,12 @@ def test_the_install_script_runs_ragon_update_and_nothing_else(live, tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "ragon"
-    fake.write_text('#!/bin/sh\nprintf "%s|" "$@" > "$HOME/ran"\n')
+    fake.write_text('#!/bin/sh\nprintf "%s|" "$@" > "$HOME/ran"\n', encoding="utf-8")
     fake.chmod(0o755)
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
     done = subprocess.run(["/bin/sh", "-s"], input=script, env=env, timeout=10, check=False)
     assert done.returncode == 0
-    assert (tmp_path / "ran").read_text() == "update|"
+    assert (tmp_path / "ran").read_text(encoding="utf-8") == "update|"
     head = urllib.request.Request(url, method="HEAD")
     with urllib.request.urlopen(head, timeout=10) as response:
         assert response.status == 200 and response.read() == b""
@@ -1403,3 +1516,49 @@ def test_cloud_task_routes_get_the_404_shape_and_the_token_stays_here(live, path
     assert error["message"] == f"Not found: {path.split('?', 1)[0]}"
     assert b"token-secret" not in raw
     assert StandIn.seen == []
+
+
+def test_placed_gate_refuses_install_until_accounts_enable_updates(live):
+    (live["state"] / "placement.json").write_text(
+        '{"role":"primary","node_id":"P"}', encoding="utf-8"
+    )
+    url = f"http://127.0.0.1:{live['port']}/ragon/v1/install.sh"
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(url, timeout=5)
+    assert refused.value.code == 403
+    assert b"exec " not in refused.value.read()
+
+
+def test_account_proxy_replaces_site_peer_from_client():
+    marked = model_gate_service.ModelGateService.mark_local(
+        b"POST /ragon/v1/nodes HTTP/1.1\r\nX-Ragon-Site-Peer: forged\r\n\r\n", False, "actual"
+    )
+    assert b"forged" not in marked
+    assert marked.count(b"X-Ragon-Site-Peer: actual") == 1
+
+
+@pytest.mark.parametrize(
+    "role,enabled,expected",
+    [("primary", True, 200), ("primary", "true", 403), ("secondary", True, 403)],
+)
+def test_install_reply_obeys_primary_boolean_switch(live, monkeypatch, role, enabled, expected):
+    record = {"role": role, "node_id": "P"}
+    if role == "secondary":
+        record.update(
+            key="ab" * 24, primary={"node_id": "other", "host": "peer", "port": 1, "ca_file": "ca"}
+        )
+    (live["state"] / "placement.json").write_text(json.dumps(record), encoding="utf-8")
+
+    async def lookup(self, path, bearer=None):
+        assert path == "/ragon/v1/update-policy"
+        return 200, {"enabled": enabled}
+
+    monkeypatch.setattr(model_gate_service.GateAuth, "fetch", lookup)
+    url = f"http://127.0.0.1:{live['port']}/ragon/v1/install.sh"
+    if expected == 200:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            assert response.read() == model_gate_service.INSTALL_SCRIPT
+    else:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(url, timeout=5)
+        assert refused.value.code == 403

@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import re
+import sys
 import tarfile
 from pathlib import Path
 
@@ -28,6 +29,10 @@ ROLE_RECORD = "/" + "Users/_ragon"
 # The release tests' fixtures, registered here under their own names.
 release_keys = base.release_keys
 release_server = base.release_server
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="install.sh is a POSIX shell installer"
+)
 
 MAC_TARGET = "aarch64-apple-darwin"
 ENGINE = "ragon-engine-macos-arm64-0.9.10.tar.gz"
@@ -156,7 +161,7 @@ def prepare(home, **env):
     bin_dir = Path(home) / "fakebin"
     bin_dir.mkdir(exist_ok=True)
     for name, script in MAC_TOOLS.items():
-        (bin_dir / name).write_text(f"#!/bin/bash\n{script.strip()}\n")
+        (bin_dir / name).write_text(f"#!/bin/bash\n{script.strip()}\n", encoding="utf-8")
         (bin_dir / name).chmod(0o755)
     return {
         "RAGON_MAC_STATE": str(Path(home) / "mac/state-root"),
@@ -183,7 +188,7 @@ def serve_model(home, drafter=b"drafter-weights", head=b"sparse-head-bytes", tar
         },
         {"type": "file", "path": ".gitattributes", "size": 5},
     ]
-    (Path(home) / "hub-tree.json").write_text(json.dumps(tree))
+    (Path(home) / "hub-tree.json").write_text(json.dumps(tree), encoding="utf-8")
     assets = (
         f"drafter/model.safetensors http://fake-assets/drafter.safetensors {sha(drafter)}\n"
         f"drafter/sparse-head/model.safetensors http://fake-assets/head.safetensors {sha(head)}"
@@ -191,7 +196,7 @@ def serve_model(home, drafter=b"drafter-weights", head=b"sparse-head-bytes", tar
     return {"RAGON_HF_ENDPOINT": "http://fake-hub", "RAGON_MAC_ASSETS": assets}
 
 
-def dry_run(tmp_path, release_server, **env):
+def dry_run(tmp_path, release_server, installer=None, **env):
     # A dry run never reaches the network: the server is a stand-in that must stay unasked.
     server = release_server(mac_release())
     env = prepare(tmp_path, **env)
@@ -204,6 +209,7 @@ def dry_run(tmp_path, release_server, **env):
         uname_s="Darwin",
         uname_m="arm64",
         env_extra=env,
+        installer=installer,
     )
 
 
@@ -246,9 +252,17 @@ def test_a_mac_node_installs_without_a_preview_variable(tmp_path, release_server
 @pytest.mark.parametrize(
     ("env", "reason"),
     [
-        ({"FAKE_CHIP": "Apple M2 Ultra"}, "needs an Apple M5 or later (an M1 or M2 is refused)"),
-        ({"FAKE_CHIP": "Apple M1"}, "needs an Apple M5 or later"),
+        ({"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "64"}, "needs an Apple M5 or later chip"),
+        ({"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "192"}, "needs an Apple M5 or later chip"),
+        ({"FAKE_CHIP": "Apple M3 Ultra", "FAKE_MEM_GB": "192"}, "needs an Apple M5 or later chip"),
+        ({"FAKE_CHIP": "Apple M4", "FAKE_MEM_GB": "64"}, "needs an Apple M5 or later chip"),
+        ({"FAKE_CHIP": "Apple M4 Pro", "FAKE_MEM_GB": "64"}, "needs an Apple M5 or later chip"),
+        (
+            {"FAKE_CHIP": "Apple M4 Max", "FAKE_MEM_GB": "128", "RAGON_MAC_MODE": "older"},
+            "needs an Apple M5 or later chip",
+        ),
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
+        ({"FAKE_CHIP": "Apple"}, "the chip is unknown"),
         ({"FAKE_ARM": "0"}, "not Apple silicon"),
         ({"FAKE_MACOS": "15.4"}, "the engine needs macOS 27.2 or later"),
         ({"FAKE_MACOS": "26.4"}, "macOS 26.4: the engine needs macOS 27.2 or later"),
@@ -268,9 +282,156 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
+@pytest.fixture
+def older_chips_admitted(tmp_path):
+    """The installer with its minimum chip lowered to an M3.
+
+    It reaches the older-Mac mode's code, which this release keeps but uses on no chip: its engine
+    does not start on an M4 or older.
+    """
+    signed = Path(base.KEYS["installer"]).read_text(encoding="utf-8")
+    text, changed = re.subn(r"^MAC_MIN_CHIP=5\b", "MAC_MIN_CHIP=3", signed, flags=re.M)
+    assert changed == 1
+    installer = tmp_path / "install-older-chips.sh"
+    installer.write_text(text, encoding="utf-8")
+    return installer
+
+
+def test_the_older_mac_code_still_checks_the_memory_floor(
+    tmp_path, release_server, older_chips_admitted
+):
+    def run(gb):
+        return dry_run(
+            tmp_path,
+            release_server,
+            installer=older_chips_admitted,
+            FAKE_CHIP="Apple M3 Ultra",
+            FAKE_MEM_GB=gb,
+        )
+
+    enough, small = run("192"), run("32")
+    assert enough.returncode == 0, enough.stdout + enough.stderr
+    assert "✅ Apple M3 Ultra (supported, slower" in enough.stdout and "❌" not in enough.stdout
+    assert small.returncode == 1
+    assert "older Apple silicon needs at least 48 GB" in small.stdout
+
+
+def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mode(
+    tmp_path, release_server, older_chips_admitted
+):
+    # The release's mode for older chips is one line of install.sh, one of the modes it takes.
+    script = (REPO_ROOT / "install.sh").read_text()
+    older = re.search(r"^MAC_OLDER_MODE=(\S+)$", script, re.M).group(1)
+    modes = re.search(r'^MAC_MODES="([^"]+)"$', script, re.M).group(1).split()
+    assert older in modes and modes[:3] == ["standard", "older", "slower"] and older == "older"
+    standard = dry_run(
+        tmp_path,
+        release_server,
+        installer=older_chips_admitted,
+        FAKE_CHIP="Apple M3 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="standard",
+    )
+    assert standard.returncode == 0 and "Older-Mac mode" not in standard.stdout, standard.stdout
+    slower = dry_run(
+        tmp_path,
+        release_server,
+        installer=older_chips_admitted,
+        FAKE_CHIP="Apple M3 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="slower",
+    )
+    assert slower.returncode == 0, slower.stdout + slower.stderr
+    assert (
+        "⚠️  Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens"
+        " of context, and it serves one conversation at a time (a second one waits for the first) (slower)"
+        in slower.stdout
+    )
+    assert "in the mode slower: Older-Mac mode: " in slower.stdout
+    older_run = dry_run(
+        tmp_path,
+        release_server,
+        installer=older_chips_admitted,
+        FAKE_CHIP="Apple M3 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="older",
+    )
+    assert older_run.returncode == 0, older_run.stdout + older_run.stderr
+    assert (
+        "⚠️  Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens"
+        " of context (older)" in older_run.stdout
+    )
+    assert (
+        "one conversation at a time"
+        not in older_run.stdout.split("Older-Mac mode")[1].split("\n")[0]
+    )
+    # The class decides: an older chip with no variable gets the cap, an M5 does not.
+    default = dry_run(
+        tmp_path,
+        release_server,
+        installer=older_chips_admitted,
+        FAKE_CHIP="Apple M3 Ultra",
+        FAKE_MEM_GB="192",
+    )
+    assert "limited to 64K tokens of context (older)" in default.stdout, default.stdout
+    m5 = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5 Max", FAKE_MEM_GB="192")
+    assert "Older-Mac mode" not in m5.stdout
+    bad = dry_run(
+        tmp_path,
+        release_server,
+        installer=older_chips_admitted,
+        FAKE_CHIP="Apple M3 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="fast",
+    )
+    assert (
+        bad.returncode == 1
+        and "RAGON_MAC_MODE=fast: the node takes one of: standard older slower slower-fp8"
+        in bad.stdout
+    )
+    assert not (tmp_path / "sudo.log").exists()
+
+
+@pytest.mark.parametrize(
+    "mode, line",
+    [
+        ("standard", "bin/ragon server install"),
+        ("older", "env RAGON_MAC_MODE=older {ragon} server install"),
+        ("slower", "env RAGON_MAC_MODE=slower {ragon} server install"),
+        ("slower-fp8", "env RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8 {ragon} server install"),
+    ],
+)
+def test_the_mode_reaches_the_service_through_sudo(
+    tmp_path, release_server, older_chips_admitted, mode, line
+):
+    # sudo passes no environment, so the mode goes on `ragon server install`'s own line.
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        installer=older_chips_admitted,
+        FAKE_CHIP="Apple M3 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE=mode,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    ragon = tmp_path / "mac/lib/bin/ragon"
+    sudo = logged(tmp_path, "sudo.log")
+    assert line.format(ragon=ragon) in sudo
+    if mode == "standard":
+        assert "RAGON_MAC_MODE" not in sudo
+    assert f"(ragon server install, mode {mode})" in result.stdout
+
+
+def test_an_m5_is_full_speed(tmp_path, release_server):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5 Max")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✅ Apple M5 Max (full speed)" in result.stdout
+
+
 def test_a_real_install_refuses_the_same_way_before_downloading(tmp_path, release_server):
     server = release_server(mac_release())
-    env = prepare(tmp_path, FAKE_CHIP="Apple M2 Max")
+    env = prepare(tmp_path, FAKE_CHIP="Apple M3 Max", FAKE_MEM_GB="16")
     result = run_install(
         tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64", env_extra=env
     )
@@ -280,7 +441,9 @@ def test_a_real_install_refuses_the_same_way_before_downloading(tmp_path, releas
 
 
 def recipes_file():
-    return json.loads((REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text())
+    return json.loads(
+        (REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.parametrize("gb", [8, 16, 32, 35])
@@ -305,7 +468,11 @@ def test_a_mac_of_36_gb_and_more_is_not_warned(tmp_path, release_server, gb):
 def test_the_installers_threshold_is_the_recipes_and_the_launchers_warning_cases_agree():
     recipes = recipes_file()
     assert (
-        int(re.search(r"^MAC_SMALL_BELOW_GB=(\d+)", INSTALL_SH.read_text(), re.MULTILINE).group(1))
+        int(
+            re.search(
+                r"^MAC_SMALL_BELOW_GB=(\d+)", INSTALL_SH.read_text(encoding="utf-8"), re.MULTILINE
+            ).group(1)
+        )
         == recipes["small_memory_below_gb"]
     )
     # The launcher's own cases (ragon-rs/src/metal_recipe.rs): 32 warns, 36 does not.
@@ -319,7 +486,7 @@ def test_dry_run_is_for_a_mac_node_only(tmp_path, release_server):
     assert result.returncode == 1 and "Nothing was installed." in result.stderr
 
 
-def installed(tmp_path, release_server, *args, release=None, **env):
+def installed(tmp_path, release_server, *args, release=None, installer=None, **env):
     release = release if release is not None else mac_release()
     env = prepare(tmp_path, **env)
     return run_install(
@@ -332,6 +499,7 @@ def installed(tmp_path, release_server, *args, release=None, **env):
         uname_s="Darwin",
         uname_m="arm64",
         env_extra=env,
+        installer=installer,
     )
 
 
@@ -361,7 +529,8 @@ def run_with_dscl(tmp_path, release_server, answers):
     cases = "".join(f'    {name}) echo "{name}: {value}";;\n' for name, value in answers.items())
     (tmp_path / "fakebin/dscl").write_text(
         '#!/bin/bash\necho "dscl $*" >> "$HOME/dscl.log"\n'
-        f'if [ "$2" = -read ]; then case "$4" in\n{cases}    esac; fi\nexit 0\n'
+        f'if [ "$2" = -read ]; then case "$4" in\n{cases}    esac; fi\nexit 0\n',
+        encoding="utf-8",
     )
     (tmp_path / "fakebin/dscl").chmod(0o755)
     return run_install(
@@ -475,20 +644,33 @@ def test_too_little_free_disk_stops_before_any_change(tmp_path, release_server):
 
 
 def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
-    text = INSTALL_SH.read_text()
+    text = INSTALL_SH.read_text(encoding="utf-8")
 
     def value(name):
         return re.search(rf'^{name}="?([^"\s#]+)"?', text, re.MULTILINE).group(1)
 
-    recipes = json.loads((REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text())
+    recipes = json.loads(
+        (REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text(encoding="utf-8")
+    )
     assert int(value("MAC_SMALL_BELOW_GB")) == recipes["small_memory_below_gb"]
     assert (
         re.search(r'^MAC_SMALL_WARNING="(.*)"$', text, re.MULTILINE).group(1)
         == recipes["small_memory_warning"]
     )
-    fit = (REPO_ROOT / "scripts/fit/fit.sh").read_text()
+    fit = (REPO_ROOT / "scripts/fit/fit.sh").read_text(encoding="utf-8")
     min_os = re.search(r'"id": "apple-m5".*?"min_os": "(\d+\.\d+)"', fit).group(1)
     assert value("MAC_MIN_MACOS") == min_os
+    older = re.search(
+        r'"id": "apple-silicon".*?"min_os": "(\d+\.\d+)".*?"min_memory_gb": (\d+)', fit
+    )
+    assert older.group(1) == min_os
+    assert int(older.group(2)) == int(value("MAC_SLOWER_MIN_GB"))
+    table = json.loads((REPO_ROOT / "release/fit-table.json").read_text())
+    family = next(f for f in table["families"] if f["id"] == "apple-silicon")
+    assert family["min_os"] == value("MAC_MIN_MACOS")
+    assert family["min_memory_gb"] == int(value("MAC_SLOWER_MIN_GB"))
+    # The fit check calls an older chip a node only when the installer admits one.
+    assert family["engine"] is (int(value("MAC_MIN_CHIP")) < int(value("MAC_FULL_SPEED_CHIP")))
 
     from dreamference.hardware import model_matrix_registry as registry
 
@@ -511,13 +693,13 @@ def test_the_model_goes_where_the_daemon_looks():
     looks for `model` and `drafter` there (ragon-rs/src/mac_engine.rs), so a model downloaded
     anywhere else leaves `server install` refusing "no weights" after a good download.
     """
-    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text()
+    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text(encoding="utf-8")
     state_dir = re.search(r'pub const STATE_DIR: &str = "([^"]+)";', launchd).group(1)
-    installer = INSTALL_SH.read_text()
+    installer = INSTALL_SH.read_text(encoding="utf-8")
     root = re.search(r'^MAC_STATE="\$\{RAGON_MAC_STATE:-([^}]+)\}"$', installer, re.M).group(1)
     assert f"{root}/node" == state_dir
     assert '"$MAC_STATE/node"' in installer and "$MAC_STATE/state" not in installer
-    engine = (REPO_ROOT / "ragon-rs/src/mac_engine.rs").read_text()
+    engine = (REPO_ROOT / "ragon-rs/src/mac_engine.rs").read_text(encoding="utf-8")
     assert 'pub const MODEL_DIR: &str = "model";' in engine
     assert 'pub const DRAFTER_DIR: &str = "drafter";' in engine
 
@@ -530,7 +712,7 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     result = installed(tmp_path, release_server, "--no-model")
     assert result.returncode == 0, result.stdout + result.stderr
     node_id = tmp_path / "mac/state-root/.config/dreamference/node-id"
-    first = node_id.read_text().strip()
+    first = node_id.read_text(encoding="utf-8").strip()
     assert UUID.match(first), first
     assert f"advertised on the local network as node {first}" in result.stdout
     assert re.search(
@@ -538,15 +720,17 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     )
     again = installed(tmp_path, release_server, "--no-model")
     assert again.returncode == 0, again.stdout + again.stderr
-    assert node_id.read_text().strip() == first
+    assert node_id.read_text(encoding="utf-8").strip() == first
     # Where the daemon looks: NODE_HOME is its HOME, and the supervisor reads .config/dreamference/node-id.
-    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text()
+    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text(encoding="utf-8")
     home = re.search(r'pub const NODE_HOME: &str = "([^"]+)";', launchd).group(1)
     root = re.search(
-        r'^MAC_STATE="\$\{RAGON_MAC_STATE:-([^}]+)\}"$', INSTALL_SH.read_text(), re.M
+        r'^MAC_STATE="\$\{RAGON_MAC_STATE:-([^}]+)\}"$',
+        INSTALL_SH.read_text(encoding="utf-8"),
+        re.M,
     ).group(1)
     assert home == root
-    supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text()
+    supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
     assert 'self.home.join(".config/dreamference/node-id")' in supervisor
 
 
@@ -560,10 +744,74 @@ def test_no_advertise_writes_no_node_id(tmp_path, release_server):
 def test_an_enabled_firewall_is_named_and_left_alone(tmp_path, release_server):
     tool = tmp_path / "socketfilterfw"
     tool.write_text(
-        '#!/bin/bash\necho "$*" >> "$HOME/firewall.log"\necho "Firewall is enabled. (State = 1)"\n'
+        '#!/bin/bash\necho "$*" >> "$HOME/firewall.log"\necho "Firewall is enabled. (State = 1)"\n',
+        encoding="utf-8",
     )
     tool.chmod(0o755)
     result = installed(tmp_path, release_server, "--no-model", RAGON_MAC_FIREWALL=str(tool))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "macOS's firewall is on; allow incoming connections for ragon-serve" in result.stdout
     assert (tmp_path / "firewall.log").read_text().split() == ["--getglobalstate"]
+
+
+def test_mac_node_installer_propagates_packed_sidecar_install_failure(tmp_path, release_server):
+    # The next release's signed engine includes the packed sidecars. Record the
+    # invocation and fail as a failed launchctl bootstrap would.
+    tarball = engine_tarball(
+        {
+            "bin/ragon-serve": b"#!/bin/sh\n",
+            "sidecars/python/bin/python3": b'#!/bin/sh\necho "$*" > "$HOME/sidecars.args"\nexit 1\n',
+        }
+    )
+    result = installed(tmp_path, release_server, "--no-model", release=mac_release(tarball=tarball))
+    assert result.returncode != 0
+    args = (tmp_path / "sidecars.args").read_text().split()
+    assert args[:4] == ["-I", "-m", "dreamference.chat.mac_sidecars", "install"]
+    assert args[4:] == ["--bundle", str(tmp_path / "mac/lib/engine/sidecars")]
+
+
+def _release_packed_engine(tmp_path):
+    """The engine tarball the release packer writes (not a hand-made one).
+
+    A stage with the serve, and the sidecar runtime a Python venv has, symlinked `python3` included.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "mac_engine_tarball_real",
+        Path(base.__file__).resolve().parent.parent / "scripts" / "mac_engine_tarball.py",
+    )
+    packer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packer)
+    stage = tmp_path / "stage"
+    (stage / "bin").mkdir(parents=True)
+    (stage / "lib").mkdir()
+    (stage / "bin/ragon-serve").write_bytes(b"#!/bin/sh\n")
+    runtime = tmp_path / "runtime"
+    (runtime / "python/bin").mkdir(parents=True)
+    real = runtime / "python/bin/python3.12"
+    real.write_text('#!/bin/sh\necho "$*" > "$HOME/sidecars.args"\nexit 0\n')
+    real.chmod(0o755)
+    (runtime / "python/bin/python3").symlink_to("python3.12")
+    (runtime / "platform.json").write_text("{}")
+    packer.stage_sidecars(runtime, stage)
+    tarball = tmp_path / "engine.tar.gz"
+    packer.check_members(packer.pack(stage, tarball))
+    return tarball.read_bytes()
+
+
+def test_the_release_packed_engine_with_sidecars_installs_them(tmp_path, release_server):
+    """Row 11 of the fake-tests audit: the real packer's engine is accepted by install.sh.
+
+    The engine has sidecars and a symlinked python3 in it, and the packed runtime is the one that installs them.
+    """
+    (tmp_path / "home").mkdir()
+    result = installed(
+        tmp_path / "home",
+        release_server,
+        "--no-model",
+        release=mac_release(tarball=_release_packed_engine(tmp_path)),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = ((tmp_path / "home") / "sidecars.args").read_text().split()
+    assert args[:4] == ["-I", "-m", "dreamference.chat.mac_sidecars", "install"]

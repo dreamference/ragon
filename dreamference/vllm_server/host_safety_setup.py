@@ -143,6 +143,7 @@ class HostSafetySetup:
             cls._container_step(),
             cls._strix_halo_step(),
             cls._sandbox_step(),
+            cls._browser_sandbox_step(),
             cls._wifi_step(),
             cls._network_retry_step(),
         ):
@@ -255,6 +256,18 @@ class HostSafetySetup:
             )
         items = [cls._format_check(spec, helper_info) for spec in specs]
         items.append(cls._sandbox_check_item(helper_info))
+        items.append(
+            cls._format_check(
+                (
+                    "browser_sandbox",
+                    "Clean browser sandbox (AppArmor)",
+                    "warn",
+                    cls._browser_sandbox_step(),
+                    "Clean browser user-namespace sandbox requires no additional AppArmor step.",
+                ),
+                helper_info,
+            )
+        )
         items.append(
             cls._format_check(
                 (
@@ -967,6 +980,13 @@ class HostSafetySetup:
             if commands and commands[-1] == ["apparmor_parser", "-r", PROFILE_PATH]
             else []
         )
+
+    @classmethod
+    def _browser_sandbox_step(cls) -> dict[str, object] | None:
+        """AppArmor `userns` profile for the user-local clean browser when installed on Linux."""
+        from dreamference.runner.clean_browser_installer import CleanBrowserInstaller
+
+        return CleanBrowserInstaller.linux_apparmor_step()
 
     @classmethod
     def _wifi_step(cls) -> dict[str, Any] | None:

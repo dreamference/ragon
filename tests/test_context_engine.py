@@ -13,7 +13,7 @@ def test_context_engine_indexing(tmp_path, monkeypatch):
     monkeypatch.setattr(embedding_calculator, "SentenceTransformer", None)
     monkeypatch.setattr(embedding_calculator.EmbeddingCalculator, "_model", None)
     py_file = tmp_path / "sample.py"
-    py_file.write_text("class TestModel:\n    def execute(self):\n        pass\n")
+    py_file.write_text("class TestModel:\n    def execute(self):\n        pass\n", encoding="utf-8")
 
     engine = ContextEngine(workspace_root=str(tmp_path))
     summary = engine.index_workspace(force_reindex=True)
@@ -48,8 +48,10 @@ def test_embeddings_survive_a_restart_and_use_the_nomic_prefixes(tmp_path, monke
             return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
 
     monkeypatch.setattr(embedding_calculator.EmbeddingCalculator, "_model", FakeModel())
-    (tmp_path / "auth.py").write_text("def authenticate(user, password):\n    return True\n")
-    (tmp_path / "math_utils.py").write_text("def add(a, b):\n    return a + b\n")
+    (tmp_path / "auth.py").write_text(
+        "def authenticate(user, password):\n    return True\n", encoding="utf-8"
+    )
+    (tmp_path / "math_utils.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
     ContextEngine(workspace_root=str(tmp_path)).index_workspace(force_reindex=True)
     assert any(t.startswith("search_document: ") for t in seen)
 
@@ -68,7 +70,7 @@ def test_indexing_without_an_embedding_model_is_keyword_only_not_zero_vectors(
 
     monkeypatch.setattr(embedding_calculator, "SentenceTransformer", None)
     monkeypatch.setattr(embedding_calculator.EmbeddingCalculator, "_model", None)
-    (tmp_path / "a.py").write_text("def alpha():\n    pass\n")
+    (tmp_path / "a.py").write_text("def alpha():\n    pass\n", encoding="utf-8")
     engine = ContextEngine(workspace_root=str(tmp_path))
     engine.index_workspace(force_reindex=True)
     assert engine.file_embeddings == {}
@@ -84,8 +86,10 @@ def test_tf_idf_survives_a_restart(tmp_path, monkeypatch):
     from dreamference.context_engine import embedding_calculator
 
     monkeypatch.setattr(embedding_calculator.EmbeddingCalculator, "_unavailable", True)
-    (tmp_path / "auth.py").write_text("def authenticate(user, password):\n    return True\n")
-    (tmp_path / "math_utils.py").write_text("def add(a, b):\n    return a + b\n")
+    (tmp_path / "auth.py").write_text(
+        "def authenticate(user, password):\n    return True\n", encoding="utf-8"
+    )
+    (tmp_path / "math_utils.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
     built = ContextEngine(workspace_root=str(tmp_path))
     built.index_workspace(force_reindex=True)
 
@@ -94,9 +98,9 @@ def test_tf_idf_survives_a_restart(tmp_path, monkeypatch):
     assert restarted.tf_idf_index == built.tf_idf_index
     assert "auth.py" in restarted.tf_idf_index["authenticate"]
 
-    data = json.loads(restarted.index_file.read_text())
+    data = json.loads(restarted.index_file.read_text(encoding="utf-8"))
     del data["tf_idf_index"]
-    restarted.index_file.write_text(json.dumps(data))
+    restarted.index_file.write_text(json.dumps(data), encoding="utf-8")
     assert not ContextEngine(workspace_root=str(tmp_path)).load_index()
 
 
@@ -112,14 +116,14 @@ def test_a_git_workspace_indexes_what_git_tracks_and_skips_large_and_binary_file
 
     monkeypatch.setattr(embedding_calculator.EmbeddingCalculator, "_unavailable", True)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    (tmp_path / ".gitignore").write_text("generated/\n")
+    (tmp_path / ".gitignore").write_text("generated/\n", encoding="utf-8")
     (tmp_path / "generated").mkdir()
-    (tmp_path / "generated" / "bundle.js").write_text("var x = 1;\n")
+    (tmp_path / "generated" / "bundle.js").write_text("var x = 1;\n", encoding="utf-8")
     (tmp_path / "target").mkdir()
-    (tmp_path / "target" / "build.rs").write_text("fn main() {}\n")
-    (tmp_path / "app.py").write_text("def main():\n    pass\n")
-    (tmp_path / "untracked_but_not_ignored.py").write_text("x = 1\n")
-    (tmp_path / "huge.txt").write_text("a" * (context_engine.MAX_FILE_BYTES + 1))
+    (tmp_path / "target" / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("def main():\n    pass\n", encoding="utf-8")
+    (tmp_path / "untracked_but_not_ignored.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "huge.txt").write_text("a" * (context_engine.MAX_FILE_BYTES + 1), encoding="utf-8")
     (tmp_path / "blob.bin").write_bytes(b"ELF\0\0\0binary")
     subprocess.run(["git", "add", "app.py", ".gitignore"], cwd=tmp_path, check=True)
 
@@ -133,8 +137,8 @@ def test_outside_git_the_walk_skips_build_output(tmp_path, monkeypatch):
 
     monkeypatch.setattr(embedding_calculator.EmbeddingCalculator, "_unavailable", True)
     (tmp_path / "target" / "release").mkdir(parents=True)
-    (tmp_path / "target" / "release" / "out.rs").write_text("fn main() {}\n")
-    (tmp_path / "lib.py").write_text("x = 1\n")
+    (tmp_path / "target" / "release" / "out.rs").write_text("fn main() {}\n", encoding="utf-8")
+    (tmp_path / "lib.py").write_text("x = 1\n", encoding="utf-8")
     engine = ContextEngine(workspace_root=str(tmp_path))
     assert [p.name for p in engine.collect_files()] == ["lib.py"]
 
@@ -192,8 +196,8 @@ def test_a_workspace_inside_a_directory_named_like_build_output_is_indexed(tmp_p
     monkeypatch.setattr(embedding_calculator.EmbeddingCalculator, "_unavailable", True)
     workspace = tmp_path / "build" / "project"
     (workspace / "target").mkdir(parents=True)
-    (workspace / "target" / "out.rs").write_text("fn main() {}\n")
-    (workspace / "lib.py").write_text("def alpha():\n    pass\n")
+    (workspace / "target" / "out.rs").write_text("fn main() {}\n", encoding="utf-8")
+    (workspace / "lib.py").write_text("def alpha():\n    pass\n", encoding="utf-8")
     engine = ContextEngine(workspace_root=str(workspace))
     assert [p.name for p in engine.collect_files()] == ["lib.py"]
     engine.index_workspace(force_reindex=True)

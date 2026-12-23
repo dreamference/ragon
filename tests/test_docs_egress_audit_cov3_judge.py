@@ -61,9 +61,9 @@ def test_a_step_that_outlives_the_timeout_has_its_whole_group_killed(monkeypatch
     ]
     monkeypatch.setattr(subprocess, "Popen", MagicMock(return_value=process))
     killed = MagicMock()
-    monkeypatch.setattr(module.os, "killpg", killed)
+    monkeypatch.setattr(module.os, "killpg", killed, raising=False)
     outcome = DocsEgressAudit.step(["strace", "ragon-docs"], "/tmp", {})
-    killed.assert_called_once_with(4242, module.signal.SIGKILL)
+    killed.assert_called_once_with(4242, getattr(module.signal, "SIGKILL", module.signal.SIGTERM))
     assert outcome == f"did not finish within {module.RUN_TIMEOUT_S} s"
 
 
@@ -71,7 +71,9 @@ def test_a_step_whose_group_is_already_gone_still_reports_the_timeout(monkeypatc
     process = MagicMock(pid=1)
     process.communicate.side_effect = [subprocess.TimeoutExpired("s", 1), ("", "")]
     monkeypatch.setattr(subprocess, "Popen", MagicMock(return_value=process))
-    monkeypatch.setattr(module.os, "killpg", MagicMock(side_effect=ProcessLookupError))
+    monkeypatch.setattr(
+        module.os, "killpg", MagicMock(side_effect=ProcessLookupError), raising=False
+    )
     assert "did not finish" in DocsEgressAudit.step(["x"], "/tmp", {})
 
 

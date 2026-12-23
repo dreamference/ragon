@@ -201,9 +201,12 @@ class TuiSession:
     def _stop(cls, child) -> None:
         """Ends the session's whole process group: strace alone, killed, would leave `ragon`."""
         if child.isalive():
-            for sig in (signal.SIGTERM, signal.SIGKILL):
+            killpg = getattr(os, "killpg", None)
+            for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
+                if killpg is None:
+                    break
                 try:
-                    os.killpg(child.pid, sig)
+                    killpg(child.pid, sig)
                 except (ProcessLookupError, PermissionError):
                     break
                 end = time.monotonic() + 10

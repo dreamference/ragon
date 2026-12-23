@@ -222,7 +222,9 @@ fn read_mount_table(host: &dyn Host) -> io::Result<Vec<MountEntry>> {
 /// since reaching a mount nested below it may also need that share to answer.
 fn probe_mount<'a>(table: &'a [MountEntry], source: &Source) -> Option<&'a str> {
     let path = Path::new(&source.path);
-    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+    if !(path.is_absolute() || source.path.starts_with('/'))
+        || path.components().any(|part| part == Component::ParentDir)
+    {
         return None;
     }
     table
@@ -1291,12 +1293,24 @@ enabled = false
         std::fs::create_dir_all(&bundles).unwrap();
         assert!(probe_source(&host, &source).detail.contains("0 bytes"));
         // Even a symlink to a valid, nonempty file is never counted.
-        std::os::unix::fs::symlink("/proc/self/exe", bundles.join("linked.bundle")).unwrap();
-        assert!(probe_source(&host, &source).detail.contains("0 bytes"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/proc/self/exe", bundles.join("linked.bundle")).unwrap();
+            assert!(probe_source(&host, &source).detail.contains("0 bytes"));
+        }
         std::fs::write(bundles.join("repo.bundle"), b"bundle").unwrap();
         let item = probe_source(&host, &source);
         assert_eq!(item.state, State::Ok);
         assert_eq!(item.values["newest_bytes"], 6);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_relative_or_dotdot_source_path_names_no_mount() {
+        let table = parse_mountinfo(&mounted());
+        for path in ["mnt/bk", "./mnt/bk", "/mnt/bk/../other", "../mnt/bk"] {
+            let source = Source { path: path.into(), ..src(true, 86400) };
+            assert_eq!(probe_mount(&table, &source), None, "{path}");
+        }
     }
 }

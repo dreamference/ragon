@@ -21,9 +21,9 @@
 //!
 //! **How the choice reaches Codex.** Codex fixes the prompt when a session starts, from the
 //! model catalog, and a resumed session keeps the prompt it recorded (§1.2). `default` is written
-//! to `model_catalog.json` as before and nothing is added to the command line; any other prompt
-//! gets a catalog of its own, `model_catalog.<name>.json`, named by `-c model_catalog_json=` for
-//! this process alone. Not `model_instructions_file`: as an override it would also replace the
+//! to `model_catalog.json` as before; any other prompt gets a catalog of its own,
+//! `model_catalog.<name>.json`. Either is named by `-c model_catalog_json=` for this process alone,
+//! so a `.codex/config.toml` project layer in a trusted folder cannot replace it. Not `model_instructions_file`: as an override it would also replace the
 //! prompt of every session this launch resumes.
 
 use std::ffi::OsString;

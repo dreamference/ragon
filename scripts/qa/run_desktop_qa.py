@@ -36,6 +36,7 @@ SCRIPTS = {
     "linux": Path(__file__).with_name("desktop_linux_qa.sh"),
     MACOS: Path(__file__).with_name("macos_qa.sh"),
 }
+STAND_IN = Path(__file__).parents[1] / "audit_model_server.py"
 TITLES = {"linux": "Desktop QA", MACOS: "macOS QA"}
 REPORTS = Path.home() / ".local/state/dreamference/qa"
 INBOX = Path.home() / ".local/bin/coord-inbox"
@@ -64,6 +65,24 @@ def overlay_name() -> str:
     return str(status.get("fqdn") or "")
 
 
+def script_input(platform: str) -> bytes:
+    """What the desktop's shell reads on standard input.
+
+    The QA script, and before the Mac's the stand-in model server's source (``QA_STAND_IN``), which
+    that Mac has no checkout to take from.
+    """
+    script = SCRIPTS[platform].read_bytes()
+    if platform != MACOS:
+        return script
+    # `read`, not `$(cat <<...)`: the old bash of macOS misreads quotes in the latter.
+    return (
+        b"IFS= read -r -d '' QA_STAND_IN <<'QA_STAND_IN_END' || true\n"
+        + STAND_IN.read_bytes()
+        + b"QA_STAND_IN_END\n"
+        + script
+    )
+
+
 def run_remote(
     host: str, platform: str, memory: str, cpu: str, env: dict[str, str]
 ) -> tuple[int | None, str]:
@@ -87,20 +106,17 @@ def run_remote(
         "-o",
         "ServerAliveInterval=60",
     ]
-    with SCRIPTS[platform].open("rb") as script:
-        try:
-            done = subprocess.run(
-                [*command, host, remote],
-                stdin=script,
-                capture_output=True,
-                timeout=(1 if platform == MACOS else 3) * 3600,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as expired:
-            output = expired.stdout or b""
-            return None, output.decode(errors="replace") if isinstance(output, bytes) else str(
-                output
-            )
+    try:
+        done = subprocess.run(
+            [*command, host, remote],
+            input=script_input(platform),
+            capture_output=True,
+            timeout=(1 if platform == MACOS else 3) * 3600,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as expired:
+        output = expired.stdout or b""
+        return None, output.decode(errors="replace") if isinstance(output, bytes) else str(output)
     return done.returncode, (done.stdout + done.stderr).decode(errors="replace")
 
 

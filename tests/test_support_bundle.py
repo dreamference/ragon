@@ -1191,3 +1191,11 @@ def test_t37_b3_long_secret_containers_scrubbed_in_log_toml_leaf_and_json_leaf(
     ):
         for tok in token_group:
             assert tok not in joined
+
+
+def test_binary_fd_readers_preserve_crlf_and_ctrl_z_bytes(tmp_path: Path) -> None:
+    payload = b"header\r\n\x1a\x00\r\ntrailer"
+    sample = tmp_path / "binary.tar.gz"
+    sample.write_bytes(payload)
+    assert SupportBundle._read_regular_bytes(sample, len(payload)) == payload
+    assert SupportBundle._read_tail_bytes(sample, len(payload)) == (payload, False)

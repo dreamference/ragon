@@ -51,17 +51,31 @@ pub fn model_files_in(dir: &Path) -> Vec<PathBuf> {
 /// The files' sizes and modification times: when unchanged, the recorded hash still holds and the
 /// files are not read again (a reinstall of the same bytes changes this, not the hash).
 pub fn files_stat(files: &[PathBuf]) -> String {
-    use std::os::unix::fs::MetadataExt;
     files
         .iter()
         .map(|f| match std::fs::metadata(f) {
-            Ok(m) => format!(
-                "{}:{}:{}.{}",
-                f.file_name().unwrap_or_default().to_string_lossy(),
-                m.len(),
-                m.mtime(),
-                m.mtime_nsec()
-            ),
+            Ok(m) => {
+                #[cfg(unix)]
+                let (sec, nsec) = {
+                    use std::os::unix::fs::MetadataExt;
+                    (m.mtime(), m.mtime_nsec())
+                };
+                #[cfg(not(unix))]
+                let (sec, nsec) = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or((0, 0), |d| {
+                        (d.as_secs() as i64, i64::from(d.subsec_nanos()))
+                    });
+                format!(
+                    "{}:{}:{}.{}",
+                    f.file_name().unwrap_or_default().to_string_lossy(),
+                    m.len(),
+                    sec,
+                    nsec
+                )
+            }
             Err(_) => format!("{}:-", f.file_name().unwrap_or_default().to_string_lossy()),
         })
         .collect::<Vec<_>>()
@@ -321,5 +335,27 @@ mod tests {
         let other = e.embed("unrelated words entirely").unwrap();
         let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
         assert!(dot(&q, &v) > dot(&q, &other));
+    }
+
+    #[test]
+    fn files_stat_names_size_and_mtime_per_file_and_marks_a_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("model.onnx");
+        std::fs::write(&present, b"12345").unwrap();
+        let missing = dir.path().join("tokenizer.json");
+        let stat = files_stat(&[present.clone(), missing]);
+        let first = stat
+            .split(' ')
+            .find(|p| p.starts_with("model.onnx:"))
+            .unwrap();
+        let fields: Vec<&str> = first.split(':').collect();
+        assert_eq!(fields[1], "5", "{stat}");
+        let (sec, nsec) = fields[2].split_once('.').unwrap();
+        assert!(sec.parse::<i64>().unwrap() > 1_000_000_000, "{stat}");
+        assert!(nsec.parse::<i64>().unwrap() < 1_000_000_000, "{stat}");
+        assert!(stat.contains("tokenizer.json:-"), "{stat}");
+        // A changed size changes the stamp, which is what makes the recorded hash stale.
+        std::fs::write(&present, b"123456789").unwrap();
+        assert!(files_stat(&[present]).contains(":9:"));
     }
 }

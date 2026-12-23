@@ -9,6 +9,13 @@
 //! healthy; when it is not, the old tree is put back and started. `previous` stays as the
 //! rollback until the next update.
 //!
+//! The sidecars (bar W13) ride in the same swap: the release's signed sidecar archive
+//! (`ragon-sidecars-<version>-windows-x86_64.zip`, crate `ragon-node-package`) is checked and
+//! unpacked into `staging\bin` beside `ragon.exe` (programs and `sidecars\<id>.json`), so the
+//! rename rolls them back with the rest; its models go to the node's model store, where a replaced
+//! model is kept aside until the new version is healthy and put back on a rollback. Healthy means
+//! the engine and every sidecar the started tree describes (`current\bin\sidecars`).
+//!
 //! The orchestration is generic over [`NodeHost`], so its tests run against a temp prefix and a
 //! host that records; [`CommandHost`] is the real one and drives the node's own `ragon server`.
 
@@ -45,6 +52,11 @@ impl NodeInstall {
     }
     pub fn ragon(&self) -> PathBuf {
         self.current().join("bin").join("ragon.exe")
+    }
+    /// The node's model store, `ProgramData\Ragon\models`: beside the state folder, as the
+    /// supervisor's `{models}` (its data root is the state folder's parent).
+    pub fn models(&self) -> PathBuf {
+        self.state_dir.parent().unwrap_or(&self.state_dir).join("models")
     }
 }
 
@@ -103,7 +115,8 @@ pub fn installed() -> Option<NodeInstall> {
     parse_record(&std::fs::read_to_string(root.join(RECORD)).ok()?, &root)
 }
 
-/// Rewrites the record's tag line.
+/// Rewrites the record's tag line: the new text goes to `<record>.new` and replaces the record in
+/// one rename, so a failed write leaves the old record whole.
 pub fn write_tag(install: &NodeInstall, tag: &str) -> anyhow::Result<()> {
     let path = install.root.join(RECORD);
     let text = std::fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
@@ -111,7 +124,9 @@ pub fn write_tag(install: &NodeInstall, tag: &str) -> anyhow::Result<()> {
         .lines()
         .map(|line| if line.starts_with("tag=") { format!("tag={tag}") } else { line.to_string() })
         .collect();
-    std::fs::write(&path, lines.join("\r\n") + "\r\n").with_context(|| format!("could not write {}", path.display()))
+    let new = install.root.join(format!("{RECORD}.new"));
+    std::fs::write(&new, lines.join("\r\n") + "\r\n").with_context(|| format!("could not write {}", new.display()))?;
+    std::fs::rename(&new, &path).with_context(|| format!("could not replace {}", path.display()))
 }
 
 /// What an update needs of the machine.
@@ -125,6 +140,35 @@ pub trait NodeHost {
     /// Renames a tree (a hook so tests can make one fail).
     fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::rename(from, to)
+    }
+    /// The new tree is in place and the service stopped: puts the staged models in the store.
+    /// An error is handled as an unhealthy start (the old version comes back).
+    fn models_in(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// The old tree is back: puts the replaced models back. Its error is reported, not fatal.
+    fn models_back(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// The new version is healthy: drops the replaced models.
+    fn models_done(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// The new tree is in place and the service stopped: prepares what its sidecars need of the
+    /// machine before any of them starts (the supervisor's elevated `server sidecar prepare`: each
+    /// sidecar's private folder under the state folder, its access list read back, and the firewall
+    /// rules made afresh). Required: an error is handled as an unhealthy start, and the new tree is
+    /// never started unprepared.
+    fn sidecar_prepare(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// The old tree is back, `failed` still holds the new one: makes the restored tree's sidecar
+    /// rules again, or, for a tree from before the sidecars, removes the rules the failed one made
+    /// (with the failed tree's ragon). Required: on an error `failed` is kept (its ragon is the one
+    /// that can retry), the error names the command that does, and a restored tree with sidecars is
+    /// not started.
+    fn sidecar_restore(&self) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 
@@ -215,9 +259,18 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         let _ = host.rename(&previous, &current);
         return Err(restart(format!("could not put the new version in place: {e}")));
     }
-    match host.start_healthy() {
+    // The new tree's sidecars are prepared before anything of it runs; unprepared, it is not started.
+    let prepare = host.sidecar_prepare().context("the new version's sidecars could not be prepared, so it was not started");
+    let prepared = prepare.is_ok();
+    // The record's new tag is part of the step that can be undone: a record that cannot be written
+    // rolls the tree and the models back, so the record never names a version that is not in place
+    // and the model journal is never left pending.
+    let record = |()| write_tag(install, new_tag).context("the install record could not take the new version");
+    match prepare.and_then(|()| host.models_in()).and_then(|()| host.start_healthy()).and_then(record) {
         Ok(()) => {
-            write_tag(install, new_tag)?;
+            if let Err(e) = host.models_done() {
+                eprintln!("⚠️  the replaced sidecar models could not be removed: {e}");
+            }
             Ok(Outcome::Updated)
         }
         Err(error) => {
@@ -226,9 +279,14 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
             let _ = std::fs::remove_dir_all(&failed);
             // Whatever happens below, the service is started again from a `current` folder and
             // the error says which version that is.
-            let started = |running: &str| match host.start_healthy() {
-                Ok(()) => format!("{running} is running"),
-                Err(e) => format!("{running} is in place but did not start ({e}): run `ragon server status`"),
+            let started = |running: &str| {
+                if running == new_tag && !prepared {
+                    return format!("{running} is in place but was not started, its sidecars being unprepared");
+                }
+                match host.start_healthy() {
+                    Ok(()) => format!("{running} is running"),
+                    Err(e) => format!("{running} is in place but did not start ({e}): run `ragon server status`"),
+                }
             };
             if let Err(e) = host.rename(&current, &failed) {
                 bail!(
@@ -251,9 +309,32 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
                     previous.display()
                 );
             }
-            let _ = std::fs::remove_dir_all(&failed);
-            let restarted = host.start_healthy().is_ok();
-            Ok(Outcome::RolledBack { reason: error.to_string(), restarted })
+            let error = match host.models_back() {
+                Ok(()) => error,
+                Err(e) => error.context(format!("and the replaced sidecar models could not all be put back: {e}")),
+            };
+            // Before `failed` goes: a restored tree from before the sidecars has no command that
+            // removes the rules the failed one made, so the failed one's ragon does it. When that
+            // fails, `failed` stays for the retry the error names.
+            let (error, start) = match host.sidecar_restore() {
+                Ok(()) => {
+                    let _ = std::fs::remove_dir_all(&failed);
+                    (error, true)
+                }
+                Err(e) => {
+                    // A restored tree from before the sidecars runs none; one with sidecars is not
+                    // started unprotected.
+                    let bare = described_sidecars(&current.join("bin")).map_or(false, |(ids, _)| ids.is_empty());
+                    let then = if bare { "" } else { "; the old version was not started: retry that, then `ragon server start`" };
+                    let note = format!(
+                        "and the old version's sidecar rules were not made again ({e:#}); {} is kept for the retry{then}",
+                        failed.display()
+                    );
+                    (error.context(note), bare)
+                }
+            };
+            let restarted = start && host.start_healthy().is_ok();
+            Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
         }
     }
 }
@@ -297,6 +378,7 @@ impl NodeHost for CommandHost<'_> {
     }
 
     fn start_healthy(&self) -> anyhow::Result<()> {
+        let started = std::time::SystemTime::now();
         let state = self.install.state_dir.display().to_string();
         let (wait, port) = (self.wait_s.to_string(), self.install.port.to_string());
         let common = ["--name", self.install.service.as_str(), "--state-dir", state.as_str(), "--port", port.as_str()];
@@ -306,12 +388,113 @@ impl NodeHost for CommandHost<'_> {
         let mut status = vec!["status"];
         status.extend(common);
         let output = self.server(&status)?;
-        if output.status.success() {
-            Ok(())
-        } else {
+        if !output.status.success() {
             bail!("the service is not healthy after {} s: {}", self.wait_s, String::from_utf8_lossy(&output.stdout).replace('\n', " ").trim())
         }
+        sidecars_healthy(self.install, started)
     }
+
+    fn models_in(&self) -> anyhow::Result<()> {
+        let store = self.install.models();
+        let staged = ragon_node_package::models::staged(&store).map_err(anyhow::Error::msg)?;
+        ragon_node_package::models::apply(&store, &staged).map_err(anyhow::Error::msg)
+    }
+
+    fn models_back(&self) -> anyhow::Result<()> {
+        ragon_node_package::models::rollback(&self.install.models()).map(|_| ()).map_err(anyhow::Error::msg)
+    }
+
+    fn models_done(&self) -> anyhow::Result<()> {
+        ragon_node_package::models::commit(&self.install.models()).map_err(anyhow::Error::msg)
+    }
+
+    fn sidecar_prepare(&self) -> anyhow::Result<()> {
+        if described_sidecars(&self.install.current().join("bin"))?.0.is_empty() {
+            return Ok(());
+        }
+        let state = self.install.state_dir.display().to_string();
+        let args = ["sidecar", "prepare", "--name", self.install.service.as_str(), "--state-dir", state.as_str()];
+        succeeded(self.server(&args)?).with_context(|| {
+            format!("{} server {} (from an elevated shell) prepares them", self.install.ragon().display(), args.join(" "))
+        })
+    }
+
+    fn sidecar_restore(&self) -> anyhow::Result<()> {
+        let state = self.install.state_dir.display().to_string();
+        if !described_sidecars(&self.install.current().join("bin"))?.0.is_empty() {
+            let args = ["sidecar", "firewall", "--name", self.install.service.as_str(), "--state-dir", state.as_str()];
+            return succeeded(self.server(&args)?).with_context(|| {
+                format!("{} server {} (from an elevated shell) makes them", self.install.ragon().display(), args.join(" "))
+            });
+        }
+        // A tree from before the sidecars: its ragon has no `server sidecar firewall`. Put back
+        // after a tree that had sidecars (in `failed` until this has succeeded), that tree's ragon
+        // removes the rules it made, through the supervisor's own command: given a descriptor folder
+        // that holds its policy alone, it makes no rule and removes every one under the service's
+        // sidecar prefix. On a failure the folder stays with `failed`, for the retry.
+        let newer = self.install.root.join("failed").join("bin");
+        let policy = newer.join("sidecars").join(ragon_node_package::manifest::POLICY);
+        if !policy.is_file() {
+            return Ok(());
+        }
+        let none = self.install.root.join("sidecars-none");
+        let _ = std::fs::remove_dir_all(&none);
+        std::fs::create_dir_all(&none).with_context(|| format!("could not make {}", none.display()))?;
+        std::fs::copy(&policy, none.join(ragon_node_package::manifest::POLICY)).with_context(|| format!("could not copy {}", policy.display()))?;
+        let (exe, dir) = (newer.join("ragon.exe"), none.display().to_string());
+        let args = ["server", "sidecar", "firewall", "--name", self.install.service.as_str(), "--state-dir", state.as_str(), "--sidecars-dir", dir.as_str()];
+        let retry = || format!("{} {} (from an elevated shell) removes them", exe.display(), args.join(" "));
+        let output = std::process::Command::new(&exe).args(args).output().with_context(|| format!("could not run {}", exe.display()));
+        output.and_then(succeeded).with_context(retry)?;
+        let _ = std::fs::remove_dir_all(&none);
+        Ok(())
+    }
+}
+
+/// A command's exit: its stderr as the error when it failed.
+fn succeeded(output: std::process::Output) -> anyhow::Result<()> {
+    if output.status.success() { Ok(()) } else { bail!("{}", String::from_utf8_lossy(&output.stderr).trim()) }
+}
+
+/// The sidecars a tree describes (`bin\sidecars\<id>.json`, the node policy aside): their ids and
+/// the wait their starts allow. None for a tree from before the sidecars (no such folder); a folder
+/// that cannot be read is an error, never an empty list.
+pub fn described_sidecars(bin: &Path) -> anyhow::Result<(Vec<String>, std::time::Duration)> {
+    let dir = bin.join("sidecars");
+    let mut found = Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("could not read the sidecar descriptors in {}", dir.display())),
+    };
+    for entry in entries.into_iter().flatten() {
+        let entry = entry.with_context(|| format!("could not read the sidecar descriptors in {}", dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".json") || name == ragon_node_package::manifest::POLICY {
+            continue;
+        }
+        let text = std::fs::read_to_string(entry.path()).with_context(|| format!("could not read {}", entry.path().display()))?;
+        found.push(ragon_node_package::manifest::DescriptorRef::parse(&text, &name).map_err(anyhow::Error::msg)?);
+    }
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    let limit = ragon_node_package::health::limit_for(&found);
+    Ok((found.into_iter().map(|d| d.id).collect(), limit))
+}
+
+/// Every sidecar of the running tree healthy in the supervisor's state file, written after
+/// `started` (a file the stopped version left behind does not count).
+fn sidecars_healthy(install: &NodeInstall, started: std::time::SystemTime) -> anyhow::Result<()> {
+    let probe = ragon_node_package::health::NodeProbe::new(&install.state_dir, &install.ragon());
+    sidecars_healthy_with(install, &probe, started)
+}
+
+/// [`sidecars_healthy`] through `probe` (the tests pass a scripted supervisor).
+fn sidecars_healthy_with(install: &NodeInstall, probe: &dyn ragon_node_package::health::Probe, started: std::time::SystemTime) -> anyhow::Result<()> {
+    let (ids, limit) = described_sidecars(&install.current().join("bin"))?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    ragon_node_package::health::wait_healthy(probe, &ids, started, limit).map_err(|e| anyhow::anyhow!("sidecars {e}"))
 }
 
 /// The system's `tar` (bsdtar reads zip): the one in System32, not whatever is first on PATH.
@@ -350,6 +533,84 @@ pub fn engine_asset(tag: &str) -> String {
     format!("ragon-engine-{}-windows-gfx1151.zip", tag.trim_start_matches('v'))
 }
 
+/// The node's sidecar archive in a release: `ragon-sidecars-<version>-windows-x86_64.zip`.
+pub fn sidecar_asset(tag: &str) -> String {
+    ragon_node_package::manifest::archive_name(tag, "windows-x86_64")
+}
+
+/// Whether the update to `tag` takes the release's sidecar archive, decided before anything is
+/// downloaded or stopped: an archive the signed sums list must be in the release, an archive in the
+/// release must be in the sums, and a release with neither may not replace a tree that runs
+/// sidecars (the update would drop them with nothing left to prove healthy).
+pub fn sidecar_plan(install: &NodeInstall, tag: &str, carried: bool, listed: bool) -> anyhow::Result<bool> {
+    let asset = sidecar_asset(tag);
+    match (carried, listed) {
+        (true, true) => Ok(true),
+        (false, true) => bail!("SHA256SUMS lists {asset}, but release {tag} does not carry it; the node was not updated"),
+        (true, false) => bail!("SHA256SUMS has no checksum for {asset}; the node was not updated"),
+        (false, false) => {
+            let (running, _) = described_sidecars(&install.current().join("bin"))?;
+            if !running.is_empty() {
+                bail!(
+                    "release {tag} carries no sidecar archive ({asset}), and this node runs sidecars ({}): the update \
+                     would remove them, so the node was not updated",
+                    running.join(", ")
+                );
+            }
+            Ok(false)
+        }
+    }
+}
+
+/// A node already on `tag` whose tree describes no sidecars while the release has its sidecar
+/// archive (`carried`: in its assets or listed in its signed sums; `ragon update` asks before the
+/// sums with `true` and decides after them): the state the updater from before the sidecars leaves (it staged the client and the
+/// engine and recorded the tag). `ragon update` then updates the node to the same tag, which adds
+/// the signed archive through the same checks and swap. A descriptor folder that cannot be read
+/// counts as lacking them, so the update runs and reports the error.
+pub fn lacks_release_sidecars(install: &NodeInstall, tag: &str, carried: bool) -> bool {
+    carried
+        && install.tag.trim_start_matches('v') == tag.trim_start_matches('v')
+        && described_sidecars(&install.current().join("bin")).map_or(true, |(ids, _)| ids.is_empty())
+}
+
+/// Checks the sidecar archive (its bytes at `zip`) whole, writing nothing: no earlier update's
+/// models pending, its checksum in the signed sums, its listing against its manifest, and a release
+/// payload (at least one sidecar and the node policy, so an empty archive cannot replace a tree's
+/// sidecars with none).
+pub fn check_sidecars(install: &NodeInstall, zip: &Path, asset: &str, all_sums: &[u8]) -> anyhow::Result<()> {
+    if ragon_node_package::models::pending(&install.models()) {
+        bail!(
+            "an earlier update's sidecar models were neither kept nor rolled back ({}); the node was not updated",
+            install.models().display()
+        );
+    }
+    ragon_node_package::archive::check_sums(zip, &String::from_utf8_lossy(all_sums), asset)
+        .map_err(|e| anyhow::anyhow!("{e}; the node was not updated"))?;
+    ragon_node_package::archive::open(zip).map(|_| ()).map_err(|e| anyhow::anyhow!("{asset}: {e}; the node was not updated"))
+}
+
+/// [`check_sidecars`], then unpacks the archive: programs and descriptors into `staging\bin`, new
+/// or changed models into the store's `.incoming`. On an error nothing but the staging tree has
+/// changed.
+pub fn stage_sidecars(install: &NodeInstall, zip: &Path, asset: &str, all_sums: &[u8]) -> anyhow::Result<()> {
+    check_sidecars(install, zip, asset, all_sums)?;
+    unpack_sidecars(install, zip)
+}
+
+fn unpack_sidecars(install: &NodeInstall, zip: &Path) -> anyhow::Result<()> {
+    ragon_node_package::archive::stage(zip, &install.staging(), &install.models())
+        .map(|staged| {
+            println!(
+                "  sidecars {}: {} model(s) to put in place, {} already there",
+                staged.manifest.sidecars.join(", "),
+                staged.incoming.len(),
+                staged.unchanged.len()
+            )
+        })
+        .map_err(|e| anyhow::anyhow!("{e}; the node was not updated"))
+}
+
 /// Updates the node to release `tag`: the engine zip is checked against the release's signed
 /// `SHA256SUMS` (`all_sums`), `binaries` are the release's own command binaries for this machine
 /// (downloaded and checked against the signed sums by the caller, never copied from a client
@@ -375,13 +636,22 @@ where
     if !assets.contains_key(asset.as_str()) {
         bail!("release {tag} carries no {asset}; the node was not updated");
     }
-    let expected = crate::update::parse_sums(&String::from_utf8_lossy(all_sums))
+    let mut sums = crate::update::parse_sums(&String::from_utf8_lossy(all_sums));
+    let sidecars = sidecar_asset(tag);
+    let with_sidecars = sidecar_plan(install, tag, assets.contains_key(sidecars.as_str()), sums.contains_key(&sidecars))?;
+    let expected = sums
         .remove(&asset)
         .with_context(|| format!("SHA256SUMS has no checksum for {asset}; the node was not updated"))?;
     let zip_bytes = download(asset.clone()).await?;
     if crate::update::hex_sha256(&zip_bytes) != expected {
         bail!("{asset} does not match its checksum in SHA256SUMS; the node was not updated");
     }
+    // A release from before the sidecars carries no archive: a node without sidecars is updated
+    // without them (sidecar_plan refused the rest).
+    let sidecar_bytes = match with_sidecars {
+        true => Some(download(sidecars.clone()).await?),
+        false => None,
+    };
     let staging = install.staging();
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(staging.join("bin")).with_context(|| {
@@ -389,13 +659,25 @@ where
     })?;
     let zip_path = install.root.join("staging.zip");
     std::fs::write(&zip_path, &zip_bytes)?;
+    let sidecar_path = install.root.join("staging-sidecars.zip");
     let staged = (|| -> anyhow::Result<()> {
+        // The sidecar archive is checked whole first: an empty or incomplete one stops here,
+        // before anything is unpacked and long before the service is stopped.
+        if let Some(bytes) = &sidecar_bytes {
+            std::fs::write(&sidecar_path, bytes)?;
+            check_sidecars(install, &sidecar_path, &sidecars, all_sums)?;
+        }
         for (name, binary) in binaries {
             std::fs::write(staging.join("bin").join(name), binary)?;
         }
-        extract_zip(&zip_path, &staging.join("engine"))
+        extract_zip(&zip_path, &staging.join("engine"))?;
+        if sidecar_bytes.is_some() {
+            unpack_sidecars(install, &sidecar_path)?;
+        }
+        Ok(())
     })();
     let _ = std::fs::remove_file(&zip_path);
+    let _ = std::fs::remove_file(&sidecar_path);
     if let Err(error) = staged {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(error);
@@ -404,6 +686,7 @@ where
     let outcome = swap(install, &host, tag);
     if outcome.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_dir_all(install.models().join(ragon_node_package::models::INCOMING));
     }
     match outcome? {
         Outcome::Updated => {
@@ -432,6 +715,14 @@ mod tests {
         failing_renames: Vec<usize>,
         renames: RefCell<usize>,
         calls: RefCell<Vec<String>>,
+        /// The model hooks, run for real against the install's store when `real_models`.
+        real_models: bool,
+        failing_models_in: bool,
+        model_calls: RefCell<Vec<&'static str>>,
+        /// Whether `failed` was there at each restore call.
+        failed_at_restore: RefCell<Vec<bool>>,
+        failing_prepare: bool,
+        failing_restore: bool,
     }
 
     impl NodeHost for FakeHost<'_> {
@@ -455,6 +746,41 @@ mod tests {
                 return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "in use"));
             }
             std::fs::rename(from, to)
+        }
+        fn models_in(&self) -> anyhow::Result<()> {
+            self.model_calls.borrow_mut().push("in");
+            if self.failing_models_in {
+                bail!("a model is in use");
+            }
+            if self.real_models {
+                let store = self.install.models();
+                let staged = ragon_node_package::models::staged(&store).map_err(anyhow::Error::msg)?;
+                ragon_node_package::models::apply(&store, &staged).map_err(anyhow::Error::msg)?;
+            }
+            Ok(())
+        }
+        fn models_back(&self) -> anyhow::Result<()> {
+            self.model_calls.borrow_mut().push("back");
+            if self.real_models {
+                ragon_node_package::models::rollback(&self.install.models()).map_err(anyhow::Error::msg)?;
+            }
+            Ok(())
+        }
+        fn sidecar_prepare(&self) -> anyhow::Result<()> {
+            self.model_calls.borrow_mut().push("prepare");
+            if self.failing_prepare { bail!("C:\\ProgramData\\Ragon\\voice: the access list is not private") } else { Ok(()) }
+        }
+        fn sidecar_restore(&self) -> anyhow::Result<()> {
+            self.model_calls.borrow_mut().push("restore");
+            self.failed_at_restore.borrow_mut().push(self.install.root.join("failed").exists());
+            if self.failing_restore { bail!("the firewall service is not running") } else { Ok(()) }
+        }
+        fn models_done(&self) -> anyhow::Result<()> {
+            self.model_calls.borrow_mut().push("done");
+            if self.real_models {
+                ragon_node_package::models::commit(&self.install.models()).map_err(anyhow::Error::msg)?;
+            }
+            Ok(())
         }
     }
 
@@ -487,7 +813,372 @@ mod tests {
             failing_renames: Vec::new(),
             renames: RefCell::new(0),
             calls: RefCell::new(Vec::new()),
+            real_models: false,
+            failing_models_in: false,
+            model_calls: RefCell::new(Vec::new()),
+            failed_at_restore: RefCell::new(Vec::new()),
+            failing_prepare: false,
+            failing_restore: false,
         }
+    }
+
+    /// A sidecar archive of one sidecar (`voice`) with one model whose bytes are `model`, packed
+    /// by the release's own packer; returns its path.
+    fn sidecar_archive(dir: &Path, model: &[u8]) -> PathBuf {
+        let input = dir.join("in");
+        let _ = std::fs::remove_dir_all(&input);
+        for (rel, bytes) in [
+            ("bin/sidecars/voice.json", &br#"{"schema":1,"id":"voice","label":"Voice","program":"voice\\ragon-voice.exe","start_timeout_s":40}"#[..]),
+            ("bin/sidecars/policy.json", b"{}"),
+            ("bin/voice/ragon-voice.exe", b"MZ voice"),
+            ("models/whisper/ggml-small.bin", model),
+        ] {
+            let path = input.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let (bin, models) = (input.join("bin"), input.join("models"));
+        let mut inputs = ragon_node_package::pack::Inputs::new("v0.9.11", "windows-x86_64", &bin);
+        inputs.models = Some(&models);
+        let zip = dir.join(sidecar_asset("v0.9.11"));
+        ragon_node_package::pack::pack(&inputs, &zip).unwrap();
+        zip
+    }
+
+    #[test]
+    fn the_sidecar_archive_is_checked_against_sums_signed_with_a_test_key_and_staged() {
+        use crate::release_signature::{self as sig, testing};
+        let install = node("sidecars");
+        let zip = sidecar_archive(&install.root, b"model v2");
+        let asset = sidecar_asset("v0.9.11");
+        let sums = format!("{}  {asset}\n", ragon_node_package::sha256_file(&zip).unwrap());
+        // The release's sums signed as the release build signs them, with a key made here.
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let signature = testing::sign(sums.as_bytes(), &key, sig::RELEASE_NAMESPACE);
+        let trusted = sig::parse_keys(&testing::key_line(&key)).unwrap();
+        sig::verify_release(sums.as_bytes(), &signature, None, &trusted).unwrap();
+        let other = ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]);
+        assert!(sig::verify_release(sums.as_bytes(), &signature, None, &sig::parse_keys(&testing::key_line(&other)).unwrap()).is_err());
+
+        stage_sidecars(&install, &zip, &asset, sums.as_bytes()).unwrap();
+        let bin = install.staging().join("bin");
+        assert_eq!(std::fs::read(bin.join("voice/ragon-voice.exe")).unwrap(), b"MZ voice");
+        assert_eq!(std::fs::read_to_string(bin.join("ragon.exe")).unwrap(), "new", "the release's own binary stays");
+        assert_eq!(std::fs::read(install.models().join(".incoming/whisper/ggml-small.bin")).unwrap(), b"model v2");
+        let (ids, limit) = described_sidecars(&bin).unwrap();
+        assert_eq!((ids, limit.as_secs()), (vec!["voice".to_string()], 70));
+        assert_eq!(described_sidecars(&install.current().join("bin")).unwrap().0, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_sidecar_archive_that_does_not_match_the_signed_sums_changes_nothing() {
+        let install = node("sidecars-bad");
+        let zip = sidecar_archive(&install.root, b"model v2");
+        let asset = sidecar_asset("v0.9.11");
+        let error = stage_sidecars(&install, &zip, &asset, format!("{}  {asset}\n", "0".repeat(64)).as_bytes()).unwrap_err().to_string();
+        assert!(error.contains("does not match its checksum") && error.contains("not updated"), "{error}");
+        assert!(!install.staging().join("bin/sidecars").exists());
+        assert!(!install.models().exists());
+        let error = stage_sidecars(&install, &zip, &asset, b"").unwrap_err().to_string();
+        assert!(error.contains("no checksum"), "{error}");
+    }
+
+    fn sidecar_update(name: &str, failing: &[usize]) -> (NodeInstall, Outcome) {
+        let install = node(name);
+        std::fs::create_dir_all(install.models().join("whisper")).unwrap();
+        std::fs::write(install.models().join("whisper/ggml-small.bin"), b"model v1").unwrap();
+        let zip = sidecar_archive(&install.root, b"model v2");
+        let asset = sidecar_asset("v0.9.11");
+        let sums = format!("{}  {asset}\n", ragon_node_package::sha256_file(&zip).unwrap());
+        stage_sidecars(&install, &zip, &asset, sums.as_bytes()).unwrap();
+        let mut host = host(&install, 0, failing);
+        host.real_models = true;
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        // The new tree is prepared before its models and its start; the old one's rules come back on
+        // a rollback.
+        let expected: &[&str] = if failing.is_empty() { &["prepare", "in", "done"] } else { &["prepare", "in", "back", "restore"] };
+        assert_eq!(*host.model_calls.borrow(), expected);
+        (install, outcome)
+    }
+
+    #[test]
+    fn a_healthy_sidecar_update_keeps_the_new_models_and_drops_the_old() {
+        let (install, outcome) = sidecar_update("sidecars-good", &[]);
+        assert_eq!(outcome, Outcome::Updated);
+        assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v2");
+        assert!(!install.models().join(".rollback").exists() && !install.models().join(".incoming").exists());
+        assert!(install.current().join("bin/sidecars/voice.json").is_file());
+    }
+
+    #[test]
+    fn an_unhealthy_sidecar_update_puts_the_old_tree_and_models_back() {
+        let (install, outcome) = sidecar_update("sidecars-unhealthy", &[1]);
+        assert_eq!(outcome, Outcome::RolledBack { reason: "not healthy".into(), restarted: true });
+        assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v1");
+        assert!(!install.models().join(".rollback").exists());
+        assert!(!install.current().join("bin/sidecars").exists(), "the old tree has no sidecars");
+    }
+
+    #[test]
+    fn models_that_cannot_be_put_in_place_roll_the_update_back() {
+        let install = node("models-in-use");
+        let mut host = host(&install, 0, &[]);
+        host.failing_models_in = true;
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        assert_eq!(outcome, Outcome::RolledBack { reason: "a model is in use".into(), restarted: true });
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "stop", "start old"]);
+        assert_eq!(*host.model_calls.borrow(), vec!["prepare", "in", "back", "restore"]);
+        assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_record_that_cannot_take_the_new_tag_rolls_the_healthy_update_back() {
+        // Review rv3: the new tree and models answered, then the record could not be written. The
+        // tree, the models and the record all stay on the old version; no model journal is left.
+        let install = node("record-fails");
+        std::fs::create_dir_all(install.models().join("whisper")).unwrap();
+        std::fs::write(install.models().join("whisper/ggml-small.bin"), b"model v1").unwrap();
+        let zip = sidecar_archive(&install.root, b"model v2");
+        let asset = sidecar_asset("v0.9.11");
+        let sums = format!("{}  {asset}\n", ragon_node_package::sha256_file(&zip).unwrap());
+        stage_sidecars(&install, &zip, &asset, sums.as_bytes()).unwrap();
+        // A folder where the new record is written: the write fails for real.
+        std::fs::create_dir_all(install.root.join(format!("{RECORD}.new"))).unwrap();
+        let mut host = host(&install, 0, &[]);
+        host.real_models = true;
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
+        assert!(reason.contains("the install record could not take the new version"), "{reason}");
+        assert!(restarted);
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "start new", "stop", "start old"]);
+        assert_eq!(*host.model_calls.borrow(), vec!["prepare", "in", "back", "restore"]);
+        assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
+        assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v1");
+        assert!(!ragon_node_package::models::pending(&install.models()), "no model journal is left pending");
+        let record = std::fs::read_to_string(install.root.join(RECORD)).unwrap();
+        assert!(record.starts_with("tag=v0.9.9\r\n"), "{record}");
+        // The next update finds a clean store and stages again.
+        std::fs::remove_dir_all(install.root.join(format!("{RECORD}.new"))).unwrap();
+        std::fs::create_dir_all(install.staging().join("bin")).unwrap();
+        stage_sidecars(&install, &zip, &asset, sums.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn a_written_record_replaces_the_tag_and_keeps_the_rest() {
+        let install = node("record-ok");
+        write_tag(&install, "v0.9.11").unwrap();
+        let record = std::fs::read_to_string(install.root.join(RECORD)).unwrap();
+        assert_eq!(record, "tag=v0.9.11\r\nservice=ragon-node\r\ncreated=user:RagonJob\r\nport=8000\r\nstate=C:\\x\r\n");
+        assert!(!install.root.join(format!("{RECORD}.new")).exists());
+    }
+
+    #[test]
+    fn a_rollback_runs_the_restore_hook_while_the_failed_tree_is_still_there() {
+        // Review rv3: the hook for the restored tree runs before `failed` is removed, so a tree from
+        // before the sidecars can have the failed tree's ragon remove the rules it made.
+        let install = node("firewall-order");
+        let host = host(&install, 0, &[1]);
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        assert!(matches!(outcome, Outcome::RolledBack { .. }), "{outcome:?}");
+        assert_eq!(*host.failed_at_restore.borrow(), vec![true]);
+        assert!(!install.root.join("failed").exists(), "and it goes afterwards");
+    }
+
+    #[test]
+    fn a_first_adoption_whose_sidecars_cannot_be_prepared_never_starts_them_and_goes_back() {
+        // Review rv4 (I2): over a tree from before the sidecars, the new tree's private folders and
+        // rules are prepared before any of it runs; when the supervisor cannot (here: an access
+        // list that does not read back private), the new tree is never started, its models never
+        // go in, and the old tree runs again.
+        let install = node("prepare-fails");
+        std::fs::create_dir_all(install.models().join("whisper")).unwrap();
+        std::fs::write(install.models().join("whisper/ggml-small.bin"), b"model v1").unwrap();
+        let zip = sidecar_archive(&install.root, b"model v2");
+        let asset = sidecar_asset("v0.9.11");
+        let sums = format!("{}  {asset}\n", ragon_node_package::sha256_file(&zip).unwrap());
+        stage_sidecars(&install, &zip, &asset, sums.as_bytes()).unwrap();
+        assert!(!install.current().join("bin/sidecars").exists(), "the running tree is from before the sidecars");
+        let mut host = host(&install, 0, &[]);
+        host.real_models = true;
+        host.failing_prepare = true;
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
+        assert!(reason.contains("could not be prepared, so it was not started") && reason.contains("not private"), "{reason}");
+        assert!(restarted);
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "stop", "start old"], "the new tree never started");
+        assert_eq!(*host.model_calls.borrow(), vec!["prepare", "back", "restore"], "its models never went in");
+        assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v1");
+        assert!(!ragon_node_package::models::pending(&install.models()));
+        assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
+        assert!(std::fs::read_to_string(install.root.join(RECORD)).unwrap().starts_with("tag=v0.9.9\r\n"));
+    }
+
+    #[test]
+    fn an_unprepared_new_tree_is_not_started_even_when_the_old_one_cannot_come_back() {
+        // Renames: 1 current->previous, 2 staging->current, 3 current->failed (fails).
+        let install = node("prepare-fails-stuck");
+        let mut host = host(&install, 0, &[]);
+        host.failing_prepare = true;
+        host.failing_renames = vec![3];
+        let error = swap(&install, &host, "v0.9.11").unwrap_err().to_string();
+        assert!(error.contains("was not started, its sidecars being unprepared"), "{error}");
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "stop"]);
+    }
+
+    #[test]
+    fn a_restore_that_fails_keeps_the_failed_tree_for_the_retry() {
+        // Review rv4 (I1): after a rollback to a tree from before the sidecars, removing the rules
+        // the failed tree made fails. The failed tree (whose ragon is the one that can retry) is
+        // kept, the reason says so, and the restored tree, which runs no sidecar, starts.
+        let install = node("restore-fails-legacy");
+        let mut first = host(&install, 0, &[1]);
+        first.failing_restore = true;
+        let outcome = swap(&install, &first, "v0.9.11").unwrap();
+        let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
+        assert!(reason.contains("sidecar rules were not made again") && reason.contains("kept for the retry"), "{reason}");
+        assert!(reason.contains("the firewall service is not running"), "{reason}");
+        assert!(restarted);
+        assert_eq!(std::fs::read_to_string(install.root.join("failed/bin/ragon.exe")).unwrap(), "new");
+        assert_eq!(*first.calls.borrow(), vec!["jobs", "stop", "start new", "stop", "start old"]);
+
+        // A restored tree with sidecars is not started without its rules.
+        let install = node("restore-fails-sidecars");
+        std::fs::create_dir_all(install.current().join("bin/sidecars")).unwrap();
+        std::fs::write(install.current().join("bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        let mut host = host(&install, 0, &[1]);
+        host.failing_restore = true;
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
+        assert!(!restarted);
+        assert!(reason.contains("the old version was not started"), "{reason}");
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "start new", "stop"]);
+        assert!(install.root.join("failed").exists());
+    }
+
+    /// A `ragon.exe` that logs its arguments and the files of its `--sidecars-dir`.
+    #[cfg(unix)]
+    fn logging_ragon(path: &Path, log: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{log}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --sidecars-dir ]; then ls \"$2\" >> '{log}'; fi; shift; done\n",
+            log = log.display()
+        );
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_without_sidecars_put_back_has_the_failed_trees_ragon_remove_its_rules() {
+        // Review rv3, the real host: the restored tree (from before the sidecars) describes none;
+        // the failed tree's ragon runs the supervisor's `server sidecar firewall` with a folder of
+        // its policy alone, which removes every rule under the service's sidecar prefix.
+        let install = running_node("firewall-legacy");
+        let log = install.root.join("calls.log");
+        let failed = install.root.join("failed/bin");
+        std::fs::create_dir_all(failed.join("sidecars")).unwrap();
+        std::fs::write(failed.join("sidecars/policy.json"), "{}").unwrap();
+        std::fs::write(failed.join("sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        logging_ragon(&failed.join("ragon.exe"), &log);
+        logging_ragon(&install.ragon(), &install.root.join("restored.log"));
+        let host = CommandHost { install: &install, wait_s: 1 };
+        host.sidecar_restore().unwrap();
+        let none = install.root.join("sidecars-none");
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!(
+                "server sidecar firewall --name ragon-node --state-dir {} --sidecars-dir {}\npolicy.json\n",
+                install.state_dir.display(),
+                none.display()
+            )
+        );
+        assert!(!install.root.join("restored.log").exists(), "the restored tree's ragon has no such command");
+        assert!(!none.exists(), "the policy-only folder is removed again");
+
+        // A failed tree without sidecars made no rules: nothing runs.
+        std::fs::remove_file(&log).unwrap();
+        std::fs::remove_dir_all(failed.join("sidecars")).unwrap();
+        host.sidecar_restore().unwrap();
+        assert!(!log.exists());
+
+        // A restored tree with sidecars makes its own rules with its own ragon.
+        let described = install.current().join("bin/sidecars");
+        std::fs::create_dir_all(&described).unwrap();
+        std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        host.sidecar_restore().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(install.root.join("restored.log")).unwrap(),
+            format!("server sidecar firewall --name ragon-node --state-dir {}\n", install.state_dir.display())
+        );
+        assert!(!log.exists());
+    }
+
+    /// A `ragon.exe` that logs its arguments and fails with `message` on stderr.
+    #[cfg(unix)]
+    fn failing_ragon(path: &Path, log: &Path, message: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\necho '{message}' >&2\nexit 1\n", log.display());
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_new_trees_ragon_prepares_its_sidecars_through_the_supervisor_and_a_refusal_is_an_error() {
+        // Review rv4 (I2), the real host: the tree just put in place describes sidecars, so its own
+        // ragon runs the supervisor's elevated `server sidecar prepare` (private folders read back,
+        // rules made afresh); its refusal is the hook's error, with the command that retries.
+        let install = running_node("prepare-real");
+        let log = install.root.join("calls.log");
+        let host = CommandHost { install: &install, wait_s: 1 };
+        // A tree from before the sidecars: nothing to prepare, nothing runs.
+        logging_ragon(&install.ragon(), &log);
+        host.sidecar_prepare().unwrap();
+        assert!(!log.exists());
+        let described = install.current().join("bin/sidecars");
+        std::fs::create_dir_all(&described).unwrap();
+        std::fs::write(described.join("policy.json"), "{}").unwrap();
+        std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        host.sidecar_prepare().unwrap();
+        let state = install.state_dir.display();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("server sidecar prepare --name ragon-node --state-dir {state}\n"));
+        std::fs::remove_file(&log).unwrap();
+        failing_ragon(&install.ragon(), &log, "voice: the access list of the private folder is not private");
+        let error = format!("{:#}", host.sidecar_prepare().unwrap_err());
+        assert!(error.contains("not private"), "{error}");
+        assert!(error.contains(&format!("server sidecar prepare --name ragon-node --state-dir {state} (from an elevated shell)")), "{error}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("server sidecar prepare --name ragon-node --state-dir {state}\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_rule_removal_after_a_legacy_restore_keeps_what_the_retry_needs() {
+        // Review rv4 (I1), the real host: the failed tree's ragon cannot remove its rules. The error
+        // names the exact command, and the policy-only folder it needs stays.
+        let install = running_node("restore-real-fails");
+        let log = install.root.join("calls.log");
+        let failed = install.root.join("failed/bin");
+        std::fs::create_dir_all(failed.join("sidecars")).unwrap();
+        std::fs::write(failed.join("sidecars/policy.json"), "{}").unwrap();
+        failing_ragon(&failed.join("ragon.exe"), &log, "the firewall service is not running");
+        let host = CommandHost { install: &install, wait_s: 1 };
+        let error = format!("{:#}", host.sidecar_restore().unwrap_err());
+        let none = install.root.join("sidecars-none");
+        let command = format!(
+            "{} server sidecar firewall --name ragon-node --state-dir {} --sidecars-dir {}",
+            failed.join("ragon.exe").display(),
+            install.state_dir.display(),
+            none.display()
+        );
+        assert!(error.contains(&command) && error.contains("not running"), "{error}");
+        assert!(none.join("policy.json").is_file(), "the retry's folder stays");
+    }
+
+    #[test]
+    fn the_model_store_is_beside_the_state_folder() {
+        let install = node("store");
+        assert_eq!(install.models(), install.root.join("models"));
     }
 
     #[test]
@@ -663,5 +1354,304 @@ mod tests {
         assert!(!entries_safe("kernels\\..\\..\\evil.txt\n"));
         assert!(!entries_safe("/etc/passwd\n"));
         assert!(!entries_safe("C:/Windows/x.dll\n"));
+    }
+
+    /// Runs `update` itself, with a scripted download that records what it was asked for.
+    fn run_update(install: &NodeInstall, carried: &[&str], sums: &str) -> (anyhow::Result<()>, Vec<String>) {
+        let asked = RefCell::new(Vec::new());
+        let assets: std::collections::HashMap<&str, &str> = carried.iter().map(|name| (*name, "https://example.invalid/a")).collect();
+        let download = |name: String| {
+            asked.borrow_mut().push(name);
+            async { anyhow::Ok(b"zip bytes".to_vec()) }
+        };
+        let binaries = vec![("ragon.exe".to_string(), b"new".to_vec())];
+        let result = futures::executor::block_on(update(install, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries));
+        (result, asked.into_inner())
+    }
+
+    /// A node as `update` finds it: the running tree, no staging tree.
+    fn running_node(name: &str) -> NodeInstall {
+        let install = node(name);
+        std::fs::remove_dir_all(install.staging()).unwrap();
+        install
+    }
+
+    fn unchanged(install: &NodeInstall) {
+        assert!(!install.staging().exists(), "nothing was staged");
+        assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
+    }
+
+    const BOTH_LISTED: &str = "aa  ragon-engine-0.9.11-windows-gfx1151.zip\nbb  ragon-sidecars-0.9.11-windows-x86_64.zip\n";
+    const ENGINE_LISTED: &str = "aa  ragon-engine-0.9.11-windows-gfx1151.zip\n";
+
+    #[test]
+    fn a_sidecar_archive_the_signed_sums_list_but_the_release_lacks_stops_the_update_before_anything() {
+        let install = running_node("listed-missing");
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11")], BOTH_LISTED);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("SHA256SUMS lists ragon-sidecars-0.9.11-windows-x86_64.zip, but release v0.9.11 does not carry it"), "{error}");
+        assert!(asked.is_empty(), "nothing was downloaded: {asked:?}");
+        unchanged(&install);
+    }
+
+    #[test]
+    fn a_sidecar_archive_missing_from_the_signed_sums_stops_the_update_before_anything() {
+        let install = running_node("unlisted");
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11"), &sidecar_asset("v0.9.11")], ENGINE_LISTED);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("SHA256SUMS has no checksum for ragon-sidecars-0.9.11-windows-x86_64.zip"), "{error}");
+        assert!(asked.is_empty(), "{asked:?}");
+        unchanged(&install);
+    }
+
+    #[test]
+    fn a_release_without_sidecars_does_not_replace_a_node_that_runs_them() {
+        let install = running_node("drop-sidecars");
+        let described = install.current().join("bin/sidecars");
+        std::fs::create_dir_all(&described).unwrap();
+        std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        std::fs::write(described.join("policy.json"), "{}").unwrap();
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11")], ENGINE_LISTED);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("this node runs sidecars (voice)") && error.contains("the node was not updated"), "{error}");
+        assert!(asked.is_empty(), "{asked:?}");
+        unchanged(&install);
+    }
+
+    #[test]
+    fn a_release_without_sidecars_still_updates_a_node_without_them() {
+        // It goes on to the engine zip (which fails its checksum here, before anything is staged).
+        let install = running_node("legacy");
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11")], ENGINE_LISTED);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("does not match its checksum in SHA256SUMS"), "{error}");
+        assert_eq!(asked, vec![engine_asset("v0.9.11")]);
+        unchanged(&install);
+    }
+
+    /// The node the updater from before the sidecars leaves: tree and record on v0.9.11, no sidecars.
+    fn node_left_by_the_old_updater(name: &str) -> NodeInstall {
+        let mut install = running_node(name);
+        write_tag(&install, "v0.9.11").unwrap();
+        install.tag = "v0.9.11".into();
+        install
+    }
+
+    #[test]
+    fn a_node_left_on_the_release_without_its_sidecars_is_due_for_them() {
+        // Review rv3: the gate `ragon update` uses before it reads the release's manifest.
+        let legacy = node_left_by_the_old_updater("adopt-gate");
+        assert!(lacks_release_sidecars(&legacy, "v0.9.11", true));
+        assert!(!lacks_release_sidecars(&legacy, "v0.9.11", false), "the release carries none");
+        assert!(!lacks_release_sidecars(&legacy, "v0.9.12", true), "another tag is an ordinary update");
+        let described = legacy.current().join("bin/sidecars");
+        std::fs::create_dir_all(&described).unwrap();
+        std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        assert!(!lacks_release_sidecars(&legacy, "v0.9.11", true), "it has them");
+    }
+
+    #[test]
+    fn updating_that_node_to_its_own_tag_takes_the_signed_sidecar_archive() {
+        // The engine zip and the sidecar archive are both fetched (the engine's bytes are checked
+        // and then fail to unpack here, before the swap).
+        let install = node_left_by_the_old_updater("adopt-update");
+        let engine = engine_asset("v0.9.11");
+        let sums = format!("{}  {engine}\nbb  {}\n", crate::update::hex_sha256(b"zip bytes"), sidecar_asset("v0.9.11"));
+        let (result, asked) = run_update(&install, &[&engine, &sidecar_asset("v0.9.11")], &sums);
+        assert!(result.is_err());
+        assert_eq!(asked, vec![engine, sidecar_asset("v0.9.11")]);
+        unchanged(&install);
+    }
+
+    /// A sidecar archive not made by the packer, with a manifest that agrees with these entries.
+    fn raw_sidecar_zip(path: &Path, files: &[(&str, &[u8])]) -> Vec<u8> {
+        use ragon_node_package::manifest::{Entry, MANIFEST, Manifest};
+        use std::io::Write;
+        let manifest = Manifest {
+            version: "0.9.11".into(),
+            target: "windows-x86_64".into(),
+            sidecars: files
+                .iter()
+                .filter_map(|(p, _)| p.strip_prefix("bin/sidecars/").and_then(|n| n.strip_suffix(".json")))
+                .filter(|n| *n != "policy")
+                .map(str::to_string)
+                .collect(),
+            files: files.iter().map(|(p, b)| Entry { path: p.to_string(), sha256: ragon_node_package::hex_sha256(b), size: b.len() as u64 }).collect(),
+        };
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file(MANIFEST, opts).unwrap();
+        zip.write_all(manifest.to_json().as_bytes()).unwrap();
+        for (p, b) in files {
+            zip.start_file(*p, opts).unwrap();
+            zip.write_all(b).unwrap();
+        }
+        zip.finish().unwrap();
+        std::fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn a_validly_checksummed_empty_sidecar_package_is_refused_before_the_service_is_touched() {
+        // Review rv4: a node that runs voice; the release carries a sidecar archive with no
+        // sidecar, listed in the signed sums with its true checksum. update() refuses it before
+        // anything is unpacked (the engine zip is never opened, the service never stopped).
+        let install = running_node("empty-package");
+        let described = install.current().join("bin/sidecars");
+        std::fs::create_dir_all(&described).unwrap();
+        std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        std::fs::write(described.join("policy.json"), "{}").unwrap();
+        let empty = raw_sidecar_zip(&install.root.join("empty.zip"), &[("models/whisper/ggml-small.bin", b"model")]);
+        let (engine, sidecars) = (engine_asset("v0.9.11"), sidecar_asset("v0.9.11"));
+        let sums = format!(
+            "{}  {engine}\n{}  {sidecars}\n",
+            crate::update::hex_sha256(b"zip bytes"),
+            crate::update::hex_sha256(&empty)
+        );
+        let asked = RefCell::new(Vec::new());
+        let assets: std::collections::HashMap<&str, &str> = [(engine.as_str(), "https://example.invalid/a"), (sidecars.as_str(), "https://example.invalid/b")].into();
+        let download = |name: String| {
+            asked.borrow_mut().push(name.clone());
+            let bytes = if name == sidecars { empty.clone() } else { b"zip bytes".to_vec() };
+            async move { anyhow::Ok(bytes) }
+        };
+        let binaries = vec![("ragon.exe".to_string(), b"new".to_vec())];
+        let result = futures::executor::block_on(update(&install, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries));
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("describes no sidecar") && error.contains("the node was not updated"), "{error}");
+        assert_eq!(*asked.borrow(), vec![engine.clone(), sidecars.clone()]);
+        unchanged(&install);
+        assert!(described.join("voice.json").is_file(), "the running tree keeps its sidecars");
+        assert!(!install.root.join("staging-sidecars.zip").exists() && !install.root.join("staging.zip").exists());
+        // A descriptor without the node policy is refused the same way.
+        let no_policy = raw_sidecar_zip(
+            &install.root.join("no-policy.zip"),
+            &[("bin/sidecars/voice.json", br#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#), ("bin/voice/ragon-voice.exe", b"MZ")],
+        );
+        let path = install.root.join("no-policy.zip");
+        let sums = format!("{}  {sidecars}\n", crate::update::hex_sha256(&no_policy));
+        let error = format!("{:#}", check_sidecars(&install, &path, &sidecars, sums.as_bytes()).unwrap_err());
+        assert!(error.contains("lacks bin/sidecars/policy.json"), "{error}");
+    }
+
+    /// The supervisor's state file, scripted: one snapshot per read (the last repeats).
+    struct Supervisor {
+        snapshots: RefCell<Vec<String>>,
+        starts: RefCell<Vec<String>>,
+        clock: std::cell::Cell<u64>,
+    }
+
+    impl ragon_node_package::health::Probe for Supervisor {
+        fn state(&self) -> Result<Option<ragon_node_package::health::StateFile>, String> {
+            let mut all = self.snapshots.borrow_mut();
+            let text = if all.len() > 1 { all.remove(0) } else { all[0].clone() };
+            Ok(Some(ragon_node_package::health::StateFile { written: std::time::SystemTime::now(), text }))
+        }
+        fn request_start(&self, id: &str) -> Result<(), String> {
+            self.starts.borrow_mut().push(id.into());
+            Ok(())
+        }
+        fn elapsed(&self) -> std::time::Duration {
+            std::time::Duration::from_secs(self.clock.get())
+        }
+        fn pause(&self) {
+            self.clock.set(self.clock.get() + 10);
+        }
+    }
+
+    /// Starts are healthy only when the tree in place passes the production sidecar check against
+    /// the scripted supervisor; the model hooks run for real.
+    struct AdoptHost<'a> {
+        install: &'a NodeInstall,
+        supervisor: Supervisor,
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl NodeHost for AdoptHost<'_> {
+        fn jobs_in_flight(&self) -> anyhow::Result<usize> {
+            Ok(0)
+        }
+        fn stop(&self) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push("stop".into());
+            Ok(())
+        }
+        fn start_healthy(&self) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push("start".into());
+            sidecars_healthy_with(self.install, &self.supervisor, std::time::SystemTime::now() - std::time::Duration::from_secs(1))
+        }
+        fn models_in(&self) -> anyhow::Result<()> {
+            let store = self.install.models();
+            let staged = ragon_node_package::models::staged(&store).map_err(anyhow::Error::msg)?;
+            ragon_node_package::models::apply(&store, &staged).map_err(anyhow::Error::msg)
+        }
+        fn models_back(&self) -> anyhow::Result<()> {
+            ragon_node_package::models::rollback(&self.install.models()).map(|_| ()).map_err(anyhow::Error::msg)
+        }
+        fn models_done(&self) -> anyhow::Result<()> {
+            ragon_node_package::models::commit(&self.install.models()).map_err(anyhow::Error::msg)
+        }
+    }
+
+    fn adopt(name: &str, snapshots: &[&str]) -> (NodeInstall, AdoptHost<'static>, anyhow::Result<Outcome>) {
+        // The node the old updater left: tree and record on v0.9.11, no sidecars. The release's
+        // archive is staged on it as update() stages it, then swapped in.
+        let install: &'static NodeInstall = Box::leak(Box::new(node_left_by_the_old_updater(name)));
+        std::fs::create_dir_all(install.staging().join("bin")).unwrap();
+        std::fs::create_dir_all(install.staging().join("engine")).unwrap();
+        std::fs::write(install.staging().join("bin/ragon.exe"), "new").unwrap();
+        std::fs::write(install.staging().join("engine/ragon-serve.exe"), "new").unwrap();
+        let zip = sidecar_archive(&install.root, b"model v2");
+        let asset = sidecar_asset("v0.9.11");
+        let sums = format!("{}  {asset}\n", ragon_node_package::sha256_file(&zip).unwrap());
+        stage_sidecars(install, &zip, &asset, sums.as_bytes()).unwrap();
+        let host = AdoptHost {
+            install,
+            supervisor: Supervisor { snapshots: RefCell::new(snapshots.iter().map(|s| s.to_string()).collect()), starts: RefCell::new(Vec::new()), clock: std::cell::Cell::new(0) },
+            calls: RefCell::new(Vec::new()),
+        };
+        let outcome = swap(install, &host, "v0.9.11");
+        (install.clone(), host, outcome)
+    }
+
+    const VOICE_ON_DEMAND: &str = r#"[{"id":"voice","state":"stopped","running":false,"enabled":true,"reason":"on demand: not running","line":"Voice (voice): on demand: not running"}]"#;
+    const VOICE_RUNNING: &str = r#"[{"id":"voice","state":"running","running":true,"enabled":true,"reason":null,"line":"Voice (voice): running"}]"#;
+
+    #[test]
+    fn the_first_adoption_is_healthy_only_once_every_sidecar_of_the_archive_has_started() {
+        // Review rv4: the adoption goes through the swap and the production sidecar check: voice
+        // (the archive's sidecar) is asked to start and must answer.
+        let (install, host, outcome) = adopt("adopt-healthy", &[VOICE_ON_DEMAND, VOICE_RUNNING]);
+        assert_eq!(outcome.unwrap(), Outcome::Updated);
+        assert_eq!(*host.supervisor.starts.borrow(), vec!["voice".to_string()]);
+        assert!(install.current().join("bin/sidecars/voice.json").is_file());
+        assert!(install.current().join("bin/sidecars/policy.json").is_file());
+        assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v2");
+        assert!(!ragon_node_package::models::pending(&install.models()));
+    }
+
+    #[test]
+    fn a_first_adoption_whose_sidecar_never_answers_goes_back_to_the_tree_without_sidecars() {
+        let (install, host, outcome) = adopt("adopt-silent", &[VOICE_ON_DEMAND]);
+        let Outcome::RolledBack { reason, restarted } = outcome.unwrap() else { panic!("not rolled back") };
+        assert!(reason.contains("sidecars not healthy") && reason.contains("voice: started on demand, not answering yet"), "{reason}");
+        assert!(restarted, "the tree without sidecars needs none to answer");
+        assert_eq!(*host.calls.borrow(), vec!["stop", "start", "stop", "start"]);
+        assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
+        assert!(!install.current().join("bin/sidecars").exists());
+        assert!(!ragon_node_package::models::pending(&install.models()));
+    }
+
+    #[test]
+    fn an_unreadable_descriptor_folder_is_an_error_not_a_node_without_sidecars() {
+        let install = running_node("unreadable");
+        // A file where the folder should be: reading it fails, and must not read as "no sidecars".
+        std::fs::write(install.current().join("bin/sidecars"), "not a folder").unwrap();
+        assert!(described_sidecars(&install.current().join("bin")).is_err());
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11")], ENGINE_LISTED);
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("could not read the sidecar descriptors"), "{error}");
+        assert!(asked.is_empty(), "{asked:?}");
+        unchanged(&install);
+        let empty = running_node("no-sidecar-folder");
+        assert!(described_sidecars(&empty.current().join("bin")).unwrap().0.is_empty());
     }
 }

@@ -74,7 +74,17 @@ pub struct Event {
     pub red_secs: u64,
 }
 
+/// The recipient of a notice for every bound admin (a node-wide condition no one admin owns, such as
+/// the public page's certificate, PUBLIC_WEB PW-24). The feed's own check that the reader is a bound
+/// admin still applies.
+pub const BROADCAST: &str = "*";
+
 impl Event {
+    /// A ringing notice about `component` of `node` whose text is `reason`.
+    pub fn notice(node: &str, component: &str, reason: &str) -> Event {
+        Event::new(Kind::Red, &(node.to_string(), component.to_string()), 0, reason)
+    }
+
     fn new(kind: Kind, k: &Key, day: u32, reason: &str) -> Event {
         Event {
             kind,

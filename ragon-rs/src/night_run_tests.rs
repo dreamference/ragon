@@ -252,3 +252,45 @@ fn runnable_puts_ranked_tasks_first_in_rank_order() {
     let ids: Vec<String> = runnable(&dir, None, None).iter().map(|task| night::text(task, "id")).collect();
     assert_eq!(ids, ["c", "b", "a", "d"]);
 }
+
+/// A one-shot HTTP stub of a Model Gate with accounts: 401 without `Authorization: Bearer key`,
+/// else a completion saying `RATING_A: 3`. Returns its URL and the thread to join.
+fn gate_stub(key: &'static str, requests: usize) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        for _ in 0..requests {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !String::from_utf8_lossy(&seen).contains("}\n") && !seen.ends_with(b"}") {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buf[..n]);
+            }
+            let text = String::from_utf8_lossy(&seen).to_lowercase();
+            let reply = if text.contains(&format!("authorization: bearer {key}")) {
+                let body = r#"{"choices":[{"message":{"content":"RATING_A: 3\nRATING_B: 8"}}]}"#;
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            } else {
+                let body = r#"{"error":"auth refused"}"#;
+                format!("HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    (url, handle)
+}
+
+#[test]
+fn the_judge_request_carries_the_service_key_a_gate_with_accounts_demands() {
+    let (url, handle) = gate_stub("sk-ragon-test", 2);
+    let body = json!({"model": "m", "messages": []});
+    assert_eq!(ask_judge(url.clone(), None, body.clone()), None, "no key: the gate refuses");
+    let answer = ask_judge(url, Some("sk-ragon-test".into()), body).expect("the key is accepted");
+    assert_eq!(ratings(&answer), Some((3.0, 8.0)));
+    handle.join().unwrap();
+}

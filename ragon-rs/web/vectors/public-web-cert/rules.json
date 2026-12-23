@@ -1,0 +1,17 @@
+{
+  "day": 86400,
+  "cases": [
+    {"why": "fresh 90-day certificate", "not_before": 0, "not_after": 7776000, "now": 100, "failed": false, "level": "ok", "renew": false},
+    {"why": "exactly one third left renews", "not_before": 0, "not_after": 7776000, "now": 5184000, "failed": false, "level": "ok", "renew": true},
+    {"why": "one second more than a third left does not", "not_before": 0, "not_after": 7776000, "now": 5183999, "failed": false, "level": "ok", "renew": false},
+    {"why": "a failed renewal at 15 days left is still ok", "not_before": 0, "not_after": 7776000, "now": 6480000, "failed": true, "level": "ok", "renew": true},
+    {"why": "a failed renewal at exactly 14 days left warns", "not_before": 0, "not_after": 7776000, "now": 6566400, "failed": true, "level": "warning", "renew": true},
+    {"why": "14 days left without a failure does not warn", "not_before": 0, "not_after": 7776000, "now": 6566400, "failed": false, "level": "ok", "renew": true},
+    {"why": "one second left", "not_before": 0, "not_after": 7776000, "now": 7775999, "failed": true, "level": "warning", "renew": true},
+    {"why": "the second of expiry is expired", "not_before": 0, "not_after": 7776000, "now": 7776000, "failed": false, "level": "expired", "renew": true},
+    {"why": "long after expiry", "not_before": 0, "not_after": 7776000, "now": 99999999, "failed": true, "level": "expired", "renew": true},
+    {"why": "a 6-day certificate renews after 4 days", "not_before": 0, "not_after": 518400, "now": 345600, "failed": false, "level": "ok", "renew": true},
+    {"why": "a 6-day certificate with a failure warns at once", "not_before": 0, "not_after": 518400, "now": 1, "failed": true, "level": "warning", "renew": false},
+    {"why": "a nonsense window renews", "not_before": 500, "not_after": 400, "now": 350, "failed": false, "level": "ok", "renew": true}
+  ]
+}

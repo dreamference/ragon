@@ -2,17 +2,26 @@
 //! the Windows and Mac nodes; `windows_job` and `windows_service` are Windows only, `macos_guard`
 //! macOS only. `macos_launchd` and `macos_power` are pure (the LaunchDaemon plist, the `launchctl`
 //! and `pmset` arguments) and compile everywhere, so their tests run on Linux.
+//! `footprint`, `job_socket` (unix) and `seatbelt` cover the Mac node jobs.
 
+pub mod advisor_pair;
 pub mod canary;
 pub mod cli;
+pub mod confine;
 pub mod core;
 pub mod counters;
+pub mod distribution;
 pub mod firewall;
+pub mod fleet;
 pub mod host;
 pub mod host_watch;
+#[cfg(unix)]
+pub mod footprint;
 pub mod job_cli;
 pub mod job_exec;
 pub mod job_runner;
+#[cfg(unix)]
+pub mod job_socket;
 pub mod jobs;
 pub mod json;
 #[cfg(target_os = "macos")]
@@ -22,6 +31,10 @@ pub mod macos_power;
 pub mod model_inbox;
 pub mod probe;
 pub mod process;
+pub mod sidecar;
+pub mod sidecar_log;
+pub mod sidecar_run;
+pub mod seatbelt;
 #[cfg(windows)]
 pub mod windows_job;
 #[cfg(windows)]

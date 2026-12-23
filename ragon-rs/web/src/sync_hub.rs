@@ -50,6 +50,7 @@ pub const READ_CAP: usize = 16 << 20;
 
 pub fn routes() -> Router<Arc<Server>> {
     Router::new()
+        .route("/api/sync", get(probe))
         .route("/api/sync/status", get(status))
         .route("/api/sync/pair", post(pair))
         .route("/api/sync/manifest", get(manifest))
@@ -122,6 +123,12 @@ fn local_device(server: &Server) -> Option<String> {
     table.get("device")?.as_str().map(str::to_string)
 }
 
+async fn probe(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let Some(_) = caller(&server, &headers) else { return not_found() };
+    let enabled = crate::sync_store::enabled(&server.config.codex_home);
+    json_response(StatusCode::OK, json!({ "enabled": enabled }))
+}
+
 async fn status(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     let Some(store) = hub(&server) else { return not_found() };
     let Some(caller) = caller(&server, &headers) else { return not_found() };
@@ -173,8 +180,8 @@ async fn pair(State(server): State<Arc<Server>>, body: Bytes) -> Response {
 /// Every change after `?since=<cursor>`; with `wait=<seconds>`, held until there is one.
 async fn manifest(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
     let Some(store) = hub(&server) else { return not_found() };
-    let since = query.get("since").and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
-    let wait = query.get("wait").and_then(|value| value.parse::<u64>().ok()).map(Duration::from_secs).unwrap_or_default().min(MAX_WAIT);
+    let since = query.get("since").and_then(|value| crate::ascii_uint::<u64>(value)).unwrap_or(0);
+    let wait = query.get("wait").and_then(|value| crate::ascii_uint::<u64>(value)).map(Duration::from_secs).unwrap_or_default().min(MAX_WAIT);
     if !wait.is_zero() {
         store.wait_past(since, wait).await;
     }
@@ -199,7 +206,7 @@ async fn upload(
 ) -> Response {
     let Some(store) = hub(&server) else { return not_found() };
     let Some(caller) = caller(&server, &headers) else { return not_found() };
-    let Some(offset) = query.get("offset").and_then(|value| value.parse::<u64>().ok()) else {
+    let Some(offset) = query.get("offset").and_then(|value| crate::ascii_uint::<u64>(value)) else {
         return refused(Refusal::BadRequest("say where the bytes go: ?offset="));
     };
     let upload = Upload {
@@ -221,7 +228,7 @@ async fn upload(
 /// A rollout's bytes from `?offset=`, with the hub's length and hash in `x-sync-length`/`x-sync-hash`.
 async fn read_rollout(State(server): State<Arc<Server>>, Path(rollout): Path<String>, Query(query): Query<HashMap<String, String>>) -> Response {
     let Some(store) = hub(&server) else { return not_found() };
-    let offset = query.get("offset").and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
+    let offset = query.get("offset").and_then(|value| crate::ascii_uint::<u64>(value)).unwrap_or(0);
     match tokio::task::spawn_blocking(move || store.read(&rollout, offset, READ_CAP)).await {
         Ok(Ok((bytes, meta))) => {
             let mut response = (StatusCode::OK, [(header::CONTENT_TYPE, "application/x-ndjson")], bytes).into_response();
@@ -338,7 +345,7 @@ async fn host(State(server): State<Arc<Server>>, Query(query): Query<HashMap<Str
     let Ok(post) = serde_json::from_slice::<sync_live::HostPost>(&body) else {
         return refused(Refusal::BadRequest("send a host post as JSON"));
     };
-    let wait = query.get("wait").and_then(|value| value.parse::<u64>().ok()).map(Duration::from_secs).unwrap_or_default().min(MAX_WAIT);
+    let wait = query.get("wait").and_then(|value| crate::ascii_uint::<u64>(value)).map(Duration::from_secs).unwrap_or_default().min(MAX_WAIT);
     let threads = owners(&store);
     let owner_of = |thread: &str| threads.get(thread).map(|(owner, _, _)| owner.clone());
     let title_of = |thread: &str| threads.get(thread).map(|(_, _, title)| title.clone());
@@ -357,8 +364,8 @@ async fn host(State(server): State<Arc<Server>>, Query(query): Query<HashMap<Str
 /// the approvals waiting, the messages queued, and whether its device is online.
 async fn follow(State(server): State<Arc<Server>>, Path(thread): Path<String>, Query(query): Query<HashMap<String, String>>) -> Response {
     let (Some(store), Some(live)) = (hub(&server), server.sync_live()) else { return not_found() };
-    let after = query.get("after").and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
-    let wait = query.get("wait").and_then(|value| value.parse::<u64>().ok()).map(Duration::from_secs).unwrap_or_default().min(MAX_WAIT);
+    let after = query.get("after").and_then(|value| crate::ascii_uint::<u64>(value)).unwrap_or(0);
+    let wait = query.get("wait").and_then(|value| crate::ascii_uint::<u64>(value)).map(Duration::from_secs).unwrap_or_default().min(MAX_WAIT);
     // Only a thread the store holds is followed: one kept on its device (`[sync] exclude`) never is.
     let Some((owner, owner_name, _)) = owners(&store).get(&thread).cloned() else { return refused(Refusal::NotFound) };
     let seen = live.seq();
@@ -424,7 +431,7 @@ async fn command(State(server): State<Arc<Server>>, headers: HeaderMap, body: By
 /// How a command went: queued, waiting (for an offline device), delivered, done, failed or expired.
 async fn command_state(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Response {
     let Some(live) = server.sync_live() else { return not_found() };
-    match id.parse::<u64>().ok().and_then(|id| live.command_state(id)) {
+    match crate::ascii_uint::<u64>(&id).and_then(|id| live.command_state(id)) {
         Some(command) => json_response(StatusCode::OK, json!({ "command": command })),
         None => refused(Refusal::NotFound),
     }
@@ -433,7 +440,7 @@ async fn command_state(State(server): State<Arc<Server>>, Path(id): Path<String>
 /// The notices after `?after=<seq>`, for the phone bridges to pass on, and the newest number.
 async fn notices(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
     let Some(live) = server.sync_live() else { return not_found() };
-    let after = query.get("after").and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
+    let after = query.get("after").and_then(|value| crate::ascii_uint::<u64>(value)).unwrap_or(0);
     let (notices, latest) = live.notices(after);
     json_response(StatusCode::OK, json!({ "notices": notices, "latest": latest }))
 }

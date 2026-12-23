@@ -1,7 +1,7 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
+import { AdminConnecting, AdminConnection, AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
 import { Confirmation, Once, submit } from "./ActionForm";
 import { areas, type Area } from "./english";
 import { transportAudit } from "./pages/audit/auditTransport";
@@ -48,14 +48,16 @@ describe("T15 shared renderer", () => {
       for (const [id, label] of Object.entries(areas)) {
         const area = id as Area;
         const html = render(h(AdminPage, { area, node, session: admin, transport, openJob: noop }));
-        expect(html).toContain(`<h1>${label} on ${node.name}</h1>`);
+        const heading = area === "dashboard" ? "Fleet overview" : area === "audit" ? "Fleet audit log" : area === "keys" ? label : area === "usage" ? "Fleet usage" : `${label} on ${node.name}`;
+        expect(html).toContain(`<h1>${heading}</h1>`);
+        expect(html.match(/<h1>/g)).toHaveLength(1);
         if (area === "server") {
           expect(html).toContain("<h2>Model Server</h2>");
           expect(html).toContain('<button disabled="">Restart server</button>');
           continue;
         }
         if (area === "forge") {
-          expect(html).toContain(`<h2>Forge · ${node.name}</h2>`);
+          expect(html).not.toContain(`<h2>Forge · ${node.name}</h2>`);
           expect(html).toContain("Turn on Forge");
           expect(html).toContain("Turn off Forge");
           expect(html).toContain("Show command");
@@ -66,16 +68,16 @@ describe("T15 shared renderer", () => {
           continue;
         }
         if (area === "developer") {
-          expect(html).toContain("This node offers no actions in this area.");
+          expect(html).toContain("Area unavailable");
           const enabledHtml = render(
             h(AdminPage, { area, node, session: admin, transport, openJob: noop, developerEnabled: true }),
           );
-          expect(enabledHtml).toContain(`<h2>Developer · ${node.name}</h2>`);
+          expect(enabledHtml).not.toContain(`<h2>Developer · ${node.name}</h2>`);
           expect(enabledHtml).toContain("Show command");
           continue;
         }
         if (area === "host") {
-          expect(html).toContain(`<h2>Health checks · ${node.name}</h2>`);
+          expect(html).toContain(`<h2>Health checks</h2>`);
           expect(html).toContain("Check this node");
           expect(html).toContain("Make a support bundle");
           expect(html).toContain("Show command");
@@ -83,14 +85,14 @@ describe("T15 shared renderer", () => {
         }
         if (area === "sidecars") {
           expect(html).toContain(`<h2>Air-gap mode · ${node.name}</h2>`);
-          expect(html).toContain(`<h3>SearXNG search · ${node.name}</h3>`);
-          expect(html).toContain(`<h3>Voice transcription · ${node.name}</h3>`);
+          expect(html).toContain("<h3>SearXNG search</h3>");
+          expect(html).toContain("<h3>Voice transcription</h3>");
           expect(html).toContain("Show command");
           continue;
         }
         if (area === "keys") {
           expect(html).toContain(`<h2>TLS certificates · ${node.name}</h2>`);
-          expect(html).toContain("<h2>API keys</h2>");
+          expect(html).toContain("<h2>API keys · Primary</h2>");
           expect(html).toContain("Renew certificate");
           expect(html).toContain("Revoke certificate");
           continue;
@@ -100,18 +102,19 @@ describe("T15 shared renderer", () => {
           expect(html).toContain(action.label);
           expect(html).toContain("Show command");
         }
-        if (!entries.length && area !== "jobs" && area !== "audit" && area !== "energy" && area !== "labs") expect(html).toContain("This node offers no actions in this area.");
+        if (!entries.length && area !== "jobs" && area !== "audit" && area !== "energy" && area !== "labs") expect(html).toContain("Area unavailable");
       }
     }
   });
 
   it("starts the phone layout on Dashboard with the menu collapsed", () => {
     const html = render(h(AdminLayout, { session: admin, modes: null, transport: mockPrimary(), phone: true }));
-    expect(html.match(/<aside>.*?<\/aside>/)?.[0]).toMatchInlineSnapshot(
-      `"<aside><button class="admin-menu" aria-expanded="false">Areas</button></aside>"`
-    );
+    expect(html).toMatch(/<button[^>]+aria-expanded="false"[^>]+data-admin-control="areas-open"[^>]*>Areas<\/button>/);
+    expect(html).not.toContain('data-admin-control="area-dashboard"');
+    expect(html).not.toContain('class="admin-dialog admin-areas-drawer"');
+    expect(html).toContain('data-admin-control="palette-open"');
     expect(html).toContain("Target node");
-    expect(html).toContain("Dashboard on Primary");
+    expect(html).toContain("Fleet overview");
   });
 
   it("names the effect, target, credential and once-only result", () => {
@@ -182,9 +185,9 @@ describe("A21 audit area wiring", () => {
   const node = transport.nodes[0];
   it("puts the Audit page into the audit area only", () => {
     const audit = render(h(AdminPage, { area: "audit", node, session: admin, transport, openJob: noop }));
-    expect(audit).toContain("<h1>Audit on Primary</h1>");
-    expect(audit).toContain("Export period");
-    expect(render(h(AdminPage, { area: "server", node, session: admin, transport, openJob: noop }))).not.toContain("Export period");
+    expect(audit).toContain("<h1>Fleet audit log</h1>");
+    expect(audit).toContain("Export all events in period");
+    expect(render(h(AdminPage, { area: "server", node, session: admin, transport, openJob: noop }))).not.toContain("Export all events in period");
   });
   it("sends audit.search and audit.export through the transport read call", async () => {
     const calls: unknown[][] = [];
@@ -195,6 +198,30 @@ describe("A21 audit area wiring", () => {
     expect(calls[0]).toEqual([node.id, "audit.search", { from: "2026-12-01", to: "2026-12-01", result: "ok", who: "sample-admin" }]);
     expect(await source.exportLines("2026-12-01", "2026-12-02")).toHaveLength(4);
     expect(calls[1]).toEqual([node.id, "audit.export", { from: "2026-12-01", to: "2026-12-02" }]);
+  });
+
+  it("applies an audit action fragment without submitting it as a catalogue ID", async () => {
+    const calls: unknown[][] = [];
+    const source = transportAudit({ ...transport, read: async (...args: Parameters<typeof transport.read>) => {
+      calls.push(args);
+      return transport.read(...args);
+    } }, node.id);
+    const query = { from: "2026-12-01", to: "2026-12-02", result: "any" as const };
+    const filtered = await source.search({ ...query, action: "node.user" });
+    expect(filtered).toHaveLength(2);
+    expect(filtered.every(line => line.what.includes("node.user"))).toBe(true);
+    expect(calls[0]).toEqual([node.id, "audit.search", query]);
+    await source.search({ ...query, action: "server.stop" });
+    expect(calls[1]).toEqual([node.id, "audit.search", { ...query, action: "server.stop" }]);
+  });
+  it("reads the documented { items } and the run { events } answers, naming the operation from `action` (C10b, F11)", async () => {
+    const event = { id: "audit-0", when: "2026-12-17T21:14:06Z", who: "a", action: "server.start", node: "n1", result: "ok", via: "page" };
+    const query = { from: "2026-12-01", to: "2026-12-19", result: "any" as const };
+    const at = (answer: unknown) => transportAudit({ ...transport, read: async () => answer }, node.id);
+    const want = [{ when: event.when, who: "a", what: "server.start", node: "n1", result: "ok", via: "page" }];
+    expect(await at({ items: [event], nextPageToken: null }).search(query)).toEqual(want);
+    expect(await at({ events: [event] }).search(query)).toEqual(want);
+    expect(await at({ items: [event] }).exportLines(query.from, query.to)).toEqual(want);
   });
   it("rejects a malformed answer and strips extra fields", async () => {
     const odd = (answer: unknown) => transportAudit({ ...transport, read: async () => answer }, node.id);
@@ -214,7 +241,7 @@ describe("A56 energy area wiring", () => {
       const html = render(h(AdminLayout, {
         session: admin, transport, modes: null, phone: false, initialArea: "energy", initialNode: node.id,
       }));
-      expect(html).toContain('aria-current="page">Energy</button>');
+      expect(html.match(/<a[^>]*aria-current="page"[^>]*>(.*?)<\/a>/)?.[1]).toMatch(/<\/svg>Energy$/);
       expect(html).toContain(`<h1>Energy on ${node.name}</h1>`);
       expect(html).toContain("Background quiet hours");
       expect(html).toContain("Quiet hours (UTC)");
@@ -222,13 +249,13 @@ describe("A56 energy area wiring", () => {
       expect(html).toContain("To (HH:MM)");
       expect(html).toContain("Save quiet hours");
       expect(html).toContain("Clear quiet hours");
-      expect(html).not.toContain("This node offers no actions in this area.");
+      expect(html).not.toContain("Area unavailable");
     }
     expect(render(h(AdminPage, { area: "monitor", node: transport.nodes[0], session: admin, transport, openJob: noop })))
       .not.toContain("Background quiet hours");
     expect(render(h(AdminPage, {
       area: "energy", node: { ...transport.nodes[1], state: "offline" }, session: admin, transport, openJob: noop,
-    }))).toContain("This node is offline.");
+    }))).toContain("The selected node is offline.");
   });
 
   it("loads, sets and clears quiet hours per node on mockPrimary", async () => {
@@ -254,17 +281,20 @@ describe("A56 energy area wiring", () => {
       energy: { primary: { quietHours: { from: "22:00", to: "06:00" }, telemetryUnavailable: true } },
     });
     expect(await loadEnergy(transport, "primary", "24h")).toEqual({
-      telemetry: null, quietHours: { from: "22:00", to: "06:00" },
+      telemetry: null, telemetryUnavailable: true, quietHours: { from: "22:00", to: "06:00" },
+      unavailableReason: "Power and temperature readings are unavailable on this node.", quietHoursUnavailable: false,
     });
     expect(await saveQuietHours(transport, "primary", { from: "21:30", to: "05:30" }))
       .toBe("Background quiet hours set to 21:30-05:30 UTC. To undo, set 22:00-06:00 UTC.");
     expect(await loadEnergy(transport, "primary", "24h")).toEqual({
-      telemetry: null, quietHours: { from: "21:30", to: "05:30" },
+      telemetry: null, telemetryUnavailable: true, quietHours: { from: "21:30", to: "05:30" },
+      unavailableReason: "Power and temperature readings are unavailable on this node.", quietHoursUnavailable: false,
     });
     expect(await saveQuietHours(transport, "primary", null))
       .toBe("Background quiet hours are off. To undo, set 21:30-05:30 UTC.");
     expect(await loadEnergy(transport, "primary", "24h")).toEqual({
-      telemetry: null, quietHours: null,
+      telemetry: null, telemetryUnavailable: true, quietHours: null,
+      unavailableReason: "Power and temperature readings are unavailable on this node.", quietHoursUnavailable: false,
     });
   });
 });
@@ -322,7 +352,7 @@ describe("A52 Forge mount in AdminPage", () => {
       area: "forge", node: withForge.nodes[0], session: admin, transport: withForge, openJob: noop,
     }));
     expect(mounted).toContain("Forge on Primary");
-    expect(mounted).toContain("Forge · Primary");
+    expect(mounted).not.toContain("Forge · Primary");
     expect(mounted).toContain("Turn on Forge");
     expect(mounted).toContain("Turn off Forge");
 
@@ -335,7 +365,7 @@ describe("A52 Forge mount in AdminPage", () => {
     const fallback = render(h(AdminPage, {
       area: "forge", node: withoutForge.nodes[0], session: admin, transport: withoutForge, openJob: noop,
     }));
-    expect(fallback).toContain("This node offers no actions in this area.");
+    expect(fallback).toContain("Area unavailable");
   });
 });
 
@@ -343,12 +373,12 @@ describe("A55 Developer mount in AdminShell", () => {
   it("keeps Developer hidden until switched on in Settings and hides both on nodes lacking source", () => {
     const mixed = mockPrimary({ developer: { member: { hasSource: false } } });
     const offHtml = render(h(AdminLayout, { session: admin, modes: null, transport: mixed, phone: false }));
-    expect(offHtml).not.toContain(">Developer</button>");
+    expect(offHtml).not.toContain(">Developer</a>");
 
     const primaryOn = render(
       h(AdminLayout, { session: admin, modes: null, transport: mixed, phone: false, initialDeveloper: true }),
     );
-    expect(primaryOn).toContain(">Developer</button>");
+    expect(primaryOn).toContain(">Developer</a>");
 
     const memberOn = render(
       h(AdminLayout, {
@@ -361,8 +391,8 @@ describe("A55 Developer mount in AdminShell", () => {
         initialArea: "developer",
       }),
     );
-    expect(memberOn).not.toContain(">Developer</button>");
-    expect(memberOn).toContain("Dashboard on Member");
+    expect(memberOn).not.toContain(">Developer</a>");
+    expect(memberOn).toContain("Fleet overview");
   });
 });
 
@@ -386,7 +416,7 @@ describe("A44 Host mount in AdminPage", () => {
     const fallback = render(h(AdminPage, {
       area: "host", node: withoutHost.nodes[0], session: admin, transport: withoutHost, openJob: noop,
     }));
-    expect(fallback).toContain("This node offers no actions in this area.");
+    expect(fallback).toContain("Area unavailable");
   });
 });
 
@@ -399,14 +429,14 @@ describe("A51 Sidecars and air-gap mount in AdminPage", () => {
     expect(html).toContain("Sidecars on Primary");
     expect(html).toContain("Air-gap mode · Primary");
     expect(html).toContain("Turn on air-gap");
-    expect(html).toContain("SearXNG search · Primary");
-    expect(html).toContain("Google service · Primary");
-    expect(html).toContain("Image search · Primary");
-    expect(html).toContain("Voice transcription · Primary");
-    expect(html).toContain("Ragon app-server daemon · Primary");
-    expect(html).toContain("Code index (`ragon-code`) · Primary");
-    expect(html).toContain("Local file index (`ragon-docs`) · Primary");
-    expect(html).toContain("Desktop app · Primary");
+    expect(html).toContain("<h3>SearXNG search</h3>");
+    expect(html).toContain("<h3>Google service</h3>");
+    expect(html).toContain("<h3>Image search</h3>");
+    expect(html).toContain("<h3>Voice transcription</h3>");
+    expect(html).toContain("<h3>Ragon app-server daemon</h3>");
+    expect(html).toContain("<h3>Code index (`ragon-code`)</h3>");
+    expect(html).toContain("<h3>Local file index (`ragon-docs`)</h3>");
+    expect(html).toContain("<h3>Desktop app</h3>");
 
     const withoutSidecars = await connectAdmin(async message => {
       if (message.type === "admin/nodes") {
@@ -417,7 +447,7 @@ describe("A51 Sidecars and air-gap mount in AdminPage", () => {
     const fallback = render(h(AdminPage, {
       area: "sidecars", node: withoutSidecars.nodes[0], session: admin, transport: withoutSidecars, openJob: noop,
     }));
-    expect(fallback).toContain("This node offers no actions in this area.");
+    expect(fallback).toContain("Area unavailable");
   });
 });
 
@@ -427,7 +457,7 @@ describe("A53 Keys and certificates mount in AdminPage", () => {
     const primaryHtml = render(h(AdminPage, {
       area: "keys", node: transport.nodes[0], session: admin, transport, openJob: noop,
     }));
-    expect(primaryHtml).toContain("Keys and certificates on Primary");
+    expect(primaryHtml).toContain("<h1>Keys and certificates</h1>");
     expect(primaryHtml).toContain("TLS certificates · Primary");
     expect(primaryHtml).toContain("API keys");
     expect(primaryHtml).toContain("Certificate renewal and revocation are unavailable");
@@ -451,6 +481,169 @@ describe("A53 Keys and certificates mount in AdminPage", () => {
     const fallback = render(h(AdminPage, {
       area: "keys", node: withoutKeys.nodes[0], session: admin, transport: withoutKeys, openJob: noop,
     }));
-    expect(fallback).toContain("This node offers no actions in this area.");
+    expect(fallback).toContain("Area unavailable");
   });
+});
+
+it("shows messenger group controls on the primary and refuses a stale member selection", async () => {
+  const submitted: unknown[] = [];
+  const transport = await connectAdmin(async message => {
+    if (message.type === "admin/nodes") return { status: 200, body: { primary: "primary", nodes: [
+      { id: "primary", name: "Primary" }, { id: "other", name: "Member" },
+    ] } };
+    if (message.type === "admin/catalogue") return { status: 200, body: {
+      actions: { "chat.group.member-add": { risk: "risky" } },
+    } };
+    submitted.push(message);
+    return { status: 200, body: { ok: true, result: { summary: "Named." } } };
+  }, true);
+  expect(transport.catalogue("primary").map(action => action.id)).toEqual(["chat.group.member-add"]);
+  expect(transport.catalogue("other")).toEqual([]);
+  const request = { node: "other", action: "chat.group.member-add",
+    inputs: { messenger: "matrix", group: "matrix:!room", user: "member" } };
+  await expect(transport.run(request)).rejects.toThrow();
+  expect(submitted).toHaveLength(0);
+  expect(await transport.run({ ...request, node: "primary" })).toEqual({ summary: "Named." });
+  expect(submitted).toHaveLength(1);
+});
+
+it("gives a primary connection failure its own page heading", () => {
+  expect(render(h(AdminConnection, { failed: true }))).toContain("<h1>Primary unreachable</h1>");
+});
+
+it("asks for the account's password in place of a retry when Admin only lacks its grant", () => {
+  const signIn = async () => ({ ok: true as const });
+  const asked = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state: { wants: "password", binding: "asked-1", account: "ada", node: "box" }, signIn }));
+  expect(asked).toContain('type="password"');
+  expect(asked).toContain("Your account password");
+  expect(asked).not.toContain("Primary unreachable");
+  // Not known is not "a password": the connection failure stands, with its retry.
+  for (const state of [{ wants: null }, { wants: "unknown" as const, binding: "asked-1", account: "ada", node: "box" }, null]) {
+    const failed = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state, signIn }));
+    expect(failed).toContain("Primary unreachable");
+    expect(failed).toContain("<button");
+    expect(failed).not.toContain('type="password"');
+  }
+  const company = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state: { wants: "company", binding: "asked-1", account: "ada", node: "box" }, signIn }));
+  expect(company).toContain("Admin does not open in the app for company accounts yet.");
+  expect(company).not.toContain('type="password"');
+});
+
+it("renders each offered catalogue family and retains conditional risk and target", async () => {
+  const cases = { models: "model.list", nodes: "node.id", remote: "remote.status", messengers: "chat.status",
+    updates: "update.check", monitor: "monitor.status", services: "services.restart", adapters: "adapter.install", mail: "index.status" } as const;
+  const { POLICY } = await import("../../../shared/policy");
+  const actions = Object.fromEntries(Object.values(cases).map(id => [id, POLICY.adminActions.actions[id]]));
+  const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
+    { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } : { status: 200, body: { actions } }, true);
+  for (const [area, id] of Object.entries(cases)) {
+    const action = transport.catalogue("n").find(a => a.id === id);
+    expect(action?.area).toBe(area);
+    expect(render(h(AdminPage, { area: area as Area, node: transport.nodes[0], transport, session: admin, openJob: noop }))).toContain(action!.label);
+  }
+  expect(transport.catalogue("n").find(a => a.id === "adapter.install")?.when?.({ thirdParty: true })).toBe("risky");
+  expect(transport.catalogue("n").find(a => a.id === "adapter.install")?.effect("Primary", { name: "adapter" })).toContain("Name: adapter");
+  expect(transport.catalogue("n").some(a => a.id === "node.remove")).toBe(false);
+});
+
+it.each([
+  ["index.status", "Index status"],
+  ["index", "Build the index"],
+])("labels mail and indexing separately when only %s is offered", async (id, label) => {
+  const { POLICY } = await import("../../../shared/policy");
+  const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
+    { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
+    { status: 200, body: { actions: { [id]: POLICY.adminActions.actions[id] } } }, true);
+  const html = render(h(AdminPage, { area: "mail", node: transport.nodes[0], transport, session: admin, openJob: noop }));
+  expect(html).toMatch(/<h2>Mail<\/h2><p>No mail actions are available on this node\.<\/p>/);
+  expect(html).toContain("<h2>Indexing</h2>");
+  expect(html).toContain(`>${label}</button>`);
+});
+
+it("binds catalogue objects and destructive options into the confirmation and validates resolved inputs", async () => {
+  const { POLICY } = await import("../../../shared/policy");
+  const ids = ["node.remove", "node.migrate", "node.disable", "node.balancer.add", "adapter.install"];
+  const actions = Object.fromEntries(ids.map(id => [id, POLICY.adminActions.actions[id]]));
+  const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
+    { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
+    { status: 200, body: { actions } }, true);
+  const offered = transport.catalogue("n"), node = transport.nodes[0];
+  const remove = offered.find(a => a.id === "node.remove")!;
+  expect(remove.catalogueForm?.target(node, { name: "member", wipe: true })).toBe("member");
+  const { TypedActionConfirmation } = await import("./pages/developer/DeveloperPage");
+  const dialog = render(h(TypedActionConfirmation, { action: remove, node, inputs: { name: "member", wipe: true },
+    accounts: false, close: noop, confirm: noop }));
+  expect(dialog).toContain("Name: member. Erase node data: Yes.");
+  expect(dialog).toContain("Type Primary to confirm.");
+  expect(dialog).toContain(">Remove node: member</button>");
+  expect(dialog).not.toContain("Type member to confirm.");
+  const migrate = offered.find(a => a.id === "node.migrate")!;
+  const migration = render(h(TypedActionConfirmation, { action: migrate, node, inputs: { secondary: ["member"] },
+    accounts: true, close: noop, confirm: noop }));
+  expect(migration).toContain("Your connection to Primary will drop.");
+  const disable = offered.find(a => a.id === "node.disable")!;
+  expect(disable.catalogueForm?.target(node, {})).toBe("Primary");
+  const adapter = offered.find(a => a.id === "adapter.install")!;
+  expect(adapter.effect(node.name, { repo: "org/model", hfToken: "private-value" })).not.toContain("private-value");
+  expect(adapter.catalogueForm?.validate({}, () => [])).toContain("Choose exactly one");
+  expect(adapter.catalogueForm?.validate({ repo: "org/model", thirdParty: true }, () => [])).toBeNull();
+  const view = render(h(AdminPage, { area: "nodes", node, session: admin, transport, openJob: noop }));
+  expect(view).toContain('data-admin-control="node.balancer.add" disabled=""');
+  expect(view).not.toContain("Show command");
+});
+
+it("labels single and multiple node choices while preserving their catalogue IDs", async () => {
+  const { POLICY } = await import("../../../shared/policy");
+  const { TypedActionConfirmation } = await import("./pages/developer/DeveloperPage");
+  const primaryId = "00000000-0000-4000-8000-000000000001";
+  const memberId = "00000000-0000-4000-8000-000000000002";
+  const otherId = "00000000-0000-4000-8000-000000000003";
+  const nodes = [{ id: primaryId, name: "Primary" }, { id: memberId, name: "East" }, { id: otherId, name: "West" }];
+  const ids = ["node.remove", "node.migrate"];
+  const actions = Object.fromEntries(ids.map(id => [id, POLICY.adminActions.actions[id]]));
+  const transport = await connectAdmin(async msg => {
+    if (msg.type === "admin/nodes") return { status: 200, body: { primary: primaryId, nodes } };
+    if (msg.type === "admin/pick") return { status: 200, body: { items: [memberId, otherId] } };
+    if (msg.type === "admin/run") {
+      expect(msg.node).toBe(primaryId);
+      expect(msg.action).toBe("node.remove");
+      expect(msg.inputs).toEqual({ name: memberId, wipe: true });
+      expect(msg.stepUp).toBe("Primary");
+      return { status: 200, body: { ok: true, result: { summary: "Removed." } } };
+    }
+    return { status: 200, body: { actions } };
+  }, false);
+  await transport.fetchPicks!(primaryId, "node.list");
+  const node = transport.nodes[0];
+  const [remove, migrate] = ids.map(id => transport.catalogue(primaryId).find(action => action.id === id)!);
+  const props = { node, accounts: false, close: noop, confirm: noop };
+  const confirmation = render(h(TypedActionConfirmation, { ...props, action: remove, inputs: { name: memberId, wipe: true } }));
+  expect(confirmation).toContain("Type Primary to confirm.");
+  expect(confirmation).toContain("Name: East. Erase node data: Yes.");
+  expect(confirmation).toContain(">Remove node: East</button>");
+  expect(confirmation).not.toContain(memberId);
+  await expect(submit(transport, { node: primaryId, action: remove.id, inputs: { name: memberId, wipe: true } }, node.name))
+    .resolves.toMatchObject({ summary: "Removed." });
+  const inputs = { secondary: [memberId, otherId] };
+  const migration = render(h(TypedActionConfirmation, { ...props, action: migrate, inputs }));
+  expect(migration).toContain("East, West.");
+  expect(migration).toContain(">Migrate nodes: East, West</button>");
+  expect(migration).toContain("Your connection to Primary will drop.");
+  expect(migrate.catalogueForm?.validate(inputs, list => transport.picks(primaryId, list))).toBeNull();
+  const view = render(h(AdminPage, { area: "nodes", node, transport, session: { ...admin, accounts: false }, openJob: noop }));
+  expect(view).toContain(`<option value="${memberId}">East</option>`);
+  expect(view).toContain(`value="${otherId}"/> West</label>`);
+});
+
+it("shows the serving certificate warning across admin pages and drops an oversized value", async () => {
+  for (const warning of ["Certificate expired", "x".repeat(1025), null]) {
+    const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"
+      ? { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary" }], publicCertificateWarning: warning } }
+      : { status: 200, body: { actions: {} } }, false);
+    for (const initialArea of ["jobs", "settings"] as const) {
+      const html = render(h(AdminLayout, { session: admin, modes: null, transport, phone: false, initialArea }));
+      expect(html.includes('class="public-cert-warning"')).toBe(warning === "Certificate expired");
+      if (warning === "Certificate expired") expect(html).toContain(warning);
+    }
+  }
 });

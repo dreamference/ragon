@@ -101,7 +101,10 @@ def test_record_requires_the_night_and_writes_entry_and_page(bench, tmp_path, mo
     with pytest.raises(SystemExit):
         bench.main(common)
     assert bench.main([*common, "--night", "21"]) == 0
-    assert json.loads((tmp_path / "docs/releases/0.10.0.json").read_text())["night"] == "21"
-    assert "330 of 500" in (tmp_path / "docs/reference/benchmarks.md").read_text()
+    assert (
+        json.loads((tmp_path / "docs/releases/0.10.0.json").read_text(encoding="utf-8"))["night"]
+        == "21"
+    )
+    assert "330 of 500" in (tmp_path / "docs/reference/benchmarks.md").read_text(encoding="utf-8")
     assert bench.main(["check", "--version", "0.10.0"]) == 0
     assert bench.main(["check", "--version", "0.9.0"]) == 1

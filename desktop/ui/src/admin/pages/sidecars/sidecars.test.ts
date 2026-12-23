@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { connectAdmin } from "../../production";
 import { mockPrimary, type Session } from "../../transport";
-import { SidecarsPage } from "./SidecarsPage";
+import { SidecarsPage, renderSidecarCard, sidecarPrimarySlot } from "./SidecarsPage";
 import {
   describeSettings,
   formatAuditSummary,
@@ -104,7 +104,10 @@ describe("A51 Sidecars & Air-Gap model and page", () => {
     expect("stepUp" in localVoice ? undefined : localVoice.job).toBeTruthy();
 
     // Member held by stricter environment tier refuses lowering to `off` and stays `on`.
-    const memberRefused = await transport.run({ node: "member", action: "airgap.set", inputs: { level: "off" } });
+    // Lowering to `off` is danger (owner Q76b): nothing runs before the step-up.
+    const offRequest = { node: "member", action: "airgap.set", inputs: { level: "off" } };
+    expect("stepUp" in await transport.run(offRequest)).toBe(true);
+    const memberRefused = await transport.run(offRequest, await transport.stepUp(offRequest, "proof"));
     expect("stepUp" in memberRefused ? undefined : memberRefused.ok).toBe(false);
     expect("stepUp" in memberRefused ? "" : memberRefused.summary).toContain("DREAMFERENCE_RAGON_AIRGAPPED");
     expect((await loadSidecars(transport, "member"))?.level).toBe("on");
@@ -121,14 +124,14 @@ describe("A51 Sidecars & Air-Gap model and page", () => {
       }),
     );
     expect(html).toContain("Air-gap mode · Primary");
-    expect(html).toContain("SearXNG search · Primary");
-    expect(html).toContain("Google service · Primary");
-    expect(html).toContain("Image search · Primary");
-    expect(html).toContain("Voice transcription · Primary");
-    expect(html).toContain("Ragon app-server daemon · Primary");
-    expect(html).toContain("Code index (`ragon-code`) · Primary");
-    expect(html).toContain("Local file index (`ragon-docs`) · Primary");
-    expect(html).toContain("Desktop app · Primary");
+    expect(html).toContain("<h3>SearXNG search</h3>");
+    expect(html).toContain("<h3>Google service</h3>");
+    expect(html).toContain("<h3>Image search</h3>");
+    expect(html).toContain("<h3>Voice transcription</h3>");
+    expect(html).toContain("<h3>Ragon app-server daemon</h3>");
+    expect(html).toContain("<h3>Code index (`ragon-code`)</h3>");
+    expect(html).toContain("<h3>Local file index (`ragon-docs`)</h3>");
+    expect(html).toContain("<h3>Desktop app</h3>");
     expect(html).not.toContain("codex.build");
     expect(html).not.toContain("codex.test");
     expect(html).not.toContain("desktop.build");
@@ -169,5 +172,65 @@ describe("A51 Sidecars & Air-Gap model and page", () => {
       refused: "stricter_tier",
       summary: "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
     });
+  });
+});
+
+describe("F20 Sidecars service rows", () => {
+  it("picks one relevant action per service state", () => {
+    expect(sidecarPrimarySlot(["start", "stop", "restart"], true)).toBe("stop");
+    expect(sidecarPrimarySlot(["start", "stop", "restart"], false)).toBe("start");
+    expect(sidecarPrimarySlot(["start", "restart"], true)).toBe("restart");
+    expect(sidecarPrimarySlot(["setup", "restart"], false)).toBe("setup");
+    expect(sidecarPrimarySlot([], false)).toBeUndefined();
+  });
+
+  it("shows name, state, memory and one action up front; settings and restart fold under the row", () => {
+    const transport = mockPrimary();
+    const node = transport.nodes[0];
+    const actionsById = new Map(transport.catalogue(node.id).map(action => [action.id, action]));
+    expect(actionsById.has("google.start") && actionsById.has("google.stop")).toBe(true);
+    const row = (running: boolean) => render(renderSidecarCard({
+      id: "google", node, airgapped: false, noSiglip: false, setNoSiglip: () => {}, busyKey: null, greyedActions: {},
+      actionsById, message: "", triggerAction: () => {},
+      card: { id: "google", running, enabled: true, state: running ? "running" : "stopped", memoryBytes: 512 * 1024 * 1024, settings: { port: 8090 } } as never,
+    }));
+    const on = row(true);
+    const [front, folded] = on.split('<details class="admin-sidecar-more">');
+    expect(front).toContain("<dt>Running</dt>");
+    expect(front).toContain("<dt>Memory</dt>");
+    expect(front.match(/<button/g)?.length).toBe(1);
+    expect(front).toContain('data-admin-control="sidecar-google-stop"');
+    expect(folded).toContain("<summary>More actions and settings: ");
+    expect(folded).toContain('data-admin-control="sidecar-google-restart"');
+    expect(folded).toContain("<dt>Settings</dt>");
+    const off = row(false).split('<details class="admin-sidecar-more">')[0];
+    expect(off).toContain('data-admin-control="sidecar-google-start"');
+    expect(off.match(/<button/g)?.length).toBe(1);
+  });
+
+  it("puts the air-gap note once, next to the up-front button air-gap disables", () => {
+    const transport = mockPrimary();
+    const node = transport.nodes[0];
+    const actionsById = new Map(transport.catalogue(node.id).map(action => [action.id, action]));
+    const row = (running: boolean, airgapped: boolean) => render(renderSidecarCard({
+      id: "google", node, airgapped, noSiglip: false, setNoSiglip: () => {}, busyKey: null, greyedActions: {},
+      actionsById, message: "", triggerAction: () => {},
+      card: { id: "google", running, enabled: true, state: running ? "running" : "stopped", memoryBytes: 0, settings: {} } as never,
+    })).split('<details class="admin-sidecar-more">');
+    for (const running of [true, false]) {
+      const [front, fold] = row(running, true);
+      expect(front).toContain(`data-admin-control="sidecar-google-${running ? "stop" : "start"}" disabled=""`);
+      expect(front).toContain("This node is air-gapped.");
+      expect(fold).not.toContain("This node is air-gapped.");
+    }
+    expect(row(true, false).join("")).not.toContain("This node is air-gapped.");
+  });
+
+  it("keeps the air-gap policy as its own section above the services", async () => {
+    const transport = mockPrimary();
+    const html = render(h(SidecarsPage, { node: transport.nodes[0], session: admin, transport, openJob: () => {} }));
+    expect(html.indexOf('class="admin-airgap"')).toBeGreaterThanOrEqual(0);
+    expect(html.indexOf('class="admin-airgap"')).toBeLessThan(html.indexOf("<h2>Services</h2>"));
+    expect(html.indexOf("<h2>Services</h2>")).toBeLessThan(html.indexOf('class="admin-sidecar-card"'));
   });
 });

@@ -27,7 +27,7 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 
 # Where rustup puts the toolchain, and the installer that puts it there (used by the Codex build).
@@ -294,7 +294,11 @@ class DesktopInstaller:
         Returns:
             bool: True once the profile is loaded, or when nothing needed doing.
         """
-        binaries = [binary for binary in binaries if Path(binary).is_absolute()]
+        binaries = [
+            binary
+            for binary in binaries
+            if Path(binary).is_absolute() or PurePosixPath(binary).is_absolute()
+        ]
         if not binaries:
             return cls.userns_allowed()
         if not shutil.which("sudo") or not shutil.which("apparmor_parser"):

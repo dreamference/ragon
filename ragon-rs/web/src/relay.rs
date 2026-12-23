@@ -101,6 +101,13 @@ pub struct Shared {
     pub places: Mutex<HashMap<String, PathBuf>>,
     /// Turn starters by request id, so failed turn/start responses can record a busy notice.
     pub turn_start_threads: Mutex<HashMap<String, String>>,
+    /// The turn running in each thread this tab's connection heard start (`turn/started` until
+    /// `turn/completed`), whether the tab started it or only follows the thread: interrupted when an
+    /// internet session's tab closes because the session is gone.
+    pub running_turns: Mutex<HashMap<String, String>>,
+    /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
+    /// thread's `automation_update`: it asks the phone for YES before it answers.
+    pub bridge: bool,
 }
 
 impl Default for Shared {
@@ -119,8 +126,36 @@ impl Shared {
             repo_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
+            running_turns: Mutex::new(HashMap::new()),
+            bridge: false,
         }
     }
+
+    /// The shared state of a tab opened by a phone bridge.
+    pub fn for_bridge_tab(tab_id: u64) -> Self {
+        Self { bridge: true, ..Self::for_tab(tab_id) }
+    }
+}
+
+/// Whether a server request is `codex_app.automation_update` on a phone bridge's thread (its Ask
+/// folder is named `chat-…`), which only a bridge may answer (AUTOMATIONS §5).
+fn is_phone_automation_request(server: &Server, shared: &Shared, method: &str, value: &Value) -> bool {
+    if method != "item/tool/call" {
+        return false;
+    }
+    let namespace = value.pointer("/params/namespace").and_then(Value::as_str);
+    let Some(tool) = value.pointer("/params/tool").and_then(Value::as_str) else { return false };
+    if !crate::automation_tool::is_automation_tool(namespace, tool) {
+        return false;
+    }
+    let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str) else { return false };
+    let root = server.ask_root();
+    let named_chat = |folder: &std::path::Path| folder.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("chat-"));
+    if ask::folder_of(&root, thread).is_some_and(|folder| named_chat(&folder)) {
+        return true;
+    }
+    let places = shared.places.lock().unwrap_or_else(|p| p.into_inner());
+    places.get(thread).is_some_and(|cwd| ask::is_folder(&root, cwd) && named_chat(cwd))
 }
 
 struct Tab {
@@ -141,12 +176,12 @@ fn event(channel: &str, payload: Value) -> Value {
 }
 
 pub async fn run_tab(socket: WebSocket, server: Arc<Server>) {
-    run_tab_with_bridge(socket, server, None, false, false).await;
+    run_tab_with_bridge(socket, server, None, None, false, false).await;
 }
 
 pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_name: Option<String>) {
     let bridge = device_name.as_deref().is_some_and(ask::is_bridge_device);
-    run_tab_with_bridge(socket, server, None, bridge, false).await;
+    run_tab_with_bridge(socket, server, None, None, bridge, false).await;
 }
 
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
@@ -156,17 +191,68 @@ pub async fn run_tab_with_bridge(
     socket: WebSocket,
     server: Arc<Server>,
     device_token: Option<String>,
+    browser_device: Option<String>,
     bridge: bool,
     watch: bool,
 ) {
+    run_tab_held(socket, server, device_token, browser_device, bridge, watch, None).await;
+}
+
+/// Waits for an internet session's end; never resolves for a tab without one.
+async fn session_end(ended: &mut Option<futures::future::BoxFuture<'static, ()>>) {
+    match ended {
+        Some(ended) => ended.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// [`run_tab_with_bridge`], and for a tab of an internet session (`public`, PW-30, PW-31) held to
+/// that session: the session is checked before each message is dispatched, and the tab closes
+/// (with a policy close frame, nothing queued sent after it) when the session ends, while idle too.
+pub async fn run_tab_held(
+    socket: WebSocket,
+    server: Arc<Server>,
+    device_token: Option<String>,
+    browser_device: Option<String>,
+    bridge: bool,
+    watch: bool,
+    public: Option<crate::public::PublicSocket>,
+) {
+    let (public_check, mut public_ended, public_gone) = match public {
+        Some(hold) => (Some(hold.check), Some(hold.ended), Some(hold.session_gone)),
+        None => (None, None, None),
+    };
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
+    let writer_device = browser_device.clone();
+    let writer_server = server.clone();
+    let (closed, mut writer_closed) = tokio::sync::oneshot::channel::<()>();
+    // Sent when the internet session ended: the writer sends the close frame and nothing more.
+    let (stop, mut stop_writer) = tokio::sync::oneshot::channel::<()>();
     let writer = tokio::spawn(async move {
-        while let Some(value) = outgoing.recv().await {
+        loop {
+            let value = tokio::select! {
+                biased;
+                Ok(()) = &mut stop_writer => {
+                    let close = Message::Close(Some(axum::extract::ws::CloseFrame { code: axum::extract::ws::close_code::POLICY, reason: "session ended".into() }));
+                    let _ = tokio::time::timeout(Duration::from_secs(2), to_browser.send(close)).await;
+                    break;
+                }
+                value = outgoing.recv() => match value {
+                    Some(value) => value,
+                    None => break,
+                },
+            };
+            if let Some(cookie) = &writer_device
+                && !writer_server.browser_device_alive(cookie).await
+            {
+                break;
+            }
             if to_browser.send(Message::Text(value.to_string().into())).await.is_err() {
                 break;
             }
         }
+        let _ = closed.send(());
     });
     // The launcher's lines while a server this process started gets going.
     let mut stderr = server.app_server.stderr();
@@ -191,11 +277,27 @@ pub async fn run_tab_with_bridge(
         upstream_writer: None,
         timer_task: None,
         reader: None,
-        shared: Arc::new(Shared::for_tab(tab_id)),
+        shared: Arc::new(if bridge { Shared::for_bridge_tab(tab_id) } else { Shared::for_tab(tab_id) }),
         bridge,
         watch,
     };
-    while let Some(Ok(frame)) = from_browser.next().await {
+    let mut check_device = tokio::time::interval(Duration::from_secs(30));
+    check_device.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut session_ended = false;
+    loop {
+        let frame = tokio::select! {
+            _ = &mut writer_closed => break,
+            _ = session_end(&mut public_ended) => {
+                session_ended = true;
+                break;
+            }
+            _ = check_device.tick(), if browser_device.is_some() => {
+                if let Some(cookie) = &browser_device && !tab.server.browser_device_alive(cookie).await { break; }
+                continue;
+            }
+            frame = from_browser.next() => frame,
+        };
+        let Some(Ok(frame)) = frame else { break };
         let text = match frame {
             Message::Text(text) => text,
             Message::Close(_) => break,
@@ -203,6 +305,17 @@ pub async fn run_tab_with_bridge(
         };
         let Ok(call) = serde_json::from_str::<Value>(text.as_str()) else { continue };
         let id = call.get("call").cloned().unwrap_or(Value::Null);
+        if let Some(cookie) = &browser_device
+            && !tab.server.browser_device_alive(cookie).await
+        {
+            break;
+        }
+        if let Some(check) = &public_check
+            && !check().await
+        {
+            session_ended = true;
+            break;
+        }
         if let Some(token) = device_token.as_deref() {
             let Some(device) = crate::auth::device_for_token(&tab.server.config.state_dir, token) else {
                 let _ = out.send(json!({ "answer": id, "error": "This device's pairing was revoked." }));
@@ -216,12 +329,31 @@ pub async fn run_tab_with_bridge(
         };
         let _ = out.send(answer);
     }
+    if session_ended {
+        let _ = stop.send(());
+        // The session's access ends with it: a turn running in the tab's threads is not left at
+        // work on the app-server (which keeps a turn going when a connection closes). A socket
+        // closed while its session lives on (the account's sixth socket, a primary that could not
+        // be asked) leaves its turns running.
+        if public_gone.as_ref().is_some_and(|gone| gone()) {
+            tab.interrupt_running_turns().await;
+        }
+    }
     tab.close(false).await;
     stderr_task.abort();
     // The writer ends when the last sender is gone, and the tab holds one.
     drop(tab);
     drop(out);
-    let _ = writer.await;
+    let mut writer = writer;
+    if !session_ended {
+        let _ = writer.await;
+    } else if tokio::time::timeout(Duration::from_secs(5), &mut writer).await.is_err() {
+        // A browser that does not read: the close frame is not waited for.
+        writer.abort();
+        let _ = writer.await;
+    }
+    // The session's hold (and the socket's place in the account's count) goes last.
+    drop(public_ended);
 }
 
 impl Tab {
@@ -264,7 +396,7 @@ impl Tab {
     async fn start(&mut self) -> Result<Value, String> {
         self.drop_finished();
         if self.upstream_tx.is_some() {
-            return Ok(json!({ "served_model": self.server.served_model(), "started": false, "ask_root": self.ask_root() }));
+            return Ok(json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": false, "ask_root": self.ask_root() }));
         }
         let (upstream, started) = self.server.app_server.connect().await?;
         let (mut sink, mut stream) = upstream.split();
@@ -305,7 +437,7 @@ impl Tab {
             server.forget_tab(tab);
             let _ = out.send(event("work://exit", Value::Null));
         }));
-        Ok(json!({ "served_model": self.server.served_model(), "started": started, "ask_root": self.ask_root() }))
+        Ok(json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": started, "ask_root": self.ask_root() }))
     }
 
     /// Where Ask threads' folders are, as the server will name their `cwd` (canonical), so the UI
@@ -410,6 +542,23 @@ impl Tab {
     }
 
     /// Closes this tab's connection; the server itself goes on for other tabs and other clients.
+    /// Asks the app-server to interrupt every turn this tab heard start and not complete, and waits
+    /// (at most 2 s) for its answers, so the requests are written before the connection closes.
+    async fn interrupt_running_turns(&self) {
+        let Some(tx) = &self.upstream_tx else { return };
+        let running: Vec<(String, String)> = self.shared.running_turns.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
+        if running.is_empty() {
+            return;
+        }
+        for (thread_id, turn_id) in &running {
+            send_interrupt(&self.shared, tx, thread_id, turn_id);
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline && !self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn close(&mut self, announce: bool) {
         if let Some(tx) = self.upstream_tx.take() {
             let _ = tx.send(UpstreamMessage::Close(None));
@@ -600,6 +749,16 @@ pub fn handle_notification_repo_limits(
     let Some(params) = params else { return };
     if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
         server.chat_repos.note_tab_thread(shared.tab_id, thread_id);
+        let mut running = shared.running_turns.lock().unwrap_or_else(|p| p.into_inner());
+        match (method, params.pointer("/turn/id").and_then(Value::as_str)) {
+            ("turn/started", Some(turn_id)) => {
+                running.insert(thread_id.to_string(), turn_id.to_string());
+            }
+            ("turn/completed" | "thread/closed", _) => {
+                running.remove(thread_id);
+            }
+            _ => {}
+        }
     }
     match method {
         "turn/started" => {
@@ -795,6 +954,11 @@ pub fn deliver(
     }
     match kind {
         Incoming::ServerRequest { key, method } => {
+            // A phone thread's automation_update goes to the bridge alone: a tab that merely views
+            // the thread must neither answer it nor see it, or the phone's YES is bypassed.
+            if !shared.bridge && is_phone_automation_request(server, shared, &method, &value) {
+                return;
+            }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone());
             if matches!(
                 method.as_str(),
@@ -879,6 +1043,44 @@ fn plain_path(path: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn phone_test_server(tag: &str) -> Arc<Server> {
+        let dir = std::env::temp_dir().join(format!("ragon-relay-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("codex")).unwrap();
+        Server::new(crate::server::Config::for_test(&dir, dir.join("codex"), 9)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_phone_threads_automation_update_reaches_the_bridge_tab_only() {
+        let server = phone_test_server("phone-auto");
+        let root = server.ask_root();
+        let phone = ask::new_folder_for(&root, "chat").unwrap();
+        let plain = ask::new_folder_for(&root, "q").unwrap();
+        ask::link_thread(&root, "11111111-1111-4111-8111-111111111111", &phone).unwrap();
+        ask::link_thread(&root, "22222222-2222-4222-8222-222222222222", &plain).unwrap();
+        let call = |thread: &str, id: u64| {
+            json!({"id": id, "method": "item/tool/call", "params": {
+                "threadId": thread, "turnId": "t", "callId": "c", "namespace": "codex_app",
+                "tool": "automation_update", "arguments": {"mode": "delete", "id": "x"}}})
+            .to_string()
+        };
+        let (up_tx, _up_rx) = mpsc::unbounded_channel();
+        for (bridge, phone_thread, delivered) in [(false, true, false), (true, true, true), (false, false, true)] {
+            let shared = if bridge { Shared::for_bridge_tab(7) } else { Shared::for_tab(7) };
+            let (out, mut rx) = mpsc::unbounded_channel();
+            let thread = if phone_thread { "11111111-1111-4111-8111-111111111111" } else { "22222222-2222-4222-8222-222222222222" };
+            deliver(&server, &shared, &out, 7, &call(thread, 5), &up_tx);
+            assert_eq!(rx.try_recv().is_ok(), delivered, "bridge={bridge} phone_thread={phone_thread}");
+            assert_eq!(shared.pending.lock().unwrap().contains("5"), delivered);
+        }
+        // Another tool on the phone thread is still shown to a browser tab.
+        let shared = Shared::for_tab(8);
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let other = json!({"id": 6, "method": "item/tool/call", "params": {"threadId": "11111111-1111-4111-8111-111111111111", "tool": "other"}}).to_string();
+        deliver(&server, &shared, &out, 8, &other, &up_tx);
+        assert!(rx.try_recv().is_ok());
+    }
 
     #[test]
     fn the_ask_root_is_named_as_a_thread_names_its_cwd() {

@@ -178,7 +178,7 @@ def test_a_docker_command_without_input_reads_nothing_from_the_terminal(monkeypa
 def test_the_agents_docker_exec_starts_in_its_own_session(monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: seen.update(kwargs, argv=argv))
-    with pathlib.Path(tmp_path / "out").open("w") as out:
+    with pathlib.Path(tmp_path / "out").open("w", encoding="utf-8") as out:
         SweBenchDocker.popen(["exec", "c", "true"], out)
     assert seen["argv"] == ["docker", "exec", "c", "true"]
     assert seen["start_new_session"] and seen["stdin"] is subprocess.DEVNULL

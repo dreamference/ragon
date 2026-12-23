@@ -1,0 +1,24 @@
+# Written by `ragon-admin remote setup` on the Ragon node (REMOTE_ACCESS §3).
+[Unit]
+Description=Ragon remote access: NetBird relay and STUN
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+SyslogIdentifier=ragon-relay
+EnvironmentFile=-/etc/dreamference/log.env
+LogExtraFields=RAGON_COMPONENT=relay
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=20000
+User=ragon-relay
+EnvironmentFile=/opt/ragon-relay/relay.env
+ExecStart=/opt/ragon-relay/netbird-relay --listen-address :33080 --exposed-address rels://relay.example.org:33080 --tls-cert-file /opt/ragon-relay/relay.crt --tls-key-file /opt/ragon-relay/relay.key --enable-stun --stun-ports 3478 --health-listen-address 127.0.0.1:9000
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

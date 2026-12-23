@@ -72,6 +72,10 @@ async fn accounts() -> String {
                         (200, json!({ "access_token": "at1", "refresh_token": "rt1" }))
                     } else if body.contains("grant_type=refresh_token") && body.contains("refresh_token=rt1") {
                         (200, json!({ "access_token": "at2", "refresh_token": "rt2" }))
+                    } else if body.contains("grant_type=refresh_token") && body.contains("refresh_token=rt2") {
+                        (200, json!({ "access_token": "at3", "refresh_token": "rt3" }))
+                    } else if body.contains("grant_type=refresh_token") && body.contains("refresh_token=rt3") {
+                        (200, json!({ "access_token": "at4", "refresh_token": "rt4" }))
                     } else {
                         (400, json!({ "error": "invalid_grant", "error_description": "Wrong name or password." }))
                     }
@@ -97,8 +101,22 @@ async fn accounts() -> String {
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer bt1") {
                     // Another account's JWT.
                     (200, json!({ "username": "bea", "user_id": 8, "role": "user", "binding_verified": false }))
+                } else if first.starts_with("POST /oauth/device/lookup") && bearer_ok {
+                    // The browser's address must reach the accounts service for its per-source limits.
+                    let named = text.to_ascii_lowercase().contains("x-ragon-peer: ");
+                    (200, json!({ "client": "Codex", "machine": if named { "peer-named" } else { "" }, "requested_at": 1, "expires_in": 60 }))
                 } else if first.starts_with("POST /oauth/device/approve") && bearer_ok {
-                    (200, json!({ "approved": body.contains("ABCD1234") }))
+                    if body.contains("\"deny\"") {
+                        (200, json!({ "approved": false, "denied": true }))
+                    } else {
+                        (200, json!({ "approved": body.contains("ABCD1234") }))
+                    }
+                } else if first.starts_with("GET /oauth/authorize/info?") {
+                    if first.contains("client_id=forgejo-node1") && first.contains("node-alpha.local") {
+                        (200, json!({ "verified": true, "application": "Forgejo", "host": "node-alpha.local" }))
+                    } else {
+                        (200, json!({ "verified": false }))
+                    }
                 } else {
                     (401, json!({ "error": "invalid_token" }))
                 };
@@ -129,7 +147,7 @@ async fn server_without_account(tag: &str) -> (Arc<Server>, Scratch) {
 }
 
 fn req(method: &str, uri: &str) -> axum::http::request::Builder {
-    Request::builder().method(method).uri(uri).header(header::HOST, HOST).header(header::ORIGIN, format!("http://{HOST}"))
+    Request::builder().extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)))).method(method).uri(uri).header(header::HOST, HOST).header(header::ORIGIN, format!("http://{HOST}"))
 }
 
 async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, String) {
@@ -170,6 +188,19 @@ async fn a_create_the_node_refuses_comes_back_as_its_plain_sentence() {
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error_description"], FIRST_ELSEWHERE);
     let (_, script) = call(&server, req("GET", "/signin.js").body(Body::empty()).unwrap()).await;
     assert!(script.contains("say(r.body.error_description"), "the page shows the node's sentence as it is");
+}
+
+#[tokio::test]
+async fn a_sign_in_with_no_accounts_service_says_why_in_the_relays_shape() {
+    let (_, dir) = server_for("down").await;
+    // Nothing listens on the discard port.
+    let config = Config { accounts_addr: "127.0.0.1:9".to_string(), ..Config::for_test(&dir.0, dir.0.join("home"), 3100) };
+    let server = Server::new(config).unwrap();
+    let (status, body) = call(&server, post_json("/api/auth/login", None, json!({ "username": "ann", "password": "pw" }))).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    let error = serde_json::from_str::<Value>(&body).unwrap()["error"].clone();
+    assert_eq!(error["code"], "accounts_unavailable");
+    assert_eq!(error["reason"], "unreachable");
 }
 
 #[tokio::test]
@@ -231,8 +262,13 @@ async fn the_session_is_handed_to_the_app_server_and_refreshed_for_it() {
     let answer = server.login.refresh_answer(json!(41)).await;
     assert_eq!(answer["id"], 41);
     assert_eq!(answer["result"]["accessToken"], "at2");
-    // A second request uses the rotated refresh token, which the stand-in no longer knows.
+    // A second request uses the rotated refresh token the first answer brought.
     let answer = server.login.refresh_answer(json!(42)).await;
+    assert_eq!(answer["result"]["accessToken"], "at3", "{answer}");
+    let answer = server.login.refresh_answer(json!(43)).await;
+    assert_eq!(answer["result"]["accessToken"], "at4", "{answer}");
+    // The successor of that one is rt4, which the stand-in does not know.
+    let answer = server.login.refresh_answer(json!(44)).await;
     assert!(answer["error"].is_object(), "{answer}");
     // Logout forgets the session; a later refresh has nothing to refresh.
     let (status, _) = call(&server, req("DELETE", "/api/auth/session").header(header::AUTHORIZATION, "Bearer at1").body(Body::empty()).unwrap()).await;
@@ -419,23 +455,32 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
         ("GET", "/api/chat/settings"),
         ("GET", "/api/night/status"),
         ("GET", "/api/automations"),
+        ("POST", "/api/automations"),
         ("GET", "/api/automations/reports"),
         ("PATCH", "/api/automations/daily"),
+        ("DELETE", "/api/automations/daily"),
         ("POST", "/api/automations/daily/run"),
     ] {
-        let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
+        let mut builder = req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1");
+        if method != "GET" {
+            builder = builder.header(header::ORIGIN, "http://127.0.0.1:3100");
+        }
+        let (status, _) = call(&server, builder.body(Body::empty()).unwrap()).await;
         assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {path} with the binding key");
         for other in ["Bearer at1", "Bearer sk-ragon-own"] {
-            let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, other).body(Body::empty()).unwrap()).await;
+            let mut builder = req(method, path).header(header::AUTHORIZATION, other);
+            if method != "GET" {
+                builder = builder.header(header::ORIGIN, "http://127.0.0.1:3100");
+            }
+            let (status, _) = call(&server, builder.body(Body::empty()).unwrap()).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} with {other}");
         }
     }
     let overlong_path = format!("/api/automations/{}", "a".repeat(129));
     for (method, path) in [
-        ("POST", "/api/automations"),
-        ("DELETE", "/api/automations/daily"),
         ("GET", "/api/automations/runs"),
         ("POST", "/api/automations/runs/run-1/read"),
+        ("POST", "/api/automations/runs/run-1/apply"),
         ("DELETE", "/api/automations/reports"),
         ("PATCH", "/api/automations/reports"),
         ("POST", "/api/automations/reports"),
@@ -450,7 +495,11 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
         ("POST", "/api/automations/daily//run"),
         ("PATCH", overlong_path.as_str()),
     ] {
-        let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
+        let mut builder = req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1");
+        if method != "GET" {
+            builder = builder.header(header::ORIGIN, "http://127.0.0.1:3100");
+        }
+        let (status, _) = call(&server, builder.body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} stays closed to a binding key");
     }
     // The binding key still opens the voice upload, as the JWT does.
@@ -529,12 +578,7 @@ async fn a_home_with_no_account_takes_the_first_sign_in_from_this_machine_only()
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(server.served_account(), None);
     // From this machine's own session (`ragon web open`), the first sign-in names the account.
-    let code = ragon_web_server::auth::issue_login_code(&server.config.state_dir).unwrap();
-    let response = server::router(server.clone())
-        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let cookie = format!("{}={}", ragon_web_server::auth::SESSION_COOKIE, server.mint_internal_session());
     let request = req("POST", "/api/auth/session")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, "Bearer at1")
@@ -559,21 +603,17 @@ fn pair_form(code: &str, name: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn a_signal_bridge_does_not_pair_as_a_device_on_a_home_with_an_account() {
-    let (server, _dir) = server_for("pairbridge").await;
-    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    for name in ["signal-bridge", "signal-work"] {
-        let (status, body) = call(&server, pair_form(&code, name)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {body}");
-        assert_eq!(body, ragon_web_server::server::BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
+    // Stale under web sign-in ruling A1 (no pairing of any kind): `POST /pair` is gone, so neither a
+    // bridge nor a browser pairs with a valid code, on a home with an account or without one.
+    for (server, _dir) in [server_for("pairbridge").await, server_without_account("pairbridge-off").await] {
+        let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
+        for name in ["signal-bridge", "signal-work", "phone"] {
+            let response = server::router(server.clone()).oneshot(pair_form(&code, name)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
+            assert!(response.headers().get(header::SET_COOKIE).is_none(), "{name}: no cookie");
+        }
+        assert!(ragon_web_server::auth::load_devices(&server.config.state_dir).is_empty(), "no device paired");
     }
-    // The code was not used up: a browser still pairs with it.
-    let (status, _) = call(&server, pair_form(&code, "phone")).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    // A home with no account (accounts off) pairs a bridge as before.
-    let (server, _dir) = server_without_account("pairbridge-off").await;
-    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let (status, _) = call(&server, pair_form(&code, "signal-bridge")).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
 #[test]
@@ -617,4 +657,347 @@ async fn a_bound_bridge_keeps_its_conversation_in_the_account_s_home() {
     }
     let (status, _) = call(&server, post_json("/api/bridge/conversation", Some("sk-ragon-bk1"), json!([1, 2]))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "only an object");
+}
+
+#[tokio::test]
+async fn signin_script_and_v1_access_routes_sign_in_refresh_attach_and_approve_device() {
+    let (server, _dir) = server_for("v1-access").await;
+    let (_, script) = call(&server, req("GET", "/signin.js").body(Body::empty()).unwrap()).await;
+    assert!(script.contains("/api/admin/v1/access"), "signin.js uses /api/admin/v1/access");
+    assert!(!script.contains("/api/auth/"), "signin.js must not call legacy /api/auth/*");
+
+    let (st_create, body_create) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/logins",
+            None,
+            json!({ "username": "ann", "password": "pw", "create": true }),
+        ),
+    )
+    .await;
+    assert_eq!(st_create, StatusCode::FORBIDDEN, "{body_create}");
+    let create_json: Value = serde_json::from_str(&body_create).unwrap();
+    assert_eq!(create_json["error_description"], FIRST_ELSEWHERE);
+    assert_eq!(create_json["error"]["message"], FIRST_ELSEWHERE);
+
+    let (st_login, body_login) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/logins",
+            None,
+            json!({ "username": "ann", "password": "pw" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_login, StatusCode::OK, "{body_login}");
+    let creds: Value = serde_json::from_str(&body_login).unwrap();
+    assert_eq!(creds["access_token"], "at1");
+    assert_eq!(creds["refresh_token"], "rt1");
+    assert_eq!(creds["token_type"], "Bearer");
+
+    let (st_ref, body_ref) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/refresh",
+            None,
+            json!({ "refresh_token": "rt1" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_ref, StatusCode::OK, "{body_ref}");
+    assert_eq!(serde_json::from_str::<Value>(&body_ref).unwrap()["access_token"], "at2");
+
+    let (st_sess, body_sess) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/session",
+            Some("at1"),
+            json!({ "refresh_token": "rt1" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_sess, StatusCode::OK, "{body_sess}");
+    assert_eq!(serde_json::from_str::<Value>(&body_sess).unwrap()["state"], "attached");
+
+    let (st_dev, body_dev) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/device-approvals",
+            Some("at1"),
+            json!({ "user_code": "ABCD1234" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_dev, StatusCode::OK, "{body_dev}");
+    assert_eq!(serde_json::from_str::<Value>(&body_dev).unwrap()["state"], "approved");
+
+    // The page's Deny posts the same route with a decision; it is passed on, not rejected.
+    let (st_deny, body_deny) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/device-approvals",
+            Some("at1"),
+            json!({ "user_code": "ABCD1234", "decision": "deny" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_deny, StatusCode::OK, "{body_deny}");
+    let denied: Value = serde_json::from_str(&body_deny).unwrap();
+    assert_eq!((denied["state"].as_str(), denied["approved"].as_bool()), (Some("denied"), Some(false)));
+    let (st_check, body_check) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/device-approvals",
+            Some("at1"),
+            json!({ "user_code": "ABCD1234", "decision": "check" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_check, StatusCode::OK, "{body_check}");
+    let checked: Value = serde_json::from_str(&body_check).unwrap();
+    assert_eq!((checked["state"].as_str(), checked["client"].as_str(), checked["machine"].as_str()), (Some("checked"), Some("Codex"), Some("peer-named")));
+    let (st_bad, _) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/device-approvals",
+            Some("at1"),
+            json!({ "user_code": "ABCD1234", "decision": "maybe" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+
+    let del_req = req("DELETE", "/api/admin/v1/access/session")
+        .header(header::AUTHORIZATION, "Bearer at1")
+        .body(Body::empty())
+        .unwrap();
+    let (st_out, body_out) = call(&server, del_req).await;
+    assert_eq!(st_out, StatusCode::OK, "{body_out}");
+    assert_eq!(serde_json::from_str::<Value>(&body_out).unwrap()["state"], "signed_out");
+}
+
+#[tokio::test]
+async fn a_browser_refresh_with_a_token_the_app_server_replaced_gets_the_successor() {
+    let (server, _dir) = server_for("browser-after-app-server").await;
+    let (status, _) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    // The app-server's refresh rotates rt1 to rt2; the browser still holds rt1.
+    assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at2");
+    let (status, body) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("rt3"), "the browser is brought to the current token: {body}");
+}
+
+async fn handed_over_and_refreshed_twice(tag: &str) -> Arc<Server> {
+    let (server, dir) = server_for(tag).await;
+    std::mem::forget(dir);
+    let (status, _) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at2");
+    assert_eq!(server.login.refresh_answer(json!(2)).await["result"]["accessToken"], "at3");
+    server
+}
+
+#[tokio::test]
+async fn a_browser_that_missed_two_app_server_refreshes_is_brought_to_the_current_token() {
+    let server = handed_over_and_refreshed_twice("browser-after-two").await;
+    let (status, body) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("rt4"), "{body}");
+}
+
+#[tokio::test]
+async fn the_v1_refresh_routes_bring_the_browser_to_the_current_token_too() {
+    let server = handed_over_and_refreshed_twice("v1-after-two").await;
+    let (status, body) = call(&server, post_json("/api/admin/v1/access/refresh", None, json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("rt4"), "{body}");
+}
+
+#[tokio::test]
+async fn a_token_the_browser_no_longer_holds_is_never_replaced_by_the_sessions() {
+    let server = handed_over_and_refreshed_twice("stolen-old").await;
+    // Not the token the browser holds (rt1): the accounts service sees it as it is.
+    let (status, _) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt0" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // The browser refreshes: rt1 is answered with rt4 and is the held token no longer.
+    let (status, _) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.login.current_refresh("rt1"), "rt1", "a replay of the replaced token goes through unchanged");
+    assert_eq!(server.login.current_refresh("rt4"), "rt4");
+}
+
+#[tokio::test]
+async fn signin_routes_have_task_headings_session_gate_and_verified_authorize_info() {
+    // Unpaired ragon web with NO served account: omits data-app-session="1" on /signin and /device.
+    let (unpaired, _unpaired_dir) = server_without_account("task-headings-unpaired").await;
+    for (path, heading) in [("/signin", "Sign in"), ("/device", "Approve a device")] {
+        let (status, body) = call(&unpaired, req("GET", path).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(&format!(">{heading}</h1>")), "{body}");
+        assert!(!body.contains("data-app-session=\"1\""), "no cookie and no served account must omit flag on {path}: {body}");
+    }
+
+    // Home WITH a served account, even with NO browser cookie: carries data-app-session="1" so sign-in hands tokens to the app-server.
+    let (served, _served_dir) = server_for("task-headings-served").await;
+    let (status, body) = call(&served, req("GET", "/signin").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(">Sign in</h1>") && body.contains("data-app-session=\"1\""), "{body}");
+
+    // Paired/owner cookie without served account also carries data-app-session="1".
+    let cookie = format!("{}={}", ragon_web_server::auth::SESSION_COOKIE, unpaired.mint_internal_session());
+
+    let (status, body) = call(&unpaired, req("GET", "/signin").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(">Sign in</h1>") && body.contains("data-app-session=\"1\""), "{body}");
+
+    let (status, body) = call(&served, req("GET", "/device").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(">Approve a device</h1>") && body.contains("data-app-session=\"1\""), "{body}");
+
+    // Unverified /oauth/authorize fails closed: task heading, no data-authorize-app, never echoes untrusted client_id.
+    let (status, body) = call(
+        &served,
+        req("GET", "/oauth/authorize?client_id=UntrustedApp&redirect_uri=https://evil.invalid/cb")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(">Allow an application</h1>"), "{body}");
+    assert!(!body.contains("data-authorize-app=") && !body.contains("UntrustedApp"), "{body}");
+
+    // Verified registered Forgejo client injects server-verified data-authorize-app and data-authorize-host.
+    let (status, body) = call(
+        &served,
+        req("GET", "/oauth/authorize?client_id=forgejo-node1&redirect_uri=https://node-alpha.local:3100/forge/cb")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("data-authorize-app=\"Forgejo\"") && body.contains("data-authorize-host=\"node-alpha.local\""), "{body}");
+
+    // Stale under ruling A1: /pair is no page any more (the locked page answers it, no pairing form).
+    let (status, pair_body) = call(&served, req("GET", "/pair").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(!pair_body.contains(">Pair this device</h1>"), "{pair_body}");
+
+    // Stale: an old `ragon web open` link (no `bridge=1`) now lands on the sign-in page (A2).
+    let response = server::router(served.clone()).oneshot(req("GET", "/login?code=used").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    // A phone bridge's used link: task heading "Link expired", single-use copy, and the way back
+    // is the sign-in page, never the retired pairing page.
+    let (status, expired_body) = call(&served, req("GET", "/login?code=used&bridge=1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(expired_body.contains(">Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/\""), "{expired_body}");
+    assert!(!expired_body.contains("href=\"/pair\"") && !expired_body.contains("Pair this device"), "{expired_body}");
+}
+
+#[tokio::test]
+async fn the_device_and_authorize_routes_say_why_when_the_accounts_service_is_down() {
+    let (_, dir) = server_for("down-v1").await;
+    let config = Config { accounts_addr: "127.0.0.1:9".to_string(), ..Config::for_test(&dir.0, dir.0.join("home"), 3100) };
+    let server = Server::new(config).unwrap();
+    for (uri, body) in [
+        ("/api/admin/v1/access/device-approvals", json!({ "user_code": "ABCD1234" })),
+        ("/api/admin/v1/access/authorizations", json!({ "client_id": "c", "redirect_uri": "http://127.0.0.1:1/cb" })),
+    ] {
+        let (status, text) = call(&server, post_json(uri, Some("at1"), body)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{uri}: {text}");
+        let error = serde_json::from_str::<Value>(&text).unwrap()["error"].clone();
+        assert_eq!(error["code"], "accounts_unavailable", "{uri}: {text}");
+        assert_eq!(error["reason"], "unreachable", "{uri}: {text}");
+    }
+}
+
+async fn machine_cookie(server: &Arc<Server>) -> String {
+    format!("{}={}", ragon_web_server::auth::SESSION_COOKIE, server.mint_internal_session())
+}
+
+#[tokio::test]
+async fn no_route_hands_a_browser_the_account_session_the_server_holds() {
+    let (server, _dir) = server_for("no-browser-session").await;
+    let cookie = machine_cookie(&server).await;
+    let (status, _) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(server.login.has_session());
+    let request = req("GET", "/api/auth/browser-session").header(header::COOKIE, &cookie).header("sec-fetch-site", "same-origin");
+    let (status, body) = call(&server, request.body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(!body.contains("access_token") && !body.contains("no_account_session"), "{body}");
+}
+
+#[tokio::test]
+async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
+    use axum::extract::Form;
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    use std::collections::HashMap;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use ragon_web_server::auth;
+
+    let password = auth::random_hex(16);
+    let ticket = auth::random_hex(22)[..43].to_owned();
+    let access = auth::random_hex(24);
+    let refresh = auth::random_hex(24);
+    let live = Arc::new(AtomicBool::new(true));
+    let local_accounts = axum::Router::new()
+        .route("/oauth/token", post({
+            let password = password.clone();
+            let ticket = ticket.clone();
+            move |Form(fields): Form<HashMap<String, String>>| async move {
+                assert!(fields.get("password") == Some(&password));
+                assert_eq!(fields["browser_home"], "7");
+                json!({"access_token": access, "refresh_token": refresh, "browser_cookie": ticket}).to_string()
+            }
+        }))
+        .route("/oauth/browser/session", post({
+            let authorization = format!("Bearer {ticket}");
+            let live = live.clone();
+            move |headers: HeaderMap| async move {
+                if headers[header::AUTHORIZATION] == authorization && live.load(Ordering::SeqCst) {
+                    (StatusCode::OK, json!({"user_id":"7"}).to_string())
+                } else {
+                    (StatusCode::UNAUTHORIZED, Value::Null.to_string())
+                }
+            }
+        }));
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(socket, local_accounts).await.unwrap() });
+    let (_, scratch) = server_for("remembered").await;
+    let config = Config { accounts_addr: addr.to_string(), ..Config::for_test(&scratch.0, scratch.0.join("home"), 3100) };
+    let server = Server::new(config).unwrap();
+    let app = server::router(server.clone());
+    let peer = |ip| axum::extract::ConnectInfo(SocketAddr::from((ip, 12345)));
+    let endpoint = "/api/admin/v1/access/logins";
+    let login = |ip| req("POST", endpoint).extension(peer(ip)).header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"username": "member", "password": password, "remember_device": true}).to_string())).unwrap();
+    // Ruling B1: password sign-in is offered and allowed wherever the page is reachable, a public
+    // address included (stale: it was refused there); no page offers pairing any more (ruling A1).
+    let public = Ipv4Addr::new(203, 0, 113, 9);
+    assert_eq!(app.clone().oneshot(login(public)).await.unwrap().status(), StatusCode::OK);
+    for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(192,168,1,2), Ipv4Addr::new(100,64,1,2), public] {
+        let request = req("GET", "/").extension(peer(ip)).body(Body::empty()).unwrap();
+        let (_, html) = call(&server, request).await;
+        assert!(html.contains("autocomplete=\"current-password\""), "{ip}: {html}");
+        assert!(!html.contains("ragon web pair") && !html.contains("href=\"/pair\""), "{ip}: {html}");
+    }
+    let response = app.clone().oneshot(login(Ipv4Addr::LOCALHOST)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let set = response.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Max-Age="));
+    let body = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains(&ticket));
+    let cookie = set.split(';').next().unwrap();
+    let read = |credential: &str| req("GET", "/healthz").header(header::COOKIE, credential).body(Body::empty()).unwrap();
+    assert_eq!(call(&server, read(cookie)).await.0, StatusCode::OK);
+    let (_, paired) = auth::add_device(&server.config.state_dir, "paired").unwrap();
+    live.store(false, Ordering::SeqCst);
+    assert_eq!(call(&server, read(cookie)).await.0, StatusCode::UNAUTHORIZED);
+    // A browser paired before sign-in replaced pairing is no credential (stale: it opened the home).
+    assert_eq!(call(&server, read(&format!("{}={paired}", auth::DEVICE_COOKIE))).await.0, StatusCode::UNAUTHORIZED);
+    task.abort();
 }

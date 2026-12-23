@@ -10,7 +10,8 @@ Skills from other agents are links, a preflight and a budget, with no Codex patc
 At every start the launcher plans which skills are offered and:
 
 1. rebuilds `~/.ragon/skills/from-<agent>/<name>` links to the skills in `~/.claude/skills`, `~/.gemini/skills`, `~/.openclaw/skills` and `~/.hermes/skills`;
-2. writes `[[skills.config]]` entries in `config.toml` for skills Codex finds by itself that must not be offered.
+2. writes Ragon's own desk skills (`doc`, `spreadsheet`, `slides`, `pdf`; `ragon-rs/skills/builtin/`, compiled in) to `~/.ragon/builtin-skills/` and links them as `from-ragon`, last among the linked sources and before the bundled ones, so an installed or linked skill of the same name shadows them; `ragon skill disable doc` switches one off, and `ragon skill list` marks skills of different names that name the same `.docx`/`.xlsx`/`.csv`/`.tsv`/`.pptx`/`.pdf` types (`[overlaps docx on .docx]`);
+3. writes `[[skills.config]]` entries in `config.toml` for skills Codex finds by itself that must not be offered.
 
 ## Found the hard way
 

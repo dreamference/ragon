@@ -1,0 +1,1 @@
+restrict,port-forwarding,permitlisten="127.0.0.1:8443",permitlisten="127.0.0.1:8444",permitlisten="127.0.0.1:8480",command="/usr/sbin/nologin" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGolden0000000000000000000000000000000000000

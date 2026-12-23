@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, received, writeStandIn } from "./stand-in";
@@ -18,12 +18,14 @@ const out = process.env.RAGON_LOOK_DIR;
 test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
-async function open() {
+/** `folderless`: names of projects the account already has with no folder (made before the dialog gave each one a folder of its own). */
+async function open(folderless: string[] = []) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-uimatch-"));
   const codexHome = path.join(home, ".ragon");
   const askRoot = path.join(codexHome, "ask");
   const { fetcher, website } = projectFolders(home);
   for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
+  if (folderless.length) fs.writeFileSync(path.join(home, "projects.json"), JSON.stringify(folderless.map((name, index) => ({ id: `proj-${index + 1}`, name, roots: [], metadata: {}, position: index, createdAt: 0, updatedAt: 0, recencyAt: null }))));
   const ragon = writeStandIn(home, askRoot);
   const app = await launch({ args: [main], env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
   const page = await app.firstWindow();
@@ -36,15 +38,6 @@ async function open() {
     await page.screenshot({ path: path.join(out, name) });
   };
   return { app, page, home, shoot, close: () => closeApp(app) };
-}
-
-/** A project with a name and no folder, made through the sidebar's New project dialog. */
-async function newProject(page: Page, name: string) {
-  await page.getByRole("button", { name: "New project" }).first().click();
-  const dialog = page.getByRole("dialog", { name: "New project" });
-  await dialog.getByRole("textbox", { name: "Project name" }).fill(name);
-  await dialog.getByRole("button", { name: "Create project" }).click();
-  await expect(page.locator(".server-project h2", { hasText: name })).toBeVisible();
 }
 
 test("R1, R8: Work with nothing selected shows the composer under a heading; the mic comes before Send, which is last", async () => {
@@ -67,11 +60,9 @@ test("R1, R8: Work with nothing selected shows the composer under a heading; the
 });
 
 test("R2, R3, R4: a project with no folder keeps the composer and offers Add folder; Choose project searches and switches; no path field", async () => {
-  const { page, shoot, close } = await open();
+  const { page, shoot, close } = await open(["fetcher", "website"]);
   try {
     await mode(page, "Work");
-    await newProject(page, "fetcher");
-    await newProject(page, "website");
     await expect(page.getByRole("textbox", { name: "Project folder" })).toHaveCount(0);
     await page.locator(".server-project h2", { hasText: "fetcher" }).click();
     await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
@@ -104,11 +95,56 @@ test("R2, R3, R4: a project with no folder keeps the composer and offers Add fol
   }
 });
 
+test("R2: Add folder gives a project with no folder its own, and with no project asks which folder; a folder's row offers no project of it", async () => {
+  const { app, page, home, close } = await open(["fetcher"]);
+  try {
+    const box = page.getByRole("textbox", { name: "Message" });
+    const addFolder = page.locator(".start-note").getByRole("button", { name: "Add folder" });
+    // In Ask with no project: a new project, which brings its folder.
+    await box.fill("fix the failing test in src/app.ts");
+    await addFolder.click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await mode(page, "Work");
+    // No project and no folder: the folder chooser, as Open Folder.
+    const { website } = projectFolders(home);
+    await app.evaluate(({ dialog }, chosen) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [chosen] })) as typeof dialog.showOpenDialog;
+    }, website);
+    await box.fill("fix the failing test in src/app.ts");
+    await addFolder.click();
+    await expect(page.locator(".project-chip")).toHaveText("website");
+    await expect(addFolder).toHaveCount(0);
+    // A project only ever gets its own folder: the folder's row offers none made of it.
+    await expect(page.getByRole("button", { name: "Make a project of this folder" })).toHaveCount(0);
+
+    // The project with no folder: Ragon makes one for it, and the next task starts there.
+    const header = page.locator(".server-project h2", { hasText: "fetcher" });
+    await header.click();
+    await expect(header).toContainText("no folder");
+    await box.fill("fix the failing test in src/app.ts");
+    // Clicked twice before the first answer: still one folder and one change, of the folder alone.
+    await addFolder.evaluate((button: HTMLElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(header).not.toContainText("no folder");
+    await expect(addFolder).toHaveCount(0);
+    const made = path.join(home, "ragon-projects", "local", "fetcher");
+    await expect.poll(() => received(home).filter((m) => m.method === "project/update").map((m) => m.params)).toEqual([{ projectId: "proj-1", roots: [{ path: fs.realpathSync(made) }] }]);
+    expect(fs.readdirSync(path.dirname(made))).toEqual(["fetcher"]);
+    await box.press("Enter");
+    await expect.poll(() => received(home).find((m) => m.method === "thread/start" && m.params?.projectId)?.params).toMatchObject({ projectId: "proj-1", cwd: fs.realpathSync(made) });
+  } finally {
+    await close();
+  }
+});
+
 test("R2 (Q1): the first message in a project with no folder runs as a chat with no workspace", async () => {
-  const { page, home, close } = await open();
+  const { page, home, close } = await open(["fetcher"]);
   try {
     await mode(page, "Work");
-    await newProject(page, "fetcher");
     await page.locator(".server-project h2", { hasText: "fetcher" }).click();
     await page.getByRole("textbox", { name: "Message" }).fill("hello there");
     await page.keyboard.press("Enter");

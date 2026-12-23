@@ -6,21 +6,26 @@
 //!   second Linux user on the node, whose server cannot also take 3100 (a Signal bridge of their
 //!   own answers through it, specs/DREAMFERENCE_RAGON_SIGNAL.md §18).
 //! - `status`: whether it answers, where, and how many devices are paired.
-//! - `open [--no-browser | --print-url]`: signs this machine's browser in with a one-time link;
-//!   `--print-url` prints the link alone, for the desktop app's Ask window.
-//! - `pair`: an eight-digit code for another device, for ten minutes, and in a terminal its QR
-//!   code (the Devices page, `/devices`, shows the same).
-//! - `devices`, `revoke <device>`: paired devices (browsers and sync agents), and ending one;
+//! - `open [--no-browser | --print-url]`: opens the page in this machine's browser, which then
+//!   signs in with the account's username and password; `--print-url` prints the address alone,
+//!   for the desktop app's Ask window.
+//! - `pair`: says that pairing was replaced by sign-in; with the sync hub on, an eight-digit code
+//!   for another computer's sync agent, for ten minutes.
+//! - `devices`, `revoke <device>`: paired devices (sync agents, Signal bridges, and browsers
+//!   paired before sign-in, which open nothing now), and ending one;
 //!   `devices --scope <device> watch|control` narrows a device to watching other devices' threads,
 //!   or gives it control again (specs/DREAMFERENCE_RAGON_SYNC.md §5.1).
-//! - `owner-pairing register … | remove …`: automations hop credentials for a paired fleet node.
+//! - `owner-pairing issue … | register … | remove …`: automations hop credentials for a paired
+//!   fleet node (`issue` on the member writes one, `register` on the primary stores it).
 //! - `ask [--port N] <question>`: one Ask thread through the running server, for scripts and the
 //!   egress audit (ask_client.rs).
 //!
 //! `--lan` is refused unless this machine is an advertised node (`ragon-admin node enable`), the
-//! one case in which Ragon offers anything to the network.
+//! one case in which Ragon offers anything to the network. On a Windows node the supervisor
+//! service runs `serve --lan` from the node's web home (`--node-home`, the launcher's src/web.rs),
+//! whose `node-advertise.json` says the node shares its web UI, and the server makes the node's
+//! certificate itself (node_tls.rs): a Windows node has no gate that would.
 
-use std::io::IsTerminal;
 use std::io::Read;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -35,7 +40,6 @@ use serde_json::json;
 use crate::app_server;
 use crate::app_server::Launch;
 use crate::auth;
-use crate::qr;
 use crate::server;
 use crate::server::Config;
 use crate::server::DEFAULT_PORT;
@@ -43,7 +47,7 @@ use crate::server::Server;
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <issue|register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -110,14 +114,28 @@ pub fn advertised_web(home: &Path) -> bool {
     value.get("advertise") == Some(&Value::Bool(true)) && value.get("web") != Some(&Value::Bool(false))
 }
 
-/// Why `--lan` is refused on a machine that is not an advertised node, and what to do. A Windows
-/// node has no `ragon-admin`: its installer (`install.ps1 -Role node`) writes the same file.
+/// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
+/// no `ragon-admin`: there the node's service serves the LAN (from the node's web home, at boot),
+/// so a user's own `ragon web` is sent to the node install, not to a step it cannot run; the
+/// installer (`install.ps1 -Role node`) writes the same file this reads.
 pub fn lan_refusal(windows: bool) -> &'static str {
     if windows {
-        "--lan serves the web UI to the network, which only an advertised node does: install this PC as a node (install.ps1 -Role node), or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
+        "--lan serves the web UI to the network, which on Windows only the node's service does: install the node (install.ps1 -Role node) and its service serves the web UI at boot, or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
+}
+
+/// The `ragon-admin` the "Phone on the overlay" button runs, found where the installer put it (the
+/// symlink, the venv, a macOS Application Support venv, beside the launcher). None when this is not
+/// a remote-access peer or no `ragon-admin` exists (a Windows node has none): the button is then not
+/// offered, instead of answering 502 on every click.
+pub fn phone_admin_for(home: &Path, launcher: &Path, remote_peer: bool) -> Option<PathBuf> {
+    if !remote_peer || cfg!(windows) {
+        return None;
+    }
+    let admin = crate::admin::runtime::resolve_admin_executable(home, launcher);
+    admin.is_file().then_some(admin)
 }
 
 /// This node's name in the remote-access overlay (`~/.config/dreamference/remote/remote.json`,
@@ -125,7 +143,20 @@ pub fn lan_refusal(windows: bool) -> &'static str {
 /// opens `http://<that name>:3100/` (REMOTE_ACCESS §4.3). Only a name of the node's own shape
 /// (`ragon-<id>.<domain>`, letters, digits, dots and hyphens) is taken.
 pub fn overlay_name(home: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(home.join(".config/dreamference/remote/remote.json")).ok()?;
+    let node_dir = if cfg!(windows) {
+        crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR)).or_else(|| {
+            crate::node_sidecars::node_dir_from(std::env::var_os("ProgramData")).map(|dir| PathBuf::from(dir).join("Ragon"))
+        })
+    } else {
+        None
+    };
+    overlay_name_in(home, cfg!(windows), node_dir.as_deref())
+}
+
+/// [`overlay_name`] with the platform and the node's data folder given (for the tests): on Windows
+/// both `remote.json` and `node-id` are in `node_dir`, elsewhere under `home`.
+pub fn overlay_name_in(home: &Path, windows: bool, node_dir: Option<&Path>) -> Option<String> {
+    let text = std::fs::read_to_string(remote_record(home, windows, node_dir)).ok()?;
     let value = serde_json::from_str::<Value>(&text).ok()?;
     if value.get("node_peer") != Some(&Value::Bool(true)) {
         return None;
@@ -133,16 +164,60 @@ pub fn overlay_name(home: &Path) -> Option<String> {
     let name = value.get("overlay_name")?.as_str()?.trim().to_ascii_lowercase();
     let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     // A peer enrolled under an earlier prefix keeps its name: the label still ends with this node's id.
-    let own = name.starts_with("ragon-") || carries_node_id(&name, home);
+    let own = name.starts_with("ragon-") || carries_node_id(&name, &node_id_file(home, windows, node_dir));
     (plain && own && name.contains('.')).then_some(name)
 }
 
+/// Where this node's id is: `<node dir>\node-id` on Windows, `~/.config/dreamference/node-id` elsewhere.
+fn node_id_file(home: &Path, windows: bool, node_dir: Option<&Path>) -> PathBuf {
+    match (windows, node_dir) {
+        (true, Some(dir)) => dir.join("node-id"),
+        _ => home.join(".config/dreamference/node-id"),
+    }
+}
+
+/// Where `remote.json` is: the same path `ragon_remote_node::paths::RemoteDirs` writes it to
+/// (Windows: the node's data folder, `ProgramData\Ragon\netbird`; elsewhere under `home`).
+pub fn remote_record(home: &Path, windows: bool, node_dir: Option<&Path>) -> PathBuf {
+    use ragon_remote_node::paths::RemoteDirs;
+    match (windows, node_dir) {
+        (true, Some(dir)) => RemoteDirs::windows(dir).record(),
+        _ => RemoteDirs::unix(home).record(),
+    }
+}
+
 /// Whether the overlay name's first label ends with `-<this node's id>`.
-fn carries_node_id(name: &str, home: &Path) -> bool {
-    let Ok(id) = std::fs::read_to_string(home.join(".config/dreamference/node-id")) else { return false };
+fn carries_node_id(name: &str, id_file: &Path) -> bool {
+    let Ok(id) = std::fs::read_to_string(id_file) else { return false };
     let id = id.trim().to_ascii_lowercase();
     let label = name.split('.').next().unwrap_or("");
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && label.ends_with(&format!("-{id}"))
+}
+
+/// The node's name as one DNS label: the computer's name, lower case, letters, digits and hyphens
+/// only (`ragon-node` when nothing is left). A Windows node advertises itself under it
+/// (`supervisor_windows::mdns_host_name`), its certificate covers it (node_tls.rs) and its server
+/// answers to it, so the three can never differ.
+pub fn host_label(computer_name: &str) -> String {
+    let name: String = computer_name
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let name = name.trim_matches('-');
+    if name.is_empty() { "ragon-node".to_string() } else { name.to_string() }
+}
+
+/// This node's label: the advertisement's host name (rel11/w-shared's `mdns_host_name` of
+/// `ragon_supervisor::host::host_name()`: on Windows the DNS host name, up to 63 characters, rather
+/// than the NetBIOS `COMPUTERNAME` cut to 15), so the certificate's names, the Host check and the
+/// mDNS record agree.
+pub fn node_label() -> String {
+    #[cfg(windows)]
+    let name = ragon_supervisor::host::host_name();
+    #[cfg(not(windows))]
+    let name = std::fs::read_to_string("/etc/hostname").ok();
+    host_label(&name.unwrap_or_default())
 }
 
 /// This machine's addresses and names on the network: what a device on the LAN may put in `Host`.
@@ -169,13 +244,27 @@ pub fn lan_names() -> Vec<String> {
     }
     #[cfg(windows)]
     names.extend(windows_lan_address());
+    // The label the node advertises and its certificate covers, not the raw NetBIOS name.
     #[cfg(windows)]
-    let hostname = std::env::var("COMPUTERNAME");
-    #[cfg(not(windows))]
-    let hostname = std::fs::read_to_string("/etc/hostname");
-    if let Ok(host) = hostname {
-        let host = host.trim().to_ascii_lowercase();
+    {
+        let host = node_label().to_ascii_lowercase();
         if !host.is_empty() {
+            names.push(format!("{host}.local"));
+            names.push(host);
+        }
+    }
+    // Elsewhere: `/etc/hostname` when it holds a clean label, else the kernel's host name.
+    #[cfg(not(windows))]
+    for candidate in unix_host_candidates() {
+        if let Some(host) = clean_local_host_label(&candidate) {
+            names.push(format!("{host}.local"));
+            names.push(host);
+        }
+    }
+    // macOS has no /etc/hostname: its names come from the system, as the one label Bonjour serves.
+    #[cfg(target_os = "macos")]
+    for candidate in macos_host_candidates() {
+        if let Some(host) = clean_local_host_label(&candidate) {
             names.push(format!("{host}.local"));
             names.push(host);
         }
@@ -183,6 +272,109 @@ pub fn lan_names() -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// This machine's IPv6 addresses a device on the LAN may reach it by: what `ragon sync` puts in
+/// `Host` and `Origin` as `[addr]:port` when its node resolved to IPv6. Kept out of `lan_names()`,
+/// which the pages show and sort as names to type; the server's Host check adds these.
+pub fn lan_ipv6_names() -> Vec<String> {
+    let mut names = Vec::new();
+    #[cfg(unix)]
+    unsafe {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut list) == 0 {
+            let mut entry = list;
+            while !entry.is_null() {
+                let address = (*entry).ifa_addr;
+                if !address.is_null() && i32::from((*address).sa_family) == libc::AF_INET6 {
+                    let v6 = &*(address as *const libc::sockaddr_in6);
+                    if let Some(name) = lan_ipv6(std::net::Ipv6Addr::from(v6.sin6_addr.s6_addr)) {
+                        names.push(name);
+                    }
+                }
+                entry = (*entry).ifa_next;
+            }
+            libc::freeifaddrs(list);
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// An IPv6 interface address as a Host name (lower-case, no zone), or None for loopback,
+/// unspecified and multicast.
+fn lan_ipv6(ip: std::net::Ipv6Addr) -> Option<String> {
+    (!ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast()).then(|| ip.to_string())
+}
+
+/// A machine's host name as one LAN label: a trailing `.` and `.local` are cut; an empty, loopback,
+/// numeric, IP, spaced or multi-label name gives nothing.
+#[cfg(any(not(windows), test))]
+fn clean_local_host_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let without_dot = trimmed.strip_suffix('.').unwrap_or(&trimmed);
+    let label = without_dot.strip_suffix(".local").unwrap_or(without_dot);
+    if label.is_empty()
+        || label.len() > 63
+        || label.starts_with('-')
+        || label.ends_with('-')
+        || !label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || !label.bytes().any(|b| b.is_ascii_lowercase())
+    {
+        return None;
+    }
+    if matches!(label, "localhost" | "localhost6" | "ip6-localhost" | "ip6-loopback" | "broadcasthost" | "invalid") {
+        return None;
+    }
+    Some(label.to_string())
+}
+
+/// `/etc/hostname` when it holds a clean label, else `gethostname`.
+#[cfg(not(windows))]
+fn unix_host_candidates() -> Vec<String> {
+    if let Ok(etc_host) = std::fs::read_to_string("/etc/hostname")
+        && clean_local_host_label(&etc_host).is_some()
+    {
+        return vec![etc_host];
+    }
+    posix_hostname().into_iter().collect()
+}
+
+#[cfg(unix)]
+fn posix_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0)?;
+    std::str::from_utf8(&buf[..end]).ok().map(str::to_owned)
+}
+
+/// `gethostname` and the Bonjour name (`scutil --get LocalHostName`), which may differ.
+#[cfg(target_os = "macos")]
+fn macos_host_candidates() -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut buffer = [0u8; 256];
+    let status = unsafe { libc::gethostname(buffer.as_mut_ptr().cast::<libc::c_char>(), buffer.len()) };
+    if status == 0
+        && let Some(end) = buffer.iter().position(|&byte| byte == 0)
+        && let Ok(host) = std::str::from_utf8(&buffer[..end])
+    {
+        candidates.push(host.to_string());
+    }
+    let scutil = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "LocalHostName"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    if let Ok(output) = scutil
+        && output.status.success()
+        && let Ok(host) = String::from_utf8(output.stdout)
+    {
+        candidates.push(host);
+    }
+    candidates
 }
 
 /// The address Windows routes LAN traffic from: a UDP socket "connected" to the mDNS group, which
@@ -493,7 +685,8 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn unexpected_argument(args: &[String]) -> Option<String> {
     let (command, rest) = args.split_first()?;
     let (switches, valued): (&[&str], &[&str]) = match command.as_str() {
-        "serve" | "start" => (&["--lan"], &["--port"]),
+        "serve" => (&["--lan"], &["--port", "--accounts-port"]),
+        "start" => (&["--lan"], &["--port"]),
         "open" => (&["--no-browser", "--print-url"], &[]),
         "stop" | "status" | "pair" => (&[], &[]),
         "revoke" => return (rest.len() != 1 || rest[0].starts_with('-')).then(|| "Usage: ragon web revoke <device id or name>".to_string()),
@@ -517,9 +710,11 @@ fn unexpected_argument(args: &[String]) -> Option<String> {
 }
 
 fn owner_pairing_command(args: &[&str], environment: &Environment) -> i32 {
-    const USAGE: &str = "Usage: ragon web owner-pairing register <owner> <node-id> <https-url> <device-cookie-file> <ca-pem-file> [account-id]\n       ragon web owner-pairing remove <owner>\nThe 0600 cookie file contains a dedicated member credential as ragon_device=<value>.";
+    const USAGE: &str = "Usage: ragon web owner-pairing issue <name> <device-cookie-file>\n       ragon web owner-pairing register <owner> <node-id> <https-url> <device-cookie-file> <ca-pem-file> [account-id]\n       ragon web owner-pairing remove <owner>\nThe 0600 cookie file contains a dedicated member credential as ragon_device=<value>.";
     let state = environment.state_dir();
     let result = match args {
+        // On the member: a hop credential for the primary, written to a new 0600 file, never shown.
+        ["issue", name, cookie_file] => return issue_owner_hop(&state, name, Path::new(cookie_file)),
         ["register", owner, node_id, url, cookie_file, ca_file, account_id @ ..]
             if account_id.len() <= 1 =>
         {
@@ -556,6 +751,45 @@ fn owner_pairing_command(args: &[&str], environment: &Environment) -> i32 {
     0
 }
 
+/// `ragon web owner-pairing issue <name> <file>` on a member: a [`auth::DeviceKind::Node`]
+/// credential that opens this node's `/api/automations` and nothing else, written as
+/// `ragon_device=<token>` to a file that must not exist yet (mode 0600), for the primary's
+/// `owner-pairing register`. The token is never printed; `ragon web revoke <name>` ends it.
+fn issue_owner_hop(state: &Path, name: &str, cookie_file: &Path) -> i32 {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(cookie_file) {
+        Ok(file) => file,
+        Err(err) => {
+            eprintln!("Could not create {}: {err}", cookie_file.display());
+            return 1;
+        }
+    };
+    let written = auth::add_device_of(state, name, auth::DeviceKind::Node).and_then(|(id, token)| {
+        file.write_all(format!("{}={token}\n", auth::DEVICE_COOKIE).as_bytes()).and_then(|()| file.sync_all())?;
+        Ok(id)
+    });
+    match written {
+        Ok(_) => {
+            println!(
+                "Wrote an automations hop credential for {name} to {}. Copy it to the primary and run `ragon web owner-pairing register` there; `ragon web revoke {name}` ends it.",
+                cookie_file.display()
+            );
+            0
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(cookie_file);
+            eprintln!("Could not issue the automations hop credential: {err}");
+            1
+        }
+    }
+}
+
 pub async fn run_cli(args: &[String], environment: Environment) -> i32 {
     let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
     run_cli_with_runner_gate(args, environment, gate).await
@@ -572,6 +806,13 @@ pub async fn run_cli_with_runner_gate(
     }
     let state = environment.state_dir();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // On a secondary the web UI is the primary's (primary_only.rs): opening, pairing and the status
+    // point there instead of at this node's own server, which only sends browsers on.
+    if matches!(words.first().copied(), Some("open" | "pair" | "status"))
+        && let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home)
+    {
+        return on_secondary(words[0], &primary, words.contains(&"--no-browser") || words.contains(&"--print-url"));
+    }
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
         Some("start") => start(&args[1..], &environment),
@@ -608,10 +849,225 @@ pub async fn run_cli_with_runner_gate(
     }
 }
 
+/// The accounts address `serve` binds and calls: the Linux accounts service's port, or the one the
+/// node's supervisor resolved for this sidecar (web.json's `accounts` port, `{port:accounts}`, which
+/// the node's settings may move). The forwarder, sign-in and the Account page all use this one.
+pub fn accounts_addr_arg(args: &[String]) -> Result<String, String> {
+    match flag_value(args, "--accounts-port").map(str::parse::<u16>) {
+        None => Ok(crate::web_login::ACCOUNTS_ADDR.to_string()),
+        Some(Ok(port)) if port != 0 => Ok(format!("127.0.0.1:{port}")),
+        Some(_) => Err("--accounts-port takes a port number".to_string()),
+    }
+}
+
+/// The sign-in back end of a Windows node, made ready: the pinned primary, a TLS configuration
+/// that trusts its pinned CA alone (a file that merely looks like a certificate is refused here, not
+/// later in the serving task), and the accounts port on loopback, held. Err says why sign-in with an
+/// account is off.
+pub async fn prepare_accounts_forward(
+    home: &Path,
+    codex_home: &Path,
+    accounts_addr: &str,
+) -> Result<(tokio::net::TcpListener, crate::accounts_forward::Upstream, std::sync::Arc<rustls::ClientConfig>), String> {
+    let upstream = crate::accounts_forward::upstream(home, codex_home)?;
+    let tls = crate::accounts_forward::tls_config(&upstream.ca_pem).map_err(|why| format!("the primary's {why}"))?;
+    let listener = tokio::net::TcpListener::bind(accounts_addr).await.map_err(|err| format!("port {accounts_addr} is taken ({err})"))?;
+    Ok((listener, upstream, tls))
+}
+
+/// The accounts address and Account page URL `serve` uses, with the forwarder started when one is
+/// wanted (a Windows node serving the LAN, accounts_forward.rs). Only a forwarder that is ready
+/// (see [`prepare_accounts_forward`]) and listening counts as started; otherwise sign-in with an
+/// account is off and fails closed, and no browser can sign in.
+pub async fn start_sign_in(
+    home: &Path,
+    codex_home: &Path,
+    forward_wanted: bool,
+    accounts_addr: &str,
+    configured_url: Option<String>,
+) -> (String, Option<String>) {
+    if !forward_wanted {
+        return sign_in_addresses(false, false, accounts_addr, configured_url);
+    }
+    let started = match prepare_accounts_forward(home, codex_home, accounts_addr).await {
+        Ok((listener, upstream, tls)) => {
+            eprintln!("Sign-in through the primary {} at https://{}:{}/", upstream.node_id, upstream.host, upstream.port);
+            tokio::spawn(async move {
+                crate::accounts_forward::serve(listener, upstream, tls).await;
+            });
+            true
+        }
+        Err(why) => {
+            eprintln!("Sign-in with a Ragon account is off on this node: {why}.");
+            false
+        }
+    };
+    sign_in_addresses(true, started, accounts_addr, configured_url)
+}
+
+/// The accounts address and Account page URL a server uses. Where no forwarder is wanted (Linux,
+/// a Mac, a Windows client) they are the accounts port and the configured URL, as before. A Windows
+/// node whose forwarder started reaches the primary through it alone, whatever URL is configured,
+/// never through port 8000, where the engine listens. If the forwarder did not start, both are off.
+pub fn sign_in_addresses(forward_wanted: bool, forward_started: bool, accounts_addr: &str, configured_url: Option<String>) -> (String, Option<String>) {
+    match (forward_wanted, forward_started) {
+        (false, _) => (accounts_addr.to_string(), configured_url),
+        (true, true) => (accounts_addr.to_string(), Some(format!("http://{accounts_addr}"))),
+        (true, false) => (crate::web_login::ACCOUNTS_OFF.to_string(), Some(crate::web_login::ACCOUNTS_OFF.to_string())),
+    }
+}
+
+/// Whether `serve` makes the node's CA and certificate itself: on a Windows node serving the LAN,
+/// where no gate makes them; a Linux node's come from `ragon-admin`, a Mac's from nobody yet.
+pub fn makes_own_certificate(windows: bool, lan: bool) -> bool {
+    windows && lan
+}
+
+/// Where the app-server child's stderr is kept: `app-server.log` in the state folder, or, under a
+/// node's supervisor, this server's own stderr (an empty path, app_server.rs), which the supervisor
+/// keeps in its size-capped, seven-day `web.log` (I2: pieces write no log files).
+pub fn app_server_log(state: &Path, supervised: bool) -> PathBuf {
+    if supervised { PathBuf::new() } else { state.join("app-server.log") }
+}
+
+/// The server's TLS and its listeners, in that order. With `own_certificate` (a Windows node
+/// serving the LAN, Q67) the node's certificate must be made or renewed AND load, or nothing
+/// listens: an old leaf that still loads after a failed renewal (expired, or for names the node no
+/// longer has) would pass the supervisor's TCP check while every validating client refuses it.
+/// Otherwise (loopback, Linux and Mac nodes) a certificate is used when one loads, plain HTTP when
+/// none does, as before.
+pub async fn open_listeners(
+    port: u16,
+    lan: bool,
+    own_certificate: bool,
+    tls_dir: &Path,
+    label: &str,
+    names: &[String],
+) -> Result<(Vec<tokio::net::TcpListener>, Option<std::sync::Arc<rustls::ServerConfig>>), String> {
+    let tls = if own_certificate {
+        crate::node_tls::ensure(tls_dir, label, names).map_err(|err| {
+            format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} could not be made or renewed ({err}).", tls_dir.display())
+        })?;
+        match crate::tls::load(tls_dir) {
+            Ok(Some(tls)) => Some(tls),
+            Ok(None) => return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and {} holds no certificate.", tls_dir.display())),
+            Err(err) => return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} is not usable ({err}).", tls_dir.display())),
+        }
+    } else {
+        match crate::tls::load(tls_dir) {
+            Ok(tls) => tls,
+            Err(err) => {
+                eprintln!("The node's certificate could not be read ({err}); serving plain HTTP only.");
+                None
+            }
+        }
+    };
+    let listeners = bind(port, lan).await.map_err(|err| format!("Could not listen on port {port}: {err}"))?;
+    Ok((listeners, tls))
+}
+
+/// The requests to stop a server: Ctrl-C; SIGTERM on Unix (systemd, launchd); on Windows the
+/// console closing and Ctrl-Break, which is how a node's supervisor asks its sidecars to end
+/// (rel11-w-shared's `ChildEngine::ask_to_end`, within web.json's `stop_grace_s`). Listening
+/// replaces the default handler, which would end the process at once with no cleanup.
+pub struct StopSignals {
+    #[cfg(unix)]
+    terminate: Option<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    close: Option<tokio::signal::windows::CtrlClose>,
+    #[cfg(windows)]
+    ctrl_break: Option<tokio::signal::windows::CtrlBreak>,
+}
+
+impl StopSignals {
+    pub fn listen() -> StopSignals {
+        StopSignals {
+            #[cfg(unix)]
+            terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok(),
+            #[cfg(windows)]
+            close: tokio::signal::windows::ctrl_close().ok(),
+            #[cfg(windows)]
+            ctrl_break: tokio::signal::windows::ctrl_break().ok(),
+        }
+    }
+
+    /// Resolves at the first request to stop.
+    pub async fn requested(self) {
+        #[cfg(unix)]
+        let terminate = wait_for(self.terminate, |mut signal| async move {
+            signal.recv().await;
+        });
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+        #[cfg(windows)]
+        let close = wait_for(self.close, |mut signal| async move {
+            signal.recv().await;
+        });
+        #[cfg(not(windows))]
+        let close = std::future::pending::<()>();
+        #[cfg(windows)]
+        let ctrl_break = wait_for(self.ctrl_break, |mut signal| async move {
+            signal.recv().await;
+        });
+        #[cfg(not(windows))]
+        let ctrl_break = std::future::pending::<()>();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            () = terminate => {}
+            () = close => {}
+            () = ctrl_break => {}
+        }
+    }
+}
+
+/// `received(signal)` when there is a listener; never when it could not be made.
+#[allow(dead_code)]
+async fn wait_for<S, F: std::future::Future<Output = ()>>(signal: Option<S>, received: impl FnOnce(S) -> F) {
+    match signal {
+        Some(signal) => received(signal).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// `[::]:port` for IPv6 clients alone (`IPV6_V6ONLY`), so it never takes the IPv4 listener's port.
+fn bind_ipv6_only(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = tokio::net::TcpSocket::new_v6()?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let on: libc::c_int = 1;
+        // SAFETY: a valid socket descriptor and an int option of the size given.
+        let set = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::IPPROTO_IPV6,
+                libc::IPV6_V6ONLY,
+                (&on as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if set != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)))?;
+    socket.listen(1024)
+}
+
 /// The listeners a server binds: loopback alone, or every interface on an advertised node.
 pub async fn bind(port: u16, lan: bool) -> std::io::Result<Vec<tokio::net::TcpListener>> {
     if lan {
-        return Ok(vec![tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?]);
+        let v4 = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?;
+        let port = v4.local_addr()?.port();
+        let mut listeners = vec![v4];
+        // A device that resolved this node to an IPv6 address (`ragon sync`, a browser) connects
+        // to `[addr]:port`: serve the IPv6 interfaces too, where the machine has them.
+        if let Ok(v6) = bind_ipv6_only(port) {
+            listeners.push(v6);
+        }
+        return Ok(listeners);
     }
     let mut listeners = vec![tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?];
     // Browsers may resolve `localhost` to ::1 first; serve it too where the machine has IPv6.
@@ -631,6 +1087,9 @@ fn https_urls(port: u16, lan: bool) -> Vec<String> {
 }
 
 async fn serve_command(args: &[String], environment: &Environment, runner_gate: RunnerGate) -> i32 {
+    // Listening for a stop from the start: a request that comes while the server starts ends it
+    // cleanly too, never by the console's default handler.
+    let stop = StopSignals::listen();
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
         eprintln!("{}", lan_refusal(cfg!(windows)));
@@ -644,7 +1103,28 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 2;
         }
     };
+    let accounts_addr = match accounts_addr_arg(args) {
+        Ok(addr) => addr,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
+    let forward_wanted = crate::accounts_forward::wanted(cfg!(windows), lan);
+    let (accounts_addr, accounts_url) =
+        start_sign_in(&environment.home, &environment.codex_home, forward_wanted, &accounts_addr, std::env::var("RAGON_ACCOUNTS_URL").ok()).await;
+    // A secondary serves no page (primary_only.rs): browsers are sent to the primary's, and only the
+    // automations API the primary dispatches work through stays (credential required, as before).
+    // The accounts forwarder above stays too (a Windows node's gate signs in through it), and so do
+    // the scheduler and the server record.
+    let secondary = match crate::primary_only::role(&environment.home) {
+        crate::primary_only::Role::Secondary(primary) => Some(primary),
+        _ => None,
+    };
     let state = environment.state_dir();
+    // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
+    // state file, read by the server at each request (node_sidecars.rs).
+    let node_dir = crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR));
     let config = Config {
         codex_home: environment.codex_home.clone(),
         state_dir: state.clone(),
@@ -653,21 +1133,29 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         public_names: ragon_airgapped::user_config_file()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| crate::telegram_app::front_authorities(&text))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into_iter()
+            // The internet page's names (PUBLIC_WEB PW3, PW-22), so the shared router answers to them behind
+            // the public sign-in (`public_front`).
+            .chain(crate::public_wiring::page_names(&environment.home))
+            .collect(),
         socket: app_server::socket_for(&environment.codex_home, &environment.home, &state),
-        launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: state.join("app-server.log") },
-        images_dir: environment.home.join(crate::sidecars::IMAGE_STORE),
+        launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: app_server_log(&state, node_dir.is_some()) },
+        images_dir: node_dir
+            .as_deref()
+            .map(crate::node_sidecars::images_dir)
+            .unwrap_or_else(|| environment.home.join(crate::sidecars::IMAGE_STORE)),
         speech_addr: crate::sidecars::SPEECH_ADDR.to_string(),
-        accounts_addr: crate::web_login::ACCOUNTS_ADDR.to_string(),
+        accounts_addr,
         user_config: ragon_airgapped::user_config_file(),
         forge_url: None,
-        phone_admin: overlay_name(&environment.home).map(|_| environment.home.join(".local/bin/ragon-admin")),
+        phone_admin: phone_admin_for(&environment.home, &environment.ragon, overlay_name(&environment.home).is_some()),
         monitor: Some(environment.home.join(".local/bin/ragon-node-monitor")),
         #[cfg(target_os = "linux")]
         monitor_store: Some(environment.home.join(ragon_node_monitor::store::DB_PATH)),
         #[cfg(not(target_os = "linux"))]
         monitor_store: None,
-        accounts_url: std::env::var("RAGON_ACCOUNTS_URL").ok(),
+        accounts_url,
     };
     let server = match Server::new(config.clone()) {
         Ok(server) => server,
@@ -677,43 +1165,43 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         }
     };
     crate::admin::runtime::install(&server, &environment.home);
-    let listeners = match bind(port, lan).await {
-        Ok(listeners) => listeners,
-        Err(err) => {
-            eprintln!("Could not listen on port {port}: {err}");
+    if let Some(dir) = node_dir.clone() {
+        server.set_supervised(dir);
+    }
+    // The certificate first, then the listeners: a Windows node serving the LAN serves it over
+    // HTTPS or not at all, so the supervisor's check never sees a node without it as up.
+    let tls_dir = environment.home.join(crate::tls::TLS_DIR);
+    let label = node_label();
+    let names = crate::node_tls::names(&label, overlay_name(&environment.home).as_deref());
+    let (listeners, tls) = match open_listeners(port, lan, makes_own_certificate(cfg!(windows), lan), &tls_dir, &label, &names).await {
+        Ok(opened) => opened,
+        Err(why) => {
+            eprintln!("{why}");
             return 1;
-        }
-    };
-    let tls = match crate::tls::load(&environment.home.join(crate::tls::TLS_DIR)) {
-        Ok(tls) => tls,
-        Err(err) => {
-            eprintln!("The node's certificate could not be read ({err}); serving plain HTTP only.");
-            None
         }
     };
     let urls: Vec<String> = std::iter::once(format!("http://127.0.0.1:{port}/"))
         .chain(config.lan_names.iter().map(|name| format!("http://{name}:{port}/")))
         .collect();
+    if tls.is_some() {
+        server.set_node_ca_dir(tls_dir.clone());
+    }
     let https_urls = if tls.is_some() { https_urls(port, lan) } else { Vec::new() };
     let _ = auth::write_private(
         &server_file(&state),
         &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
     );
-    eprintln!("Ragon web server on {}", urls.join(", "));
+    if let Some(primary) = &secondary {
+        let id = primary.clone();
+        let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
+        eprintln!("{}", crate::primary_only::secondary_line(primary, page.as_ref()));
+    } else {
+        eprintln!("Ragon web server on {}", urls.join(", "));
+    }
     if !https_urls.is_empty() {
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
-    let shutdown = async {
-        #[cfg(unix)]
-        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        // Windows' stand-in for SIGTERM: the console closing.
-        #[cfg(windows)]
-        let mut terminate = tokio::signal::windows::ctrl_close().ok();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => {}
-        }
-    };
+    let shutdown = stop.requested();
     #[cfg(target_os = "linux")]
     let scheduler = {
         let model_host = environment.child_env.iter()
@@ -734,11 +1222,73 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             runner_gate,
         )
     };
-    let result = server::serve_with(server, listeners, tls, shutdown).await;
+    // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
+    // that cannot start is said once and the LAN server serves on without it.
+    // Never on a secondary: the public page is a page too.
+    let public = if secondary.is_some() {
+        None
+    } else {
+        // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
+        let front = crate::public_front::front(server.clone(), &environment.home).unwrap_or_else(|reason| {
+            eprintln!("The public sign-in is not served: {reason}");
+            crate::public_wiring::Front::deny()
+        });
+        match crate::public_wiring::start(
+            &environment.home,
+            std::sync::Arc::new(server::public_airgap_on),
+            front,
+        )
+        .await
+        {
+            Ok(running) => running,
+            Err(reason) => {
+                eprintln!("The public page is not served: {reason}");
+                None
+            }
+        }
+    };
+    if let Some(running) = &public {
+        #[cfg(target_os = "linux")]
+        {
+            let admin = environment.home.join(".local/bin/ragon-admin");
+            tokio::spawn(async move {
+                let mut cmd = tokio::process::Command::new(admin);
+                cmd.args(["web", "public", "schedule-renewal"]).kill_on_drop(true);
+                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(130), cmd.status()).await, Ok(Ok(status)) if status.success()) {
+                    eprintln!("Could not arm the public certificate renewal timer");
+                }
+            });
+        }
+        let folder = crate::public_wiring::name_folder(&environment.home, &running.name, running.staging);
+        let _ = server.public_certificate.set((folder, running.name.clone()));
+        eprintln!(
+            "Public page for {} on loopback {} (TLS) and {} (port 80){}",
+            running.name,
+            running.tls_addr().map_or_else(|| "awaiting first certificate".to_string(), |addr| addr.to_string()),
+            running.http_addr,
+            if running.staging { ", staging certificate" } else { "" }
+        );
+    }
+    let result = match secondary {
+        Some(primary) => crate::primary_only::serve(listeners, tls, primary, Some(server), shutdown).await,
+        None => server::serve_with(server, listeners, tls, shutdown).await,
+    };
+    let mut unrecorded = false;
+    if let Some(running) = public {
+        if let Err(reason) = running.stop().await {
+            eprintln!("The public page is closed ({reason}). Fix the error and run `ragon-admin web public enable` before restarting");
+            unrecorded = true;
+        }
+    }
     #[cfg(target_os = "linux")]
     scheduler.stop().await;
     remove_server_file_if_ours(&state, std::process::id());
+    if result.is_ok() {
+        eprintln!("Ragon web server stopped.");
+    }
     match result {
+        // An unrecorded "off" is never a clean exit: a supervisor must not restart as if all were well.
+        Ok(()) if unrecorded => 1,
         Ok(()) => 0,
         Err(err) => {
             eprintln!("{err}");
@@ -823,7 +1373,7 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         return 1;
     }
     println!(
-        "Ragon web server started on http://127.0.0.1:{port}/{}. Sign this machine in with `ragon web open`.",
+        "Ragon web server started on http://127.0.0.1:{port}/{}. Open it with `ragon web open` and sign in with your Ragon username and password.",
         if lan { ", and on the LAN" } else { "" }
     );
     0
@@ -849,18 +1399,18 @@ fn status(state: &Path) -> i32 {
     }
 }
 
-/// A one-time sign-in link to the running server, or the reason there is none.
+/// The running server's page on this machine, or the reason there is none. It carries no code and
+/// signs nothing in: the page asks for the account's username and password like any other visit.
 fn login_url(state: &Path) -> Result<String, String> {
     let port = running_port(state);
     if probe(state, port).is_none() {
         return Err("The Ragon web server is not running: start it with `ragon web start`.".to_string());
     }
-    let code = auth::issue_login_code(state).map_err(|err| format!("Could not write a sign-in code: {err}"))?;
-    Ok(format!("http://127.0.0.1:{port}/login?code={code}"))
+    Ok(format!("http://127.0.0.1:{port}/"))
 }
 
-/// `ragon web open --print-url`: the link alone on stdout, for a program that loads it itself (the
-/// desktop app's Ask window). The code is written by the caller's own process, as for `open`.
+/// `ragon web open --print-url`: the page's address alone on stdout, for a program that loads it
+/// itself (the desktop app's Ask window), which then signs in on the page.
 fn print_login_url(state: &Path) -> i32 {
     match login_url(state) {
         Ok(url) => {
@@ -874,6 +1424,27 @@ fn print_login_url(state: &Path) -> i32 {
     }
 }
 
+/// `open`, `pair` and `status` on a secondary: the primary's page, found by its id now. `open`
+/// opens it in this machine's browser (or prints it with `--no-browser` / `--print-url`); there is
+/// no one-time link, since this node keeps no sign-in for the primary's page.
+fn on_secondary(command: &str, primary: &str, print_only: bool) -> i32 {
+    let page = crate::primary_only::find(primary);
+    let line = crate::primary_only::secondary_line(primary, page.as_ref());
+    let Some(page) = page else {
+        eprintln!("{line}");
+        return 1;
+    };
+    let url = format!("{}/", page.url);
+    match command {
+        "open" if print_only => println!("{url}"),
+        "open" if open_browser(&url) => println!("Opened the primary's web UI in your browser: {url}"),
+        "open" => println!("{line}"),
+        "pair" => println!("{} Sign in with your Ragon username and password at the primary: {url}", crate::server::PAIRING_REPLACED),
+        _ => println!("{line}"),
+    }
+    0
+}
+
 fn open(state: &Path, no_browser: bool) -> i32 {
     let url = match login_url(state) {
         Ok(url) => url,
@@ -883,14 +1454,20 @@ fn open(state: &Path, no_browser: bool) -> i32 {
         }
     };
     if no_browser || !open_browser(&url) {
-        println!("Open this link once, within two minutes: {url}");
+        println!("Open {url} and sign in with your Ragon username and password.");
     } else {
-        println!("Opened Ragon in your browser.");
+        println!("Opened Ragon in your browser: sign in with your Ragon username and password.");
     }
     0
 }
 
+/// `ragon web pair`: a browser or a phone no longer pairs (it signs in with the account's username
+/// and password); the code is only for another computer's sync agent, when the hub is on.
 fn pair(state: &Path) -> i32 {
+    println!("{}", crate::server::PAIRING_REPLACED);
+    if !crate::sync_store::enabled(state.parent().unwrap_or(state)) {
+        return 0;
+    }
     let code = match auth::issue_pairing_code(state) {
         Ok(code) => code,
         Err(err) => {
@@ -898,42 +1475,9 @@ fn pair(state: &Path) -> i32 {
             return 1;
         }
     };
-    let mut urls: Vec<String> = std::fs::read_to_string(server_file(state))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.get("urls").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|url| !url.contains("127.0.0.1"))
-        .map(|url| format!("{url}pair"))
-        .collect();
-    // The address a phone most likely reaches first (qr.rs), and its code in the terminal.
-    urls.sort_by_key(|url| qr::reachability(url_host(url).unwrap_or_default()));
-    println!("Pairing code: {} {}", &code[..4], &code[4..]);
+    println!("For another computer's sync agent, run `ragon sync enable` there and type this code: {} {}", &code[..4], &code[4..]);
     println!("It works once, for ten minutes.");
-    if urls.is_empty() {
-        println!("This server is on loopback only, so no other device can reach it; on an advertised node, `ragon web start --lan` serves the LAN.");
-        return 0;
-    }
-    println!("On the other device, open {} and type the code.", urls.join(" or "));
-    if crate::sync_store::enabled(state.parent().unwrap_or(state)) {
-        println!("For another computer's sync agent, run `ragon sync enable` there and type the code.");
-    }
-    if std::io::stdout().is_terminal()
-        && let Some(drawn) = qr::terminal(&format!("{}?code={code}", urls[0]))
-    {
-        println!("Or scan this with it ({}):\n{drawn}", url_host(&urls[0]).unwrap_or_default());
-    }
     0
-}
-
-/// The host of an `http://host:port/…` link, without brackets.
-fn url_host(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
-    let authority = rest.split('/').next()?;
-    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
-    Some(host.trim_start_matches('[').trim_end_matches(']'))
 }
 
 async fn ask_command(args: &[String], state: &Path) -> i32 {
@@ -973,11 +1517,16 @@ async fn ask_command(args: &[String], state: &Path) -> i32 {
 fn devices(state: &Path) -> i32 {
     let devices = auth::load_devices(state);
     if devices.is_empty() {
-        println!("No paired devices. Pair one with `ragon web pair`.");
+        println!("No paired devices.");
         return 0;
     }
     for device in devices {
-        let kind = if device.kind == auth::DeviceKind::Sync { "sync agent, " } else { "" };
+        let kind = match device.kind {
+            auth::DeviceKind::Sync => "sync agent, ",
+            auth::DeviceKind::Node => "automations hop, ",
+            auth::DeviceKind::Bridge => "phone bridge, ",
+            auth::DeviceKind::Browser => "",
+        };
         println!(
             "{}  {}  {kind}{}, paired {}, last used {}",
             device.id,
@@ -1045,12 +1594,63 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_phone_button_runs_the_ragon_admin_the_installer_put_there_or_is_not_offered() {
+        let home = scratch("phone-admin");
+        let launcher = home.join("ragon");
+        // No ragon-admin anywhere: the button is not offered (it would answer 502).
+        assert_eq!(phone_admin_for(&home, &launcher, true), None);
+        // A venv install without the ~/.local/bin symlink (a macOS or hand-made venv).
+        let venv = home.join(".local/share/dreamference/venv/bin");
+        std::fs::create_dir_all(&venv).unwrap();
+        std::fs::write(venv.join("ragon-admin"), "#!/bin/sh\n").unwrap();
+        assert_eq!(phone_admin_for(&home, &launcher, true), Some(venv.join("ragon-admin")));
+        // Not a remote-access peer: never offered.
+        assert_eq!(phone_admin_for(&home, &launcher, false), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn ipv6_lan_addresses_are_host_names_but_loopback_and_multicast_are_not() {
+        let v6 = |text: &str| lan_ipv6(text.parse().unwrap());
+        assert_eq!(v6("fd00::5"), Some("fd00::5".to_string()));
+        assert_eq!(v6("fe80::1"), Some("fe80::1".to_string()));
+        assert_eq!(v6("::1"), None);
+        assert_eq!(v6("::"), None);
+        assert_eq!(v6("ff02::fb"), None);
+        // A sync client's Host for an IPv6 node is accepted once the server knows the address.
+        let lan = vec!["fd00::5".to_string()];
+        assert!(crate::auth::Addresses::new(3100, &lan).hosts.contains("[fd00::5]:3100"));
+    }
+
     #[test]
     fn a_lan_refusal_names_a_step_the_machine_has() {
         assert!(lan_refusal(false).contains("ragon-admin node enable"));
         let windows = lan_refusal(true);
         assert!(!windows.contains("ragon-admin"), "{windows}");
+        assert!(windows.contains("only the node's service") && windows.contains("-Role node"), "{windows}");
+        assert!(!windows.contains("does not do yet"), "a Windows node serves the LAN now: {windows}");
         assert!(windows.contains("install.ps1 -Role node") && windows.contains("node-advertise.json"), "{windows}");
+    }
+
+    #[test]
+    fn the_node_label_is_one_dns_label_for_the_record_the_certificate_and_the_host_check() {
+        assert_eq!(host_label("OFFICE_PC 3"), "office-pc-3");
+        assert_eq!(host_label("  DESKTOP-AB12CD  "), "desktop-ab12cd");
+        assert_eq!(host_label(""), "ragon-node");
+        assert_eq!(host_label("--"), "ragon-node");
+        // The certificate covers exactly what the server answers to.
+        let names = crate::node_tls::names(&host_label("OFFICE_PC"), None);
+        assert_eq!(names, ["office-pc.local", "office-pc", "localhost"]);
+    }
+
+    #[test]
+    fn only_a_windows_node_serving_the_lan_makes_its_own_certificate() {
+        assert!(makes_own_certificate(true, true));
+        assert!(!makes_own_certificate(true, false), "loopback alone needs none");
+        assert!(!makes_own_certificate(false, true), "a Linux node's comes from ragon-admin");
+        assert!(!makes_own_certificate(false, false));
     }
 
     #[test]
@@ -1098,20 +1698,29 @@ mod tests {
     #[test]
     fn a_node_in_the_overlay_answers_to_its_overlay_name() {
         let home = scratch("overlay");
-        assert_eq!(overlay_name(&home), None);
+        assert_eq!(overlay_name_in(&home, false, None), None);
         let file = home.join(".config/dreamference/remote/remote.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let name = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
         std::fs::write(&file, format!(r#"{{"overlay_name": "{name}"}}"#)).unwrap();
-        assert_eq!(overlay_name(&home), None, "not yet a peer");
+        assert_eq!(overlay_name_in(&home, false, None), None, "not yet a peer");
         std::fs::write(&file, format!(r#"{{"overlay_name": "{name}", "node_peer": true}}"#)).unwrap();
-        assert_eq!(overlay_name(&home).as_deref(), Some(name));
+        assert_eq!(overlay_name_in(&home, false, None).as_deref(), Some(name));
         std::fs::write(&file, r#"{"overlay_name": "evil.example.org", "node_peer": true}"#).unwrap();
-        assert_eq!(overlay_name(&home), None, "only the node's own shape");
+        assert_eq!(overlay_name_in(&home, false, None), None, "only the node's own shape");
         std::fs::write(&file, r#"{"overlay_name": "ragon-x.y/z", "node_peer": true}"#).unwrap();
-        assert_eq!(overlay_name(&home), None);
+        assert_eq!(overlay_name_in(&home, false, None), None);
         std::fs::write(&file, "not json").unwrap();
-        assert_eq!(overlay_name(&home), None);
+        assert_eq!(overlay_name_in(&home, false, None), None);
+    }
+
+    #[test]
+    fn the_reader_and_the_writer_agree_on_where_remote_json_is() {
+        use ragon_remote_node::paths::RemoteDirs;
+        let node = Path::new("/node-data");
+        assert_eq!(remote_record(Path::new("/h"), true, Some(node)), RemoteDirs::windows(node).record());
+        assert!(remote_record(Path::new("/h"), true, Some(node)).ends_with("netbird/remote.json"));
+        assert_eq!(remote_record(Path::new("/h"), false, Some(node)), RemoteDirs::unix(Path::new("/h")).record());
     }
 
     #[test]
@@ -1121,11 +1730,30 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let name = "old-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
         std::fs::write(&file, format!(r#"{{"overlay_name": "{name}", "node_peer": true}}"#)).unwrap();
-        assert_eq!(overlay_name(&home), None, "no node id yet");
+        assert_eq!(overlay_name_in(&home, false, None), None, "no node id yet");
         std::fs::write(home.join(".config/dreamference/node-id"), "11111111-1111-4111-8111-111111111111\n").unwrap();
-        assert_eq!(overlay_name(&home), None, "another node's id");
+        assert_eq!(overlay_name_in(&home, false, None), None, "another node's id");
         std::fs::write(home.join(".config/dreamference/node-id"), "00000000-0000-4000-8000-000000000000\n").unwrap();
-        assert_eq!(overlay_name(&home).as_deref(), Some(name));
+        assert_eq!(overlay_name_in(&home, false, None).as_deref(), Some(name));
+    }
+
+    #[test]
+    fn on_windows_both_files_come_from_the_node_dir_never_from_the_home() {
+        let node = scratch("overlay-windows-node");
+        let home = scratch("overlay-windows-home");
+        let name = "old-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
+        let record = |dir: &Path| {
+            let file = dir.join("netbird/remote.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, format!(r#"{{"overlay_name": "{name}", "node_peer": true}}"#)).unwrap();
+        };
+        assert_eq!(overlay_name_in(&home, true, Some(&node)), None, "no record in the node dir");
+        record(&node);
+        assert_eq!(overlay_name_in(&home, true, Some(&node)), None, "no node id yet");
+        std::fs::write(node.join("node-id"), "00000000-0000-4000-8000-000000000000\n").unwrap();
+        assert_eq!(overlay_name_in(&home, true, Some(&node)).as_deref(), Some(name));
+        // The home's own unix-layout files are not read on Windows.
+        assert_eq!(overlay_name_in(&node, false, None), None);
     }
 
     #[test]
@@ -1205,15 +1833,97 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_lan_server_is_reachable_over_ipv6_as_well_as_ipv4() {
+        let listeners = bind(0, true).await.unwrap();
+        let v4 = listeners.iter().find(|l| l.local_addr().unwrap().is_ipv4()).expect("an IPv4 listener");
+        let port = v4.local_addr().unwrap().port();
+        // Without an IPv6 stack in the sandbox there is nothing to prove.
+        if std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_err() {
+            return;
+        }
+        let v6 = listeners.iter().find(|l| l.local_addr().unwrap().is_ipv6()).expect("an IPv6 LAN listener");
+        assert_eq!(v6.local_addr().unwrap().port(), port);
+        // A client of the machine's IPv6 address reaches it.
+        let connect = tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port));
+        let (accepted, connected) = tokio::join!(v6.accept(), connect);
+        assert!(accepted.is_ok() && connected.is_ok());
+        // IPv4 clients still reach the IPv4 listener.
+        let connect = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
+        let (accepted, connected) = tokio::join!(v4.accept(), connect);
+        assert!(accepted.is_ok() && connected.is_ok());
+    }
+
     #[test]
     fn the_lan_names_leave_out_loopback_and_the_unspecified_address() {
-        for name in lan_names() {
+        let names = lan_names();
+        for name in &names {
             if let Ok(ip) = name.parse::<std::net::Ipv4Addr>() {
                 assert!(!ip.is_loopback() && !ip.is_unspecified(), "{name}");
             }
         }
+        #[cfg(not(windows))]
+        for candidate in unix_host_candidates() {
+            if let Some(label) = clean_local_host_label(&candidate) {
+                assert!(names.contains(&label), "missing {label} in {names:?}");
+                assert!(names.contains(&format!("{label}.local")), "missing {label}.local in {names:?}");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(names.iter().any(|name| name.ends_with(".local")), "{names:?}");
+            for name in &names {
+                assert!(!name.ends_with(".local.local") && name != "localhost.local", "{name}");
+            }
+        }
     }
 
+    #[test]
+    fn clean_local_host_label_strips_bonjour_suffix_and_rejects_spoofed_or_loopback_names() {
+        for (raw, expected) in [
+            ("mac-node", "mac-node"),
+            ("Mac-Node.local", "mac-node"),
+            ("Mac-Node.LOCAL.", "mac-node"),
+            ("  node01.\n", "node01"),
+            ("a1", "a1"),
+        ] {
+            assert_eq!(clean_local_host_label(raw).as_deref(), Some(expected), "{raw:?}");
+        }
+        for rejected in [
+            "",
+            "   \n\t",
+            ".",
+            ".local",
+            ".local.",
+            "localhost",
+            "LOCALHOST.local",
+            "localhost.localdomain",
+            "localhost6",
+            "ip6-localhost",
+            "ip6-loopback",
+            "broadcasthost",
+            "invalid",
+            "127.0.0.1",
+            "127.0.0.1.local",
+            "::1",
+            "2130706433",
+            "12345",
+            "-leading",
+            "trailing-",
+            "two words",
+            "tab\there.local",
+            "line\nbreak",
+            "host.example.com",
+            "sub.host.local",
+            "host.local.example.com",
+            "host..local",
+            "host:3100",
+            "host/path",
+            &"a".repeat(64),
+        ] {
+            assert_eq!(clean_local_host_label(rejected), None, "{rejected:?}");
+        }
+    }
     #[tokio::test]
     async fn a_server_without_the_lan_names_no_lan_address() {
         let home = scratch("loopback-only");
@@ -1426,7 +2136,7 @@ for line in sys.stdin:
         // `/api/automations`) can be queried while repair is still gated.
         let login_code = auth::issue_login_code(&codex_home.join("web")).unwrap();
         let login_req = format!(
-            "GET /login?code={login_code} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            "GET /login?code={login_code}&bridge=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
         );
         let mut login_stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         login_stream.write_all(login_req.as_bytes()).await.unwrap();
@@ -1552,5 +2262,190 @@ for line in sys.stdin:
         serve_task.abort();
         model_task.abort();
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|word| word.to_string()).collect()
+    }
+
+    /// A port nobody holds now (bound, then released), chosen below the OS ephemeral port range so
+    /// parallel `:0` listeners and outbound test sockets do not race for it before re-binding.
+    async fn free_port() -> u16 {
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+        let seed = (std::process::id() as u16 % 600) * 20;
+        for _ in 0..4096 {
+            let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let port = 20_000 + (seed.wrapping_add(step) % 12_000);
+            if tokio::net::TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+                return port;
+            }
+        }
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port()
+    }
+
+    /// A node's sign-in files: the advertisement naming primary `node-p1` at `primary_url`, and
+    /// `ca_pem` pinned for it. Returns (home, codex home).
+    fn pinned_primary(tag: &str, primary_url: &str, ca_pem: &str) -> (PathBuf, PathBuf) {
+        let root = scratch(tag);
+        let home = root.join("home");
+        let codex = root.join("codex");
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        std::fs::write(
+            home.join(".config/dreamference/node-advertise.json"),
+            format!(r#"{{"advertise":true,"web":true,"primary":"node-p1","primary_url":"{primary_url}"}}"#),
+        )
+        .unwrap();
+        std::fs::create_dir_all(codex.join("nodes/node-p1")).unwrap();
+        std::fs::write(codex.join("nodes/node-p1/ca.pem"), ca_pem).unwrap();
+        (home, codex)
+    }
+
+    #[test]
+    fn sign_in_addresses_keep_a_started_forwarder_and_fail_closed_without_it() {
+        let addr = crate::web_login::ACCOUNTS_ADDR;
+        let configured = Some("http://127.0.0.1:8000".to_string());
+        assert_eq!(sign_in_addresses(false, false, addr, None), (addr.to_string(), None), "Linux and clients: as before");
+        assert_eq!(sign_in_addresses(false, false, addr, configured.clone()), (addr.to_string(), configured.clone()));
+        assert_eq!(sign_in_addresses(true, true, addr, None), (addr.to_string(), Some(format!("http://{addr}"))), "the node's own forwarder");
+        // rel11-rv3-x-webui: a configured RAGON_ACCOUNTS_URL never takes a node's Account page
+        // past its pinned forwarder, nor does a moved accounts port go anywhere but that port.
+        assert_eq!(sign_in_addresses(true, true, addr, configured.clone()), (addr.to_string(), Some(format!("http://{addr}"))));
+        assert_eq!(
+            sign_in_addresses(true, true, "127.0.0.1:18123", configured.clone()),
+            ("127.0.0.1:18123".to_string(), Some("http://127.0.0.1:18123".to_string()))
+        );
+        let off = (crate::web_login::ACCOUNTS_OFF.to_string(), Some(crate::web_login::ACCOUNTS_OFF.to_string()));
+        assert_eq!(sign_in_addresses(true, false, addr, None), off);
+        assert_eq!(sign_in_addresses(true, false, addr, configured), off, "a configured URL does not reopen it");
+    }
+
+    /// rel11-rv3-x-webui finding 1, through startup: a pinned "CA" that only looks like one (its
+    /// PEM marker around no certificate) is refused before sign-in is reported on. Both sign-in
+    /// routes are off, the accounts port is not held, and nothing reaches another program's port.
+    #[tokio::test]
+    async fn a_malformed_pinned_ca_turns_sign_in_off_at_startup() {
+        let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let configured = format!("http://{}", squatter.local_addr().unwrap());
+        let (home, codex) = pinned_primary("bad-ca", "https://primary.test:8000", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+        let (addr, account_url) = 'bind: {
+            for attempt in 0..8 {
+                let port = free_port().await;
+                let wanted = format!("127.0.0.1:{port}");
+                assert!(prepare_accounts_forward(&home, &codex, &wanted).await.is_err_and(|why| why.starts_with("the primary's")));
+                let (addr, account_url) = start_sign_in(&home, &codex, true, &wanted, Some(configured.clone())).await;
+                // No forwarder task dropped its listener later: it never bound the port.
+                match tokio::net::TcpListener::bind(&wanted).await {
+                    Ok(probe) => {
+                        drop(probe);
+                        break 'bind (addr, account_url);
+                    }
+                    Err(err) if attempt < 7 && err.kind() == std::io::ErrorKind::AddrInUse => continue,
+                    Err(err) => panic!("the accounts port is free: {err}"),
+                }
+            }
+            unreachable!()
+        };
+        assert_eq!((addr.as_str(), account_url.as_deref()), (crate::web_login::ACCOUNTS_OFF, Some(crate::web_login::ACCOUNTS_OFF)));
+        let login = crate::web_login::Login::new(&addr);
+        let grant = [("grant_type", "password"), ("username", "someone"), ("password", "secret"), ("client_id", crate::web_login::CLIENT_ID)];
+        assert!(login.token(&grant).await.is_err(), "the password grant fails closed");
+        assert!(login.verify("a.jwt.token").await.is_none(), "no identity without the pinned primary");
+        assert!(login.verify_live_binding("a.jwt.token").await.is_none());
+        assert_eq!(crate::account::upstream(account_url.as_deref()), None, "the Account page has no upstream");
+        let accepted = tokio::time::timeout(std::time::Duration::from_millis(300), squatter.accept()).await;
+        assert!(accepted.is_err(), "nothing connected to the other program's port");
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// rel11-rv3-x-webui finding 4: web.json's command line, expanded as the supervisor does with
+    /// both ports moved by the node's settings, reaches `serve` as that accounts port; the forwarder
+    /// holds it, and sign-in and the Account page call it, through to the pinned primary.
+    #[tokio::test]
+    async fn a_moved_accounts_port_is_the_one_the_forwarder_holds_and_sign_in_calls() {
+        let descriptor: serde_json::Value = serde_json::from_str(include_str!("../../supervisor/sidecars/web.json")).unwrap();
+        assert!(descriptor["ports"].as_array().unwrap().iter().any(|port| port["name"] == "accounts" && port["bind"] == "loopback"));
+        let accounts_port = free_port().await;
+        let expanded: Vec<String> = descriptor["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| {
+                arg.as_str()
+                    .unwrap()
+                    .replace("{port:http}", "3107")
+                    .replace("{port:accounts}", &accounts_port.to_string())
+                    .replace("{data_dir}", "C:/PD/Ragon/web")
+            })
+            .collect();
+        assert!(!expanded.iter().any(|arg| arg.contains('{')), "{expanded:?}");
+        // The launcher takes `web` and `--node-home <dir>` (src/web.rs `choose_home`); `serve` gets the rest.
+        let at = expanded.iter().position(|arg| arg == "--node-home").unwrap();
+        let args: Vec<String> = expanded[1..at].iter().chain(&expanded[at + 2..]).cloned().collect();
+        assert_eq!(unexpected_argument(&args), None, "{args:?}");
+        assert_eq!(flag_value(&args, "--port"), Some("3107"));
+        let wanted = accounts_addr_arg(&args).unwrap();
+        assert_eq!(wanted, format!("127.0.0.1:{accounts_port}"));
+        assert_eq!(accounts_addr_arg(&words(&["--lan"])).unwrap(), crate::web_login::ACCOUNTS_ADDR, "Linux: the service's port");
+        assert!(accounts_addr_arg(&words(&["--accounts-port", "0"])).is_err());
+        assert!(accounts_addr_arg(&words(&["--accounts-port", "x"])).is_err());
+
+        // A real CA, pinned; the "primary" records that the forwarder reached it.
+        let ca_dir = scratch("moved-ca");
+        crate::node_tls::ensure(&ca_dir, "node-p1", &crate::node_tls::names("node-p1", None)).unwrap();
+        let ca = std::fs::read_to_string(ca_dir.join(crate::node_tls::CA_CERT)).unwrap();
+        let primary = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_url = format!("https://127.0.0.1:{}", primary.local_addr().unwrap().port());
+        let (home, codex) = pinned_primary("moved", &primary_url, &ca);
+        // A configured URL to another program's port loses to the node's own forwarder.
+        let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let configured = format!("http://{}", squatter.local_addr().unwrap());
+        let (addr, account_url) = start_sign_in(&home, &codex, true, &wanted, Some(configured)).await;
+        assert_eq!((addr.clone(), account_url.clone()), (wanted.clone(), Some(format!("http://{wanted}"))));
+        assert!(tokio::net::TcpListener::bind(&wanted).await.is_err(), "the forwarder holds the moved port");
+        assert_eq!(crate::account::upstream(account_url.as_deref()).as_deref(), Some(wanted.as_str()), "the Account page calls it");
+        let login = crate::web_login::Login::new(&addr);
+        let grant = [("grant_type", "password"), ("username", "someone"), ("password", "secret"), ("client_id", crate::web_login::CLIENT_ID)];
+        let call = tokio::spawn(async move { login.token(&grant).await });
+        let reached = tokio::time::timeout(std::time::Duration::from_secs(5), primary.accept()).await;
+        assert!(reached.is_ok_and(|accepted| accepted.is_ok()), "sign-in went through the moved port to the pinned primary");
+        drop(primary);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), call).await;
+        let accepted = tokio::time::timeout(std::time::Duration::from_millis(300), squatter.accept()).await;
+        assert!(accepted.is_err(), "nothing went to the configured URL");
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&ca_dir);
+    }
+
+    /// rel11-rv3-x-webui finding 3: a renewal that fails leaves an old leaf that still loads; a
+    /// Windows node serving the LAN then listens on nothing, so the supervisor's TCP check fails.
+    #[tokio::test]
+    async fn a_failed_certificate_renewal_opens_no_lan_listener_although_the_old_leaf_loads() {
+        let dir = scratch("renewal");
+        let names = crate::node_tls::names("node-w3", None);
+        // Positive control: made and loaded, the LAN listener opens with TLS.
+        let (listeners, tls) = open_listeners(0, true, true, &dir, "node-w3", &names).await.expect("a good certificate serves");
+        assert!(tls.is_some() && !listeners.is_empty());
+        drop(listeners);
+        // The CA becomes unreadable (marker only; its key still valid): renewal fails.
+        std::fs::write(dir.join(crate::node_tls::CA_CERT), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n").unwrap();
+        assert!(crate::node_tls::ensure(&dir, "node-w3", &names).is_err());
+        assert!(matches!(crate::tls::load(&dir), Ok(Some(_))), "the old leaf still loads, as before this fix");
+        for attempt in 0..8 {
+            let port = free_port().await;
+            let refused = open_listeners(port, true, true, &dir, "node-w3", &names).await;
+            assert!(refused.as_ref().is_err_and(|why| why.contains("HTTPS only") && why.contains("could not be made or renewed")), "{:?}", refused.as_ref().err());
+            match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
+                Ok(probe) => {
+                    drop(probe);
+                    break;
+                }
+                Err(err) if attempt < 7 && err.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(err) => panic!("nothing listens on the LAN port: {err}"),
+            }
+        }
+        // Loopback and Linux and Mac nodes (no own certificate) keep their old rule: what loads.
+        let (listeners, tls) = open_listeners(0, false, false, &dir, "node-w3", &names).await.unwrap();
+        assert!(tls.is_some() && !listeners.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

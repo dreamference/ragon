@@ -28,13 +28,13 @@ def _task(night: Path, task_id: str, status: str, at: datetime) -> Path:
         "branch": f"night/{task_id}",
         "history": [{"at": at.isoformat(timespec="seconds"), "status": status}],
     }
-    path.write_text(json.dumps(record))
+    path.write_text(json.dumps(record), encoding="utf-8")
     return path
 
 
 def _file(path: Path, text: str, modified: datetime) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     os.utime(path, (modified.timestamp(), modified.timestamp()))
     return path
 
@@ -98,7 +98,7 @@ def test_old_finished_runs_their_logs_and_reports_move_and_the_rest_stays(tmp_pa
     ]
     assert not (night / "tasks" / "20150910-0100-abc.lock").exists()
     # The record moves whole: the window reads it from the archive as from the queue.
-    moved = json.loads((archive / "tasks" / "20150910-0100-abc.json").read_text())
+    moved = json.loads((archive / "tasks" / "20150910-0100-abc.json").read_text(encoding="utf-8"))
     assert moved["branch"] == "night/20150910-0100-abc"
     # A second archive finds nothing more to move.
     again = NightShiftArchive.archive(night, 4, now=NOW)
@@ -109,7 +109,10 @@ def test_the_weeks_set_the_cutoff_and_a_task_without_times_uses_its_file(tmp_pat
     night = tmp_path / "night"
     _task(night, "20151010-0100-abc", "failed", NOW - timedelta(days=16))
     path = night / "tasks" / "20151001-0100-def.json"
-    path.write_text(json.dumps({"id": "20151001-0100-def", "status": "cancelled", "history": []}))
+    path.write_text(
+        json.dumps({"id": "20151001-0100-def", "status": "cancelled", "history": []}),
+        encoding="utf-8",
+    )
     os.utime(path, ((NOW - timedelta(days=30)).timestamp(), (NOW - timedelta(days=30)).timestamp()))
 
     outcome = NightShiftArchive.archive(night, 3, now=NOW)
@@ -130,7 +133,9 @@ def test_a_file_already_in_the_archive_is_never_overwritten(tmp_path: Path) -> N
 
     assert outcome is not None and outcome.tasks == []
     assert outcome.skipped == [str(night / "tasks" / "20150901-0100-abc.json")]
-    assert (night / "archive" / "tasks" / "20150901-0100-abc.json").read_text() == "kept"
+    assert (night / "archive" / "tasks" / "20150901-0100-abc.json").read_text(
+        encoding="utf-8"
+    ) == "kept"
     assert (night / "tasks" / "20150901-0100-abc.json").exists()
 
 
@@ -190,7 +195,7 @@ def test_night_shift_archive_archive_tasks_skips_a_missing_dir_and_misnamed_file
     (night / "tasks").mkdir(parents=True)
     misnamed = night / "tasks" / "not-a-run-id.json"
     old = NOW - timedelta(weeks=8)
-    misnamed.write_text(json.dumps({"id": "not-a-run-id", "status": "done"}))
+    misnamed.write_text(json.dumps({"id": "not-a-run-id", "status": "done"}), encoding="utf-8")
     os.utime(misnamed, (old.timestamp(), old.timestamp()))
     # A misnamed file with a lock: the lock is not a run id, so neither is touched.
     (night / "tasks" / "misnamed.lock").touch()
@@ -224,7 +229,7 @@ def test_night_shift_archive_finished_at_uses_the_last_history_time_else_the_fil
     broken = _task(night, "20150901-0200-bbb", "done", old)
     record = NightShiftQueue.read(night, "20150901-0200-bbb")
     record["history"].append({"at": "not-a-time", "status": "done"})
-    broken.write_text(json.dumps(record))
+    broken.write_text(json.dumps(record), encoding="utf-8")
     os.utime(broken, (NOW.timestamp(), NOW.timestamp()))
     assert NightShiftArchive.finished_at(record, broken) == NOW
 

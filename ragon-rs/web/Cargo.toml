@@ -17,6 +17,10 @@ path = "src/lib.rs"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
+hmac = "0.12"
+# Port 80 for several names hands a request to the router of its own name (public_names.rs).
+tower = { version = "0.5", default-features = false, features = ["util"] }
+flate2 = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 # The `/forge/` proxy's client to the node's forge on loopback (forge.rs); axum's own hyper.
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
@@ -25,10 +29,16 @@ ragon-airgapped = { path = "../airgapped" }
 ragon-automations-sched = { path = "../automations-sched" }
 # The log writer's redaction (app_server.rs): the child's stderr is masked before it is kept or relayed.
 ragon-log = { path = "../log" }
+# The one Windows device-name check (project_folders.rs shares it with the archive manifest).
+ragon-node-package = { path = "../node-package" }
+# Where the remote state lives on each platform (cli.rs `remote_record`): one source for writer and reader.
+ragon-remote-node = { path = "../remote-node" }
 # Host-side git with the program-running config keys turned off (chat_repos.rs).
 ragon-safegit = { path = "../safegit" }
 # The pairing QR code (src/qr.rs), drawn here: no dependencies of its own, no service asked.
 qrcodegen = "1.8"
+# The node's CA and server certificate where no gate makes them (a Windows node, node_tls.rs).
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 rand = "0.9"
 # The pre-push anonymity denylist check (anonymity.rs); the Codex workspace's version.
 regex = "1"
@@ -38,20 +48,28 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+time = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
+x509-parser = "0.18"
 # The `[chat]` table of the user's configuration (chat_settings.rs); the Codex workspace's version.
 toml = "0.9.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The fleet notices route reads the monitor's outbox through its read-only store API.
 ragon-node-monitor = { path = "../node-monitor" }
 
+[target.'cfg(windows)'.dependencies]
+# The node's name as its advertisement gives it (the DNS host name, not the 15-character NetBIOS
+# COMPUTERNAME), so the certificate and the Host check cover the name the LAN resolves.
+ragon-supervisor = { path = "../supervisor" }
+
 [dev-dependencies]
+tempfile = "3"
 # A CA and a server certificate for the HTTPS test (tests/server.rs); the Codex workspace's version.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-tower = { version = "0.5", default-features = false, features = ["util"] }

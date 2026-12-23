@@ -1,0 +1,267 @@
+"""Unit tests for X14 batch 4 Admin handlers (`index.*`, `alerts.set`, `placement.set`, `maintenance.*`, `fleet.*`)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+from collections.abc import Iterator, Mapping
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dreamference.admin.accounts import AdminAccounts
+from dreamference.admin.availability import READY, AdminAvailability
+from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
+from dreamference.admin.local_reads import AdminLocalReads
+from dreamference.admin.runner import AdminRunner
+from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NodePairing
+from dreamference.vllm_server.model_gate_placement import LOCAL, REFUSE, GatePlacement
+
+LOCAL_NODE = "11111111-1111-4111-8111-111111111111"
+MEMBER_NODE = "22222222-2222-4222-8222-222222222222"
+PASSPHRASE = "correct-horse-battery-staple"
+TEST_BUDGET_MB = 4096
+
+BATCH4_ACTIONS = (
+    "index.status",
+    "index.pause",
+    "index.resume",
+    "index.budget",
+    "alerts.set",
+    "fleet.run",
+    "placement.set",
+    "maintenance.on",
+    "maintenance.off",
+    "fleet.export",
+    "fleet.import",
+)
+
+
+def _run(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+    return AdminRunner.run({"action": action, "inputs": inputs}, platform="linux", airgapped=False)
+
+
+@pytest.fixture
+def cluster_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Isolated HOME, config path and primary role for batch 4 tests."""
+    home = tmp_path / "home"
+    codex = home / ".ragon"
+    cfg = home / ".config" / "dreamference" / "config.toml"
+    codex.mkdir(parents=True)
+    cfg.parent.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(codex))
+    if not hasattr(os, "fchmod"):
+        monkeypatch.setattr(os, "fchmod", lambda _fd, _mode: None, raising=False)
+    monkeypatch.setattr(
+        "dreamference.config.config_path_resolver.ConfigPathResolver.user_path",
+        classmethod(lambda _cls: cfg),
+    )
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _cls: LOCAL_NODE))
+    monkeypatch.setattr(AdminAccounts, "owns_primary", lambda _self: True)
+    monkeypatch.setattr(
+        AdminLocalReads,
+        "known_node_ids",
+        staticmethod(lambda: [LOCAL_NODE, MEMBER_NODE]),
+    )
+    monkeypatch.setattr(AdminClusterIndexActions, "FLEET_TRANSPORT", None)
+    monkeypatch.setattr(AdminClusterIndexActions, "STOP_INDEX_SCOPES", lambda: None)
+    return home
+
+
+def test_batch4_actions_are_ready(cluster_home: Path) -> None:
+    del cluster_home
+    inv = AdminAvailability.inventory(
+        AdminAvailability.NodeFacts(platform="linux", has_source=True, airgapped=False)
+    )["actions"]
+    for action_id in BATCH4_ACTIONS:
+        assert inv[action_id]["state"] == READY, action_id
+        assert inv[action_id]["handler"] is True
+
+
+def test_index_controls_pause_resume_budget_and_quiet_hours_enforcement(
+    cluster_home: Path,
+) -> None:
+    ws = cluster_home / "project"
+    (ws / ".dreamference").mkdir(parents=True)
+    (ws / ".dreamference" / "context_index.json").write_text('{"symbols":[]}')
+    reg = cluster_home / ".config" / "dreamference" / "context-workspaces"
+    reg.mkdir(parents=True)
+    ws_hash = sha256(str(ws).encode("utf-8")).hexdigest()
+    (reg / ws_hash).write_bytes(str(ws).encode("utf-8"))
+
+    assert AdminLocalReads.choices("index.dirs") == [ws_hash]
+    st0 = _run("index.status", {})
+    assert st0["ok"] is True
+    assert st0["fields"]["paused"] is False
+    assert len(st0["fields"]["items"]) == 1
+
+    assert _run("index.pause", {})["ok"] is True
+    assert BackgroundQuietHours.refusal("index") == "Indexing is paused on this node."
+    assert _run("index.status", {})["fields"]["paused"] is True
+
+    assert _run("index.resume", {})["ok"] is True
+    assert BackgroundQuietHours.refusal("index") is None
+
+    b_res = _run("index.budget", {"memory": TEST_BUDGET_MB})
+    assert b_res["ok"] is True
+    assert _run("index.status", {})["fields"]["memoryMb"] == TEST_BUDGET_MB
+
+
+def test_alerts_set_and_placement_maintenance_live_gate_enforcement(
+    cluster_home: Path,
+) -> None:
+    bad_alerts = _run("alerts.set", {"quietFrom": "22:00"})
+    assert bad_alerts["ok"] is False
+
+    ok_alerts = _run(
+        "alerts.set",
+        {"nodeDown": "dashboardAndPhone", "quietFrom": "22:00", "quietTo": "07:00"},
+    )
+    assert ok_alerts["ok"] is True
+    listed = _run("alerts.list", {})
+    assert listed["fields"]["channels"]["node-down"] == "dashboardAndPhone"
+    assert listed["fields"]["quietFrom"] == "22:00"
+
+    assert (
+        _run(
+            "placement.set",
+            {"node": LOCAL_NODE, "accepts": True, "reservedUser": "alice"},
+        )["ok"]
+        is True
+    )
+    state_dir = str(cluster_home / ".local" / "state" / "dreamference")
+    gate = GatePlacement(state_dir)
+    cfg = gate.config()
+    assert cfg is not None
+    assert asyncio.run(gate.place(cfg, "alice", {}, None)).kind == LOCAL
+    assert asyncio.run(gate.place(cfg, "bob", {}, None)).kind == REFUSE
+
+    assert _run("maintenance.on", {"message": "Upgrading GPUs", "countdown": "30m"})["ok"] is True
+    maint_dec = asyncio.run(gate.place(cfg, "alice", {}, None))
+    assert maint_dec.kind == REFUSE
+    assert maint_dec.code == "maintenance"
+    assert "Upgrading GPUs" in maint_dec.message
+
+    assert _run("maintenance.off", {})["ok"] is True
+    assert asyncio.run(gate.place(cfg, "alice", {}, None)).kind == LOCAL
+
+
+def test_fleet_run_export_and_import_round_trip(
+    cluster_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _StubTransport:
+        @contextlib.contextmanager
+        def lock(self, _node: str, _action: str) -> Iterator[None]:
+            yield
+
+        def run(self, node: str, action: str, _inputs: Mapping[str, Any]) -> Mapping[str, Any]:
+            return {"ok": True, "summary": f"{action}@{node}"}
+
+    monkeypatch.setattr(AdminClusterIndexActions, "FLEET_TRANSPORT", _StubTransport())
+    fr = _run(
+        "fleet.run",
+        {"action": "host.check", "inputs": {}, "nodes": [LOCAL_NODE, MEMBER_NODE]},
+    )
+    assert fr["ok"] is True
+    assert len(fr["fields"]["items"]) == len((LOCAL_NODE, MEMBER_NODE))
+
+    _run("placement.set", {"node": LOCAL_NODE, "accepts": False})
+    nodes_dir = NodePairing.nodes_dir()
+    nodes_dir.mkdir(parents=True, exist_ok=True)
+    (nodes_dir / f"{MEMBER_NODE}.json").write_text(
+        f'{{"node": "{MEMBER_NODE}", "name": "worker-2", "address": "10.0.0.2"}}'
+    )
+
+    exp = _run("fleet.export", {"passphrase": PASSPHRASE, "accounts": False})
+    assert exp["ok"] is True
+    upload = exp["fields"]["file"]
+
+    (cluster_home / ".local/state/dreamference/placement.json").unlink()
+    (nodes_dir / f"{MEMBER_NODE}.json").unlink()
+
+    wrong = _run("fleet.import", {"file": upload, "passphrase": "wrong-passphrase-123"})
+    assert wrong["ok"] is False
+
+    imp = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+    assert imp["ok"] is True
+    assert imp["fields"]["sections"] == ["settings", "nodes", "placement"]
+    shown = _run("placement.show", {})
+    by_id = {row["id"]: row for row in shown["fields"]["nodes"]}
+    assert by_id[LOCAL_NODE]["accepts"] is False
+    assert any(r["node"] == MEMBER_NODE for r in NodePairing.paired())
+
+    # Also verify `fleet.import` opens a v0.9.9.2 fleet file explicitly sealed with `n = 2**15`.
+    import base64
+    import json
+    import os
+    from datetime import UTC, datetime
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+
+    salt, nonce = os.urandom(16), os.urandom(12)
+    header = {
+        "format": "ragon-fleet",
+        "version": 1,
+        "kdf": "scrypt",
+        "n": 2**15,
+        "r": 8,
+        "p": 1,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+    }
+    aad = json.dumps(header, sort_keys=True, separators=(",", ":")).encode("ascii")
+    plain = json.dumps(
+        {
+            "createdAt": datetime.now(UTC).isoformat(),
+            "sections": {
+                "settings": {},
+                "nodes": [{"node": MEMBER_NODE, "name": "worker-2"}],
+                "placement": {"rules": {LOCAL_NODE: {"accepts": True}}},
+            },
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    key = Scrypt(salt=salt, length=32, n=2**15, r=8, p=1).derive(PASSPHRASE.encode("utf-8"))
+    body = AESGCM(key).encrypt(nonce, plain, aad)
+    legacy_blob = json.dumps({**header, "data": base64.b64encode(body).decode("ascii")}).encode(
+        "ascii"
+    )
+    legacy_upload = {
+        "name": "ragon-fleet-v0992.json",
+        "type": "json",
+        "size": len(legacy_blob),
+        "data": base64.b64encode(legacy_blob).decode("ascii"),
+    }
+    legacy_imp = _run("fleet.import", {"file": legacy_upload, "passphrase": PASSPHRASE})
+    assert legacy_imp["ok"] is True
+    shown_after = _run("placement.show", {})
+    by_id_after = {row["id"]: row for row in shown_after["fields"]["nodes"]}
+    assert by_id_after[LOCAL_NODE]["accepts"] is True
+
+
+def test_an_unreadable_workspace_entry_does_not_hide_the_others(
+    cluster_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = cluster_home / ".config" / "dreamference" / "context-workspaces"
+    reg.mkdir(parents=True)
+    first, second = cluster_home / "a-work", cluster_home / "b-work"
+    for name, root in (("a", first), ("b", second)):
+        root.mkdir()
+        (reg / name).write_bytes(os.fsencode(root))
+    real = Path.read_bytes
+
+    def broken(self: Path) -> bytes:
+        if self == reg / "a":
+            raise PermissionError(13, "denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", broken)
+    assert AdminClusterIndexActions._registered_context_roots() == [second]

@@ -6,6 +6,7 @@ account for it and for every named secondary; `ragon-admin init` asks the same q
 """
 
 import argparse
+import json
 import sys
 import uuid
 from collections.abc import Callable
@@ -42,7 +43,9 @@ class AccountsMigrate:
             "primary", help="Show, pin (<node id>) or take (--self) the authentication primary"
         )
         primary.add_argument("primary_id", nargs="?", default=None, help="The primary's node id")
-        primary.add_argument("--self", dest="primary_self", action="store_true")
+        primary.add_argument(
+            "--self", dest="primary_self", action="store_true", help="Make this node the primary"
+        )
         migrate = node_subparsers.add_parser(
             "migrate",
             help="0.9.9 upgrade on the primary: take the role, register the service accounts",
@@ -234,10 +237,45 @@ class AccountsMigrate:
             )
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(pem)
+        cls.register_node_key(entry, node_id)
         cls.choose_primary(node_id)
         cls.advertise()
         cls.follow_role()
         return fingerprint
+
+    @classmethod
+    def register_node_key(cls, entry: dict[str, str], primary_id: str) -> None:
+        """Registers this node's service account on the primary and keeps its key (AUTH §13).
+
+        With the key, a node the primary's admin has paired may tell it which client a sign-in
+        came from (enterprise auth spec §6.1); without it the primary counts by this node's
+        address. A failure never fails the pin.
+        """
+        from dreamference.accounts.accounts_secondary import AccountsSecondary
+        from dreamference.node.service_key import ServiceKey
+
+        own = NodeIdentity.read()
+        if not own or ServiceKey.read() is not None:
+            return
+        url = AccountsSecondary.gate_url(entry["address"], entry.get("port"))
+        primary = AccountsSecondary(url, AccountsSecondary.ca_path(primary_id))
+        try:
+            _, answer = primary.ask(
+                "POST",
+                "/ragon/v1/nodes",
+                {"content-type": "application/json"},
+                json.dumps({"node_id": own}).encode(),
+            )
+        except OSError:
+            answer = None
+        key = answer.get("key") if isinstance(answer, dict) else None
+        if isinstance(key, str):
+            ServiceKey.write(key)
+        else:
+            cls._say(
+                "⚠️  No service key from the primary: it counts this node's sign-in limits by"
+                " this node's address."
+            )
 
     @classmethod
     def follow_role(cls) -> None:

@@ -10,6 +10,10 @@
 //!   nothing but the health check, pending codes are kept under their SHA-256 (a listing shows no
 //!   code), and devices are kept as hashes. Signing in needs a code, and writing one needs the
 //!   user's own shell: the sandbox cannot write this folder.
+//! - **The desktop app** writes a code of its own (`app-logins/`) and redeems it from its main
+//!   process with a header no link can carry, from this machine only. Its session opens the
+//!   automations list and the monitor's state and nothing else (server.rs, `app_call`), and lasts
+//!   as long as the app and its sign-in do (app_session.rs).
 //! - **Another device:** `ragon web pair` writes an 8-digit code valid for ten minutes, for one
 //!   device. The device enters it on `/pair` and gets a long-lived device cookie; only its hash is
 //!   kept, in `devices.json`. `ragon web revoke <device>` ends it.
@@ -42,6 +46,15 @@ pub const PAIRING_ATTEMPTS: u32 = 10;
 pub const SESSION_COOKIE: &str = "ragon_session";
 /// The cookie a paired device holds.
 pub const DEVICE_COOKIE: &str = "ragon_device";
+
+/// The header the desktop app's main process redeems its own code with. A link cannot carry a
+/// header, so a code issued for the app is worth nothing in a browser's address bar.
+pub const APP_HEADER: &str = "x-ragon-app";
+/// The cookie of the desktop app's session: another name than [`SESSION_COOKIE`], because it is
+/// another credential, which opens the app's own calls and nothing else (server.rs, `app_call`).
+pub const APP_COOKIE: &str = "ragon_app_session";
+/// The folder of the codes the desktop app issues for itself (desktop/electron/src/automations.ts).
+pub const APP_LOGINS: &str = "app-logins";
 
 /// The state folder: `<home>/web`, private to the user.
 pub fn state_dir(codex_home: &Path) -> PathBuf {
@@ -215,31 +228,71 @@ fn issue_code(dir: &Path, code: &str, lifetime: Duration) -> std::io::Result<()>
     write_private(&dir.join(sha256_hex(code)), &json!({ "expires": now_secs() + lifetime.as_secs() }).to_string())
 }
 
-/// Takes a code: true when it existed and had not expired. It is deleted either way (one use).
-fn take_code(dir: &Path, code: &str) -> bool {
+/// What happened when a one-time code was checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeOutcome {
+    Valid,
+    Expired,
+    Unknown,
+}
+
+/// Takes a code: [`CodeOutcome::Valid`] when it existed and had not expired, [`CodeOutcome::Expired`]
+/// when it existed past its deadline, and [`CodeOutcome::Unknown`] otherwise. Deleted on first check.
+fn take_code_outcome(dir: &Path, code: &str) -> CodeOutcome {
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return false;
+        return CodeOutcome::Unknown;
     }
+    sweep_taken(dir, PAIRING_LIFETIME);
     let path = dir.join(sha256_hex(code));
-    // On Windows several requests may each delete the same file (a delete only marks it), so a
-    // rename to a name of this request's own takes the code: of renames at once, one finds it.
-    #[cfg(windows)]
+    // Several requests may each delete the same file (a Windows delete only marks it, and APFS lets
+    // concurrent unlinks of one name all succeed), so a rename to a name of this request's own takes
+    // the code: of renames at once, one finds it.
     let path = {
         let claimed = path.with_extension(format!("taken-{}", random_hex(8)));
         if std::fs::rename(&path, &claimed).is_err() {
-            return false;
+            return CodeOutcome::Unknown;
         }
         claimed
     };
-    let Ok(text) = std::fs::read_to_string(&path) else { return false };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        let _ = std::fs::remove_file(&path);
+        return CodeOutcome::Unknown;
+    };
     // Removing the file is what takes the code: of requests that read it at once, one removes it.
     if std::fs::remove_file(&path).is_err() {
-        return false;
+        return CodeOutcome::Unknown;
     }
-    serde_json::from_str::<Value>(&text)
+    match serde_json::from_str::<Value>(&text)
         .ok()
         .and_then(|value| value.get("expires").and_then(Value::as_u64))
-        .is_some_and(|expires| now_secs() <= expires)
+    {
+        Some(expires) if now_secs() <= expires => CodeOutcome::Valid,
+        Some(_) => CodeOutcome::Expired,
+        None => CodeOutcome::Unknown,
+    }
+}
+
+/// Best effort: removes `.taken-*` files a failed read or remove left behind, once they are older
+/// than `max_age` (a claimed file keeps the modification time of when its code was issued, so an
+/// older one is past every code lifetime).
+fn sweep_taken(dir: &Path, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let stale_name = entry.path().extension().and_then(|e| e.to_str()).is_some_and(|e| e.starts_with("taken-"));
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if stale_name && old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn take_code(dir: &Path, code: &str) -> bool {
+    take_code_outcome(dir, code) == CodeOutcome::Valid
 }
 
 /// `ragon web open`: a fresh one-time login code.
@@ -253,6 +306,13 @@ pub fn take_login_code(state: &Path, code: &str) -> bool {
     take_code(&state.join("logins"), code)
 }
 
+/// Takes a code the desktop app issued for itself. The app keeps its codes in a folder of their
+/// own: a `ragon web` older than the app's session would trade any code in `logins` for a session
+/// of the whole UI, and this way it never finds the app's.
+pub fn take_app_code(state: &Path, code: &str) -> bool {
+    take_code(&state.join(APP_LOGINS), code)
+}
+
 /// `ragon web pair`: a fresh 8-digit pairing code.
 pub fn issue_pairing_code(state: &Path) -> std::io::Result<String> {
     let code = format!("{:08}", rand::rng().random_range(0..100_000_000u32));
@@ -260,8 +320,16 @@ pub fn issue_pairing_code(state: &Path) -> std::io::Result<String> {
     Ok(code)
 }
 
+pub fn take_pairing_code_outcome(state: &Path, code: &str) -> CodeOutcome {
+    if code.len() == 8 && code.chars().all(|c| c.is_ascii_digit()) {
+        take_code_outcome(&state.join("pairing"), code)
+    } else {
+        CodeOutcome::Unknown
+    }
+}
+
 pub fn take_pairing_code(state: &Path, code: &str) -> bool {
-    code.len() == 8 && code.chars().all(|c| c.is_ascii_digit()) && take_code(&state.join("pairing"), code)
+    take_pairing_code_outcome(state, code) == CodeOutcome::Valid
 }
 
 /// Withdraws every pending pairing code: what too many wrong guesses lead to.
@@ -269,13 +337,19 @@ pub fn withdraw_pairing_codes(state: &Path) {
     let _ = std::fs::remove_dir_all(state.join("pairing"));
 }
 
-/// What a paired device is: a browser (its token is a cookie that opens the UI), or a sync agent
+/// What a paired device is: a browser (its token is a cookie that opens the UI), a sync agent
 /// (`ragon sync enable` on another machine, specs/DREAMFERENCE_RAGON_SYNC.md §5.1), whose token
-/// is a bearer secret that opens `/api/sync/` and nothing else.
+/// is a bearer secret that opens `/api/sync/` and nothing else, or a primary node's automations
+/// hop (`ragon web owner-pairing issue` on this member), whose `ragon_device` cookie opens
+/// `/api/automations` and nothing else: no UI page, no bridge's powers, never a person's way in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceKind {
     Browser,
     Sync,
+    Node,
+    /// A phone bridge's device (`signal-*`), issued by this node itself: a legacy `browser` record
+    /// that merely carries a bridge-shaped name is no bridge.
+    Bridge,
 }
 
 impl DeviceKind {
@@ -283,6 +357,8 @@ impl DeviceKind {
         match self {
             DeviceKind::Browser => "browser",
             DeviceKind::Sync => "sync",
+            DeviceKind::Node => "node",
+            DeviceKind::Bridge => "bridge",
         }
     }
 }
@@ -326,6 +402,13 @@ pub struct Device {
     pub scope: Scope,
 }
 
+impl Device {
+    /// Whether this record is a phone bridge's: issued as one, and named as one.
+    pub fn is_bridge(&self) -> bool {
+        self.kind == DeviceKind::Bridge && crate::ask::is_bridge_device(&self.name)
+    }
+}
+
 fn devices_path(state: &Path) -> PathBuf {
     state.join("devices.json")
 }
@@ -344,6 +427,8 @@ pub fn load_devices(state: &Path) -> Vec<Device> {
                 last_used: item.get("last_used")?.as_u64()?,
                 kind: match item.get("kind").and_then(Value::as_str) {
                     Some("sync") => DeviceKind::Sync,
+                    Some("node") => DeviceKind::Node,
+                    Some("bridge") => DeviceKind::Bridge,
                     _ => DeviceKind::Browser,
                 },
                 scope: item.get("scope").and_then(Value::as_str).and_then(Scope::parse).unwrap_or(Scope::Control),
@@ -386,9 +471,11 @@ pub fn clean_device_name(name: &str) -> String {
     if cleaned.is_empty() { "unnamed device".to_string() } else { cleaned }
 }
 
-/// Pairs a browser: returns its id and the token its cookie carries.
+/// Pairs a device: returns its id and the token its cookie carries. Only this node's own bridge
+/// issuance names a device `signal-*`; the record is then a bridge's, any other is a browser's.
 pub fn add_device(state: &Path, name: &str) -> std::io::Result<(String, String)> {
-    add_device_of(state, name, DeviceKind::Browser)
+    let kind = if crate::ask::is_bridge_device(&clean_device_name(name)) { DeviceKind::Bridge } else { DeviceKind::Browser };
+    add_device_of(state, name, kind)
 }
 
 /// Pairs a device of either kind, with `control` (O4): returns its id and its token, 256 bits.
@@ -426,18 +513,18 @@ pub fn set_scope(state: &Path, which: &str, scope: Scope) -> std::io::Result<Vec
 /// The browser a cookie's token belongs to. A sync agent's secret is no cookie: it opens only
 /// `/api/sync/` ([`sync_device_for_token`]).
 pub fn device_for_token(state: &Path, token: &str) -> Option<Device> {
-    device_of_kind(state, token, DeviceKind::Browser)
+    device_of_kind(state, token, &[DeviceKind::Browser, DeviceKind::Bridge])
 }
 
 /// The sync agent a bearer secret belongs to.
 pub fn sync_device_for_token(state: &Path, token: &str) -> Option<Device> {
-    device_of_kind(state, token, DeviceKind::Sync)
+    device_of_kind(state, token, &[DeviceKind::Sync])
 }
 
 /// The device of `kind` a token belongs to, its last use brought up to date (at most once a minute).
-fn device_of_kind(state: &Path, token: &str, kind: DeviceKind) -> Option<Device> {
+fn device_of_kind(state: &Path, token: &str, kinds: &[DeviceKind]) -> Option<Device> {
     let hash = sha256_hex(token);
-    let mut device = load_devices(state).into_iter().find(|d| d.kind == kind && same_secret(&d.token_sha256, &hash))?;
+    let mut device = load_devices(state).into_iter().find(|d| kinds.contains(&d.kind) && same_secret(&d.token_sha256, &hash))?;
     let now = now_secs();
     if now.saturating_sub(device.last_used) >= 60 {
         device.last_used = now;
@@ -528,6 +615,12 @@ pub fn cookies<'a>(header: Option<&'a str>, name: &str) -> impl Iterator<Item = 
     })
 }
 
+/// The primary node's automations hop whose token one of the request's `ragon_device` cookies
+/// carries ([`DeviceKind::Node`]): only `/api/automations` asks for it.
+pub fn node_device_for_cookie(state: &Path, header: Option<&str>) -> Option<Device> {
+    cookies(header, DEVICE_COOKIE).find_map(|token| device_of_kind(state, token, &[DeviceKind::Node]))
+}
+
 /// The paired device whose token one of the request's device cookies carries.
 pub fn device_for_cookie(state: &Path, header: Option<&str>) -> Option<Device> {
     device_cookie(state, header).map(|(_, device)| device)
@@ -546,6 +639,51 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-web-auth-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_stale_claimed_file_is_swept_at_the_next_take() {
+        let dir = scratch("sweeptaken");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("deadbeef.taken-0123abcd");
+        std::fs::write(&stale, "{}").unwrap();
+        let other = dir.join("keep.txt");
+        std::fs::write(&other, "x").unwrap();
+        sweep_taken(&dir, Duration::from_secs(3600));
+        assert!(stale.exists(), "a recent claimed file is kept");
+        std::thread::sleep(Duration::from_millis(1100));
+        sweep_taken(&dir, Duration::from_secs(1));
+        assert!(!stale.exists(), "an old claimed file is removed");
+        assert!(other.exists(), "other files are left alone");
+        let fresh = dir.join("cafe.taken-1");
+        std::fs::write(&fresh, "{}").unwrap();
+        take_code(&dir, "nothing");
+        assert!(fresh.exists(), "a take keeps a recent claimed file");
+    }
+
+    #[test]
+    fn a_code_taken_by_many_requests_at_once_is_taken_once() {
+        let dir = scratch("takeonce");
+        std::fs::create_dir_all(&dir).unwrap();
+        issue_code(&dir, "abc123", Duration::from_secs(60)).unwrap();
+        let wins = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    if take_code(&dir, "abc123") {
+                        wins.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(wins.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!take_code(&dir, "abc123"), "a used code stays used");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert!(leftovers.is_empty(), "no claimed file is left behind: {leftovers:?}");
+        issue_code(&dir, "old456", Duration::from_secs(0)).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(!take_code(&dir, "old456"), "an expired code is refused");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -792,6 +930,18 @@ mod tests {
         assert_eq!(devices.len(), 1 + 80, "every pairing kept");
         assert!(devices.iter().any(|d| d.id == kept_id));
         assert!(devices.iter().all(|d| !doomed.contains(&d.id)), "every revoked device stays revoked");
+    }
+
+    #[test]
+    fn only_a_bridge_issued_as_one_is_a_bridge_not_a_browser_with_that_name() {
+        let state = scratch("bridgekind");
+        let (_, issued) = add_device(&state, "signal-bridge").unwrap();
+        assert!(device_for_token(&state, &issued).unwrap().is_bridge());
+        let (_, browser) = add_device_of(&state, "signal-work", DeviceKind::Browser).unwrap();
+        let named = device_for_token(&state, &browser).unwrap();
+        assert!(!named.is_bridge(), "a browser record named like a bridge confers nothing");
+        let (_, phone) = add_device(&state, "phone").unwrap();
+        assert!(!device_for_token(&state, &phone).unwrap().is_bridge());
     }
 
     #[test]

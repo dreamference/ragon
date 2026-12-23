@@ -28,7 +28,7 @@ describe("placement page flow", () => {
     expect(await setRule(m, "alpha", false, { kind: "user", name: "ann" })).toBe(true);
     expect(await setRule(m, "alpha", true, null)).toBe(true);
     expect(m.calls).toEqual([
-      'placement.set {"node":"alpha","accepts":false,"reservedFor":{"user":"ann"}}',
+      'placement.set {"node":"alpha","accepts":false,"reservedUser":"ann"}',
       'placement.set {"node":"alpha","accepts":true}',
     ]);
     expect(await setRule({ run: async () => { throw new Error("no"); } }, "alpha", true, null)).toBe(false);

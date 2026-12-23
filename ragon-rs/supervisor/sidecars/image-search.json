@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "image-search",
+  "label": "Image search",
+  "program": "ragon-image-search.exe",
+  "args": ["serve", "--port", "{port:http}", "--home", "{data_dir}"],
+  "env": {
+    "RAGON_ENGINE_STATUS_FILE": "{state_dir}/status.txt",
+    "RAGON_SIGLIP_MODEL_DIR": "{models}/siglip-base-patch16-224"
+  },
+  "ports": [
+    {"name": "http", "port": 8768, "bind": "loopback"}
+  ],
+  "health": {"kind": "http", "port": "http", "path": "/health", "timeout_s": 2},
+  "start_timeout_s": 60,
+  "stop_grace_s": 5,
+  "network": "local",
+  "gpu": {"vram_reserve_mb": 1024}
+}

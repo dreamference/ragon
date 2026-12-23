@@ -36,6 +36,10 @@ pub const API_KEY_ENV: &str = "CODEX_API_KEY";
 /// Codex loads saved credentials only for the vendor's own hosts on port 443
 /// (`cloud-tasks/src/util.rs`), so with the gate here the account token never leaves the node.
 pub const CLOUD_TASKS_ENV: &str = "CODEX_CLOUD_TASKS_BASE_URL";
+/// The host of the HTTPS gate whose CA is pinned: the one primary Codex's remote control may reach
+/// besides the vendor's hosts and loopback (patch 0007; REMOTE_SESSIONS §7.4, D3). Never set for a
+/// plain `http` gate, so plain http to another machine stays refused.
+pub const PRIMARY_HOST_ENV: &str = "RAGON_PRIMARY_HOST";
 
 /// The account id of a token entry: the id token's `chatgpt_account_id` claim, `null` when it has
 /// none. Codex refreshes an entry only when its `tokens.account_id` is set (its guarded reload
@@ -115,13 +119,18 @@ pub struct Setup {
     pub open: bool,
     /// The caller is on the node (the gate saw a local peer).
     pub local: bool,
+    /// The accounts service allows passwords on this connection.
+    pub password_login: bool,
+    /// Company sign-in can be started here (the mode is on and the provider is set up).
+    pub company: bool,
 }
 
 /// Reads the setup document; `None` when it is not one (an older node has no such route).
 pub fn parse_setup(text: &str) -> Option<Setup> {
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
     let open = json.get("setup")?.as_bool()?;
-    Some(Setup { open, local: json.get("local").and_then(serde_json::Value::as_bool).unwrap_or(false) })
+    let flag = |name: &str| json.get(name).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    Some(Setup { open, local: flag("local"), company: flag("company"), password_login: json.get("password_login").and_then(serde_json::Value::as_bool).unwrap_or_else(|| flag("local")) })
 }
 
 /// What an interactive start does on a node with accounts (§8.6): `Create` opens the sign-in
@@ -182,6 +191,10 @@ pub fn codex_env(gate: &str, ca: Option<&Path>, ragon_key: Option<&str>, openai_
     ];
     if let Some(ca) = ca {
         env.push((CA_ENV, ca.to_string_lossy().into_owned()));
+        // Parsed as Codex parses its `chatgpt_base_url`, so the two hosts compare equal (IPv6 in brackets).
+        if let Some(host) = reqwest::Url::parse(gate).ok().filter(|url| url.scheme() == "https").and_then(|url| url.host_str().map(str::to_string)) {
+            env.push((PRIMARY_HOST_ENV, host));
+        }
     }
     if let Some(key) = api_key(ragon_key, openai_key) {
         env.push((API_KEY_ENV, key));
@@ -213,6 +226,12 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Option<String> {
         return None;
     }
     response.text().await.ok()
+}
+
+/// The gate's info document (`<gate>/ragon/v1/info`) over `client`; `None` when it does not answer
+/// one. With a verifying client (`proxy::direct_client`) the node names itself under its pinned CA.
+pub async fn fetch_info(client: &reqwest::Client, gate: &str) -> Option<Info> {
+    fetch(client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info)
 }
 
 /// Allow slow local DNS during start without extending the deadline for a numeric address.
@@ -934,6 +953,8 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
     // SAFETY: called from the launcher's start-up path before the Codex session spawns threads of
     // its own, as `proxy.rs` and `home.rs` do for theirs.
     unsafe {
+        // An inherited value never stands in for this start's pin.
+        std::env::remove_var(PRIMARY_HOST_ENV);
         for (name, value) in codex_env(gate, ca.as_deref(), ragon_key.as_deref(), openai_key.as_deref()) {
             std::env::set_var(name, value);
         }
@@ -965,6 +986,20 @@ mod codex_env_tests {
         assert_eq!(cloud, vec!["http://127.0.0.1:8000/backend-api"]);
         let issuer: Vec<&str> = env.iter().filter(|(n, _)| *n == ISSUER_ENV).map(|(_, v)| v.as_str()).collect();
         assert_eq!(issuer, vec!["http://127.0.0.1:8000"]);
+    }
+
+    #[test]
+    fn only_a_pinned_https_gate_names_the_primary_host_for_remote_control() {
+        let ca = Path::new("/x/nodes/n/ca.pem");
+        let host = |gate: &str, ca: Option<&Path>| -> Vec<String> {
+            codex_env(gate, ca, None, None).into_iter().filter(|(n, _)| *n == PRIMARY_HOST_ENV).map(|(_, v)| v).collect()
+        };
+        assert_eq!(host("https://Box.Local:8000/", Some(ca)), vec!["box.local"]);
+        assert_eq!(host("https://[2001:db8::1]:8000", Some(ca)), vec!["[2001:db8::1]"]);
+        assert_eq!(host("https://192.0.2.5:8000", Some(ca)), vec!["192.0.2.5"]);
+        // No pin, or plain http to another machine: nothing beyond Codex's own rule.
+        assert!(host("https://box.local:8000", None).is_empty());
+        assert!(host("http://box.local:8000", Some(ca)).is_empty());
     }
 }
 

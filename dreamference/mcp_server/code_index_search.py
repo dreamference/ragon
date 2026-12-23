@@ -20,6 +20,8 @@ from dreamference.runner.codex_branded_builder import INSTALL_DIR
 NO_INDEX_EXIT: Final[int] = 3
 
 SEARCH_TIMEOUT_S: Final[int] = 20
+WINDOWS_OS_NAME: Final[str] = "nt"
+WINDOWS_BINARIES: Final[tuple[str, ...]] = ("ragon-code.exe", "ragon-code.cmd")
 
 
 class CodeIndexSearch:
@@ -35,7 +37,14 @@ class CodeIndexSearch:
         Returns:
             Optional[str]: Absolute path to the binary, or None if it has not been built.
         """
-        path = str(pathlib.Path(INSTALL_DIR) / "bin" / "ragon-code")
+        bin_dir = pathlib.Path(INSTALL_DIR) / "bin"
+        if os.name == WINDOWS_OS_NAME:
+            for candidate_name in WINDOWS_BINARIES:
+                candidate = bin_dir / candidate_name
+                if candidate.is_file():
+                    return str(candidate)
+            return None
+        path = str(bin_dir / "ragon-code")
         return path if pathlib.Path(path).is_file() and os.access(path, os.X_OK) else None
 
     @classmethod

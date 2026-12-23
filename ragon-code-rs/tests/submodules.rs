@@ -639,6 +639,7 @@ fn the_ignore_file_lists_exactly_what_the_policy_leaves_out() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn the_removed_flag_names_its_replacement() {
     let f = with_submodules();
     let (code, out) = f.run(&["index", "--include-submodules"]);

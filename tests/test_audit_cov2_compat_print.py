@@ -43,7 +43,7 @@ def signals_to(session, monkeypatch, missing=False):
         if missing:
             raise ProcessLookupError
 
-    monkeypatch.setattr(compat_print_session.os, "killpg", killpg)
+    monkeypatch.setattr(compat_print_session.os, "killpg", killpg, raising=False)
 
 
 def test_a_session_that_cannot_be_started_has_not_replied(quiet_setup, monkeypatch, tmp_path):

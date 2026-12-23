@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "لم يُختبر Ragon بعد على هذا الجيل من الشرائح ({chip})؛ في الوقت الحالي يمكنه استخدام Ragon عميلاً لعقدة.",
   "fc.next_node": "ثبّت العقدة باستخدام install.sh --role node (وعلى Windows، install.ps1 -Role node).",
   "fc.next_client": "ثبّت العميل باستخدام install.sh (أو install.ps1 على Windows) واتصل بعقدة على شبكتك.",
-  "fc.next_free_disk": "وفّر نحو {disk_short_gb} GB إضافية على القرص قبل تثبيت العقدة."
+  "fc.next_free_disk": "وفّر نحو {disk_short_gb} GB إضافية على القرص قبل تثبيت العقدة.",
+  "fc.cmd.install_note": "هذه الأوامر تفحص جهازك فقط ولا تثبّت شيئًا. للتثبيت، استخدم الأمر في صفحة التثبيت:"
 }

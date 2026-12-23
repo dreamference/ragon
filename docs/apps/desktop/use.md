@@ -217,14 +217,12 @@ accent, background and text colours of the theme in front; each theme keeps its 
 Not there yet: choosing a model from the window (the model the node serves is shown).
 Night Shift holds back while a Work turn is running, and the machine stays awake until it ends.
 
-## New in 0.9.10: Admin mode, Automations, Desk work and Browser
-
-<strong class="new-0910">New in 0.9.10</strong> 0.9.10 was released in December 2026; the release installer installs 0.9.10.1.
+## Admin mode, Automations, Desk work and Browser
 
 - **Admin mode (`Ask / Work / Admin`)**: accounts with the `admin` role get the **Admin** switch in the top bar for fleet health cards and history charts, durable jobs, node and account management, model server controls, sidecars and the air-gap switch, TLS key and certificate inventory, and scrubbed support bundles. See [Admin mode](../admin.md).
 - **Scheduled Automations (`ragon automations`)**: recurring prompts and repository tasks scheduled with RFC 5545 `RRULE` recurrence rules under one **Scheduled** inbox. Night Shift runs as the `night` kind inside the same scheduler; `ragon-admin night migrate` converts existing Night Shift timers and repeating templates cleanly.
-- **Desk work (`ragon desk`)**: opening a non-code folder in Work switches to a plain-language document view without git or code chrome. Bundled offline skills create and edit Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF files; `ragon desk check` renders pages to inspect layout defects before finishing, and `ragon desk undo` restores prior workspace snapshots.
-- **Controlled browser tool (`ragon browser`)**: when a task needs a real web page, `ragon` can run a headless browser MCP server (`ragon browser serve`) with per-origin approval, isolated ephemeral sessions (no user cookies or saved passwords), and strict blocking of loopback and private network addresses. Disabled automatically at `/airgapped on`.
+- **Desk work (`ragon desk`)**: opening a non-code folder in Work switches to a plain-language document view without git or code chrome. Bundled offline skills create and edit Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF files; `ragon desk check` renders pages to inspect layout defects before finishing, and `ragon desk undo` restores prior workspace snapshots. `ragon desk undo` does not work on Windows yet, so copy important files before editing them there.
+- **Controlled browser tool (`ragon browser`)**: when a task needs a real web page, `ragon` can run a headless browser MCP server (`ragon browser serve`) that asks before opening each internet site, and uses isolated ephemeral sessions (no user cookies or saved passwords). Pages on this computer and on the home or local network, and local files, open without asking; cloud metadata addresses ask first. On a network with devices you do not trust, turn `/airgapped` on or do not use browser use. At `/airgapped on` the browser is off: every browser tool is refused, for pages on this computer too, and a browser the agent has open is closed.
 
 ## Notes
 

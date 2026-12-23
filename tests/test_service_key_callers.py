@@ -1,10 +1,11 @@
 """The node's service key reaches every unattended caller as RAGON_API_KEY (spec AUTH §13)."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-from dreamference.node.service_key import ServiceKey
+from dreamference.node.service_key import ServiceKey, is_private_path, set_windows_acl
 
 KEY = "sk-ragon-" + "A" * 43
 
@@ -12,8 +13,9 @@ KEY = "sk-ragon-" + "A" * 43
 def write_key(mode: int, text: str = KEY + "\n") -> Path:
     path = ServiceKey.path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(mode)
+    set_windows_acl(path, private=(mode & 0o077) == 0)
     return path
 
 
@@ -58,7 +60,7 @@ def test_every_unattended_caller_applies_the_service_key():
         "cli/first_run.py",
         "audit/egress_audit.py",
     ):
-        assert "ServiceKey." in (root / name).read_text(), name
+        assert "ServiceKey." in (root / name).read_text(encoding="utf-8"), name
 
 
 def test_provision_writes_a_private_key_once_and_replaces_a_lost_one(tmp_path):
@@ -72,7 +74,11 @@ def test_provision_writes_a_private_key_once_and_replaces_a_lost_one(tmp_path):
     assert ServiceKey.read() is None
     assert ServiceKey.provision(store, node) is True
     key = ServiceKey.read()
-    assert key and stat.S_IMODE(ServiceKey.path().stat().st_mode) == 0o600
+    assert key and (
+        is_private_path(ServiceKey.path())
+        if os.name == "nt"
+        else stat.S_IMODE(ServiceKey.path().stat().st_mode) == 0o600
+    )
     assert store.service_name(node) == "ragon-node-6f1d2c3b"
     assert store.verify_key(key)["username"] == "ragon-node-6f1d2c3b"
     assert ServiceKey.provision(store, node) is False and ServiceKey.read() == key
@@ -102,3 +108,24 @@ def test_the_build_s_imports_do_not_load_the_accounts_package():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False", out.stderr
+
+
+def test_a_key_file_that_is_not_utf8_is_no_key_not_a_crash():
+    path = ServiceKey.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(("\ufeff" + KEY + "\n").encode("utf-16"))
+    path.chmod(0o600)
+    set_windows_acl(path, private=True)
+    assert ServiceKey.read() is None
+    assert ServiceKey.environment() == {}
+
+
+def test_a_leftover_temporary_file_with_loose_mode_never_holds_the_new_key():
+    path = ServiceKey.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stale = path.with_name(path.name + ".tmp")
+    stale.write_text("old", encoding="utf-8")
+    stale.chmod(0o644)
+    ServiceKey.write(KEY)
+    assert is_private_path(path)
+    assert ServiceKey.read() == KEY

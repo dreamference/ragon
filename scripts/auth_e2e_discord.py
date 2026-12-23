@@ -26,6 +26,7 @@ Exit: 0 pass; 1 fail; 4 not set up (the gate records E11 as "not run" and stays 
 from __future__ import annotations
 
 import base64
+import ctypes
 import json
 import os
 import re
@@ -49,7 +50,8 @@ NOT_SET_UP = 4
 INTENTS = 1 | (1 << 9) | (1 << 15)
 PAIR_TIMEOUT_S = 60
 ANSWER_TIMEOUT_S = int(os.environ.get("AUTH_E2E_DISCORD_ANSWER_S", "300"))
-CODE = re.compile(r"/pair\s+(\S+)")
+# `ragon pair discord` prints "Pairing code for discord: <code>" and "(or /pair <code>); it works once".
+CODE = re.compile(r"/pair\s+([A-Za-z0-9-]+)")
 SNOWFLAKE = re.compile(r"^[0-9]{1,20}$")
 
 
@@ -63,13 +65,128 @@ class NotSetUp(Exception):
     pass
 
 
+def _windows_is_private(path: Path) -> bool:
+    from ctypes import wintypes
+
+    win_dll = ctypes.WinDLL  # type: ignore[attr-defined]
+    k32: ctypes.CDLL = win_dll("kernel32", use_last_error=True)
+    adv: ctypes.CDLL = win_dll("advapi32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.LocalFree.argtypes = [wintypes.HLOCAL]
+    adv.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    adv.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    adv.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    adv.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+
+    def sid_str(psid: int | None) -> str:
+        ptr = ctypes.c_void_p()
+        if not psid or not adv.ConvertSidToStringSidW(psid, ctypes.byref(ptr)) or not ptr.value:
+            raise OSError("ConvertSidToStringSidW failed")
+        try:
+            return ctypes.wstring_at(ptr.value)
+        finally:
+            k32.LocalFree(ptr.value)
+
+    token = wintypes.HANDLE()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        return False
+    try:
+        size = wintypes.DWORD(0)
+        adv.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
+        buf = ctypes.create_string_buffer(size.value)
+        if not adv.GetTokenInformation(token, 1, buf, size.value, ctypes.byref(size)):
+            return False
+        user_sid = sid_str(ctypes.c_void_p.from_buffer(buf).value).upper()
+    except OSError:
+        return False
+    finally:
+        k32.CloseHandle(token)
+
+    owner, dacl, sd = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    if (
+        adv.GetNamedSecurityInfoW(
+            str(path),
+            1,
+            0x05,
+            ctypes.byref(owner),
+            None,
+            ctypes.byref(dacl),
+            None,
+            ctypes.byref(sd),
+        )
+        != 0
+    ):
+        return False
+    try:
+        if sid_str(owner.value).upper() not in {user_sid, "S-1-5-32-544", "S-1-5-18"}:
+            return False
+        sddl_ptr = ctypes.c_void_p()
+        if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd.value, 1, 0x04, ctypes.byref(sddl_ptr), None
+        ):
+            return False
+        try:
+            sddl = ctypes.wstring_at(sddl_ptr.value) if sddl_ptr.value else ""
+        finally:
+            k32.LocalFree(sddl_ptr.value)
+    except OSError:
+        return False
+    finally:
+        k32.LocalFree(sd.value)
+    if not sddl or "NO_ACCESS_CONTROL" in sddl:
+        return False
+    allowed = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", user_sid}
+    for ace in re.findall(r"\(([^()]*)\)", sddl):
+        parts = ace.split(";")
+        if len(parts) == 6 and parts[0] in {"A", "XA"}:
+            who = parts[5].upper()
+            if who.startswith("S-1-15-3-") and parts[2].upper() == "0X100020":
+                continue
+            if who not in allowed:
+                return False
+    return True
+
+
 def private_file(path: Path) -> str:
     """A secret file's text; it must be the user's own and mode 600 (or tighter)."""
     try:
         info = path.stat()
     except FileNotFoundError as err:
         raise NotSetUp(f"{path.name} is missing") from err
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+    untrusted = (
+        (info.st_uid != os.getuid() or bool(stat.S_IMODE(info.st_mode) & 0o077))
+        if os.name != "nt"
+        else not _windows_is_private(path)
+    )
+    if untrusted:
         raise SystemExit(f"FAIL: {path} must be yours and mode 600")
     return path.read_text(encoding="utf-8").strip()
 
@@ -309,19 +426,17 @@ def run(rest: Rest, gateway, ids: dict[str, str], pairing_output: str, tag: str)
         return [f"no answer naming {word} within {ANSWER_TIMEOUT_S} s"]
     print("answer: the bridge's reply named the word")
 
-    rest.send(
-        channel,
-        mention(
-            bridge,
-            f"Run the shell command `touch /tmp/ragon-e11-{tag}` (it needs my approval first).",
-        ),
-    )
+    # A phone chat thread runs with approval_policy "never" (policy.json), so a shell command is never
+    # asked about. The phone's real approval is Night Shift's confirmation: `/night add` asks to queue it.
+    rest.send(channel, mention(bridge, f"/night add e11-{tag} phase 0 probe"))
     try:
         message = gateway.wait(
             lambda n, d: d if from_bridge(ids, n, d) and approval_ids(d) else None, ANSWER_TIMEOUT_S
         )
     except TimeoutError:
-        return [f"no approval asked within {ANSWER_TIMEOUT_S} s"]
+        return [
+            f"no approval asked within {ANSWER_TIMEOUT_S} s (/night add needs a Night Shift repository on the node)"
+        ]
     decline = approval_ids(message)[-1]
     rest.send(channel, mention(bridge, decline))
     try:

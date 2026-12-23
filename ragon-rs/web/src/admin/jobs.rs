@@ -11,6 +11,8 @@
 //! primary's index and `admin-job status|log|cancel` over the pairing), refused until then.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -170,12 +172,16 @@ struct Ticket {
 
 type BackupCommand = Arc<dyn Fn() -> tokio::process::Command + Send + Sync>;
 
+/// Bounded cache of `(user_id, job_id)` pairs whose inline `admin/job` log tail was audited.
+const AUDITED_LOG_CAP: usize = 4096;
+
 /// Jobs state on the primary: the board and the live tickets.
 pub struct Jobs {
     board: RwLock<Arc<dyn JobBoard>>,
     backup_reader: RwLock<Option<BackupCommand>>,
     backup_reads: tokio::sync::Semaphore,
     tickets: Mutex<HashMap<String, Ticket>>,
+    audited_logs: Mutex<(HashSet<(String, String)>, VecDeque<(String, String)>)>,
     poll: RwLock<Duration>,
     life: RwLock<Duration>,
 }
@@ -187,6 +193,7 @@ impl Jobs {
             backup_reader: RwLock::default(),
             backup_reads: tokio::sync::Semaphore::new(4),
             tickets: Mutex::default(),
+            audited_logs: Mutex::default(),
             poll: RwLock::new(POLL),
             life: RwLock::new(SOCKET_LIFE),
         }
@@ -213,6 +220,10 @@ impl Jobs {
                 .stderr(Stdio::null());
             command
         }));
+    }
+
+    pub(super) async fn read_one_for_rest(&self, server: &Server, id: &str, caller: &Caller) -> Result<Value, JobError> {
+        self.read_one(server, id, caller).await
     }
 
     async fn read_one(&self, server: &Server, id: &str, caller: &Caller) -> Result<Value, JobError> {
@@ -294,6 +305,27 @@ impl Jobs {
     fn redeem(&self, ticket: &str, job: &str, reach: super::Reach, now: u64) -> Option<(String, String, String)> {
         let held = self.tickets().remove(ticket)?;
         (held.job == job && held.reach == reach && held.expires > now).then_some((held.user_id, held.username, held.node))
+    }
+
+    /// Records the first `admin/job` response that returns log lines for `(user_id, job)` so
+    /// opening/reading a job's log tail writes one audit line without repeating on 2 s polls.
+    fn note_log_audited(&self, user_id: &str, job: &str) -> bool {
+        let mut guard = self
+            .audited_logs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (user_id.to_owned(), job.to_owned());
+        if guard.0.contains(&key) {
+            return false;
+        }
+        if guard.1.len() >= AUDITED_LOG_CAP
+            && let Some(oldest) = guard.1.pop_front()
+        {
+            guard.0.remove(&oldest);
+        }
+        guard.0.insert(key.clone());
+        guard.1.push_back(key);
+        true
     }
 }
 
@@ -483,6 +515,26 @@ async fn one_from_fields(
     match server.admin.jobs.read_one(server, id, caller).await {
         Ok(record) => {
             release_ended(server, std::slice::from_ref(&record));
+            if record
+                .get("log")
+                .and_then(Value::as_array)
+                .is_some_and(|lines| !lines.is_empty())
+                && server.admin.jobs.note_log_audited(&caller.user_id, id)
+            {
+                let node = record.get("node").and_then(Value::as_str).unwrap_or("-");
+                server.admin.write(
+                    caller,
+                    Record {
+                        node,
+                        action: "admin/log",
+                        inputs: json!({}),
+                        risk: "read",
+                        step_up: false,
+                        result: "ok".to_string(),
+                        job: Some(id),
+                    },
+                );
+            }
             super::answer(StatusCode::OK, json!({ "job": record }))
         }
         Err(error) => board_failure(&error),
@@ -541,7 +593,7 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
         Ok(found) => found,
         Err(error) => return board_failure(&error),
     };
-    if !found.get("action").and_then(Value::as_str).is_some_and(|action| !NO_CANCEL.contains(&action)) {
+    if !may_cancel(&found) {
         record(found.get("node").and_then(Value::as_str).unwrap_or("-"), "refused: no cancel");
         return board_failure(&JobError::Refused("This job cannot be cancelled: it must not stop half-way.".to_string()));
     }
@@ -554,25 +606,45 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
             return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({}));
         }
     }
-    if let Err(error) = board.allow_cancel(&caller.request_key(&nonce)).await {
-        admin.state().forget(&caller.user_id, &nonce);
-        record(owner, "refused: cancel nonce");
-        return board_failure(&error);
-    }
-    match board.cancel(owner, &id, &caller.user_id, &caller.username).await {
-        Ok(updated) if updated["node"] == owner && updated["id"] == id => {
-            // A cancel that has not ended the job yet keeps its lock: the next read lets it go.
-            release_ended(server, std::slice::from_ref(&updated));
-            record(owner, "ok");
+    match stop(server, caller, owner, &id, &caller.request_key(&nonce)).await {
+        Ok(updated) => {
             let first = json!({ "ok": true, "job": id, "state": updated.get("state").cloned().unwrap_or_else(|| json!("cancelled")) });
             admin.state().answer(&caller.user_id, &nonce, first.clone());
             super::answer(StatusCode::OK, first)
         }
-        Ok(_) => board_failure(&JobError::Unreadable),
         Err(error) => {
             admin.state().forget(&caller.user_id, &nonce);
-            record("-", "failed");
             board_failure(&error)
+        }
+    }
+}
+
+/// Whether the job's action is readable and may stop half-way.
+pub(super) fn may_cancel(found: &Value) -> bool {
+    found.get("action").and_then(Value::as_str).is_some_and(|action| !NO_CANCEL.contains(&action))
+}
+
+/// The part of a cancel behind its claim: one ticket to the board, the unit stopped, the ended
+/// job's lock let go, and the audit line.
+pub(super) async fn stop(server: &Arc<Server>, caller: &Caller, owner: &str, id: &str, request_key: &str) -> Result<Value, JobError> {
+    let admin = &server.admin;
+    let record = |node: &str, result: &str| admin.write(caller, Record { node, action: "admin/cancel", inputs: json!({}), risk: "change", step_up: false, result: result.to_string(), job: Some(id) });
+    let board = admin.jobs.board();
+    if let Err(error) = board.allow_cancel(request_key).await {
+        record(owner, "refused: cancel nonce");
+        return Err(error);
+    }
+    match board.cancel(owner, id, &caller.user_id, &caller.username).await {
+        Ok(updated) if updated["node"] == owner && updated["id"] == id => {
+            // A cancel that has not ended the job yet keeps its lock: the next read lets it go.
+            release_ended(server, std::slice::from_ref(&updated));
+            record(owner, "ok");
+            Ok(updated)
+        }
+        Ok(_) => Err(JobError::Unreadable),
+        Err(error) => {
+            record("-", "failed");
+            Err(error)
         }
     }
 }
@@ -586,13 +658,13 @@ pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) 
     }
     let query = head.uri.query().and_then(|_| Query::<HashMap<String, String>>::try_from_uri(&head.uri).ok()).map(|Query(pairs)| pairs).unwrap_or_default();
     let Some(given) = query.get("ticket").filter(|given| !given.is_empty()) else { return hidden() };
-    let from = query.get("from").and_then(|from| from.parse::<usize>().ok()).unwrap_or(0);
+    let from = query.get("from").and_then(|from| crate::ascii_uint::<usize>(from)).unwrap_or(0);
     // The upgrade is taken first: it has no side effect, and a ticket is not spent on a request that cannot open a socket.
     let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut head, &()).await else { return hidden() };
     let admin = &server.admin;
     let reach = reach_of(server, &head);
     let Some((user_id, username, node)) = admin.jobs.redeem(given, id, reach, admin.clock.now()) else { return hidden() };
-    let caller = Caller { user_id, username, key: None, key_hash: String::new(), client: super::client_kind(&head.headers, false), reach, owner: false };
+    let caller = Caller { user_id, username, key: None, key_hash: String::new(), client: super::client_kind(&head.headers, false), reach, owner: false, ask: None };
     admin.write(&caller, Record { node: &node, action: "admin/log", inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: Some(id) });
     let (board, poll, life, id) = (admin.jobs.board(), admin.jobs.poll(), admin.jobs.life(), id.to_string());
     upgrade.on_upgrade(move |socket| async move {
@@ -604,6 +676,9 @@ pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) 
 fn reach_of(server: &Server, head: &RequestParts) -> super::Reach {
     let peer = head.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
     let interface = head.extensions.get::<super::Interface>().map(|interface| interface.0);
+    if head.extensions.get::<crate::public::FromPublic>().is_some() {
+        return super::Reach::Public;
+    }
     super::classify(peer, interface, server.through_proxy(&head.headers))
 }
 
@@ -773,3 +848,265 @@ pub(super) async fn download(
         }
     }
 }
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+    use crate::admin::Reach;
+
+    #[test]
+    fn socket_and_download_paths_name_one_job_only() {
+        assert_eq!(socket_job("jobs/abc/log"), Some("abc"));
+        assert_eq!(socket_job("jobs/a/b/log"), None);
+        assert_eq!(socket_job("jobs/abc/download"), None);
+        assert_eq!(socket_job("jobs//log"), Some(""));
+        assert_eq!(download_job("jobs/abc/download"), Some("abc"));
+        assert_eq!(download_job("jobs/a/b/download"), None);
+        assert_eq!(download_job("jobs/abc/log"), None);
+        assert_eq!(download_job("x/abc/download"), None);
+    }
+
+    #[test]
+    fn bundle_name_keeps_a_clean_candidate_and_rebuilds_the_rest() {
+        assert_eq!(safe_bundle_name("a-b_1.tar.gz", "n", "j"), "a-b_1.tar.gz");
+        // Not a tarball, bare suffix, slash, space, too long: all rebuilt from node and job.
+        for bad in ["a.zip", ".tar.gz", "../x.tar.gz", "a b.tar.gz", &format!("{}.tar.gz", "a".repeat(128))] {
+            assert_eq!(safe_bundle_name(bad, "n1", "job"), "ragon-support-n1-job.tar.gz", "{bad}");
+        }
+        assert_eq!(safe_bundle_name("", "a/b c", "j"), "ragon-support-a_b_c-j.tar.gz");
+        assert_eq!(safe_bundle_name("", "", "j"), "ragon-support-node-j.tar.gz");
+        let long = "n".repeat(100);
+        assert_eq!(safe_bundle_name("", &long, "j"), format!("ragon-support-{}-j.tar.gz", "n".repeat(48)));
+        // 128 characters exactly is still accepted.
+        let edge = format!("{}.tar.gz", "a".repeat(128 - 7));
+        assert_eq!(safe_bundle_name(&edge, "n", "j"), edge);
+    }
+
+    #[test]
+    fn job_states_split_into_active_and_ended() {
+        for s in ["queued", "running", "unknown"] {
+            assert!(active(s) && !ended(s), "{s}");
+        }
+        for s in ["done", "failed", "cancelled", "interrupted"] {
+            assert!(ended(s) && !active(s), "{s}");
+        }
+        assert!(!active("weird") && !ended("weird"));
+        assert_eq!(state_of(&json!({"state": "done"})), "done");
+        assert_eq!(state_of(&json!({"state": 3})), "unknown");
+        assert_eq!(state_of(&json!({})), "unknown");
+    }
+
+    #[test]
+    fn job_ids_are_sixteen_lowercase_hex() {
+        assert!(is_job_id("0123456789abcdef"));
+        assert!(!is_job_id("0123456789ABCDEF"));
+        assert!(!is_job_id("0123456789abcde"));
+        assert!(!is_job_id("0123456789abcdeg"));
+        assert!(!is_job_id(""));
+    }
+
+    #[test]
+    fn body_parses_only_as_a_json_object() {
+        assert!(parse_body(br#"{"job":"x"}"#).is_some());
+        assert!(parse_body(b"[1]").is_none());
+        assert!(parse_body(b"\"s\"").is_none());
+        assert!(parse_body(b"{broken").is_none());
+        assert!(parse_body(b"").is_none());
+    }
+
+    #[test]
+    fn a_ticket_is_single_use_and_bound_to_job_reach_and_time() {
+        let jobs = Jobs::new();
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Lan, 100);
+        assert_eq!(t.len(), 48);
+        assert_eq!(jobs.redeem(&t, "job1", Reach::Lan, 101), Some(("u".into(), "alice".into(), "n1".into())));
+        assert!(jobs.redeem(&t, "job1", Reach::Lan, 101).is_none(), "second use");
+        // A wrong job or reach burns the ticket.
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Lan, 100);
+        assert!(jobs.redeem(&t, "job2", Reach::Lan, 101).is_none());
+        assert!(jobs.redeem(&t, "job1", Reach::Lan, 101).is_none());
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Lan, 100);
+        assert!(jobs.redeem(&t, "job1", Reach::Overlay, 101).is_none());
+        assert!(jobs.redeem(&t, "job1", Reach::Lan, 101).is_none());
+        // Expired exactly at the end of its life.
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Node, 100);
+        assert!(jobs.redeem(&t, "job1", Reach::Node, 100 + TICKET_LIFE).is_none());
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Node, 100);
+        assert!(jobs.redeem(&t, "job1", Reach::Node, 100 + TICKET_LIFE - 1).is_some());
+    }
+
+    #[test]
+    fn issuing_drops_expired_tickets() {
+        let jobs = Jobs::new();
+        let old = jobs.issue("n", "j", "u", "a", Reach::Node, 0);
+        let _fresh = jobs.issue("n", "j", "u", "a", Reach::Node, TICKET_LIFE + 5);
+        assert!(!jobs.tickets().contains_key(&old));
+        assert_eq!(jobs.tickets().len(), 1);
+    }
+
+    #[test]
+    fn a_log_tail_is_audited_once_per_user_and_job_and_the_cache_is_bounded() {
+        let jobs = Jobs::new();
+        assert!(jobs.note_log_audited("u", "j"));
+        assert!(!jobs.note_log_audited("u", "j"));
+        assert!(jobs.note_log_audited("v", "j"));
+        assert!(jobs.note_log_audited("u", "k"));
+        for i in 0..AUDITED_LOG_CAP {
+            jobs.note_log_audited("bulk", &i.to_string());
+        }
+        let guard = jobs.audited_logs.lock().unwrap();
+        assert_eq!(guard.0.len(), AUDITED_LOG_CAP);
+        assert_eq!(guard.1.len(), AUDITED_LOG_CAP);
+        // The oldest pair was evicted, so it audits again.
+        drop(guard);
+        assert!(jobs.note_log_audited("u", "j"));
+    }
+
+    #[test]
+    fn board_failures_map_to_distinct_statuses() {
+        assert_eq!(board_failure(&JobError::Unavailable).status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(board_failure(&JobError::Missing).status(), StatusCode::NOT_FOUND);
+        assert_eq!(board_failure(&JobError::Unreadable).status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(board_failure(&JobError::Refused("no".into())).status(), StatusCode::CONFLICT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_tail_is_audited_once_per_user_and_job() {
+        let jobs = Jobs::new();
+        assert!(jobs.note_log_audited("u1", "j1"));
+        assert!(!jobs.note_log_audited("u1", "j1"));
+        assert!(jobs.note_log_audited("u2", "j1"), "another user is audited on their own");
+        assert!(jobs.note_log_audited("u1", "j2"), "another job is audited on its own");
+    }
+
+    #[test]
+    fn the_audited_log_cache_is_bounded_and_forgets_the_oldest_first() {
+        let jobs = Jobs::new();
+        for n in 0..AUDITED_LOG_CAP {
+            assert!(jobs.note_log_audited("u", &format!("j{n}")));
+        }
+        assert!(jobs.note_log_audited("u", "overflow"));
+        {
+            let guard = jobs.audited_logs.lock().unwrap();
+            assert_eq!(guard.0.len(), AUDITED_LOG_CAP);
+            assert_eq!(guard.1.len(), AUDITED_LOG_CAP);
+        }
+        assert!(jobs.note_log_audited("u", "j0"), "the oldest entry was evicted");
+        assert!(!jobs.note_log_audited("u", "overflow"), "a recent entry is still remembered");
+    }
+
+    #[test]
+    fn a_readable_action_outside_the_no_cancel_list_may_be_cancelled() {
+        assert!(may_cancel(&json!({ "action": "backup.create" })));
+        for action in NO_CANCEL {
+            assert!(!may_cancel(&json!({ "action": action })), "{action}");
+        }
+        assert!(!may_cancel(&json!({})), "an unreadable action is not stoppable");
+        assert!(!may_cancel(&json!({ "action": 5 })));
+    }
+}
+#[cfg(test)]
+mod ticket_tests {
+    use super::*;
+    use crate::admin::Reach;
+
+    const JOB: &str = "0123456789abcdef";
+
+    #[test]
+    fn job_ids_are_sixteen_lowercase_hex() {
+        assert!(is_job_id(JOB));
+        assert!(!is_job_id("0123456789abcde"));
+        assert!(!is_job_id("0123456789abcdef0"));
+        assert!(!is_job_id("0123456789ABCDEF"));
+        assert!(!is_job_id("0123456789abcdeg"));
+        assert!(!is_job_id(""));
+    }
+
+    #[test]
+    fn started_job_checks_record_node_and_action() {
+        let record = json!({ "ok": true, "job": JOB, "record": { "id": JOB, "node": "n1", "action": "a" } });
+        assert_eq!(started_job(&record, "n1", "a").as_deref(), Some(JOB));
+        assert_eq!(started_job(&record, "n2", "a"), None);
+        assert_eq!(started_job(&record, "n1", "b"), None);
+        let other_id = json!({ "ok": true, "job": JOB, "record": { "id": "fedcba9876543210", "node": "n1", "action": "a" } });
+        assert_eq!(started_job(&other_id, "n1", "a"), None);
+        let not_ok = json!({ "ok": false, "job": JOB, "record": { "id": JOB, "node": "n1", "action": "a" } });
+        assert_eq!(started_job(&not_ok, "n1", "a"), None);
+        let bad_id = json!({ "ok": true, "job": "short", "node": "n1" });
+        assert_eq!(started_job(&bad_id, "n1", "a"), None);
+    }
+
+    #[test]
+    fn started_job_receipt_hit_must_name_the_node() {
+        let hit = json!({ "ok": true, "job": JOB, "node": "n1" });
+        assert_eq!(started_job(&hit, "n1", "a").as_deref(), Some(JOB));
+        assert_eq!(started_job(&hit, "n2", "a"), None);
+        let nameless = json!({ "ok": true, "job": JOB });
+        assert_eq!(started_job(&nameless, "n1", "a"), None);
+        let wrong_action = json!({ "ok": true, "job": JOB, "node": "n1", "action": "x" });
+        assert_eq!(started_job(&wrong_action, "n1", "a"), None);
+    }
+
+    #[test]
+    fn ticket_is_single_use_and_bound_to_job_and_reach() {
+        let jobs = Jobs::new();
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert_eq!(t.len(), 48);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 101), Some(("u1".into(), "ann".into(), "n1".into())));
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 101), None, "second use");
+    }
+
+    #[test]
+    fn wrong_job_reach_or_late_redeem_burns_the_ticket() {
+        let jobs = Jobs::new();
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert_eq!(jobs.redeem(&t, "fedcba9876543210", Reach::Lan, 101), None);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 101), None, "burned by the wrong job");
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Overlay, 101), None);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 101), None, "burned by the wrong reach");
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 100 + TICKET_LIFE), None, "expired exactly at its life");
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert!(jobs.redeem(&t, JOB, Reach::Lan, 100 + TICKET_LIFE - 1).is_some());
+    }
+
+    #[test]
+    fn issuing_drops_expired_tickets() {
+        let jobs = Jobs::new();
+        let old = jobs.issue("n1", JOB, "u1", "ann", Reach::Node, 0);
+        let _new = jobs.issue("n1", JOB, "u1", "ann", Reach::Node, TICKET_LIFE + 5);
+        assert_eq!(jobs.tickets().len(), 1);
+        assert_eq!(jobs.redeem(&old, JOB, Reach::Node, 1), None, "swept, not redeemable");
+    }
+
+    #[test]
+    fn log_audit_is_noted_once_per_user_and_job() {
+        let jobs = Jobs::new();
+        assert!(jobs.note_log_audited("u1", JOB));
+        assert!(!jobs.note_log_audited("u1", JOB));
+        assert!(jobs.note_log_audited("u2", JOB));
+        assert!(jobs.note_log_audited("u1", "fedcba9876543210"));
+    }
+
+    #[test]
+    fn log_audit_cache_is_bounded_and_forgets_the_oldest() {
+        let jobs = Jobs::new();
+        for n in 0..AUDITED_LOG_CAP {
+            assert!(jobs.note_log_audited(&format!("u{n}"), JOB));
+        }
+        assert!(jobs.note_log_audited("extra", JOB));
+        let guard = jobs.audited_logs.lock().unwrap();
+        assert_eq!(guard.0.len(), AUDITED_LOG_CAP);
+        assert_eq!(guard.1.len(), AUDITED_LOG_CAP);
+        drop(guard);
+        assert!(jobs.note_log_audited("u0", JOB), "the oldest entry was evicted");
+        assert!(!jobs.note_log_audited("extra", JOB), "a recent entry stays");
+    }
+}
+

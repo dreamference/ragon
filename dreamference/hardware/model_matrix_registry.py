@@ -1258,6 +1258,24 @@ class ModelMatrixRegistry:
         return bool(spec and spec.supports_vision)
 
     @classmethod
+    def role_of(cls, model_key: str) -> str:
+        """Returns the model's role (`main` for an unknown key or an entry that sets none)."""
+        spec = cls.get_spec(model_key) if model_key else None
+        return spec.role if spec else "main"
+
+    @classmethod
+    def is_exclusive(cls, model_key: str) -> bool:
+        """Reports whether the model's node runs no other sidecar and no diffusion model."""
+        spec = cls.get_spec(model_key) if model_key else None
+        return bool(spec and spec.exclusive)
+
+    @classmethod
+    def mmap_weights_gb(cls, model_key: str) -> float | None:
+        """Returns the size of the weights mapped read-only, or None when they are loaded."""
+        spec = cls.get_spec(model_key) if model_key else None
+        return spec.mmap_weights_gb if spec else None
+
+    @classmethod
     def is_diffusion(cls, model_key: str) -> bool:
         """Reports whether the model is a diffusion language model.
 

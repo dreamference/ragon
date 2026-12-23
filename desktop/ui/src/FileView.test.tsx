@@ -1,0 +1,130 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as bridge from "./bridge";
+import { FileView, LINE_HEIGHT } from "./FileView";
+import { LARGEST_SHOWN } from "./files";
+import type { RpcClient } from "./rpc";
+
+vi.mock("./bridge", () => ({
+  fileSize: vi.fn(),
+  openInEditor: vi.fn(),
+  git: { available: vi.fn() },
+}));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type ViewProps = Parameters<typeof FileView>[0];
+type Request = (method: string, params?: unknown) => Promise<{ dataBase64: string }>;
+
+const PATH = "/work/project/src/sample.txt";
+
+let host: HTMLDivElement;
+let root: Root;
+let request: ReturnType<typeof vi.fn<Request>>;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(bridge.fileSize).mockResolvedValue(null);
+  vi.mocked(bridge.git.available).mockReturnValue(true);
+  request = vi.fn<Request>().mockResolvedValue({ dataBase64: btoa("alpha\nbeta\ngamma") });
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+async function renderView(overrides: Partial<ViewProps> = {}): Promise<ViewProps> {
+  const props: ViewProps = {
+    path: PATH,
+    line: null,
+    root: "/work/project",
+    client: { request } as unknown as RpcClient,
+    listen: vi.fn(() => vi.fn()),
+    editor: null,
+    onMention: vi.fn(),
+    notice: vi.fn(),
+    ...overrides,
+  };
+  await act(async () => root.render(<FileView {...props} />));
+  return props;
+}
+
+const buttonByText = (label: string) => Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.trim() === label);
+
+describe("FileView", () => {
+  it("shows a loading note while reading", async () => {
+    request.mockImplementation((method) => (method === "fs/readFile" ? new Promise(() => {}) : Promise.resolve({ dataBase64: "" })));
+    await renderView();
+    expect(host.textContent).toContain("Reading…");
+  });
+
+  it("shows the lines, the relative path and the metadata, and follows the file", async () => {
+    await renderView();
+    expect(host.querySelector(".file-path")?.textContent).toBe("src/sample.txt");
+    expect(host.querySelectorAll(".code-gutter span")).toHaveLength(3);
+    expect(host.querySelector(".file-meta")?.textContent).toContain("3 lines");
+    expect(host.querySelector("code")?.textContent).toContain("beta");
+    expect(request).toHaveBeenCalledWith("fs/readFile", { path: PATH });
+    expect(request).toHaveBeenCalledWith("fs/watch", expect.objectContaining({ path: PATH }));
+    await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Reload the file']")?.click());
+    expect(request.mock.calls.filter(([method]) => method === "fs/readFile")).toHaveLength(2);
+  });
+
+  it("shows the error message when the read fails", async () => {
+    request.mockImplementation((method) => (method === "fs/readFile" ? Promise.reject(new Error("no such file")) : Promise.resolve({ dataBase64: "" })));
+    await renderView();
+    expect(host.querySelector(".notice")?.textContent).toBe("no such file");
+  });
+
+  it("explains a binary file instead of showing it", async () => {
+    request.mockResolvedValue({ dataBase64: btoa("ab\u0000cd") });
+    await renderView();
+    expect(host.textContent).toContain("A binary file");
+    expect(host.querySelector(".code-view")).toBeNull();
+  });
+
+  it("offers to show a large file anyway and reads it after the click", async () => {
+    vi.mocked(bridge.fileSize).mockResolvedValue(LARGEST_SHOWN + 1);
+    await renderView();
+    expect(host.textContent).toContain("too large to show here");
+    expect(request).not.toHaveBeenCalledWith("fs/readFile", expect.anything());
+    await act(async () => buttonByText("Show it anyway")?.click());
+    expect(request).toHaveBeenCalledWith("fs/readFile", { path: PATH });
+    expect(host.querySelector(".code-view")).not.toBeNull();
+  });
+
+  it("marks the asked-for line, clamping one past the end, and mentions it with the line", async () => {
+    const props = await renderView({ line: 500 });
+    expect(host.querySelector(".code-gutter .marked")?.textContent).toBe("3");
+    expect((host.querySelector(".line-mark") as HTMLElement).style.top).toBe(`${2 * LINE_HEIGHT}px`);
+    await act(async () => buttonByText("Mention")?.click());
+    expect(props.onMention).toHaveBeenCalledWith(`${PATH}:3`);
+  });
+
+  it("toggles the mark by clicking a line number and mentions the bare path when unmarked", async () => {
+    const props = await renderView();
+    const numbers = () => Array.from(host.querySelectorAll<HTMLElement>(".code-gutter span"));
+    await act(async () => numbers()[1]?.click());
+    expect(host.querySelector(".code-gutter .marked")?.textContent).toBe("2");
+    await act(async () => numbers()[1]?.click());
+    expect(host.querySelector(".marked")).toBeNull();
+    await act(async () => buttonByText("Mention")?.click());
+    expect(props.onMention).toHaveBeenCalledWith(PATH);
+  });
+
+  it("opens the editor on the marked line, reports a failure, and hides the button without a host", async () => {
+    vi.mocked(bridge.openInEditor).mockRejectedValue(new Error("no editor"));
+    const props = await renderView({ line: 2, editor: "ed" });
+    await act(async () => buttonByText("Open in editor")?.click());
+    expect(bridge.openInEditor).toHaveBeenCalledWith("/work/project", "src/sample.txt", 2, "ed");
+    expect(props.notice).toHaveBeenCalledWith(expect.any(Error));
+    vi.mocked(bridge.git.available).mockReturnValue(false);
+    await renderView({ line: 2 });
+    expect(buttonByText("Open in editor")).toBeUndefined();
+  });
+});

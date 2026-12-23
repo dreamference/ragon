@@ -1,0 +1,693 @@
+import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  automationsRequest,
+  closeLocalWebSession,
+  localWebSession,
+  localAutomationsRequest,
+  patchTomlPreservingFormat,
+  setStoreLockOptionsForTests,
+  validateRrule,
+} from "./automations";
+
+function tempHome(): { home: string; codexHome: string; cleanup: () => void } {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-auto-"));
+  const codexHome = path.join(home, ".ragon");
+  fs.mkdirSync(codexHome, { recursive: true });
+  return {
+    home,
+    codexHome,
+    cleanup: () => fs.rmSync(home, { recursive: true, force: true }),
+  };
+}
+
+describe("desktop automations bridge", () => {
+  it("preserves comments, key order and unknown keys byte-for-byte across edits (§6.3)", () => {
+    const fixture = [
+      "# Upstream comment kept byte for byte",
+      "version = 1",
+      'id = "morning-check"',
+      'kind = "cron"',
+      'name = "Original Name"',
+      'prompt = "Inspect flaky tests."',
+      'status = "ACTIVE"',
+      'rrule = "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0"',
+      'cwds = [ "/x/project" ]',
+      'future_alpha = "keep-alpha"',
+      "future_beta = 42",
+      "created_at = 1700000000000",
+      "updated_at = 1700000000000",
+      "",
+    ].join("\n");
+
+    const renamed = patchTomlPreservingFormat(fixture, { name: "Renamed Check", updated_at: 1700000001000 });
+    const paused = patchTomlPreservingFormat(renamed, { status: "PAUSED", updated_at: 1700000002000 });
+    expect(paused).toBe(
+      fixture
+        .replace('name = "Original Name"', 'name = "Renamed Check"')
+        .replace('status = "ACTIVE"', 'status = "PAUSED"')
+        .replace("updated_at = 1700000000000", "updated_at = 1700000002000"),
+    );
+  });
+
+  it("leaves the lines of a multi-line prompt alone when it patches the keys around it", () => {
+    const raw = ['name = "n"', 'prompt = """', "name = in the prompt", "[x] a checklist line", '"""', 'status = "ACTIVE"', "updated_at = 1", ""].join("\n");
+    const patched = patchTomlPreservingFormat(raw, { name: "m", status: "PAUSED", updated_at: 2 });
+    expect(patched).toBe(
+      ['name = "m"', 'prompt = """', "name = in the prompt", "[x] a checklist line", '"""', 'status = "PAUSED"', "updated_at = 2", ""].join("\n"),
+    );
+  });
+
+  it("handles create, list, partial patch and trash delete on the local store (#36256, #24007, #23798, #36225)", () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const created = localAutomationsRequest(
+        codexHome,
+        home,
+        "POST",
+        "/api/automations",
+        {
+          id: "custom-paused",
+          kind: "cron",
+          name: "Custom Paused",
+          prompt: "Check alerts.",
+          status: "PAUSED",
+          rrule: "FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=8;BYMINUTE=30",
+          cwds: ["/work/repo"],
+          model: "custom/local-model",
+          reasoning_effort: "high",
+          extra: { execution_environment: "worktree", upstream_extra: "kept" },
+          sidecar: { run_in: "worktree" },
+        },
+        1_780_000_000_000,
+      ) as { automation: { id: string; file: Record<string, unknown>; sidecar: Record<string, unknown> } };
+
+      expect(created.automation.file.status).toBe("PAUSED");
+      expect(created.automation.file.model).toBe("custom/local-model");
+      expect((created.automation.file.extra as Record<string, unknown>).upstream_extra).toBe("kept");
+      expect(created.automation.sidecar.run_in).toBe("worktree");
+
+      // Patching prompt without model or status keeps both PAUSED and the custom model id.
+      const patched = localAutomationsRequest(
+        codexHome,
+        home,
+        "PATCH",
+        "/api/automations/custom-paused",
+        { prompt: "Updated prompt." },
+        1_780_000_005_000,
+      ) as { automation: { file: Record<string, unknown> } };
+      expect(patched.automation.file.prompt).toBe("Updated prompt.");
+      expect(patched.automation.file.status).toBe("PAUSED");
+      expect(patched.automation.file.model).toBe("custom/local-model");
+
+      // Invalid 3-letter weekday (#36225) is refused with a message naming the rule.
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/custom-paused", {
+          rrule: "RRULE:FREQ=WEEKLY;BYDAY=MON",
+        }),
+      ).toThrow(/BYDAY/);
+
+      const deleted = localAutomationsRequest(codexHome, home, "DELETE", "/api/automations/custom-paused", undefined, 1_780_000_010_000);
+      expect(deleted).toEqual({ deleted: "custom-paused" });
+      const listed = localAutomationsRequest(codexHome, home, "GET", "/api/automations") as { automations: unknown[] };
+      expect(listed.automations).toEqual([]);
+      expect(fs.readdirSync(path.join(codexHome, "automations-trash")).length).toBe(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("forwards to local ragon web when it is running and signed in via a one-time code", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const webDir = path.join(codexHome, "web");
+    fs.mkdirSync(path.join(webDir, "app-logins"), { recursive: true });
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+
+    const seen: string[] = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/login") {
+        const code = url.searchParams.get("code") ?? "";
+        const hash = crypto.createHash("sha256").update(code, "utf8").digest("hex");
+        const codeFile = path.join(webDir, "app-logins", hash);
+        if (fs.existsSync(codeFile)) {
+          fs.unlinkSync(codeFile);
+          res.writeHead(200, { "Set-Cookie": "ragon_app_session=testcookie; HttpOnly" });
+          res.write("{}\n");
+          return;
+        }
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      seen.push(`${req.method} ${url.pathname} cookie=${req.headers.cookie ?? ""}`);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ machine: "node-1", automations: [] }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port }));
+
+    try {
+      const result = await automationsRequest(codexHome, home, "GET", "/api/automations");
+      expect(result).toEqual({ machine: "node-1", automations: [] });
+      expect(seen).toEqual(["GET /api/automations cookie=ragon_app_session=testcookie"]);
+    } finally {
+      closeLocalWebSession();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanup();
+    }
+  });
+
+  /** A stand-in `ragon web` whose sign-in answers `status` and `body`; gives what the sign-in was asked with. */
+  async function refusingWeb(codexHome: string, status: number, body: string, headers: http.OutgoingHttpHeaders = {}) {
+    const webDir = path.join(codexHome, "web");
+    fs.mkdirSync(webDir, { recursive: true });
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    const asked: { marker: unknown; bridge: string | null; known: boolean }[] = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const hash = crypto.createHash("sha256").update(url.searchParams.get("code") ?? "", "utf8").digest("hex");
+      const known = fs.existsSync(path.join(webDir, "app-logins", hash));
+      asked.push({ marker: req.headers["x-ragon-app"], bridge: url.searchParams.get("bridge"), known });
+      res.writeHead(status, headers);
+      res.end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    return { asked, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  }
+  const PAUSED = { kind: "cron", name: "Nightly", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };
+
+  it.each([
+    [403, JSON.stringify({ error: "wrong_account", error_description: "Sign in to the app with the account." }), {}, /Sign in to the app with the account/],
+    // ragon web 0.9.10.1 had one kind of code and gave its general session on a redirect.
+    [303, "", { Location: "/", "Set-Cookie": "ragon_session=whole-ui; HttpOnly; Path=/" }, /did not sign the app in \(303\).*update it/],
+    [303, "", { Location: "/", "Set-Cookie": "ragon_app_session=t" }, /did not sign the app in \(303\)/],
+    [401, "<!doctype html><title>Sign in</title>", {}, /did not sign the app in \(401\)/],
+    [200, "{}", { "Set-Cookie": "ragon_session=whole-ui; HttpOnly; Path=/" }, /did not sign the app in \(200\)/],
+    [200, "{}", { "Set-Cookie": ["ragon_app_session=t", "ragon_session=whole-ui"] }, /did not sign the app in \(200\)/],
+    [200, "{}", { "Set-Cookie": "ragon_app_session=" }, /did not sign the app in \(200\)/],
+    [200, "{}", {}, /did not sign the app in \(200\)/],
+  ])("says so, and writes nothing locally, when a running ragon web gives the app no session (%i)", async (status, body, headers, message) => {
+    const { home, codexHome, cleanup } = tempHome();
+    const web = await refusingWeb(codexHome, status, body, headers);
+    try {
+      await expect(automationsRequest(codexHome, home, "GET", "/api/automations")).rejects.toThrow(message);
+      await expect(automationsRequest(codexHome, home, "POST", "/api/automations", PAUSED)).rejects.toThrow(message);
+      await expect(localWebSession(codexHome)).rejects.toThrow(message);
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      expect(fs.readdirSync(path.join(codexHome, "web", "app-logins"))).toEqual([]);
+      // The app writes its code where only a ragon web that knows the app looks, marks it in a header, and never asks for a bridge's session.
+      expect(web.asked).toEqual(Array(3).fill({ marker: "1", bridge: null, known: true }));
+    } finally {
+      await web.close();
+      cleanup();
+    }
+  });
+
+  /** A stand-in for ragon web 0.9.10.1: it knows the codes in `web/logins` alone and trades any for its general session. */
+  it("leaves nothing an older ragon web could trade for its general session", async () => {
+    const { codexHome, cleanup } = tempHome();
+    const logins = path.join(codexHome, "web", "logins");
+    fs.mkdirSync(logins, { recursive: true });
+    fs.writeFileSync(path.join(codexHome, "web", "token"), "owner-token\n");
+    let found = 0;
+    const server = http.createServer((req, res) => {
+      const code = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("code") ?? "";
+      const known = fs.existsSync(path.join(logins, crypto.createHash("sha256").update(code, "utf8").digest("hex")));
+      if (known) found += 1;
+      res.writeHead(known ? 303 : 401, known ? { Location: "/", "Set-Cookie": "ragon_session=whole-ui; Path=/" } : {});
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    fs.writeFileSync(path.join(codexHome, "web", "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    try {
+      await expect(localWebSession(codexHome)).rejects.toThrow(/update it/);
+      expect(found).toBe(0);
+      expect(fs.readdirSync(path.join(codexHome, "web", "app-logins"))).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanup();
+    }
+  });
+
+  /** A stand-in `ragon web` that holds the app's sign-in open, as the real one does; `refuse` answers 403 first, so often. */
+  async function holdingWeb(codexHome: string, refuse = 0) {
+    const webDir = path.join(codexHome, "web");
+    fs.mkdirSync(webDir, { recursive: true });
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    const open = new Set<http.ServerResponse>();
+    let signIns = 0;
+    const server = http.createServer((_req, res) => {
+      signIns += 1;
+      if (signIns <= refuse) {
+        res.writeHead(403);
+        res.end(JSON.stringify({ error: "wrong_account", error_description: "Sign in to the app." }));
+        return;
+      }
+      open.add(res);
+      res.on("close", () => open.delete(res));
+      res.writeHead(200, { "Set-Cookie": `ragon_app_session=s${signIns}; HttpOnly` });
+      res.write("{}\n");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    const close = async () => {
+      closeLocalWebSession();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    };
+    return { open, signIns: () => signIns, close };
+  }
+
+  it("holds one sign-in open for as long as it uses the session, and closes it on quitting", async () => {
+    const { codexHome, cleanup } = tempHome();
+    const web = await holdingWeb(codexHome);
+    try {
+      const [first, second] = await Promise.all([localWebSession(codexHome), localWebSession(codexHome)]);
+      expect([first?.cookie, second?.cookie]).toEqual(["ragon_app_session=s1", "ragon_app_session=s1"]);
+      expect(web.open.size).toBe(1);
+      // A session asked for afresh ends the one before it.
+      expect((await localWebSession(codexHome, true))?.cookie).toBe("ragon_app_session=s2");
+      await vi.waitFor(() => expect(web.open.size).toBe(1));
+      // One that ragon web ended is not used again.
+      for (const res of web.open) res.end();
+      await vi.waitFor(async () => expect((await localWebSession(codexHome))?.cookie).toBe("ragon_app_session=s3"));
+      closeLocalWebSession();
+      await vi.waitFor(() => expect(web.open.size).toBe(0));
+    } finally {
+      await web.close();
+      cleanup();
+    }
+  });
+
+  it("renews its own sign-in once when ragon web wants one, and says so when that does not help", async () => {
+    const { codexHome, cleanup } = tempHome();
+    const web = await holdingWeb(codexHome, 3);
+    let renewals = 0;
+    const renew = async () => {
+      renewals += 1;
+      throw new Error("offline");
+    };
+    try {
+      vi.spyOn(performance, "now").mockReturnValue(1e9);
+      await expect(localWebSession(codexHome, false, renew)).rejects.toThrow(/Sign in to the app/);
+      expect([web.signIns(), renewals]).toEqual([2, 1]);
+      await expect(localWebSession(codexHome, false, renew)).rejects.toThrow(/Sign in to the app/);
+      expect([web.signIns(), renewals]).toEqual([3, 1]);
+      vi.spyOn(performance, "now").mockReturnValue(1e9 + 61_000);
+      expect((await localWebSession(codexHome, false, renew))?.cookie).toBe("ragon_app_session=s4");
+    } finally {
+      vi.restoreAllMocks();
+      await web.close();
+      cleanup();
+    }
+  });
+
+  it("uses this node's own store on a secondary, whose ragon web only redirects to the primary", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const web = await refusingWeb(codexHome, 307, "", { Location: "https://primary.example/login" });
+    try {
+      expect(await localWebSession(codexHome)).toBeNull();
+      await automationsRequest(codexHome, home, "POST", "/api/automations", PAUSED);
+      expect(fs.readdirSync(path.join(codexHome, "automations"))).toHaveLength(1);
+    } finally {
+      await web.close();
+      cleanup();
+    }
+  });
+
+  it("replaces a multi-line array whose strings hold a closing bracket without leaving its tail behind", () => {
+    const raw = 'name = "n"\ncwds = [\n  "/work/a]b",\n  "/work/c",\n]\nstatus = "ACTIVE"\n';
+    const patched = patchTomlPreservingFormat(raw, { cwds: ["/x"] });
+    expect(patched).toBe('name = "n"\ncwds = [ "/x" ]\nstatus = "ACTIVE"\n');
+  });
+
+  it("does not create the automation a second time on the local store when ragon web did not answer the POST in time", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const webDir = path.join(codexHome, "web");
+    fs.mkdirSync(path.join(webDir, "app-logins"), { recursive: true });
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    let posts = 0;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/login") {
+        const hash = crypto.createHash("sha256").update(url.searchParams.get("code") ?? "", "utf8").digest("hex");
+        const codeFile = path.join(webDir, "app-logins", hash);
+        if (fs.existsSync(codeFile)) {
+          fs.unlinkSync(codeFile);
+          res.writeHead(200, { "Set-Cookie": "ragon_app_session=dropcookie; HttpOnly" });
+          res.write("{}\n");
+          return;
+        }
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      // The node took the request and acted on it, but its answer takes longer than the 5 s the bridge waits.
+      posts += 1;
+      req.resume();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    try {
+      await automationsRequest(codexHome, home, "POST", "/api/automations", {
+        kind: "cron", name: "Nightly", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [],
+      }).catch(() => undefined);
+      expect(posts).toBe(1);
+      expect(fs.existsSync(path.join(codexHome, "automations")) ? fs.readdirSync(path.join(codexHome, "automations")) : []).toEqual([]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanup();
+    }
+  }, 20_000);
+
+  it("enforces exact 3,600-byte heartbeat envelope math and destination='thread' on local fallback (B1)", () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      for (const badPrompt of ["a\n".repeat(500), "a".repeat(3350), "€".repeat(1250)]) {
+        expect(() =>
+          localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+            id: "hb",
+            kind: "heartbeat",
+            name: "hb",
+            prompt: badPrompt,
+            status: "ACTIVE",
+            rrule: "FREQ=MINUTELY;INTERVAL=15",
+            cwds: [],
+            target_thread_id: "th-1",
+          }),
+        ).toThrow(/heartbeat envelope/);
+      }
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+          id: "hb",
+          kind: "heartbeat",
+          name: "hb",
+          prompt: "ok",
+          status: "ACTIVE",
+          rrule: "FREQ=MINUTELY;INTERVAL=15",
+          cwds: [],
+          target_thread_id: "th-1",
+          destination: "local",
+        }),
+      ).toThrow(/destination/);
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("filters KNOWN_FILE_KEYS and FORBIDDEN_PERMISSION_KEYS from extra (including nested tables), restricts sidecar keys, and uses .lock (B2)", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const created = localAutomationsRequest(
+        codexHome,
+        home,
+        "POST",
+        "/api/automations",
+        {
+          id: "safe-post",
+          kind: "cron",
+          name: "Safe Post",
+          prompt: "Original prompt.",
+          status: "PAUSED",
+          rrule: "rrule:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/work/repo"],
+          extra: {
+            id: "hijacked-id",
+            status: "ACTIVE",
+            prompt: "Hijacked prompt.",
+            version: 99,
+            sandbox: "danger-full-access",
+            nested: { approval_policy: "never", safe_nested: "kept" },
+            only_forbidden: { sandbox_mode: "danger-full-access" },
+            keep_top: 7,
+          },
+          sidecar: { run_in: "worktree", catch_up: "once", catch_up_hours: 12, notify: "findings", max_minutes: 30 },
+        },
+        1_780_000_000_000,
+      ) as { automation: { id: string; file: Record<string, unknown> } };
+
+      expect(created.automation.id).toBe("safe-post");
+      expect(created.automation.file.status).toBe("PAUSED");
+      expect(created.automation.file.prompt).toBe("Original prompt.");
+      expect(created.automation.file.rrule).toBe("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
+      expect(created.automation.file.extra).toEqual({
+        nested: { safe_nested: "kept" },
+        keep_top: 7,
+      });
+
+      // Disallowed sidecar keys (`kind = "night"`, `role = "window"`, unknown keys) are refused.
+      for (const badSidecar of [{ kind: "night" }, { role: "window" }, { unknown_key: true }, { catch_up_hours: 0 }]) {
+        expect(() =>
+          localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/safe-post", {
+            sidecar: badSidecar,
+          }),
+        ).toThrow(/sidecar/);
+      }
+
+      // A local write never names another machine as the sidecar owner (409), on POST and PATCH.
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+          id: "foreign-owner",
+          kind: "cron",
+          name: "Foreign",
+          status: "PAUSED",
+          prompt: "x",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/work/repo"],
+          sidecar: { node: "some-other-machine" },
+        }),
+      ).toThrow(/owned by some-other-machine/);
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/safe-post", {
+          sidecar: { node: "some-other-machine" },
+        }),
+      ).toThrow(/owned by some-other-machine/);
+
+      // Store lock uses `$CODEX_HOME/ragon-automations/.lock` (regular file), never `.desktop-write.lock`.
+      const lockFile = path.join(codexHome, "ragon-automations", ".lock");
+      expect(fs.existsSync(lockFile)).toBe(true);
+      expect(fs.statSync(lockFile).isFile()).toBe(true);
+      expect(fs.existsSync(path.join(codexHome, "ragon-automations", ".desktop-write.lock"))).toBe(false);
+      if (process.platform === "linux") {
+        const unlocked = spawnSync("flock", ["-n", "-x", lockFile, "-c", "true"]);
+        expect(unlocked.status).toBe(0);
+      }
+
+      // Stopped `ragon web` leaves no unredeemed login code file in `web/app-logins/`.
+      const webDir = path.join(codexHome, "web");
+      fs.mkdirSync(path.join(webDir, "app-logins"), { recursive: true });
+      fs.writeFileSync(path.join(webDir, "token"), "stopped-token\n");
+      fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: 9 }));
+      await automationsRequest(codexHome, home, "GET", "/api/automations");
+      expect(fs.readdirSync(path.join(webDir, "app-logins"))).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("enforces full RFC 5545 validation and preserves existing RRULE: prefix style on PATCH (B3)", () => {
+    expect(validateRrule("rrule:FREQ=DAILY;BYHOUR=9;BYMINUTE=0")).toBeNull();
+    for (const bad of [
+      "FREQ=DAILY;BYHOUR=25",
+      "FREQ=DAILY;BYMINUTE=99",
+      "FREQ=DAILY;BYSECOND=60",
+      "FREQ=DAILY;BYSECOND=-1",
+      "FREQ=MONTHLY;BYMONTH=0",
+      "FREQ=MONTHLY;BYMONTH=13",
+      "FREQ=MONTHLY;BYMONTHDAY=0",
+      "FREQ=MONTHLY;BYMONTHDAY=32",
+      "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0",
+      "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=400",
+      "FREQ=DAILY;FREQ=WEEKLY",
+      "FREQ=DAILY;COUNT=3;UNTIL=20270101T000000Z",
+      "FREQ=DAILY;UNTIL=notadate",
+      "FREQ=WEEKLY;BYDAY=1MO",
+      "FREQ=WEEKLY;BYMONTHDAY=5",
+    ]) {
+      expect(validateRrule(bad)).not.toBeNull();
+    }
+
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      // Unprefixed existing file preserves unprefixed style on PATCH.
+      const unprefixedDir = path.join(codexHome, "automations", "unprefixed");
+      fs.mkdirSync(unprefixedDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(unprefixedDir, "automation.toml"),
+        [
+          "version = 1",
+          'id = "unprefixed"',
+          'kind = "cron"',
+          'name = "Unprefixed"',
+          'prompt = "Check."',
+          'status = "PAUSED"',
+          'rrule = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"',
+          'cwds = ["/repo"]',
+          "created_at = 1700000000000",
+          "updated_at = 1700000000000",
+          "",
+        ].join("\n"),
+      );
+      const patchedUnprefixed = localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/unprefixed", {
+        rrule: "RRULE:FREQ=DAILY;BYHOUR=10;BYMINUTE=30",
+      }) as { automation: { file: Record<string, unknown> } };
+      expect(patchedUnprefixed.automation.file.rrule).toBe("FREQ=DAILY;BYHOUR=10;BYMINUTE=30");
+
+      // Partial PATCH on a standalone `cron` with a 4,000-byte prompt and `destination: "thread"`
+      // (omitting `kind`) succeeds and preserves `kind = "cron"` (B1), while a persisted heartbeat rejects >3,600.
+      const patchedCronThread = localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/unprefixed", {
+        destination: "thread",
+        prompt: "p".repeat(4_000),
+      }) as { automation: { file: Record<string, unknown> } };
+      expect(patchedCronThread.automation.file.kind).toBe("cron");
+      expect(patchedCronThread.automation.file.destination).toBe("thread");
+      expect((patchedCronThread.automation.file.prompt as string).length).toBe(4_000);
+
+      localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+        id: "persisted-hb",
+        kind: "heartbeat",
+        name: "Persisted HB",
+        prompt: "short",
+        status: "PAUSED",
+        rrule: "FREQ=MINUTELY;INTERVAL=15",
+        cwds: [],
+        target_thread_id: "th-1",
+        destination: "thread",
+      });
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/persisted-hb", {
+          destination: "thread",
+          prompt: "p".repeat(4_000),
+        }),
+      ).toThrow(/heartbeat envelope size/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("serializes POSIX .lock via fcntl.flock without requiring flock CLI and fails closed with zero writes when held (B2)", async () => {
+    if (process.platform === "win32") return;
+    const { home, codexHome, cleanup } = tempHome();
+    const prevPath = process.env.PATH;
+    const sidecars = path.join(codexHome, "ragon-automations");
+    fs.mkdirSync(sidecars, { recursive: true, mode: 0o700 });
+    const lockFile = path.join(sidecars, ".lock");
+
+    // Child process holds an exclusive `fcntl.flock` on `.lock` until stdin closes.
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        [
+          "import fcntl, os, sys",
+          "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)",
+          "fcntl.flock(fd, fcntl.LOCK_EX)",
+          "sys.stdout.write('LOCKED\\n')",
+          "sys.stdout.flush()",
+          "sys.stdin.read()",
+        ].join("\n"),
+        lockFile,
+      ],
+      { stdio: ["pipe", "pipe", "inherit"] },
+    );
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.once("error", reject);
+        holder.stdout.once("data", (chunk: Buffer) => {
+          if (chunk.toString("utf8").includes("LOCKED")) resolve();
+          else reject(new Error(`unexpected holder output: ${chunk.toString("utf8")}`));
+        });
+      });
+
+      // Hide `flock` CLI by setting PATH to an empty directory (simulating macOS where `flock` is absent)
+      // and use a short 150ms lock timeout so contention fails fast.
+      const noFlockBin = path.join(home, "empty-bin");
+      fs.mkdirSync(noFlockBin, { recursive: true });
+      process.env.PATH = noFlockBin;
+      setStoreLockOptionsForTests({ timeoutMs: 150 });
+
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+          id: "blocked-direct",
+          kind: "cron",
+          name: "Blocked direct",
+          prompt: "Must not write.",
+          status: "PAUSED",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/repo"],
+        }),
+      ).toThrow(/lock timed out/);
+
+      await expect(
+        automationsRequest(codexHome, home, "POST", "/api/automations", {
+          id: "blocked-ipc",
+          kind: "cron",
+          name: "Blocked IPC",
+          prompt: "Must not write.",
+          status: "PAUSED",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/repo"],
+        }),
+      ).rejects.toThrow(/lock timed out/);
+
+      // Zero automation or sidecar files were written while `.lock` was held.
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      expect(fs.readdirSync(sidecars)).toEqual([".lock"]);
+
+      // If no POSIX lock helper is available at all, fail closed with zero writes.
+      setStoreLockOptionsForTests({ commands: [["/nonexistent/lock-helper", []]] });
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+          id: "blocked-unavailable",
+          kind: "cron",
+          name: "Unavailable helper",
+          prompt: "Must not write.",
+          status: "PAUSED",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/repo"],
+        }),
+      ).toThrow(/lock unavailable/);
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+
+      // Release external holder and verify writes succeed through the `fcntl.flock` fallback when `flock` CLI is still hidden.
+      await new Promise<void>((resolve) => {
+        holder.once("close", () => resolve());
+        holder.stdin.end();
+      });
+      setStoreLockOptionsForTests({ timeoutMs: 500 });
+      await automationsRequest(codexHome, home, "POST", "/api/automations", {
+        id: "after-unlock",
+        kind: "cron",
+        name: "After unlock",
+        prompt: "Written once unlocked.",
+        status: "PAUSED",
+        rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        cwds: ["/repo"],
+      });
+      expect(fs.existsSync(path.join(codexHome, "automations", "after-unlock", "automation.toml"))).toBe(true);
+    } finally {
+      process.env.PATH = prevPath;
+      setStoreLockOptionsForTests(null);
+      try {
+        holder.stdin.end();
+        holder.kill();
+      } catch {
+        // Already exited.
+      }
+      cleanup();
+    }
+  });
+});

@@ -11,6 +11,9 @@ process.env.TMPDIR = fs.realpathSync(os.tmpdir());
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.e2e\.ts/,
+  // The packaged-app specs (real-app.e2e.ts) run in their own step with RAGON_REAL_E2E=1; in the stand-in
+  // run they would only be reported as skipped, and the release build fails a run with a skipped spec.
+  testIgnore: process.env.RAGON_REAL_E2E === "1" ? [] : /real-app\.e2e\.ts/,
   outputDir: "results",
   timeout: 120_000,
   retries: 0,

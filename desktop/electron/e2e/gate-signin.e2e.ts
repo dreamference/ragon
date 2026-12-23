@@ -13,99 +13,170 @@
 // password is read from the file, never from an argument or the environment, and never printed).
 //   RAGON_GATE_NODE     the test node's name (required)
 //   RAGON_GATE_VERSION  the release version the app must report (required)
-//   RAGON_GATE_APP      the packaged executable (default: `ragon-app` on PATH, the installed app)
-import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+//   RAGON_GATE_APP      the packaged executable (default: the installed app; debug-port.ts)
+// The debug-port plumbing (executable, endpoint, scratch profile, ending the app by its pid) is
+// debug-port.ts, shared with node-pieces.e2e.ts and the same on Windows, macOS and Linux.
+import { expect, test } from "@playwright/test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { homeEnv } from "./node-bin";
+import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, type DrivenApp } from "./debug-port";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir, "the release gate's E7 only (scripts/auth_e2e.sh sets RAGON_GATE_E7_DIR)");
 
-/** The packaged executable: RAGON_GATE_APP, else the installed `ragon-app` with its links resolved. */
-function packagedApp(): string {
-  const named = process.env.RAGON_GATE_APP;
-  if (named) return named;
-  const found = execFileSync("sh", ["-c", "command -v ragon-app"], { encoding: "utf8" }).trim();
-  return fs.realpathSync(found);
-}
-
-/** Waits for the line Chromium prints once its DevTools endpoint listens, and returns the endpoint. */
-function devtoolsEndpoint(child: ChildProcess, ms: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let seen = "";
-    const timer = setTimeout(() => reject(new Error("the app printed no DevTools endpoint")), ms);
-    child.stderr?.on("data", (chunk: Buffer) => {
-      seen = (seen + chunk.toString("utf8")).slice(-8192);
-      const match = /DevTools listening on (ws:\/\/\S+)/.exec(seen);
-      if (match) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    });
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`the app exited (${code}) before its DevTools endpoint listened`));
-    });
-  });
-}
-
-/** The app window (app://-/index.html): already open, or the next page that is it. */
-async function appWindow(browser: Browser, ms: number): Promise<Page> {
-  const isApp = (page: Page) => page.url().startsWith("app://-/");
-  const context = browser.contexts()[0];
-  if (!context) throw new Error("the app has no browser context");
-  const page = context.pages().find(isApp) ?? context.pages()[0] ?? (await context.waitForEvent("page", { timeout: ms }));
-  // A window may open on about:blank before it loads the app's page.
-  await page.waitForURL(/^app:\/\/-\//, { timeout: ms });
-  return page;
-}
-
 test("E7: the packaged app signs in on the test node, signs out, and reports the release version", async () => {
-  test.setTimeout(180_000);
+  test.setTimeout(420_000);
   const node = process.env.RAGON_GATE_NODE ?? "";
   const version = process.env.RAGON_GATE_VERSION ?? "";
   expect(node, "RAGON_GATE_NODE").not.toBe("");
   expect(version, "RAGON_GATE_VERSION").not.toBe("");
-  const user = fs.readFileSync(path.join(dir, "user"), "utf8").trim();
-  const password = fs.readFileSync(path.join(dir, "pass"), "utf8").replace(/\n$/, "");
+  const { user, password } = credentials(dir);
   const exe = packagedApp();
 
   // The version the About panel shows is app.getVersion(), which `--version` prints first.
-  const versionLine = execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }).split("\n")[0].trim();
-  expect(versionLine).toBe(`Ragon ${version}`);
+  expect(appVersionLine(exe)).toBe(`Ragon ${version}`);
 
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-gate-e7-"));
-  const env: NodeJS.ProcessEnv = { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), XDG_CONFIG_HOME: path.join(home, ".config"), RAGON_NODE: node, LANG: "en_US.UTF-8", LANGUAGE: "en" };
-  delete env.RAGON_GATE_E7_DIR;
-  const child = spawn(exe, ["--remote-debugging-port=0"], { env, stdio: ["ignore", "ignore", "pipe"] });
-  let browser: Browser | null = null;
+  let app: DrivenApp | null = null;
   try {
-    browser = await chromium.connectOverCDP(await devtoolsEndpoint(child, 60_000));
-    const page = await appWindow(browser, 60_000);
+    app = await launchOverCdp(exe, { RAGON_NODE: node });
+    const page = app.page;
+    // A fresh profile gets the first-run page over the window; put it away as a person does. It can also flash up
+    // before the account is read and give way to the sign-in face by itself: then its button is gone, not late.
+    const welcome = page.getByRole("dialog", { name: "Welcome to Ragon" });
+    await page.addLocatorHandler(welcome, async () => {
+      await welcome.getByRole("button", { name: "Not now", exact: true }).click({ timeout: 5_000 }).catch(() => undefined);
+    });
     // The sign-in face: accounts on, nobody signed in, this machine is not the node.
     await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
+    const gate = page.locator(".account-gate #account-username");
+    const submit = ".account-gate button[type=submit]";
+    const accountButton = page.getByRole("button", { name: "Account", exact: true });
+    const logOut = page.getByRole("menuitem", { name: "Log out" });
+    /** Signed in as `user`: the sidebar's Account menu names them and offers Log out; the gate is gone. */
+    const expectSignedIn = async () => {
+      await expect(page.locator(".account-gate")).toHaveCount(0, { timeout: 60_000 });
+      await accountButton.click();
+      await expect(page.locator(".avatar-menu .account-line")).toContainText(user, { timeout: 60_000 });
+      await expect(logOut).toBeVisible();
+      await page.keyboard.press("Escape");
+    };
+    /** Signed out: the sign-in face is up and no Log out item exists. */
+    const expectSignedOut = async () => {
+      await expect(gate).toBeVisible({ timeout: 90_000 });
+      await expect(logOut).toHaveCount(0);
+    };
+    const authFile = path.join(app.home, ".ragon", "auth.json");
+    /**
+     * The RUNNING app-server's own account (`account/read` over the page's bridge, not the gate: the gate
+     * is drawn from `ragon login status`, which reads auth.json from disk). Resolves with the user's name
+     * (`account.email`) or null. The reply is matched by its id; a page that reloads drops the listener with it.
+     */
+    let probe = 0;
+    const askServerAccount = async (): Promise<string | null> => {
+      const id = `e7-account-read-${++probe}`;
+      return page.evaluate(
+        (wanted) =>
+          new Promise<string | null>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("the app-server did not answer account/read")), 10_000);
+            window.addEventListener("message", function onMessage(event: MessageEvent) {
+              const data = event.data as { channel?: string; payload?: { id?: unknown; result?: { account?: { email?: string | null } | null }; error?: unknown } } | null;
+              if (data?.channel !== "work://message" || data.payload?.id !== wanted) return;
+              window.removeEventListener("message", onMessage);
+              clearTimeout(timer);
+              if (data.payload.error) reject(new Error(`account/read failed: ${JSON.stringify(data.payload.error)}`));
+              else resolve(data.payload.result?.account?.email ?? null);
+            });
+            (window as any).electronBridge.sendMessageFromView({ type: "work/send", message: { id: wanted, method: "account/read", params: {} } }).catch(reject);
+          }),
+        id,
+      );
+    };
+    /** `askServerAccount`, asked again while the page is still starting the app-server (not running, not initialized). */
+    const serverAccount = async (): Promise<string | null> => {
+      const until = Date.now() + 60_000;
+      for (;;) {
+        try {
+          return await askServerAccount();
+        } catch (error) {
+          if (Date.now() > until) throw error;
+          await page.waitForTimeout(500);
+        }
+      }
+    };
+    /** Whether auth.json holds a login for its active node; a sign-out empties that entry and keeps the file (patch 0041). */
+    const loginStored = (): boolean => {
+      if (!fs.existsSync(authFile)) return false;
+      const doc = JSON.parse(fs.readFileSync(authFile, "utf8")) as { version?: number; active?: string; entries?: Record<string, unknown> };
+      return doc.version === 2 ? Boolean(doc.entries?.[doc.active ?? ""]) : true;
+    };
+    /** The sign-in is sent to the main process and the page navigates in the SAME script task: it is in flight when the page goes. */
+    const signInThenReload = (name: string, pass: string) =>
+      page.evaluate(
+        ([u, p]) => {
+          void (window as any).electronBridge.sendMessageFromView({ type: "account/signIn", mode: "signIn", username: u, password: p });
+          location.reload();
+        },
+        [name, pass],
+      );
+    // Reload guard (patch 0042): a reload at the sign-in face signs nobody in.
+    await expectSignedOut();
+    expect(await serverAccount(), "the app-server starts signed out").toBeNull();
+    await page.reload();
+    await expectSignedOut();
+    // A real sign-in through the form, timed; then sign out (which removes the stored login).
     await page.locator("#account-username").fill(user);
     await page.locator("#account-password").fill(password);
-    await page.locator(".account-gate button[type=submit]").click();
-    // Signed in: the header's chip names the user, and the dialog is gone.
-    await expect(page.locator(".account-chip .account-name")).toContainText(user, { timeout: 60_000 });
-    await expect(page.locator(".account-gate")).toHaveCount(0);
-    // Sign out: the sign-in face comes back.
-    await page.locator(".account-chip button").click();
-    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 60_000 });
-  } finally {
-    await browser?.close().catch(() => undefined);
-    // Ended by its pid: SIGTERM, and SIGKILL if it has not exited within five seconds.
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = new Promise((resolve) => child.once("exit", resolve));
-      child.kill("SIGTERM");
-      const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
-      await exited;
-      clearTimeout(timer);
+    const began = Date.now();
+    await page.locator(submit).click();
+    await expectSignedIn();
+    const latency = Date.now() - began;
+    expect(await serverAccount(), "the running app-server holds the account").toBe(user);
+    expect(loginStored(), "the sign-in stores its login in CODEX_HOME/auth.json").toBe(true);
+    const stored = fs.readFileSync(authFile);
+    // A reload keeps the signed-in state.
+    await page.reload();
+    await expectSignedIn();
+    await accountButton.click();
+    await logOut.click();
+    await expectSignedOut();
+    expect(loginStored(), "sign-out removes the stored login").toBe(false);
+    const signedOut = fs.existsSync(authFile) ? fs.readFileSync(authFile) : null;
+    expect(await serverAccount(), "the app-server is signed out after sign-out").toBeNull();
+    // The discriminator for the guard. The login is back on disk but the app-server has not loaded it.
+    // The page is NOT reloaded here (the gate would read the file and go away); only the app-server's
+    // own account counts. A refused sign-in with the reload in flight must not make the server reload its
+    // auth from disk: with the guard reverted it does, and the account turns into the stored user.
+    fs.writeFileSync(authFile, stored, { mode: 0o600 });
+    expect(await serverAccount(), "restoring the file alone does not sign the running server in").toBeNull();
+    await signInThenReload(user, `${password}x-wrong`);
+    await page.waitForLoadState("load");
+    // Hold for twice the measured time of a real sign-in (at least 8 s): the refused request has then finished.
+    const hold = Math.max(8_000, 2 * latency);
+    const until = Date.now() + hold;
+    while (Date.now() < until) {
+      expect(await serverAccount(), "a refused sign-in with a reload in flight signs nobody in").toBeNull();
+      await page.waitForTimeout(1_000);
     }
-    fs.rmSync(home, { recursive: true, force: true });
+    // Back to a clean disk: the gate reads it again.
+    if (signedOut) fs.writeFileSync(authFile, signedOut, { mode: 0o600 });
+    else fs.rmSync(authFile, { force: true });
+    await page.reload();
+    await expectSignedOut();
+    // A correct sign-in with the reload in flight loses nothing: nothing is resubmitted, and the node
+    // finishes the request the page left behind.
+    await signInThenReload(user, password);
+    await page.waitForLoadState("load");
+    await expect.poll(serverAccount, { timeout: 90_000, intervals: [1_000] }).toBe(user);
+    expect(loginStored(), "the in-flight sign-in stored its login").toBe(true);
+    await page.reload();
+    await expectSignedIn();
+    // Sign out last; a reload after it shows the face and no account.
+    await accountButton.click();
+    await logOut.click();
+    await expectSignedOut();
+    await page.reload();
+    await expectSignedOut();
+  } finally {
+    await closeDriven(app);
   }
 });

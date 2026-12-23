@@ -51,7 +51,7 @@ def test_the_sandbox_helper_denies_them_at_on_only(tmp_path):
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     helper = (
         tmp_path / "src" / "codex-rs" / "linux-sandbox" / "src" / "linux_run_main.rs"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     body = helper[helper.index("fn resolve_permission_profile(") :]
     body = body[: body.index("Ok(EffectivePermissions")]
     # The command's level is resolved once, and both the network and the sockets follow it.

@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import css from "./styles.css?raw";
+import css from "../../../ragon-rs/web/static/design.css?raw";
 
 type Rgba = [number, number, number, number];
 

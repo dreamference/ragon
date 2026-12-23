@@ -305,7 +305,7 @@ class NodeJob:
             ValueError: If a path is malformed, missing, or outside every allowed root.
         """
         if not isinstance(binds, list) or not all(
-            isinstance(path, str) and path.startswith("/") for path in binds
+            isinstance(path, str) and Path(path).is_absolute() for path in binds
         ):
             raise ValueError("--bind names absolute paths on the node")
         if len(binds) > MAX_BINDS:
@@ -314,7 +314,7 @@ class NodeJob:
         resolved = []
         for path in binds:
             real = os.path.realpath(path)
-            if not any(real == root or real.startswith(root.rstrip("/") + "/") for root in roots):
+            if not any(Path(real).is_relative_to(Path(root)) for root in roots):
                 allowed = (
                     ", ".join(roots) or "nothing ([node] bindable in its config.toml is empty)"
                 )
@@ -566,7 +566,8 @@ class NodeJob:
         is the same for every session of the user.
         """
         environment = dict(os.environ)
-        runtime = f"/run/user/{os.getuid()}"
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        runtime = f"/run/user/{uid}"
         if not environment.get("XDG_RUNTIME_DIR") and Path(runtime).is_dir():
             environment["XDG_RUNTIME_DIR"] = runtime
         return environment
@@ -859,7 +860,7 @@ class NodeJob:
             shutil.rmtree(marker)
         elif marker.is_symlink() or marker.exists():
             marker.unlink()
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         with os.fdopen(os.open(marker, flags, 0o644), "w") as handle:
             handle.write(setup + "\n")
 
@@ -1137,6 +1138,21 @@ class NodeJob:
     def reconcile(cls, job_id: str) -> dict[str, Any] | None:
         """Reads a job's record, first settling one whose unit is gone without a result.
 
+        Args:
+            job_id: The job's id.
+
+        Returns:
+            Optional[Dict[str, Any]]: The record as it now stands.
+        """
+        record, settled_now = cls.settle(job_id)
+        if record is not None and settled_now:
+            cls.write(record)
+        return record
+
+    @classmethod
+    def settle(cls, job_id: str) -> tuple[dict[str, Any] | None, bool]:
+        """A job's record with one whose unit is gone without a result marked failed. Writes nothing.
+
         systemd stops a unit that passes its time limit or its memory cap, and the job's own code
         never gets to say so.
 
@@ -1144,24 +1160,25 @@ class NodeJob:
             job_id: The job's id.
 
         Returns:
-            Optional[Dict[str, Any]]: The record as it now stands.
+            Tuple[Optional[Dict[str, Any]], bool]: The record as it stands, and True when it was
+            marked failed here and so differs from the one on disk.
         """
         record = cls.read(job_id)
         if record is None or record.get("status") not in ("queued", "running") or not cls.USE_UNIT:
-            return record
+            return record, False
         if cls.unit_active(job_id):
-            return record
+            return record, False
         # The unit may have finished between the read and the check: read once more.
         record = cls.read(job_id)
-        if record and record.get("status") in ("queued", "running"):
-            record.update(
-                status="failed",
-                finished=cls.now(),
-                note=f"the job was stopped without a result: it passed its time limit ({record['time']}), "
-                f"its memory cap ({record['memory']}), or the node was restarted",
-            )
-            cls.write(record)
-        return record
+        if record is None or record.get("status") not in ("queued", "running"):
+            return record, False
+        record.update(
+            status="failed",
+            finished=cls.now(),
+            note=f"the job was stopped without a result: it passed its time limit ({record['time']}), "
+            f"its memory cap ({record['memory']}), or the node was restarted",
+        )
+        return record, True
 
     @classmethod
     def unit_active(cls, job_id: str) -> bool:

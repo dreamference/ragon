@@ -17,8 +17,18 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
+from dreamference.accounts.accounts_enterprise_enforcement import USE_COMPANY
+from dreamference.accounts.accounts_enterprise_enforcement import (
+    AccountsEnterpriseEnforcement as Enforcement,
+)
 from dreamference.accounts.accounts_error import AccountsError
-from dreamference.accounts.accounts_store import ROLE_ADMIN, ROLE_USER, AccountsStore
+from dreamference.accounts.accounts_store import (
+    NO_CREDENTIAL,
+    PASSWORD_NONE,
+    ROLE_ADMIN,
+    ROLE_USER,
+    AccountsStore,
+)
 
 MAX_EXPIRY_SECONDS: Final[int] = 30 * 24 * 3600
 DEFAULT_EXPIRY_SECONDS: Final[int] = 24 * 3600
@@ -255,6 +265,9 @@ class AccountsInvites:
             # The first account would become admin and could not be demoted: refuse now.
             self._give_back(row)
             raise AccountsError(TEXT["invite.no_admin"])
+        if Enforcement.invite_refused(self.store, str(row["role"]), username):
+            self._give_back(row)
+            raise AccountsError(USE_COMPANY)
         try:
             user = self.store.create_user(username, password)
         except AccountsError:
@@ -306,6 +319,9 @@ class AccountsInvites:
         if not channel and not hand_over:
             raise AccountsError(TEXT["reset.no_target"])
         user = self.store.user_by_name(name)
+        if self.store.password_state(user["username"], "\0") == PASSWORD_NONE:
+            # Refused before anything is sent or signed out: the link could never be redeemed.
+            raise AccountsError(NO_CREDENTIAL.format(name=user["username"]))
         bound = self.bindings.list(user["user_id"])
         if hand_over and bound:
             raise AccountsError(TEXT["reset.has_chat"])
@@ -373,7 +389,15 @@ class AccountsInvites:
         user = self.store.user_by_id(row["user_id"])
         if user is None:
             raise AccountsError(TEXT["invite.invalid"])
-        self.store.set_password(user["username"], password)
+        if Enforcement.reset_refused(self.store, user):
+            self._give_back(row)
+            raise AccountsError(USE_COMPANY)
+        try:
+            self.store.set_password(user["username"], password)
+        except AccountsError:
+            # Refused (the password policy): no password changed, so the link stays usable.
+            self._give_back(row)
+            raise
         self.store.revoke_sessions(user["user_id"])
         hand = bool(row["hand_over"])
         self.add_notice(

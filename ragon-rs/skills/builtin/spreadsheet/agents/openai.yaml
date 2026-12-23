@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spreadsheets"
+  short_description: "Build, fix and analyse .xlsx, .csv and .tsv files"
+  default_prompt: "Use $spreadsheet to build or fix the sheet I describe and check how it looks."

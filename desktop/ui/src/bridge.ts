@@ -3,7 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
-import type { AccountState, FormMode, SignInAnswer } from "./account";
+import type { AccountState, AdminSignInAnswer, AdminState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
 import type { Transport } from "./rpc";
 import type { TerminalSession } from "./terminal";
@@ -11,6 +11,8 @@ import type { WindowsState } from "./windows";
 
 export interface Started {
   served_model: string | null;
+  /** The node's Slower mode label (older Mac), when the launcher left one. */
+  slower_mode?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in (`$CODEX_HOME/ask`), when the host knows it. */
   ask_root?: string | null;
@@ -58,6 +60,10 @@ export interface LinkTarget extends WorkTarget {
 export const folderExists = (dir: string) => (host() === "electron" ? send<boolean>({ type: "folder/check", dir }) : Promise.resolve(true));
 /** A project folder's `origin` remote, or null. */
 export const originOf = (dir: string) => send<string | null>({ type: "git/origin", dir });
+
+/** The Advisor line's state, and what `/advisor <question>` came to (electron/src/advisor.ts). */
+export interface AdvisorStatus { state: "on" | "off" | "unknown"; node: string | null; level: "auto" | "verdict" | "off" | null }
+export type AdvisorAnswer = { ok: true; text: string } | { ok: false; reason: string };
 
 export interface Airgapped {
   level: "off" | "on";
@@ -195,7 +201,7 @@ function send<T>(message: object): Promise<T> {
 }
 
 export const adminMessage = (message: { type: string }) =>
-  send<{ status: number; body: unknown }>(message);
+  send<{ status: number; body: unknown; retryAfter?: number }>(message);
 
 export const bridgeTransport: Transport = {
   send: (message: object) => send<void>({ type: "work/send", message }),
@@ -204,6 +210,8 @@ export const bridgeTransport: Transport = {
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<WorkTarget>({ type: "work/target" });
+export const advisorStatus = () => send<AdvisorStatus>({ type: "work/advisor-status" });
+export const advise = (question: string, cwd: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
 /** `ragon airgapped default <level>`: the level new threads start at; resolves with what it printed. */
 /** The node monitor's chip: its state and the items that are not ok (MONITORING §5.1). */
@@ -609,6 +617,64 @@ export const knowledge = {
   remove: (projectId: string, name: string) => send<KnowledgeFile[]>({ type: "project/knowledge-remove", projectId, name }),
 };
 
+/** A refusal of the project folder calls: `code` tells them apart (`taken`, `not-own`, `too-large` …), the message is the user's. */
+export class ProjectFolderError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
+  }
+}
+
+async function projectAnswer<T>(response: Response): Promise<T> {
+  const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+  if (!response.ok) throw new ProjectFolderError(body.message || `The node answered ${response.status}.`, body.error || "http");
+  return body as T;
+}
+
+function base64Of(bytes: ArrayBuffer): string {
+  const view = new Uint8Array(bytes);
+  let text = "";
+  for (let index = 0; index < view.length; index += 0x8000) text += String.fromCharCode(...view.subarray(index, index + 0x8000));
+  return btoa(text);
+}
+
+async function desktopProjectCall<T>(message: object): Promise<T> {
+  const answer = await send<T | { refused: string; code: string }>(message);
+  if (answer && typeof answer === "object" && "refused" in answer) throw new ProjectFolderError(answer.refused, answer.code);
+  return answer as T;
+}
+
+/**
+ * A project's own folder and the files added to it (the New project dialog, owner rulings
+ * 2026-12-20): made by name on the machine the agent runs on, never by a path the user types. The
+ * desktop app's main process makes it on this computer (desktop/electron/src/projectfolders.ts); in a
+ * browser `ragon web` makes it on the node that serves the page (ragon-rs/web/src/project_folders.rs).
+ */
+export const projectFolders = {
+  inDesktop: () => host() === "electron",
+  /** Makes the folder for a project named `name` and answers its path, the root `project/create` takes. */
+  create: async (name: string): Promise<string> => {
+    if (projectFolders.inDesktop()) return desktopProjectCall<string>({ type: "project/folder-create", name });
+    const response = await fetch("/api/projects/folder", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }), credentials: "same-origin" });
+    return (await projectAnswer<{ path: string }>(response)).path;
+  },
+  /** Takes back a folder `create` made, while it is still empty (the project could not be made). */
+  remove: async (folder: string): Promise<void> => {
+    if (projectFolders.inDesktop()) return void (await desktopProjectCall<boolean>({ type: "project/folder-remove", folder }));
+    await projectAnswer(await fetch(`/api/projects/folder?${new URLSearchParams({ folder })}`, { method: "DELETE", credentials: "same-origin" }));
+  },
+  /** Whether `folder` is a project folder Ragon made for this account (files can be added to it). */
+  own: async (folder: string): Promise<boolean> => {
+    if (projectFolders.inDesktop()) return desktopProjectCall<boolean>({ type: "project/folder-own", folder });
+    return (await projectAnswer<{ own: boolean }>(await fetch(`/api/projects/own?${new URLSearchParams({ folder })}`, { credentials: "same-origin" }))).own;
+  },
+  /** Writes one file into the project's folder at `path` (relative, `/`-separated); answers the path written. */
+  write: async (folder: string, path: string, file: Blob): Promise<string> => {
+    if (projectFolders.inDesktop()) return desktopProjectCall<string>({ type: "project/file-write", folder, path, data: base64Of(await file.arrayBuffer()) });
+    const response = await fetch(`/api/projects/file?${new URLSearchParams({ folder, path })}`, { method: "POST", body: file, credentials: "same-origin" });
+    return (await projectAnswer<{ path: string }>(response)).path;
+  },
+};
+
 /** One collection of the local file index, as `ragon docs status --json` describes it. */
 export interface DocsCollection {
   name: string;
@@ -657,6 +723,20 @@ export const docs = {
   add: (folder: string) => docsCall<unknown>({ type: "docs/add", folder }, "POST", "/api/docs/add", { folder }),
   remove: (name: string) => docsCall<unknown>({ type: "docs/remove", name }, "POST", "/api/docs/remove", { name }),
   reindex: (name: string) => docsCall<unknown>({ type: "docs/reindex", name }, "POST", "/api/docs/reindex", { name }),
+};
+
+async function automationsCall<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+  if (host() === "electron") return send<T>({ type: "automations/request", method, path, body });
+  if (host() === "ide") throw new Error("Scheduled automations are not managed in the editor.");
+  const response = await fetch(path, { method, credentials: "same-origin", headers: body !== undefined ? { "Content-Type": "application/json" } : undefined, body: body !== undefined ? JSON.stringify(body) : undefined });
+  const answer = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw new Error(answer.error || `ragon web refused (${response.status})`);
+  return answer;
+}
+
+/** Scheduled automations (`automation_update`, specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §5). */
+export const automations = {
+  request: <T = unknown>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => automationsCall<T>(method, path, body),
 };
 /** Settings › Pets: a picture for the pet; null when the dialog was cancelled. */
 export const chooseImage = () => send<string | null>({ type: "dialog/open-image" });
@@ -718,6 +798,12 @@ export const account = {
   state: () => send<AccountState>({ type: "account/state" }),
   signIn: (mode: FormMode, username: string, password: string) => send<SignInAnswer>({ type: "account/signIn", mode, username, password }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
+  /** What Admin lacks to open (its grant is kept in memory only), and the account's password for it. */
+  adminState: () => send<AdminState>({ type: "account/adminState" }),
+  adminSignIn: (password: string, binding: string) => send<AdminSignInAnswer>({ type: "account/adminSignIn", password, binding }),
+  /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
+  companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),
+  companyCancel: () => send<{ ok: boolean }>({ type: "account/companyCancel" }),
 };
 
 export const memoryFiles = {

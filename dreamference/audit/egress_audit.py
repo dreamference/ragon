@@ -14,6 +14,7 @@ The audit reads; the one thing it writes outside its scratch directory is the `-
 under `$CODEX_HOME/audit/`.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -21,6 +22,7 @@ import os
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -159,10 +161,63 @@ REMOTE_TUNNEL_UNIT: Final[str] = "ragon-remote-tunnel.service"
 # loopback proxy socket `ragon-admin matrix start` enables in front of the homeserver. Named the
 # same way when on; off, nothing of either runs.
 CHAT_UNIT: Final[str] = "ragon-chat.service"
+# KakaoTalk, WeChat and WeCom (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §12.1): one declared
+# exception per adapter that is on (`"enabled": true` in its chat config file), none by default.
+KAKAO_WECHAT_EXCEPTIONS: Final[tuple[tuple[str, str], ...]] = (
+    (
+        "kakao.json",
+        f"KakaoTalk (Kakao reads the messages; inbound via hooks.<domain>) enabled ({CHAT_UNIT}): "
+        "`ragon chat serve` connects outside this trace. `ragon chat stop` turns it off.",
+    ),
+    (
+        "wechat.json",
+        f"WeChat (Tencent iLink reads the messages) enabled ({CHAT_UNIT}): `ragon chat serve` connects "
+        "outside this trace. `ragon chat stop` turns it off.",
+    ),
+    (
+        "wecom.json",
+        f"WeCom (Tencent reads the messages) enabled ({CHAT_UNIT}): `ragon chat serve` connects "
+        "outside this trace. `ragon chat stop` turns it off.",
+    ),
+)
 MATRIX_PROXY_UNIT: Final[str] = "ragon-matrix-proxy.socket"
 
 # How long `ragon web serve` may take to listen.
 WEB_START_TIMEOUT_S: Final[int] = 30
+WINDOWS_OS_NAME: Final[str] = "nt"
+ADMIN_BIN_NAME: Final[str] = "ragon-admin.exe" if os.name == WINDOWS_OS_NAME else "ragon-admin"
+
+
+def _stop_session_process(process: subprocess.Popen, timeout: float) -> None:
+    """Stop a session process (and on POSIX its process group), escalating if needed."""
+    if os.name == WINDOWS_OS_NAME:
+        for action in (process.terminate, process.kill):
+            with contextlib.suppress(OSError):
+                action()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=timeout)
+                return
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+            process.wait(timeout=timeout)
+            break
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            continue
+
+
+def _remove_work_dir(path: str) -> None:
+    """Remove a throwaway scratch tree, clearing read-only git object bits on Windows."""
+    if os.name == WINDOWS_OS_NAME:
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                with contextlib.suppress(OSError):
+                    Path(root, name).chmod(stat.S_IWRITE)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+TOKEN_SEPARATOR = ":"  # a Telegram bot token is "<bot id>:<secret>"
 
 
 class EgressAudit:
@@ -409,13 +464,7 @@ class EgressAudit:
             try:
                 exited = process.wait(timeout=SESSION_TIMEOUT_S)
             except subprocess.TimeoutExpired:
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    try:
-                        os.killpg(process.pid, sig)
-                        process.wait(timeout=10)
-                        break
-                    except (ProcessLookupError, subprocess.TimeoutExpired):
-                        continue
+                _stop_session_process(process, 10)
         except OSError:
             pass
         if session == APP:
@@ -606,13 +655,7 @@ class EgressAudit:
                     cls.image_turn = cls._image_turn(ragon_bin, port, repo, env)
         finally:
             # SIGTERM first: the server stops the app-server it started and removes its marker.
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(server.pid, sig)
-                    server.wait(timeout=20)
-                    break
-                except (ProcessLookupError, subprocess.TimeoutExpired):
-                    continue
+            _stop_session_process(server, 20)
         return replied
 
     @classmethod
@@ -638,6 +681,23 @@ class EgressAudit:
             f"import sys; sys.path.insert(0, {root!r}); sys.argv[0] = 'ragon-admin'; "
             "from dreamference.cli import main; main()"
         )
+        if os.name == WINDOWS_OS_NAME:
+            from pip._vendor.distlib.scripts import ScriptMaker
+
+            target = Path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory() as src_dir:
+                script_name = target.stem
+                Path(src_dir, script_name).write_text(
+                    f"#!python -I\n{code}\n", encoding="utf-8", newline="\n"
+                )
+                maker: Any = ScriptMaker(src_dir, str(target.parent))
+                maker.clobber = True
+                maker.executable = sys.executable
+                made = Path(maker.make(script_name)[0])
+                if made != target:
+                    made.replace(target)
+            return
         with Path(path).open("w") as handle:
             handle.write(
                 f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -c {shlex.quote(code)} "$@"\n'
@@ -675,7 +735,7 @@ class EgressAudit:
             with Path(str(Path(config, "node-id"))).open("w") as handle:
                 handle.write(f"{uuid.uuid4()}\n")
             Path(bin_dir).mkdir(exist_ok=True, parents=True)
-            cls.write_admin(str(Path(bin_dir, "ragon-admin")))
+            cls.write_admin(str(Path(bin_dir, ADMIN_BIN_NAME)))
         except OSError:
             return False
         return True
@@ -696,7 +756,7 @@ class EgressAudit:
         """
         from dreamference.chat.image_search_mcp import ImageSearchMcp
 
-        return ImageSearchMcp.probe(str(Path(user_home, ".local", "bin", "ragon-admin")), env)
+        return ImageSearchMcp.probe(str(Path(user_home, ".local", "bin", ADMIN_BIN_NAME)), env)
 
     @classmethod
     def stored_images(cls) -> set:
@@ -784,6 +844,53 @@ class EgressAudit:
         """Whether a systemd unit is enabled (`--user` for the user's own units). Reads only."""
         command = ["systemctl"] + (["--user"] if user else []) + ["is-enabled", "--quiet", unit]
         return subprocess.run(command, capture_output=True).returncode == 0
+
+    @classmethod
+    def telegram_configured(cls, include_node: bool = True) -> bool:
+        """Whether a Telegram bot token is set: inline in `telegram.json` or in the secret store.
+
+        `include_node=False` looks only where `ragon chat serve` (the user unit) reads it: the chat
+        folder, not the supervised node's secret store.
+
+        `ragon chat telegram setup` (supervised) and Admin's `chat.telegram.setup` keep the token in
+        `secrets/telegram-bot-token` (under the chat folder or `$RAGON_NODE_DIR`) and leave it out of
+        `telegram.json`.
+        """
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        if cls._chat_file("telegram.json").get("token"):
+            return True
+        roots = [Path(CodexInstaller.home_dir(), "chat")]
+        node_dir = os.environ.get("RAGON_NODE_DIR", "").strip()
+        if node_dir and include_node:
+            roots.append(Path(node_dir))
+        for root in roots:
+            with contextlib.suppress(OSError):
+                if TOKEN_SEPARATOR in (root / "secrets" / "telegram-bot-token").read_text(
+                    encoding="utf-8"
+                ):
+                    return True
+        return False
+
+    @classmethod
+    def supervised_telegram_running(cls) -> bool:
+        r"""Whether the supervised `bridge-telegram` sidecar has a token and is running.
+
+        A supervised node (`$RAGON_NODE_DIR`, or `%ProgramData%\\Ragon` on Windows) has no systemd
+        user unit to read: the supervisor's `sidecars-state.json` says whether the bridge runs.
+        """
+        from dreamference.chat.telegram_bridge_sidecar import SIDECAR_ID, TelegramBridgeSidecar
+
+        raw = os.environ.get("RAGON_NODE_DIR", "").strip()
+        if not raw and sys.platform.startswith("win"):
+            raw = str(Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "Ragon")
+        if not raw:
+            return False
+        node_dir = Path(raw)
+        data_dir = node_dir / SIDECAR_ID
+        return TelegramBridgeSidecar.has_configured_token(data_dir, (node_dir,)) and bool(
+            TelegramBridgeSidecar.sidecar_running_in_state(node_dir / "node", SIDECAR_ID)
+        )
 
     @classmethod
     def _chat_file(cls, name: str) -> dict[str, Any]:
@@ -945,6 +1052,34 @@ class EgressAudit:
             for unit in units
         ]
 
+    @staticmethod
+    def _telegram_line(supervised: bool = False) -> str:
+        if supervised:
+            return (
+                "Telegram bridge enabled (supervised `bridge-telegram` sidecar): it connects to Telegram's Bot "
+                "API, outside this trace. "
+                "`ragon chat telegram off` turns it off."
+            )
+        return (
+            f"Telegram bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to Telegram's Bot "
+            f"API, outside this trace. "
+            "`ragon chat telegram off` or `ragon chat stop` turns it off."
+        )
+
+    @classmethod
+    def _telegram_exceptions(cls) -> list[str]:
+        """Telegram lines, each bridge judged by its own configuration.
+
+        The user unit by the chat folder, the supervised sidecar by the node's secret and its
+        running state.
+        """
+        lines: list[str] = []
+        if cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured(include_node=False):
+            lines.append(cls._telegram_line())
+        if cls.supervised_telegram_running():
+            lines.append(cls._telegram_line(supervised=True))
+        return lines
+
     @classmethod
     def _bridge_exceptions(cls) -> list[str]:
         """Declared exceptions for phone bridges enabled on a primary or single node."""
@@ -966,12 +1101,7 @@ class EgressAudit:
                     f"outside this trace. "
                     f"`ragon signal remove --name {name}` turns it off."
                 )
-        if cls._unit_enabled(CHAT_UNIT, user=True) and cls._chat_file("telegram.json").get("token"):
-            lines.append(
-                f"Telegram bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to Telegram's Bot "
-                f"API, outside this trace. "
-                "`ragon chat telegram off` or `ragon chat stop` turns it off."
-            )
+        lines.extend(cls._telegram_exceptions())
         if cls._unit_enabled(CHAT_UNIT, user=True) and cls._chat_file("discord.json").get("token"):
             lines.append(
                 f"Discord bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to "
@@ -979,6 +1109,12 @@ class EgressAudit:
                 f"({', '.join(DISCORD_HOSTS)}). "
                 "`ragon chat discord off` or `ragon chat stop` turns it off."
             )
+        for config_file, line in KAKAO_WECHAT_EXCEPTIONS:
+            if (
+                cls._unit_enabled(CHAT_UNIT, user=True)
+                and cls._chat_file(config_file).get("enabled") is True
+            ):
+                lines.append(line)
         if cls._unit_enabled(MATRIX_PROXY_UNIT, user=True):
             push = bool(cls._chat_file("matrix-admin.json").get("push"))
             lines.append(
@@ -991,6 +1127,32 @@ class EgressAudit:
                 + ". `ragon-admin matrix stop` turns it off."
             )
         return lines
+
+    @staticmethod
+    def _public_web_exceptions() -> list[str]:
+        """The public page's ACME exchange (PUBLIC_WEB PW-27): declared while the page is on.
+
+        Returns:
+            List[str]: One line when `web-public.toml` says the page is on, none otherwise (also when
+            the file cannot be read: nothing is claimed that cannot be checked).
+        """
+        from dreamference.remote.remote_public_route_error import PublicRouteError
+        from dreamference.remote.remote_public_web_settings import PublicWebSettings
+
+        try:
+            current = PublicWebSettings().read()
+        except PublicRouteError:
+            return []
+        if current is None:
+            return []
+        name, staging = current
+        authority = "Let's Encrypt's staging service" if staging else "Let's Encrypt"
+        return [
+            f"Public page enabled ({name}): `ragon-admin web public enable` and the renewal timer "
+            f"(ragon-web-public-renew.timer) reach {authority} to obtain and renew its certificate, "
+            "one declared outbound connection, outside this trace; refused at `/airgapped on`. "
+            "`ragon-admin web public status` shows it."
+        ]
 
     @classmethod
     def declared_exceptions(cls) -> list[str]:
@@ -1016,7 +1178,10 @@ class EgressAudit:
             List[str]: One line per enabled exception; empty when there is none.
         """
         if shutil.which("systemctl") is None:
-            return []
+            # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
+            return (
+                [cls._telegram_line(supervised=True)] if cls.supervised_telegram_running() else []
+            )
         lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
@@ -1027,6 +1192,7 @@ class EgressAudit:
                 "and NetBird's client reaches its relay and the overlay's peers, outside this trace. "
                 "`ragon-admin remote remove` turns it off."
             )
+        lines += cls._public_web_exceptions()
         lines += cls.forge_lines()
         return lines
 
@@ -1309,7 +1475,7 @@ class EgressAudit:
             if page:
                 page.stop()
                 cls.preview_url = None
-            shutil.rmtree(work_dir, ignore_errors=True)
+            _remove_work_dir(work_dir)
         return verdict.exit_code
 
     @classmethod
@@ -1413,7 +1579,7 @@ class EgressAudit:
                 IdeEditorSession.annotate(path, node, outside)
                 _say(f"💡 Full result: {path}")
         finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+            _remove_work_dir(work_dir)
         return verdict.exit_code
 
     @classmethod

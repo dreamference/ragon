@@ -2095,6 +2095,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(unix),
+        ignore = "tests POSIX /bin/sh single-quote escaping for the Linux bwrap sandbox"
+    )]
     fn a_quoted_string_reaches_the_shell_as_one_word_whatever_it_holds() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("pwned");
@@ -2134,6 +2138,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(unix),
+        ignore = "tests POSIX /bin/sh and tar --null pipeline for the Linux bwrap sandbox"
+    )]
     fn the_scratch_copy_of_a_git_repository_holds_the_tracked_files_and_no_untracked_ones() {
         let (_dir, repo) = make_repo(&[
             ("src/lib.rs", "pub fn f() {}\n"),
@@ -2165,6 +2173,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(unix),
+        ignore = "tests POSIX /bin/sh and tar pipeline for the Linux bwrap sandbox"
+    )]
     fn the_scratch_copy_outside_git_leaves_out_build_and_dependency_directories() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("proj");

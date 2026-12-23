@@ -22,7 +22,7 @@ def test_a_master_that_times_out_is_not_open_and_its_error_is_kept(session, monk
     monkeypatch.setattr(subprocess, "run", hang)
     assert session.open() is False
     assert "timed out" in session.last_error
-    assert "-> exit 255" in session.artefact_path().read_text()
+    assert "-> exit 255" in session.artefact_path().read_text(encoding="utf-8")
 
 
 def test_a_master_that_cannot_be_started_is_not_open(session, monkeypatch):
@@ -48,7 +48,14 @@ def test_the_master_is_opened_without_stdin_when_the_run_answers_the_password(se
     assert seen["stdin"] == subprocess.DEVNULL and seen["env"]["SSH_ASKPASS_REQUIRE"] == "force"
     assert seen["command"][-3:] == ["-f", "-N", "owner@node-b"]
     assert session.last_error == "Warning: added host key\n"
-    assert (session.run_dir.stat().st_mode & 0o777) == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(session.run_dir)
+    else:
+        assert (session.run_dir.stat().st_mode & 0o777) == 0o700
 
 
 def test_a_key_login_without_a_key_is_never_tried(session, monkeypatch):
@@ -104,7 +111,7 @@ def test_no_host_key_fingerprint_without_a_known_hosts_file(session, monkeypatch
 
 def test_the_host_key_fingerprint_is_read_from_ssh_keygen(session, monkeypatch):
     session.run_dir.mkdir()
-    session.known_hosts.write_text("node-b ssh-ed25519 AAAA\n")
+    session.known_hosts.write_text("node-b ssh-ed25519 AAAA\n", encoding="utf-8")
     answer = "# Host node-b found: line 1\nnode-b ED25519 SHA256:abcDEF123 no comment\n"
     monkeypatch.setattr(
         subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=answer, stderr="")
@@ -156,7 +163,7 @@ def test_a_pipeline_is_streamed_into_the_remote_command(session, popen):
     assert zstd.stdin is save.stdout and ssh.stdin is zstd.stdout
     assert save.stdout.closed and zstd.stdout.closed
     assert ssh.command[-3:] == ["-T", "owner@node-b", "zstd -d | docker load"]
-    assert "(input: docker save img | zstd)" in session.artefact_path().read_text()
+    assert "(input: docker save img | zstd)" in session.artefact_path().read_text(encoding="utf-8")
 
 
 def test_a_failing_local_command_fails_a_pipeline_the_remote_end_accepted(session, popen):
@@ -179,4 +186,11 @@ def test_a_new_run_dir_is_private_and_under_the_runtime_dir(tmp_path, monkeypatc
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     run_dir = FleetSession.new_run_dir()
     assert run_dir.parent == tmp_path and run_dir.name.startswith("ragon-fleet-")
-    assert (run_dir.stat().st_mode & 0o777) == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(run_dir)
+    else:
+        assert (run_dir.stat().st_mode & 0o777) == 0o700

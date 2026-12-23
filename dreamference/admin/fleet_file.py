@@ -13,6 +13,7 @@ translation table in one step).
 import base64
 import json
 import os
+import unicodedata
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -22,7 +23,9 @@ VERSION: Final[int] = 1
 MAX_BYTES: Final[int] = 16 * 1024 * 1024
 SALT_BYTES: Final[int] = 16
 NONCE_BYTES: Final[int] = 12
+MIN_SCRYPT_N: Final[int] = 2**15
 SCRYPT_N: Final[int] = 2**15
+MAX_SCRYPT_N: Final[int] = 2**17
 SCRYPT_R: Final[int] = 8
 SCRYPT_P: Final[int] = 1
 MIN_PASSPHRASE: Final[int] = 8
@@ -39,7 +42,7 @@ MESSAGES: Final[dict[str, str]] = {
     "fleet.file.version": "This fleet file has a version this primary cannot read.",
     "fleet.file.wrong_passphrase": "The passphrase is wrong or the file was changed.",
     "fleet.file.unknown_section": "The file holds a section this primary does not know.",
-    "fleet.file.no_accounts": "The file holds no accounts.",
+    "fleet.file.cannot_apply": "This primary cannot rebuild every section of the file; nothing was changed.",
 }
 
 Collector = Callable[[], Any]
@@ -50,7 +53,9 @@ class FleetFile:
     """Builds and reads the encrypted fleet file; stateless."""
 
     @classmethod
-    def _key(cls, passphrase: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    def _key(
+        cls, passphrase: str, salt: bytes, n: int, r: int, p: int, normalise: bool = True
+    ) -> bytes:
         """Derive the 256-bit key from the passphrase by scrypt.
 
         Args:
@@ -59,13 +64,15 @@ class FleetFile:
             n: scrypt cost.
             r: scrypt block size.
             p: scrypt parallelism.
+            normalise: Fold the passphrase to NFC first (files before 0.9.11 did not).
 
         Returns:
             The 32-byte key.
         """
         from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-        return Scrypt(salt=salt, length=32, n=n, r=r, p=p).derive(passphrase.encode("utf-8"))
+        typed = unicodedata.normalize("NFC", passphrase) if normalise else passphrase
+        return Scrypt(salt=salt, length=32, n=n, r=r, p=p).derive(typed.encode("utf-8"))
 
     @classmethod
     def _header(cls, salt: bytes, nonce: bytes) -> dict[str, Any]:
@@ -100,7 +107,7 @@ class FleetFile:
         """
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        if len(passphrase) < MIN_PASSPHRASE:
+        if len(unicodedata.normalize("NFC", passphrase)) < MIN_PASSPHRASE:
             raise ValueError(MESSAGES["fleet.file.passphrase_short"])
         if set(sections) - set(APPLY_ORDER):
             raise ValueError(MESSAGES["fleet.file.unknown_section"])
@@ -118,6 +125,33 @@ class FleetFile:
         return out
 
     @classmethod
+    def _decrypt(
+        cls,
+        passphrase: str,
+        salt: bytes,
+        cost: tuple[int, int, int],
+        nonce: bytes,
+        body: bytes,
+        header: Mapping[str, Any],
+    ) -> bytes:
+        """Decrypts the body; a 0.9.10 file's key came from the passphrase as typed.
+
+        Raises:
+            ValueError: Neither the normalised nor the typed passphrase opens the file.
+        """
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        folded = unicodedata.normalize("NFC", passphrase) != passphrase
+        for normalise in (True, False) if folded else (True,):
+            key = cls._key(passphrase, salt, *cost, normalise)
+            try:
+                return AESGCM(key).decrypt(nonce, body, cls._aad(header))
+            except InvalidTag:
+                continue
+        raise ValueError(MESSAGES["fleet.file.wrong_passphrase"])
+
+    @classmethod
     def open(cls, blob: bytes, passphrase: str) -> dict[str, Any]:
         """Decrypt a fleet file and return its sections.
 
@@ -132,9 +166,6 @@ class FleetFile:
             ValueError: Not a fleet file, too large, another version, an unknown section, or a
                 wrong passphrase or changed file (the two are not told apart).
         """
-        from cryptography.exceptions import InvalidTag
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
         if len(blob) > MAX_BYTES:
             raise ValueError(MESSAGES["fleet.file.too_large"])
         try:
@@ -148,20 +179,28 @@ class FleetFile:
             salt = base64.b64decode(doc["salt"], validate=True)
             nonce = base64.b64decode(doc["nonce"], validate=True)
             body = base64.b64decode(doc["data"], validate=True)
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, RecursionError) as exc:
             raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"]) from exc
         if version != VERSION or header["kdf"] != KDF:
             raise ValueError(MESSAGES["fleet.file.version"])
-        # The cost parameters come from the file: pin them so a crafted file cannot ask for a huge one.
-        if (header["n"], header["r"], header["p"]) != (SCRYPT_N, SCRYPT_R, SCRYPT_P):
+        # Bound cost parameters from the file header (`MIN_SCRYPT_N..MAX_SCRYPT_N`, power of two).
+        n_cost, r_cost, p_cost = header["n"], header["r"], header["p"]
+        if not all(
+            isinstance(v, int) and not isinstance(v, bool) for v in (n_cost, r_cost, p_cost)
+        ):
+            raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
+        if (
+            not (MIN_SCRYPT_N <= n_cost <= MAX_SCRYPT_N)
+            or (n_cost & (n_cost - 1)) != 0
+            or (r_cost, p_cost) != (SCRYPT_R, SCRYPT_P)
+        ):
             raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
         if len(salt) != SALT_BYTES or len(nonce) != NONCE_BYTES:
             raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
-        key = cls._key(passphrase, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
+        plain = cls._decrypt(passphrase, salt, (n_cost, r_cost, p_cost), nonce, body, header)
         try:
-            plain = AESGCM(key).decrypt(nonce, body, cls._aad(header))
             sections = json.loads(plain)["sections"]
-        except (InvalidTag, ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError) as exc:
             raise ValueError(MESSAGES["fleet.file.wrong_passphrase"]) from exc
         if not isinstance(sections, dict) or set(sections) - set(APPLY_ORDER):
             raise ValueError(MESSAGES["fleet.file.unknown_section"])
@@ -185,6 +224,8 @@ class FleetFile:
         Returns:
             The encrypted file's bytes.
         """
+        if len(unicodedata.normalize("NFC", passphrase)) < MIN_PASSPHRASE:
+            raise ValueError(MESSAGES["fleet.file.passphrase_short"])
         names = list(SECTIONS) + ([ACCOUNTS] if accounts else [])
         return cls.seal({name: collectors[name]() for name in names}, passphrase)
 
@@ -209,6 +250,8 @@ class FleetFile:
             The sections applied, in order.
         """
         sections = cls.open(blob, passphrase)
+        if set(sections) - set(appliers):
+            raise ValueError(MESSAGES["fleet.file.cannot_apply"])
         done: list[str] = []
         for name in APPLY_ORDER:
             if name in sections:

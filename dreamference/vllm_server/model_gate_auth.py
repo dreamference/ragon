@@ -17,9 +17,11 @@ import hashlib
 import hmac
 import json
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Final
 
+UPDATE_PATH: Final[str] = "/ragon/v1/update-policy"
 AUTH_FILE: Final[str] = "auth.json"
 # Who the node is, written by `ModelGate.write_node_info` beside `auth.json`.
 NODE_FILE: Final[str] = "node.json"
@@ -100,6 +102,8 @@ class ModelGateAuth:
         self.accounts = accounts
         self.cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self.jwks: tuple[float, dict[str, Any], str] | None = None
+        # When a key id the kept set lacked last made a re-read (monotonic seconds).
+        self.unknown_kid_at = float("-inf")
         self.unauthenticated: dict[tuple[str, str, str], int] = {}
 
     # -- the rules -----------------------------------------------------------------------------
@@ -267,6 +271,14 @@ class ModelGateAuth:
             try:
                 writer.write(request)
                 await writer.drain()
+                if target == UPDATE_PATH:
+                    # The gate needs just the small status response, including its headers.
+                    limit = 8192
+                    try:
+                        await reader.readexactly(limit + 1)
+                    except asyncio.IncompleteReadError as end:
+                        return end.partial
+                    raise OSError("update switch response too large")
                 return await reader.read(-1)
             finally:
                 writer.close()
@@ -285,12 +297,43 @@ class ModelGateAuth:
         except ValueError:
             return status, None
 
-    async def keys(self) -> tuple[dict[str, Any], str]:
-        """The primary's JWKS and issuer, kept 60 s; raises OSError when unreachable."""
+    @classmethod
+    def token_kid(cls, token: str) -> str | None:
+        """The `kid` of a JWT's header, or None."""
+        try:
+            header = json.loads(cls.b64url_decode(token.split(".")[0]))
+        except ValueError:
+            return None
+        kid = header.get("kid") if isinstance(header, dict) else None
+        return kid if isinstance(kid, str) and kid.isascii() and len(kid) <= 64 else None  # noqa: PLR2004
+
+    async def keys(self, token: str = "") -> tuple[dict[str, Any], str]:
+        """The primary's JWKS and issuer, kept 60 s; raises OSError when unreachable.
+
+        A re-read after the 60 s names the token's key id (`?kid=`) when the kept set lacks it:
+        a secondary's accounts service re-reads the primary's key set on a key id it does not hold.
+        """
         now = time.monotonic()
-        if self.jwks is not None and now - self.jwks[0] < CACHE_TTL_S:
+        kid = self.token_kid(token) if token else None
+        # Only a held set can lack a key id: the first read is an ordinary one.
+        unknown = bool(kid) and self.jwks is not None
+        if unknown and self.jwks is not None:
+            unknown = not any(k.get("kid") == kid for k in self.jwks[1].get("keys", []))
+        fresh = self.jwks is not None and now - self.jwks[0] < CACHE_TTL_S
+        if (
+            self.jwks is not None
+            and fresh
+            and not (unknown and now - self.unknown_kid_at >= CACHE_TTL_S)
+        ):
+            # A key id the kept set lacks is re-read inside the cache too (a client that replaced
+            # its access token after a rotate-and-retire must not wait out the 60 s), bounded to
+            # one such read a minute so made-up key ids cost nothing.
             return self.jwks[1], self.jwks[2]
-        status, jwks = await self.fetch("/.well-known/jwks.json")
+        target = "/.well-known/jwks.json"
+        if unknown and kid:
+            self.unknown_kid_at = now
+            target += "?kid=" + urllib.parse.quote(kid, safe="")
+        status, jwks = await self.fetch(target)
         _, config = await self.fetch("/.well-known/openid-configuration")
         issuer = config.get("issuer") if isinstance(config, dict) else None
         if status != HTTP_OK or not isinstance(jwks, dict) or not isinstance(issuer, str):
@@ -330,7 +373,7 @@ class ModelGateAuth:
             return hit[1]
         claims: dict[str, Any] | None = None
         if not bearer.startswith(KEY_PREFIX):
-            jwks, issuer = await self.keys()
+            jwks, issuer = await self.keys(bearer)
             claims = self.verify_jwt(bearer, jwks, issuer)
             if claims is None:
                 if keep:
@@ -371,14 +414,14 @@ class ModelGateAuth:
             for a refusal `body` and `status`.
         """
         if not self.gated(method, path):
-            return {"verdict": SERVE, "user": None}
+            return {"verdict": SERVE, "user": None, "credentialed": False}
         if self.url_has_credential(head):
             return self.refusal(401, INVALID_BODY)
         bearer = self.credential(headers)
         if bearer is None:
             if self.enforce():
                 return self.refusal(401, SIGN_IN_BODY)
-            return {"verdict": SERVE, "user": "-"}
+            return {"verdict": SERVE, "user": "-", "credentialed": False}
         return await self.check_credential(bearer, headers)
 
     async def check_credential(
@@ -394,7 +437,7 @@ class ModelGateAuth:
         claims = user["claims"]
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
-        return {"verdict": SERVE, "user": user["name"]}
+        return {"verdict": SERVE, "user": user["name"], "credentialed": True}
 
     @classmethod
     def refusal(cls, status: int, body: dict[str, Any]) -> dict[str, Any]:

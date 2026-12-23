@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -49,8 +50,10 @@ CASES = {
         "fc.next_node",
         0,
     ),
-    "m4pro-24-macos15": ("client", "fc.client_chip_generation", 24, None, "fc.next_client", 0),
-    "m2ultra-128-macos26": ("client", "fc.client_chip_generation", 128, None, "fc.next_client", 0),
+    "m4pro-24-macos15": ("client", "fc.client_os", 24, None, "fc.next_client", 0),
+    "m2ultra-128-macos26": ("full", "fc.full", 128, {}, "fc.next_node", 0),
+    "m2ultra-192-macos26": ("full", "fc.full", 192, {}, "fc.next_node", 0),
+    "m1-16-macos26": ("client", "fc.client_memory", 16, None, "fc.next_client", 0),
     "x86-linux-32": ("client", "fc.client_chip", 32, None, "fc.next_client", 0),
     "mac-96gb": ("entry", "fc.entry", 96, {}, "fc.next_node", 0),
     "disk-short": (
@@ -69,7 +72,17 @@ SHELLS = [s for s in ("sh", "dash") if shutil.which(s)]
 KEYS = ("read_tps", "write_tps", "first_token_2k_s", "conversations")
 
 
+_POSIX_FIT_SH = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="scripts/fit/fit.sh is the Linux/macOS POSIX shell fit check (Windows uses fit.ps1)",
+)
+
+
 def _run(case: str, tmp_path: Path, *args: str, shell: str = "sh", prefix: tuple[str, ...] = ()):
+    if sys.platform == "win32":
+        pytest.skip(
+            "scripts/fit/fit.sh is the Linux/macOS POSIX shell fit check (Windows uses fit.ps1)"
+        )
     work = tmp_path / case
     shutil.copytree(FIXTURES / case, work)
     shutil.copy(TABLE, work / "fit-table.json")
@@ -165,10 +178,11 @@ def test_client_sentences(tmp_path):
         in (_run("m5max-128-macos15", tmp_path).stdout)
     )
     assert "48 GB is under study" in _run("m5pro-48-macos26", tmp_path).stdout
-    assert (
-        "not yet been checked on this chip generation (Apple M4 Pro)"
-        in _run("m4pro-24-macos15", tmp_path).stdout
-    )
+    assert "macOS 27.2 or later" in _run("m4pro-24-macos15", tmp_path).stdout
+    assert "needs at least 48 GB" in _run("m1-16-macos26", tmp_path).stdout
+    slower = _run("m2ultra-192-macos26", tmp_path).stdout
+    assert "Supported, slower" in slower and "proven on M2 Ultra" in slower
+    assert "Supported, slower" not in _run("m5max-128-macos26", tmp_path).stdout
     assert "does not run on this chip yet" in _run("x86-linux-32", tmp_path).stdout
 
 
@@ -183,13 +197,22 @@ def test_no_planted_identifier_reaches_the_output(case, args, tmp_path):
     assert not re.search(r"/(home|Users)/", done.stdout + done.stderr)
 
 
+def _read_fixture_file(path: Path) -> str:
+    raw = path.read_text()
+    candidate = path.parent / raw.strip()
+    if "\n" not in raw and candidate.is_file():
+        return candidate.read_text()
+    return raw
+
+
 def test_the_fixtures_really_plant_the_identifiers():
     for case in CASES:
-        text = "".join(p.read_text() for p in (FIXTURES / case).iterdir())
+        text = "".join(_read_fixture_file(p) for p in (FIXTURES / case).iterdir())
         for planted in PLANTED:
             assert planted in text, (case, planted)
 
 
+@_POSIX_FIT_SH
 def test_an_unknown_fact_never_raises_the_tier(tmp_path):
     work = tmp_path / "bare"
     shutil.copytree(FIXTURES / "m5max-128-macos26", work)
@@ -205,6 +228,7 @@ def test_an_unknown_fact_never_raises_the_tier(tmp_path):
     assert got["reason_key"] == "fc.client_memory_unknown"
 
 
+@_POSIX_FIT_SH
 def test_an_unknown_argument_is_refused():
     done = subprocess.run(
         ["sh", str(SCRIPT), "--bogus"], capture_output=True, text=True, check=False
@@ -213,14 +237,14 @@ def test_an_unknown_argument_is_refused():
 
 
 def test_the_script_has_no_network_command():
-    text = SCRIPT.read_text()
+    text = SCRIPT.read_text(encoding="utf-8")
     for word in ("curl", "wget", "/dev/tcp", "/dev/udp", "ssh ", "ping "):
         assert word not in text, word
     assert not re.search(r"(^|[\s;|&(])(nc|ncat|netcat|telnet|ftp)(\s|$)", text, re.M)
 
 
 def test_the_script_reads_no_identity_source():
-    text = SCRIPT.read_text()
+    text = SCRIPT.read_text(encoding="utf-8")
     for word in (
         "hostname",
         "whoami",
@@ -244,6 +268,7 @@ def test_the_answer_comes_in_a_network_namespace_with_no_interface(tmp_path):
     assert json.loads(done.stdout)["tier"] == "full"
 
 
+@_POSIX_FIT_SH
 def test_the_table_reader_uses_the_embedded_table_without_fixtures_table(tmp_path):
     work = tmp_path / "embedded"
     shutil.copytree(FIXTURES / "m5max-128-macos26", work)
@@ -257,11 +282,15 @@ def test_the_table_reader_uses_the_embedded_table_without_fixtures_table(tmp_pat
 
 
 def _variant(base: str, tmp_path: Path, **files: str) -> dict:
+    if sys.platform == "win32":
+        pytest.skip(
+            "scripts/fit/fit.sh is the Linux/macOS POSIX shell fit check (Windows uses fit.ps1)"
+        )
     work = tmp_path / "variant"
     shutil.copytree(FIXTURES / base, work)
     shutil.copy(TABLE, work / "fit-table.json")
     for name, text in files.items():
-        (work / name).write_text(text)
+        (work / name).write_text(text, encoding="utf-8")
     env = {"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(work), "HOME": str(tmp_path)}
     done = subprocess.run(["sh", str(SCRIPT)], capture_output=True, text=True, env=env, check=False)
     as_json = subprocess.run(
@@ -299,6 +328,77 @@ def test_a_reading_under_the_smallest_step_is_not_unknown_memory(tmp_path):
     assert got["json"]["facts"]["memory_gb"] == 0
     assert "Under 16 GB is not enough" in got["text"]
     assert "under 16 GB" in got["text"]
+
+
+def test_older_apple_silicon_below_the_floor_says_why_in_one_clean_sentence(tmp_path):
+    gib = 1073741824
+    got = _variant("m1-16-macos26", tmp_path)
+    assert (
+        "16 GB is not enough to hold the model with room to work: older Apple silicon needs at "
+        "least 48 GB for the full context. This Mac can use Ragon as a client of a node."
+    ) in got["text"]
+    # a known reading under the smallest step names the floor too
+    small = _variant("m1-16-macos26", tmp_path / "s", memsize=str(8 * gib) + "\n")
+    assert small["json"]["facts"]["memory_gb"] == 0
+    assert small["json"]["tier"] == "client"
+    assert "needs at least 48 GB" in small["text"]
+    # no reading at all keeps the unknown-memory reason, with no floor
+    none = _variant("m1-16-macos26", tmp_path / "n", memsize="\n")
+    assert "could not be read" in none["text"]
+    assert "needs at least" not in none["text"]
+
+
+def test_a_48_gb_mac_is_graded_the_same_on_every_apple_chip(tmp_path):
+    gib = 1073741824
+    for i, chip in enumerate(("Apple M4 Pro", "Apple M5 Pro")):
+        got = _variant(
+            "m1-16-macos26", tmp_path / f"c{i}", cpu_brand=chip + "\n", memsize=str(48 * gib) + "\n"
+        )
+        assert got["json"]["tier"] == "client", chip
+        assert "48 GB is under study" in got["text"], chip
+
+
+def test_the_post_update_tier_follows_the_memory_floor(tmp_path):
+    gib = 1073741824
+    old = _variant("m1-16-macos26", tmp_path / "a", sw_vers="15.1\n", memsize=str(24 * gib) + "\n")
+    assert "After an update it can use Ragon as a client of a node." in old["text"]
+    big = _variant("m1-16-macos26", tmp_path / "b", sw_vers="15.1\n", memsize=str(64 * gib) + "\n")
+    assert "After an update it runs Ragon as an entry node." in big["text"]
+
+
+def test_an_entry_node_on_older_silicon_does_not_claim_the_full_speed(tmp_path):
+    gib = 1073741824
+    got = _variant("m1-16-macos26", tmp_path, memsize=str(64 * gib) + "\n")
+    assert got["json"]["tier"] == "entry"
+    assert "at the slower speed of this chip" in got["text"]
+    assert "the same speed per conversation as the 128 GB model" not in got["text"]
+
+
+@_POSIX_FIT_SH
+def test_the_shipped_table_calls_an_m4_and_older_mac_a_client(tmp_path):
+    """The release's own table (not the fixture's, which keeps the slower tier's code covered)."""
+    chips = {"M1": "client", "M2 Ultra": "client", "M3 Max": "client", "M4": "client"}
+    chips |= {"M4 Pro": "client", "M5": "full", "M5 Pro": "full"}
+    for chip, tier in chips.items():
+        work = tmp_path / chip.replace(" ", "-")
+        shutil.copytree(FIXTURES / "m5max-128-macos26", work)
+        (work / "cpu_brand").write_text(f"Apple {chip}\n", encoding="utf-8")
+        env = {"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(work), "HOME": str(tmp_path)}
+        done = subprocess.run(
+            ["sh", str(SCRIPT), "--json"], capture_output=True, text=True, env=env, check=True
+        )
+        got = json.loads(done.stdout)
+        assert got["tier"] == tier, chip
+        if tier == "client":
+            assert got["reason_key"] == "fc.client_chip_generation", chip
+
+
+def test_later_chip_generations_are_full_speed_like_the_installer(tmp_path):
+    for i, chip in enumerate(("Apple M6 Max", "Apple M12 Max")):
+        got = _variant("m5max-128-macos26", tmp_path / f"c{i}", cpu_brand=chip + "\n")
+        assert got["json"]["tier"] == "full", chip
+        assert got["json"]["speed"] == "full", chip
+        assert "Supported, slower" not in got["text"], chip
 
 
 def test_video_memory_is_added_only_on_the_ryzen_ai_max(tmp_path):

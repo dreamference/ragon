@@ -205,6 +205,7 @@ async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
     let tokens = Arc::new(Tokens { asked: Mutex::default(), password: true });
     {
         let (runs, answer, audit, tokens) = (runs.clone(), answer.clone(), audit.clone(), tokens.clone());
+        server.admin.set_rate_limits(ragon_web_server::admin::ratelimit::Limits { reads: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 }, writes: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 } });
         server.admin.set_parts(move |parts| {
             parts.runner = Arc::new(Recorder { runs, answer });
             parts.audit = audit;
@@ -300,7 +301,19 @@ fn uuid(n: u32) -> String {
 }
 
 fn run_body(node: &str, action: &str, inputs: Value, nonce: u32) -> Value {
-    json!({ "node": node, "action": action, "inputs": inputs, "nonce": uuid(nonce) })
+    confirmed(json!({ "node": node, "action": action, "inputs": inputs, "nonce": uuid(nonce) }))
+}
+
+/// `body` with the confirm object `/api/admin/run` checks for a destructive action (the one v1 takes):
+/// the action, the node and the target, the operation's target field of the inputs or else the node.
+/// A correct confirm on any other action is accepted and ignored.
+fn confirmed(mut body: Value) -> Value {
+    use ragon_web_server::admin::registry;
+    let (node, action) = (body["node"].as_str().unwrap().to_string(), body["action"].as_str().unwrap().to_string());
+    let field = registry::OPERATIONS.iter().find(|op| op.binding == registry::Binding::Catalogue && op.id == action).and_then(|op| op.target_field.clone());
+    let target = field.and_then(|f| body["inputs"].get(&f).and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| node.clone());
+    body["confirm"] = json!({ "action": action, "nodeId": node, "target": target });
+    body
 }
 
 /// Python for the fake helpers: `vec_reply(name, node=..., job=..., action=...)` prints a reply of
@@ -346,14 +359,27 @@ struct Board {
     /// The state a cancel answers when set (a unit that still stops); `cancelled` otherwise.
     cancel_state: Mutex<Option<String>>,
     down: Mutex<bool>,
+    /// The request ID asked about already names a job start.
+    id_taken: Mutex<bool>,
+    bundle: Mutex<Option<ragon_web_server::admin::BundleDownload>>,
 }
 
 impl JobBoard for Board {
     fn allow_cancel(&self, _request_key: &str) -> ragon_web_server::admin::Boxed<Result<(), JobError>> {
-        Box::pin(async { Ok(()) })
+        let taken = *self.id_taken.lock().unwrap();
+        Box::pin(async move { if taken { Err(JobError::Refused("used".into())) } else { Ok(()) } })
     }
 
     fn recovers_group_locks(&self) -> bool { true }
+
+    fn bundle(&self, _node: Option<&str>, _id: &str, caller_id: &str, _caller_name: &str) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::BundleDownload, ragon_web_server::admin::BundleError>> {
+        let found = if caller_id == "u1" {
+            self.bundle.lock().unwrap().clone().ok_or(ragon_web_server::admin::BundleError::Missing)
+        } else {
+            Err(ragon_web_server::admin::BundleError::Forbidden("another admin"))
+        };
+        Box::pin(async move { found })
+    }
 
     fn list(&self, node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, JobError>> {
         let down = *self.down.lock().unwrap();
@@ -385,6 +411,8 @@ impl JobBoard for Board {
         let found = self.logs.lock().unwrap().get(id).cloned();
         Box::pin(async move {
             let (lines, ended) = found.ok_or(JobError::Missing)?;
+            // Like the runner and the member read: an offset past the end starts over.
+            let from = if from <= lines.len() { from } else { 0 };
             Ok(LogChunk { lines: lines.into_iter().skip(from).collect(), ended })
         })
     }
@@ -676,7 +704,7 @@ async fn lock_of(env: &Env, node: &str) -> Value {
 }
 
 fn move_body(nonce: u32) -> Value {
-    json!({ "node": N1, "action": "node.primary", "inputs": { "primaryId": N2 }, "nonce": uuid(nonce), "stepUp": "good" })
+    confirmed(json!({ "node": N1, "action": "node.primary", "inputs": { "primaryId": N2 }, "nonce": uuid(nonce), "stepUp": "good" }))
 }
 
 #[tokio::test]
@@ -691,7 +719,7 @@ async fn a_move_of_the_primary_is_refused_while_no_board_reads_member_jobs_to_th
     assert!(env.tokens.asked.lock().unwrap().is_empty(), "the step-up was not spent");
     // Pinning a node (`self`) is no move: it takes its own node's lock only, as before.
     *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
-    let pin = json!({ "node": N1, "action": "node.primary", "inputs": { "self": true }, "nonce": uuid(2), "stepUp": "good" });
+    let pin = confirmed(json!({ "node": N1, "action": "node.primary", "inputs": { "self": true }, "nonce": uuid(2), "stepUp": "good" }));
     assert_eq!(send(&env, &Spec::post("run", pin)).await.0, StatusCode::OK);
 }
 
@@ -1155,7 +1183,7 @@ else:
     });
     let priv_start = send(&env, &Spec::post("run", run_body(N1, "server.start", start_inputs, 3))).await;
     assert_eq!(priv_start.0, StatusCode::SERVICE_UNAVAILABLE, "{}", priv_start.1);
-    let reboot = json!({ "node": N1, "action": "node.reboot", "inputs": { "name": "Primary", "force": false }, "nonce": uuid(4), "stepUp": "good" });
+    let reboot = confirmed(json!({ "node": N1, "action": "node.reboot", "inputs": { "name": "Primary", "force": false }, "nonce": uuid(4), "stepUp": "good" }));
     assert_eq!(send(&env, &Spec::post("run", reboot)).await.0, StatusCode::SERVICE_UNAVAILABLE);
     assert!(lock_of(&env, N1).await.is_null(), "unavailable privileged requests release the lock");
     assert!(!calls_file.exists(), "privileged root actions are refused before spawning the runner");
@@ -2170,4 +2198,314 @@ if args == ["admin-exec"]:
     )
     .await;
     assert_eq!(tampered_st, StatusCode::BAD_GATEWAY);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn installed_ragon_admin_in_venv_without_local_bin_serves_rest_reads_and_writes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = env("prod-venv-admin-runner", true, &[]).await;
+    let home = env._dir.0.join("venv-node-home");
+    let config = home.join(".config/dreamference");
+    let venv_bin = home.join(".local/share/dreamference/venv/bin");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&venv_bin).unwrap();
+    std::fs::write(config.join("node-id"), N1).unwrap();
+    std::fs::write(
+        config.join("node-advertise.json"),
+        r#"{"name":"MacNode","auth":"primary"}"#,
+    )
+    .unwrap();
+
+    let admin_bin = venv_bin.join("ragon-admin");
+    std::fs::write(
+        &admin_bin,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+def reply(req, mode):
+    op = req.get("op")
+    if op == "job.receipt":
+        return {"ok": True, "node": req["node"], "job": None}
+    if op == "availability":
+        return {
+            "ok": True,
+            "fields": {
+                "platform": "darwin",
+                "actions": {
+                    "labs.list": {"state": "ready", "risk": "read", "minScope": "read"},
+                    "labs.set": {"state": "ready", "risk": "change", "minScope": "operate"},
+                    "server.stop": {"state": "platform", "risk": "change", "reason": "Linux only"},
+                },
+            },
+        }
+    if req.get("action") == "labs.list":
+        return {
+            "ok": True,
+            "summary": f"{mode}:{os.getpid()}",
+            "fields": {
+                "switches": [
+                    {
+                        "name": "diffusion_sidecar",
+                        "on": os.environ.get("USERPROFILE") == os.environ.get("HOME"),
+                        "effect": f"pid={os.getpid()}",
+                        "rollback": mode,
+                    }
+                ]
+            },
+        }
+    return {"ok": True, "summary": f"{mode}:{os.getpid()}", "fields": {"changed": True}}
+
+if sys.argv[1:] == ["admin-exec", "--read-worker"]:
+    sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
+    sys.stdout.flush()
+    for line in sys.stdin:
+        req = json.loads(line)
+        rid = req.pop("_rid", None)
+        ans = reply(req, "warm")
+        if rid is not None:
+            ans["_rid"] = rid
+        sys.stdout.write(json.dumps(ans) + "\n")
+        sys.stdout.flush()
+    sys.exit(0)
+
+if sys.argv[1:] == ["admin-exec"]:
+    req = json.loads(sys.stdin.read())
+    sys.stdout.write(json.dumps(reply(req, "fresh")) + "\n")
+    sys.exit(0)
+
+sys.exit(2)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&admin_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+
+    let (st_r1, body_r1) = send(&env, &Spec::post("run", run_body(N1, "labs.list", json!({}), 1))).await;
+    assert_eq!(st_r1, StatusCode::OK, "{body_r1}");
+    let (st_r2, body_r2) = send(&env, &Spec::post("run", run_body(N1, "labs.list", json!({}), 2))).await;
+    assert_eq!(st_r2, StatusCode::OK, "{body_r2}");
+    let j1 = json_of(&body_r1);
+    let j2 = json_of(&body_r2);
+    assert_eq!(j1["result"]["fields"]["switches"][0]["on"], json!(true));
+    assert_eq!(j1["result"]["fields"]["switches"][0]["rollback"], json!("warm"));
+    assert_eq!(j1["result"]["summary"], j2["result"]["summary"]);
+
+    let (st_w, body_w) = send(
+        &env,
+        &Spec::post(
+            "run",
+            run_body(
+                N1,
+                "labs.set",
+                json!({ "switch": "diffusion_sidecar", "on": true }),
+                3,
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(st_w, StatusCode::OK, "{body_w}");
+    let jw = json_of(&body_w);
+    assert!(jw["result"]["summary"].as_str().unwrap().starts_with("fresh:"));
+    assert_ne!(jw["result"]["summary"], j1["result"]["summary"]);
+}
+
+#[tokio::test]
+async fn operations_list_newest_first_read_by_node_and_refuse_what_they_do_not_know() {
+    let (env, _board) = with_board("operations").await;
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page = json_of(&body);
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), [JOB1, JOB2]);
+    assert_eq!((items[0]["state"].as_str(), items[1]["state"].as_str()), (Some("succeeded"), Some("running")));
+    assert_eq!(items[0]["cancellable"], false);
+    assert_eq!(items[1]["cancellable"], true);
+    assert!(page["nextPageToken"].is_null());
+
+    let (_, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?state=running&pageSize=1"))).await;
+    assert_eq!(json_of(&body)["items"][0]["id"], JOB2);
+    let (_, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=1"))).await;
+    let cursor = json_of(&body)["nextPageToken"].as_str().unwrap().to_owned();
+    let (_, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=1&pageToken={cursor}"))).await;
+    assert_eq!(json_of(&body)["items"][0]["id"], JOB2);
+    let moved = Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=1&state=running&pageToken={cursor}"));
+    assert_eq!(send(&env, &moved).await.0, StatusCode::BAD_REQUEST);
+    for bad in ["notAField=1", "state=done", "pageSize=0", "state=running&state=failed"] {
+        let status = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?{bad}"))).await.0;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/{JOB2}"))).await;
+    assert_eq!((status, json_of(&body)["action"].as_str()), (StatusCode::OK, Some("update.run")));
+    for missing in [format!("v1/nodes/{N1}/operations/{JOB3}"), format!("v1/nodes/{N1}/operations/dddddddddddddddd")] {
+        assert_eq!(send(&env, &Spec::get(&missing)).await.0, StatusCode::NOT_FOUND, "{missing}");
+    }
+    let artifact = Spec::get(&format!("v1/nodes/{N1}/operations/{JOB1}/artifact"));
+    assert_eq!(send(&env, &artifact).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_operation_log_pages_by_sequence_and_a_cancel_is_acknowledged() {
+    let (env, board) = with_board("operation-log").await;
+    board.logs.lock().unwrap().insert(JOB2.into(), (vec!["one".into(), "two".into(), "three".into()], false));
+    let path = format!("v1/nodes/{N1}/operations/{JOB2}/log");
+    let (status, body) = send(&env, &Spec::get(&format!("{path}?pageSize=2"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page = json_of(&body);
+    assert_eq!(page["items"][1]["sequence"], 2);
+    assert_eq!(page["nextPageToken"], "2");
+    let (_, body) = send(&env, &Spec::get(&format!("{path}?pageToken=2"))).await;
+    assert_eq!((json_of(&body)["items"][0]["text"].as_str(), json_of(&body)["items"][0]["sequence"].as_u64()), (Some("three"), Some(3)));
+    let (_, body) = send(&env, &Spec::get(&format!("{path}?after=3"))).await;
+    assert_eq!(json_of(&body)["items"], json!([]));
+    assert_eq!(send(&env, &Spec::get(&format!("{path}?after=x"))).await.0, StatusCode::BAD_REQUEST);
+    for past in ["after=9", "pageToken=9", "after=2147483647"] {
+        let (status, body) = send(&env, &Spec::get(&format!("{path}?{past}"))).await;
+        assert_eq!(status, StatusCode::OK, "{past}: {body}");
+        assert_eq!(json_of(&body), json!({"items": [], "nextPageToken": null}), "{past}");
+    }
+    for huge in ["after=2147483648", "after=18446744073709551615", "pageToken=2147483648"] {
+        assert_eq!(send(&env, &Spec::get(&format!("{path}?{huge}"))).await.0, StatusCode::BAD_REQUEST, "{huge}");
+    }
+    board.logs.lock().unwrap().insert(JOB2.into(), ((0..60).map(|n| n.to_string()).collect(), false));
+    let (_, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(json_of(&body)["items"].as_array().unwrap().len(), 50, "the described default page");
+    board.logs.lock().unwrap().insert(JOB2.into(), (vec!["one".into(), "two".into(), "three".into()], false));
+
+    board.cancel_state.lock().unwrap().replace("running".into());
+    let mut cancel = Spec::post(&format!("v1/nodes/{N1}/operations/{JOB2}:cancel"), json!({}));
+    assert_eq!(send(&env, &cancel).await.0, StatusCode::BAD_REQUEST, "no Idempotency-Key");
+    let mut named = cancel.clone();
+    named.headers.push(("idempotency-key", "not-a-request-id"));
+    assert_eq!(send(&env, &named).await.0, StatusCode::BAD_REQUEST, "the ID is a UUID");
+    cancel.headers.push(("idempotency-key", Box::leak(uuid(77).into_boxed_str())));
+    for kind in ["text/plain", "application/x-www-form-urlencoded"] {
+        let plain = Spec { content_type: kind, ..cancel.clone() };
+        assert_eq!(send(&env, &plain).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{kind}");
+    }
+    assert!(board.cancelled.lock().unwrap().is_empty());
+    let (status, body) = send(&env, &cancel).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(json_of(&body)["state"], "cancelling");
+    assert_eq!(board.cancelled.lock().unwrap().len(), 1);
+    assert_eq!(send(&env, &cancel).await.0, StatusCode::ACCEPTED);
+    assert_eq!(board.cancelled.lock().unwrap().len(), 1, "the retry cancels nothing again");
+    let elsewhere = Spec { path: format!("/api/admin/v1/nodes/{N1}/operations/{JOB3}:cancel"), ..cancel };
+    assert_eq!(send(&env, &elsewhere).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(board.cancelled.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_ended_or_uncancellable_operation_is_never_told_to_stop_and_a_bundle_downloads() {
+    let (env, board) = with_board("operation-ends").await;
+    let (bundle_job, restore) = ("dddddddddddddddd", "eeeeeeeeeeeeeeee");
+    board.entries.lock().unwrap().extend([
+        entry(bundle_job, N1, "diag.bundle", "done", "2026-12-01T11:00:00Z"),
+        entry(restore, N1, "backup.restore", "running", "2026-12-01T12:00:00Z"),
+    ]);
+    let cancel = |id: &str, nonce| {
+        let mut request = Spec::post(&format!("v1/nodes/{N1}/operations/{id}:cancel"), json!({}));
+        request.headers.push(("idempotency-key", Box::leak(uuid(nonce).into_boxed_str())));
+        request
+    };
+    // Also for an ended job: an ID that started a job cannot cancel, and is not used up by trying.
+    *board.id_taken.lock().unwrap() = true;
+    assert_eq!(send(&env, &cancel(JOB1, 81)).await.0, StatusCode::CONFLICT);
+    *board.id_taken.lock().unwrap() = false;
+    let (status, body) = send(&env, &cancel(JOB1, 81)).await;
+    assert_eq!((status, json_of(&body)["state"].as_str()), (StatusCode::ACCEPTED, Some("succeeded")));
+    assert_eq!(send(&env, &cancel(JOB1, 81)).await, (status, body), "a retry gets the first answer");
+    assert_eq!(send(&env, &cancel(bundle_job, 81)).await.0, StatusCode::CONFLICT, "an ID names one cancel");
+    assert_eq!(send(&env, &cancel(restore, 82)).await.0, StatusCode::CONFLICT);
+    let absent = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/ffffffffffffffff"))).await;
+    assert_eq!(absent, (StatusCode::NOT_FOUND, "Not found.\n".to_owned()));
+    assert!(board.cancelled.lock().unwrap().is_empty());
+
+    board.bundle.lock().unwrap().replace(ragon_web_server::admin::BundleDownload {
+        node: N1.into(),
+        file_name: "support.tar.gz".into(),
+        bytes: vec![0x1f, 0x8b, 8, 0],
+    });
+    let artifact = Spec::get(&format!("v1/nodes/{N1}/operations/{bundle_job}/artifact"));
+    let (status, _) = send(&env, &artifact).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(send(&env, &artifact.as_token(BO)).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn f7_admin_job_with_log_lines_writes_one_audit_line_per_admin_and_job() {
+    let (env, board) = with_board("f7-job-log-audit").await;
+
+    // 1. `admin/job` without `log` (or with empty `log`) writes no `admin/log` audit line.
+    let before = env.audit.0.lock().unwrap().len();
+    let (st_no_log, _) = send(&env, &Spec::post("job", json!({ "job": JOB1 }))).await;
+    assert_eq!(st_no_log, StatusCode::OK);
+    assert_eq!(env.audit.0.lock().unwrap().len(), before);
+
+    board
+        .entries
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["id"] == JOB1)
+        .unwrap()["log"] = json!([]);
+    let (st_empty_log, _) = send(&env, &Spec::get(&format!("job?job={JOB1}"))).await;
+    assert_eq!(st_empty_log, StatusCode::OK);
+    assert_eq!(env.audit.0.lock().unwrap().len(), before);
+
+    // 2. Once `admin/job` returns non-empty `log` lines, it writes one `admin/log` audit line
+    //    matching the `admin/logTicket` / `admin/log` shape, and does not repeat on 2 s polls.
+    board
+        .entries
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["id"] == JOB1)
+        .unwrap()["log"] = json!(["step 1", "step 2"]);
+
+    let (st_first, body_first) = send(&env, &Spec::post("job", json!({ "job": JOB1 }))).await;
+    assert_eq!(st_first, StatusCode::OK, "{body_first}");
+    assert_eq!(json_of(&body_first)["job"]["log"], json!(["step 1", "step 2"]));
+    assert_eq!(env.audit.0.lock().unwrap().len(), before + 1);
+    let line = last_audit(&env);
+    assert_eq!(
+        (
+            line["node"].as_str(),
+            line["action"].as_str(),
+            line["risk"].as_str(),
+            line["result"].as_str(),
+            line["job"].as_str(),
+            line["user"].as_str(),
+            line["userId"].as_str(),
+        ),
+        (
+            Some(N1),
+            Some("admin/log"),
+            Some("read"),
+            Some("ok"),
+            Some(JOB1),
+            Some("ana"),
+            Some("u1"),
+        )
+    );
+    assert_eq!(line["inputs"], json!({}));
+    assert_eq!(line["stepUp"], json!(false));
+
+    // Repeated poll by the same admin for the same job does not add duplicate audit lines.
+    let (st_poll, _) = send(&env, &Spec::get(&format!("job?job={JOB1}"))).await;
+    assert_eq!(st_poll, StatusCode::OK);
+    assert_eq!(env.audit.0.lock().unwrap().len(), before + 1);
+
+    // A second admin reading the same job's log writes one audit line for that second admin.
+    let (st_bo, _) = send(&env, &Spec::post("job", json!({ "job": JOB1 })).as_token(BO)).await;
+    assert_eq!(st_bo, StatusCode::OK);
+    assert_eq!(env.audit.0.lock().unwrap().len(), before + 2);
+    let bo_line = last_audit(&env);
+    assert_eq!(
+        (bo_line["action"].as_str(), bo_line["job"].as_str(), bo_line["user"].as_str(), bo_line["userId"].as_str()),
+        (Some("admin/log"), Some(JOB1), Some("bo"), Some("u2"))
+    );
 }

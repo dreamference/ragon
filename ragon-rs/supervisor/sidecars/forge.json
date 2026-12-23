@@ -1,0 +1,10 @@
+{"schema": 1, "id": "forge", "label": "Forge",
+ "program": "ragon-forge.exe",
+ "args": ["serve", "--root", "{data_dir}", "--http", "{port:http}", "--ssh", "{port:ssh}"],
+ "env": {"RAGON_FORGE_INSTALL": "{install}\\forge"},
+ "ports": [{"name": "http", "port": 3200, "bind": "lan", "advertise": "forge"},
+           {"name": "ssh", "port": 2222, "bind": "lan", "advertise": "forge-ssh"}],
+ "health": {"kind": "http", "port": "http", "path": "/api/healthz", "timeout_s": 2},
+ "start_timeout_s": 120, "stop_grace_s": 10,
+ "network": "local",
+ "gpu": null}

@@ -7,6 +7,7 @@ model memory budgets.
 
 import contextlib
 import os
+import platform
 import shutil
 import subprocess
 from pathlib import Path
@@ -108,7 +109,7 @@ class HardwareManager:
             available_memory_gb=sys_mem.available_gb,
             used_memory_gb=sys_mem.used_gb,
             vram_gb=vram_gb,
-            arch=os.uname().machine,
+            arch=os.uname().machine if hasattr(os, "uname") else platform.machine(),
             machine=cls.machine_name(),
             os_name=cls.os_name(),
         )

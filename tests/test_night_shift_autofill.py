@@ -62,14 +62,14 @@ def fill_with(
 def qa_dir(tmp_path: Path, checks: list[dict[str, str]]) -> Path:
     folder = tmp_path / "qa"
     folder.mkdir(exist_ok=True)
-    (folder / "latest.json").write_text(json.dumps({"checks": checks}))
+    (folder / "latest.json").write_text(json.dumps({"checks": checks}), encoding="utf-8")
     return folder
 
 
 def repo_with_specs(tmp_path: Path, text: str) -> Path:
     repo = tmp_path / "repo"
     (repo / "specs").mkdir(parents=True)
-    (repo / "specs" / "X.md").write_text(text)
+    (repo / "specs" / "X.md").write_text(text, encoding="utf-8")
     return repo
 
 
@@ -194,7 +194,7 @@ def test_a_queued_parametrized_test_is_not_queued_again(tmp_path: Path) -> None:
     candidate = AutofillCandidate(key, "ci", "t", "d", None, "a")
     task = NightShiftAutofill.task_text(candidate)
     (night / "tasks" / "t1.json").write_text(
-        json.dumps({"id": "t1", "status": "queued", "task": task})
+        json.dumps({"id": "t1", "status": "queued", "task": task}), encoding="utf-8"
     )
     assert NightShiftAutofill.queued_keys(night) == {key}
     assert NightShiftAutofill.pick(night, [candidate], 5, TODAY) == ([], [])
@@ -204,15 +204,18 @@ def test_dedupe_against_the_ledger_and_the_queue_and_cooldown_ends(tmp_path: Pat
     night = tmp_path / "night"
     (night / "tasks").mkdir(parents=True)
     (night / "tasks" / "t1.json").write_text(
-        json.dumps({"id": "t1", "status": "queued", "task": "[autofill:spec:queued]\nwork"})
+        json.dumps({"id": "t1", "status": "queued", "task": "[autofill:spec:queued]\nwork"}),
+        encoding="utf-8",
     )
     (night / "tasks" / "t2.json").write_text(
-        json.dumps({"id": "t2", "status": "done", "task": "[autofill:spec:finished]\nwork"})
+        json.dumps({"id": "t2", "status": "done", "task": "[autofill:spec:finished]\nwork"}),
+        encoding="utf-8",
     )
     (night / "autofill.json").write_text(
         json.dumps(
             {"spec:recent": "2020-10-20", "spec:old": "2020-09-01", "spec:finished": "2020-10-20"}
-        )
+        ),
+        encoding="utf-8",
     )
     keys = ["spec:queued", "spec:recent", "spec:old", "spec:finished", "spec:new", "spec:new"]
     found = [AutofillCandidate(k, "spec", k, "ordinary detail", None, "a") for k in keys]
@@ -235,7 +238,7 @@ def test_fill_queues_at_most_five_through_ragon_night_add_and_writes_the_ledger(
     assert first[:5] == ["ragon", "night", "add", "--test", ".venv/bin/python -m pytest tests/ -q"]
     assert first[-1].startswith("[autofill:spec:X.md:") and "Acceptance test:" in first[-1]
     assert "codex-patches/" in first[-1]
-    assert len(json.loads((night / "autofill.json").read_text())) == 5
+    assert len(json.loads((night / "autofill.json").read_text(encoding="utf-8"))) == 5
     # The same night again: the ledger holds those five, so the next four are taken, still at most five.
     again = FakeRun()
     fill_with(monkeypatch, tmp_path, repo, again, 5)
@@ -288,7 +291,7 @@ def test_the_run_fills_first_only_when_switched_on_and_survives_a_failure(
     night = tmp_path / "night"
     night.mkdir()
     ragon = tmp_path / "ragon"
-    ragon.write_text("#!/bin/sh\n")
+    ragon.write_text("#!/bin/sh\n", encoding="utf-8")
     for table in ({}, {"autofill": True, "autofill_max": 3}):
         code = NightShiftRunner.run(
             minutes=5,

@@ -20,7 +20,7 @@ from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite
 def as_root(monkeypatch):
     """Root acting for `owner`, every command recorded and answered from `fails`."""
     state = {"ran": [], "fails": set()}
-    monkeypatch.setattr(node_prepare.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(node_prepare.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setenv("SUDO_USER", "owner")
 
     def execute(cls, command):
@@ -74,15 +74,15 @@ def test_a_machine_without_a_docker_group_gets_a_manual_step_and_no_command(monk
     def missing(name):
         raise KeyError(name)
 
-    monkeypatch.setattr(node_prepare.grp, "getgrnam", missing)
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrnam=missing))
     step = NodePrepare._docker_step("owner")
     assert "manual" in step and "commands" not in step
 
 
 def test_a_user_in_the_docker_group_by_membership_or_primary_group_needs_nothing(monkeypatch):
-    monkeypatch.setattr(node_prepare.grp, "getgrnam", group(["owner"]))
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrnam=group(["owner"])))
     assert NodePrepare._docker_step("owner") is None
-    monkeypatch.setattr(node_prepare.grp, "getgrnam", group([]))
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrnam=group([])))
     monkeypatch.setattr(NodePrepare, "_primary_group", classmethod(lambda cls, user: "docker"))
     assert NodePrepare._docker_step("owner") is None
     monkeypatch.setattr(NodePrepare, "_primary_group", classmethod(lambda cls, user: "owner"))
@@ -93,7 +93,8 @@ def test_an_unknown_account_has_no_primary_group(monkeypatch):
     def missing(name):
         raise KeyError(name)
 
-    monkeypatch.setattr(node_prepare.pwd, "getpwnam", missing)
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrgid=missing))
+    monkeypatch.setattr(node_prepare, "pwd", SimpleNamespace(getpwnam=missing))
     assert NodePrepare._primary_group("nobody-here") is None
 
 
@@ -120,7 +121,7 @@ def test_a_machine_without_avahi_gets_a_manual_step(avahi):
 
 def test_a_service_file_the_user_owns_needs_nothing(monkeypatch, avahi):
     avahi.mkdir()
-    NodeServiceFile.service_path.write_text("")
+    NodeServiceFile.service_path.write_text("", encoding="utf-8")
     monkeypatch.setattr(node_prepare.pwd, "getpwnam", account(os.getuid()))
     assert NodePrepare._avahi_step("owner") is None
 
@@ -129,7 +130,7 @@ def test_a_service_file_the_user_owns_needs_nothing(monkeypatch, avahi):
 def test_a_service_file_missing_or_someone_elses_is_made_the_users(monkeypatch, avahi, present):
     avahi.mkdir()
     if present:
-        NodeServiceFile.service_path.write_text("")
+        NodeServiceFile.service_path.write_text("", encoding="utf-8")
     monkeypatch.setattr(node_prepare.pwd, "getpwnam", account(os.getuid() + 1))
     step = NodePrepare._avahi_step("owner")
     assert step["commands"] == [
@@ -161,7 +162,7 @@ def test_a_loaded_profile_needs_nothing_and_no_fix_means_no_step(monkeypatch, pr
     def never(cls):
         pytest.fail("asked for a fix")
 
-    profile.write_text("profile")
+    profile.write_text("profile", encoding="utf-8")
     monkeypatch.setattr(NodePrepare, "_profile_loaded", classmethod(lambda cls: True))
     monkeypatch.setattr(SandboxPrerequisite, "fix_commands", classmethod(never))
     assert NodePrepare._sandbox_step() is None
@@ -258,7 +259,7 @@ def test_strix_halo_adds_video_and_render_group_steps(monkeypatch):
     monkeypatch.setattr(NodePrepare, "_is_strix_halo", classmethod(lambda cls: True))
     monkeypatch.setattr(NodePrepare, "_primary_group", classmethod(lambda cls, user: "owner"))
     groups = {"video": SimpleNamespace(gr_mem=["owner"]), "render": SimpleNamespace(gr_mem=[])}
-    monkeypatch.setattr(node_prepare.grp, "getgrnam", lambda name: groups[name])
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrnam=lambda name: groups[name]))
     steps = NodePrepare._gpu_group_steps("owner")
     assert len(steps) == 1
     assert steps[0]["commands"] == [["usermod", "-aG", "render", "owner"]]

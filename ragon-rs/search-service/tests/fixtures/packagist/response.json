@@ -1,0 +1,9 @@
+{
+  "results": [
+    {
+      "name": "symfony/console",
+      "url": "https://packagist.org/packages/symfony/console",
+      "description": "Eases the creation of beautiful and testable command line interfaces"
+    }
+  ]
+}

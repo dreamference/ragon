@@ -21,11 +21,11 @@ def check():
 
 
 def _setup(tmp_path: Path, previous: list[str], present: list[str]) -> list[str]:
-    (tmp_path / "prev.txt").write_text("\n".join(previous) + "\n")
+    (tmp_path / "prev.txt").write_text("\n".join(previous) + "\n", encoding="utf-8")
     art = tmp_path / "art"
     (art / "deb").mkdir(parents=True)
     for name in present:
-        (art / name).write_text("x")
+        (art / name).write_text("x", encoding="utf-8")
     return [
         "--version",
         "0.9.3",
@@ -59,9 +59,74 @@ def test_allow_fewer_prints_which_and_passes(check, tmp_path, capsys):
     assert "a-0.9.3.dmg" in capsys.readouterr().out
 
 
-def test_extra_files_count(check, tmp_path):
-    args = _setup(tmp_path, ["SHA256SUMS", "SHA256SUMS.sig"], [])
-    assert check.main([*args, "--extra", "SHA256SUMS", "x/SHA256SUMS.sig"]) == 0
+def _release(tmp_path: Path, files: dict[str, bytes]) -> tuple[list[str], Path]:
+    """A release on disk: ``files`` under art/, a SHA256SUMS written as the workflow does, its signature."""
+    import hashlib
+
+    args = _setup(tmp_path, [*files, "SHA256SUMS", "SHA256SUMS.sig"], [])
+    art = tmp_path / "art"
+    for name, data in files.items():
+        (art / name).write_bytes(data)
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text("".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in files.items()))
+    (tmp_path / "SHA256SUMS.sig").write_text("sig")
+    args[args.index("0.9.3")] = "0.9.2"  # same version: the names carry over unchanged
+    return [*args, "--extra", str(sums), str(tmp_path / "SHA256SUMS.sig")], sums
+
+
+def _run(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["python3", str(ROOT / "scripts" / "release_asset_check.py"), *args],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_a_complete_release_with_matching_sums_passes(tmp_path):
+    args, _ = _release(tmp_path, {"a-0.9.2.whl": b"wheel", "b-0.9.2.deb": b"deb"})
+    done = _run(args)
+    assert done.returncode == 0, done.stdout
+
+
+def test_extra_files_that_do_not_exist_fail(tmp_path):
+    args, _sums = _release(tmp_path, {"a-0.9.2.whl": b"wheel"})
+    (tmp_path / "SHA256SUMS.sig").unlink()
+    done = _run(args)
+    assert done.returncode == 1
+    assert "SHA256SUMS.sig does not exist" in done.stdout
+
+
+def test_a_zero_byte_archive_fails(tmp_path):
+    args, _ = _release(tmp_path, {"a-0.9.2.whl": b"", "b-0.9.2.deb": b"deb"})
+    done = _run(args)
+    assert done.returncode == 1
+    assert "a-0.9.2.whl is empty" in done.stdout
+
+
+def test_a_file_missing_from_sha256sums_fails(tmp_path):
+    args, sums = _release(tmp_path, {"a-0.9.2.whl": b"wheel", "b-0.9.2.deb": b"deb"})
+    sums.write_text(
+        "".join(line + "\n" for line in sums.read_text().splitlines() if "b-0.9.2.deb" not in line)
+    )
+    done = _run(args)
+    assert done.returncode == 1
+    assert "SHA256SUMS does not list b-0.9.2.deb" in done.stdout
+
+
+def test_a_file_whose_digest_differs_from_sha256sums_fails(tmp_path):
+    args, _ = _release(tmp_path, {"a-0.9.2.whl": b"wheel"})
+    (tmp_path / "art" / "a-0.9.2.whl").write_bytes(b"tampered")
+    done = _run(args)
+    assert done.returncode == 1
+    assert "different digest for a-0.9.2.whl" in done.stdout
+
+
+def test_a_sha256sums_line_without_a_file_fails(tmp_path):
+    args, sums = _release(tmp_path, {"a-0.9.2.whl": b"wheel"})
+    sums.write_text(sums.read_text() + "0" * 64 + "  ghost-0.9.2.whl\n")
+    done = _run(args)
+    assert done.returncode == 1
+    assert "lists ghost-0.9.2.whl" in done.stdout
 
 
 def test_extra_assets_in_the_new_release_are_fine(check):
@@ -163,9 +228,9 @@ def test_the_rename_step_names_a_tilde_deb_as_the_host_publishes_it(tmp_path):
     # Runs the release job's "Name the files as the host publishes them" step as GitHub runs it.
     step = next(
         s
-        for s in yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())[
-            "jobs"
-        ]["release"]["steps"]
+        for s in yaml.safe_load(
+            (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        )["jobs"]["release"]["steps"]
         if s.get("name") == "Name the files as the host publishes them"
     )
     bash = _bash_with_mapfile()
@@ -192,11 +257,90 @@ def test_a_required_name_the_previous_release_lacked_fails_until_present(check, 
     args = [*_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl"]), "--require", zip_name]
     assert check.main(args) == 1
     assert zip_name in capsys.readouterr().out
-    (tmp_path / "art" / zip_name).write_text("x")
+    (tmp_path / "art" / zip_name).write_text("x", encoding="utf-8")
     assert check.main(args) == 0
 
 
 def test_the_release_requires_both_node_engines():
-    text = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert '--require "ragon-engine-${VERSION}-windows-gfx1151.zip"' in text
     assert '--require "ragon-engine-macos-arm64-${VERSION}.tar.gz"' in text
+
+
+def test_a_weekly_beta_is_accepted_in_its_pep440_and_deb_spellings(check):
+    previous = ["dreamference-0.9.10.1-py3-none-any.whl", "ragon_0.9.10.1_arm64.deb"]
+    new = ["dreamference-0.9.11b1-py3-none-any.whl", "ragon_0.9.11.beta.1_arm64.deb"]
+    assert check.missing_assets(previous, new, "0.9.10.1", "0.9.11-beta.1") == []
+    assert check._deb("0.9.11-beta.1") == "0.9.11~beta.1"
+
+
+def test_without_windows_skips_only_the_windows_assets(check, tmp_path, capsys):
+    previous = [
+        "a-0.9.2.whl",
+        "install.sh",
+        "install.ps1",
+        "fit.ps1",
+        "ragon-x86_64-pc-windows-msvc.gz",
+        "Ragon-Setup-0.9.2-x64.exe",
+    ]
+    args = [*_setup(tmp_path, previous, ["a-0.9.3.whl"]), "--without-windows"]
+    assert check.main(args) == 1
+    out = capsys.readouterr().out
+    assert "install.sh" in out and "4 Windows assets" in out and "ps1" not in out
+    (tmp_path / "art" / "install.sh").write_text("x", encoding="utf-8")
+    assert check.main(args) == 0
+    # Without the flag the Windows assets are expected again.
+    assert check.main(args[:-1]) == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["install.ps1", "fit.ps1", "Ragon-Setup-0.9.3-x64.exe", "ragon-x86_64-pc-windows-msvc.gz"],
+)
+def test_without_windows_fails_on_a_windows_file_in_the_new_release(check, tmp_path, capsys, name):
+    args = [*_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl", name]), "--without-windows"]
+    assert check.main(args) == 1
+    assert f"Windows files in a release built without Windows: {name}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        f"ragon-wsl-{arch}.{suffix}"
+        for arch in ("amd64", "arm64")
+        for suffix in ("tar.gz", "manifest.json")
+    ],
+)
+def test_wsl_assets_from_the_previous_release_are_optional(check, tmp_path, capsys, name):
+    assert check.is_windows_asset(name)
+    args = _setup(tmp_path, ["a-0.9.10.whl", name], ["a-0.9.11.whl"])
+    args[1], args[3] = "0.9.11", "0.9.10"
+    assert check.main(args) == 0, capsys.readouterr().out
+    assert check.main([*args, "--without-windows"]) == 0, capsys.readouterr().out
+    assert check.main([*args, "--require", name]) == 1
+
+
+def test_without_windows_skips_the_sidecar_assets(check, tmp_path, capsys):
+    name = "ragon-sidecars-0.9.2-windows-x86_64.zip"
+    assert check.is_windows_asset(name)
+    args = _setup(tmp_path, ["a-0.9.2.whl", name], ["a-0.9.3.whl"])
+    assert check.main([*args, "--without-windows"]) == 0, capsys.readouterr().out
+    assert check.main(args) == 1
+
+
+def test_a_wsl_tarball_in_a_without_windows_release_fails(check, tmp_path, capsys):
+    args = [
+        *_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl", "ragon-wsl-amd64.tar.gz"]),
+        "--without-windows",
+    ]
+    assert check.main(args) == 1
+    assert "ragon-wsl-amd64.tar.gz" in capsys.readouterr().out
+
+
+def test_without_deb_drops_only_that_architectures_previous_deb(check, tmp_path):
+    args = _setup(
+        tmp_path, ["ragon_0.9.2_arm64.deb", "ragon_0.9.2_amd64.deb"], ["ragon_0.9.3_amd64.deb"]
+    )
+    assert check.main(args) == 1
+    assert check.main([*args, "--without-deb", "arm64"]) == 0
+    assert check.main([*args, "--without-deb", "arm64", "--without-deb", "amd64"]) == 0

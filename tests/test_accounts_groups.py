@@ -40,7 +40,7 @@ def test_set_user_limits_returns_old_and_new_and_clears(groups):
     out = groups.set_user_limits("ann", sessions=3)
     assert out["old"]["sessions"] is None and out["new"]["sessions"] == 3
     groups.set_user_limits("ann")
-    assert "ann" not in json.loads(groups._path.read_text())["users"]
+    assert "ann" not in json.loads(groups._path.read_text(encoding="utf-8"))["users"]
 
 
 @pytest.mark.parametrize("bad", [-1, 65, True, "3", 1.5])
@@ -59,7 +59,7 @@ def test_bad_names_refused(groups):
 
 def test_a_damaged_file_is_an_error_not_no_limits(groups):
     groups.set_fleet_default(sessions=1)
-    groups._path.write_text("{not json")
+    groups._path.write_text("{not json", encoding="utf-8")
     with pytest.raises(AccountsError):
         groups.effective_limits("ann")
     groups._path.write_text(
@@ -70,7 +70,8 @@ def test_a_damaged_file_is_an_error_not_no_limits(groups):
                 "groups": {},
                 "users": {},
             }
-        )
+        ),
+        encoding="utf-8",
     )
     with pytest.raises(AccountsError):
         groups.list_groups()
@@ -79,7 +80,14 @@ def test_a_damaged_file_is_an_error_not_no_limits(groups):
 def test_file_mode_and_forget_user(groups):
     groups.set_group("team", ["ann"])
     groups.set_user_limits("ann", sessions=1)
-    assert groups._path.stat().st_mode & 0o777 == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(groups._path)
+    else:
+        assert groups._path.stat().st_mode & 0o777 == 0o600
     groups.forget_user("ann")
     assert groups.user_groups() == {}
     assert groups.effective_limits("ann")["sessions"] is None

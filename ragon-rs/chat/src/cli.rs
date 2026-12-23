@@ -18,21 +18,25 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
+use crate::lines::Lang;
 use crate::agent::AgentHandle;
 use crate::agent::WebTarget;
 use crate::hub::Hub;
 use crate::hub::HubConfig;
 use crate::store;
+use crate::matrix_sidecar::MatrixSidecar;
 use crate::discord;
 use crate::store::DiscordConfig;
 use crate::store::DiscordState;
 use crate::store::MatrixConfig;
 use crate::store::TelegramConfig;
+use crate::store::WechatConfig;
+use crate::wechat_ilink;
 use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | <messenger> group allow|disallow|list|members ... | telegram serve [--port <port>] [--data-dir <dir>] [--state-dir <dir>] | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao pair | kakao users | kakao remove <key> | kakao off | wechat setup | wechat users | wechat remove <id> | wechat off | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -70,6 +74,14 @@ pub struct Environment {
 }
 
 impl Environment {
+    fn for_command(mut self, args: &[String]) -> Result<Self, String> {
+        if let Some(home) = matrix_node_home(args)? {
+            self.codex_home = home.join(".ragon");
+            self.home = home;
+        }
+        Ok(self)
+    }
+
     pub fn dir(&self) -> PathBuf {
         store::chat_dir(&self.codex_home)
     }
@@ -79,8 +91,67 @@ impl Environment {
         crate::bindings::accounts_mode(&self.dir(), self.accounts)
     }
 
-    fn user_config(&self) -> PathBuf {
+    pub fn user_config(&self) -> PathBuf {
         self.home.join(".config/dreamference/config.toml")
+    }
+}
+
+/// Optional supervised Windows/node folders for `ragon chat` and `bridge-telegram`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SupervisedDirs {
+    /// Optional explicit data directory for a supervised node sidecar (`ProgramData\Ragon\bridge-telegram`).
+    pub chat_dir: Option<PathBuf>,
+    /// Optional machine-wide node directory (`ProgramData\Ragon` / `RAGON_NODE_DIR`) holding `secrets/`.
+    pub node_dir: Option<PathBuf>,
+    /// Optional supervisor state directory (`ProgramData\Ragon\node`) holding `sidecars-state.json`.
+    pub state_dir: Option<PathBuf>,
+}
+
+impl SupervisedDirs {
+    pub fn dir_for(&self, env: &Environment) -> PathBuf {
+        self.chat_dir.clone().unwrap_or_else(|| env.dir())
+    }
+
+    /// Secret-store roots searched beside [`Self::dir_for`]: the node directory (when set) and `home`.
+    pub fn secret_roots_for(&self, env: &Environment) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(node_dir) = &self.node_dir {
+            roots.push(node_dir.clone());
+        }
+        roots.push(env.home.clone());
+        roots
+    }
+
+    /// Whether this command manages the supervised node sidecar (`bridge-telegram`).
+    pub fn is_supervised(&self) -> bool {
+        cfg!(windows) || self.node_dir.is_some() || self.state_dir.is_some()
+    }
+
+    /// Loads Telegram configuration according to supervision mode: secret-store only when
+    /// supervised, secret-store with legacy JSON fallback when unsupervised.
+    pub fn load_telegram_for(&self, env: &Environment) -> Option<TelegramConfig> {
+        let dir = self.dir_for(env);
+        let roots = self.secret_roots_for(env);
+        if self.is_supervised() {
+            TelegramConfig::load_supervised(&dir, &roots)
+        } else {
+            TelegramConfig::load_from_roots(&dir, &roots)
+        }
+    }
+
+    /// Whether chats pair through accounts on this node.
+    pub fn accounts_mode_for(&self, env: &Environment) -> bool {
+        crate::bindings::accounts_mode(&self.dir_for(env), env.accounts)
+    }
+
+    pub fn user_config_for(&self, env: &Environment) -> PathBuf {
+        if let Some(node_dir) = &self.node_dir {
+            let node_cfg = node_dir.join("config.toml");
+            if node_cfg.is_file() {
+                return node_cfg;
+            }
+        }
+        env.user_config()
     }
 }
 
@@ -178,9 +249,14 @@ pub fn chat_flag(text: &str, key: &str) -> Option<bool> {
 
 /// The hub's settings: the defaults, with the user's `[chat]` values over them.
 pub fn hub_config(environment: &Environment) -> HubConfig {
-    let mut config = HubConfig::new(environment.dir());
+    hub_config_in(&environment.user_config(), &environment.dir())
+}
+
+/// [`hub_config`] reading `[chat]` settings from `user_config_path` and storing thread/cursor state in `dir`.
+pub fn hub_config_in(user_config_path: &Path, dir: &Path) -> HubConfig {
+    let mut config = HubConfig::new(dir.to_path_buf());
     config.pair_interval = Duration::from_secs(2);
-    let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+    let text = std::fs::read_to_string(user_config_path).unwrap_or_default();
     if let Some(seconds) = chat_setting(&text, "approval_timeout_s") {
         config.approval_timeout = Duration::from_secs(seconds.max(30));
     }
@@ -192,7 +268,7 @@ pub fn hub_config(environment: &Environment) -> HubConfig {
     }
     // The settings both bridges share (RAGON_CHAT §16), read again every minute.
     config.settings = ragon_web_server::chat_settings::ChatSettings::from_toml(&text);
-    config.settings_file = Some(environment.user_config());
+    config.settings_file = Some(user_config_path.to_path_buf());
     config
 }
 
@@ -208,10 +284,19 @@ pub fn user_airgapped(user_config: &Path) -> bool {
 /// Whether `args` has words after what its command takes: `ragon chat stop now` and
 /// `ragon chat telegram off --yes` (or `discord off --yes`) are refused, not run as `stop` and `off`.
 fn has_extra_words(args: &[String]) -> bool {
+    if crate::matrix_node::matches(args) {
+        return crate::matrix_node::Args::parse(args).is_err();
+    }
+    if MatrixSidecar::matches(args) {
+        return args.len() != 5;
+    }
     let takes = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (Some("telegram"), Some("serve")) => return false,
         (Some("serve" | "start" | "stop" | "status"), _) => 1,
-        (Some("telegram" | "discord"), Some("setup" | "pair" | "users" | "off")) => 2,
-        (Some("telegram" | "discord"), Some("remove")) => 3,
+        (Some("telegram" | "discord" | "kakao"), Some("setup" | "pair" | "users" | "off")) => 2,
+        (Some("telegram" | "discord" | "kakao"), Some("remove")) => 3,
+        (Some("wechat"), Some("setup" | "users" | "off")) => 2,
+        (Some("wechat"), Some("remove")) => 3,
         _ => return false,
     };
     args.len() > takes
@@ -222,10 +307,22 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     if has_extra_words(args) {
         return false;
     }
-    matches!(
+    crate::matrix_node::matches(args) || MatrixSidecar::matches(args) || matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
-        (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
+        (Some("start" | "serve"), None) | (Some("telegram" | "discord" | "wechat" | "kakao"), Some("setup")) | (Some("telegram" | "discord" | "matrix" | "signal"), Some("group"))
     )
+}
+
+/// Both launcher role checks and chat settings use the same machine web home for supervised Matrix.
+fn matrix_node_home(args: &[String]) -> Result<Option<PathBuf>, String> {
+    let dir = if crate::matrix_node::matches(args) {
+        crate::matrix_node::Args::parse(args)?.data
+    } else if MatrixSidecar::matches(args) {
+        MatrixSidecar::parse(args)?.data_dir
+    } else {
+        return Ok(None);
+    };
+    dir.parent().map(|root| Some(root.join("web"))).ok_or_else(|| "Matrix has no node data directory".into())
 }
 
 /// Refuses a bridge-starting command on a secondary node with the spec's one-line message (§2.2).
@@ -237,7 +334,8 @@ pub fn check_primary_role(
     if !is_bridge_command(args) {
         return Ok(());
     }
-    match ragon_node_locator::node_role(home) {
+    let node_home = matrix_node_home(args)?;
+    match ragon_node_locator::node_role(node_home.as_deref().unwrap_or(home)) {
         ragon_node_locator::NodeRole::Single | ragon_node_locator::NodeRole::Primary => Ok(()),
         ragon_node_locator::NodeRole::Secondary { primary_id } => {
             let name = browse(&primary_id)
@@ -250,12 +348,29 @@ pub fn check_primary_role(
 }
 
 pub async fn run_cli(args: &[String], environment: Environment) -> i32 {
-    run_cli_with_browse(args, environment, &|_| None).await
+    run_cli_supervised(args, environment, SupervisedDirs::default()).await
+}
+
+pub async fn run_cli_supervised(
+    args: &[String],
+    environment: Environment,
+    dirs: SupervisedDirs,
+) -> i32 {
+    run_cli_with_browse_supervised(args, environment, dirs, &|_| None).await
 }
 
 pub async fn run_cli_with_browse(
     args: &[String],
     environment: Environment,
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> i32 {
+    run_cli_with_browse_supervised(args, environment, SupervisedDirs::default(), browse).await
+}
+
+pub async fn run_cli_with_browse_supervised(
+    args: &[String],
+    environment: Environment,
+    dirs: SupervisedDirs,
     browse: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> i32 {
     if has_extra_words(args) {
@@ -266,51 +381,106 @@ pub async fn run_cli_with_browse(
         eprintln!("{refusal}");
         return 2;
     }
-    let dir = environment.dir();
-    match args.first().map(String::as_str) {
-        Some("serve") => serve(&environment).await,
-        Some("start") => start(&environment),
-        // Disabled as well as stopped, so it stays off across a reboot until `ragon chat start`.
-        Some("stop") => match systemctl(&["disable", "--now", UNIT_NAME]) {
-            Ok(()) => {
-                println!("Ragon chat bridge stopped; it stays off until `ragon chat start`.");
-                0
+    let environment = match environment.for_command(args) {
+        Ok(env) => env,
+        Err(e) => { eprintln!("{e}"); return 2; }
+    };
+    let dir = dirs.dir_for(&environment);
+    let secret_roots = dirs.secret_roots_for(&environment);
+    if let (Some(messenger), Some("group")) = (args.first().map(String::as_str), args.get(1).map(String::as_str))
+        && crate::groups::MESSENGERS.contains(&messenger)
+    {
+        let (code, line) = crate::groups::run_command(&dir, messenger, &args[2..]);
+        if code == 0 {
+            if !line.is_empty() {
+                println!("{line}");
             }
-            Err(err) => {
-                eprintln!("{err}");
-                1
+        } else {
+            eprintln!("{line}");
+        }
+        return code;
+    }
+    match args.first().map(String::as_str) {
+        Some("serve") if crate::matrix_node::matches(args) => crate::matrix_node::run(args, environment).await,
+        Some("serve") if MatrixSidecar::matches(args) => match MatrixSidecar::parse(args) {
+            Ok(sidecar) => serve(&environment, Some(sidecar)).await,
+            Err(error) => {
+                eprintln!("{error}");
+                2
             }
         },
-        Some("status") => status(&dir),
+        Some("serve") => serve_with_dirs(&environment, &dirs, None, telegram::API_ROOT).await,
+        Some("start") => start(&environment, &dirs),
+        // Disabled as well as stopped, so it stays off across a reboot until `ragon chat start`.
+        Some("stop") => stop(&environment, &dirs),
+        Some("status") => status(&environment, &dirs),
         Some("telegram") => match args.get(1).map(String::as_str) {
-            Some("setup") => telegram_setup(&dir).await,
-            Some("pair") => telegram_pair(&dir, environment.accounts_mode()),
-            Some("users") => telegram_users(&dir),
+            Some("serve") => crate::sidecar::run_cli(&args[2..], &environment, &dirs).await,
+            Some("setup") => {
+                telegram_setup(&dir, dirs.node_dir.as_deref(), dirs.is_supervised()).await
+            }
+            Some("pair") => {
+                telegram_pair(&dir, &secret_roots, dirs.accounts_mode_for(&environment), dirs.is_supervised())
+            }
+            Some("users") => telegram_users(&dir, &secret_roots, dirs.is_supervised(), dirs.accounts_mode_for(&environment)),
             Some("remove") => match args.get(2) {
-                Some(which) => telegram_remove(&dir, which),
+                Some(which) => telegram_remove(&dir, &secret_roots, which, dirs.is_supervised(), dirs.accounts_mode_for(&environment)),
                 None => {
                     eprintln!("{USAGE}");
                     2
                 }
             },
-            Some("off") => telegram_off(&dir),
+            Some("off") => telegram_off(&dir, &secret_roots, dirs.accounts_mode_for(&environment)),
+            _ => {
+                eprintln!("{USAGE}");
+                2
+            }
+        },
+        Some("wechat") => match args.get(1).map(String::as_str) {
+            Some("setup") => wechat_setup(&dir, &environment.user_config()).await,
+            Some("users") => wechat_users(&dir, dirs.accounts_mode_for(&environment)),
+            Some("remove") => match args.get(2) {
+                Some(which) => wechat_remove(&dir, which, dirs.accounts_mode_for(&environment)),
+                None => {
+                    eprintln!("{USAGE}");
+                    2
+                }
+            },
+            Some("off") => wechat_off(&dir),
             _ => {
                 eprintln!("{USAGE}");
                 2
             }
         },
         Some("discord") => match args.get(1).map(String::as_str) {
-            Some("setup") => discord_setup(&dir, &environment.user_config()).await,
-            Some("pair") => discord_pair(&dir, environment.accounts_mode()),
-            Some("users") => discord_users(&dir),
+            Some("setup") => discord_setup(&dir, &dirs.user_config_for(&environment)).await,
+            Some("pair") => discord_pair(&dir, dirs.accounts_mode_for(&environment)),
+            Some("users") => discord_users(&dir, dirs.accounts_mode_for(&environment)),
             Some("remove") => match args.get(2) {
-                Some(which) => discord_remove(&dir, which),
+                Some(which) => discord_remove(&dir, which, dirs.accounts_mode_for(&environment)),
                 None => {
                     eprintln!("{USAGE}");
                     2
                 }
             },
-            Some("off") => discord_off(&dir).await,
+            Some("off") => discord_off(&dir, dirs.accounts_mode_for(&environment)).await,
+            _ => {
+                eprintln!("{USAGE}");
+                2
+            }
+        },
+        Some("kakao") => match args.get(1).map(String::as_str) {
+            Some("setup") => kakao_setup(&environment),
+            Some("pair") => kakao_pair(&dir, environment.accounts_mode()),
+            Some("users") => kakao_users(&dir, environment.accounts_mode()),
+            Some("remove") => match args.get(2) {
+                Some(which) => kakao_remove(&dir, which, environment.accounts_mode()),
+                None => {
+                    eprintln!("{USAGE}");
+                    2
+                }
+            },
+            Some("off") => kakao_off(&dir),
             _ => {
                 eprintln!("{USAGE}");
                 2
@@ -323,43 +493,91 @@ pub async fn run_cli_with_browse(
     }
 }
 
-async fn serve(environment: &Environment) -> i32 {
-    let dir = environment.dir();
-    let telegram_config = TelegramConfig::load(&dir);
+pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidecar>) -> i32 {
+    serve_with_dirs(environment, &SupervisedDirs::default(), sidecar, telegram::API_ROOT).await
+}
+
+pub async fn serve_with_dirs(
+    environment: &Environment,
+    dirs: &SupervisedDirs,
+    sidecar: Option<MatrixSidecar>,
+    telegram_api_root: &str,
+) -> i32 {
+    let dir = sidecar.as_ref().map_or_else(|| dirs.dir_for(environment), |matrix| matrix.data_dir.clone());
     let matrix_config = MatrixConfig::load(&dir);
-    let discord_config = DiscordConfig::load(&dir);
-    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() {
-        eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, or `ragon-admin matrix start`.");
+    if sidecar.is_some() && matrix_config.is_none() && matches!(MatrixConfig::path(&dir).try_exists(), Ok(false)) {
+        eprintln!("Matrix bridge is not configured");
+        return crate::matrix_node::NOT_CONFIGURED;
+    }
+    let (telegram_config, discord_config, hooks_config, wechat_config, kakao_config) = if sidecar.is_some() {
+        (None, None, None, None, None)
+    } else {
+        (
+            dirs.load_telegram_for(environment),
+            DiscordConfig::load(&dir),
+            crate::hooks::HooksConfig::load(&environment.home),
+            WechatConfig::load(&dir),
+            crate::kakao::KakaoConfig::load(&dir),
+        )
+    };
+    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && hooks_config.is_none() && wechat_config.is_none() && kakao_config.is_none() {
+        eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, `ragon chat wechat setup`, `ragon chat kakao setup`, or `ragon-admin matrix start`.");
         return 1;
     }
     if let Some(line) = crate::bindings::settle_pairings(&dir, environment.accounts) {
         eprintln!("{line}");
     }
-    let accounts = environment.accounts_mode();
+    let accounts = crate::bindings::accounts_mode(&dir, environment.accounts);
     eprintln!("{}", mode_line(environment.accounts, accounts));
     let (agent, commands) = AgentHandle::channel();
     let (events_tx, events) = mpsc::unbounded_channel();
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
-    let user_config = environment.user_config();
-    let state_for_users = ragon_web_server::auth::state_dir(&environment.codex_home);
-    let ragon_for_users = environment.ragon.clone();
+    let supervised_node = sidecar.is_none() && dirs.is_supervised();
+    let user_config = if sidecar.is_some() {
+        environment.user_config()
+    } else {
+        dirs.user_config_for(environment)
+    };
+    let web_home = environment.codex_home.clone();
+    let web_state = if supervised_node {
+        crate::sidecar::resolve_web_state(None, dirs.node_dir.as_deref(), &web_home)
+    } else {
+        ragon_web_server::auth::state_dir(&web_home)
+    };
+    let web_program = (sidecar.is_none() && !supervised_node).then(|| environment.ragon.clone());
+    let state_for_users = web_state.clone();
+    let ragon_for_users = web_program.clone();
     let events_for_users = events_tx.clone();
-    let mut hub = Hub::new(hub_config(environment), agent, Box::new(move || user_airgapped(&user_config)));
+    let settings = hub_config_in(&user_config, &dir);
+    let airgapped_fn: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = if supervised_node {
+        let watch = crate::sidecar::AirgapWatch::new(dirs.node_dir.as_deref(), &environment.home);
+        std::sync::Arc::new(move || watch.is_airgapped())
+    } else {
+        let cfg = user_config.clone();
+        std::sync::Arc::new(move || user_airgapped(&cfg))
+    };
+    let hub_airgap = airgapped_fn.clone();
+    let mut settings = settings;
+    if kakao_config.is_some() {
+        settings.adapter_answer.insert(crate::kakao::ADAPTER.to_string(), kakao_answer_bound(&std::fs::read_to_string(&user_config).unwrap_or_default()));
+    }
+    let mut hub = Hub::new(settings, agent, Box::new(move || (hub_airgap)()));
     if accounts {
-        let codex_home = environment.codex_home.clone();
+        let codex_home = web_home;
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
         hub = hub.with_user_links(Box::new(move |key| {
             let (handle, commands) = AgentHandle::channel();
-            let target = WebTarget { state: state_for_users.clone(), ragon: Some(ragon_for_users.clone()), key: Some(key.to_string()) };
+            let target = WebTarget { state: state_for_users.clone(), ragon: ragon_for_users.clone(), key: Some(key.to_string()) };
             tokio::spawn(crate::agent::run_link(target, commands, events_for_users.clone()));
             handle
         }));
     }
     let mut adapters = 0;
+    let mut supervised_telegram = None;
     if let Some(config) = telegram_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
-        let api = telegram::TelegramApi::new(telegram::API_ROOT, &config.token);
-        let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+        let api = telegram::TelegramApi::new(telegram_api_root, &config.token);
+        let text = std::fs::read_to_string(&user_config).unwrap_or_default();
         let defaults = telegram::Options::default();
         let options = telegram::Options {
             topics: chat_flag(&text, "telegram_topics").unwrap_or(defaults.topics),
@@ -370,19 +588,46 @@ async fn serve(environment: &Environment) -> i32 {
         if options.mini_app_url.is_none() && text.contains("telegram_mini_app_url") {
             eprintln!("ragon chat: Telegram: `telegram_mini_app_url` is not a plain https:// address; no app is offered.");
         }
-        match telegram::start(api, dir.clone(), inbound_tx.clone(), out_rx, options).await {
-            Ok(username) => eprintln!("ragon chat: Telegram: answering as @{username}"),
-            Err(err) if err.description.contains("Unauthorized") => {
-                eprintln!("ragon chat: Telegram refused the bot token ({err}); run `ragon chat telegram setup` again.")
+        if supervised_node {
+            let node_roots: Vec<PathBuf> = dirs.node_dir.iter().cloned().collect();
+            let secret_roots = dirs.secret_roots_for(environment);
+            supervised_telegram = Some(
+                telegram::start_supervised(
+                    api,
+                    dir.clone(),
+                    node_roots,
+                    environment.home.clone(),
+                    secret_roots,
+                    inbound_tx.clone(),
+                    out_rx,
+                    options,
+                    airgapped_fn.clone(),
+                )
+                .await,
+            );
+        } else {
+            match telegram::start(api, dir.clone(), inbound_tx.clone(), out_rx, options).await {
+                Ok(username) => eprintln!("ragon chat: Telegram: answering as @{username}"),
+                Err(err) if err.description.contains("Unauthorized") => {
+                    eprintln!("ragon chat: Telegram refused the bot token ({err}); run `ragon chat telegram setup` again.")
+                }
+                Err(err) => eprintln!("ragon chat: Telegram is not answering yet ({err}); retrying."),
             }
-            Err(err) => eprintln!("ragon chat: Telegram is not answering yet ({err}); retrying."),
         }
         hub.add_adapter("telegram", out_tx);
         adapters += 1;
     }
+    let mut matrix_health = None;
     if let Some(config) = matrix_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
-        match crate::matrix::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts).await {
+        let started = if let Some(sidecar) = &sidecar {
+            sidecar.start(&config, inbound_tx.clone(), out_rx, accounts).await.map(|health| {
+                matrix_health = Some(health);
+            })
+        } else {
+            crate::matrix::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts).await
+        };
+        match started {
             Ok(()) => {
                 hub.add_adapter("matrix", out_tx);
                 adapters += 1;
@@ -394,7 +639,7 @@ async fn serve(environment: &Environment) -> i32 {
     if let Some(config) = discord_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let api = discord::DiscordApi::new(discord::API_ROOT, &config.token);
-        let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+        let text = std::fs::read_to_string(&user_config).unwrap_or_default();
         let options = discord::Options { accounts, ..discord_options(&text) };
         if options.front_url.is_none() && text.contains("discord_web_url") {
             eprintln!("ragon chat: Discord: `discord_web_url` is not a plain https:// address; no links are offered.");
@@ -409,17 +654,78 @@ async fn serve(environment: &Environment) -> i32 {
             Err(err) => eprintln!("ragon chat: Discord is not answering ({err}); `ragon chat start` tries again."),
         }
     }
-    if adapters == 0 {
-        return 1;
+    // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
+    // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
+    let mut hooks_handler = crate::hooks::refuse_all();
+    let mut kakao_transport = None;
+    if let Some(config) = kakao_config {
+        if hooks_config.is_none() {
+            eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
+        } else {
+            let (out_tx, out_rx) = mpsc::unbounded_channel();
+            let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
+            let (tx, rx) = mpsc::channel(crate::kakao::INBOUND_CAPACITY);
+            let adapter = crate::kakao::Kakao::new(dir.clone(), &config, tx, options);
+            hooks_handler = adapter.handler();
+            kakao_transport = Some((adapter, out_tx, out_rx, rx));
+        }
     }
-    let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None };
+    let hooks = match hooks_config {
+        None => None,
+        Some(config) => match crate::hooks::start(config, hooks_handler).await {
+            Ok(listener) => {
+                eprintln!("ragon chat: hooks listener on {}", listener.address);
+                Some(listener)
+            }
+            Err(err) => {
+                eprintln!("ragon chat: the hooks listener did not start ({err}); nothing is open.");
+                None
+            }
+        },
+    };
+
+    if let Some(config) = wechat_config {
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+        let bot = wechat_ilink::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts, chat_language(&text));
+        hub.add_adapter("wechat", out_tx);
+        adapters += 1;
+        eprintln!("ragon chat: WeChat: answering as bot {bot}");
+    }
+    let mut kakao = None;
+    if hooks.is_some() && let Some((adapter, out_tx, out_rx, rx)) = kakao_transport {
+        tokio::spawn(adapter.run(out_rx));
+        hub.add_adapter(crate::kakao::ADAPTER, out_tx);
+        kakao = Some(rx);
+        adapters += 1;
+        eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+    }
+    if adapters == 0 {
+        if hooks.is_none() { return 1; }
+        let _ = tokio::signal::ctrl_c().await;
+        return 0;
+    }
+    let target = WebTarget { state: web_state, ragon: web_program, key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
-    tokio::select! {
-        () = hub.run(inbound, events) => {}
-        _ = tokio::signal::ctrl_c() => {}
+    let exit_code = tokio::select! {
+        Err(error) = crate::matrix_sidecar::health(matrix_health) => {
+            eprintln!("Matrix bridge health listener: {error}");
+            1
+        }
+        () = hub.run_with_kakao(inbound, events, kakao) => 0,
+        _ = tokio::signal::ctrl_c() => 0,
+    };
+    if let Some(tg) = supervised_telegram {
+        tg.stop();
     }
-    0
+    exit_code
+}
+
+/// `[chat] kakao_answer_seconds` (default 150, between 30 and 180): KakaoTalk's answer bound, so the
+/// answer, the 30 s grace and the 90 s final turn end inside the 5-minute callback (§5.4).
+pub fn kakao_answer_bound(text: &str) -> Duration {
+    Duration::from_secs(chat_setting(text, "kakao_answer_seconds").map_or(150, |s| s.clamp(30, 180)))
 }
 
 /// The one line `serve` prints about how chats pair here.
@@ -432,13 +738,31 @@ pub fn mode_line(gate: Option<bool>, accounts: bool) -> String {
     format!("ragon chat: {how}{why}")
 }
 
-fn start(environment: &Environment) -> i32 {
-    let dir = environment.dir();
-    if TelegramConfig::load(&dir).is_none() && MatrixConfig::load(&dir).is_none() && DiscordConfig::load(&dir).is_none() {
+fn start(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
+    let dir = dirs.dir_for(environment);
+    if dirs.load_telegram_for(environment).is_none()
+        && MatrixConfig::load(&dir).is_none()
+        && DiscordConfig::load(&dir).is_none()
+        && WechatConfig::load(&dir).is_none()
+        && crate::kakao::KakaoConfig::load(&dir).is_none()
+    {
         eprintln!(
-            "No messenger is set up yet: run `ragon-admin matrix start` (private), `ragon chat telegram setup` (less private) or `ragon chat discord setup` (least private) first."
+            "No messenger is set up yet: run `ragon-admin matrix start` (private), `ragon chat telegram setup` (less private), `ragon chat discord setup` (least private) or `ragon chat wechat setup` (Tencent reads it) first."
         );
         return 1;
+    }
+    if dirs.is_supervised() {
+        if let Err(err) = crate::sidecar::control_sidecar(
+            &environment.ragon,
+            dirs.state_dir.as_deref(),
+            "start",
+            crate::sidecar::SIDECAR_ID,
+        ) {
+            eprintln!("{err}");
+            return 1;
+        }
+        println!("Ragon chat bridge started. `ragon chat status` shows what it answers on.");
+        return 0;
     }
     let unit = environment.home.join(".config/systemd/user").join(UNIT_NAME);
     let written = unit.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&unit, unit_text(&environment.ragon)));
@@ -457,34 +781,211 @@ fn start(environment: &Environment) -> i32 {
     0
 }
 
-fn status(dir: &Path) -> i32 {
-    let running = std::process::Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", UNIT_NAME])
-        .status()
-        .is_ok_and(|status| status.success());
+fn stop(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
+    let result = if dirs.is_supervised() {
+        crate::sidecar::control_sidecar(
+            &environment.ragon,
+            dirs.state_dir.as_deref(),
+            "stop",
+            crate::sidecar::SIDECAR_ID,
+        )
+    } else {
+        systemctl(&["disable", "--now", UNIT_NAME])
+    };
+    match result {
+        Ok(()) => {
+            println!("Ragon chat bridge stopped; it stays off until `ragon chat start`.");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
+    let dir = dirs.dir_for(environment);
+    let accounts = dirs.accounts_mode_for(environment);
+    let running = if dirs.is_supervised() {
+        dirs.state_dir
+            .as_deref()
+            .and_then(|state| crate::sidecar::sidecar_running_in_state(state, crate::sidecar::SIDECAR_ID))
+            .unwrap_or(false)
+    } else {
+        std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", UNIT_NAME])
+            .status()
+            .is_ok_and(|status| status.success())
+    };
     println!("Bridge: {}", if running { "running" } else { "not running (`ragon chat start`)" });
-    match TelegramConfig::load(dir) {
-        Some(config) => println!(
-            "Telegram: on (less private), {} paired user(s){}",
-            config.users.len(),
-            if config.users.is_empty() { "; pair one with `ragon pair telegram`" } else { "" }
-        ),
+    match dirs.load_telegram_for(environment) {
+        Some(config) => {
+            let paired = paired_count(&dir, "telegram", accounts, config.users.len());
+            println!("Telegram: on (less private), {paired} paired user(s){}", if paired == 0 { "; pair one with `ragon pair telegram`" } else { "" });
+        }
         None => println!("Telegram: off"),
     }
-    match MatrixConfig::load(dir) {
+    match MatrixConfig::load(&dir) {
         Some(config) => println!("Matrix: on (private), as {}, {} allowed user(s)", config.user_id, config.allowed.len()),
         None => println!("Matrix: off (`ragon-admin matrix start`)"),
     }
-    match DiscordConfig::load(dir) {
-        Some(config) => println!(
-            "Discord: on (least private), gateway {}, {} paired user(s), {} connection(s) in the last 24 hours{}",
-            store::GatewayStatus::describe(store::GatewayStatus::load(dir).as_ref(), running),
-            config.users.len(),
-            DiscordState::load(dir).identifies_today(store::now_secs()),
-            if config.users.is_empty() { "; pair one with `ragon pair discord`" } else { "" }
-        ),
+    match DiscordConfig::load(&dir) {
+        Some(config) => {
+            let paired = paired_count(&dir, "discord", accounts, config.users.len());
+            println!(
+                "Discord: on (least private), gateway {}, {paired} paired user(s), {} connection(s) in the last 24 hours{}",
+                store::GatewayStatus::describe(store::GatewayStatus::load(&dir).as_ref(), running),
+                DiscordState::load(&dir).identifies_today(store::now_secs()),
+                if paired == 0 { "; pair one with `ragon pair discord`" } else { "" }
+            );
+        }
         None => println!("Discord: off"),
     }
+    match WechatConfig::load(&dir) {
+        Some(config) => {
+            println!("WeChat: on (Tencent reads the messages), {} paired user(s)", config.users.len());
+            if let Some(line) = wechat_ilink::health_line(&dir, wechat_ilink::Lang::En) {
+                println!("WeChat: {line}");
+            }
+        }
+        None => println!("WeChat: off (`ragon chat wechat setup`)"),
+    }
+    0
+}
+
+/// `[chat] language = "en" | "ko" | "zh"`: the language of the fixed lines, over the message's own.
+pub fn chat_language(text: &str) -> Option<wechat_ilink::Lang> {
+    match chat_text(text, "language")?.to_ascii_lowercase().as_str() {
+        "en" => Some(wechat_ilink::Lang::En),
+        "ko" => Some(wechat_ilink::Lang::Ko),
+        "zh" | "zh-cn" => Some(wechat_ilink::Lang::Zh),
+        _ => None,
+    }
+}
+
+/// The terminal, for `wechat setup`.
+struct TerminalIo;
+
+impl wechat_ilink::SetupIo for TerminalIo {
+    fn say(&mut self, text: &str) {
+        println!("{text}");
+    }
+    fn ask(&mut self, prompt: &str, secret: bool) -> Option<String> {
+        read_line(prompt, secret)
+    }
+    fn show_qr(&mut self, content: &str) {
+        match ragon_web_server::qr::terminal(content) {
+            Some(code) => println!("{code}"),
+            None => println!("(The code is too long to draw here.)"),
+        }
+        println!("If it does not scan, open this address on the phone: {content}");
+    }
+}
+
+async fn wechat_setup(dir: &Path, user_config: &Path) -> i32 {
+    if !stdin_is_terminal() {
+        eprintln!("`ragon chat wechat setup` asks for your consent at a terminal; run it in one.");
+        return 1;
+    }
+    let text = std::fs::read_to_string(user_config).unwrap_or_default();
+    let lang = chat_language(&text).unwrap_or(wechat_ilink::Lang::En);
+    match wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo).await {
+        wechat_ilink::SetupResult::Bound(_) => {
+            println!("WeChat is on, and this account is paired. Next: `ragon chat start`, then write to the bot in WeChat.");
+            println!("{}", crate::lines::render(&crate::lines::Line::MediaScope, lang));
+            0
+        }
+        wechat_ilink::SetupResult::NoConsent => 1,
+        wechat_ilink::SetupResult::Failed(why) => {
+            eprintln!("{why}");
+            1
+        }
+    }
+}
+
+fn wechat_users(dir: &Path, accounts: bool) -> i32 {
+    match WechatConfig::load(dir) {
+        // With accounts a user is paired only by a binding; `users` of wechat.json does not count there.
+        Some(_) if accounts => {
+            let users = crate::bindings::Bindings::load(dir).identities("wechat");
+            if users.is_empty() {
+                println!("No paired users: run `ragon chat wechat setup` again.");
+            }
+            users.iter().for_each(|user| println!("{user}"));
+            0
+        }
+        Some(config) if !config.users.is_empty() => {
+            config.users.iter().for_each(|user| println!("{user}"));
+            0
+        }
+        Some(_) => {
+            println!("No paired users: run `ragon chat wechat setup` again.");
+            0
+        }
+        None => {
+            println!("WeChat is off.");
+            0
+        }
+    }
+}
+
+fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
+    let Some(mut config) = WechatConfig::load(dir) else {
+        eprintln!("WeChat is off.");
+        return 1;
+    };
+    if accounts {
+        // The poller reads the bindings, not `users`, on a node with accounts: drop the binding.
+        let mut bindings = match crate::bindings::Bindings::try_load(dir) {
+            Ok(bindings) => bindings,
+            Err(err) => { eprintln!("Could not read the pairings: {err}"); return 1; }
+        };
+        if !bindings.remove("wechat", which) {
+            eprintln!("{which} is not paired.");
+            return 1;
+        }
+        if let Err(err) = bindings.save(dir) {
+            eprintln!("{err}");
+            return 1;
+        }
+        println!("{which} can no longer use the bot.");
+        return 0;
+    }
+    let before = config.users.len();
+    config.users.retain(|user| user != which);
+    if config.users.len() == before {
+        eprintln!("{which} is not paired.");
+        return 1;
+    }
+    match config.save(dir) {
+        Ok(()) => {
+            println!("{which} can no longer use the bot.");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn wechat_off(dir: &Path) -> i32 {
+    // Bindings of a node with accounts go too, so a later setup starts from nothing.
+    let mut bindings = crate::bindings::Bindings::load(dir);
+    let bound = bindings.identities("wechat");
+    if !bound.is_empty() {
+        for identity in bound {
+            bindings.remove("wechat", &identity);
+        }
+        let _ = bindings.save(dir);
+    }
+    let _ = std::fs::remove_file(WechatConfig::path(dir));
+    let _ = std::fs::remove_file(store::WechatState::path(dir));
+    println!(
+        "WeChat is off: the bot token and the pairings are deleted. Remove the ClawBot in WeChat too (Me → Settings → Plugins → ClawBot): unbinding there is Tencent's.\n\
+         A running bridge stops reading WeChat at once; restart it (`ragon chat start`) to drop the adapter entirely."
+    );
     0
 }
 
@@ -508,14 +1009,8 @@ fn discord_test_peer(text: &str) -> Option<discord::TestPeer> {
     Some(discord::TestPeer { bot, channel })
 }
 
-#[cfg(unix)]
 fn stdin_is_terminal() -> bool {
-    unsafe { libc::isatty(0) == 1 }
-}
-
-#[cfg(not(unix))]
-fn stdin_is_terminal() -> bool {
-    false
+    std::io::IsTerminal::is_terminal(&std::io::stdin())
 }
 
 /// A line from the terminal, with echo off when `secret`.
@@ -539,6 +1034,25 @@ fn read_line(prompt: &str, secret: bool) -> Option<String> {
     } else {
         None
     };
+    #[cfg(windows)]
+    let saved = if secret {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        unsafe {
+            let handle = GetStdHandle(STD_INPUT_HANDLE);
+            let mut mode: u32 = 0;
+            if handle != 0 && handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &raw mut mode) != 0 {
+                let _ = SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT);
+                Some((handle, mode))
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
     #[cfg(unix)]
@@ -548,10 +1062,17 @@ fn read_line(prompt: &str, secret: bool) -> Option<String> {
         }
         println!();
     }
+    #[cfg(windows)]
+    if let Some((handle, mode)) = saved {
+        unsafe {
+            let _ = windows_sys::Win32::System::Console::SetConsoleMode(handle, mode);
+        }
+        println!();
+    }
     read.ok().filter(|n| *n > 0).map(|_| line.trim().to_string())
 }
 
-async fn telegram_setup(dir: &Path) -> i32 {
+async fn telegram_setup(dir: &Path, node_dir: Option<&Path>, use_secret_store: bool) -> i32 {
     if !stdin_is_terminal() {
         eprintln!("`ragon chat telegram setup` asks for your consent and the bot token at a terminal; run it in one.");
         return 1;
@@ -574,23 +1095,43 @@ async fn telegram_setup(dir: &Path) -> i32 {
             return 1;
         }
     };
-    // A new token (after /revoke) keeps the paired users.
-    let mut config = TelegramConfig::new(token);
-    if let Some(previous) = TelegramConfig::load(dir) {
-        config.users = previous.users;
-    }
-    if let Err(err) = config.save(dir) {
-        eprintln!("Could not save the token: {err}");
-        return 1;
+    if use_secret_store {
+        let secret_base = node_dir.unwrap_or(dir);
+        if let Err(err) = TelegramConfig::save_secret(secret_base, &token) {
+            eprintln!("Could not save the token to the secret store: {err}");
+            return 1;
+        }
+        let mut metadata = TelegramConfig::new(String::new());
+        metadata.users = TelegramConfig::users_in(dir);
+        if let Err(err) = metadata.save_metadata(dir) {
+            eprintln!("Could not save Telegram metadata: {err}");
+            return 1;
+        }
+    } else {
+        // A new token (after /revoke) keeps the paired users.
+        let mut config = TelegramConfig::new(token);
+        config.users = TelegramConfig::users_in(dir);
+        if let Err(err) = config.save(dir) {
+            eprintln!("Could not save the token: {err}");
+            return 1;
+        }
     }
     let username = me.get("username").and_then(serde_json::Value::as_str).unwrap_or_default();
     println!("Telegram is on, as @{username}. Next: `ragon pair telegram`, then `ragon chat start`.");
     0
 }
 
-fn telegram_pair(dir: &Path, accounts: bool) -> i32 {
+fn load_telegram_for(dir: &Path, secret_roots: &[PathBuf], supervised: bool) -> Option<TelegramConfig> {
+    if supervised {
+        TelegramConfig::load_supervised(dir, secret_roots)
+    } else {
+        TelegramConfig::load_from_roots(dir, secret_roots)
+    }
+}
+
+fn telegram_pair(dir: &Path, secret_roots: &[PathBuf], accounts: bool, supervised: bool) -> i32 {
     if !accounts {
-        if TelegramConfig::load(dir).is_none() {
+        if load_telegram_for(dir, secret_roots, supervised).is_none() {
             eprintln!("Telegram is off: run `ragon chat telegram setup` first.");
             return 1;
         }
@@ -609,16 +1150,48 @@ fn telegram_pair(dir: &Path, accounts: bool) -> i32 {
     1
 }
 
-fn telegram_users(dir: &Path) -> i32 {
-    match TelegramConfig::load(dir) {
-        Some(config) if !config.users.is_empty() => {
-            for user in config.users {
+/// The ids paired for one chat kind. With accounts a chat is paired only by its binding in
+/// `bindings.json` (`telegram.json`/`discord.json` keep no `users` then); without accounts it is the
+/// legacy list.
+fn paired_ids(dir: &Path, kind: &str, accounts: bool, legacy: Vec<String>) -> Result<Vec<String>, String> {
+    if !accounts {
+        return Ok(legacy);
+    }
+    crate::bindings::Bindings::try_load(dir).map(|bindings| bindings.identities(kind)).map_err(|err| format!("Could not read the {kind} pairings: {err}"))
+}
+
+/// Drops one identity's binding (and the key with it); false when it was not bound.
+fn unbind(dir: &Path, kind: &str, which: &str) -> Result<bool, String> {
+    let mut bindings = crate::bindings::Bindings::try_load(dir).map_err(|err| format!("Could not read the pairings: {err}"))?;
+    if !bindings.remove(kind, which) {
+        return Ok(false);
+    }
+    bindings.save(dir).map_err(|err| err.to_string())?;
+    Ok(true)
+}
+
+/// How many are paired for `status`: bindings with accounts, the legacy list without.
+fn paired_count(dir: &Path, kind: &str, accounts: bool, legacy: usize) -> usize {
+    if accounts { crate::bindings::Bindings::load(dir).identities(kind).len() } else { legacy }
+}
+
+fn telegram_users(dir: &Path, secret_roots: &[PathBuf], supervised: bool, accounts: bool) -> i32 {
+    match load_telegram_for(dir, secret_roots, supervised) {
+        Some(config) => {
+            let legacy = config.users.iter().map(|user| user.to_string()).collect();
+            let users = match paired_ids(dir, "telegram", accounts, legacy) {
+                Ok(users) => users,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 1;
+                }
+            };
+            if users.is_empty() {
+                println!("No paired users: `ragon pair telegram`.");
+            }
+            for user in users {
                 println!("{user}");
             }
-            0
-        }
-        Some(_) => {
-            println!("No paired users: `ragon pair telegram`.");
             0
         }
         None => {
@@ -628,8 +1201,8 @@ fn telegram_users(dir: &Path) -> i32 {
     }
 }
 
-fn telegram_remove(dir: &Path, which: &str) -> i32 {
-    let Some(mut config) = TelegramConfig::load(dir) else {
+fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str, supervised: bool, accounts: bool) -> i32 {
+    let Some(mut config) = load_telegram_for(dir, secret_roots, supervised) else {
         eprintln!("Telegram is off.");
         return 1;
     };
@@ -637,13 +1210,34 @@ fn telegram_remove(dir: &Path, which: &str) -> i32 {
         eprintln!("A Telegram user id is a number, as `ragon chat telegram users` lists it.");
         return 2;
     };
+    if accounts {
+        return match unbind(dir, "telegram", &user.to_string()) {
+            Ok(true) => {
+                println!("{user} can no longer use the bot: this bridge dropped its binding and the key with it. The account's session list still shows the binding until it is revoked where you are signed in.");
+                0
+            }
+            Ok(false) => {
+                eprintln!("{user} is not paired.");
+                1
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        };
+    }
     let before = config.users.len();
     config.users.retain(|u| *u != user);
     if config.users.len() == before {
         eprintln!("{user} is not paired.");
         return 1;
     }
-    match config.save(dir) {
+    let saved = if supervised || !TelegramConfig::has_json_token(dir) {
+        config.save_metadata(dir)
+    } else {
+        config.save(dir)
+    };
+    match saved {
         Ok(()) => {
             println!("{user} can no longer use the bot.");
             0
@@ -655,12 +1249,276 @@ fn telegram_remove(dir: &Path, which: &str) -> i32 {
     }
 }
 
-fn telegram_off(dir: &Path) -> i32 {
-    let _ = std::fs::remove_file(TelegramConfig::path(dir));
+/// Drops one kind's bindings for an `off`. Without accounts `bindings.json` plays no part, so an
+/// unreadable one only warns (the token is already gone and a re-run could never succeed); with
+/// accounts a failure is returned so the user runs `off` again.
+fn drop_bindings_for_off(dir: &Path, kind: &str, label: &str, accounts: bool) -> Result<(), ()> {
+    if !accounts && let Err(err) = crate::bindings::Bindings::try_load(dir) {
+        eprintln!("⚠️  bindings.json could not be read ({err}); it is not used on this node, so {label} is off anyway.");
+        return Ok(());
+    }
+    match crate::bindings::drop_kind(dir, kind) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            eprintln!("Could not drop the {label} bindings; run off again: {err}");
+            Err(())
+        }
+    }
+}
+
+fn telegram_off(dir: &Path, secret_roots: &[PathBuf], accounts: bool) -> i32 {
+    TelegramConfig::remove_all(dir, secret_roots);
     store::withdraw_pairing_codes(dir);
+    // A binding's key is held only in bindings.json: dropping it cuts every Telegram chat off at once.
+    if drop_bindings_for_off(dir, "telegram", "Telegram", accounts).is_err() {
+        return 1;
+    }
     println!(
         "Telegram is off: the token and the pairings are deleted. Revoke the token in @BotFather (/revoke) too.\n\
          A running bridge stops reading Telegram at once; restart it (`ragon chat start`) to drop the adapter entirely."
+    );
+    0
+}
+
+// -- KakaoTalk (spec KAKAO_WECHAT §5.1, row KW7b) ----------------------------------------------
+
+/// The consent text, in the three languages of the adapter's lines (spec §2). The Korean and Chinese
+/// texts wait for the two-model check (KW-9).
+pub fn kakao_warning(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "KakaoTalk is the less private way to reach Ragon:\n\
+- everything you send to Ragon in KakaoTalk, and every answer, passes through Kakao's servers in plain text;\n\
+- Kakao can read and keep it under its terms and Korean law;\n\
+- answers may contain your mail, files and code that Ragon reads.\n\
+For a private chat, use Signal (`ragon signal setup`) or Matrix (`ragon-admin matrix start`) instead.",
+        Lang::Ko => "카카오톡은 Ragon에 연결하는 덜 비공개적인 방법입니다:\n\
+- 카카오톡에서 Ragon에 보내는 모든 메시지와 모든 답변은 카카오 서버를 평문으로 거칩니다;\n\
+- 카카오는 약관과 한국 법에 따라 이를 읽고 보관할 수 있습니다;\n\
+- 답변에는 Ragon이 읽는 메일, 파일, 코드가 들어 있을 수 있습니다.\n\
+비공개 대화를 원하면 Signal(`ragon signal setup`) 또는 Matrix(`ragon-admin matrix start`)를 사용하세요.",
+        Lang::Zh => "KakaoTalk 是连接 Ragon 的较不私密的方式:\n\
+- 您在 KakaoTalk 中发给 Ragon 的所有内容和每条回答,都以明文经过 Kakao 的服务器;\n\
+- Kakao 可以依其条款和韩国法律读取并保存这些内容;\n\
+- 回答中可能包含 Ragon 读取的邮件、文件和代码。\n\
+如需私密聊天,请改用 Signal(`ragon signal setup`)或 Matrix(`ragon-admin matrix start`)。",
+    }
+}
+
+fn kakao_lang() -> Lang {
+    let tag = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty())).unwrap_or_default().to_lowercase();
+    if tag.starts_with("ko") {
+        Lang::Ko
+    } else if tag.starts_with("zh") {
+        Lang::Zh
+    } else {
+        Lang::En
+    }
+}
+
+/// A bot id as the chatbot admin center shows it: letters, digits, `-`, `_`, at most 64.
+pub fn valid_bot_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// A DNS name (labels of letters, digits and `-`, 4 to 253 characters, with a dot).
+fn valid_host(host: &str) -> bool {
+    host.len() >= 4
+        && host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(|label| !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+/// The hooks name `ragon-admin remote hooks on` recorded (`host` in `hooks.json`), if it is a DNS name.
+fn hooks_host(home: &Path) -> Option<String> {
+    let bytes = crate::hooks::read_file(&crate::hooks::folder(home).join(crate::hooks::SETTINGS_FILE), 4096, false)?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value.get("name").or_else(|| value.get("host"))?.as_str().map(str::to_string).filter(|host| valid_host(host))
+}
+
+const KAKAO_BLOCKS: &str = "In the chatbot admin center (https://chatbot.kakao.com), make one skill with that URL and three blocks that call it:\n\
+1. Fallback (every message): callback on;\n\
+2. Approve / Decline (the quick-reply texts `/approve <code>` and `/decline <code>`): callback on;\n\
+3. Answer (the quick-reply text `/answer`): callback off.\n\
+Deploy the bot (it takes up to 30 minutes), add the channel as a friend in KakaoTalk, then pair.";
+
+fn kakao_setup(environment: &Environment) -> i32 {
+    if !stdin_is_terminal() {
+        eprintln!("`ragon chat kakao setup` asks for your consent and the bot id at a terminal; run it in one.");
+        return 1;
+    }
+    let hooks = crate::hooks::HooksConfig::load(&environment.home);
+    let host = hooks_host(&environment.home);
+    kakao_setup_with(
+        &environment.dir(),
+        hooks.as_ref(),
+        host.as_deref(),
+        kakao_lang(),
+        &mut |prompt| read_line(prompt, false),
+        &mut |line| println!("{line}"),
+        &mut |line| eprintln!("{line}"),
+    )
+}
+
+/// The setup, with its terminal and the hooks setup given: nothing is asked or saved before the
+/// hooks listener is set up, the consent is a typed `yes`, and a bot id that does not look like one
+/// saves nothing.
+pub fn kakao_setup_with(
+    dir: &Path,
+    hooks: Option<&crate::hooks::HooksConfig>,
+    host: Option<&str>,
+    lang: Lang,
+    ask: &mut dyn FnMut(&str) -> Option<String>,
+    say: &mut dyn FnMut(&str),
+    complain: &mut dyn FnMut(&str),
+) -> i32 {
+    let Some(hooks) = hooks else {
+        complain("KakaoTalk reaches this node through the hooks name on your relay box, and it is not set up: run `ragon-admin remote setup` (once), then `ragon-admin remote hooks on`, then this command again. There is no other way in: no public port on this machine and no third-party tunnel.");
+        return 1;
+    };
+    say(&format!("{}\n", kakao_warning(lang)));
+    if ask("Type yes to turn KakaoTalk on: ").as_deref().map(str::trim) != Some("yes") {
+        say("KakaoTalk stays off.");
+        return 1;
+    }
+    say("\nThe bot id is shown in the chatbot admin center (https://chatbot.kakao.com) under your bot.");
+    let Some(bot_id) = ask("Bot id: ").map(|id| id.trim().to_string()).filter(|id| valid_bot_id(id)) else {
+        complain("That does not look like a bot id (letters, digits, - and _ only).");
+        return 1;
+    };
+    // The pairings belong to one bot (a `botUserKey` differs between bots): a new bot starts empty.
+    let _guard = match crate::kakao::setup_lock(dir) {
+        Ok(lock) => lock,
+        Err(err) => { complain(&format!("Could not lock the setup: {err}")); return 1; }
+    };
+    let mut config = crate::kakao::KakaoConfig::new(&bot_id);
+    if let Some(previous) = crate::kakao::KakaoConfig::load(dir).filter(|previous| previous.bot_id == bot_id) {
+        config.users = previous.users;
+        config.callback_hosts = previous.callback_hosts;
+    } else {
+        if let Err(err) = crate::kakao::withdraw_pairing_codes(dir)
+            .and_then(|()| crate::bindings::drop_kind(dir, crate::kakao::ADAPTER)) {
+            complain(&format!("Could not clear previous Kakao pairings: {err}"));
+            return 1;
+        }
+    }
+    if let Err(err) = config.save(dir) {
+        complain(&format!("Could not save the setup: {err}"));
+        return 1;
+    }
+    let name = host.unwrap_or("<your hooks name>");
+    say(&format!("\nKakaoTalk is on for bot {bot_id}. The skill URL to paste there (it holds a secret: keep it private):\n\n    https://{name}{}\n\n{KAKAO_BLOCKS}", hooks.skill_path()));
+    if host.is_none() {
+        say("(`hooks.json` does not name the hooks host yet; use the name `ragon-admin remote hooks status` shows.)");
+    }
+    say("\nNext: `ragon pair kakao` (or `ragon chat kakao pair` on a node without accounts), then `ragon chat start`.");
+    0
+}
+
+fn kakao_pair(dir: &Path, accounts: bool) -> i32 {
+    if !accounts {
+        if crate::kakao::KakaoConfig::load(dir).is_none() {
+            eprintln!("KakaoTalk is off: run `ragon chat kakao setup` first.");
+            return 1;
+        }
+        return match crate::kakao::issue_pairing_code(dir) {
+            Ok(code) => {
+                println!("Send this to your channel in KakaoTalk within 10 minutes:\n\n    /pair {code}\n\nThe code works once.");
+                0
+            }
+            Err(err) => {
+                eprintln!("Could not write a pairing code: {err}");
+                1
+            }
+        };
+    }
+    eprintln!("KakaoTalk chats pair to a Ragon account now: run `ragon pair kakao` where you are signed in, then send the code to the channel as `/pair <code>`.");
+    1
+}
+
+fn kakao_users(dir: &Path, accounts: bool) -> i32 {
+    let Some(config) = crate::kakao::KakaoConfig::load(dir) else {
+        println!("KakaoTalk is off.");
+        return 0;
+    };
+    // With accounts a key is paired only by its binding; `users` of kakao.json does not count there.
+    let users: Vec<String> = if accounts {
+        match crate::bindings::Bindings::try_load(dir) {
+            Ok(bindings) => bindings.identities(crate::kakao::ADAPTER),
+            Err(err) => { eprintln!("Could not read the Kakao pairings: {err}"); return 1; }
+        }
+    } else {
+        config.users.into_iter().collect()
+    };
+    if users.is_empty() {
+        println!("No paired users: `ragon pair kakao`.");
+    }
+    for user in users {
+        println!("{user}");
+    }
+    0
+}
+
+fn kakao_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
+    let Ok(_guard) = crate::kakao::setup_lock(dir) else { eprintln!("Could not lock the Kakao setup."); return 1; };
+    let Some(mut config) = crate::kakao::KakaoConfig::load(dir) else {
+        eprintln!("KakaoTalk is off.");
+        return 1;
+    };
+    if !crate::kakao::valid_user_key(which) {
+        eprintln!("That is not a KakaoTalk user key, as `ragon chat kakao users` lists them.");
+        return 2;
+    }
+    let Some(next_revision) = config.pairing_revision.checked_add(1) else {
+        eprintln!("The pairing revision is exhausted. Run setup again.");
+        return 1;
+    };
+    config.pairing_revision = next_revision;
+    if accounts {
+        let mut bindings = match crate::bindings::Bindings::try_load(dir) {
+            Ok(bindings) => bindings,
+            Err(err) => { eprintln!("Could not read the pairings: {err}"); return 1; }
+        };
+        // Invalidate even a still-pending redemption for this identity.
+        if let Err(err) = config.save(dir) { eprintln!("Could not update the setup: {err}"); return 1; }
+        if !bindings.remove(crate::kakao::ADAPTER, which) {
+            eprintln!("{which} is not paired.");
+            return 1;
+        }
+        if let Err(err) = bindings.save(dir) {
+            eprintln!("{err}");
+            return 1;
+        }
+        println!("{which} can no longer use the bot: this bridge dropped its binding and the key with it. The account's session list still shows the binding until it is revoked where you are signed in.");
+        return 0;
+    }
+    if !config.users.remove(which) {
+        eprintln!("{which} is not paired.");
+        return 1;
+    }
+    match config.save(dir) {
+        Ok(()) => {
+            println!("{which} can no longer use the bot.");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn kakao_off(dir: &Path) -> i32 {
+    let Ok(_guard) = crate::kakao::setup_lock(dir) else { eprintln!("Could not lock the Kakao setup."); return 1; };
+    let config = crate::kakao::already_removed(std::fs::remove_file(crate::kakao::KakaoConfig::path(dir)));
+    let codes = crate::kakao::withdraw_pairing_codes(dir);
+    let bindings = crate::bindings::drop_kind(dir, crate::kakao::ADAPTER);
+    if let Err(err) = config.and(codes).and(bindings) {
+        eprintln!("Could not finish removing Kakao; run off again: {err}");
+        return 1;
+    }
+    println!(
+        "KakaoTalk is off: the setup, the pairings and the pending codes are deleted. Remove the skill and the deploy in the chatbot admin center too.\n\
+         A running bridge stops answering Kakao requests at once; restart it (`ragon chat start`) to drop the adapter entirely."
     );
     0
 }
@@ -748,16 +1606,22 @@ fn discord_pair(dir: &Path, accounts: bool) -> i32 {
     1
 }
 
-fn discord_users(dir: &Path) -> i32 {
+fn discord_users(dir: &Path, accounts: bool) -> i32 {
     match DiscordConfig::load(dir) {
-        Some(config) if !config.users.is_empty() => {
-            for user in config.users.keys() {
+        Some(config) => {
+            let users = match paired_ids(dir, "discord", accounts, config.users.keys().cloned().collect()) {
+                Ok(users) => users,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 1;
+                }
+            };
+            if users.is_empty() {
+                println!("No paired users: `ragon pair discord`.");
+            }
+            for user in users {
                 println!("{user}");
             }
-            0
-        }
-        Some(_) => {
-            println!("No paired users: `ragon pair discord`.");
             0
         }
         None => {
@@ -767,7 +1631,7 @@ fn discord_users(dir: &Path) -> i32 {
     }
 }
 
-fn discord_remove(dir: &Path, which: &str) -> i32 {
+fn discord_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
     let Some(mut config) = DiscordConfig::load(dir) else {
         eprintln!("Discord is off.");
         return 1;
@@ -775,6 +1639,22 @@ fn discord_remove(dir: &Path, which: &str) -> i32 {
     if !discord::is_snowflake(which) {
         eprintln!("A Discord user id is a number, as `ragon chat discord users` lists it.");
         return 2;
+    }
+    if accounts {
+        return match unbind(dir, "discord", which) {
+            Ok(true) => {
+                println!("{which} can no longer use the bot: this bridge dropped its binding and the key with it. The account's session list still shows the binding until it is revoked where you are signed in.");
+                0
+            }
+            Ok(false) => {
+                eprintln!("{which} is not paired.");
+                1
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        };
     }
     if config.users.remove(which).is_none() {
         eprintln!("{which} is not paired.");
@@ -792,7 +1672,7 @@ fn discord_remove(dir: &Path, which: &str) -> i32 {
     }
 }
 
-async fn discord_off(dir: &Path) -> i32 {
+async fn discord_off(dir: &Path, accounts: bool) -> i32 {
     if let Some(config) = DiscordConfig::load(dir).filter(|config| discord::is_snowflake(&config.application_id)) {
         let api = discord::DiscordApi::new(discord::API_ROOT, &config.token);
         let path = format!("/applications/{}/commands", config.application_id);
@@ -804,6 +1684,9 @@ async fn discord_off(dir: &Path) -> i32 {
     let _ = std::fs::remove_file(DiscordState::path(dir));
     let _ = std::fs::remove_file(store::GatewayStatus::path(dir));
     store::withdraw_discord_pairing_codes(dir);
+    if drop_bindings_for_off(dir, "discord", "Discord", accounts).is_err() {
+        return 1;
+    }
     println!(
         "Discord is off: the token and the pairings are deleted. Delete the application in Discord's Developer Portal too, so the token is gone there.\n\
          A running bridge answers no one on Discord from now on, and does not reconnect to it."
@@ -818,7 +1701,7 @@ mod tests {
     #[test]
     fn a_command_refuses_an_unknown_flag_and_a_stray_word() {
         let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for command in [&["serve"][..], &["start"], &["stop"], &["status"], &["telegram", "setup"], &["telegram", "pair"], &["telegram", "users"], &["telegram", "off"], &["discord", "setup"], &["discord", "pair"], &["discord", "users"], &["discord", "off"]] {
+        for command in [&["serve"][..], &["start"], &["stop"], &["status"], &["kakao", "setup"], &["kakao", "pair"], &["kakao", "users"], &["kakao", "off"], &["telegram", "setup"], &["telegram", "pair"], &["telegram", "users"], &["telegram", "off"], &["discord", "setup"], &["discord", "pair"], &["discord", "users"], &["discord", "off"]] {
             for extra in ["--bogus-flag", "stray"] {
                 let mut line = command.to_vec();
                 line.push(extra);
@@ -830,6 +1713,226 @@ mod tests {
         assert!(!has_extra_words(&words(&["telegram", "remove", "42"])));
         assert!(has_extra_words(&words(&["discord", "remove", "42", "--bogus-flag"])));
         assert!(!has_extra_words(&words(&["discord", "remove", "42"])));
+        assert!(has_extra_words(&words(&["kakao", "remove", "k1", "--bogus-flag"])));
+        assert!(!has_extra_words(&words(&["kakao", "remove", "k1"])));
+        assert!(is_bridge_command(&words(&["kakao", "setup"])), "setup starts a bridge: a secondary node refuses it");
+        assert!(!is_bridge_command(&words(&["kakao", "users"])));
+    }
+
+    fn kakao_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-kakao-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
+
+    /// Runs the setup with scripted answers; returns (exit code, what it said, what it complained of).
+    #[test]
+    fn kakao_cleanup_failures_return_an_error_and_block_bot_switch() {
+        let dir = kakao_dir("cleanup-errors");
+        assert_eq!(run_kakao_setup(&dir, true, None, Lang::En, &["yes", "original"]).0, 0);
+        let bindings = dir.join("bindings.json");
+        std::fs::create_dir(&bindings).unwrap();
+        assert_ne!(run_kakao_setup(&dir, true, None, Lang::En, &["yes", "changed"]).0, 0);
+        assert_ne!(crate::kakao::KakaoConfig::load(&dir).map(|config| config.bot_id), Some("changed".into()));
+        assert_ne!(kakao_users(&dir, true), 0, "an unreadable store is unknown");
+        assert_ne!(kakao_off(&dir), 0, "could not read or clear bindings");
+        std::fs::remove_dir(bindings).unwrap();
+        let config = crate::kakao::KakaoConfig::path(&dir);
+        if config.is_file() { std::fs::remove_file(&config).unwrap(); }
+        std::fs::create_dir(&config).unwrap();
+        assert_ne!(kakao_off(&dir), 0, "the config could not be removed");
+        std::fs::remove_dir(config).unwrap();
+        assert_eq!(kakao_off(&dir), 0, "missing files are already gone");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn run_kakao_setup(dir: &Path, hooks: bool, host: Option<&str>, lang: Lang, answers: &[&str]) -> (i32, String, String, usize) {
+        let config = crate::hooks::HooksConfig::new(3110, PathBuf::from("c"), PathBuf::from("k"), SECRET).filter(|_| hooks);
+        let mut answers: Vec<String> = answers.iter().rev().map(|a| a.to_string()).collect();
+        let mut asked = 0;
+        let (mut said, mut complained) = (String::new(), String::new());
+        let code = kakao_setup_with(
+            dir,
+            config.as_ref(),
+            host,
+            lang,
+            &mut |_| {
+                asked += 1;
+                answers.pop()
+            },
+            &mut |line| said.push_str(&format!("{line}\n")),
+            &mut |line| complained.push_str(&format!("{line}\n")),
+        );
+        (code, said, complained, asked)
+    }
+
+    #[test]
+    fn kakao_setup_needs_the_hooks_setup_then_a_typed_yes_and_a_plain_bot_id() {
+        let dir = kakao_dir("setup");
+        // No hooks setup: it refuses before asking anything, names the command, and saves nothing.
+        let (code, _, complained, asked) = run_kakao_setup(&dir, false, None, Lang::En, &["yes", "bot-1"]);
+        assert_eq!((code, asked), (1, 0));
+        assert!(complained.contains("ragon-admin remote hooks on"), "{complained}");
+        assert!(!crate::kakao::KakaoConfig::path(&dir).exists());
+        // Anything but a typed yes leaves it off, and the warning names Kakao reading the messages.
+        for answer in ["", "y", "YES", "no"] {
+            let (code, said, _, _) = run_kakao_setup(&dir, true, Some("hooks.example.org"), Lang::En, &[answer, "bot-1"]);
+            assert_eq!(code, 1, "{answer:?}");
+            assert!(said.contains("Kakao can read and keep it") && said.contains("stays off"), "{said}");
+            assert!(!crate::kakao::KakaoConfig::path(&dir).exists());
+        }
+        // A bot id that is not one saves nothing.
+        for bad in ["", "a b", "a/b", "../x", &"x".repeat(65)] {
+            let (code, ..) = run_kakao_setup(&dir, true, Some("hooks.example.org"), Lang::En, &["yes", bad]);
+            assert_eq!(code, 1, "{bad:?}");
+            assert!(!crate::kakao::KakaoConfig::path(&dir).exists(), "{bad:?}");
+        }
+        // The good run saves a private file with the consent time, and prints the skill URL once.
+        let (code, said, _, _) = run_kakao_setup(&dir, true, Some("hooks.example.org"), Lang::En, &["yes", "bot-1"]);
+        assert_eq!(code, 0);
+        assert!(said.contains(&format!("https://hooks.example.org/kakao/{SECRET}")), "{said}");
+        assert!(said.contains("Fallback") && said.contains("Approve / Decline") && said.contains("Answer"), "the three blocks");
+        let config = crate::kakao::KakaoConfig::load(&dir).unwrap();
+        assert_eq!(config.bot_id, "bot-1");
+        assert!(config.consented > 0 && config.users.is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(crate::kakao::KakaoConfig::path(&dir)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn kakao_setup_for_another_bot_drops_the_old_bots_pairings_and_the_same_bot_keeps_them() {
+        let dir = kakao_dir("rebot");
+        run_kakao_setup(&dir, true, Some("hooks.example.org"), Lang::En, &["yes", "bot-1"]);
+        let mut config = crate::kakao::KakaoConfig::load(&dir).unwrap();
+        config.users.insert("alice".into());
+        config.save(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("kakao", "alice", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "kakao:alice".into() });
+        bindings.bind("telegram", "7", crate::bindings::Binding { username: "ada".into(), key: "sk-2".into(), chat: "telegram:7".into() });
+        bindings.save(&dir).unwrap();
+        let code = crate::kakao::issue_pairing_code(&dir).unwrap();
+        // The same bot again: everything stays.
+        run_kakao_setup(&dir, true, None, Lang::En, &["yes", "bot-1"]);
+        assert!(crate::kakao::KakaoConfig::load(&dir).unwrap().users.contains("alice"));
+        assert!(crate::bindings::Bindings::load(&dir).get("kakao", "alice").is_some());
+        // Another bot: a `botUserKey` differs between bots, so nothing carries over; Telegram's binding stays.
+        run_kakao_setup(&dir, true, None, Lang::En, &["yes", "bot-2"]);
+        assert!(crate::kakao::KakaoConfig::load(&dir).unwrap().users.is_empty());
+        let bindings = crate::bindings::Bindings::load(&dir);
+        assert!(bindings.get("kakao", "alice").is_none() && bindings.get("telegram", "7").is_some());
+        assert!(!crate::kakao::pairing_dir(&dir).join(&code).exists() || std::fs::read_dir(crate::kakao::pairing_dir(&dir)).map_or(0, Iterator::count) == 0);
+    }
+
+    #[test]
+    fn the_consent_is_said_in_each_language_and_names_the_vendor() {
+        for lang in [Lang::En, Lang::Ko, Lang::Zh] {
+            let text = kakao_warning(lang);
+            assert!(text.contains("Kakao") || text.contains("카카오"), "{text}");
+            assert!(text.contains("Signal"), "points at a private way");
+        }
+        let (_, said, _, _) = run_kakao_setup(&kakao_dir("lang"), true, None, Lang::Ko, &["no"]);
+        assert!(said.contains("카카오톡"));
+    }
+
+    #[test]
+    fn kakao_pair_issues_a_local_code_only_without_accounts_and_only_after_setup() {
+        let dir = kakao_dir("pair");
+        assert_eq!(kakao_pair(&dir, false), 1, "off: no code");
+        assert!(!crate::kakao::pairing_dir(&dir).exists());
+        crate::kakao::KakaoConfig::new("bot-1").save(&dir).unwrap();
+        assert_eq!(kakao_pair(&dir, true), 1, "with accounts the code comes from `ragon pair kakao`");
+        assert!(!crate::kakao::pairing_dir(&dir).exists());
+        assert_eq!(kakao_pair(&dir, false), 0);
+        assert!(crate::kakao::pairing_dir(&dir).is_dir());
+    }
+
+    #[test]
+    fn kakao_users_remove_and_off_cut_a_key_off_in_both_modes() {
+        let dir = kakao_dir("users");
+        assert_eq!(kakao_remove(&dir, "alice", false), 1, "off");
+        let mut config = crate::kakao::KakaoConfig::new("bot-1");
+        config.users.insert("alice".into());
+        config.save(&dir).unwrap();
+        assert_eq!(kakao_remove(&dir, "../x", false), 2);
+        assert_eq!(kakao_remove(&dir, "nobody", false), 1);
+        assert_eq!(kakao_remove(&dir, "alice", false), 0);
+        assert!(crate::kakao::KakaoConfig::load(&dir).unwrap().users.is_empty());
+        // With accounts the binding is what pairs a key: remove drops it (and its key), the file's list is not consulted.
+        config.users.insert("alice".into());
+        config.save(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("kakao", "bob", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "kakao:bob".into() });
+        bindings.save(&dir).unwrap();
+        assert_eq!(kakao_remove(&dir, "alice", true), 1, "alice has no binding");
+        assert_eq!(kakao_remove(&dir, "bob", true), 0);
+        assert!(crate::bindings::Bindings::load(&dir).is_empty());
+        assert_eq!(kakao_users(&dir, true), 0);
+        // Off deletes the setup, the codes and every kakao binding; other kinds stay.
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("kakao", "bob", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "kakao:bob".into() });
+        bindings.bind("matrix", "@a:b", crate::bindings::Binding { username: "ada".into(), key: "sk-2".into(), chat: "matrix:!r".into() });
+        bindings.save(&dir).unwrap();
+        crate::kakao::issue_pairing_code(&dir).unwrap();
+        assert_eq!(kakao_off(&dir), 0);
+        assert!(crate::kakao::KakaoConfig::load(&dir).is_none() && !crate::kakao::KakaoConfig::path(&dir).exists());
+        let bindings = crate::bindings::Bindings::load(&dir);
+        assert!(bindings.get("kakao", "bob").is_none() && bindings.get("matrix", "@a:b").is_some());
+        assert!(std::fs::read_dir(crate::kakao::pairing_dir(&dir)).map_or(0, Iterator::count) == 0, "no pending code survives");
+        assert_eq!(kakao_pair(&dir, false), 1, "off again: no new code");
+    }
+
+    #[test]
+    fn telegram_and_discord_users_remove_and_off_follow_the_bindings_with_accounts() {
+        let dir = kakao_dir("tg-dc-accounts");
+        // The legacy files are emptied by `drop_old_pairings`; the pairings live in bindings.json.
+        TelegramConfig::new("1:tok".into()).save(&dir).unwrap();
+        std::fs::write(DiscordConfig::path(&dir), r#"{"token":"discord-token-0123456789","users":{}}"#).unwrap();
+        let bind = |bindings: &mut crate::bindings::Bindings, kind: &str, id: &str| {
+            bindings.bind(kind, id, crate::bindings::Binding { username: "ada".into(), key: format!("sk-{kind}-{id}"), chat: format!("{kind}:{id}") });
+        };
+        let mut bindings = crate::bindings::Bindings::default();
+        bind(&mut bindings, "telegram", "42");
+        bind(&mut bindings, "discord", "77");
+        bind(&mut bindings, "matrix", "@a:b");
+        bindings.save(&dir).unwrap();
+        let roots: Vec<PathBuf> = Vec::new();
+        assert_eq!(paired_ids(&dir, "telegram", true, Vec::new()).unwrap(), vec!["42".to_string()]);
+        assert_eq!(paired_ids(&dir, "discord", true, Vec::new()).unwrap(), vec!["77".to_string()]);
+        assert_eq!(paired_count(&dir, "telegram", true, 0), 1);
+        assert_eq!(telegram_users(&dir, &roots, false, true), 0);
+        assert_eq!(telegram_remove(&dir, &roots, "43", false, true), 1, "not paired");
+        assert_eq!(telegram_remove(&dir, &roots, "x", false, true), 2);
+        assert_eq!(telegram_remove(&dir, &roots, "42", false, true), 0);
+        assert!(crate::bindings::Bindings::load(&dir).get("telegram", "42").is_none());
+        assert_eq!(discord_remove(&dir, "78", true), 1);
+        assert_eq!(discord_remove(&dir, "77", true), 0);
+        assert!(crate::bindings::Bindings::load(&dir).get("discord", "77").is_none());
+        // Off drops every binding of its kind and leaves the other kinds.
+        let mut bindings = crate::bindings::Bindings::load(&dir);
+        bind(&mut bindings, "telegram", "50");
+        bind(&mut bindings, "discord", "80");
+        bindings.save(&dir).unwrap();
+        assert_eq!(telegram_off(&dir, &roots, true), 0);
+        let after = crate::bindings::Bindings::load(&dir);
+        assert!(after.get("telegram", "50").is_none() && after.get("discord", "80").is_some() && after.get("matrix", "@a:b").is_some());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert_eq!(runtime.block_on(discord_off(&dir, true)), 0);
+        let after = crate::bindings::Bindings::load(&dir);
+        assert!(after.get("discord", "80").is_none() && after.get("matrix", "@a:b").is_some());
+        // Without accounts the legacy list is still what counts.
+        assert_eq!(paired_ids(&dir, "telegram", false, vec!["7".to_string()]).unwrap(), vec!["7".to_string()]);
+    }
+
+    #[test]
+    fn a_bot_id_and_a_hooks_host_are_checked() {
+        assert!(valid_bot_id("abc-DEF_1") && !valid_bot_id("") && !valid_bot_id("a.b") && !valid_bot_id("a b"));
+        assert!(valid_host("hooks.example.org") && !valid_host("localhost") && !valid_host("a..b") && !valid_host("-a.b") && !valid_host("a b.c") && !valid_host("x.y/z"));
     }
 
     /// Without accounts `ragon chat <telegram|discord> pair` issues a local code as in 0.9.7; with
@@ -840,10 +1943,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         TelegramConfig::new("t".to_string()).save(&dir).unwrap();
         DiscordConfig::new("d".to_string(), "1".to_string()).save(&dir).unwrap();
-        assert_eq!(telegram_pair(&dir, true), 1);
+        assert_eq!(telegram_pair(&dir, &[], true, false), 1);
         assert_eq!(discord_pair(&dir, true), 1);
         assert!(!dir.join("pairing").exists() && !dir.join("discord/pairing").exists());
-        assert_eq!(telegram_pair(&dir, false), 0);
+        assert_eq!(telegram_pair(&dir, &[], false, false), 0);
         assert_eq!(discord_pair(&dir, false), 0);
         assert!(dir.join("pairing").is_dir() && dir.join("discord/pairing").is_dir());
         assert!(mode_line(Some(false), false).contains("`ragon chat <telegram|discord> pair`"));
@@ -858,11 +1961,125 @@ mod tests {
         assert!(text.contains("After=ragon-web.service\n"));
     }
 
+    #[tokio::test]
+    async fn supervised_matrix_uses_the_node_for_role_settings_and_bridge_isolation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("bridge-matrix");
+        let node = tmp.path().join("web");
+        let cfg = node.join(".config/dreamference");
+        let profile = tmp.path().join("profile");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let env = Environment { home: profile.clone(), codex_home: profile.join(".ragon"), ragon: tmp.path().join("unused"), accounts: None };
+        let dir = data.display().to_string();
+        let state = tmp.path().join("state").display().to_string();
+        let program = tmp.path().join("server").display().to_string();
+        let address = std::net::Ipv4Addr::new(100, 64, 0, 9).to_string();
+        let bridge = ["serve", "--matrix-sidecar", "6168", &dir, &address].map(str::to_owned);
+        let role = cfg.join("node-advertise.json");
+        std::fs::write(&role, r#"{"primary":"remote-primary"}"#).unwrap();
+        for args in [
+            bridge.to_vec(),
+            ["serve", "--matrix-node", "bridge", "6168", &dir, &state].map(str::to_owned).to_vec(),
+            ["serve", "--matrix-node", "homeserver", "8448", &dir, &state, &program].map(str::to_owned).to_vec(),
+        ] {
+            assert!(check_primary_role(&args, &profile, &|_| None).is_err());
+            assert_eq!(run_cli(&args, env.clone()).await, 2);
+        }
+        std::fs::remove_file(role).unwrap();
+        std::fs::write(cfg.join("config.toml"), r#"ragon_airgapped = "on"
+[chat]
+approval_timeout_s = 81
+"#).unwrap();
+        let scoped = env.clone().for_command(&bridge).unwrap();
+        assert_eq!(scoped.codex_home, node.join(".ragon"));
+        assert_eq!(hub_config(&scoped).approval_timeout, Duration::from_secs(81));
+        if std::env::var_os(ragon_airgapped::ENV_VAR).is_none() {
+            assert!(user_airgapped(&scoped.user_config()));
+        }
+        assert_eq!(env.clone().for_command(&["serve".into()]).unwrap().home, profile);
+
+        // A usable KW6 configuration would keep a hooks-only normal chat alive.
+        let hooks = crate::hooks::folder(&node);
+        std::fs::create_dir_all(&hooks).unwrap();
+        let port = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap().port();
+        std::fs::write(hooks.join(crate::hooks::SETTINGS_FILE), serde_json::json!({"enabled":true, "port":port}).to_string()).unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["hooks.invalid".into()]).unwrap();
+        std::fs::write(hooks.join(crate::hooks::CERT_FILE), cert.cert.pem()).unwrap();
+        std::fs::write(hooks.join(crate::hooks::KEY_FILE), cert.signing_key.serialize_pem()).unwrap();
+        let secret = hooks.join(crate::hooks::SECRET_FILE);
+        std::fs::write(&secret, "a".repeat(43)).unwrap();
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(crate::hooks::HooksConfig::load(&node).is_some());
+        std::fs::write(MatrixConfig::path(&data), "{}").unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), run_cli(&bridge, env)).await.unwrap(), 1);
+    }
+
+    #[test]
+    fn wechat_commands_are_bridge_commands_only_for_setup_and_never_with_extra_words() {
+        let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert!(is_bridge_command(&words("wechat setup")));
+        assert!(!is_bridge_command(&words("wechat setup now")));
+        assert!(!is_bridge_command(&words("wechat off")));
+        assert!(!is_bridge_command(&words("wechat users")));
+        assert!(has_extra_words(&words("wechat off --yes")));
+        assert!(!has_extra_words(&words("wechat remove abc")));
+        assert!(has_extra_words(&words("wechat remove abc def")));
+    }
+
+    #[test]
+    fn a_node_with_only_wechat_set_up_can_start_the_bridge() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wechat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(WechatConfig::load(&dir).is_none());
+        WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec![] }.save(&dir).unwrap();
+        assert!(WechatConfig::load(&dir).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wechat_remove_and_users_follow_the_bindings_on_a_node_with_accounts() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wechat-acc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec!["u@im.wechat".into()] }.save(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("wechat", "u@im.wechat", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "wechat:u".into() });
+        bindings.save(&dir).unwrap();
+        // The poller reads the bindings on such a node, so a removal that leaves the binding removes nobody.
+        assert_eq!(wechat_remove(&dir, "u@im.wechat", true), 0);
+        assert!(crate::bindings::Bindings::load(&dir).identities("wechat").is_empty(), "the binding is gone");
+        assert_eq!(wechat_remove(&dir, "u@im.wechat", true), 1, "no longer paired");
+        assert_eq!(wechat_users(&dir, true), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_language_setting_names_one_of_the_three_languages() {
+        assert_eq!(chat_language("[chat]\nlanguage = \"ko\"\n"), Some(wechat_ilink::Lang::Ko));
+        assert_eq!(chat_language("[chat]\nlanguage = zh\n"), Some(wechat_ilink::Lang::Zh));
+        assert_eq!(chat_language("[chat]\nlanguage = \"EN\"\n"), Some(wechat_ilink::Lang::En));
+        assert_eq!(chat_language("[chat]\nlanguage = \"fr\"\n"), None);
+        assert_eq!(chat_language("language = \"ko\"\n"), None, "only the [chat] table counts");
+    }
+
     #[test]
     fn chat_settings_come_from_the_chat_table_only() {
         let text = "approval_timeout_s = 5\n[chat]\napproval_timeout_s = 120 # two minutes\n[other]\nmax_threads_listed = 3\n";
         assert_eq!(chat_setting(text, "approval_timeout_s"), Some(120));
         assert_eq!(chat_setting(text, "max_threads_listed"), None);
+    }
+
+    #[test]
+    fn kakaos_answer_bound_leaves_room_for_the_grace_and_the_final_turn() {
+        assert_eq!(kakao_answer_bound(""), Duration::from_secs(150));
+        assert_eq!(kakao_answer_bound("[chat]\nkakao_answer_seconds = 1\n"), Duration::from_secs(30));
+        assert_eq!(kakao_answer_bound("[chat]\nkakao_answer_seconds = 9999\n"), Duration::from_secs(180));
+        assert_eq!(kakao_answer_bound("[chat]\nkakao_answer_seconds = 100\n"), Duration::from_secs(100));
     }
 
     #[test]
@@ -905,9 +2122,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         TelegramConfig::new("123:abc".to_string()).save(&dir).unwrap();
         let code = store::issue_pairing_code(&dir).unwrap();
-        assert_eq!(telegram_off(&dir), 0);
+        assert_eq!(telegram_off(&dir, &[], false), 0);
         assert!(TelegramConfig::load(&dir).is_none());
         assert!(!store::take_pairing_code(&dir, &code));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn off_without_accounts_ignores_a_corrupt_bindings_file_and_with_accounts_reports_it() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-tg-off-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        TelegramConfig::new("123:abc".to_string()).save(&dir).unwrap();
+        std::fs::write(dir.join("bindings.json"), "{ not json").unwrap();
+        assert_eq!(telegram_off(&dir, &[], true), 1, "with accounts the unreadable store is reported");
+        TelegramConfig::new("123:abc".to_string()).save(&dir).unwrap();
+        assert_eq!(telegram_off(&dir, &[], false), 0, "without accounts it is irrelevant");
+        assert_eq!(telegram_off(&dir, &[], false), 0, "and a re-run still succeeds");
+        assert!(TelegramConfig::load(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn off_without_accounts_reports_a_readable_store_that_cannot_be_updated() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-tg-off-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        TelegramConfig::new("123:abc".to_string()).save(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("telegram", "42", crate::bindings::Binding { username: "ada".into(), key: "sk-t-42".into(), chat: "telegram:42".into() });
+        bindings.save(&dir).unwrap();
+        // The store reads fine but the lock cannot be taken: a directory stands where the lock file goes.
+        let _ = std::fs::remove_file(dir.join("bindings.lock"));
+        std::fs::create_dir(dir.join("bindings.lock")).unwrap();
+        assert_eq!(telegram_off(&dir, &[], false), 1, "a failed cleanup is not success");
+        assert!(crate::bindings::Bindings::load(&dir).get("telegram", "42").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -978,6 +2225,8 @@ mod tests {
             (&["serve"], "ragon chat serve"),
             (&["telegram", "setup"], "ragon chat telegram setup"),
             (&["discord", "setup"], "ragon chat discord setup"),
+            (&["telegram", "group", "allow", "-100"], "ragon chat telegram group allow -100"),
+            (&["wechat", "setup"], "ragon chat wechat setup"),
         ] {
             let args = words(cmd);
             assert_eq!(
@@ -1031,5 +2280,311 @@ mod tests {
         assert_eq!(run_cli_with_browse(&words(&["discord", "remove", "123456789012345678"]), env, &never_called).await, 1);
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[tokio::test]
+    async fn the_group_commands_run_through_the_audited_store_on_the_primary() {
+        let scratch = std::env::temp_dir().join(format!("ragon-chat-group-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let env = Environment { codex_home: scratch.join("codex-home"), home: scratch.join("home"), ragon: PathBuf::from("/nonexistent/ragon"), accounts: None };
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let run = async |v: &[&str]| run_cli(&words(v), env.clone()).await;
+        assert_eq!(run(&["telegram", "group", "allow", "-100", "Room"]).await, 0);
+        assert_eq!(run(&["telegram", "group", "members", "add", "-100", "42"]).await, 0);
+        let groups = crate::groups::Groups::load(&env.dir());
+        assert_eq!(groups.role("telegram:-100", "42", false), crate::groups::Role::Member);
+        // Hostile or malformed input is refused and changes nothing.
+        assert_eq!(run(&["telegram", "group", "allow", "bad id"]).await, 2);
+        assert_eq!(run(&["telegram", "group", "bogus"]).await, 2);
+        assert_eq!(run(&["telegram", "group", "members", "add", "-100", "a\nb"]).await, 1);
+        assert_eq!(run(&["telegram", "group", "members", "remove", "-100", "42"]).await, 0);
+        let groups = crate::groups::Groups::load(&env.dir());
+        assert_eq!(groups.role("telegram:-100", "42", false), crate::groups::Role::AnswersOnly);
+        let log = std::fs::read_to_string(env.dir().join("group-admin.log")).unwrap();
+        assert_eq!(log.lines().count(), 3);
+        // An unwritable audit log fails the command with the policy unchanged.
+        std::fs::remove_file(env.dir().join("group-admin.log")).unwrap();
+        std::fs::create_dir(env.dir().join("group-admin.log")).unwrap();
+        assert_eq!(run(&["telegram", "group", "allow", "-200"]).await, 1);
+        assert!(!crate::groups::Groups::load(&env.dir()).is_allowed("telegram:-200"));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[tokio::test]
+    async fn supervised_serve_reads_node_secret_store_and_pauses_on_node_airgap_via_run_cli_supervised() {
+        let root = std::env::temp_dir().join(format!("ragon-chat-sup-serve-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, node) = (root.join("home"), root.join("node"));
+        for dir in [
+            home.join(".ragon"),
+            home.join(".config/dreamference"),
+            node.join("secrets"),
+            node.join("bridge-telegram"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // User home explicitly says air-gap `off`; node `config.toml` says `on` and must win.
+        std::fs::write(home.join(".config/dreamference/config.toml"), "ragon_airgapped = \"off\"\n").unwrap();
+        std::fs::write(node.join("config.toml"), "ragon_airgapped = \"on\"\n").unwrap();
+
+        let env = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: root.join("ragon"),
+            accounts: Some(false),
+        };
+        let dirs = SupervisedDirs {
+            chat_dir: Some(node.join("bridge-telegram")),
+            node_dir: Some(node.clone()),
+            state_dir: Some(node.join("state")),
+        };
+
+        // Legacy JSON token without a secret-store credential must not start a supervised `serve`.
+        store::write_private(
+            &TelegramConfig::path(&node.join("bridge-telegram")),
+            r#"{"token":"111:legacy-json","consented":1,"users":[42]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_cli_supervised(&["serve".to_string()], env.clone(), dirs.clone()).await,
+            1,
+            "supervised serve must ignore legacy JSON tokens when the secret store has none"
+        );
+
+        // Once the machine secret store holds the bot token, `run_cli_supervised(["serve"])` finds it,
+        // honors `node/config.toml`'s air-gap (`on`) with zero live Bot API traffic, and stays running.
+        store::write_private(&node.join("secrets/telegram-bot-token"), "123456:node-secret\n").unwrap();
+        assert!(dirs.load_telegram_for(&env).is_some());
+        let running = tokio::spawn(async move {
+            let args = ["serve".to_string()];
+            run_cli_supervised(&args, env, dirs).await
+        });
+        let finished = tokio::time::timeout(Duration::from_millis(300), async {
+            while !running.is_finished() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        running.abort();
+        let _ = running.await;
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(finished.is_err(), "supervised `ragon chat serve` exited early instead of staying up");
+    }
+
+    #[tokio::test]
+    async fn supervised_serve_uses_node_bridge_dir_secret_roots_node_config_and_group_policy() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        use serde_json::{Value, json};
+
+        #[derive(Default)]
+        struct Standin {
+            calls: Vec<(String, String)>,
+            updates: VecDeque<Value>,
+            sent: Vec<(i64, String)>,
+        }
+
+        let root = std::env::temp_dir().join(format!("ragon-chat-sup-serve-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, node) = (root.join("home"), root.join("node"));
+        let bridge_dir = node.join("bridge-telegram");
+        for dir in [
+            home.join(".ragon/chat"),
+            home.join(".config/dreamference"),
+            node.join("secrets"),
+            bridge_dir.clone(),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // Per-user files carry decoy values that supervised `serve` must not use.
+        std::fs::write(
+            home.join(".config/dreamference/config.toml"),
+            "ragon_airgapped = \"off\"\n[chat]\napproval_timeout_s = 30\n",
+        )
+        .unwrap();
+        store::write_private(
+            &TelegramConfig::path(&home.join(".ragon/chat")),
+            r#"{"token":"000:wrong-home-token","consented":1,"users":[]}"#,
+        )
+        .unwrap();
+        // Node config starts air-gapped with distinct `[chat]` settings; `bridge-telegram` has a stale
+        // legacy JSON token alongside paired user 4242, while the real token lives in `node/secrets/`.
+        std::fs::write(
+            node.join("config.toml"),
+            "ragon_airgapped = \"on\"\n[chat]\napproval_timeout_s = 95\ntelegram_topics = false\n",
+        )
+        .unwrap();
+        store::write_private(
+            &TelegramConfig::path(&bridge_dir),
+            r#"{"token":"111:stale-json-token","consented":7,"users":[4242]}"#,
+        )
+        .unwrap();
+        store::write_private(&node.join("secrets/telegram-bot-token"), "777:node-secret-token\n").unwrap();
+
+        let env = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: root.join("ragon"),
+            accounts: Some(false),
+        };
+        let dirs = SupervisedDirs {
+            chat_dir: Some(bridge_dir.clone()),
+            node_dir: Some(node.clone()),
+            state_dir: Some(node.join("state")),
+        };
+
+        // Group commands write to `node/bridge-telegram`, matching what `serve_with_dirs` loads.
+        assert_eq!(
+            run_cli_supervised(
+                &["telegram", "group", "allow", "-500", "Ops"].map(str::to_string),
+                env.clone(),
+                dirs.clone(),
+            )
+            .await,
+            0
+        );
+        assert!(crate::groups::Groups::load(&bridge_dir).is_allowed("telegram:-500"));
+        assert!(!crate::groups::Groups::load(&env.dir()).is_allowed("telegram:-500"));
+        assert_eq!(
+            hub_config_in(&dirs.user_config_for(&env), &dirs.dir_for(&env)).approval_timeout,
+            Duration::from_secs(95)
+        );
+
+        let state = Arc::new(Mutex::new(Standin::default()));
+        let state_srv = state.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_root = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let bot_srv = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/{bot}/{method}",
+                axum::routing::post(
+                    move |axum::extract::Path((bot, method)): axum::extract::Path<(String, String)>,
+                          axum::Json(body): axum::Json<Value>| {
+                        let st = state_srv.clone();
+                        async move {
+                            st.lock().unwrap().calls.push((bot, method.clone()));
+                            match method.as_str() {
+                                "getMe" => axum::Json(json!({
+                                    "ok": true,
+                                    "result": { "id": 9, "is_bot": true, "username": "node_serve_bot" }
+                                })),
+                                "getUpdates" => {
+                                    let next = st.lock().unwrap().updates.pop_front();
+                                    if let Some(upd) = next {
+                                        axum::Json(json!({ "ok": true, "result": [upd] }))
+                                    } else {
+                                        tokio::time::sleep(Duration::from_millis(50)).await;
+                                        axum::Json(json!({ "ok": true, "result": [] }))
+                                    }
+                                }
+                                "sendMessage" => {
+                                    let cid = body["chat_id"].as_i64().unwrap_or_default();
+                                    let text = body["text"].as_str().unwrap_or_default().to_string();
+                                    st.lock().unwrap().sent.push((cid, text));
+                                    axum::Json(json!({ "ok": true, "result": { "message_id": 1 } }))
+                                }
+                                _ => axum::Json(json!({ "ok": true, "result": true })),
+                            }
+                        }
+                    },
+                ),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let env_run = env.clone();
+        let dirs_run = dirs.clone();
+        let root_url = api_root.clone();
+        let serve_task = tokio::spawn(async move {
+            serve_with_dirs(&env_run, &dirs_run, None, &root_url).await
+        });
+
+        // 1. Node `config.toml` has `ragon_airgapped = "on"` (despite user `off`): zero Bot API calls.
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        assert!(!serve_task.is_finished(), "serve exited prematurely");
+        assert!(
+            state.lock().unwrap().calls.is_empty(),
+            "node config.toml air-gap must block Bot API calls even when user config is off"
+        );
+
+        // 2. Lift node air-gap and push `/help` from paired user 4242 (stored in `node/bridge-telegram`).
+        state.lock().unwrap().updates.push_back(json!({
+            "update_id": 1,
+            "message": {
+                "message_id": 1,
+                "chat": { "id": 4242, "type": "private" },
+                "from": { "id": 4242 },
+                "text": "/help",
+            }
+        }));
+        std::fs::write(
+            node.join("config.toml"),
+            "ragon_airgapped = \"off\"\n[chat]\napproval_timeout_s = 95\ntelegram_topics = false\n",
+        )
+        .unwrap();
+
+        let mut got_help = false;
+        for _ in 0..80 {
+            {
+                let st = state.lock().unwrap();
+                if !st.calls.is_empty() {
+                    assert!(
+                        st.calls.iter().all(|(bot, _)| bot == "bot777:node-secret-token"),
+                        "serve must use node secret-store token, got {:?}",
+                        st.calls
+                    );
+                }
+                got_help = st.sent.iter().any(|(cid, text)| *cid == 4242 && text.contains("/new"));
+            }
+            if got_help {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(got_help, "expected Hub reply to paired user 4242 from node/bridge-telegram");
+
+        serve_task.abort();
+        let _ = serve_task.await;
+        bot_srv.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_hooks_host_is_read_from_name_or_host_and_only_if_it_is_a_dns_name() {
+        let home = std::env::temp_dir().join(format!("ragon-chat-hooks-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(hooks_host(&home), None, "no file, no host");
+        let folder = crate::hooks::folder(&home);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(crate::hooks::SETTINGS_FILE);
+        let host = |json: &str| {
+            std::fs::write(&file, json).unwrap();
+            hooks_host(&home)
+        };
+        assert_eq!(host(r#"{"host":"bot.example.com"}"#), Some("bot.example.com".to_string()));
+        assert_eq!(host(r#"{"name":"a.example.org","host":"b.example.org"}"#), Some("a.example.org".to_string()), "name wins over host");
+        assert_eq!(host(r#"{"name":5,"host":"b.example.org"}"#), None, "a name that is no string does not fall back");
+        assert_eq!(host(r#"{"host":"localhost"}"#), None, "a bare label is no DNS name");
+        assert_eq!(host(r#"{"host":"-bad.example.com"}"#), None);
+        assert_eq!(host(r#"{"host":"1.2.3.4:80"}"#), None);
+        assert_eq!(host("not json"), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn matrix_node_home_is_the_web_dir_beside_the_node_data_and_none_for_other_commands() {
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(matrix_node_home(&words(&["telegram", "users"])), Ok(None));
+        assert_eq!(
+            matrix_node_home(&words(&["serve", "--matrix-node", "bridge", "8008", "/srv/node/matrix", "/srv/state"])),
+            Ok(Some(PathBuf::from("/srv/node/web")))
+        );
+        assert_eq!(
+            matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "/srv/node/matrix", "100.64.0.1"])),
+            Ok(Some(PathBuf::from("/srv/node/web")))
+        );
+        assert!(matrix_node_home(&words(&["serve", "--matrix-node", "bridge", "0", "/a/b", "/c"])).is_err());
+        assert!(matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "rel", "100.64.0.1"])).is_err());
+        assert!(matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "/", "100.64.0.1"])).is_err(), "a root data dir has no parent");
     }
 }

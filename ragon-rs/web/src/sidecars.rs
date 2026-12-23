@@ -104,7 +104,7 @@ pub fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
+        .and_then(|code| crate::ascii_uint::<u16>(code))
         .ok_or("no status line")?;
     let chunked = head.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
@@ -118,7 +118,7 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
     loop {
         let end = body.windows(2).position(|window| window == b"\r\n").ok_or("bad chunk")?;
         let size_text = String::from_utf8_lossy(&body[..end]);
-        let size = usize::from_str_radix(size_text.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| "bad chunk size")?;
+        let size = crate::ascii_hex_u64(size_text.split(';').next().unwrap_or_default().trim()).and_then(|size| usize::try_from(size).ok()).ok_or("bad chunk size")?;
         body = &body[end + 2..];
         if size == 0 {
             return Ok(out);
@@ -462,5 +462,20 @@ mod tests {
         }
         assert_eq!(fields["items"][0]["settings"]["connectedAccounts"], 2);
         assert_eq!(fields["items"][1]["settings"]["model"], SPEECH_MODEL);
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_response_with_a_signed_status_or_chunk_size_is_refused() {
+        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx").unwrap().0, 200);
+        assert!(parse_response(b"HTTP/1.1 +200 OK\r\nContent-Length: 1\r\n\r\nx").is_err());
+        assert!(parse_response("HTTP/1.1 \u{662}00 OK\r\nContent-Length: 1\r\n\r\nx".as_bytes()).is_err());
+        assert_eq!(dechunk(b"1\r\nx\r\n0\r\n\r\n").unwrap(), b"x");
+        assert!(dechunk(b"+1\r\nx\r\n0\r\n\r\n").is_err());
+        assert!(dechunk("\u{661}\r\nx\r\n0\r\n\r\n".as_bytes()).is_err());
     }
 }

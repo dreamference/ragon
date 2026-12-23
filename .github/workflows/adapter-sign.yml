@@ -59,7 +59,7 @@ jobs:
         # The adapter modules the script reuses import only the standard library, so the package
         # itself (and its machine-learning dependencies) is not installed; ruff formats the
         # catalogue the pull request changes, at the version the quality ratchet pins.
-        run: pip install "huggingface_hub==1.33.0" "ruff==0.16.10"
+        run: pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/adapter-sign.txt
       - name: Find the manifests
         id: find
         env:

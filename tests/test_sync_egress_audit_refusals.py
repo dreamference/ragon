@@ -44,7 +44,7 @@ def test_a_hub_that_cannot_start_is_a_failed_trace_and_its_result_says_so(
     out = capsys.readouterr().out
     assert f"Sync egress audit: {TRACE_FAILED}" in out and "web serve:" in out
     (result_file,) = list((tmp_path / "codex-home" / "audit").glob("*-sync.json"))
-    result = json.loads(result_file.read_text())
+    result = json.loads(result_file.read_text(encoding="utf-8"))
     assert result["verdict"] == TRACE_FAILED and result["problems"]
     assert result["ragon"] == ragon and result["ragon_sha256"] is None
     assert result["destinations"] == {}

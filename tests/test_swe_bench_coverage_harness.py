@@ -31,7 +31,7 @@ def test_install_reports_a_failed_pip_install(monkeypatch, capsys):
     monkeypatch.setattr(SweBenchHarness, "installed_version", classmethod(lambda cls: None))
     python = module.Path(SweBenchHarness.tool("python"))
     python.parent.mkdir(parents=True, exist_ok=True)
-    python.write_text("")
+    python.write_text("", encoding="utf-8")
     monkeypatch.setattr(
         SweBenchHarness, "execute", classmethod(lambda cls, cmd, **kw: done(1, err="boom"))
     )
@@ -43,8 +43,8 @@ def test_swe_bench_harness_install_skips_a_current_venv_and_confirms_a_fresh_ins
     wanted = module.swe_bench_settings.HARNESS_VERSION
     python = module.Path(SweBenchHarness.tool("python"))
     python.parent.mkdir(parents=True, exist_ok=True)
-    python.write_text("")
-    module.Path(SweBenchHarness.tool("patchelf")).write_text("")
+    python.write_text("", encoding="utf-8")
+    module.Path(SweBenchHarness.tool("patchelf")).write_text("", encoding="utf-8")
     seen = []
     versions = iter([wanted, None, wanted])
     monkeypatch.setattr(
@@ -69,7 +69,7 @@ def test_a_nonzero_harness_exit_is_reported_and_returned_as_false(monkeypatch, t
     )
     assert ok is False
     assert "swebench eval exited 3" in capsys.readouterr().out
-    assert (tmp_path / "w" / "harness-r-1.log").read_text() == "outerr"
+    assert (tmp_path / "w" / "harness-r-1.log").read_text(encoding="utf-8") == "outerr"
 
 
 def test_missing_snapshot_gives_no_rows_and_no_metadata():

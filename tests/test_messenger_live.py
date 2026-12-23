@@ -7,11 +7,13 @@ judgements on TDLib and signal-cli shapes, the rollout reader, the reports and t
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 from pathlib import Path
 
 import pytest
+from conftest import write_python_standin
 
 ROOT = Path(__file__).resolve().parent.parent
 SUITE = ROOT / "scripts" / "messenger_live"
@@ -515,7 +517,7 @@ def _rollout(path: Path, first: str, calls: list[str], aborted: bool) -> None:
     if aborted:
         records.append({"type": "event_msg", "payload": {"type": "turn_aborted"}})
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
 
 
 def test_only_the_tests_own_threads_are_read(tmp_path):
@@ -536,7 +538,7 @@ def test_only_the_tests_own_threads_are_read(tmp_path):
     assert found[0].commands == ["ragon-search --read 'linux'"] and found[0].aborted == 1
     assert (
         sessions.read_session(
-            (tmp_path / "2015/10/27/rollout-b.jsonl").read_text().splitlines(),
+            (tmp_path / "2015/10/27/rollout-b.jsonl").read_text(encoding="utf-8").splitlines(),
             "[ragon test]",
             Path(),
         )
@@ -558,23 +560,25 @@ def test_a_model_finding_never_alerts_but_a_bridge_failure_does(tmp_path):
     )
     assert run.exit_code() == 1
     json_path, md_path = report.write(run, tmp_path)
-    markdown = md_path.read_text()
+    markdown = md_path.read_text(encoding="utf-8")
     assert (
         "FAIL" in markdown
         and "owner re-link needed" in markdown
         and "no Heard: \\| line" in markdown
     )
-    assert json.loads(json_path.read_text())["exit_code"] == 1
+    assert json.loads(json_path.read_text(encoding="utf-8"))["exit_code"] == 1
     assert (tmp_path / "latest.md").resolve() == md_path.resolve()
     with pytest.raises(ValueError):
         report.Result("telegram", "x", "loud", "pass")
 
 
 def test_the_nightly_units_run_the_checkout_at_six_utc():
+    from pathlib import PurePosixPath
+
     sys.path.insert(0, str(SUITE))
     import run as runner
 
-    units = runner.unit_files(Path("/srv/checkout/scripts/messenger_live/run.sh"))
+    units = runner.unit_files(PurePosixPath("/srv/checkout/scripts/messenger_live/run.sh"))
     assert (
         "ExecStart=/srv/checkout/scripts/messenger_live/run.sh --notify"
         in units["ragon-messenger-live.service"]
@@ -587,21 +591,30 @@ def test_the_nightly_units_run_the_checkout_at_six_utc():
     assert "OnCalendar=*:0/15" in units["ragon-messenger-live-after-merge.timer"]
 
 
-def test_the_unlinked_signal_device_is_a_known_failure():
+def test_an_unlinked_signal_device_blocks_the_gate_instead_of_passing(tmp_path):
+    """run_all with no bridge device: nothing ran, so exit 3 (the owner must re-link), never 0."""
+
+    class _NoDevice:
+        def find_bridge(self):
+            return None
+
     run = report.Run(started=0)
-    row = run.add(
-        report.Result(
-            "signal",
-            "bridge device found",
-            "bridge",
-            "fail",
-            1.0,
-            0.5,
-            "no linked device named Ragon on the account",
-        )
-    )
-    assert row.severity == "known" and "ragon signal setup" in row.detail
-    assert run.exit_code() == 0 and not run.alerts() and run.known() == [row]
+    from mlive import signal_suite
+
+    signal_suite.SignalSuite(_NoDevice(), tmp_path, tmp_path, run, False).run_all()
+    assert run.exit_code() == 3 and "signal" in run.blocked
+    assert [r.check for r in run.results] == ["bridge device found"]
+    assert report.KNOWN_FAILING == {}
+
+
+def test_a_run_that_only_needs_the_owner_keeps_the_release_marker(tmp_path, monkeypatch):
+    from mlive import gate
+
+    monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
+    md = tmp_path / "r.md"
+    assert gate.update_marker(1, md, ["telegram: /new"], {}) == "set"
+    assert gate.update_marker(3, md, [], {}) == "kept" and gate.marker_path().exists()
+    assert gate.update_marker(0, md, [], {}) == "cleared"
 
 
 def test_a_known_failure_is_reported_but_never_alerts(tmp_path, monkeypatch):
@@ -628,9 +641,9 @@ def test_the_release_marker_is_set_by_a_bridge_failure_and_cleared_by_a_green_ru
     md = tmp_path / "r.md"
     assert gate.update_marker(3, md, [], {}) == "kept" and not gate.marker_path().exists()
     assert gate.update_marker(1, md, ["signal: /new"], {"build-key": "k"}) == "set"
-    text = gate.marker_path().read_text()
+    text = gate.marker_path().read_text(encoding="utf-8")
     assert f"report: {md}" in text and "signal: /new" in text and "build-key: k" in text
-    assert gate.update_marker(3, md, [], {}) == "cleared" and not gate.marker_path().exists()
+    assert gate.update_marker(0, md, [], {}) == "cleared" and not gate.marker_path().exists()
     assert gate.update_marker(1, md, ["signal: /new"], {}) == "set"
     assert gate.update_marker(0, md, [], {}) == "cleared" and not gate.marker_path().exists()
 
@@ -730,8 +743,16 @@ def test_a_failure_on_one_sample_is_retried_once_and_a_second_one_counts():
     assert len(calls) == 1
 
 
+def _load_suite_run():
+    spec = importlib.util.spec_from_file_location("messenger_live_run", SUITE / "run.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_the_run_tests_the_release_in_its_own_prefix_and_names_it(tmp_path, monkeypatch):
-    import run as live_run
+    live_run = _load_suite_run()
     from mlive import gate, release
 
     monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
@@ -747,7 +768,7 @@ def test_the_run_tests_the_release_in_its_own_prefix_and_names_it(tmp_path, monk
 
     # after a merge the installed build is judged, once
     (tmp_path / "state").mkdir()
-    (tmp_path / "state" / release.USE_INSTALLED).write_text("x")
+    (tmp_path / "state" / release.USE_INSTALLED).write_text("x", encoding="utf-8")
     monkeypatch.setattr(bridge, "RAGON", tmp_path / "none")
     assert live_run.tested_build(tmp_path)["source"].startswith("installed")
     assert not (tmp_path / "state" / release.USE_INSTALLED).exists()
@@ -760,7 +781,7 @@ def test_the_run_tests_the_release_in_its_own_prefix_and_names_it(tmp_path, monk
 
 
 def test_a_given_build_is_tested_and_leaves_the_release_marker_alone(tmp_path, monkeypatch):
-    import run as live_run
+    live_run = _load_suite_run()
     from mlive import gate, paths
 
     monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
@@ -778,42 +799,57 @@ def test_a_given_build_is_tested_and_leaves_the_release_marker_alone(tmp_path, m
 
 
 def fake_ragon(tmp_path, body):
-    script = tmp_path / "ragon"
-    script.write_text("#!/bin/sh\n" + body)
-    script.chmod(0o755)
-    return script
+    return write_python_standin(tmp_path, "ragon", body)
 
 
 def test_a_bound_identity_is_found_in_bindings_json(tmp_path):
     (tmp_path / "chat").mkdir()
     assert not pairing.is_bound(tmp_path, "telegram", 7)
     (tmp_path / "chat" / "bindings.json").write_text(
-        json.dumps({"bindings": {"telegram:7": {"username": "u", "key": "k", "chat": 1}}})
+        json.dumps({"bindings": {"telegram:7": {"username": "u", "key": "k", "chat": 1}}}),
+        encoding="utf-8",
     )
     assert pairing.is_bound(tmp_path, "telegram", 7)
     assert not pairing.is_bound(tmp_path, "telegram", 8)
 
 
 def test_the_login_file_must_be_private_and_hold_two_lines(tmp_path):
+    from dreamference.node.service_key import set_windows_acl
+
     path = tmp_path / "login"
-    path.write_text("user\npass\n")
+    path.write_text("user\npass\n", encoding="utf-8")
     path.chmod(0o644)
+    set_windows_acl(path, private=False)
     assert pairing.credentials(path) is None
     path.chmod(0o600)
+    set_windows_acl(path, private=True)
     assert pairing.credentials(path) == ("user", "pass")
-    path.write_text("user\n")
+    path.write_text("user\n", encoding="utf-8")
     assert pairing.credentials(path) is None
 
 
 def test_an_unpaired_sender_signs_in_asks_for_a_code_sends_it_and_waits(tmp_path, monkeypatch):
+    from dreamference.node.service_key import set_windows_acl
+
     ragon = fake_ragon(
         tmp_path,
-        'case "$1" in login) [ "$2" = status ] && { echo "Not signed in"; exit 1; }; cat >/dev/null;'
-        ' exit 0;; pair) echo "Pairing code for $2: AB12CD"; exit 0;; esac\n',
+        "import sys\n"
+        "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+        "sub = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+        "if cmd == 'login':\n"
+        "    if sub == 'status':\n"
+        "        print('Not signed in')\n"
+        "        raise SystemExit(1)\n"
+        "    sys.stdin.buffer.read()\n"
+        "    raise SystemExit(0)\n"
+        "if cmd == 'pair':\n"
+        "    print(f'Pairing code for {sub}: AB12CD')\n"
+        "    raise SystemExit(0)\n",
     )
     login = tmp_path / "login"
-    login.write_text("tester\nsecret\n")
+    login.write_text("tester\nsecret\n", encoding="utf-8")
     login.chmod(0o600)
+    set_windows_acl(login, private=True)
     sent: list[str] = []
     monkeypatch.setattr(pairing, "login_file", lambda: login)
     pairing.pair(
@@ -823,7 +859,7 @@ def test_an_unpaired_sender_signs_in_asks_for_a_code_sends_it_and_waits(tmp_path
 
 
 def test_pairing_without_a_service_key_or_a_login_names_the_owner_step(tmp_path, monkeypatch):
-    ragon = fake_ragon(tmp_path, 'echo "Not signed in"; exit 1\n')
+    ragon = fake_ragon(tmp_path, "print('Not signed in')\nraise SystemExit(1)\n")
     with pytest.raises(pairing.Unpairable, match="service key"):
         pairing.pair(ragon, {}, "telegram", lambda code: None, lambda seconds: True)
     monkeypatch.setattr(pairing, "login_file", lambda: tmp_path / "missing")
@@ -835,7 +871,14 @@ def test_pairing_without_a_service_key_or_a_login_names_the_owner_step(tmp_path,
 
 def test_a_bot_that_never_confirms_is_an_unpairable_sender(tmp_path):
     ragon = fake_ragon(
-        tmp_path, 'case "$1" in login) exit 0;; pair) echo "Pairing code for $2: ZZ99ZZ";; esac\n'
+        tmp_path,
+        "import sys\n"
+        "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+        "sub = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+        "if cmd == 'login':\n"
+        "    raise SystemExit(0)\n"
+        "if cmd == 'pair':\n"
+        "    print(f'Pairing code for {sub}: ZZ99ZZ')\n",
     )
     with pytest.raises(pairing.Unpairable, match="did not answer"):
         pairing.pair(
@@ -853,7 +896,7 @@ def test_scratch_env_strips_api_keys_and_bridge_env_isolates_service_key(tmp_pat
     monkeypatch.setattr(bridge, "cache_dir", lambda: tmp_path / "cache")
     cfg = tmp_path / "cfg"
     cfg.mkdir()
-    (cfg / "telegram-test-bot-token").write_text("123:testtoken\n")
+    (cfg / "telegram-test-bot-token").write_text("123:testtoken\n", encoding="utf-8")
     monkeypatch.setattr(bridge, "config_dir", lambda: cfg)
     monkeypatch.setattr(pairing, "service_key", lambda: "sk-ragon-node-service")
 
@@ -872,7 +915,9 @@ def test_scratch_env_strips_api_keys_and_bridge_env_isolates_service_key(tmp_pat
 
     def record_spawn(args, tag, env=None):
         spawned.append((tag, env))
-        scratch.log.write_text("18:00:00 bridge: ragon chat: Telegram: answering as @test_bot\n")
+        scratch.log.write_text(
+            "18:00:00 bridge: ragon chat: Telegram: answering as @test_bot\n", encoding="utf-8"
+        )
         return DummyProc()
 
     monkeypatch.setattr(bridge, "bridges_with_token", lambda token, own_home: [])
@@ -890,33 +935,43 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
     # Reproduces the real `ragon` CLI behaviour: with RAGON_API_KEY in the environment,
     # `ragon login status` exits 0 ("Using API key as ragon-node-...") even without auth.json,
     # and `ragon pair telegram` would bind to the service account instead of the test user.
+    from dreamference.node.service_key import set_windows_acl
+
     ragon = fake_ragon(
         tmp_path,
-        'if [ -n "${RAGON_API_KEY:-}" ]; then\n'
-        '  case "$1" in\n'
-        '    login) [ "$2" = status ] && { echo "Using API key as ragon-node-deadbeef"; exit 0; };;\n'
-        '    pair) echo "Pairing code for $2: BADKEY"; exit 0;;\n'
-        "  esac\n"
-        "fi\n"
-        'auth="${CODEX_HOME}/auth.json"\n'
-        'case "$1" in\n'
-        "  login)\n"
-        '    if [ "$2" = status ]; then\n'
-        '      [ -f "$auth" ] && { echo "Signed in as tester (user) at node"; exit 0; }\n'
-        '      echo "Not signed in. Run ragon login."; exit 1\n'
-        "    fi\n"
-        "    cat >/dev/null\n"
-        '    mkdir -p "$CODEX_HOME"\n'
-        '    printf \'{"version":2,"active":"p1","entries":'
-        '{"p1":{"tokens":{"account_id":"u-tester"}}}}\\n\' > "$auth"\n'
-        "    exit 0\n"
-        "    ;;\n"
-        '  pair) echo "Pairing code for $2: USR123"; exit 0;;\n'
-        "esac\n",
+        "import os, pathlib, sys\n"
+        "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+        "sub = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+        "if os.environ.get('RAGON_API_KEY'):\n"
+        "    if cmd == 'login' and sub == 'status':\n"
+        "        print('Using API key as ragon-node-deadbeef')\n"
+        "        raise SystemExit(0)\n"
+        "    if cmd == 'pair':\n"
+        "        print(f'Pairing code for {sub}: BADKEY')\n"
+        "        raise SystemExit(0)\n"
+        "codex_home = pathlib.Path(os.environ['CODEX_HOME'])\n"
+        "auth = codex_home / 'auth.json'\n"
+        "if cmd == 'login':\n"
+        "    if sub == 'status':\n"
+        "        if auth.is_file():\n"
+        "            print('Signed in as tester (user) at node')\n"
+        "            raise SystemExit(0)\n"
+        "        print('Not signed in. Run ragon login.')\n"
+        "        raise SystemExit(1)\n"
+        "    sys.stdin.buffer.read()\n"
+        "    codex_home.mkdir(parents=True, exist_ok=True)\n"
+        '    payload = \'{"version":2,"active":"p1","entries":'
+        '{"p1":{"tokens":{"account_id":"u-tester"}}}}\\n\'\n'
+        '    auth.write_text(payload, encoding="utf-8")\n'
+        "    raise SystemExit(0)\n"
+        "if cmd == 'pair':\n"
+        "    print(f'Pairing code for {sub}: USR123')\n"
+        "    raise SystemExit(0)\n",
     )
     login = tmp_path / "login"
-    login.write_text("tester\nsecret\n")
+    login.write_text("tester\nsecret\n", encoding="utf-8")
     login.chmod(0o600)
+    set_windows_acl(login, private=True)
     monkeypatch.setattr(pairing, "login_file", lambda: login)
 
     codex_home = tmp_path / "scratch" / ".ragon"
@@ -934,7 +989,8 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
                     }
                 }
             }
-        )
+        ),
+        encoding="utf-8",
     )
     assert pairing.is_bound(codex_home, "telegram", 42)
     assert not pairing.is_bound(codex_home, "telegram", 42, "tester")
@@ -962,7 +1018,8 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
                     }
                 }
             }
-        )
+        ),
+        encoding="utf-8",
     )
     assert (
         pairing.prepare_home(ragon, codex_home, env, "telegram", 42, has_service_key=True)

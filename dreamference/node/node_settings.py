@@ -205,6 +205,21 @@ class NodeSettings:
         return cls.short_id(pinned)
 
     @classmethod
+    def web_elsewhere_line(cls) -> str | None:
+        """On a secondary, the one line saying where the web UI is; None on a primary or single node.
+
+        Only the primary serves the web UI (owner 2026-12-20, specs/DREAMFERENCE_RAGON_ASK.md
+        §4.6): a secondary's `ragon web` sends every browser to the primary's page and serves
+        nothing else. The name comes from a browse of at most 2 s, else the short id.
+        """
+        if cls.role() != ROLE_SECONDARY:
+            return None
+        return (
+            f"This node is not the primary: Ragon's web UI is on the primary node, "
+            f"{cls.primary_name()}; this node only sends browsers there."
+        )
+
+    @classmethod
     def set_self_primary(cls) -> None:
         """Makes this node the primary: `auth=primary` is advertised, no other id is pinned."""
         cls._write({"auth": AUTH_PRIMARY, "primary": None})

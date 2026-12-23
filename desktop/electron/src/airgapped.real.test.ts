@@ -1,0 +1,52 @@
+// Row 106 of the fake-tests audit: the air-gap gate against the REAL `ragon airgapped --json`, in a
+// scratch repository whose `dreamference.toml` says `ragon_airgapped = "on"` while the user-level
+// configuration says nothing (off). `airgapped.test.ts` injects the answers; this one proves the
+// folder the refusal runs the launcher in (`cwd`) really reaches it: drop `cwd` from the `execFile`
+// in `airgapped.ts` and the repository's `on` is never seen.
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { airgapped, airgappedLevel, airgappedOn } from "./airgapped";
+import { realRagon, realVersion, withCleanHome } from "./real-ragon";
+
+const ragon = realRagon();
+
+function repo(home: string, name: string, toml: string | null): string {
+  const dir = path.join(home, name);
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q", dir], { stdio: "ignore" });
+  if (toml !== null) fs.writeFileSync(path.join(dir, "dreamference.toml"), toml);
+  return dir;
+}
+
+describe.skipIf(!ragon)("the air-gap gate against the real ragon airgapped", () => {
+  it("sees a repository's `ragon_airgapped = \"on\"` through the thread's folder, with the user-level level off", async () => {
+    await withCleanHome(async (home) => {
+      const launcher = ragon as string;
+      expect(realVersion(launcher)).toMatch(/^ragon \d/);
+      const sealed = repo(home, "sealed", 'ragon_airgapped = "on"\n');
+      const open = repo(home, "open", null);
+      // Here (a scratch HOME, no repository): off, from the real reader.
+      expect(await airgapped(launcher, null)).toMatchObject({ level: "off" });
+      // The repository's own level binds only when the run is made in its folder.
+      expect(await airgappedOn(launcher, null, sealed)).toBe(true);
+      expect(await airgappedLevel(launcher, null, sealed)).toMatchObject({ level: "on", source: expect.stringContaining("dreamference.toml") });
+      expect(await airgappedOn(launcher, null, open)).toBe(false);
+      // A thread id is passed through to the real command (an unknown thread is not an error).
+      expect(await airgappedOn(launcher, "t-1", sealed)).toBe(true);
+      expect(await airgappedOn(launcher, "t-1", open)).toBe(false);
+      // A broken repository file counts as on (the reader fails closed), as the gate must show it.
+      const broken = repo(home, "broken", "ragon_airgapped = [\n");
+      expect(await airgappedOn(launcher, null, broken)).toBe(true);
+    });
+  });
+
+  it("fails closed for a launcher that is not there", async () => {
+    expect(await airgappedOn(path.join(os.tmpdir(), "no-such-ragon-here"), null, null)).toBe(true);
+  });
+});

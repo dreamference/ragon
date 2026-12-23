@@ -54,8 +54,10 @@ def test_every_ragon_admin_command_starts_with_local_traffic_exempt(monkeypatch)
     from dreamference.cli import dreamference_cli_controller as controller
     from dreamference.vllm_server import SandboxPrerequisite
 
+    monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.setenv("NO_PROXY", "corp.example")
-    monkeypatch.setenv("no_proxy", "")
+    if os.name != "nt":
+        monkeypatch.setenv("no_proxy", "")
     monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", "http://10.4.5.6:8000")
     monkeypatch.setattr(SandboxPrerequisite, "gate", classmethod(lambda cls, *a: True))
     monkeypatch.setattr(controller, "run_mcp_server", lambda: None)

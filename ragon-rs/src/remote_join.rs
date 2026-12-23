@@ -1,7 +1,7 @@
 //! `ragon node remote join --code <8 digits>`: enrolling this machine in its node's overlay, on the
 //! node's LAN (specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §4.1).
 //!
-//! The node prints a code with `ragon-admin remote code` and waits. This command finds the node by a
+//! The node prints a code with `ragon node remote code` and waits. This command finds the node by a
 //! browse (off the LAN nothing answers, and it stops there), proves it knows the code without
 //! sending it, checks the node's proof over the bundle it gets back, and then, saying each step
 //! before it runs:
@@ -23,6 +23,13 @@
 //!
 //! HMAC-SHA256 keyed with the code's eight ASCII digits, lowercase hex.
 
+#[path = "remote_ca_entry.rs"]
+mod ca_entry;
+#[path = "remote_enrol.rs"]
+mod enrol_server;
+#[path = "remote_primary.rs"]
+mod primary;
+
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
@@ -37,6 +44,9 @@ use crate::node::Advert;
 use crate::node::Browser;
 use crate::node::MdnsBrowser;
 use crate::node::Node;
+
+#[path = "remote_node_peer.rs"]
+pub mod primary_peer;
 
 /// Where the node listens while a code is valid.
 pub const ENROL_PORT: u16 = 3190;
@@ -55,10 +65,26 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
     ("windows", "arm64", "3c7af395289b3027168727d32e0d585f65477ba77cd5a6051bef9b50569f202c"),
 ];
 
+/// wintun, the tunnel driver NetBird's Windows client loads from its own folder (or System32).
+/// NetBird's Windows archive holds only `netbird.exe`; its MSI adds wintun 0.14.1, so a join
+/// fetches the same release from wintun.net, checks it and puts the DLL beside the client.
+pub const WINTUN_URL: &str = "https://www.wintun.net/builds/wintun-0.14.1.zip";
+pub const WINTUN_SHA256: &str = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51";
+
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
+       ragon node remote watch --listen <loopback-address:port>\n\
        ragon node remote join --bundle-file <file>\n\
+       ragon node remote reset-pin [--node <id>]   (forget a node's pins and remove its CA entry from the system store)\n\
+       ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--narrow-ca] [--yes]   (Windows: an administrator terminal)\n\
+       ragon node remote code | peers | status | revoke <peer>\n\
+       ragon node remote remove [--purge] [--yes]   (--purge: the control plane, the CA and every enrolment too)\n\
+       ragon node remote tunnel\n\
+    Windows node on this LAN: ragon node remote code\n\
+    Linux node managed with ragon-admin:\n\
     On the node, on the same LAN: ragon-admin remote code\n\
-       ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store)";
+       ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store; Windows and macOS: in your own store)
+       ragon node remote attach-check <wss://host:port/>   (can this client attach: pinned CA, then the session dial)
+       ragon node remote place [<node> | --auto | --clear]   (where your next remote session goes; choose its node)";
 
 /// What the node sends: everything a client needs to join, and nothing that is an address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -189,17 +215,41 @@ fn constraint_entry_is_a_domain(entry: &str) -> bool {
 /// Checks the bundle's CA before it goes in the system trust store, where it could vouch for any
 /// site: it must be one CA that signs no other CA (`basicConstraints` critical, `CA:TRUE,
 /// pathlen:0`), with critical `nameConstraints` that permit only DNS domains, none excluded, one of
-/// them the management host or a domain above it. The certificate's DER is read here, with no
+/// them the management host, and every one exactly the management host or the relay host (spec §4.1,
+/// row R17 M1: no overlay domain, no parent domain). The certificate's DER is read here, with no
 /// `openssl`, so the check runs everywhere `join` does; the node makes its CA this way in
 /// `dreamference/remote/remote_certificate_authority.py`.
-pub fn constrained_ca(pem: &str, management_host: &str) -> Result<(), String> {
+pub fn constrained_ca(pem: &str, management_host: &str, relay_host: Option<&str>) -> Result<(), String> {
     let entries = ca_permitted_names(pem)?;
-    let host = management_host.to_ascii_lowercase();
-    let host = host.trim_end_matches('.');
-    if !entries.iter().any(|entry| host == entry.trim_start_matches('.') || host.ends_with(&format!(".{}", entry.trim_start_matches('.')))) {
-        return Err(format!("the CA in the bundle is not constrained to {host} (it permits {})", entries.join(", ")));
+    let clean = |host: &str| host.to_ascii_lowercase().trim_end_matches('.').to_string();
+    let management = clean(management_host);
+    let relay = relay_host.map(clean);
+    let wide = || {
+        let relay = relay.as_deref().filter(|relay| *relay != management).map(|relay| format!(" and the relay host {relay}")).unwrap_or_default();
+        format!(
+            "the CA in the bundle permits {}, more than the management host {management}{relay}; this node still holds an older, wider CA. On the node run `ragon-admin remote setup <the box's name> --narrow-ca` (it remakes the CA and reissues the certificates), or, as the fallback, `ragon-admin remote remove --purge` and then `ragon-admin remote setup`; then join again. Nothing was installed",
+            entries.join(", ")
+        )
+    };
+    for entry in &entries {
+        let name = entry.as_str();
+        if name != management && relay.as_deref() != Some(name) {
+            return Err(wide());
+        }
+    }
+    if !entries.iter().any(|entry| *entry == management) {
+        return Err(format!("the CA in the bundle is not constrained to {management} (it permits {})", entries.join(", ")));
     }
     Ok(())
+}
+
+/// The host of a bundle's `rels://<host>:<port>` relay address, lower-case, without a trailing dot.
+/// None when the bundle names no relay or the address is not that shape.
+pub(crate) fn relay_host(address: &str) -> Option<String> {
+    let authority = address.strip_prefix("rels://")?;
+    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty() && host.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))).then_some(host)
 }
 
 fn ca_permitted_names(pem: &str) -> Result<Vec<String>, String> {
@@ -269,6 +319,83 @@ pub fn verify(code: &str, nonce: &str, answer: &serde_json::Value, node_id: &str
     parse_bundle(text, node_id, false)
 }
 
+/// The relay host a bundle names: None for no relay, an error for one that is not `rels://host:port`.
+fn relay_of(address: &str) -> Result<Option<String>, String> {
+    if address.is_empty() {
+        return Ok(None);
+    }
+    relay_host(address).map(Some).ok_or_else(|| "the bundle's relay address is not rels://<host>:<port>".to_string())
+}
+
+/// Which rule a management or relay host name breaks (spec §4.1 step 2, R17 F1), as a phrase for
+/// "<host> <rule>": an IP literal, a single label, a `ragon-`/`mightling-` start, or a name under,
+/// above or equal to an overlay domain. `host` is compared lower-case, without a trailing dot, in
+/// A-label form (the URL parser turns an IDN into punycode). The node applies the same rules in
+/// `RemoteSettings.unsafe_host_reason` before it issues anything.
+pub(crate) fn unsafe_host_reason(host: &str, overlay_domains: &[&str]) -> Option<String> {
+    let name = host.to_ascii_lowercase();
+    let name = name.trim_end_matches('.');
+    if name.starts_with('[') || name.contains(':') || name.parse::<std::net::IpAddr>().is_ok() {
+        return Some("is an IP address, not a DNS name".to_string());
+    }
+    if !name.contains('.') {
+        return Some("is a single label, not a fully qualified DNS name".to_string());
+    }
+    if name.starts_with(ragon_node_locator::OVERLAY_PREFIX) || ragon_node_locator::LEGACY_OVERLAY_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+        return Some("starts with ragon- or mightling-, a name only a node's overlay name may have".to_string());
+    }
+    for domain in std::iter::once("netbird.selfhosted").chain(overlay_domains.iter().copied()) {
+        let domain = domain.to_ascii_lowercase();
+        let domain = domain.trim_end_matches('.');
+        if domain.is_empty() {
+            continue;
+        }
+        if name == domain {
+            return Some(format!("is the overlay domain {domain}"));
+        }
+        if name.ends_with(&format!(".{domain}")) {
+            return Some(format!("lies under the overlay domain {domain}"));
+        }
+        if domain.ends_with(&format!(".{name}")) {
+            return Some(format!("lies above the overlay domain {domain}"));
+        }
+    }
+    None
+}
+
+/// The host of `https://host[:port]` or `rels://host[:port]`, as the URL parser reads it
+/// (lower-case, an IDN in A-label form, IPv6 in brackets). Fails closed: an address that does not
+/// parse, a port that is not a number, or no host at all is an error, never a pass.
+fn url_host_of(address: &str) -> Result<String, String> {
+    let rest = address.strip_prefix("https://").or_else(|| address.strip_prefix("rels://")).ok_or("it is not an https:// or rels:// address")?;
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let url = reqwest::Url::parse(&format!("https://{rest}/")).map_err(|error| format!("its host or port does not parse ({error})"))?;
+    if let Some((_, port)) = rest.rsplit_once(':').filter(|(_, port)| !port.ends_with(']')) {
+        if port.is_empty() || !port.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(format!("its port {port:?} is not a number"));
+        }
+    }
+    url.host_str().map(str::to_string).ok_or_else(|| "it names no host".to_string())
+}
+
+/// Both hosts of a bundle against `unsafe_host_reason`; the message names the host and the rule.
+/// Nothing has been installed when this refuses: every caller runs it before any change. A host
+/// or port that cannot be read refuses too (fail closed), so no CA is ever weighed against a
+/// host this check did not see.
+fn check_hosts(bundle: &Bundle) -> Result<(), String> {
+    let domains = [bundle.overlay_domain.as_str()];
+    for (role, address) in [("management", bundle.management_url.as_str()), ("relay", bundle.relay.as_str())] {
+        if address.is_empty() && role == "relay" {
+            continue;
+        }
+        let host = url_host_of(address).map_err(|why| format!("the {role} address {address:?} is refused: {why}; nothing was installed"))?;
+        if let Some(rule) = unsafe_host_reason(&host, &domains) {
+            return Err(format!("the {role} host {host} {rule}; nothing was installed. Ask the node's owner to run `ragon-admin remote setup` with a public name of its own"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn management_host(url: &str) -> Option<String> {
     let authority = url.strip_prefix("https://")?;
     let authority = authority.strip_suffix('/').unwrap_or(authority);
@@ -305,10 +432,11 @@ fn parse_bundle(text: &str, node_id: &str, from_file: bool) -> Result<Bundle, St
     if !is_node_id(&bundle.node) {
         return Err("the bundle has an invalid node id".into());
     }
+    check_hosts(&bundle)?;
     let host = management_host(&bundle.management_url).ok_or("the management address is not an HTTPS URL with a DNS name")?;
     if !from_file || !bundle.ca.is_empty() {
         one_certificate(bundle.ca.as_bytes()).map_err(|_| "the CA in the bundle is not one certificate")?;
-        constrained_ca(&bundle.ca, &host)?;
+        constrained_ca(&bundle.ca, &host, relay_of(&bundle.relay)?.as_deref())?;
     }
     if !bundle.gate_ca.is_empty() {
         one_certificate(bundle.gate_ca.as_bytes())?;
@@ -363,6 +491,63 @@ pub fn client_archive(os: &str, arch: &str) -> Option<(String, &'static str)> {
     })
 }
 
+/// Where the zip keeps the DLL for an architecture, as NetBird's archives name it.
+pub fn wintun_member(arch: &str) -> Option<String> {
+    matches!(arch, "amd64" | "arm64").then(|| format!("wintun/bin/{arch}/wintun.dll"))
+}
+
+/// The SHA-256 of each architecture's DLL in the pinned zip. wintun 0.14.1 is the release NetBird's
+/// own installer ships, so a DLL beside any client that is not one of these is replaced.
+const WINTUN_DLLS: [(&str, &str); 2] = [
+    ("amd64", "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"),
+    ("arm64", "f7ba89005544be9d85231a9e0d5f23b2d15b3311667e2dad0debd344918a3f80"),
+];
+
+/// Whether `dll` is the pinned wintun for `arch`: the right architecture, whole and unchanged.
+pub fn wintun_fits(dll: &[u8], arch: &str) -> bool {
+    WINTUN_DLLS.iter().any(|(a, sha)| *a == arch && hex(&Sha256::digest(dll)) == *sha)
+}
+
+/// One file out of a zip, by its full path. `None` when it is not there or does not inflate.
+/// Read through the central directory (stored or deflated members, flate2 as for the tar.gz), so
+/// the launcher needs no zip library; what comes out is only used after its SHA-256 matches a pin.
+pub fn file_from_zip(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
+    const LIMIT: usize = 64 << 20;
+    let u16_at = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    // The end-of-central-directory record: the last signature within its 22 bytes + comment.
+    let end = (0..=data.len().checked_sub(22)?).rev().take(22 + 0xffff).find(|at| u32_at(*at) == Some(0x0605_4b50))?;
+    let (count, mut at) = (u16_at(end + 10)?, u32_at(end + 16)?);
+    for _ in 0..count {
+        if u32_at(at)? != 0x0201_4b50 {
+            return None;
+        }
+        let (method, packed, size) = (u16_at(at + 10)?, u32_at(at + 20)?, u32_at(at + 24)?);
+        let (name_len, extra_len, comment_len, local) = (u16_at(at + 28)?, u16_at(at + 30)?, u16_at(at + 32)?, u32_at(at + 42)?);
+        let name = data.get(at + 46..at + 46 + name_len)?;
+        at += 46 + name_len + extra_len + comment_len;
+        if name != wanted.as_bytes() {
+            continue;
+        }
+        if u32_at(local)? != 0x0403_4b50 || size > LIMIT {
+            return None;
+        }
+        let start = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
+        let body = data.get(start..start.checked_add(packed)?)?;
+        let out = match method {
+            0 => body.to_vec(),
+            8 => {
+                let mut out = Vec::with_capacity(size);
+                flate2::read::DeflateDecoder::new(body).take(LIMIT as u64 + 1).read_to_end(&mut out).ok()?;
+                out
+            }
+            _ => return None,
+        };
+        return (out.len() == size).then_some(out);
+    }
+    None
+}
+
 /// One file out of a gzipped tar, by base name. `None` when it is not there.
 pub fn file_from_tar_gz(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
     let mut tar = Vec::new();
@@ -378,7 +563,13 @@ pub fn file_from_tar_gz(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
         };
         let name = text(0..100);
         let prefix = text(345..500);
-        let size = usize::from_str_radix(text(124..136).trim_matches(char::from(0)), 8).ok()?;
+        let size_field = text(124..136);
+        let size_field = size_field.trim_matches(char::from(0));
+        // `from_str_radix` takes a leading `+`: a tar size is octal digits only.
+        if !size_field.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+            return None;
+        }
+        let size = usize::from_str_radix(size_field, 8).ok()?;
         let kind = header[156];
         let full = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let start = offset + 512;
@@ -521,7 +712,7 @@ pub fn one_certificate(text: &[u8]) -> Result<String, String> {
 /// Writes the checked `certificate` to a new private folder in the temporary directory, readable
 /// (0644) for `install`; the folder is new (never one that already exists), so nobody else's file
 /// is copied. The caller removes the folder.
-fn stage(certificate: &str) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn stage(certificate: &str) -> Result<(PathBuf, PathBuf), String> {
     static STAGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let serial = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::temp_dir().join(format!("ragon-trust-ca-{}-{serial}", std::process::id()));
@@ -625,7 +816,7 @@ pub const NOTHING_PINNED: i32 = 3;
 /// exit code (0, or `NOTHING_PINNED`) and the lines to print.
 fn trust_ca(remove: bool) -> Result<(i32, Vec<String>), String> {
     if os_name() != "linux" {
-        return Ok((0, vec!["Only Linux keeps the primary's CA in the system store.".to_string()]));
+        return trust_user_store(remove);
     }
     let store = system_store().ok_or("this Linux has neither update-ca-certificates nor update-ca-trust")?;
     // The pin is looked up under the active account's primary id; a pin taken through a secondary
@@ -670,6 +861,56 @@ fn trust_ca(remove: bool) -> Result<(i32, Vec<String>), String> {
     Ok((0, vec![done]))
 }
 
+/// Windows and macOS: the primary's pinned CA in the current user's own store, read back after the
+/// import (RS8). `--remove` leaves the store alone: taking a root out of a user store is the
+/// user's own step in the system's tool, and nothing here guesses at it.
+fn trust_user_store(remove: bool) -> Result<(i32, Vec<String>), String> {
+    let home = crate::auth::local::ragon_home().ok_or("no home folder")?;
+    let user_home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("no home folder")?;
+    let primary = pinned_primary(&home).map(|(id, _)| id);
+    trust_user_store_for(std::env::consts::OS, remove, &home, &user_home, primary.as_deref(), &mut crate::remote_attach::run_command)
+}
+
+/// [`trust_user_store`] with the system, the homes, the signed-in primary and the certificate tool
+/// given, so the Windows and macOS rules run in the Linux suite.
+fn trust_user_store_for(
+    os: &str,
+    remove: bool,
+    ragon_home: &Path,
+    user_home: &Path,
+    primary: Option<&str>,
+    run: &mut dyn FnMut(&[String]) -> crate::remote_attach::CommandResult,
+) -> Result<(i32, Vec<String>), String> {
+    use crate::remote_attach::{Host, ensure_user_store_trust, load_pin};
+    if remove {
+        let store = match Host::parse(os).map_err(|why| why.to_string())? {
+            Host::MacOs => "Keychain Access in the login keychain",
+            Host::Windows => "certmgr.msc in Current User > Trusted Root Certification Authorities",
+            Host::Linux => return Err("Use the system trust store on Linux.".into()),
+        };
+        return Ok((1, vec![format!("Manual removal required. In {store}, verify the primary CA fingerprint and remove that certificate.")]));
+    }
+    let Some(id) = primary else {
+        return Ok((NOTHING_PINNED, vec!["No CA is pinned for the primary you signed in to yet: `ragon login` pins it, then run this again.".to_string()]));
+    };
+    let host = Host::parse(os).map_err(|refusal| refusal.to_string())?;
+    let pin = load_pin(host, ragon_home, id).map_err(|refusal| refusal.to_string())?;
+    let added = ensure_user_store_trust(os, user_home, &pin, run).map_err(|refusal| refusal.to_string())?;
+    Ok((0, vec![if added { format!("The CA of the primary {id} was added to your trust store.") } else { format!("The CA of the primary {id} is already in your trust store.") }]))
+}
+
+/// `ragon node remote attach-check <address>`: every check of an attach, then one dial that sends
+/// the sign-in only after the node proved itself under the pinned CA.
+async fn attach_check(address: &str) -> Result<String, crate::remote_attach::Refusal> {
+    use crate::remote_attach::{Refusal, prepare, probe};
+    let home = crate::auth::local::ragon_home().ok_or(Refusal::NoBearer)?;
+    let (id, _) = pinned_primary(&home).ok_or(Refusal::NotPinned("the primary".to_string()))?;
+    let bearer = crate::auth::current_bearer();
+    let plan = prepare(std::env::consts::OS, &home, &id, address, bearer.as_deref(), None)?;
+    probe(&plan, bearer.as_deref().unwrap_or_default()).await?;
+    Ok(format!("✅ {} accepted a session connection for the primary {id}.", plan.target.host))
+}
+
 /// `sudo` unless this process is root.
 fn sudo_prefix() -> Vec<String> {
     #[cfg(unix)]
@@ -679,30 +920,644 @@ fn sudo_prefix() -> Vec<String> {
     vec!["sudo".to_string()]
 }
 
-/// The commands that install NetBird's client from a checked binary and start its service.
-pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
+/// The commands that put NetBird's checked client in place; its service is [`service_steps`]'s.
+/// On Windows the checked `wintun.dll`, staged beside the binary, goes in first and the client
+/// last: the client is what a later join finds ([`choose_client`]), so a step that fails leaves
+/// nothing a retry would take for an installation, and the retry runs every step again (the
+/// folder may already be there).
+pub fn install_commands(os: &str, staged: &Path) -> Result<Vec<Vec<String>>, String> {
+    let wintun = staged.with_file_name("wintun.dll");
     let staged = staged.display().to_string();
     let run = |argv: &[&str]| argv.iter().map(|arg| arg.to_string()).collect::<Vec<String>>();
     if os == "windows" {
-        let target = windows_client_path();
-        let folder = Path::new(&target).parent().map(|p| p.display().to_string()).unwrap_or_default();
-        return vec![
-            run(&["cmd", "/C", "mkdir", &folder]),
+        let target = windows_client_path()?;
+        // By the last separator, not `Path::parent`, so the plan is the same on every platform.
+        let folder = target.rfind(['\\', '/']).map(|end| target[..end].to_string()).unwrap_or_default();
+        return Ok(vec![
+            run(&["cmd", "/C", "if", "not", "exist", &folder, "mkdir", &folder]),
+            wintun_command(&wintun, &target),
             run(&["cmd", "/C", "copy", "/Y", &staged, &target]),
-            run(&[&target, "service", "install"]),
-            run(&[&target, "service", "start"]),
-        ];
+        ]);
     }
-    vec![
-        run(&["sudo", "install", "-m", "0755", &staged, "/usr/local/bin/netbird"]),
-        run(&["sudo", "/usr/local/bin/netbird", "service", "install"]),
-        run(&["sudo", "/usr/local/bin/netbird", "service", "start"]),
-    ]
+    Ok(vec![run(&["sudo", "install", "-m", "0755", &staged, "/usr/local/bin/netbird"])])
 }
 
-fn windows_client_path() -> String {
-    let base = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".to_string());
-    format!("{base}\\Ragon\\NetBird\\netbird.exe")
+/// What the system's service manager says of NetBird's service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceState {
+    Running,
+    Stopped,
+    Missing,
+}
+
+/// The NetBird client a join uses, and why it may be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Client {
+    /// The client ragon installs, at its fixed path ([`installs_here`]): ragon repairs its wintun
+    /// and installs and starts its service.
+    Ours(String),
+    /// The program NetBird's registered service runs, installed by someone else: used as it is.
+    Registered(String),
+    /// A client found on PATH where the service manager cannot be asked (macOS): used unprivileged
+    /// only, its service must already run.
+    OnPath(String),
+}
+
+impl Client {
+    pub fn path(&self) -> &str {
+        match self {
+            Client::Ours(path) | Client::Registered(path) | Client::OnPath(path) => path,
+        }
+    }
+}
+
+/// What the service manager's record of NetBird's service says about its program (the Windows
+/// service's ImagePath, the systemd unit's ExecStart). Three outcomes, never collapsed: a record
+/// that cannot be read or resolved is not "no service".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Registered {
+    /// No NetBird service is registered.
+    #[default]
+    Absent,
+    /// The registered service runs this program, and the file is there.
+    Program(String),
+    /// A service is registered (or its record could not be read), but which program it runs is
+    /// not known: an unreadable record, an unsupported value type, a variable that does not
+    /// expand, a relative path, a program that is not there. A join changes nothing then.
+    Unresolved(String),
+}
+
+/// What a join finds on this system, gathered by [`ClientFacts::here`] and decided by
+/// [`choose_client`]. Each path is set only when the file is there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClientFacts {
+    /// The fixed path a join installs to.
+    pub fixed: Option<String>,
+    /// NetBird's registered service, as its record says.
+    pub registered: Registered,
+    /// Whether this system's service manager was asked (Windows, Linux).
+    pub resolves_services: bool,
+    pub on_path: Option<String>,
+    pub elevated: bool,
+}
+
+/// The client a join uses, or `None` when it must install its own. The daemon is what matters (its
+/// wintun, its service), so a registered service's program wins over anything on PATH; a PATH
+/// client is never chosen where the service manager can be asked, and never run with privileges.
+pub fn choose_client(os: &str, facts: &ClientFacts) -> Result<Option<Client>, String> {
+    let same = |a: &str, b: &str| if os == "windows" { a.eq_ignore_ascii_case(b) } else { a == b };
+    match &facts.registered {
+        Registered::Program(registered) => {
+            return Ok(Some(match &facts.fixed {
+                Some(fixed) if same(registered, fixed) => Client::Ours(fixed.clone()),
+                _ => Client::Registered(registered.clone()),
+            }));
+        }
+        // Ragon's own client may be placed too, but whether the registered daemon is it cannot be
+        // told: repairing or starting anything could touch another install's service.
+        Registered::Unresolved(why) => {
+            return Err(format!(
+                "NetBird's service ({}) is registered, but which program it runs is not clear: {why}. Ragon repairs and starts nothing it cannot identify: repair or remove that service, then join again.",
+                service_name(os)
+            ))
+        }
+        Registered::Absent => {}
+    }
+    if let Some(fixed) = &facts.fixed {
+        return Ok(Some(Client::Ours(fixed.clone())));
+    }
+    match &facts.on_path {
+        Some(path) if !facts.resolves_services && facts.elevated => Err(format!(
+            "{path} was found on PATH, and ragon does not run a client it did not install with privileges: join again without sudo"
+        )),
+        Some(path) if !facts.resolves_services => Ok(Some(Client::OnPath(path.clone()))),
+        _ => Ok(None),
+    }
+}
+
+/// Whether the registration read again (`now`, just before a service step) still identifies the
+/// client the join chose earlier. The download and the wintun repair take time, and a service
+/// registered, replaced or left unclear meanwhile must not be installed, started or repaired on
+/// the strength of the old reading: any other answer stops the join with what changed.
+pub fn reconfirm_client(os: &str, chosen: &Client, now: &ClientFacts) -> Result<(), String> {
+    match choose_client(os, now)? {
+        Some(current) if current == *chosen => Ok(()),
+        Some(current) => Err(format!(
+            "NetBird's service registration changed during the join (the join chose {}, the service manager now points to {}): Ragon starts nothing it did not identify; join again",
+            chosen.path(),
+            current.path()
+        )),
+        None => Err(format!("NetBird's client {} is no longer registered or present: join again", chosen.path())),
+    }
+}
+
+/// Whether the registration and the service manager's state, read one after the other, describe
+/// the same service, so a service step acts on a service whose program was identified. Where the
+/// service manager is asked (Windows, Linux): no record goes with no service (an install), a record
+/// with a program goes with a running or stopped service; no record with a service (one registered
+/// meanwhile, or one whose record was not seen) and a record without a service (one being removed)
+/// are refused, and so is a record that changed between the first read and `after`, the one read
+/// after the state. Elsewhere (macOS) there is no record to compare.
+pub fn service_pair(before: &ClientFacts, state: ServiceState, after: &Registered) -> Result<(), String> {
+    if !before.resolves_services {
+        return Ok(());
+    }
+    if *after != before.registered {
+        return Err("NetBird's service registration changed while its state was read: Ragon starts nothing it did not identify; join again".to_string());
+    }
+    match (&before.registered, state) {
+        (Registered::Absent, ServiceState::Missing) | (Registered::Program(_), ServiceState::Running | ServiceState::Stopped) => Ok(()),
+        (Registered::Absent, _) => Err(
+            "the service manager has a NetBird service, but no registration names its program: Ragon starts nothing it did not identify; join again".to_string(),
+        ),
+        (Registered::Program(program), _) => Err(format!(
+            "the service manager has no NetBird service, yet one is registered for {program}: it may be being removed; join again in a moment"
+        )),
+        (Registered::Unresolved(why), _) => Err(format!("NetBird's service registration is not clear: {why}")),
+    }
+}
+
+/// The architecture whose wintun a join must put beside `client`, only for the client ragon
+/// installs; another install's DLL is its own, and a service may have it loaded.
+pub fn wintun_repair(os: &str, client: &Client) -> Result<Option<&'static str>, String> {
+    match client {
+        Client::Ours(path) if os == "windows" => wintun_needed(Path::new(path)),
+        _ => Ok(None),
+    }
+}
+
+/// The steps that leave NetBird's service installed and running. Every join runs them, so a join
+/// that stopped after placing the client finishes the service on its retry. They run with
+/// privileges, so only for [`Client::Ours`]; any other client's service must already run.
+pub fn service_steps(os: &str, client: &Client, state: ServiceState) -> Result<Vec<Vec<String>>, String> {
+    if state == ServiceState::Running {
+        return Ok(Vec::new());
+    }
+    let Client::Ours(netbird) = client else {
+        return Err(format!(
+            "NetBird's service is not running. {} is not the client ragon installs, so ragon does not start it with privileges: start NetBird's service, then join again.",
+            client.path()
+        ));
+    };
+    let prefix = if os == "windows" { Vec::new() } else { sudo_prefix() };
+    let step = |verb: &str| prefix.iter().cloned().chain([netbird.to_string(), "service".to_string(), verb.to_string()]).collect::<Vec<String>>();
+    Ok(match state {
+        ServiceState::Stopped => vec![step("start")],
+        _ => vec![step("install"), step("start")],
+    })
+}
+
+/// Whether `netbird` is the path a join installs the client to (`install_commands`).
+pub fn installs_here(os: &str, netbird: &str) -> bool {
+    // A machine folder that cannot be read makes nothing ragon's.
+    if os == "windows" { windows_client_path().is_ok_and(|ours| netbird.eq_ignore_ascii_case(&ours)) } else { netbird == "/usr/local/bin/netbird" }
+}
+
+/// NetBird's service name: `Netbird` on Windows, `netbird` elsewhere (client/cmd/service.go of
+/// the pinned 0.80.0).
+pub fn service_name(os: &str) -> &'static str {
+    if os == "windows" { "Netbird" } else { "netbird" }
+}
+
+/// The program of a command line as Windows stores it (an ImagePath, a systemd ExecStart): the
+/// first argument, quoted or not. Go's service installer quotes a path with spaces.
+pub fn program_of(command_line: &str) -> Option<String> {
+    let line = command_line.trim_start().trim_start_matches(['-', '@', '+', '!', ':']);
+    let program = match line.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => line.split_whitespace().next()?,
+    };
+    (!program.is_empty()).then(|| program.to_string())
+}
+
+/// The program of a service's ImagePath as the registry holds it (`kind` is the value's type): a
+/// REG_SZ is taken literally; a REG_EXPAND_SZ has its `%NAME%` variables expanded from `var`, which
+/// must give the system's own values as the service manager sees them ([`system_variable`]), never
+/// the joining process's environment. Anything else, a variable that does not expand or a path that
+/// is not absolute, leaves the program unresolved.
+pub fn registered_from_image_path(kind: &str, value: &str, var: impl Fn(&str) -> Option<String>) -> Registered {
+    let line = match kind {
+        "REG_SZ" => value.to_string(),
+        "REG_EXPAND_SZ" => match expand_variables(value, var) {
+            Ok(line) => line,
+            Err(name) => return Registered::Unresolved(format!("its ImagePath {value:?} names %{name}%, which is not set")),
+        },
+        other => return Registered::Unresolved(format!("its ImagePath is of type {other}, not a string")),
+    };
+    match program_of(&line) {
+        Some(program) if is_absolute_windows_path(&program) => Registered::Program(program),
+        _ => Registered::Unresolved(format!("its ImagePath {value:?} names no absolute program")),
+    }
+}
+
+/// `%NAME%` replaced by `var(NAME)`; `%%` is a literal percent sign. The name that is not set is the
+/// error.
+fn expand_variables(value: &str, var: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            return Err(after.to_string());
+        };
+        let name = &after[..end];
+        if name.is_empty() {
+            out.push('%');
+        } else {
+            out.push_str(&var(name).ok_or_else(|| name.to_string())?);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// A variable of a service's ImagePath as the service manager expands it, from the system's own
+/// records and never from the joining process's environment (which a user can set to anything):
+/// `SystemRoot` and `windir` are the installed system folder (`system_root`, HKLM\SOFTWARE\
+/// Microsoft\Windows NT\CurrentVersion), `SystemDrive` its drive; any other name must be a system
+/// variable (`environment`: HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment,
+/// with `true` for a REG_EXPAND_SZ), whose own variables may only be those three. Anything else,
+/// such as a user's variable or the temp folder, is not known, so the program stays unresolved.
+pub fn system_variable(name: &str, system_root: Option<&str>, environment: &dyn Fn(&str) -> Option<(bool, String)>) -> Option<String> {
+    let fixed = |name: &str| -> Option<String> {
+        let root = system_root.filter(|root| is_absolute_windows_path(root))?;
+        match name.to_ascii_lowercase().as_str() {
+            "systemroot" | "windir" => Some(root.trim_end_matches('\\').to_string()),
+            "systemdrive" => Some(root[..2].to_string()),
+            _ => None,
+        }
+    };
+    if let Some(value) = fixed(name) {
+        return Some(value);
+    }
+    match environment(name)? {
+        (false, value) => Some(value),
+        (true, value) => expand_variables(&value, fixed).ok(),
+    }
+}
+
+fn is_absolute_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')) || path.starts_with("\\\\")
+}
+
+/// The program of a systemd unit's first `ExecStart=`.
+pub fn exec_start_from_unit(unit: &str) -> Option<String> {
+    unit.lines().find_map(|line| line.trim().strip_prefix("ExecStart=").and_then(program_of))
+}
+
+/// The state the service manager reports as its number (SERVICE_STATUS_PROCESS.dwCurrentState),
+/// never its localised label. A service starting, stopping or paused is an error: a join neither
+/// starts it again nor treats it as running.
+pub fn state_from_scm(code: u32) -> Result<ServiceState, String> {
+    match code {
+        1 => Ok(ServiceState::Stopped),
+        4 => Ok(ServiceState::Running),
+        2 | 3 | 5 | 6 => Err(format!("NetBird's service is starting or stopping (state {code}): join again in a moment")),
+        7 => Err("NetBird's service is paused: continue or stop it, then join again".to_string()),
+        other => Err(format!("NetBird's service reports an unknown state ({other})")),
+    }
+}
+
+/// The state from `systemctl is-active`: its exit status and the word it prints (not localised),
+/// which must agree. Exit 0 with `active` is running; exit 3 with `inactive` or `failed` is a
+/// loaded unit that is stopped. Exit 4 is a unit the manager does not know: the join only asks
+/// when a unit file names NetBird's program, so that is a file systemd has not loaded (no
+/// `daemon-reload`), never a service it may start. Any other pair, a unit in transition, or a
+/// systemctl killed by a signal (`None`) is an error, never Missing (which plans an install) and
+/// never Stopped (which plans a start).
+pub fn state_from_is_active(exit: Option<i32>, answer: &str) -> Result<ServiceState, String> {
+    match (exit, answer.trim()) {
+        (Some(0), "active") => Ok(ServiceState::Running),
+        (Some(3), "inactive" | "failed") => Ok(ServiceState::Stopped),
+        (_, word @ ("activating" | "deactivating" | "reloading" | "refreshing")) => Err(format!("NetBird's service is {word}: join again in a moment")),
+        (Some(4), _) => Err(
+            "systemd does not know netbird.service although its unit file is there: run `systemctl daemon-reload`, then join again".to_string(),
+        ),
+        (exit, word) => Err(format!(
+            "systemctl is-active said {word:?} of NetBird's service with exit status {}: its state is not clear",
+            exit.map_or_else(|| "none (killed)".to_string(), |code| code.to_string())
+        )),
+    }
+}
+
+/// The systemd unit files NetBird's installer may have written, most specific first.
+const LINUX_UNIT_DIRS: [&str; 3] = ["/etc/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"];
+
+/// NetBird's registered service from the units in `unit_dirs` (Linux): the first unit file found
+/// decides; one that cannot be read, or has no ExecStart, leaves it unresolved.
+pub fn registered_in_units(unit_dirs: &[&Path]) -> Registered {
+    for dir in unit_dirs {
+        let file = dir.join("netbird.service");
+        match std::fs::read_to_string(&file) {
+            Ok(unit) => {
+                return match exec_start_from_unit(&unit) {
+                    Some(program) if program.starts_with('/') => Registered::Program(program),
+                    _ => Registered::Unresolved(format!("{} names no absolute ExecStart program", file.display())),
+                };
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Registered::Unresolved(format!("{}: {error}", file.display())),
+        }
+    }
+    Registered::Absent
+}
+
+/// NetBird's registered service from the registry (Windows): the key's absence is no service; any
+/// other failure to read it, or its ImagePath, is unresolved.
+#[cfg(windows)]
+fn registered_in_registry() -> Registered {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, RegType};
+    let path = format!("SYSTEM\\CurrentControlSet\\Services\\{}", service_name("windows"));
+    let key = match RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(&path) {
+        Ok(key) => key,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Registered::Absent,
+        Err(error) => return Registered::Unresolved(format!("HKLM\\{path}: {error}")),
+    };
+    let value = match key.get_raw_value("ImagePath") {
+        Ok(value) => value,
+        Err(error) => return Registered::Unresolved(format!("HKLM\\{path}\\ImagePath: {error}")),
+    };
+    let kind = match value.vtype {
+        RegType::REG_SZ => "REG_SZ",
+        RegType::REG_EXPAND_SZ => "REG_EXPAND_SZ",
+        _ => "neither REG_SZ nor REG_EXPAND_SZ",
+    };
+    let wide: Vec<u16> = value.bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let text = String::from_utf16_lossy(&wide);
+    registered_from_image_path(kind, text.trim_end_matches('\0'), system_environment)
+}
+
+/// [`system_variable`] read from this system's registry.
+#[cfg(windows)]
+fn system_environment(name: &str) -> Option<String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, RegType};
+    let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let system_root: Option<String> =
+        machine.open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion").ok().and_then(|key| key.get_value("SystemRoot").ok());
+    let variables = machine.open_subkey("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment").ok();
+    let environment = |name: &str| -> Option<(bool, String)> {
+        let value = variables.as_ref()?.get_raw_value(name).ok()?;
+        let expand = match value.vtype {
+            RegType::REG_SZ => false,
+            RegType::REG_EXPAND_SZ => true,
+            _ => return None,
+        };
+        let wide: Vec<u16> = value.bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        Some((expand, String::from_utf16_lossy(&wide).trim_end_matches('\0').to_string()))
+    };
+    system_variable(name, system_root.as_deref(), &environment)
+}
+
+#[cfg(not(windows))]
+fn registered_in_registry() -> Registered {
+    Registered::Unresolved("the Windows registry is not on this system".to_string())
+}
+
+/// NetBird's service state from the service manager's own numbers (Windows). Only "the service
+/// does not exist" (1060) is Missing; any other failure is an error.
+#[cfg(windows)]
+fn scm_state(name: &str) -> Result<ServiceState, String> {
+    use windows_sys::Win32::Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, GetLastError};
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS,
+        SERVICE_STATUS_PROCESS,
+    };
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: plain Win32 calls with owned, NUL-terminated buffers; every handle opened is closed.
+    unsafe {
+        let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if manager == 0 {
+            return Err(format!("the service manager cannot be opened (error {})", GetLastError()));
+        }
+        let service = OpenServiceW(manager, wide.as_ptr(), SERVICE_QUERY_STATUS);
+        if service == 0 {
+            let error = GetLastError();
+            CloseServiceHandle(manager);
+            return if error == ERROR_SERVICE_DOES_NOT_EXIST {
+                Ok(ServiceState::Missing)
+            } else {
+                Err(format!("NetBird's service cannot be opened (error {error})"))
+            };
+        }
+        let mut status: SERVICE_STATUS_PROCESS = std::mem::zeroed();
+        let mut needed = 0u32;
+        let ok = QueryServiceStatusEx(
+            service,
+            SC_STATUS_PROCESS_INFO,
+            &mut status as *mut SERVICE_STATUS_PROCESS as *mut u8,
+            std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32,
+            &mut needed,
+        );
+        let error = GetLastError();
+        CloseServiceHandle(service);
+        CloseServiceHandle(manager);
+        if ok == 0 {
+            return Err(format!("NetBird's service state cannot be read (error {error})"));
+        }
+        state_from_scm(status.dwCurrentState)
+    }
+}
+
+#[cfg(not(windows))]
+fn scm_state(_name: &str) -> Result<ServiceState, String> {
+    Err("the Windows service manager is not on this system".to_string())
+}
+
+impl ClientFacts {
+    /// This system's facts: the service manager's record (the registry, the unit files), never a
+    /// NetBird client.
+    pub fn here(os: &str) -> Result<ClientFacts, String> {
+        let name = if os == "windows" { "netbird.exe" } else { "netbird" };
+        let on_path = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file()));
+        let fixed = if os == "windows" { windows_client_path()? } else { "/usr/local/bin/netbird".to_string() };
+        let registered = match os {
+            "windows" => registered_in_registry(),
+            "linux" => registered_in_units(&LINUX_UNIT_DIRS.map(Path::new)),
+            _ => Registered::Absent,
+        };
+        Ok(ClientFacts::gather(os, registered, fixed, on_path.map(|path| path.display().to_string()), elevated()))
+    }
+
+    /// The facts from what was read: a registered program that is not there is unresolved, never
+    /// "no service"; the fixed and PATH clients count only when their files are there.
+    pub fn gather(os: &str, registered: Registered, fixed: String, on_path: Option<String>, elevated: bool) -> ClientFacts {
+        let registered = match registered {
+            Registered::Program(program) if !Path::new(&program).is_file() => Registered::Unresolved(format!("{program}, the program it runs, is not there")),
+            other => other,
+        };
+        ClientFacts {
+            fixed: Path::new(&fixed).is_file().then_some(fixed),
+            registered,
+            resolves_services: os == "windows" || os == "linux",
+            on_path,
+            elevated,
+        }
+    }
+}
+
+fn elevated() -> bool {
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// NetBird's service state, from the service manager where there is one; elsewhere (macOS) from the
+/// client's own `service status`, which [`choose_client`] allows only unprivileged. A state that
+/// cannot be read is an error, never Missing: Missing plans an install.
+fn service_state(os: &str, client: &Client, facts: &ClientFacts) -> Result<ServiceState, String> {
+    match os {
+        "windows" => scm_state(service_name(os)),
+        "linux" => match &facts.registered {
+            Registered::Absent => Ok(ServiceState::Missing),
+            Registered::Unresolved(why) => Err(why.clone()),
+            Registered::Program(_) => {
+                let systemctl = ["/usr/bin/systemctl", "/bin/systemctl"].into_iter().find(|path| Path::new(path).is_file()).unwrap_or("/usr/bin/systemctl");
+                systemd_state(Path::new(systemctl), service_name(os))
+            }
+        },
+        _ => client_service_state(client.path()),
+    }
+}
+
+/// `systemctl is-active <unit>`, its exit status with its answer: a systemctl that cannot run is an
+/// error.
+fn systemd_state(systemctl: &Path, unit: &str) -> Result<ServiceState, String> {
+    let out = Command::new(systemctl).args(["is-active", unit]).output().map_err(|error| format!("{}: {error}", systemctl.display()))?;
+    state_from_is_active(out.status.code(), &String::from_utf8_lossy(&out.stdout))
+}
+
+/// `netbird service status` of the client itself (macOS, unprivileged). Only the service
+/// library's "not installed" is Missing; a client that cannot run, or any other failure, is an
+/// error.
+fn client_service_state(netbird: &str) -> Result<ServiceState, String> {
+    let out = Command::new(netbird).args(["service", "status"]).output().map_err(|error| format!("{netbird}: {error}"))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() {
+        Ok(if text.contains("Running") { ServiceState::Running } else { ServiceState::Stopped })
+    } else if text.to_lowercase().contains("not installed") {
+        Ok(ServiceState::Missing)
+    } else {
+        Err(format!("`{netbird} service status` failed ({}): {}", out.status, text.trim()))
+    }
+}
+
+/// The architecture a Windows executable was built for, from its PE header, as NetBird's archives
+/// name it. `None` for anything else.
+pub fn pe_arch(head: &[u8]) -> Option<&'static str> {
+    if head.get(..2)? != b"MZ" {
+        return None;
+    }
+    let at = u32::from_le_bytes(head.get(0x3c..0x40)?.try_into().ok()?) as usize;
+    if head.get(at..at.checked_add(4)?)? != b"PE\0\0" {
+        return None;
+    }
+    match u16::from_le_bytes(head.get(at + 4..at + 6)?.try_into().ok()?) {
+        0x8664 => Some("amd64"),
+        0xaa64 => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// [`pe_arch`] of an installed client, from the start of its file.
+fn client_arch(client: &Path) -> Option<&'static str> {
+    let mut head = Vec::new();
+    std::fs::File::open(client).ok()?.take(64 * 1024).read_to_end(&mut head).ok()?;
+    pe_arch(&head)
+}
+
+/// The command that puts a checked `wintun.dll` beside a Windows client.
+pub fn wintun_command(staged: &Path, client: &str) -> Vec<String> {
+    let folder = client.rfind(['\\', '/']).map_or(0, |end| end + 1);
+    let target = format!("{}wintun.dll", &client[..folder]);
+    ["cmd", "/C", "copy", "/Y"].iter().map(|arg| arg.to_string()).chain([staged.display().to_string(), target]).collect()
+}
+
+/// The architecture whose wintun a Windows client needs beside it, or `None` when the DLL there
+/// is already the pinned one for the client's architecture (the loader looks beside the client
+/// first). A client a 0.9.x join installed has none (NetBird's archive leaves it out); a join that
+/// stopped part way may have left a truncated one; another architecture's does not load.
+fn wintun_needed(client: &Path) -> Result<Option<&'static str>, String> {
+    let arch = client_arch(client).ok_or(format!("{} is not a Windows client for amd64 or arm64", client.display()))?;
+    let beside = std::fs::read(client.with_file_name("wintun.dll")).unwrap_or_default();
+    Ok((!wintun_fits(&beside, arch)).then_some(arch))
+}
+
+/// Downloads a pinned file and checks its SHA-256 before anything uses it.
+async fn download_checked(client: &reqwest::Client, url: &str, sha: &str, what: &str) -> Result<Vec<u8>, String> {
+    let data = client
+        .get(url)
+        .timeout(Duration::from_secs(300))
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| format!("could not download {what}: {error}"))?
+        .bytes()
+        .await
+        .map_err(|error| error.to_string())?;
+    let digest = hex(&Sha256::digest(&data));
+    if digest != sha {
+        return Err(format!("{url} has SHA-256 {digest}, not the pinned {sha}; nothing was installed"));
+    }
+    Ok(data.to_vec())
+}
+
+/// Fetches wintun, checks it and stages the DLL for `arch` (the client's, which on Windows on Arm
+/// may differ from this program's) in `folder`.
+async fn stage_wintun(client: &reqwest::Client, folder: &Path, arch: &str) -> Result<PathBuf, String> {
+    let member = wintun_member(arch).ok_or(format!("wintun is not pinned for {arch}"))?;
+    println!("⬇️  wintun 0.14.1 from {WINTUN_URL}");
+    let data = download_checked(client, WINTUN_URL, WINTUN_SHA256, "wintun").await?;
+    let dll = file_from_zip(&data, &member).filter(|dll| wintun_fits(dll, arch)).ok_or(format!("{WINTUN_URL} holds no pinned {member}"))?;
+    let staged = folder.join("wintun.dll");
+    std::fs::write(&staged, dll).map_err(|error| error.to_string())?;
+    Ok(staged)
+}
+
+/// Where a join installs ragon's client on Windows, and so what counts as ragon's own: under the
+/// machine's Program Files folder as the registry records it (`ProgramFilesDir`, the 64-bit view,
+/// as destination.rs finds NetBird), never the joining process's `ProgramFiles` variable, which a
+/// user can point anywhere. A folder that cannot be read is an error: nothing is taken for ragon's.
+fn windows_client_path() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        Ok(client_path_under(&machine_program_files()?))
+    }
+    #[cfg(not(windows))]
+    {
+        // Plans made on another system (the tests) use Windows' default folder.
+        Ok(client_path_under("C:\\Program Files"))
+    }
+}
+
+/// Ragon's client under a Program Files folder.
+pub fn client_path_under(program_files: &str) -> String {
+    format!("{}\\Ragon\\NetBird\\netbird.exe", program_files.trim_end_matches('\\'))
+}
+
+/// The machine's Program Files folder: HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion
+/// `ProgramFilesDir` in the 64-bit view.
+#[cfg(windows)]
+fn machine_program_files() -> Result<String, String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+    let path = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion";
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY).map_err(|error| format!("HKLM\\{path}: {error}"))?;
+    let folder: String = key.get_value("ProgramFilesDir").map_err(|error| format!("HKLM\\{path}\\ProgramFilesDir: {error}"))?;
+    if is_absolute_windows_path(&folder) {
+        Ok(folder)
+    } else {
+        Err(format!("HKLM\\{path}\\ProgramFilesDir is {folder:?}, not an absolute folder"))
+    }
 }
 
 /// The `netbird up` that joins the overlay. No sudo: the daemon's socket is open to local users.
@@ -735,16 +1590,6 @@ pub fn write_key_file(folder: &Path, key: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// The installed client, if any: on PATH, or where this command installs it.
-fn installed_client() -> Option<String> {
-    let name = if cfg!(windows) { "netbird.exe" } else { "netbird" };
-    let on_path = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
-    });
-    let fixed = if cfg!(windows) { PathBuf::from(windows_client_path()) } else { PathBuf::from("/usr/local/bin/netbird") };
-    on_path.or_else(|| fixed.is_file().then_some(fixed)).map(|path| path.display().to_string())
-}
-
 fn linux_tool() -> Option<&'static str> {
     ["update-ca-certificates", "update-ca-trust"].into_iter().find(|tool| {
         ["/usr/sbin", "/usr/bin", "/sbin", "/bin"].iter().any(|dir| Path::new(dir).join(tool).is_file())
@@ -766,15 +1611,89 @@ fn run_steps(purpose: &str, steps: &[Vec<String>]) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts the node's remote-access CA in the system store as that id's one entry: the entry this
+/// client installed before (`staged` is the copy of it) is replaced, never joined by a second.
+/// `stage` writes the bundle's CA to `ca` first (the client's own join; setup's CA is already there).
+fn install_ca_entry(os: &str, ca: &Path, bundle: &Bundle, stage: bool) -> Result<(), String> {
+    install_ca_entry_with(os, ca, bundle, stage, &mut |purpose, steps| run_steps(purpose, steps))
+}
+
+/// `install_ca_entry` with the step runner injected. The staged copy is the record of which CA this
+/// client installed, so the bundle's CA goes to a temporary file next to it, the steps run against
+/// that file, and it replaces the staged copy only when they succeed: after a failed step the old
+/// copy still says what the store holds, and a retry installs again.
+fn install_ca_entry_with(os: &str, ca: &Path, bundle: &Bundle, stage: bool, run: &mut dyn FnMut(&str, &[Vec<String>]) -> Result<(), String>) -> Result<(), String> {
+    let old = std::fs::read_to_string(ca).ok().filter(|_| stage);
+    let mut pending = None;
+    if stage {
+        let mut name = ca.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(".new");
+        let temp = ca.with_file_name(name);
+        std::fs::write(&temp, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+        pending = Some(temp);
+    }
+    let source = pending.as_deref().unwrap_or(ca);
+    let result = std::fs::read_to_string(source).map_err(|error| error.to_string()).and_then(|new| {
+        let steps = ca_entry::install_steps(os, source, &bundle.node, linux_tool(), old.as_deref(), new.trim_end())?;
+        run("🔐 The node's CA goes into this system's trust store as its one entry (name-constrained to the box and the overlay)", &steps)
+            .map_err(|error| format!("{error}; the pin was not stored. As an administrator run:\n{}", ca_entry::printable(&steps)))
+    });
+    match (result, pending) {
+        (Ok(()), Some(temp)) => std::fs::rename(&temp, ca).map_err(|error| error.to_string()),
+        (Err(error), Some(temp)) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(error)
+        }
+        (result, None) => result,
+    }
+}
+
+/// `ragon node remote reset-pin [--node <id>]`: the shown root step takes the id's remote-access CA
+/// out of the system store, and only when it reports success are the id's pins forgotten (F3).
+/// `run` runs the steps; a failure prints the administrator commands and keeps the pin.
+fn reset_pin_with(home: &Path, id: &str, os: &str, tool: Option<&str>, run: &mut dyn FnMut(&[Vec<String>]) -> Result<(), String>) -> Result<Vec<String>, String> {
+    if !is_node_id(id) {
+        return Err(format!("`{id}` is not a node id"));
+    }
+    let _lock = crate::node::node_file_lock(home).map_err(|error| error.to_string())?;
+    let staged = ca_entry::staged_file(&home.join("remote"), id);
+    let old = std::fs::read_to_string(&staged).ok();
+    // On Linux the entry is one named file; with none (or no trust tool at all, so nothing could
+    // have installed it) there is no root step to ask for, and the steps are not even built.
+    let steps = if os == "linux" && !tool.and_then(|tool| SystemStore::for_tool(Path::new("/"), tool)).is_some_and(|store| store.dir.join(format!("{}.crt", ca_entry::entry_name(id))).exists()) {
+        Vec::new()
+    } else {
+        ca_entry::remove_steps(os, id, tool, old.as_deref())?
+    };
+    if !steps.is_empty() {
+        run(&steps).map_err(|error| format!("{error}; the pin of {id} was kept. As an administrator run:\n{}\nthen run this again.", ca_entry::printable(&steps)))?;
+    }
+    let removed = crate::auth::pin::reset(home, id);
+    let _ = std::fs::remove_file(&staged);
+    Ok(vec![if removed {
+        format!("✅ Forgot the pins of {id} and removed its CA entry {} from the system store.", ca_entry::entry_name(id))
+    } else {
+        format!("No pin of {id} was held; its CA entry {} is not in the system store.", ca_entry::entry_name(id))
+    }])
+}
+
 // -- the command --------------------------------------------------------------------------------------
 
 /// What `ragon node remote …` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    Watch(std::net::SocketAddr),
     Join { code: String, node: Option<String> },
     BundleFile(PathBuf),
     TrustCa { remove: bool },
+    /// `reset-pin [--node <id>]`: forget a node id's pins and its CA entry in the system store.
+    ResetPin { node: Option<String> },
+    /// `attach-check <address>`: the RS8 checks and one session dial under the pin.
+    AttachCheck { address: String },
+    /// `place [<node> | --auto | --clear] [--address <wss://host:port/>]`: the account's placement (S22).
+    Place(crate::remote_place::Place),
     Usage,
+    Primary(primary::Command),
 }
 
 impl Request {
@@ -783,10 +1702,33 @@ impl Request {
         let mut node = None;
         let mut rest = args.iter();
         match rest.next().map(String::as_str) {
+            Some("watch") => {
+                return match rest.as_slice() {
+                    [flag, address] if flag == "--listen" => address.parse::<std::net::SocketAddr>().ok()
+                        .filter(|addr| addr.ip().is_loopback()).map(Request::Watch).unwrap_or(Request::Usage),
+                    _ => Request::Usage,
+                };
+            }
             Some("join") => {
                 if let [flag, file] = rest.as_slice() {
                     if flag == "--bundle-file" && !file.is_empty() { return Request::BundleFile(PathBuf::from(file)); }
                 }
+            }
+            Some("attach-check") => {
+                return match rest.as_slice() {
+                    [address] if !address.starts_with('-') => Request::AttachCheck { address: address.clone() },
+                    _ => Request::Usage,
+                };
+            }
+            Some("place") => {
+                return crate::remote_place::Place::from_args(rest.as_slice()).map(Request::Place).unwrap_or(Request::Usage);
+            }
+            Some("reset-pin") => {
+                return match rest.as_slice() {
+                    [] => Request::ResetPin { node: None },
+                    [flag, id] if flag == "--node" && !id.is_empty() && !id.starts_with('-') => Request::ResetPin { node: Some(id.clone()) },
+                    _ => Request::Usage,
+                };
             }
             Some("trust-ca") => {
                 return match rest.as_slice() {
@@ -795,7 +1737,7 @@ impl Request {
                     _ => Request::Usage,
                 };
             }
-            _ => return Request::Usage,
+            _ => return primary::Command::parse(args).map(Request::Primary).unwrap_or(Request::Usage),
         }
         while let Some(arg) = rest.next() {
             match arg.as_str() {
@@ -843,11 +1785,72 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
     }
 }
 
+/// M1 (c): a client whose system store still holds an older, wide remote-access CA for its node is told
+/// the exact administrator step. Best effort: nothing here stops a command.
+fn print_wide_ca_notice() {
+    let Some(home) = ragon_node_locator::codex_home() else { return };
+    let Some(record) = std::fs::read_to_string(home.join(ragon_node_locator::NODE_FILE)).ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else { return };
+    let (Some(id), Some(remote)) = (record["node"].as_str(), record["remote"].as_str()) else { return };
+    let Ok(held) = std::fs::read_to_string(ca_entry::staged_file(&home.join("remote"), id)) else { return };
+    let domain = remote.split_once('.').map_or("", |(_, domain)| domain);
+    if let Some(notice) = ca_entry::wide_ca_notice(os_name(), id, linux_tool(), &held, domain) {
+        eprintln!("⚠️  {notice}");
+    }
+}
+
 /// Runs `ragon node remote …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
     let request = Request::from_args(args);
+    if !matches!(request, Request::Join { .. } | Request::BundleFile(_) | Request::Usage | Request::Watch(_) | Request::ResetPin { .. }) {
+        print_wide_ca_notice();
+    }
     match &request {
+        Request::Watch(listen) => {
+            use ragon_remote_node::watch;
+            let listen = *listen;
+            let result = tokio::task::spawn_blocking(move || {
+                let os = os_name();
+                watch::serve(listen, move || {
+                    use ragon_remote_node::peer::Observed;
+                    match ClientFacts::here(os).and_then(|facts| choose_client(os, &facts)) {
+                        Ok(Some(client)) => watch::ask_client(Path::new(client.path())),
+                        Ok(None) => Observed::NoClient("NetBird is not installed.".into()),
+                        Err(reason) => Observed::NoClient(reason),
+                    }
+                })
+            }).await;
+            return match result {
+                Ok(Ok(())) => 0,
+                Ok(Err(reason)) => { eprintln!("{reason}"); 1 }
+                Err(_) => { eprintln!("Remote access watcher stopped unexpectedly."); 1 }
+            };
+        }
         Request::Join { .. } | Request::BundleFile(_) => (),
+        Request::AttachCheck { address } => {
+            return match attach_check(address).await {
+                Ok(line) => {
+                    println!("{line}");
+                    0
+                }
+                Err(refusal) => {
+                    eprintln!("❌ {refusal}");
+                    1
+                }
+            };
+        }
+        Request::Place(place) => {
+            return match crate::remote_place::run(place).await {
+                Ok(lines) => {
+                    lines.iter().for_each(|line| println!("{line}"));
+                    0
+                }
+                Err(reason) => {
+                    eprintln!("❌ {reason}");
+                    1
+                }
+            };
+        }
         Request::TrustCa { remove } => {
             return match trust_ca(*remove) {
                 Ok((code, lines)) => {
@@ -860,13 +1863,37 @@ pub async fn run_cli(args: &[String]) -> i32 {
                 }
             };
         }
+        Request::ResetPin { node } => {
+            let Some(home) = ragon_node_locator::codex_home() else {
+                eprintln!("❌ could not resolve CODEX_HOME");
+                return 1;
+            };
+            let id = node.clone().or_else(|| std::fs::read_to_string(home.join(ragon_node_locator::NODE_FILE)).ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|record| record["node"].as_str().map(str::to_string)));
+            let Some(id) = id else {
+                eprintln!("❌ name the node: ragon node remote reset-pin --node <id>");
+                return 1;
+            };
+            return match reset_pin_with(&home, &id, os_name(), linux_tool(), &mut |steps| run_steps("🔐 The node's CA entry is removed from this system's trust store", steps)) {
+                Ok(lines) => {
+                    lines.iter().for_each(|line| println!("{line}"));
+                    0
+                }
+                Err(message) => {
+                    eprintln!("❌ {message}");
+                    1
+                }
+            };
+        }
+        Request::Primary(command) => return primary::run(command.clone()).await,
         Request::Usage => {
             println!("{USAGE}");
             return 2;
         }
     };
     if ragon_node_locator::is_node() {
-        eprintln!("This machine is a node: it joined the overlay at `ragon-admin remote setup`.");
+        eprintln!("This machine is a node. Its own overlay peer is managed during remote setup.");
         return 1;
     }
     let result = match request {
@@ -912,7 +1939,7 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
         .json(&serde_json::json!({"nonce": nonce, "proof": client_proof(code, &nonce), "client": client_name}))
         .send()
         .await
-        .map_err(|_| format!("Node {} is not waiting for a code: run `ragon-admin remote code` on it first.", advert.node.name))?;
+        .map_err(|_| format!("Node {} is not waiting for a code: on the Windows node run `ragon node remote code`, or on a Linux node run `ragon-admin remote code`.", advert.node.name))?;
     let status = response.status();
     let answer: serde_json::Value = response.json().await.unwrap_or_default();
     if status.as_u16() == 401 {
@@ -937,11 +1964,24 @@ fn join_file(path: &Path) -> Result<Vec<String>, String> {
     let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("could not read the bundle: {e}"))?;
     let bundle = parse_bundle(&text, "", true)?;
-    pin_only_rejoin(&home, &bundle)?;
+    pin_only_rejoin_with(&home, &bundle, &mut |bundle| {
+        // Only a code join enrols; a bundle file replaces an entry this client installed, and only
+        // when the bundle's CA is another one (nothing to ask of root otherwise).
+        let staged = ca_entry::staged_file(&home.join("remote"), &bundle.node);
+        match std::fs::read_to_string(&staged) {
+            Ok(held) if !bundle.ca.is_empty() && held.trim() != bundle.ca.trim() => install_ca_entry(os_name(), &staged, bundle, true),
+            _ => Ok(()),
+        }
+    })?;
     Ok(vec!["Updated this node's pins and management host.".into()])
 }
 
 fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
+    pin_only_rejoin_with(home, bundle, &mut |_| Ok(()))
+}
+
+/// `install` replaces the id's CA entry through the shown root step; the pins are stored only after it succeeds.
+fn pin_only_rejoin_with(home: &Path, bundle: &Bundle, install: &mut dyn FnMut(&Bundle) -> Result<(), String>) -> Result<(), String> {
     let unknown = || format!("This computer does not hold node {}. Join once on the node's home network with --code.", bundle.node);
     let _lock = crate::node::node_file_lock(home).map_err(|e| e.to_string())?;
     let path = home.join(ragon_node_locator::NODE_FILE);
@@ -957,12 +1997,15 @@ fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
     if bundle.gate_ca.is_empty() {
         return Err("The bundle lacks the node's gate certificate. Ask the node's owner for a new bundle.".into());
     }
+    check_hosts(bundle)?;
     let host = management_host(&bundle.management_url).ok_or("invalid management URL")?;
     if let Some(known) = record["remote_management"].as_str().filter(|s| !s.is_empty()) {
         if !known.eq_ignore_ascii_case(&host) {
             return Err("The bundle names a different management network for this node. Ask the node's owner.".into());
         }
     }
+    crate::auth::pin::check_bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
+    install(bundle)?;
     crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     record["remote_management"] = host.into();
     let mut data = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
@@ -972,63 +2015,123 @@ fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
 }
 
 async fn enrol(home: &Path, mut node: Node, bundle: &Bundle, network: impl std::future::Future<Output = Result<(), String>>) -> Result<Vec<String>, String> {
-    crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
+    crate::auth::pin::check_bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     network.await?;
+    crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     node.remote_management = management_host(&bundle.management_url).ok_or("invalid management URL")?;
     node.remote = bundle.overlay_name.clone();
     node.last_seen = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &node).map_err(|e| e.to_string())?;
     Ok(vec![
         format!("✅ Enrolled. Off this LAN, ragon reaches {} as {} while NetBird is connected.", node.name, bundle.overlay_name),
-        "   `netbird status` shows the overlay; on the node, `ragon-admin remote peers` lists this machine.".to_string(),
+        "   `netbird status` shows the overlay; on the node, `ragon node remote peers` lists this machine.".to_string(),
     ])
 }
 
 async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) -> Result<(), String> {
-    let folder = home.join("remote");
+    join_network_as(home, bundle, client, None).await
+}
+
+/// Spend a key minted locally by the primary, using the same CA, pinned client and service
+/// installation as client enrolment. The setup caller supplies its private state directory
+/// and records the overlay name only after management confirms its assignment.
+async fn join_primary_peer(state: &Path, bundle: &Bundle, client: &reqwest::Client) -> Result<(), String> {
+    let (label, _) = bundle.overlay_name.split_once('.').ok_or("Missing node overlay name.")?;
+    check_hosts(bundle)?;
+    let host = management_host(&bundle.management_url).ok_or("Invalid management URL.")?;
+    one_certificate(bundle.ca.as_bytes())?;
+    constrained_ca(&bundle.ca, &host, relay_of(&bundle.relay)?.as_deref())?;
+    if bundle.setup_key.is_empty() || !bundle.setup_key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+        return Err("Invalid local setup key.".into());
+    }
+    let _lock = crate::node::node_file_lock(state).map_err(|error| error.to_string())?;
+    join_network_as(state, bundle, client, Some(label)).await
+}
+
+async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client, peer_name: Option<&str>) -> Result<(), String> {
+    let folder = if peer_name.is_some() { home.to_path_buf() } else { home.join("remote") };
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let os = os_name();
     if !bundle.ca.is_empty() {
-        let ca_path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
-        std::fs::write(&ca_path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
-        run_steps(
-            "🔐 The node's CA goes into this system's trust store (name-constrained to the box and the overlay)",
-            &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
-        )?;
+        let ca_path = if peer_name.is_some() {
+            let path = home.join("ca/ca.crt");
+            let local = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            if local.trim() != bundle.ca.trim() { return Err("The remote CA changed during setup.".into()); }
+            path
+        } else {
+            ca_entry::staged_file(&folder, &bundle.node)
+        };
+        install_ca_entry(os, &ca_path, bundle, peer_name.is_none())?;
     }
-    let netbird = match installed_client() {
-        Some(path) => path,
+    let client_now = choose_client(os, &ClientFacts::here(os)?)?;
+    let client_now = match client_now {
+        Some(found) => found,
         None => {
             let (url, sha) = client_archive(os, arch_name()).ok_or(format!("NetBird's client is not pinned for {os}/{}", arch_name()))?;
             println!("⬇️  NetBird {NETBIRD_VERSION} from {url}");
-            let data = client
-                .get(&url)
-                .timeout(Duration::from_secs(300))
-                .send()
-                .await
-                .and_then(|response| response.error_for_status())
-                .map_err(|error| format!("could not download NetBird's client: {error}"))?
-                .bytes()
-                .await
-                .map_err(|error| error.to_string())?;
-            let digest = hex(&Sha256::digest(&data));
-            if digest != sha {
-                return Err(format!("{url} has SHA-256 {digest}, not the pinned {sha}; nothing was installed"));
-            }
+            let data = download_checked(client, &url, sha, "NetBird's client").await?;
             let name = if os == "windows" { "netbird.exe" } else { "netbird" };
             let binary = file_from_tar_gz(&data, name).ok_or(format!("{url} holds no {name}"))?;
+            let wintun = if os == "windows" {
+                let arch = pe_arch(&binary).ok_or(format!("{url} holds no Windows client for amd64 or arm64"))?;
+                Some(stage_wintun(client, &folder, arch).await?)
+            } else {
+                None
+            };
             let staged = folder.join(name);
             std::fs::write(&staged, binary).map_err(|error| error.to_string())?;
-            run_steps("📦 NetBird's client is installed and its service started", &install_commands(os, &staged))?;
+            let installed = run_steps("📦 NetBird's client is installed", &install_commands(os, &staged)?);
             let _ = std::fs::remove_file(&staged);
-            installed_client().ok_or("NetBird's client is not where it was installed")?
+            if let Some(wintun) = wintun {
+                let _ = std::fs::remove_file(wintun);
+            }
+            installed?;
+            choose_client(os, &ClientFacts::here(os)?)?.ok_or("NetBird's client is not where it was installed")?
         }
     };
-    let key_file = write_key_file(home, &bundle.setup_key)?;
-    let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up_command(&netbird, bundle, &key_file)])
+    if let Some(arch) = wintun_repair(os, &client_now)? {
+        let staged = stage_wintun(client, &folder, arch).await?;
+        let placed = run_steps("🧩 wintun, NetBird's tunnel driver, goes beside its client", &[wintun_command(&staged, client_now.path())]);
+        let _ = std::fs::remove_file(&staged);
+        placed?;
+    }
+    // Read the registration again: the service step acts only on the client chosen above.
+    let facts = ClientFacts::here(os)?;
+    reconfirm_client(os, &client_now, &facts)?;
+    let state = service_state(os, &client_now, &facts)?;
+    // And once more after the state: the record and the state must describe one service.
+    service_pair(&facts, state, &ClientFacts::here(os)?.registered)?;
+    let service = service_steps(os, &client_now, state)?;
+    if !service.is_empty() {
+        run_steps("⚙️  NetBird's service is installed and started", &service)?;
+    }
+    let netbird = client_now.path().to_string();
+    if peer_name.is_some() {
+        // The primary joins only after setup proves that a join is needed. A stale active
+        // profile otherwise makes NetBird report "already connected" and ignore the key.
+        let _ = Command::new(&netbird).arg("down").status().map_err(|error| error.to_string())?;
+    }
+    let key_file = if peer_name.is_some() {
+        write_primary_key(home, &bundle.setup_key)?
+    } else {
+        write_key_file(home, &bundle.setup_key)?
+    };
+    let mut up = up_command(&netbird, bundle, &key_file);
+    if let Some(name) = peer_name {
+        up.extend(["--hostname".to_owned(), name.to_owned()]);
+    }
+    let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up])
         .map_err(|error| error.replace(&bundle.setup_key, "<setup key>"));
     let _ = std::fs::remove_file(&key_file);
     joined
+}
+
+/// Setup holds the state lock through the join. The stable private filename also
+/// replaces any key left by a previous interrupted setup.
+fn write_primary_key(state: &Path, key: &str) -> Result<PathBuf, String> {
+    let path = state.join("node-setup-key");
+    crate::auth::pin::write_private(&path, format!("{key}\n").as_bytes()).map_err(|error| error.to_string())?;
+    Ok(path)
 }
 
 fn hostname() -> String {
@@ -1045,19 +2148,54 @@ fn hostname() -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_tar_size_with_a_sign_is_refused() {
+        let build = |size: &str| {
+            let mut header = [0u8; 512];
+            header[..7].copy_from_slice(b"netbird");
+            header[124..124 + size.len()].copy_from_slice(size.as_bytes());
+            header[156] = b'0';
+            let mut tar = header.to_vec();
+            tar.extend_from_slice(b"abc");
+            tar.resize(1024 + 1024, 0);
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut gz, &tar).unwrap();
+            gz.finish().unwrap()
+        };
+        assert_eq!(file_from_tar_gz(&build("00000000003\0"), "netbird"), Some(b"abc".to_vec()));
+        assert_eq!(file_from_tar_gz(&build("+0000000003\0"), "netbird"), None);
+    }
+
+    #[test]
+    fn watch_only_accepts_a_loopback_listener() {
+        use std::net::{Ipv4Addr, SocketAddr};
+        for (ip, accepted) in [(Ipv4Addr::LOCALHOST, true), (Ipv4Addr::UNSPECIFIED, false)] {
+            let listen = SocketAddr::from((ip, 33445));
+            let args = ["watch".to_owned(), "--listen".to_owned(), listen.to_string()];
+            match Request::from_args(&args) {
+                Request::Watch(address) if accepted => assert_eq!(address, listen),
+                Request::Usage if !accepted => (),
+                _ => panic!("unexpected watch command for {listen}"),
+            }
+        }
+    }
+
+
     const NODE_ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
     // Made the way the node makes its CA (remote_certificate_authority.py), constrained to
-    // example.org and netbird.selfhosted, and the ways one could be made to vouch for more.
+    // relay.example.org (the narrowed CA of row R17 M1), and the ways one could be made to vouch for more.
     const GOOD_CA: &str = "-----BEGIN CERTIFICATE-----\n\
-        MIIBlDCCATqgAwIBAgIUQYiLH6Ase6KR+pYLH0M87QvBr50wCgYIKoZIzj0EAwIw\n\
-        DDEKMAgGA1UEAwwBdDAeFw0yNjEwMjkyMDM0NTBaFw0zNjEwMjYyMDM0NTBaMAwx\n\
-        CjAIBgNVBAMMAXQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQpdHNEPm7q7lgS\n\
-        TDXlc9rFvDOdWizQy37IUON2kjfteym4U2YYMsfuobYyZVmrX/S4MkPxFnZMETUz\n\
-        JjzVa/z4o3oweDASBgNVHRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwIBBjAz\n\
-        BgNVHR4BAf8EKTAnoCUwDYILZXhhbXBsZS5vcmcwFIISbmV0YmlyZC5zZWxmaG9z\n\
-        dGVkMB0GA1UdDgQWBBTq5bDiI7+cmIIoWBqH41ePLIuUVTAKBggqhkjOPQQDAgNI\n\
-        ADBFAiEArqIdW7P3TiYK5kkM9Lxs/HHw7waDZWUZKbAAKJFdTQwCIDU15ieYWRCY\n\
-        1sXiQhztvnGxbF0JMvaUGRRSUjmG43K6\n\
+        MIIB4DCCAYWgAwIBAgIUVSLz5UC+QYAYiNLe+fmfnm5BH9IwCgYIKoZIzj0EAwIw\n\
+        KDEOMAwGA1UECgwFUmFnb24xFjAUBgNVBAMMDVJhZ29uIG5vZGUgQ0EwHhcNMjYx\n\
+        MjE5MDYwNjE2WhcNMzYxMjE2MDYwNjE2WjAoMQ4wDAYDVQQKDAVSYWdvbjEWMBQG\n\
+        A1UEAwwNUmFnb24gbm9kZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMdU\n\
+        W13bAoAnRlNuFAUy7EBHNNXdNff9/s26bvSZe5B0mcpSic3DEu7mc3fmMo65JhQC\n\
+        YBka+cz7B+AedrIr4jGjgYwwgYkwHQYDVR0OBBYEFBm9oeThKeh8CFT5JVY3N2aS\n\
+        T3ezMB8GA1UdIwQYMBaAFBm9oeThKeh8CFT5JVY3N2aST3ezMBIGA1UdEwEB/wQI\n\
+        MAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMCMGA1UdHgEB/wQZMBegFTATghFyZWxh\n\
+        eS5leGFtcGxlLm9yZzAKBggqhkjOPQQDAgNJADBGAiEAggSjOviGdDL2e++atyk9\n\
+        XJoOc0CbTX4ZFn+uYgulywQCIQDaNBKV7s/QE4tCZbl9gT5Xkdk7u+itT7PKIC+e\n\
+        SiI57Q==\n\
         -----END CERTIFICATE-----";
     const CA_WITHOUT_NAME_CONSTRAINTS: &str = "-----BEGIN CERTIFICATE-----\n\
         MIIBYDCCAQWgAwIBAgIUDh15IzVbQc/judCtvhaYx6F4z2cwCgYIKoZIzj0EAwIw\n\
@@ -1122,15 +2260,17 @@ mod tests {
         fLprtMe48ThiHe5MJjRHo8I1fg17Y7k=\n\
         -----END CERTIFICATE-----";
     const CA_WITH_A_COMMENT: &str = "-----BEGIN CERTIFICATE-----\n\
-        MIIBkjCCATegAwIBAgIUN+Z5C1QwVPJuwyMJxIn9/NjvDwwwCgYIKoZIzj0EAwIw\n\
-        DDEKMAgGA1UEAwwBdDAeFw0yNjEwMjkyMDM0NTBaFw0zNjEwMjYyMDM0NTBaMAwx\n\
-        CjAIBgNVBAMMAXQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQpdHNEPm7q7lgS\n\
-        TDXlc9rFvDOdWizQy37IUON2kjfteym4U2YYMsfuobYyZVmrX/S4MkPxFnZMETUz\n\
-        JjzVa/z4o3cwdTASBgNVHRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwIBBjAd\n\
-        BgNVHR4BAf8EEzARoA8wDYILZXhhbXBsZS5vcmcwEQYJYIZIAYb4QgENBAQWAmhp\n\
-        MB0GA1UdDgQWBBTq5bDiI7+cmIIoWBqH41ePLIuUVTAKBggqhkjOPQQDAgNJADBG\n\
-        AiEAlnX3FcBS4oQL5em6KMFHYKrxdUhzuXE0XdfbRtOpUUkCIQD9JhEfkSw93SD9\n\
-        2cULAb4Qixyr13eAGkTOe5dOZZCrrA==\n\
+        MIIB8jCCAZigAwIBAgIUdMiENDr62Sez9A4jkDK0PBFeJGswCgYIKoZIzj0EAwIw\n\
+        KDEOMAwGA1UECgwFUmFnb24xFjAUBgNVBAMMDVJhZ29uIG5vZGUgQ0EwHhcNMjYx\n\
+        MjE5MDYwNjE2WhcNMzYxMjE2MDYwNjE2WjAoMQ4wDAYDVQQKDAVSYWdvbjEWMBQG\n\
+        A1UEAwwNUmFnb24gbm9kZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFYI\n\
+        M+kwYEFm5IhiI7WNwgxXMtHc7uWzoGlwVk0cpmzUlG8FZJfjjf7Ee6xelhYXtbOG\n\
+        5olgi5DqvEC4k3Nq/5KjgZ8wgZwwHQYDVR0OBBYEFAOO4AAuS0jrSys/P/g6fcLq\n\
+        9I0EMB8GA1UdIwQYMBaAFAOO4AAuS0jrSys/P/g6fcLq9I0EMBIGA1UdEwEB/wQI\n\
+        MAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMCMGA1UdHgEB/wQZMBegFTATghFyZWxh\n\
+        eS5leGFtcGxlLm9yZzARBglghkgBhvhCAQ0EBBYCaGkwCgYIKoZIzj0EAwIDSAAw\n\
+        RQIgVbZRfEjsjLlyMZ97+zQ2QD4Em4KcpSs8P+cQvvaKkpMCIQCWWxwr4HBXWczw\n\
+        mPW+kgtL3I6ThjxfCznB4zcFc/KzVQ==\n\
         -----END CERTIFICATE-----";
     const CA: &str = GOOD_CA;
 
@@ -1258,7 +2398,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&web).unwrap(), bundle.web_ca);
         let record = std::fs::read(&node_file).unwrap();
         bundle.gate_ca = "different".into();
-        assert!(enrol(home.path(), advert, &bundle, async { panic!("system setup ran on pin conflict") }).await.is_err());
+        let refused = enrol(home.path(), advert, &bundle, async { panic!("system setup ran on pin conflict") }).await.unwrap_err();
+        assert!(refused.contains("differs") && refused.contains(NODE_ID), "{refused}");
         assert_eq!(std::fs::read_to_string(&gate).unwrap().trim(), GOOD_CA.trim());
         assert_eq!(std::fs::read_to_string(&web).unwrap(), bundle.web_ca);
         assert_eq!(std::fs::read(node_file).unwrap(), record);
@@ -1325,15 +2466,48 @@ mod tests {
     }
 
     #[test]
-    fn the_ca_must_be_constrained_to_the_management_host() {
-        for host in ["relay.example.org", "example.org.", "Relay.Example.Org"] {
-            assert_eq!(constrained_ca(GOOD_CA, host), Ok(()), "{host}");
+    fn the_ca_must_cover_exactly_the_management_and_relay_hosts() {
+        for host in ["relay.example.org", "relay.example.org.", "Relay.Example.Org"] {
+            assert_eq!(constrained_ca(GOOD_CA, host, None), Ok(()), "{host}");
+            assert_eq!(constrained_ca(GOOD_CA, host, Some("relay.example.org")), Ok(()), "{host}");
         }
         // A comment is only text in the DER: it cannot pass for a constraint.
-        assert_eq!(constrained_ca(CA_WITH_A_COMMENT, "relay.example.org"), Ok(()));
-        for host in ["relay.example.net", "evilexample.org", "org", ""] {
-            assert!(constrained_ca(GOOD_CA, host).is_err(), "{host}");
+        assert_eq!(constrained_ca(CA_WITH_A_COMMENT, "relay.example.org", None), Ok(()));
+        for host in ["relay.example.net", "evilexample.org", "org", "example.org", "sub.relay.example.org", ""] {
+            assert!(constrained_ca(GOOD_CA, host, None).is_err(), "{host}");
         }
+        let two = certificate(0x30, &[constrained(&[dns("remote.example.org"), dns("relay.example.org")])]);
+        assert_eq!(constrained_ca(&two, "remote.example.org", Some("relay.example.org")), Ok(()));
+        assert!(constrained_ca(&two, "remote.example.org", None).is_err(), "the relay's name is not the bundle's");
+        assert!(constrained_ca(&two, "remote.example.org", Some("other.example.org")).is_err());
+        assert!(constrained_ca(&two, "relay.example.org", Some("remote.example.org")).is_ok(), "either order");
+    }
+
+    #[test]
+    fn the_old_wide_ca_is_refused_with_the_step_that_fixes_it() {
+        for (label, entries) in [
+            ("the scope", vec!["example.org"]),
+            ("the overlay domain", vec!["remote.example.org", "netbird.selfhosted"]),
+            ("a parent domain", vec!["remote.example.org", "example.org"]),
+            ("the old scope and overlay pair", vec!["example.org", "netbird.selfhosted"]),
+        ] {
+            let subtrees: Vec<Vec<u8>> = entries.iter().map(|name| dns(name)).collect();
+            let error = constrained_ca(&certificate(0x30, &[constrained(&subtrees)]), "remote.example.org", Some("remote.example.org")).unwrap_err();
+            assert!(error.contains("--narrow-ca") && error.contains("Nothing was installed"), "{label}: {error}");
+            let (first, fallback) = (error.find("--narrow-ca").unwrap(), error.find("remove --purge").expect("the fallback"));
+            assert!(first < fallback, "{label}: the narrowing step comes before the purge: {error}");
+        }
+    }
+
+    #[test]
+    fn the_relay_host_is_read_from_its_rels_address() {
+        assert_eq!(relay_host("rels://Relay.Example.org.:33080").as_deref(), Some("relay.example.org"));
+        assert_eq!(relay_host("rels://relay.example.org").as_deref(), Some("relay.example.org"));
+        for bad in ["", "https://relay.example.org:33080", "rels://", "rels://a b:1", "rels://x/y:1"] {
+            assert_eq!(relay_host(bad), None, "{bad:?}");
+        }
+        assert!(relay_of("").unwrap().is_none());
+        assert!(relay_of("relay.example.org:33080").is_err());
     }
 
     #[test]
@@ -1357,7 +2531,7 @@ mod tests {
         bytes.push(0);
         let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let trailing = format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----");
-        assert!(constrained_ca(&trailing, "relay.example.org").is_err(), "a byte past the certificate");
+        assert!(constrained_ca(&trailing, "relay.example.org", None).is_err(), "a byte past the certificate");
     }
 
     #[test]
@@ -1417,10 +2591,13 @@ mod tests {
     }
 
     #[test]
-    fn a_dns_constraint_may_have_a_leading_dot_and_any_case() {
-        for name in ["example.org", ".example.org", "Example.ORG"] {
-            assert_eq!(constrained_ca(&certificate(0x30, &[constrained(&[dns(name)])]), "relay.example.org"), Ok(()), "{name}");
+    fn a_dns_constraint_is_the_host_itself_in_any_case_never_a_leading_dot() {
+        for name in ["relay.example.org", "Relay.Example.ORG"] {
+            assert_eq!(constrained_ca(&certificate(0x30, &[constrained(&[dns(name)])]), "relay.example.org", None), Ok(()), "{name}");
         }
+        // A leading dot permits only the names under the host, not the host (RFC 5280), and is not "exactly".
+        let dotted = certificate(0x30, &[constrained(&[dns(".relay.example.org")])]);
+        assert!(constrained_ca(&dotted, "relay.example.org", None).is_err());
     }
 
     #[test]
@@ -1428,25 +2605,25 @@ mod tests {
         let host = "relay.example.org";
         let names = |subtrees: &[Vec<u8>]| extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa0, subtrees));
         let basic = extension(BASIC_CONSTRAINTS, Some(0xff), CA_PATHLEN_ZERO);
-        let good = constrained(&[dns("example.org")]);
-        let mut subtree_with_a_minimum = tlv(0x82, b"example.org");
+        let good = constrained(&[dns("relay.example.org")]);
+        let mut subtree_with_a_minimum = tlv(0x82, b"relay.example.org");
         subtree_with_a_minimum.extend(tlv(0x80, &[0]));
         for (label, ca) in [
             ("the to-be-signed part is not a SEQUENCE", certificate(0x31, std::slice::from_ref(&good))),
             ("two extension lists", certificate(0x30, &[good.clone(), good.clone()])),
             (
                 "name constraints marked FALSE in the flag",
-                certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0x00), &name_constraints(0xa0, &[dns("example.org")]))]]),
+                certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0x00), &name_constraints(0xa0, &[dns("relay.example.org")]))]]),
             ),
-            ("name constraints twice", certificate(0x30, &[vec![basic.clone(), names(&[dns("example.org")]), names(&[dns("example.org")])]])),
-            ("only an excluded subtree", certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa1, &[dns("example.org")]))]])),
-            ("an email domain", certificate(0x30, &[constrained(&[tlv(0x30, &tlv(0x81, b"example.org"))])])),
-            ("a subtree that is a SET", certificate(0x30, &[constrained(&[tlv(0x31, &tlv(0x82, b"example.org"))])])),
+            ("name constraints twice", certificate(0x30, &[vec![basic.clone(), names(&[dns("relay.example.org")]), names(&[dns("relay.example.org")])]])),
+            ("only an excluded subtree", certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa1, &[dns("relay.example.org")]))]])),
+            ("an email domain", certificate(0x30, &[constrained(&[tlv(0x30, &tlv(0x81, b"relay.example.org"))])])),
+            ("a subtree that is a SET", certificate(0x30, &[constrained(&[tlv(0x31, &tlv(0x82, b"relay.example.org"))])])),
             ("a subtree with a minimum", certificate(0x30, &[constrained(&[tlv(0x30, &subtree_with_a_minimum)])])),
         ] {
-            assert!(constrained_ca(&ca, host).is_err(), "{label}");
+            assert!(constrained_ca(&ca, host, None).is_err(), "{label}");
         }
-        assert_eq!(constrained_ca(&certificate(0x30, &[good]), host), Ok(()), "the same CA without the fault");
+        assert_eq!(constrained_ca(&certificate(0x30, &[good]), host, None), Ok(()), "the same CA without the fault");
     }
 
     #[test]
@@ -1469,6 +2646,100 @@ mod tests {
         json[key] = serde_json::Value::String(value.to_string());
         let text = json.to_string();
         verify("12345678", &nonce, &answer("12345678", &nonce, &text), node_id)
+    }
+
+    #[test]
+    fn an_unsafe_management_or_relay_host_is_refused_with_its_rule() {
+        let own = format!("ragon-{NODE_ID}.netbird.selfhosted");
+        let management = [
+            (own.as_str(), "starts with ragon-"),
+            ("mightling-abc.example.org", "starts with ragon- or mightling-"),
+            ("netbird.selfhosted", "is the overlay domain"),
+            ("vpn.netbird.selfhosted", "lies under the overlay domain"),
+            ("VPN.NetBird.Selfhosted.", "lies under the overlay domain"),
+            ("selfhosted", "single label"),
+            ("localhost", "single label"),
+            ("203.0.113.7", "IP address"),
+            ("b\u{fc}cher.NetBird.Selfhosted", "lies under the overlay domain"),
+            ("[2001:db8::1]", "IP address"),
+            ("ragon-x.example.org", "starts with ragon-"),
+        ];
+        for (host, rule) in management {
+            let url = format!("https://{host}:443");
+            let refused = verify_with("management_url", &url, NODE_ID).unwrap_err();
+            assert!(refused.contains("the management host") && refused.contains(rule) && refused.contains("nothing was installed"), "{host}: {refused}");
+        }
+        let relay = [
+            ("rels://relay.netbird.selfhosted:33080", "lies under the overlay domain"),
+            ("rels://selfhosted:33080", "single label"),
+            ("rels://mightling-1.example.org:33080", "starts with"),
+            ("rels://198.51.100.9:33080", "IP address"),
+            ("rels://[::1]:33080", "IP address"),
+            ("rels://relay:33080", "single label"),
+        ];
+        for (address, rule) in relay {
+            let refused = verify_with("relay", address, NODE_ID).unwrap_err();
+            assert!(refused.contains("the relay host") && refused.contains(rule), "{address}: {refused}");
+        }
+        // The bundle's own overlay domain counts, besides the default one.
+        let mut json: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+        json["overlay_domain"] = "mesh.example.org".into();
+        json["overlay_name"] = format!("ragon-{NODE_ID}.mesh.example.org").into();
+        json["management_url"] = "https://hub.mesh.example.org".into();
+        assert!(parse_bundle(&json.to_string(), "", true).unwrap_err().contains("lies under the overlay domain mesh.example.org"));
+        json["management_url"] = "https://example.org".into();
+        assert!(parse_bundle(&json.to_string(), "", true).unwrap_err().contains("lies above the overlay domain mesh.example.org"));
+        // A good FQDN, in capitals and with a trailing dot, is accepted.
+        assert!(verify_with("management_url", "https://Relay.Example.Org.:443", NODE_ID).is_ok());
+        assert!(verify_with("relay", "rels://RELAY.example.org.:33080", NODE_ID).is_ok());
+    }
+
+    #[test]
+    fn a_relay_or_management_address_that_does_not_parse_is_refused_not_skipped() {
+        // A CA permitting the whole overlay domain, and a relay whose port does not parse: the
+        // relay host must not slip past the host rule into the CA check.
+        let wide = certificate(0x30, &[constrained(&[dns("relay.example.org"), dns("netbird.selfhosted")])]);
+        let mut json: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+        json["ca"] = wide.clone().into();
+        for relay in ["rels://netbird.selfhosted:notaport", "rels://netbird.selfhosted:", "rels://netbird.selfhosted:33080x", "rels://netbird.selfhosted:99999999999", "rels://:33080", "rels://[::1", "https://netbird.selfhosted:33080", "netbird.selfhosted:33080"] {
+            json["relay"] = relay.into();
+            let refused = parse_bundle(&json.to_string(), "", false).unwrap_err();
+            assert!(refused.contains("the relay") && refused.contains("nothing was installed"), "{relay}: {refused}");
+        }
+        for management in ["https://relay.example.org:port", "https://relay.example.org:", "https://:443"] {
+            json["relay"] = "rels://relay.example.org:33080".into();
+            json["management_url"] = management.into();
+            let refused = parse_bundle(&json.to_string(), "", false).unwrap_err();
+            assert!(refused.contains("the management address"), "{management}: {refused}");
+        }
+        // With a relay that does parse, the overlay-domain CA is refused by the CA check (spec §4.1).
+        let refused = constrained_ca(&wide, "relay.example.org", Some("relay.example.org")).unwrap_err();
+        assert!(refused.contains("permits") && refused.contains("netbird.selfhosted"), "{refused}");
+        json["management_url"] = "https://relay.example.org:443".into();
+        // And an overlay-domain relay host with a good port is refused by the host rule.
+        json["relay"] = "rels://relay.netbird.selfhosted:33080".into();
+        assert!(parse_bundle(&json.to_string(), "", false).unwrap_err().contains("the relay host"));
+    }
+
+    #[test]
+    fn a_refused_host_installs_nothing_on_either_rejoin() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(ragon_node_locator::NODE_FILE);
+        std::fs::write(&file, serde_json::json!({"node": NODE_ID}).to_string()).unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+        value["gate_ca"] = GOOD_CA.into();
+        let good = parse_bundle(&value.to_string(), "", true).unwrap();
+        for url in ["https://203.0.113.7", "https://hub.netbird.selfhosted", "https://localhost"] {
+            value["management_url"] = url.into();
+            assert!(parse_bundle(&value.to_string(), "", true).is_err(), "{url}");
+            let mut bad = good.clone();
+            bad.management_url = url.to_string();
+            let refused = pin_only_rejoin(home.path(), &bad).unwrap_err();
+            assert!(refused.contains("nothing was installed"), "{url}: {refused}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert!(!crate::auth::pin::path(home.path(), NODE_ID).exists(), "no pin was written");
     }
 
     #[test]
@@ -1498,7 +2769,7 @@ mod tests {
             ("overlay_domain", "evil.example".to_string(), "not the node's own overlay name"),
             ("overlay_domain", "d.selfhosted".to_string(), "not the node's own overlay name"),
             ("overlay_name", format!("{own}.evil.example"), "not the node's own overlay name"),
-            ("management_url", "https://".to_string(), "is not an HTTPS URL"),
+            ("management_url", "https://".to_string(), "is refused"),
             ("management_url", "https://evil.example/.relay.example.org".to_string(), "is not an HTTPS URL"),
             ("ca", format!("-----END CERTIFICATE-----\n{GOOD_CA}"), "is not one certificate"),
             ("ca", format!("{GOOD_CA}\n-----"), "is not one certificate"),
@@ -1577,12 +2848,477 @@ mod tests {
 
     #[test]
     fn unix_installs_root_owned_and_windows_into_program_files() {
-        let linux = install_commands("linux", Path::new("/tmp/x/netbird"));
-        assert_eq!(linux[0], vec!["sudo", "install", "-m", "0755", "/tmp/x/netbird", "/usr/local/bin/netbird"]);
-        assert_eq!(linux[1][1..], ["/usr/local/bin/netbird", "service", "install"]);
-        let windows = install_commands("windows", Path::new("C:\\t\\netbird.exe"));
-        assert!(windows[1].last().unwrap().ends_with("\\Ragon\\NetBird\\netbird.exe"));
-        assert_eq!(windows[2][1..], ["service", "install"]);
+        let linux = install_commands("linux", Path::new("/tmp/x/netbird")).unwrap();
+        assert_eq!(linux, vec![vec!["sudo", "install", "-m", "0755", "/tmp/x/netbird", "/usr/local/bin/netbird"]]);
+        let windows = install_commands("windows", Path::new("C:\\t\\netbird.exe")).unwrap();
+        assert_eq!(windows.len(), 3);
+        // The folder may be there from a join that stopped part way.
+        assert_eq!(windows[0][..5], ["cmd", "/C", "if", "not", "exist"]);
+        assert!(windows[0][5].ends_with("\\Ragon\\NetBird") && windows[0][6] == "mkdir" && windows[0][7] == windows[0][5], "{:?}", windows[0]);
+        // wintun first, the client last: the client is what a later join takes for an installation.
+        assert_eq!(windows[1][..4], ["cmd", "/C", "copy", "/Y"]);
+        assert!(windows[1][4].ends_with("wintun.dll"), "{:?}", windows[1]);
+        assert!(windows[1][5].ends_with("\\Ragon\\NetBird\\wintun.dll"), "{:?}", windows[1]);
+        assert_eq!(windows[2][..5], ["cmd", "/C", "copy", "/Y", "C:\\t\\netbird.exe"]);
+        assert!(windows[2][5].ends_with("\\Ragon\\NetBird\\netbird.exe"), "{:?}", windows[2]);
+    }
+
+    #[test]
+    fn the_service_is_installed_and_started_only_as_far_as_it_is_missing() {
+        let client = "C:\\Program Files\\Ragon\\NetBird\\netbird.exe";
+        let ours = Client::Ours(client.to_string());
+        let step = |verb: &str| vec![client.to_string(), "service".to_string(), verb.to_string()];
+        assert_eq!(service_steps("windows", &ours, ServiceState::Missing).unwrap(), vec![step("install"), step("start")]);
+        assert_eq!(service_steps("windows", &ours, ServiceState::Stopped).unwrap(), vec![step("start")]);
+        assert!(service_steps("windows", &ours, ServiceState::Running).unwrap().is_empty());
+        let linux = service_steps("linux", &Client::Ours("/usr/local/bin/netbird".into()), ServiceState::Missing).unwrap();
+        assert_eq!(linux.len(), 2);
+        assert_eq!(linux[0][linux[0].len() - 3..], ["/usr/local/bin/netbird", "service", "install"]);
+        assert_eq!(linux[1][linux[1].len() - 3..], ["/usr/local/bin/netbird", "service", "start"]);
+        for other in [Client::Registered("D:\\tools\\netbird.exe".into()), Client::OnPath("/opt/nb/netbird".into())] {
+            assert!(service_steps("windows", &other, ServiceState::Stopped).unwrap_err().contains("does not start it with privileges"));
+            assert!(service_steps("linux", &other, ServiceState::Missing).is_err());
+            assert!(service_steps("linux", &other, ServiceState::Running).unwrap().is_empty());
+        }
+    }
+
+    /// A PE header for `machine` (0x8664 amd64, 0xaa64 arm64), as `pe_arch` reads it.
+    fn pe(machine: u16) -> Vec<u8> {
+        let mut pe = vec![0u8; 0x200];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        pe
+    }
+
+    /// The selection path on real files: a CLI on PATH, a daemon somewhere else, the fixed folder.
+    /// The registered daemon decides; only ragon's own folder is ever repaired; PATH never wins
+    /// where the service manager answers.
+    #[test]
+    fn the_registered_daemon_decides_which_client_and_which_wintun() {
+        let dir = std::env::temp_dir().join(format!("ragon-choose-{}", std::process::id()));
+        let (cli_dir, daemon_dir, fixed_dir) = (dir.join("cli"), dir.join("daemon"), dir.join("Ragon").join("NetBird"));
+        for folder in [&cli_dir, &daemon_dir, &fixed_dir] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let file = |folder: &Path, machine: u16| {
+            let path = folder.join("netbird.exe");
+            std::fs::write(&path, pe(machine)).unwrap();
+            std::fs::write(folder.join("wintun.dll"), b"MZ").unwrap();
+            path.display().to_string()
+        };
+        let (cli, daemon, fixed) = (file(&cli_dir, 0x8664), file(&daemon_dir, 0xaa64), file(&fixed_dir, 0xaa64));
+        let facts = |registered: Option<&str>, fixed: Option<&str>| ClientFacts {
+            fixed: fixed.map(str::to_string),
+            registered: registered.map(|program| Registered::Program(program.to_string())).unwrap_or_default(),
+            resolves_services: true,
+            on_path: Some(cli.clone()),
+            elevated: false,
+        };
+        // Another install's service: it is the client, and its folder is not ragon's to repair.
+        let other = choose_client("windows", &facts(Some(&daemon), Some(&fixed))).unwrap().unwrap();
+        assert_eq!(other, Client::Registered(daemon.clone()));
+        assert_eq!(wintun_repair("windows", &other), Ok(None));
+        assert!(service_steps("windows", &other, ServiceState::Stopped).is_err());
+        // Ragon's service (the same path in another case): the repair goes to the daemon's folder.
+        let ours = choose_client("windows", &facts(Some(&fixed.to_uppercase()), Some(&fixed))).unwrap().unwrap();
+        assert_eq!(ours, Client::Ours(fixed.clone()));
+        assert_eq!(wintun_repair("windows", &ours), Ok(Some("arm64")), "the daemon's architecture, not the PATH CLI's");
+        assert_eq!(wintun_command(Path::new("staged.dll"), ours.path())[5], fixed_dir.join("wintun.dll").display().to_string());
+        // Another architecture's DLL there is replaced too; the pinned one for the daemon's is kept.
+        std::fs::write(fixed_dir.join("wintun.dll"), pe(0x8664)).unwrap();
+        assert_eq!(wintun_repair("windows", &ours), Ok(Some("arm64")));
+        // No service yet: ragon's own client, else a fresh install; never the PATH one.
+        assert_eq!(choose_client("windows", &facts(None, Some(&fixed))).unwrap(), Some(Client::Ours(fixed.clone())));
+        assert_eq!(choose_client("windows", &facts(None, None)).unwrap(), None);
+        assert_eq!(choose_client("linux", &facts(None, None)).unwrap(), None);
+        // Where the service manager cannot be asked, a PATH client is used, but never elevated.
+        let unresolved = ClientFacts { resolves_services: false, ..facts(None, None) };
+        assert_eq!(choose_client("darwin", &unresolved).unwrap(), Some(Client::OnPath(cli.clone())));
+        assert!(choose_client("darwin", &ClientFacts { elevated: true, ..unresolved }).unwrap_err().contains("without sudo"));
+        // The PATH CLI's folder was never a target.
+        assert_eq!(std::fs::read(cli_dir.join("wintun.dll")).unwrap(), b"MZ");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// rv5 W1, through fact collection: a service is registered, but its program cannot be
+    /// resolved (it is not there, or its ImagePath does not expand), while ragon's own client sits
+    /// at the fixed path with a broken wintun and another client is on PATH. The join refuses: it
+    /// neither takes the fixed client for the daemon nor repairs its DLL.
+    #[test]
+    fn an_unresolved_service_record_is_never_taken_for_no_service() {
+        let dir = std::env::temp_dir().join(format!("ragon-unresolved-{}", std::process::id()));
+        let (cli_dir, fixed_dir) = (dir.join("cli"), dir.join("Ragon").join("NetBird"));
+        for folder in [&cli_dir, &fixed_dir] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("netbird.exe"), pe(0x8664)).unwrap();
+            std::fs::write(folder.join("wintun.dll"), b"MZ").unwrap();
+        }
+        let fixed = fixed_dir.join("netbird.exe").display().to_string();
+        let cli = cli_dir.join("netbird.exe").display().to_string();
+        let gone = dir.join("other").join("netbird.exe").display().to_string();
+        let records = [
+            Registered::Program(gone.clone()),
+            registered_from_image_path("REG_EXPAND_SZ", "\"%RAGON_TEST_UNSET_ROOT%\\NetBird\\netbird.exe\" service run", |_| None),
+            registered_from_image_path("REG_MULTI_SZ", "C:\\x\\netbird.exe", |_| None),
+        ];
+        for record in records {
+            for os in ["windows", "linux"] {
+                let facts = ClientFacts::gather(os, record.clone(), fixed.clone(), Some(cli.clone()), false);
+                assert!(matches!(facts.registered, Registered::Unresolved(_)), "{os}: {facts:?}");
+                assert_eq!(facts.fixed.as_deref(), Some(fixed.as_str()), "ragon's client is there");
+                let refused = choose_client(os, &facts).unwrap_err();
+                assert!(refused.contains("not clear") && refused.contains("repairs and starts nothing"), "{refused}");
+                // Linux: the state is not asked of systemd for a record it cannot resolve.
+                if os == "linux" {
+                    assert!(service_state(os, &Client::Ours(fixed.clone()), &facts).is_err());
+                }
+            }
+        }
+        // The same through Linux's real record: unit files on disk, one unreadable, one naming a
+        // program that is not there, one with no ExecStart.
+        let units = dir.join("units");
+        std::fs::create_dir_all(units.join("netbird.service")).unwrap();
+        assert!(matches!(registered_in_units(&[units.as_path()]), Registered::Unresolved(why) if why.contains("netbird.service")));
+        std::fs::remove_dir(units.join("netbird.service")).unwrap();
+        // A unit names a Linux path, whatever the test host: one that is on no host.
+        std::fs::write(units.join("netbird.service"), "[Service]\nExecStart=/nonexistent/ragon-test/netbird service run\n").unwrap();
+        let facts = ClientFacts::gather("linux", registered_in_units(&[units.as_path()]), fixed.clone(), None, false);
+        assert!(matches!(&facts.registered, Registered::Unresolved(why) if why.contains("is not there")), "{facts:?}");
+        assert!(choose_client("linux", &facts).is_err());
+        std::fs::write(units.join("netbird.service"), "[Service]\nType=simple\n").unwrap();
+        assert!(matches!(registered_in_units(&[units.as_path()]), Registered::Unresolved(_)));
+        // Nothing was repaired.
+        for folder in [&cli_dir, &fixed_dir] {
+            assert_eq!(std::fs::read(folder.join("wintun.dll")).unwrap(), b"MZ");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The service step's guard on the live path: the registration read again after the download
+    /// and the wintun repair must name the client chosen before them. Another program registered
+    /// meanwhile, a record left unclear, a placed client turned into someone else's service or a
+    /// client gone each stop the join before any service step.
+    #[test]
+    fn a_registration_that_changed_during_the_join_stops_it_before_a_service_step() {
+        let fixed = "C:\\Program Files\\Ragon\\NetBird\\netbird.exe";
+        let other = "D:\\Other\\netbird.exe";
+        let facts = |registered: Registered, placed: bool| ClientFacts {
+            fixed: placed.then(|| fixed.to_string()),
+            registered,
+            resolves_services: true,
+            on_path: None,
+            elevated: true,
+        };
+        let ours = Client::Ours(fixed.to_string());
+        assert_eq!(reconfirm_client("windows", &ours, &facts(Registered::Absent, true)), Ok(()), "placed, no service yet: install it");
+        assert_eq!(reconfirm_client("windows", &ours, &facts(Registered::Program(fixed.to_ascii_lowercase()), true)), Ok(()), "case on Windows");
+        let replaced = reconfirm_client("windows", &ours, &facts(Registered::Program(other.to_string()), true)).unwrap_err();
+        assert!(replaced.contains(other) && replaced.contains("changed during the join"), "{replaced}");
+        assert!(reconfirm_client("windows", &ours, &facts(Registered::Unresolved("ImagePath unreadable".into()), true)).unwrap_err().contains("not clear"));
+        assert!(reconfirm_client("windows", &ours, &facts(Registered::Absent, false)).unwrap_err().contains("no longer"));
+        let theirs = Client::Registered(other.to_string());
+        assert_eq!(reconfirm_client("windows", &theirs, &facts(Registered::Program(other.to_string()), true)), Ok(()));
+        assert!(reconfirm_client("windows", &theirs, &facts(Registered::Absent, true)).is_err(), "their service gone, ours placed: not the chosen client");
+        assert!(reconfirm_client("linux", &Client::Ours("/usr/bin/netbird".into()), &facts(Registered::Program("/opt/x/netbird".into()), false)).is_err());
+    }
+
+    /// The registration and the service manager's state must describe one identified service
+    /// before any service step: a placed client with no record but a stopped (or running) service
+    /// is refused, as is a record that appeared, changed or went between the reads, and a record
+    /// whose service is gone. macOS, with no record to compare, is left to the client's own status.
+    #[test]
+    fn a_service_step_needs_the_record_and_the_state_to_agree() {
+        let fixed = "C:\\Program Files\\Ragon\\NetBird\\netbird.exe";
+        let facts = |registered: Registered, resolves_services: bool| ClientFacts {
+            fixed: Some(fixed.to_string()),
+            registered,
+            resolves_services,
+            on_path: None,
+            elevated: true,
+        };
+        let ours = Registered::Program(fixed.to_string());
+        let absent = facts(Registered::Absent, true);
+        assert_eq!(service_pair(&absent, ServiceState::Missing, &Registered::Absent), Ok(()), "nothing registered, no service: install");
+        let stopped = service_pair(&absent, ServiceState::Stopped, &Registered::Absent).unwrap_err();
+        assert!(stopped.contains("no registration names its program"), "{stopped}");
+        assert!(service_pair(&absent, ServiceState::Running, &Registered::Absent).is_err());
+        let appeared = service_pair(&absent, ServiceState::Stopped, &ours).unwrap_err();
+        assert!(appeared.contains("changed while its state was read"), "{appeared}");
+        assert!(service_pair(&absent, ServiceState::Missing, &ours).is_err(), "registered right after: not the pair that was read");
+        let registered = facts(ours.clone(), true);
+        assert_eq!(service_pair(&registered, ServiceState::Stopped, &ours), Ok(()));
+        assert_eq!(service_pair(&registered, ServiceState::Running, &ours), Ok(()));
+        assert!(service_pair(&registered, ServiceState::Missing, &ours).unwrap_err().contains("being removed"));
+        assert!(service_pair(&registered, ServiceState::Stopped, &Registered::Program("D:\\Other\\netbird.exe".into())).is_err());
+        assert!(service_pair(&registered, ServiceState::Stopped, &Registered::Absent).is_err(), "gone between the reads");
+        assert_eq!(service_pair(&facts(Registered::Absent, false), ServiceState::Stopped, &Registered::Absent), Ok(()), "macOS");
+    }
+
+    /// Ragon's own client is under the machine's Program Files folder as the registry records it,
+    /// whatever the joining process's ProgramFiles says.
+    #[test]
+    fn ragons_client_is_under_the_machines_program_files_not_the_joins_variable() {
+        assert_eq!(client_path_under("D:\\Apps"), "D:\\Apps\\Ragon\\NetBird\\netbird.exe");
+        assert_eq!(client_path_under("D:\\Apps\\"), "D:\\Apps\\Ragon\\NetBird\\netbird.exe");
+        // Each test runs in a child process of its own, so the variable is this test's alone.
+        unsafe { std::env::set_var("ProgramFiles", "Z:\\Elsewhere") };
+        let ours = windows_client_path().unwrap();
+        assert!(!ours.starts_with("Z:"), "{ours}");
+        assert!(!installs_here("windows", "Z:\\Elsewhere\\Ragon\\NetBird\\netbird.exe"));
+        assert!(installs_here("windows", &ours));
+        #[cfg(windows)]
+        assert_eq!(ours, client_path_under(&machine_program_files().unwrap()));
+    }
+
+    /// The ImagePath's variables come from the system's own records, never from the joining
+    /// process: `system_root` here differs from this process's SystemRoot, and the result follows
+    /// the system. A name that is not the system folder, its drive or a system variable (the temp
+    /// folder, a user's profile, ProgramFiles, which the service manager's environment does not
+    /// promise) leaves the program unresolved, so no file found through it is taken for the daemon.
+    #[test]
+    fn an_image_path_expands_from_the_systems_own_values_not_the_joins_environment() {
+        let environment = |name: &str| match name {
+            "NB_ROOT" => Some((false, "D:\\nb".to_string())),
+            "NB_NESTED" => Some((true, "%SystemDrive%\\nb2".to_string())),
+            "NB_USERS" => Some((true, "%USERPROFILE%\\nb".to_string())),
+            _ => None,
+        };
+        let var = |name: &str| system_variable(name, Some("E:\\Win"), &environment);
+        let program = |p: &str| Registered::Program(p.to_string());
+        let image = |line: &str| registered_from_image_path("REG_EXPAND_SZ", line, var);
+        assert_eq!(image("%SystemRoot%\\..\\nb\\netbird.exe service run"), program("E:\\Win\\..\\nb\\netbird.exe"));
+        assert_eq!(image("%windir%\\nb\\netbird.exe"), program("E:\\Win\\nb\\netbird.exe"));
+        assert_eq!(image("%SYSTEMDRIVE%\\nb\\netbird.exe"), program("E:\\nb\\netbird.exe"));
+        assert_eq!(image("%NB_ROOT%\\netbird.exe"), program("D:\\nb\\netbird.exe"));
+        assert_eq!(image("%NB_NESTED%\\netbird.exe"), program("E:\\nb2\\netbird.exe"));
+        for unknown in ["%TEMP%\\netbird.exe", "%USERPROFILE%\\netbird.exe", "%ProgramFiles%\\Netbird\\netbird.exe", "%NB_USERS%\\netbird.exe"] {
+            assert!(matches!(image(unknown), Registered::Unresolved(_)), "{unknown}");
+        }
+        // Without the system folder on record nothing expands from it.
+        assert_eq!(system_variable("SystemRoot", None, &environment), None);
+        assert_eq!(system_variable("SystemRoot", Some("Windows"), &environment), None, "not an absolute folder");
+    }
+
+    /// The service manager's own record and numbers, read without running any NetBird client: the
+    /// ImagePath by its registry type (a REG_EXPAND_SZ expanded as the service manager expands it),
+    /// the state by its SCM number, systemd's words, and the unit files on disk.
+    #[test]
+    fn the_registered_program_and_its_state_come_from_the_service_manager() {
+        let env = |name: &str| match name.to_ascii_lowercase().as_str() {
+            "programfiles" => Some("C:\\Program Files".to_string()),
+            "systemdrive" => Some("C:".to_string()),
+            _ => None,
+        };
+        let line = "\"C:\\Program Files\\Netbird\\netbird.exe\" service run --config \"C:\\ProgramData\\Netbird\\config.json\" --log-level info";
+        let program = |p: &str| Registered::Program(p.to_string());
+        assert_eq!(registered_from_image_path("REG_SZ", line, env), program("C:\\Program Files\\Netbird\\netbird.exe"));
+        assert_eq!(registered_from_image_path("REG_EXPAND_SZ", line, env), program("C:\\Program Files\\Netbird\\netbird.exe"), "nothing to expand");
+        assert_eq!(
+            registered_from_image_path("REG_EXPAND_SZ", "\"%ProgramFiles%\\Ragon\\NetBird\\netbird.exe\" service run", env),
+            program("C:\\Program Files\\Ragon\\NetBird\\netbird.exe")
+        );
+        assert_eq!(registered_from_image_path("REG_EXPAND_SZ", "%SystemDrive%\\nb\\netbird.exe service run", env), program("C:\\nb\\netbird.exe"));
+        // A REG_SZ is literal: its %...% is not expanded, and is not an absolute program.
+        assert!(matches!(registered_from_image_path("REG_SZ", "%SystemDrive%\\nb\\netbird.exe", env), Registered::Unresolved(_)));
+        assert!(matches!(registered_from_image_path("REG_EXPAND_SZ", "%NoSuchRoot%\\netbird.exe", env), Registered::Unresolved(why) if why.contains("NoSuchRoot")));
+        assert!(matches!(registered_from_image_path("REG_EXPAND_SZ", "C:\\50%\\netbird.exe", env), Registered::Unresolved(_)), "an unclosed %");
+        assert!(matches!(registered_from_image_path("REG_DWORD", "", env), Registered::Unresolved(why) if why.contains("REG_DWORD")));
+        assert!(matches!(registered_from_image_path("REG_SZ", "netbird.exe service run", env), Registered::Unresolved(_)), "a relative program");
+        assert_eq!(registered_from_image_path("REG_SZ", "\\\\server\\share\\netbird.exe", env), program("\\\\server\\share\\netbird.exe"));
+        assert_eq!(registered_from_image_path("REG_EXPAND_SZ", "C:\\100%%\\netbird.exe", env), program("C:\\100%\\netbird.exe"));
+        // The SCM's numbers, never its labels.
+        assert_eq!(state_from_scm(4), Ok(ServiceState::Running));
+        assert_eq!(state_from_scm(1), Ok(ServiceState::Stopped));
+        for pending in [2, 3, 5, 6, 7, 99] {
+            assert!(state_from_scm(pending).is_err(), "{pending}");
+        }
+        assert_eq!(state_from_is_active(Some(0), "active\n"), Ok(ServiceState::Running));
+        assert_eq!(state_from_is_active(Some(3), "inactive\n"), Ok(ServiceState::Stopped));
+        assert_eq!(state_from_is_active(Some(3), "failed\n"), Ok(ServiceState::Stopped));
+        assert!(state_from_is_active(Some(3), "activating\n").is_err());
+        // The words and the exit status must agree: a unit systemd does not know (exit 4, `inactive`)
+        // is neither stopped nor missing, and a word with the wrong status is not believed.
+        assert!(state_from_is_active(Some(4), "inactive\n").unwrap_err().contains("daemon-reload"));
+        assert!(state_from_is_active(Some(0), "inactive\n").is_err());
+        assert!(state_from_is_active(Some(3), "active\n").is_err());
+        assert!(state_from_is_active(None, "inactive\n").is_err());
+        assert!(state_from_is_active(Some(1), "").is_err());
+        assert_eq!(service_name("windows"), "Netbird");
+        assert_eq!(service_name("linux"), "netbird");
+        // A unit as NetBird's installer writes it, read from a unit folder on disk.
+        let dir = std::env::temp_dir().join(format!("ragon-units-{}", std::process::id()));
+        let (etc, lib) = (dir.join("etc"), dir.join("lib"));
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("netbird.service"), "[Unit]\nDescription=Netbird\n[Service]\nExecStart=/usr/bin/netbird \"service\" \"run\" \"--config\" \"/etc/netbird/config.json\"\nRestart=always\n").unwrap();
+        assert_eq!(registered_in_units(&[etc.as_path(), lib.as_path()]), program("/usr/bin/netbird"));
+        std::fs::write(etc.join("netbird.service"), "[Service]\nExecStart=-/usr/local/bin/netbird service run\n").unwrap();
+        assert_eq!(registered_in_units(&[etc.as_path(), lib.as_path()]), program("/usr/local/bin/netbird"), "the more specific folder first");
+        assert_eq!(registered_in_units(&[dir.join("none").as_path()]), Registered::Absent);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Linux's path: `systemctl is-active` run as a program. A systemctl that cannot run, or an
+    /// answer that is not a settled state, is an error, never Missing (which would plan an install).
+    #[cfg(unix)]
+    #[test]
+    fn a_systemd_state_that_cannot_be_read_is_an_error_not_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ragon-systemctl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let systemctl = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let state = |path: &Path| {
+            for _ in 0..100 {
+                match Command::new(path).output() {
+                    Err(error) if error.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    _ => break,
+                }
+            }
+            systemd_state(path, "netbird")
+        };
+        assert_eq!(state(&systemctl("active", "[ \"$1 $2\" = 'is-active netbird' ] && echo active")), Ok(ServiceState::Running));
+        assert_eq!(state(&systemctl("inactive", "echo inactive; exit 3")), Ok(ServiceState::Stopped));
+        assert!(state(&systemctl("starting", "echo activating; exit 3")).is_err());
+        // What systemctl answers for a unit it has not loaded: `inactive`, exit 4.
+        assert!(state(&systemctl("unknown", "echo inactive; exit 4")).unwrap_err().contains("daemon-reload"));
+        assert!(state(&systemctl("crashed", "echo inactive; exit 1")).is_err());
+        assert!(state(&dir.join("no-such-systemctl")).unwrap_err().contains("no-such-systemctl"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The real systemctl, where there is one, for a unit it does not know: never Stopped (which
+    /// would plan a start) and never Missing; with systemd running it answers exit 4, `inactive`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_real_systemctl_for_a_unit_it_does_not_know_is_an_error() {
+        let Some(systemctl) = ["/usr/bin/systemctl", "/bin/systemctl"].into_iter().map(Path::new).find(|p| p.is_file()) else {
+            return;
+        };
+        let unit = format!("ragon-no-such-unit-{}", std::process::id());
+        let out = Command::new(systemctl).args(["is-active", &unit]).output().unwrap();
+        let why = systemd_state(systemctl, &unit).unwrap_err();
+        if out.status.code() == Some(4) {
+            assert!(why.contains("daemon-reload"), "{why}");
+        }
+    }
+
+    /// macOS's path: the client's own `service status`, run as a program for a running, a stopped
+    /// and a missing service (only ever unprivileged, see `choose_client`).
+    #[cfg(unix)]
+    #[test]
+    fn without_a_service_manager_the_state_comes_from_the_clients_own_status_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ragon-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let client = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.display().to_string()
+        };
+        // A forked child of another test may still hold a script open for writing (ETXTBSY).
+        let state = |path: &str| {
+            for _ in 0..100 {
+                match Command::new(path).arg("--version").output() {
+                    Err(error) if error.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    _ => break,
+                }
+            }
+            service_state("darwin", &Client::OnPath(path.to_string()), &ClientFacts::default())
+        };
+        assert_eq!(state(&client("running", "echo 'NetBird service status: Running'")), Ok(ServiceState::Running));
+        assert_eq!(state(&client("stopped", "echo 'NetBird service status: Stopped'")), Ok(ServiceState::Stopped));
+        assert_eq!(state(&client("missing", "echo 'the service is not installed' >&2; exit 1")), Ok(ServiceState::Missing));
+        // Any other failure, or a client that cannot run, is an error: Missing would plan an install.
+        assert!(state(&client("broken", "echo 'permission denied' >&2; exit 1")).is_err());
+        assert!(service_state("darwin", &Client::OnPath(dir.join("absent").display().to_string()), &ClientFacts::default()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_client_architecture_comes_from_its_pe_header() {
+        let header = |machine: u16| {
+            let mut pe = vec![0u8; 0x100];
+            pe[..2].copy_from_slice(b"MZ");
+            pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+            pe[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+            pe
+        };
+        assert_eq!(pe_arch(&header(0x8664)), Some("amd64"));
+        assert_eq!(pe_arch(&header(0xaa64)), Some("arm64"));
+        assert_eq!(pe_arch(&header(0x014c)), None, "x86");
+        assert_eq!(pe_arch(b"\x7fELF"), None);
+        let mut far = header(0x8664);
+        far[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(pe_arch(&far), None, "an offset past the end");
+        assert_eq!(pe_arch(&[]), None);
+    }
+
+    #[test]
+    fn wintun_is_pinned_for_the_pinned_windows_clients() {
+        assert!(WINTUN_URL.starts_with("https://www.wintun.net/builds/wintun-0.14.1.zip"));
+        assert_eq!(WINTUN_SHA256.len(), 64);
+        for (os, arch, _) in CLIENT_ARCHIVES {
+            if os == "windows" {
+                assert_eq!(wintun_member(arch), Some(format!("wintun/bin/{arch}/wintun.dll")));
+            }
+        }
+        assert_eq!(wintun_member("386"), None);
+    }
+
+    #[test]
+    fn the_dll_comes_out_of_the_zip_by_its_path() {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, body) in [("wintun/bin/amd64/wintun.dll", &b"MZ amd64"[..]), ("wintun/bin/arm64/wintun.dll", &b"MZ arm64"[..])] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut writer, body).unwrap();
+        }
+        let data = writer.finish().unwrap().into_inner();
+        assert_eq!(file_from_zip(&data, "wintun/bin/arm64/wintun.dll"), Some(b"MZ arm64".to_vec()));
+        assert_eq!(file_from_zip(&data, "wintun/bin/x86/wintun.dll"), None);
+        assert_eq!(file_from_zip(b"not a zip", "wintun/bin/amd64/wintun.dll"), None);
+        // A stored member, as some tools write a DLL, and a truncated archive.
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("wintun/bin/amd64/wintun.dll", stored).unwrap();
+        std::io::Write::write_all(&mut writer, b"MZ amd64 stored").unwrap();
+        let stored = writer.finish().unwrap().into_inner();
+        assert_eq!(file_from_zip(&stored, "wintun/bin/amd64/wintun.dll"), Some(b"MZ amd64 stored".to_vec()));
+        assert_eq!(file_from_zip(&stored[..stored.len() - 30], "wintun/bin/amd64/wintun.dll"), None);
+    }
+
+    #[test]
+    fn only_the_pinned_dll_of_the_clients_architecture_fits() {
+        assert_eq!(WINTUN_DLLS.len(), 2);
+        for (arch, sha) in WINTUN_DLLS {
+            assert_eq!(sha.len(), 64, "{arch}");
+            assert_eq!(wintun_member(arch), Some(format!("wintun/bin/{arch}/wintun.dll")));
+        }
+        assert!(!wintun_fits(b"", "amd64"));
+        assert!(!wintun_fits(b"MZ", "arm64"));
+        assert!(!wintun_fits(b"MZ", "386"));
+        let dir = std::env::temp_dir().join(format!("ragon-wintun-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let client = dir.join("netbird.exe");
+        std::fs::write(&client, b"MZ").unwrap();
+        assert!(wintun_needed(&client).is_err(), "not a PE client");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wintun_goes_beside_the_client_it_serves() {
+        let command = wintun_command(Path::new("/tmp/r/wintun.dll"), "/opt/NetBird/netbird.exe");
+        assert_eq!(command, ["cmd", "/C", "copy", "/Y", "/tmp/r/wintun.dll", "/opt/NetBird/wintun.dll"]);
+        let command = wintun_command(Path::new("C:\\r\\wintun.dll"), "C:\\Program Files\\Ragon\\NetBird\\netbird.exe");
+        assert_eq!(command[5], "C:\\Program Files\\Ragon\\NetBird\\wintun.dll");
     }
 
     #[test]
@@ -1615,6 +3351,7 @@ mod tests {
             proto: 1,
             state: "ready".into(),
             main,
+            advisor: false,
         }
     }
 
@@ -1775,11 +3512,13 @@ mod tests {
         (root, store)
     }
 
+    #[cfg(unix)]
     fn updates(root: &Path) -> usize {
         std::fs::read_to_string(root.join("update.log")).map_or(0, |log| log.lines().count())
     }
 
     /// What `trust_ca` does, without sudo: the pin checked, staged, planned and run.
+    #[cfg(unix)]
     fn apply(store: &SystemStore, primary: Option<(&str, &Path)>) -> usize {
         let certificate = primary.map(|(_, pem)| one_certificate(&std::fs::read(pem).unwrap()).unwrap());
         let checked = primary.zip(certificate.as_deref()).map(|((id, _), certificate)| (id, certificate));
@@ -1792,6 +3531,68 @@ mod tests {
             std::fs::remove_dir_all(folder).unwrap();
         }
         steps.len()
+    }
+
+    #[test]
+    fn attach_check_takes_exactly_one_address() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<String>>();
+        assert_eq!(Request::from_args(&args(&["attach-check", "wss://h:8000/"])), Request::AttachCheck { address: "wss://h:8000/".into() });
+        for bad in [&["attach-check"][..], &["attach-check", "--x"], &["attach-check", "a", "b"]] {
+            assert_eq!(Request::from_args(&args(bad)), Request::Usage, "{bad:?}");
+        }
+        // An empty address reaches the parser of the address, which refuses it.
+        assert_eq!(Request::from_args(&args(&["attach-check", ""])), Request::AttachCheck { address: String::new() });
+        let show = crate::remote_place::Place { choice: crate::remote_place::Choice::Show, address: None };
+        assert_eq!(Request::from_args(&args(&["place"])), Request::Place(show));
+        assert_eq!(Request::from_args(&args(&["place", "--auto"])), Request::Place(crate::remote_place::Place { choice: crate::remote_place::Choice::Auto, address: None }));
+        assert_eq!(Request::from_args(&args(&["place", "a", "b"])), Request::Usage);
+    }
+
+    fn pinned_ca(home: &Path, id: &str) -> crate::remote_attach::Pin {
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let path = crate::auth::pin::path(home, id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, cert.pem()).unwrap();
+        crate::remote_attach::load_pin(crate::remote_attach::Host::Linux, home, id).unwrap()
+    }
+
+    #[test]
+    fn trust_ca_on_windows_and_macos_fills_the_users_store_or_says_why_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let pin = pinned_ca(dir.path(), "p1");
+        let user = Path::new("/Users/x");
+        // Nothing pinned for a primary: the installer's "step still to take" code, nothing run.
+        let mut never = |_: &[String]| -> crate::remote_attach::CommandResult { panic!("nothing may run") };
+        assert_eq!(trust_user_store_for("macos", false, dir.path(), user, None, &mut never).unwrap().0, NOTHING_PINNED);
+        for (os, utility) in [("macos", "Keychain Access"), ("windows", "certmgr.msc")] {
+            let (code, lines) = trust_user_store_for(os, true, dir.path(), user, Some("p1"), &mut never).unwrap();
+            assert_ne!(code, 0);
+            assert!(lines.join(" ").contains(utility));
+        }
+        // No pin file for that id, or an unknown system: errors, nothing run.
+        assert!(trust_user_store_for("macos", false, dir.path(), user, Some("nope"), &mut never).unwrap_err().contains("No certificate is pinned"));
+        assert!(trust_user_store_for("plan9", false, dir.path(), user, Some("p1"), &mut never).is_err());
+        // The tool refuses.
+        let mut refuses = |_: &[String]| -> crate::remote_attach::CommandResult { Ok((false, String::new())) };
+        assert!(trust_user_store_for("windows", false, dir.path(), user, Some("p1"), &mut refuses).is_err());
+        // The tool exits 0 but the store never shows the certificate.
+        let mut silent = |_: &[String]| -> crate::remote_attach::CommandResult { Ok((true, String::new())) };
+        assert!(trust_user_store_for("windows", false, dir.path(), user, Some("p1"), &mut silent).unwrap_err().contains("not in your trust store"));
+        // It works: the listing shows the hash once the import ran.
+        let imported = std::cell::Cell::new(false);
+        let mut works = |argv: &[String]| -> crate::remote_attach::CommandResult {
+            if argv.iter().any(|a| a == "find-certificate") {
+                return Ok((true, if imported.get() { format!("SHA-256 hash: {}\n", pin.fingerprint.to_uppercase()) } else { String::new() }));
+            }
+            imported.set(true);
+            Ok((true, String::new()))
+        };
+        let (code, lines) = trust_user_store_for("macos", false, dir.path(), user, Some("p1"), &mut works).unwrap();
+        assert_eq!(code, 0);
+        assert!(lines[0].contains("was added"));
     }
 
     #[test]
@@ -1845,6 +3646,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // The system store is Linux's (`install`, `sh`, update-ca-certificates or update-ca-trust):
+    // the tests that run its steps run on Unix only.
+    #[cfg(unix)]
     #[test]
     fn the_primarys_ca_is_added_replaced_and_removed_on_debian_and_fedora() {
         for tool in ["update-ca-certificates", "update-ca-trust"] {
@@ -1890,6 +3694,9 @@ mod tests {
         }
     }
 
+    // The system store is Linux's (`install`, `sh`, update-ca-certificates or update-ca-trust):
+    // the tests that run its steps run on Unix only.
+    #[cfg(unix)]
     #[test]
     fn a_first_pin_hints_at_trust_ca_until_the_store_holds_it() {
         let (root, store) = fake_store("update-ca-certificates", "hint");
@@ -1904,6 +3711,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // The system store is Linux's (`install`, `sh`, update-ca-certificates or update-ca-trust):
+    // the tests that run its steps run on Unix only.
+    #[cfg(unix)]
     #[test]
     fn uninstall_shows_the_store_and_the_literal_commands() {
         for tool in ["update-ca-certificates", "update-ca-trust"] {
@@ -1963,6 +3773,93 @@ mod tests {
     }
 
     #[test]
+    fn reset_pin_parses_an_optional_node() {
+        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<String>>();
+        assert_eq!(Request::from_args(&args(&["reset-pin"])), Request::ResetPin { node: None });
+        assert_eq!(Request::from_args(&args(&["reset-pin", "--node", NODE_ID])), Request::ResetPin { node: Some(NODE_ID.into()) });
+        assert_eq!(Request::from_args(&args(&["reset-pin", "x"])), Request::Usage);
+    }
+
+    fn held_home(name: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        crate::auth::pin::bundle_pins(home.path(), NODE_ID, GOOD_CA, "").unwrap();
+        std::fs::write(home.path().join(ragon_node_locator::NODE_FILE), serde_json::json!({"node": NODE_ID, "name": name}).to_string()).unwrap();
+        let folder = home.path().join("remote");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(ca_entry::staged_file(&folder, NODE_ID), GOOD_CA).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_reset_forgets_the_pin_only_after_the_root_step_succeeds() {
+        let home = held_home("gx10-1a2b");
+        let gate = crate::auth::pin::path(home.path(), NODE_ID);
+        let mut ran = Vec::new();
+        let refused = reset_pin_with(home.path(), NODE_ID, "darwin", None, &mut |steps| {
+            ran.extend(steps.to_vec());
+            Err("`sudo` failed (exit status: 1)".to_string())
+        }).unwrap_err();
+        assert!(gate.exists() && ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists(), "the old pin stays");
+        assert!(refused.contains("the pin of") && refused.contains("security delete-certificate -Z") && refused.contains("As an administrator run"), "{refused}");
+        assert!(ran[0].join(" ").contains(&ca_entry::thumbprint(GOOD_CA).unwrap()));
+        let said = reset_pin_with(home.path(), NODE_ID, "darwin", None, &mut |_| Ok(())).unwrap();
+        assert!(said[0].contains("Forgot the pins") && said[0].contains("ragon-node-7c1e0c7a"), "{said:?}");
+        assert!(!gate.exists() && !ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists());
+        assert!(reset_pin_with(home.path(), "not-an-id", "darwin", None, &mut |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_reset_on_a_linux_without_a_trust_tool_forgets_the_pin_and_asks_for_no_root_step() {
+        let home = held_home("gx10-1a2b");
+        let gate = crate::auth::pin::path(home.path(), NODE_ID);
+        assert!(gate.exists());
+        let said = reset_pin_with(home.path(), NODE_ID, "linux", None, &mut |_| panic!("a root step ran")).unwrap();
+        assert!(said[0].contains("Forgot the pins"), "{said:?}");
+        assert!(!gate.exists() && !ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists());
+    }
+
+    #[test]
+    fn a_claim_of_a_held_id_names_the_holder_and_installs_nothing() {
+        let home = held_home("gx10-1a2b");
+        let mut other = parse_bundle(&bundle_text(), "", true).unwrap();
+        other.gate_ca = node_web_ca();
+        let refused = pin_only_rejoin_with(home.path(), &other, &mut |_| panic!("a root step ran for a claimed id")).unwrap_err();
+        assert!(refused.contains("held") || refused.contains("holds"), "{refused}");
+        assert!(refused.contains("gx10-1a2b"), "names the holder: {refused}");
+    }
+
+    #[test]
+    fn a_failed_root_step_in_a_pin_only_rejoin_keeps_the_old_pins() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(ragon_node_locator::NODE_FILE), serde_json::json!({"node": NODE_ID}).to_string()).unwrap();
+        let mut bundle = parse_bundle(&bundle_text(), "", true).unwrap();
+        bundle.gate_ca = GOOD_CA.into();
+        assert!(pin_only_rejoin_with(home.path(), &bundle, &mut |_| Err("sudo refused".into())).is_err());
+        assert!(!crate::auth::pin::path(home.path(), NODE_ID).exists());
+        pin_only_rejoin_with(home.path(), &bundle, &mut |_| Ok(())).unwrap();
+        assert!(crate::auth::pin::path(home.path(), NODE_ID).exists());
+    }
+
+    #[test]
+    fn a_failed_root_step_leaves_the_staged_ca_and_a_retry_installs() {
+        let folder = tempfile::tempdir().unwrap();
+        let staged = folder.path().join("node-ca.crt");
+        std::fs::write(&staged, format!("{}\n", GOOD_CA.trim_end())).unwrap();
+        let mut bundle = parse_bundle(&bundle_text(), "", true).unwrap();
+        bundle.ca = node_web_ca();
+        assert_ne!(ca_entry::thumbprint(&bundle.ca), ca_entry::thumbprint(GOOD_CA));
+        let mut failing = |_: &str, _: &[Vec<String>]| Err::<(), String>("sudo refused".into());
+        assert!(install_ca_entry_with("darwin", &staged, &bundle, true, &mut failing).is_err());
+        assert_eq!(std::fs::read_to_string(&staged).unwrap().trim(), GOOD_CA.trim(), "the old CA stays staged");
+        assert!(!folder.path().join("node-ca.crt.new").exists(), "no temporary file is left");
+        let mut ran = Vec::new();
+        install_ca_entry_with("darwin", &staged, &bundle, true, &mut |_, steps| { ran.extend(steps.to_vec()); Ok(()) }).unwrap();
+        let old_print = ca_entry::thumbprint(GOOD_CA).unwrap();
+        assert!(ran.iter().any(|step| step.join(" ").contains(&old_print)), "the retry still deletes the old entry: {ran:?}");
+        assert_eq!(std::fs::read_to_string(&staged).unwrap().trim(), bundle.ca.trim(), "the new CA is staged after success");
+    }
+
+    #[test]
     fn trust_ca_takes_only_remove() {
         let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<String>>();
         assert_eq!(Request::from_args(&args(&["trust-ca"])), Request::TrustCa { remove: false });
@@ -1970,4 +3867,42 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["trust-ca", "--remove", "x"])), Request::Usage);
         assert_eq!(Request::from_args(&args(&["trust-ca", "--add"])), Request::Usage);
     }
+
+    /// The real wintun 0.14.1 archive (downloaded by hand into this crate's folder as
+    /// wintun-0.14.1.zip; the test checks the pinned SHA-256): both pinned DLLs come out of it
+    /// through the launcher's own reader.
+    #[test]
+    #[ignore = "needs wintun-0.14.1.zip downloaded into the crate folder"]
+    fn the_real_wintun_archive_yields_both_pinned_dlls() {
+        let data = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("wintun-0.14.1.zip")).unwrap();
+        assert_eq!(hex(&Sha256::digest(&data)), WINTUN_SHA256);
+        for arch in ["amd64", "arm64"] {
+            let dll = file_from_zip(&data, &wintun_member(arch).unwrap()).unwrap();
+            assert!(wintun_fits(&dll, arch), "{arch}");
+        }
+    }
+
+    /// The answer a Python node sent over HTTP (`tests/test_remote_enrolment_wire.py` makes the file
+    /// with a real CA and checks its proof with an independent HMAC): this client must accept it.
+    #[test]
+    fn python_nodes_enrolment_answer_verifies() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/enrol_answer.json")).unwrap();
+        let text = |key: &str| vector[key].as_str().unwrap().to_string();
+        let bundle = verify(&text("code"), &text("nonce"), &vector["answer"], &text("node_id")).expect("the node's own answer is refused");
+        assert_eq!(bundle.node, text("node_id"));
+        assert_eq!(bundle.setup_key, "SETUPKEY-0001");
+        assert!(!bundle.ca.is_empty() && !bundle.gate_ca.is_empty());
+        assert!(bundle.management_url.starts_with("https://"));
+        let mut wrong = vector["answer"].clone();
+        wrong["mac"] = serde_json::Value::String("0".repeat(64));
+        assert!(verify(&text("code"), &text("nonce"), &wrong, &text("node_id")).is_err());
+    }
 }
+
+#[cfg(all(test, windows))]
+#[path = "remote_join_box.rs"]
+mod box_proof;
+
+#[cfg(test)]
+#[path = "remote_join_r17_proof_tests.rs"]
+mod r17_proof_tests;

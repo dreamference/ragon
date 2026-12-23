@@ -96,7 +96,7 @@ def stop_gate(gate):
 @pytest.fixture
 def tls_gate(certificates):
     (certificates["gate"] / "node.json").write_text(
-        json.dumps({"node_id": "id-1", "name": "box", "primary_id": None})
+        json.dumps({"node_id": "id-1", "name": "box", "primary_id": None}), encoding="utf-8"
     )
     gate = run_gate(certificates["gate"], certificates["gate"] / "tls")
     gate.update(certificates)
@@ -155,9 +155,16 @@ def test_the_ca_is_made_once_with_private_keys(tmp_path):
         "server.key",
         "server.pem",
     ]
-    for secret in ("ca.key", "server.key"):
-        assert (folder / secret).stat().st_mode & 0o777 == 0o600
-    assert folder.stat().st_mode & 0o777 == 0o700
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        for secret in ("ca.key", "server.key"):
+            assert is_private_path(folder / secret)
+        assert is_private_path(folder)
+    else:
+        for secret in ("ca.key", "server.key"):
+            assert (folder / secret).stat().st_mode & 0o777 == 0o600
+        assert folder.stat().st_mode & 0o777 == 0o700
     ca_key, ca_pem = (folder / "ca.key").read_bytes(), (folder / "ca.pem").read_bytes()
     server = (folder / "server.pem").read_bytes()
     ModelGateTls.ensure(folder, NAMES)
@@ -174,7 +181,12 @@ def test_the_ca_is_made_once_with_private_keys(tmp_path):
 def test_staging_never_copies_the_cas_key(certificates):
     staged = certificates["gate"] / "tls"
     assert sorted(path.name for path in staged.iterdir()) == ["ca.pem", "server.key", "server.pem"]
-    assert (staged / "server.key").stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(staged / "server.key")
+    else:
+        assert (staged / "server.key").stat().st_mode & 0o777 == 0o600
     (certificates["folder"] / "server.key").unlink()
     assert not ModelGateTls.stage(certificates["folder"], certificates["gate"])
     assert not staged.exists()  # an incomplete set is not served
@@ -190,7 +202,7 @@ def test_paired_info_attests_only_the_staged_public_leaf(certificates, monkeypat
     monkeypatch.setattr(NodeServe, "linger", lambda: True)
     monkeypatch.setattr(NightShiftHost, "mem_available_bytes", lambda: None)
     monkeypatch.setattr(NightShiftHost, "mem_total_bytes", lambda: None)
-    assert NodeServe.info()["model_probe_leaf"] == leaf.read_text()
+    assert NodeServe.info()["model_probe_leaf"] == leaf.read_text(encoding="utf-8")
     leaf.write_bytes((certificates["folder"] / "server.key").read_bytes())
     assert NodeServe.model_probe_certificate() is None
     leaf.unlink()
@@ -202,7 +214,9 @@ def _probe_enrolled_tls_gate(node_id: str, expected_port: int, candidate: str) -
     from dreamference.node.node_pairing import NodePairing
 
     resolved_port = int(candidate.rsplit(":", 1)[1])
-    proof = json.loads((NodePairing.nodes_dir() / "model-probe" / f"{node_id}.json").read_text())
+    proof = json.loads(
+        (NodePairing.nodes_dir() / "model-probe" / f"{node_id}.json").read_text(encoding="utf-8")
+    )
     assert proof["port"] == resolved_port == expected_port
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
@@ -221,6 +235,10 @@ def _probe_enrolled_tls_gate(node_id: str, expected_port: int, candidate: str) -
     return b"".join(chunks)
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="PairedModelTrust.current() pins host keys on Linux only",
+)
 def test_enrolled_non_default_gate_resolves_and_authenticates_each_topology(tls_gate, monkeypatch):
     from dreamference.config.ports import DEFAULT_MODEL_PORT
     from dreamference.night_shift import NightShiftHost
@@ -244,7 +262,7 @@ def test_enrolled_non_default_gate_resolves_and_authenticates_each_topology(tls_
 
     identity = NodePairing.key_path()
     identity.parent.mkdir(parents=True, exist_ok=True)
-    identity.write_text("test identity")
+    identity.write_text("test identity", encoding="utf-8")
     NodePairing.nodes_dir().mkdir(parents=True, exist_ok=True)
 
     records = [
@@ -266,7 +284,8 @@ def test_enrolled_non_default_gate_resolves_and_authenticates_each_topology(tls_
         {"node": "id-lan", "name": "lan-gate", "user": "peer", "ssh_port": 22},
     ]
     NodePairing.known_hosts().write_text(
-        "".join(f"{NodePairing.host_alias(rec['node'])} {key}\n" for rec in records)
+        "".join(f"{NodePairing.host_alias(rec['node'])} {key}\n" for rec in records),
+        encoding="utf-8",
     )
     for rec in records:
         NodePairing._save(rec)
@@ -378,6 +397,31 @@ def test_plain_http_with_a_credential_or_a_node_route_is_told_to_use_https(
     assert tls_gate["service"].plain_counts == {}
 
 
+DEVICE_REQUESTS = [
+    ("POST", "/api/accounts/deviceauth/usercode"),
+    ("POST", "/api/accounts/deviceauth/token"),
+    ("GET", "/codex/device"),
+    ("GET", "/codex/device?x=1"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), DEVICE_REQUESTS)
+def test_plain_http_from_another_machine_starts_no_device_sign_in(tls_gate, remote, method, path):
+    status, body, headers = ask(tls_gate["port"], path, method=method)
+    assert (status, json.loads(body)["error"]["code"]) == (403, "https_required")
+    assert "Location" not in headers
+    assert tls_gate["service"].plain_counts == {}
+
+
+@pytest.mark.parametrize(("method", "path"), DEVICE_REQUESTS)
+def test_plain_http_from_loopback_reaches_the_device_sign_in(tls_gate, method, path):
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        tls_gate["service"].accounts = spare.getsockname()
+    # Nothing listens there: 503 is the gate's word for an accounts service it could not reach.
+    assert ask(tls_gate["port"], path, method=method)[0] == 503
+
+
 def test_plain_http_from_loopback_keeps_its_credentials(tls_gate, signed_in):
     status, body, _ = ask(tls_gate["port"], "/v1/embeddings", {"Authorization": "Bearer token-1"})
     assert status == 200
@@ -427,14 +471,14 @@ def test_starting_the_gate_stages_the_certificate_and_the_node_info(monkeypatch)
     fake_docker(monkeypatch)
     assert ModelGate.start(8000, "image")
     for source in ("model_gate_tls.py", "model_gate_listener.py"):
-        assert (model_gate.GATE_DIR / source).read_text() == (
-            model_gate.SERVICE_SOURCE.with_name(source).read_text()
+        assert (model_gate.GATE_DIR / source).read_text(encoding="utf-8") == (
+            model_gate.SERVICE_SOURCE.with_name(source).read_text(encoding="utf-8")
         )
     staged = model_gate.GATE_DIR / "tls"
     assert sorted(path.name for path in staged.iterdir()) == ["ca.pem", "server.key", "server.pem"]
     assert not list(model_gate.GATE_DIR.rglob("ca.key"))
     assert (staged / "ca.pem").read_bytes() == (ModelGateTls.directory() / "ca.pem").read_bytes()
-    node = json.loads((model_gate.GATE_DIR / "node.json").read_text())
+    node = json.loads((model_gate.GATE_DIR / "node.json").read_text(encoding="utf-8"))
     assert set(node) == {
         "node_id",
         "name",
@@ -453,7 +497,7 @@ def test_a_node_that_cannot_make_its_certificate_serves_plain_http(monkeypatch, 
     fake_docker(monkeypatch)
     stale = model_gate.GATE_DIR / "tls"
     stale.mkdir(parents=True)
-    (stale / "server.pem").write_text("old")
+    (stale / "server.pem").write_text("old", encoding="utf-8")
 
     def broken(cls, directory=None, names=None):
         raise ImportError("no cryptography")
@@ -469,7 +513,9 @@ def web_record(monkeypatch, tmp_path, pid, https_urls):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     record = model_gate.ModelGate.web_server_file()
     record.parent.mkdir(parents=True)
-    record.write_text(json.dumps({"pid": pid, "port": 3100, "https_urls": https_urls}))
+    record.write_text(
+        json.dumps({"pid": pid, "port": 3100, "https_urls": https_urls}), encoding="utf-8"
+    )
     calls = []
 
     def systemctl(cls, *args):
@@ -480,6 +526,10 @@ def web_record(monkeypatch, tmp_path, pid, https_urls):
     return calls
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="restart_plain_web restarts a systemd user unit and probes a pid with a signal: POSIX only by design",
+)
 def test_a_web_server_started_before_the_certificate_is_restarted_once_on_https(
     monkeypatch, tmp_path, capsys
 ):
@@ -530,8 +580,18 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp
         "model_gate_listener.py",
         "model_gate_auth.py",
         "model_gate_compat.py",
+        "model_gate_placement.py",
+        "model_gate_control_access.py",
+        "model_gate_relay.py",
+        "model_gate_relay_link.py",
+        "model_gate_router.py",
+        "model_gate_control.py",
+        "model_gate_pause.py",
+        "model_gate_cloud.py",
     ):
-        (copy / name).write_text(source.with_name(name).read_text())
+        (copy / name).write_text(
+            source.with_name(name).read_text(encoding="utf-8"), encoding="utf-8"
+        )
     state = tmp_path / "state"
     state.mkdir()
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
@@ -580,7 +640,9 @@ def test_the_node_info_advertises_accounts_only_when_the_node_opted_in(tls_gate)
     info = json.loads(ask(tls_gate["port"], "/ragon/v1/info", context=context)[1])
     assert info["accounts"] is False  # the fixture's node.json says nothing about accounts
     node = tls_gate["gate"] / "node.json"
-    node.write_text(json.dumps({"node_id": "id-1", "name": "box", "accounts": True}))
+    node.write_text(
+        json.dumps({"node_id": "id-1", "name": "box", "accounts": True}), encoding="utf-8"
+    )
     info = json.loads(ask(tls_gate["port"], "/ragon/v1/info", context=context)[1])
     assert info["accounts"] is True
 
@@ -591,16 +653,17 @@ def test_accounts_are_on_by_default_and_the_variable_and_the_toml_turn_them_off(
     from dreamference.node.node_settings import NodeSettings
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows resolves `~` from this
     monkeypatch.delenv("DREAMFERENCE_ACCOUNTS_ENABLED", raising=False)
     assert NodeSettings.accounts_enabled() is True  # on by default from 0.9.9
     config = tmp_path / ".config" / "dreamference" / "config.toml"
     config.parent.mkdir(parents=True)
-    config.write_text("[accounts]\nenabled = false\n")
+    config.write_text("[accounts]\nenabled = false\n", encoding="utf-8")
     assert NodeSettings.accounts_enabled() is False
     monkeypatch.setenv("DREAMFERENCE_ACCOUNTS_ENABLED", "1")  # the variable beats the toml
     assert NodeSettings.accounts_enabled() is True
     monkeypatch.setenv("DREAMFERENCE_ACCOUNTS_ENABLED", "0")
-    config.write_text("")
+    config.write_text("", encoding="utf-8")
     assert NodeSettings.accounts_enabled() is False
     monkeypatch.setenv("DREAMFERENCE_ACCOUNTS_ENABLED", "false")
     assert NodeSettings.accounts_enabled() is False

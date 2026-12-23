@@ -42,13 +42,15 @@ USERNS_SYSCTL: Final[str] = "/proc/sys/kernel/apparmor_restrict_unprivileged_use
 
 # Commands that are never asked about: `mcp` and `node serve-job` speak a protocol on stdio,
 # `node askpass` prints a password for ssh and nothing else, `host` reports and fixes the sandbox
-# itself, and `node prepare` (run as root) applies the same fix.
+# itself, `node prepare` (run as root) applies the same fix, and `cloud tick` runs from a timer
+# every 15 seconds with nobody to ask (each cloud job is checked when its unit starts).
 QUIET_COMMANDS: Final[tuple[tuple[str, str | None], ...]] = (
     ("mcp", None),
     ("host", None),
     ("node", "serve-job"),
     ("node", "askpass"),
     ("node", "prepare"),
+    ("cloud", "tick"),
 )
 
 # What cannot work without the sandbox, refused while it is missing and the user has turned it

@@ -1,0 +1,9 @@
+{
+  "items": [
+    {
+      "html_url": "https://github.com/rust-lang/cargo/issues/17793",
+      "title": "`resolver.lockfile-path` overrides the `rust-src` lockfile during `-Zbuild-std`",
+      "body": ""
+    }
+  ]
+}

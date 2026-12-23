@@ -27,19 +27,22 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     });
     // Before async answers resolve, AdminShell starts on Dashboard in cards view (< 9 nodes).
     const initialHtml = render(h(AdminShell, { session: admin, transport, modes: null }));
-    expect(initialHtml).toContain("<h1>Dashboard on Primary</h1>");
-    expect(initialHtml).toContain('aria-current="page">Dashboard</button>');
+    expect(initialHtml).toContain("<h1>Fleet overview</h1>");
+    const labels = initialHtml.replace(/<svg [^>]*aria-hidden="true"[^>]*>.*?<\/svg>/g, "");
+    expect(labels).toMatch(/aria-current="page"[^>]*>Dashboard<\/a>/);
     expect(initialHtml).toContain('aria-pressed="true">Cards</button>');
     expect(initialHtml).toContain("No answer yet");
 
     await dashboardFor(transport).load();
     const html = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(html.match(/<h[12]>Fleet overview<\/h[12]>/g)).toHaveLength(1);
+    expect(html).toContain("<h2>Fleet metrics</h2>");
     expect(html.match(/class="admin-node-card"/g)).toHaveLength(3);
     expect(html).not.toContain('class="admin-fleet-table"');
     // RQ-11.1: up/down, served model, sessions in use, memory, GPU, temperature, version, last backup, bridges.
     expect(html).toContain("Primary · Up");
     expect(html).toContain("qwen3.8-27b-nvfp4-dflash2");
-    expect(html).toContain("<dt>Sessions in use</dt><dd>4</dd>");
+    expect(html).toMatch(/<dt>Sessions in use<\/dt><dd[^>]*>4<\/dd>/);
     expect(html).toContain("92 / 128 GB");
     expect(html).toContain("NVIDIA GB10 · in use");
     expect(html).toContain("NVIDIA GB10 · free");
@@ -253,6 +256,35 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     expect(controller.snapshot().tags).toEqual([]);
   });
 
+  it("shows fleet pending, failure, and a successful retry without advancing a stale timestamp", async () => {
+    const { transport } = mockFleet(2);
+    const read = transport.read;
+    let rejectAlerts = false;
+    transport.read = async (node, action, args) => {
+      if (rejectAlerts && action === "alerts.list") throw new Error("alerts unavailable");
+      return read(node, action, args);
+    };
+    const controller = dashboardFor(transport);
+    const view = () => render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(controller.snapshot().fleetCheck).toEqual({ phase: "pending" });
+    const first = controller.load();
+    expect(view()).not.toContain("Check complete.");
+    await first;
+    const lastSuccess = controller.snapshot().fleetCheck.lastSuccess;
+    expect(lastSuccess).toBeGreaterThan(0);
+    rejectAlerts = true;
+    const failed = controller.load();
+    expect(controller.snapshot().fleetCheck).toEqual({ phase: "pending", lastSuccess });
+    await failed;
+    expect(controller.snapshot().fleetCheck).toEqual({ phase: "failed", lastSuccess });
+    expect(view()).toContain('data-admin-control="retry-fleet"');
+    expect(view()).not.toContain("No active problems");
+    rejectAlerts = false;
+    await controller.load();
+    expect(controller.snapshot().fleetCheck.phase).toBe("complete");
+    expect(controller.snapshot().fleetCheck.lastSuccess).toBeGreaterThanOrEqual(lastSuccess!);
+  });
+
   it("marks a slow node 'No answer yet' at the timeout and fills in when it answers later", async () => {
     let releaseSlow!: () => void;
     const delayPromise = new Promise<void>(resolve => { releaseSlow = resolve; });
@@ -320,7 +352,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     controller.setViewMode("table");
     const remountSlowTable = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(remountSlowTable).toContain('<tr data-node="node-02" data-status="slow">');
-    expect(remountSlowTable).toContain("<td>No answer yet</td>");
+    expect(remountSlowTable).toMatch(/<td[^>]*>No answer yet<\/td>/);
 
     controller.setViewMode("cards");
     releaseLateSummary();
@@ -329,7 +361,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     const afterLateReply = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(afterLateReply).toContain('data-node="node-02" data-status="ready"');
     expect(afterLateReply).toContain("Node 02</h3> <span>Member · Up</span>");
-    expect(afterLateReply).toContain("<dt>Sessions in use</dt><dd>7</dd>");
+    expect(afterLateReply).toMatch(/<dt>Sessions in use<\/dt><dd[^>]*>7<\/dd>/);
     expect(afterLateReply).toContain("116 / 128 GB");
   });
 
@@ -454,7 +486,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
 
     expect(controller.snapshot().message).toBe("");
     const node02Html = render(h(AdminPage, { area: "dashboard", node: node02, session: admin, transport, openJob: noop }));
-    expect(node02Html).toContain("<h1>Dashboard on Node 02</h1>");
+    expect(node02Html).toContain("<h1>Fleet overview</h1>");
     expect(node02Html).not.toContain("The action could not be completed.");
 
     // Next primary mount and another node-01 remount must not display the stale failure either.
@@ -849,5 +881,85 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     expect(() => parseSummaryAnswer(node, "primary", { version: 123 })).toThrow();
     expect(() => parseHistoryAnswer({ series: [{ bad: true }] })).toThrow();
     expect(() => parseAlertsAnswer({ alerts: [{ kind: "fire", node: "primary" }] })).toThrow();
+  });
+
+  it("X5 + F14: provides clear-filters on filtered/empty views, scopes selection to matching nodes, and marks offline telemetry unavailable with recovery", async () => {
+    const { transport, calls } = mockFleet(55, {
+      overrides: {
+        7: { state: "offline", up: false },
+        19: { tags: ["canary"], sessions: 9 },
+        42: { tags: ["canary"], sessions: 2 },
+      },
+    });
+    const controller = dashboardFor(transport);
+    await controller.load();
+
+    // > 50 nodes pages cleanly at 50 per page and exposes sortable column controls (F14).
+    const firstPage = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(firstPage).toContain("Showing 1–50 of 55 nodes");
+    expect(firstPage).toContain("Page 1 of 2");
+    expect(firstPage).toContain('data-admin-control="dashboard.sort.sessions"');
+    controller.setPage(2);
+    const secondPage = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(secondPage).toContain("Showing 51–55 of 55 nodes");
+    expect(secondPage).toContain("Page 2 of 2");
+    controller.setSort("sessions");
+    controller.setSort("sessions"); // descending puts 9-session Node 19 first and offline Node 07 last
+    const sortedDesc = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(sortedDesc).toContain('aria-sort="descending"');
+    expect(sortedDesc.indexOf("Node 19")).toBeLessThan(sortedDesc.indexOf("Node 42"));
+
+    // Offline node row and card use unavailable wording and recovery actions instead of 0 / 0 GB or Off (X5).
+    controller.setStateFilter("offline");
+    const offlineTable = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(offlineTable).toContain('data-admin-control="dashboard.clear-filters"');
+    expect(offlineTable).toContain("Unavailable");
+    expect(offlineTable).not.toContain("0 / 0 GB");
+    expect(offlineTable).toContain('data-admin-control="dashboard.retry-node.node-07"');
+    expect(offlineTable).toContain('data-admin-control="dashboard.open-node.node-07"');
+
+    controller.setViewMode("cards");
+    const offlineCard = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(offlineCard).toContain("Live readings are unavailable while this node is offline.");
+    expect(offlineCard).not.toContain("0 / 0 GB");
+    expect(offlineCard).toContain("Retry check");
+
+    // Empty filtered state offers a clear-filters recovery control that restores the full fleet (X5).
+    controller.setViewMode("table");
+    controller.setSearch("no-such-machine");
+    const emptyFiltered = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(emptyFiltered).toContain("No nodes match the current search and filters.");
+    expect(emptyFiltered).toContain('data-admin-control="dashboard.empty-clear-filters"');
+    controller.clearFilters();
+    expect(controller.snapshot().filtered).toHaveLength(55);
+
+    // Selection is scoped to the active filter and omitted when no bulk action is supported (X5 + F14).
+    controller.toggleSelectNode("node-01");
+    controller.toggleSelectNode("node-19");
+    controller.setTagFilter("canary");
+    const scopedHtml = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(scopedHtml).toContain("1 of 2 matching nodes selected (1 outside filter excluded)");
+    expect(scopedHtml).toContain("Run on 1 selected matching node");
+
+    // Without fleet.run in primaryCatalogue, selection checkboxes do not render (F14).
+    const noBulkHtml = render(h(DashboardView, {
+      state: controller.snapshot(),
+      node: transport.nodes[0],
+      session: admin,
+      phone: false,
+      primaryCatalogue: [],
+      jobsCount: 0,
+      dashboardActions: [],
+      transport,
+      openJob: () => {},
+      handlers: {
+        onViewMode: () => {}, onSearch: () => {}, onStateFilter: () => {}, onTagFilter: () => {},
+        onMetric: () => {}, onPeriod: () => {}, onToggleSelect: () => {}, onFleetAction: () => {},
+        onFleetRun: () => {}, onFix: () => {}, onTagSet: () => {}, onTagRemove: () => {},
+        onConfirmPending: () => {}, onCancelPending: () => {}, onCloseOnce: () => {}, openArea: () => {},
+      },
+    }));
+    expect(noBulkHtml).not.toContain('type="checkbox"');
+    expect(calls).toHaveLength(0);
   });
 });

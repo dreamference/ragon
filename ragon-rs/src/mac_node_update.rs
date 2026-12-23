@@ -1,0 +1,725 @@
+//! `ragon update` on a Mac node (specs/DREAMFERENCE_MAC_NODE.md section 6, "Update").
+//!
+//! `install.sh --role node` places the node under `/usr/local/lib/ragon` (root-owned): the
+//! daemon's `bin/ragon`, one `engine-<version>` folder per unpacked engine tarball and `engine`,
+//! the symlink the LaunchDaemon `ai.dreamference.ragon-node` runs through. There is no record file:
+//! the installed version is the folder `engine` points at.
+//!
+//! An update, from a root shell, downloads the release's engine tarball and its own `ragon`
+//! (checked against the signed `SHA256SUMS`), stages both beside the live tree, and then, with no
+//! job in flight, stops the daemon (`ragon server stop`, `launchctl bootout`), puts the new `ragon`
+//! in place (the old one kept as `bin/ragon.previous`), unpacks the engine folder and re-points
+//! `engine`, and starts the daemon (`ragon server start`, `launchctl bootstrap`) and waits for it
+//! to be healthy. When it is not, the old `ragon` and the old `engine` link are put back, the failed
+//! engine folder is removed and the old version is started again. The previous engine folder stays
+//! as the rollback until the next update.
+//!
+//! The orchestration is generic over [`MacHost`], so its tests run against a temp prefix and a host
+//! that records; [`CommandHost`] is the real one and drives the node's own `ragon server`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+
+/// The install prefix `install.sh` uses (`RAGON_MAC_PREFIX` there too).
+pub const DEFAULT_PREFIX: &str = "/usr/local/lib/ragon";
+const ENGINE_PREFIX: &str = "engine-";
+
+/// An installed Mac node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacNode {
+    pub prefix: PathBuf,
+    /// The engine version the `engine` link names, e.g. `0.9.10`.
+    pub version: String,
+}
+
+impl MacNode {
+    pub fn ragon(&self) -> PathBuf {
+        self.prefix.join("bin").join("ragon")
+    }
+    pub fn previous_ragon(&self) -> PathBuf {
+        self.prefix.join("bin").join("ragon.previous")
+    }
+    pub fn staged_ragon(&self) -> PathBuf {
+        self.prefix.join("bin").join(".ragon.new")
+    }
+    pub fn engine_link(&self) -> PathBuf {
+        self.prefix.join("engine")
+    }
+    pub fn engine_dir(&self, version: &str) -> PathBuf {
+        self.prefix.join(format!("{ENGINE_PREFIX}{version}"))
+    }
+    pub fn staged_engine(&self, version: &str) -> PathBuf {
+        self.prefix.join(format!(".{ENGINE_PREFIX}{version}.new"))
+    }
+    /// A same-version engine folder moved aside while the new one takes its name.
+    pub fn aside_engine(&self, version: &str) -> PathBuf {
+        self.prefix.join(format!(".{ENGINE_PREFIX}{version}.old"))
+    }
+}
+
+/// The version an `engine` link's target names: `engine-0.9.10` gives `0.9.10`.
+pub fn version_of_link(target: &Path) -> Option<String> {
+    let name = target.file_name()?.to_str()?;
+    name.strip_prefix(ENGINE_PREFIX).filter(|v| !v.is_empty()).map(str::to_string)
+}
+
+/// The node under `prefix`: its `bin/ragon` and an `engine` link to an `engine-<version>` folder.
+pub fn node_at(prefix: &Path) -> Option<MacNode> {
+    if !prefix.join("bin").join("ragon").is_file() {
+        return None;
+    }
+    let version = version_of_link(&std::fs::read_link(prefix.join("engine")).ok()?)?;
+    Some(MacNode { prefix: prefix.to_path_buf(), version })
+}
+
+/// The installed Mac node, if this machine has one: `RAGON_MAC_PREFIX` (a test's prefix) or, on
+/// macOS, `/usr/local/lib/ragon`.
+pub fn installed() -> Option<MacNode> {
+    installed_from(std::env::var_os("RAGON_MAC_PREFIX"), cfg!(target_os = "macos"))
+}
+
+/// [`installed`] with its two inputs: the variable and whether this is macOS.
+pub fn installed_from(var: Option<std::ffi::OsString>, macos: bool) -> Option<MacNode> {
+    let base = var.filter(|v| !v.is_empty()).or_else(|| if macos { Some(DEFAULT_PREFIX.into()) } else { None })?;
+    node_at(Path::new(&base))
+}
+
+/// The engine tarball of a release: `ragon-engine-macos-arm64-<version>.tar.gz`.
+pub fn engine_asset(tag: &str) -> String {
+    format!("ragon-engine-macos-arm64-{}.tar.gz", tag.trim_start_matches('v'))
+}
+
+/// Refuses when `exe` is the node's own `bin/ragon`: it must not replace itself (the daemon's copy
+/// is updated from the client's `ragon`, with `sudo ragon update`).
+pub fn refuse_node_own(exe: &Path, node: &MacNode) -> anyhow::Result<()> {
+    let resolved = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if resolved(exe).starts_with(resolved(&node.prefix)) {
+        bail!(
+            "this ragon ({}) is the node daemon's own copy; nothing was changed. Update with the client's: \
+             sudo ragon update (the one your shell finds, installed for your user)",
+            exe.display()
+        );
+    }
+    Ok(())
+}
+
+/// `refuse_busy` against the installed node's own `ragon server job list`, before any download.
+pub fn refuse_busy_node(node: &MacNode) -> anyhow::Result<()> {
+    let host = CommandHost { node, wait_s: crate::node_update::wait_seconds() };
+    let running = host.jobs_in_flight().context("could not tell whether a job is running; nothing was changed")?;
+    if running > 0 {
+        bail!("{running} job(s) running or queued on this node; update when they finish (ragon server job list). Nothing was changed");
+    }
+    Ok(())
+}
+
+/// What an update needs of the machine.
+pub trait MacHost {
+    /// Jobs running or queued, from `ragon server job list`.
+    fn jobs_in_flight(&self) -> anyhow::Result<usize>;
+    /// Stops and unloads the daemon (`launchctl bootout`).
+    fn stop(&self) -> anyhow::Result<()>;
+    /// Loads and starts the daemon from the tree now in place and returns once it is healthy; an
+    /// error when it is not within the limit.
+    fn start_healthy(&self) -> anyhow::Result<()>;
+    /// The new engine folder is in place and the daemon stopped: installs what the engine carries
+    /// for the machine (the sidecar daemons). An error is handled as an unhealthy start.
+    fn engine_installed(&self, _engine: &Path) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// How an update ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Updated,
+    /// The new version did not come up healthy; the old one runs again (`restarted`: it came up).
+    RolledBack { reason: String, restarted: bool },
+}
+
+/// Makes `link` point at `target` in one rename, so the daemon never sees no link.
+fn point_link(link: &Path, target: &str) -> anyhow::Result<()> {
+    let tmp = link.with_file_name(".engine.link.new");
+    let _ = std::fs::remove_file(&tmp);
+    symlink(target, &tmp).with_context(|| format!("could not make {}", tmp.display()))?;
+    std::fs::rename(&tmp, link).with_context(|| format!("could not replace {}", link.display()))
+}
+
+#[cfg(unix)]
+fn symlink(target: &str, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(not(unix))]
+fn symlink(_target: &str, _link: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "a Mac node exists on macOS only"))
+}
+
+/// Puts the old version back after a failed swap. Best effort and in order; returns what could not
+/// be undone.
+fn undo(node: &MacNode, new_version: &str, moved_ragon: bool, moved_aside: bool) -> Vec<String> {
+    let mut left = Vec::new();
+    let mut step = |what: &str, result: anyhow::Result<()>| {
+        if let Err(e) = result {
+            left.push(format!("{what}: {e:#}"));
+        }
+    };
+    let old_target = format!("{ENGINE_PREFIX}{}", node.version);
+    step("engine link", point_link(&node.engine_link(), &old_target));
+    if moved_ragon {
+        step("ragon", std::fs::rename(node.previous_ragon(), node.ragon()).map_err(Into::into));
+    }
+    let _ = std::fs::remove_dir_all(node.engine_dir(new_version));
+    if moved_aside {
+        step("engine folder", std::fs::rename(node.aside_engine(new_version), node.engine_dir(new_version)).map_err(Into::into));
+    }
+    left
+}
+
+/// Swaps the staged `ragon` and engine folder in. The staging is `bin/.ragon.new` and
+/// `.engine-<new_version>.new` (holding `ragon-serve`). Stops when a job is running or queued.
+pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Result<Outcome> {
+    if !node.staged_ragon().is_file() {
+        bail!("the staged update has no ragon; nothing was changed");
+    }
+    if !node.staged_engine(new_version).join("ragon-serve").is_file() {
+        bail!("the staged update has no engine/ragon-serve; nothing was changed");
+    }
+    let running = host.jobs_in_flight().context("could not tell whether a job is running; nothing was changed")?;
+    if running > 0 {
+        bail!("{running} job(s) running or queued on this node; update when they finish (ragon server job list). Nothing was changed");
+    }
+    host.stop().context("could not stop the node daemon; nothing was changed")?;
+    let restart = |why: String| -> anyhow::Error {
+        match host.start_healthy() {
+            Ok(()) => anyhow::anyhow!("{why}; the old version was started again"),
+            Err(e) => anyhow::anyhow!("{why}; and the old version did not start: {e:#}"),
+        }
+    };
+    let same = new_version == node.version;
+    let (mut moved_ragon, mut moved_aside) = (false, false);
+    let placed = (|| -> anyhow::Result<()> {
+        let _ = std::fs::remove_file(node.previous_ragon());
+        std::fs::rename(node.ragon(), node.previous_ragon()).context("could not move the current ragon aside")?;
+        moved_ragon = true;
+        std::fs::rename(node.staged_ragon(), node.ragon()).context("could not put the new ragon in place")?;
+        if same {
+            let _ = std::fs::remove_dir_all(node.aside_engine(new_version));
+            std::fs::rename(node.engine_dir(new_version), node.aside_engine(new_version))
+                .context("could not move the current engine folder aside")?;
+            moved_aside = true;
+        }
+        std::fs::rename(node.staged_engine(new_version), node.engine_dir(new_version))
+            .context("could not put the new engine folder in place")?;
+        point_link(&node.engine_link(), &format!("{ENGINE_PREFIX}{new_version}"))
+    })();
+    if let Err(e) = placed {
+        let left = undo(node, new_version, moved_ragon, moved_aside);
+        let _ = std::fs::remove_file(node.staged_ragon());
+        if !left.is_empty() {
+            bail!("{e:#}; and the old version could not be put back ({}); the daemon was not started", left.join("; "));
+        }
+        return Err(restart(format!("{e:#}")));
+    }
+    let outcome = host
+        .engine_installed(&node.engine_dir(new_version))
+        .and_then(|()| host.start_healthy());
+    match outcome {
+        Ok(()) => {
+            prune(node, new_version);
+            Ok(Outcome::Updated)
+        }
+        Err(error) => {
+            let _ = host.stop();
+            let left = undo(node, new_version, moved_ragon, moved_aside);
+            if !left.is_empty() {
+                bail!(
+                    "the new version {new_version} was not healthy ({error:#}) and the old one could not be put back ({}); \
+                     the daemon was not started",
+                    left.join("; ")
+                );
+            }
+            // The old engine's sidecar daemons are installed again from its own folder.
+            let restarted = host.engine_installed(&node.engine_dir(&node.version)).is_ok() && host.start_healthy().is_ok();
+            Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
+        }
+    }
+}
+
+/// After a healthy update: the engine folder of the version before stays as the rollback, any
+/// older one goes.
+fn prune(node: &MacNode, new_version: &str) {
+    let Ok(entries) = std::fs::read_dir(&node.prefix) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(version) = name.strip_prefix(ENGINE_PREFIX) else { continue };
+        if version != new_version && version != node.version {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir_all(node.aside_engine(new_version));
+}
+
+/// The real host: the node's own `ragon server ...` commands, run from `bin/ragon`.
+pub struct CommandHost<'a> {
+    pub node: &'a MacNode,
+    /// Seconds `server start` waits for a healthy engine.
+    pub wait_s: u64,
+}
+
+impl CommandHost<'_> {
+    fn server(&self, args: &[&str]) -> anyhow::Result<std::process::Output> {
+        std::process::Command::new(self.node.ragon())
+            .arg("server")
+            .args(args)
+            .output()
+            .with_context(|| format!("could not run {}", self.node.ragon().display()))
+    }
+}
+
+impl MacHost for CommandHost<'_> {
+    fn jobs_in_flight(&self) -> anyhow::Result<usize> {
+        let output = self.server(&["job", "list"])?;
+        if !output.status.success() {
+            bail!("ragon server job list failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        crate::node_update::count_in_flight(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    fn stop(&self) -> anyhow::Result<()> {
+        let output = self.server(&["stop"])?;
+        if output.status.success() { Ok(()) } else { bail!("ragon server stop: {}", String::from_utf8_lossy(&output.stderr).trim()) }
+    }
+
+    fn start_healthy(&self) -> anyhow::Result<()> {
+        let wait = self.wait_s.to_string();
+        let _ = self.server(&["start", "--wait", wait.as_str()])?;
+        let output = self.server(&["status"])?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            bail!("the node daemon is not healthy after {} s: {}", self.wait_s, String::from_utf8_lossy(&output.stdout).replace('\n', " ").trim())
+        }
+    }
+
+    /// `install.sh`'s own step: releases carrying packed sidecars install their daemons from the
+    /// engine folder's runtime.
+    fn engine_installed(&self, engine: &Path) -> anyhow::Result<()> {
+        let sidecars = engine.join("sidecars");
+        if !sidecars.is_dir() {
+            return Ok(());
+        }
+        let python = sidecars.join("python").join("bin").join("python3");
+        let mut cmd = std::process::Command::new(&python);
+        cmd.args(["-I", "-m", "dreamference.chat.mac_sidecars", "install", "--bundle"]).arg(&sidecars);
+        let platform = sidecars.join("platform.json");
+        if platform.is_file() {
+            cmd.arg("--entry").arg(&platform);
+        }
+        let output = cmd.output().with_context(|| format!("could not run {}", python.display()))?;
+        if output.status.success() { Ok(()) } else { bail!("the sidecar daemons could not be installed: {}", String::from_utf8_lossy(&output.stderr).trim()) }
+    }
+}
+
+/// Unpacks a `.tar.gz` into `dest` with the system `tar`, after checking its listing, as root-owned
+/// files (`install.sh`'s `chown -R root:wheel`).
+pub fn extract_engine(tarball: &Path, dest: &Path) -> anyhow::Result<()> {
+    let listing = std::process::Command::new("tar").arg("-tzf").arg(tarball).output().context("could not run tar")?;
+    if !listing.status.success() {
+        bail!("{} is not a readable tar.gz", tarball.display());
+    }
+    if !crate::node_update::entries_safe(&String::from_utf8_lossy(&listing.stdout)) {
+        bail!("{} has an entry outside its folder; nothing was installed", tarball.display());
+    }
+    std::fs::create_dir_all(dest)?;
+    let status = std::process::Command::new("tar").arg("-xzf").arg(tarball).arg("-C").arg(dest).status().context("could not run tar")?;
+    if !status.success() {
+        bail!("could not unpack {}", tarball.display());
+    }
+    if cfg!(target_os = "macos") {
+        let status = std::process::Command::new("/usr/sbin/chown").arg("-R").arg("root:wheel").arg(dest).status().context("could not run chown")?;
+        if !status.success() {
+            bail!("could not make {} root-owned", dest.display());
+        }
+    }
+    Ok(())
+}
+
+/// Updates the node to release `tag`: the engine tarball is checked against the release's signed
+/// `SHA256SUMS` (`all_sums`), `binaries` are the release's own command binaries for this machine
+/// (downloaded and checked by the caller; the first is `ragon`), both are staged beside the live
+/// tree, and [`swap`] does the rest. Needs a root shell (`sudo ragon update`).
+pub async fn update<F, Fut>(
+    node: &MacNode,
+    tag: &str,
+    assets: &std::collections::HashMap<&str, &str>,
+    download: &F,
+    all_sums: &[u8],
+    binaries: &[(String, Vec<u8>)],
+) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    refuse_node_own(&std::env::current_exe()?, node)?;
+    let Some((_, ragon)) = binaries.iter().find(|(name, _)| name == "ragon") else {
+        bail!("release {tag} carries no ragon for this machine; the node was not updated");
+    };
+    let asset = engine_asset(tag);
+    if !assets.contains_key(asset.as_str()) {
+        bail!("release {tag} carries no {asset}; the node was not updated");
+    }
+    let version = tag.trim_start_matches('v').to_string();
+    let mut sums = crate::update::parse_sums(&String::from_utf8_lossy(all_sums));
+    let expected = sums.remove(&asset).with_context(|| format!("SHA256SUMS has no checksum for {asset}; the node was not updated"))?;
+    let tarball = download(asset.clone()).await?;
+    if crate::update::hex_sha256(&tarball) != expected {
+        bail!("{asset} does not match its checksum in SHA256SUMS; the node was not updated");
+    }
+    let staged_engine = node.staged_engine(&version);
+    let staged_ragon = node.staged_ragon();
+    let clean = || {
+        let _ = std::fs::remove_dir_all(&staged_engine);
+        let _ = std::fs::remove_file(&staged_ragon);
+    };
+    clean();
+    let tar_path = node.prefix.join(".engine.new.tar.gz");
+    let staged = (|| -> anyhow::Result<()> {
+        std::fs::write(&tar_path, &tarball).with_context(|| {
+            format!("could not write under {}: run `sudo ragon update` (the node's files are root-owned)", node.prefix.display())
+        })?;
+        extract_engine(&tar_path, &staged_engine)?;
+        std::fs::write(&staged_ragon, ragon)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged_ragon, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&tar_path);
+    if let Err(error) = staged {
+        clean();
+        return Err(error);
+    }
+    let host = CommandHost { node, wait_s: crate::node_update::wait_seconds() };
+    let outcome = swap(node, &host, &version);
+    if outcome.is_err() {
+        clean();
+    }
+    match outcome? {
+        Outcome::Updated => {
+            println!("✅ node updated to {tag}; the previous engine is kept in {}", node.engine_dir(&node.version).display());
+            Ok(())
+        }
+        Outcome::RolledBack { reason, restarted } => bail!(
+            "the node did not come up healthy on {tag} ({reason}); rolled back to {}{}",
+            node.version,
+            if restarted { ", running again" } else { ", but it did not start: run `ragon server status`" }
+        ),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A node at 0.9.10 with a staged 0.9.11 (`ragon` "new", engine folder holding `ragon-serve`).
+    fn node(name: &str) -> (tempfile::TempDir, MacNode) {
+        let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        let prefix = dir.path().to_path_buf();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::write(prefix.join("bin/ragon"), "old").unwrap();
+        std::fs::create_dir_all(prefix.join("engine-0.9.10")).unwrap();
+        std::fs::write(prefix.join("engine-0.9.10/ragon-serve"), "old").unwrap();
+        symlink("engine-0.9.10", &prefix.join("engine")).unwrap();
+        let node = node_at(&prefix).unwrap();
+        stage(&node, "0.9.11");
+        (dir, node)
+    }
+
+    fn stage(node: &MacNode, version: &str) {
+        std::fs::write(node.staged_ragon(), "new").unwrap();
+        std::fs::create_dir_all(node.staged_engine(version)).unwrap();
+        std::fs::write(node.staged_engine(version).join("ragon-serve"), "new").unwrap();
+    }
+
+    struct Fake<'a> {
+        node: &'a MacNode,
+        jobs: usize,
+        calls: RefCell<Vec<String>>,
+        failing_starts: Vec<usize>,
+        failing_install: bool,
+    }
+
+    impl<'a> Fake<'a> {
+        fn new(node: &'a MacNode) -> Self {
+            Fake { node, jobs: 0, calls: RefCell::new(Vec::new()), failing_starts: Vec::new(), failing_install: false }
+        }
+    }
+
+    impl MacHost for Fake<'_> {
+        fn jobs_in_flight(&self) -> anyhow::Result<usize> {
+            self.calls.borrow_mut().push("jobs".into());
+            Ok(self.jobs)
+        }
+        fn stop(&self) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push("stop".into());
+            Ok(())
+        }
+        fn start_healthy(&self) -> anyhow::Result<()> {
+            let number = self.calls.borrow().iter().filter(|c| c.starts_with("start")).count() + 1;
+            // What the daemon would run: the ragon in bin and the engine the link names.
+            let ragon = std::fs::read_to_string(self.node.ragon()).unwrap_or_default();
+            let engine = std::fs::read_link(self.node.engine_link()).map(|p| p.display().to_string()).unwrap_or_default();
+            let serve = std::fs::read_to_string(self.node.engine_link().join("ragon-serve")).unwrap_or_default();
+            self.calls.borrow_mut().push(format!("start {ragon} {engine} {serve}"));
+            if self.failing_starts.contains(&number) { bail!("not healthy") } else { Ok(()) }
+        }
+        fn engine_installed(&self, engine: &Path) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push(format!("install {}", engine.file_name().unwrap().to_string_lossy()));
+            if self.failing_install { bail!("sidecars") } else { Ok(()) }
+        }
+    }
+
+    fn calls(host: &Fake) -> Vec<String> {
+        host.calls.borrow().clone()
+    }
+
+    #[test]
+    fn the_installed_node_is_read_from_its_engine_link() {
+        let (_dir, node) = node("mac-read");
+        assert_eq!(node.version, "0.9.10");
+        assert_eq!(version_of_link(Path::new("engine-0.9.11")).as_deref(), Some("0.9.11"));
+        assert_eq!(version_of_link(Path::new("engine")), None);
+        let empty = tempfile::tempdir().unwrap();
+        assert!(node_at(empty.path()).is_none());
+    }
+
+    #[test]
+    fn a_mac_node_is_found_through_the_prefix_variable_and_a_machine_without_one_is_not() {
+        // The old macOS-less lookup is what made `ragon update` skip a Mac node altogether.
+        let (_dir, node) = node("mac-env");
+        assert_eq!(installed_from(Some(node.prefix.clone().into_os_string()), false), Some(node.clone()));
+        assert_eq!(installed_from(Some(node.prefix.clone().into_os_string()), true), Some(node));
+        assert_eq!(installed_from(None, false), None);
+        assert_eq!(installed_from(Some("".into()), false), None);
+    }
+
+    #[test]
+    fn a_good_update_runs_the_new_ragon_and_engine_and_keeps_the_old_engine_for_a_rollback() {
+        let (_dir, node) = node("mac-good");
+        let host = Fake::new(&node);
+        assert_eq!(swap(&node, &host, "0.9.11").unwrap(), Outcome::Updated);
+        assert_eq!(calls(&host), ["jobs", "stop", "install engine-0.9.11", "start new engine-0.9.11 new"]);
+        assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(node.previous_ragon()).unwrap(), "old");
+        assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.11"));
+        assert!(node.engine_dir("0.9.10").join("ragon-serve").is_file(), "the old engine is the rollback");
+        assert_eq!(node_at(&node.prefix).unwrap().version, "0.9.11");
+    }
+
+    #[test]
+    fn an_unhealthy_update_puts_the_old_ragon_and_engine_back_and_starts_them() {
+        let (_dir, node) = node("mac-bad");
+        let mut host = Fake::new(&node);
+        host.failing_starts = vec![1];
+        match swap(&node, &host, "0.9.11").unwrap() {
+            Outcome::RolledBack { restarted, reason } => {
+                assert!(restarted);
+                assert!(reason.contains("not healthy"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(calls(&host).last().unwrap(), "start old engine-0.9.10 old");
+        assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
+        assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.10"));
+        assert!(!node.engine_dir("0.9.11").exists(), "the failed engine folder is removed");
+        assert!(!node.previous_ragon().exists());
+    }
+
+    #[test]
+    fn sidecar_daemons_that_cannot_be_installed_roll_the_update_back() {
+        let (_dir, node) = node("mac-sidecar");
+        let mut host = Fake::new(&node);
+        host.failing_install = true;
+        // The new engine's install fails, so the new tree is never started.
+        let outcome = swap(&node, &host, "0.9.11").unwrap();
+        assert!(matches!(outcome, Outcome::RolledBack { .. }));
+        assert!(!calls(&host).iter().any(|c| c.starts_with("start new")), "{:?}", calls(&host));
+        assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_job_in_flight_stops_the_update_before_the_daemon_is_stopped() {
+        let (_dir, node) = node("mac-busy");
+        let mut host = Fake::new(&node);
+        host.jobs = 2;
+        let error = swap(&node, &host, "0.9.11").unwrap_err().to_string();
+        assert!(error.contains("2 job(s)"), "{error}");
+        assert_eq!(calls(&host), ["jobs"]);
+        assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
+        assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.10"));
+    }
+
+    #[test]
+    fn a_staged_tree_without_the_engine_is_refused_untouched() {
+        let (_dir, node) = node("mac-nostage");
+        std::fs::remove_file(node.staged_engine("0.9.11").join("ragon-serve")).unwrap();
+        let host = Fake::new(&node);
+        assert!(swap(&node, &host, "0.9.11").is_err());
+        assert!(calls(&host).is_empty());
+    }
+
+    #[test]
+    fn updating_to_the_installed_version_replaces_its_folder_and_a_failure_puts_it_back() {
+        let (_dir, node) = node("mac-same");
+        std::fs::remove_dir_all(node.staged_engine("0.9.11")).unwrap();
+        stage(&node, "0.9.10");
+        let mut host = Fake::new(&node);
+        host.failing_starts = vec![1];
+        assert!(matches!(swap(&node, &host, "0.9.10").unwrap(), Outcome::RolledBack { restarted: true, .. }));
+        assert_eq!(std::fs::read_to_string(node.engine_dir("0.9.10").join("ragon-serve")).unwrap(), "old");
+        assert!(!node.aside_engine("0.9.10").exists());
+    }
+
+    #[test]
+    fn engines_older_than_the_rollback_are_pruned_after_a_healthy_update() {
+        let (_dir, node) = node("mac-prune");
+        std::fs::create_dir_all(node.engine_dir("0.9.8")).unwrap();
+        let host = Fake::new(&node);
+        swap(&node, &host, "0.9.11").unwrap();
+        assert!(!node.engine_dir("0.9.8").exists());
+        assert!(node.engine_dir("0.9.10").exists() && node.engine_dir("0.9.11").exists());
+    }
+
+    #[test]
+    fn the_nodes_own_ragon_is_refused_and_the_clients_is_not() {
+        let (_dir, node) = node("mac-own");
+        assert!(refuse_node_own(&node.ragon(), &node).is_err());
+        assert!(refuse_node_own(Path::new("/definitely/elsewhere/ragon"), &node).is_ok());
+    }
+
+    #[test]
+    fn the_engine_asset_is_the_tarball_install_sh_unpacks() {
+        assert_eq!(engine_asset("v0.9.11"), "ragon-engine-macos-arm64-0.9.11.tar.gz");
+    }
+
+    /// `update` end to end against a fake release: a real tarball checked against signed sums
+    /// (here: plain sums), staged, swapped with a recording host's twin, the real `tar` used.
+    #[test]
+    fn a_release_tarball_that_does_not_match_its_sum_changes_nothing() {
+        let (_dir, node) = node("mac-sum");
+        for stale in [node.staged_ragon()] {
+            let _ = std::fs::remove_file(stale);
+        }
+        let _ = std::fs::remove_dir_all(node.staged_engine("0.9.11"));
+        let assets: std::collections::HashMap<&str, &str> =
+            [("ragon-engine-macos-arm64-0.9.11.tar.gz", "https://example.invalid/a")].into_iter().collect();
+        let download = |_name: String| async { anyhow::Ok(b"not what was signed".to_vec()) };
+        let binaries = vec![("ragon".to_string(), b"new".to_vec())];
+        let sums = "aa  ragon-engine-macos-arm64-0.9.11.tar.gz\n";
+        let error = futures::executor::block_on(update(&node, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("does not match"), "{error}");
+        assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
+        assert!(!node.staged_engine("0.9.11").exists());
+        assert!(!node.staged_ragon().exists());
+    }
+
+    #[test]
+    fn a_release_without_the_engine_tarball_or_the_ragon_is_refused_before_a_download() {
+        let (_dir, node) = node("mac-assets");
+        let asked = RefCell::new(0);
+        let download = |_name: String| {
+            *asked.borrow_mut() += 1;
+            async { anyhow::Ok(Vec::new()) }
+        };
+        let none: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+        let with_ragon = vec![("ragon".to_string(), b"new".to_vec())];
+        let error = futures::executor::block_on(update(&node, "v0.9.11", &none, &download, b"", &with_ragon)).unwrap_err().to_string();
+        assert!(error.contains("carries no ragon-engine-macos-arm64-0.9.11.tar.gz"), "{error}");
+        let error = futures::executor::block_on(update(&node, "v0.9.11", &none, &download, b"", &[])).unwrap_err().to_string();
+        assert!(error.contains("carries no ragon"), "{error}");
+        assert_eq!(*asked.borrow(), 0);
+    }
+
+    /// A `ragon` stand-in that answers `server job list|stop|start|status` like the daemon's own,
+    /// logging each call; `status` is the given exit.
+    fn script(log: &Path, status_exit: i32, tag: &str) -> Vec<u8> {
+        format!(
+            "#!/bin/sh\n# {tag}\nshift\necho \"{tag} $*\" >> '{}'\ncase \"$1 $2\" in\n\"job list\") echo '[]';;\n\"status \") exit {status_exit};;\nesac\nexit 0\n",
+            log.display()
+        )
+        .into_bytes()
+    }
+
+    /// A real engine tarball, its signed-sums line, and the assets of a release carrying it.
+    fn release(dir: &Path) -> (Vec<u8>, String) {
+        let src = dir.join("tarsrc");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("ragon-serve"), "new").unwrap();
+        let tarball = dir.join("e.tar.gz");
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&src).arg("ragon-serve").status().unwrap().success());
+        let bytes = std::fs::read(&tarball).unwrap();
+        let sums = format!("{}  {}\n", crate::update::hex_sha256(&bytes), engine_asset("v0.9.11"));
+        (bytes, sums)
+    }
+
+    fn put_script(path: &Path, text: Vec<u8>) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn run_update(node: &MacNode, new_ragon: Vec<u8>) -> anyhow::Result<()> {
+        let work = tempfile::tempdir().unwrap();
+        let (bytes, sums) = release(work.path());
+        let name = engine_asset("v0.9.11");
+        let assets: std::collections::HashMap<&str, &str> = [(name.as_str(), "https://example.invalid/a")].into_iter().collect();
+        let download = |_name: String| {
+            let bytes = bytes.clone();
+            async move { anyhow::Ok(bytes) }
+        };
+        let binaries = vec![("ragon".to_string(), new_ragon)];
+        futures::executor::block_on(update(node, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries))
+    }
+
+    #[test]
+    fn a_real_update_stops_swaps_starts_and_leaves_the_node_on_the_new_release() {
+        let (dir, node) = node("mac-real");
+        let log = dir.path().join("calls.log");
+        put_script(&node.ragon(), script(&log, 0, "old"));
+        std::fs::remove_file(node.staged_ragon()).unwrap();
+        std::fs::remove_dir_all(node.staged_engine("0.9.11")).unwrap();
+        run_update(&node, script(&log, 0, "new")).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let calls: Vec<&str> = calls.lines().collect();
+        // The old ragon asks for jobs, then stops the daemon; the new one starts it and checks it.
+        assert_eq!(calls[..2], ["old job list", "old stop"]);
+        assert!(calls[2].starts_with("new start") && calls[3] == "new status", "{calls:?}");
+        assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.11"));
+        assert_eq!(std::fs::read_to_string(node.engine_dir("0.9.11").join("ragon-serve")).unwrap(), "new");
+        assert!(std::fs::read_to_string(node.previous_ragon()).unwrap().contains("# old"));
+        assert!(!node.staged_ragon().exists() && !node.staged_engine("0.9.11").exists());
+    }
+
+    #[test]
+    fn a_real_update_whose_new_daemon_is_not_healthy_is_rolled_back_to_the_old_release() {
+        let (dir, node) = node("mac-real-bad");
+        let log = dir.path().join("calls.log");
+        put_script(&node.ragon(), script(&log, 0, "old"));
+        std::fs::remove_file(node.staged_ragon()).unwrap();
+        std::fs::remove_dir_all(node.staged_engine("0.9.11")).unwrap();
+        let error = run_update(&node, script(&log, 1, "new")).unwrap_err().to_string();
+        assert!(error.contains("rolled back to 0.9.10, running again"), "{error}");
+        assert!(std::fs::read_to_string(node.ragon()).unwrap().contains("# old"));
+        assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.10"));
+        assert!(!node.engine_dir("0.9.11").exists());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.trim_end().ends_with("old status"), "the old version was started again: {calls}");
+    }
+}

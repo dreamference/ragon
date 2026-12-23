@@ -14,6 +14,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
 import { main, open } from "./backlog-session";
+import { received } from "./stand-in";
 
 test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterAll(closeLeftovers);
@@ -81,6 +82,11 @@ async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; clo
     seen.push({ method: request.method ?? "", url: request.url ?? "", authorization: request.headers.authorization, origin: request.headers.origin, host: request.headers.host });
     response.setHeader("content-type", "application/json");
     if (request.url === "/api/auth/login") {
+      // As `ragon web` does for a non-Admin route: only the node's own origin (auth.rs origin_ok).
+      if (request.headers.origin !== `https://${request.headers.host}`) {
+        response.writeHead(403).end();
+        return;
+      }
       request.resume();
       request.on("end", () => response.end(JSON.stringify({ access_token: TOKEN })));
       return;
@@ -92,20 +98,26 @@ async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; clo
     const route = new URL(request.url!, "https://primary.example");
     if (request.method === "GET" && route.pathname === "/api/admin/nodes") {
       response.end(JSON.stringify({ primary: NODE, nodes: [{ id: NODE, name: "primary" }, { id: MEMBER, name: "member" }] }));
-    } else if (request.method === "GET" && route.pathname === "/api/admin/pick" &&
-               route.searchParams.get("node") === MEMBER && route.searchParams.get("list") === "labs.list") {
-      response.end(JSON.stringify({ items: ["diffusion_sidecar"] }));
+    } else if (request.method === "GET" && route.pathname === `/api/admin/v1/nodes/${MEMBER}/choices/labs.list`) {
+      // A pick list is read over v1 (ui/src/admin/v1Send.ts `choices`), a page of named items.
+      response.end(JSON.stringify({ items: [{ id: "diffusion_sidecar" }] }));
+    } else if (request.method === "POST" && route.pathname === `/api/admin/v1/nodes/${MEMBER}/experiments:set`) {
+      // A change goes over v1 too (ui/src/admin/v1Send.ts `run`), and answers an Outcome.
+      let body = "";
+      request.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
+        const change = JSON.parse(body);
+        if (change.switch !== "diffusion_sidecar" || typeof change.on !== "boolean") return response.writeHead(400).end();
+        switches.set(MEMBER, change.on);
+        response.end(JSON.stringify({ summary: "Changed" }));
+      });
     } else if (request.method === "POST" && route.pathname === "/api/admin/run") {
       let body = "";
       request.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
-        const { action, node, inputs } = JSON.parse(body);
+        const { action, node } = JSON.parse(body);
         if (!switches.has(node)) return response.writeHead(404).end();
         if (action === "labs.list") {
           const item = { name: "diffusion_sidecar", on: switches.get(node), effect: "Sample effect.", rollback: "Sample rollback." };
           response.end(JSON.stringify({ ok: true, risk: "read", result: { ok: true, fields: { switches: [item] } } }));
-        } else if (action === "labs.set" && inputs.switch === "diffusion_sidecar" && typeof inputs.on === "boolean") {
-          switches.set(node, inputs.on);
-          response.end(JSON.stringify({ ok: true, risk: "change", result: { ok: true, summary: "Changed" } }));
         } else response.writeHead(400).end();
       });
     } else response.writeHead(404).end();
@@ -127,6 +139,11 @@ async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; clo
 
 type Send = (message: unknown) => Promise<unknown>;
 
+/** The sign-in goes through the app-server, which the page starts after it loads: wait until it is up. */
+async function serverReady(home: string): Promise<void> {
+  await expect.poll(() => received(home).some((m) => m.method === "initialized"), { timeout: 30_000 }).toBe(true);
+}
+
 async function sendFromPage(page: import("@playwright/test").Page, message: unknown): Promise<{ ok: unknown } | { error: string }> {
   return page.evaluate(async (what) => {
     try {
@@ -146,11 +163,12 @@ test("Admin messages are checked in the main process and forwarded over HTTPS un
   });
   try {
     const { page } = session;
+    await serverReady(session.home);
     expect(await sendFromPage(page, { type: "admin/nodes" })).toHaveProperty("error");
     const signedIn = await sendFromPage(page, SESSION);
     expect(signedIn).toEqual({ ok: { ok: true, username: USER, role: "admin", mustChangePassword: false } });
     expect(stand.seen.splice(0)).toEqual([
-      { method: "POST", url: "/api/auth/login", authorization: undefined, origin: "app://-", host: new URL(stand.url).host },
+      { method: "POST", url: "/api/auth/login", authorization: undefined, origin: stand.url.replace(/\/$/, ""), host: new URL(stand.url).host },
     ]);
     // Refused in the main process, whatever the page says: the primary sees nothing.
     for (const message of [{ type: "admin/shell", cmd: "id" }, { type: "admin/run", node: NODE, action: "root.shell", inputs: {}, nonce: NONCE }, { type: "admin/nodes", extra: 1 }]) {
@@ -187,6 +205,7 @@ test("the signed-in AdminSession reads and changes Labs on the selected member",
   const session = await open({ waitForThreads: false, prepare: home => prepareSignIn(home, stand.url, stand.cert) });
   try {
     const send = (message: unknown) => sendFromPage(session.page, message);
+    await serverReady(session.home);
     expect(await send(SESSION)).toMatchObject({ ok: { ok: true } });
     expect(await send({ type: "admin/nodes" })).toMatchObject({ ok: { body: { primary: NODE, nodes: [{ id: NODE }, { id: MEMBER }] } } });
     const run = (node: string, action: string, inputs: object) =>
@@ -211,6 +230,7 @@ test("a certificate that is not the pinned one gets no request", async () => {
     prepare: (home) => prepareSignIn(home, stand.url, OTHER_CA),
   });
   try {
+    await serverReady(session.home);
     expect(await sendFromPage(session.page, SESSION)).toHaveProperty("ok.ok", true);
     expect(await sendFromPage(session.page, { type: "admin/nodes" })).toHaveProperty("error");
     expect(stand.seen).toEqual([]);

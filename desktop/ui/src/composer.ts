@@ -105,6 +105,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "plugins", description: "The plugins: install, remove, add a marketplace", needs: "none" },
   { name: "hooks", description: "The hooks: what runs when, and whether you trust each", needs: "none" },
   { name: "airgapped", description: "Show the air-gap level, or set the default for new chats", needs: "none", args: "[default off|on]" },
+  { name: "advisor", description: "Ask the advisor node a question (when one is set up)", needs: "none", args: "<question>" },
   // DESKTOP §16 B38: Ragon's own prompt (init.ts).
   { name: "init", description: "Write a short AGENTS.md for this repository, or propose changes to the one it has", needs: "work", args: "[note]" },
 ];
@@ -278,6 +279,11 @@ export function effortChoices(model: Model | null): { efforts: string[]; preferr
   return { efforts: model.supportedReasoningEfforts.map((option) => option.reasoningEffort), preferred: model.defaultReasoningEffort };
 }
 
+/** True when the model allows a real choice of effort: some level other than "none" (an empty list, or only "none", means no reasoning levels, so nothing about effort is shown). */
+export function hasEffortLevels(model: Model | null): boolean {
+  return effortChoices(model).efforts.some((effort) => effort !== "none");
+}
+
 /** An effort's name as the chip shows it: "high" reads "High". */
 export function effortWord(effort: string): string {
   return effort.charAt(0).toUpperCase() + effort.slice(1);
@@ -288,7 +294,7 @@ export function effortWord(effort: string): string {
  * the model's own default), as "model · Medium".
  */
 export function modelChipLabel(model: Model | null, fallbackName: string | null, effort: string | null): string {
-  const used = effort ?? effortChoices(model).preferred;
+  const used = hasEffortLevels(model) ? effort ?? effortChoices(model).preferred : null;
   return `${model?.displayName || fallbackName || "model"}${used ? ` · ${effortWord(used)}` : ""}`;
 }
 
@@ -325,8 +331,56 @@ export function modelEntries(models: Model[]): ModelEntry[] {
 
 /** The effort sent with a turn: the chosen one if this model allows it, else none (the model's default). */
 export function effortFor(model: Model | null, chosen: string | null): string | null {
-  if (!chosen || !model) return null;
+  if (!chosen || !model || !hasEffortLevels(model)) return null;
   return model.supportedReasoningEfforts.some((option) => option.reasoningEffort === chosen) ? chosen : null;
+}
+
+/**
+ * The picker's list: `model/list` when it holds the served model, else the served model alone. An
+ * app-server can answer another catalog than the one the launcher wrote for the model server (a
+ * plain Codex `.codex/config.toml` in a trusted folder naming its own); a model from it is not served,
+ * and choosing it would send a turn the server answers with 404. One model is served at a time.
+ */
+export function servedModels(models: Model[], served: string | null): Model[] {
+  if (!served || models.some((model) => model.id === served || model.model === served)) return models;
+  const base = models[0];
+  const entry = { ...(base ?? { supportedReasoningEfforts: [], defaultReasoningEffort: null, description: "" }), id: served, model: served, displayName: served };
+  return [entry as Model];
+}
+
+/** Whether `name` is a model the server serves now: the served model, or an entry of its list (an adapter). */
+export function isServed(name: string, models: Model[], served: string | null): boolean {
+  return name === served || servedModels(models, served).some((model) => model.id === name || model.model === name);
+}
+
+/**
+ * The model a turn names, or null to keep the thread's own: the user's choice while it is served;
+ * else the served model when the choice or the thread's model is one the server no longer serves (a
+ * thread started before a model switch, a choice made in a stale picker). As Codex does when the
+ * model a thread recorded is gone: it falls back to the one the server has.
+ */
+export function turnModel(choice: string | null, threadModel: string | null, models: Model[], served: string | null): string | null {
+  if (choice && (isServed(choice, models, served) || !served)) return choice;
+  if (!served) return null;
+  if (choice) return served;
+  return threadModel && !isServed(threadModel, models, served) ? served : null;
+}
+
+/** The one quiet line said when a thread's model is not served any more; null when it is. */
+export function modelFallbackLine(threadModel: string | null, models: Model[], served: string | null): string | null {
+  if (!served || !threadModel || isServed(threadModel, models, served)) return null;
+  return `This chat was started with ${threadModel}; it now uses ${served}.`;
+}
+
+/**
+ * A turn's error as the window says it: a 404 for a model the server does not serve (Codex's
+ * "unexpected status 404 Not Found: … The model `X` does not exist …") is one plain sentence, never
+ * the raw status line; any other error is its own message.
+ */
+export function turnErrorText(message: string): string {
+  const missing = /^unexpected status 404\b[\s\S]*?The model [`'"]([^`'"]+)[`'"] does not exist/.exec(message);
+  if (!missing) return message;
+  return `The model server does not serve ${missing[1]}. Send again: the next message uses the model it serves.`;
 }
 
 /** `recent` with `model` moved to the front, at most five. */
@@ -394,7 +448,8 @@ export function pasteLabel(text: string): string {
  */
 export function withPastes(message: string, pastes: string[]): string {
   const blocks = pastes.map((text, index) => {
-    const longest = Math.max(2, ...Array.from(text.matchAll(/`{3,}/g), (found) => found[0].length));
+    let longest = 2;
+    for (const match of text.matchAll(/`{3,}/g)) longest = Math.max(longest, match[0].length);
     const fence = "`".repeat(longest + 1);
     return `Pasted text ${index + 1}:\n${fence}\n${text.replace(/\n+$/, "")}\n${fence}`;
   });

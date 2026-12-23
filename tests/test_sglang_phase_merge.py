@@ -448,7 +448,7 @@ def image_holds(monkeypatch):
     def docker(cls, command):
         state["calls"].append(command[:2])
         if command[1] == "cp":
-            pathlib.Path(command[3]).write_text(state["text"], encoding="utf-8")
+            pathlib.Path(command[3]).write_text(state["text"], encoding="utf-8", newline="\n")
         return types.SimpleNamespace(returncode=0, stdout="container-id\n")
 
     monkeypatch.setattr(SGLangRuntimePatcher, "_docker", classmethod(docker))

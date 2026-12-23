@@ -1,0 +1,294 @@
+// Driving the PACKAGED app through its debug port (bar W19, owner answer Q70: no person, no screen
+// capture), on Windows, macOS and Linux alike. The packaged app's fuses turn off Node's inspector,
+// so Playwright's `_electron.launch` cannot drive it: the app starts with Chromium's
+// `--remote-debugging-port=0` and its window is reached over the DevTools protocol
+// (`chromium.connectOverCDP`). The endpoint comes from the line Chromium prints on stderr, or, when
+// a GUI build prints nothing there (Windows), from the `DevToolsActivePort` file Chromium writes in
+// the app's profile. The profile is a fresh scratch home (`homeEnv`: HOME, and on Windows
+// USERPROFILE, APPDATA and LOCALAPPDATA), so the client is no node and remembers none.
+import { chromium, expect, type Browser, type Page } from "@playwright/test";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import appConfig from "../app.json";
+import { dataFolder } from "../src/data-folder";
+import { homeEnv } from "./node-bin";
+
+/** Where each platform's installer puts the packaged app, for a user install (Linux: `ragon-app` on PATH). */
+export function installedAppCandidates(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
+  if (platform === "win32") {
+    const local = env.LOCALAPPDATA ?? path.join(env.USERPROFILE ?? os.homedir(), "AppData", "Local");
+    // install.ps1 runs the NSIS installer with /D=%LOCALAPPDATA%\\Programs\\Ragon\\App.
+    return [path.win32.join(local, "Programs", "Ragon", "App", "Ragon.exe")];
+  }
+  if (platform === "darwin") {
+    return ["/Applications/Ragon.app/Contents/MacOS/Ragon", path.join(env.HOME ?? os.homedir(), "Applications", "Ragon.app", "Contents", "MacOS", "Ragon")];
+  }
+  return [];
+}
+
+/** The first directory on PATH holding `name` (no shell: Windows has no `sh`). */
+function onPath(name: string): string | null {
+  const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE").split(";") : [""];
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext.toLowerCase());
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+/** The packaged executable: RAGON_GATE_APP, else the installed app (`ragon-app` on Linux). */
+export function packagedApp(): string {
+  const named = process.env.RAGON_GATE_APP;
+  if (named) return named;
+  const found = installedAppCandidates().find((candidate) => fs.existsSync(candidate)) ?? onPath("ragon-app");
+  if (!found) throw new Error("no packaged Ragon app found: set RAGON_GATE_APP to its executable");
+  return fs.realpathSync(found);
+}
+
+/** The endpoint a `DevToolsActivePort` file names (port on its first line, path on its second). */
+export function endpointFromActivePort(text: string): string | null {
+  const [port, wsPath] = text.split(/\r?\n/);
+  if (!/^\d+$/.test(port ?? "") || !wsPath?.startsWith("/devtools/browser/")) return null;
+  return `ws://127.0.0.1:${port}${wsPath}`;
+}
+
+/** Every `DevToolsActivePort` below `root` (the scratch profile), newest first. */
+function activePortFiles(root: string): string[] {
+  const found: { file: string; at: number }[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 6) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, depth + 1);
+      else if (entry.name === "DevToolsActivePort") found.push({ file: full, at: fs.statSync(full).mtimeMs });
+    }
+  };
+  walk(root, 0);
+  return found.sort((a, b) => b.at - a.at).map((f) => f.file);
+}
+
+/** Waits for the app's DevTools endpoint: Chromium's stderr line, or its file in `profile`. */
+export function devtoolsEndpoint(child: ChildProcess, profile: string, ms: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let seen = "";
+    let done = false;
+    const finish = (error: Error | null, endpoint?: string) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearInterval(poll);
+      if (error) reject(error);
+      else resolve(endpoint!);
+    };
+    const timer = setTimeout(() => finish(new Error("the app named no DevTools endpoint (stderr or DevToolsActivePort)")), ms);
+    const poll = setInterval(() => {
+      for (const file of activePortFiles(profile)) {
+        const endpoint = endpointFromActivePort(fs.readFileSync(file, "utf8"));
+        if (endpoint) return finish(null, endpoint);
+      }
+    }, 250);
+    child.stderr?.on("data", (chunk: Buffer) => {
+      seen = (seen + chunk.toString("utf8")).slice(-8192);
+      const match = /DevTools listening on (ws:\/\/\S+)/.exec(seen);
+      if (match) finish(null, match[1]);
+    });
+    child.once("exit", (code) => finish(new Error(`the app exited (${code}) before its DevTools endpoint listened`)));
+  });
+}
+
+/** The app window (app://-/index.html): already open, or the next page that is it. */
+export async function appWindow(browser: Browser, ms: number): Promise<Page> {
+  const isApp = (page: Page) => page.url().startsWith("app://-/");
+  const context = browser.contexts()[0];
+  if (!context) throw new Error("the app has no browser context");
+  const page = context.pages().find(isApp) ?? context.pages()[0] ?? (await context.waitForEvent("page", { timeout: ms }));
+  // A window may open on about:blank before it loads the app's page.
+  await page.waitForURL(/^app:\/\/-\//, { timeout: ms });
+  return page;
+}
+
+/** The app's first `--version` line (`Ragon <version>`, what the About panel shows). */
+export function appVersionLine(exe: string): string {
+  return execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }).split(/\r?\n/)[0].trim();
+}
+
+export interface DrivenApp {
+  child: ChildProcess;
+  browser: Browser;
+  page: Page;
+  home: string;
+}
+
+/** Starts `exe` on a fresh scratch profile with its debug port open and connects to its window. */
+export async function launchOverCdp(exe: string, extraEnv: Record<string, string>, ms = 60_000, prepare?: (home: string) => void): Promise<DrivenApp> {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-debug-port-"));
+  try {
+    prepare?.(home);
+    // CODEX_HOME names this folder: `ragon` refuses one that is not there, and then the app has no account state to show.
+    fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
+    return await launchInHome(exe, extraEnv, home, ms);
+  } catch (error) {
+    fs.rmSync(home, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** `prepare` for a profile that has seen the first-run page: it has its own specs and would cover the sidebar. */
+export function welcomed(home: string): void {
+  const data = dataFolder(process.platform, homeEnv(home), appConfig.identifier);
+  if (!data) throw new Error("could not locate the app's scratch profile");
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, "prefs.json"), JSON.stringify({ welcomed: true }));
+}
+
+/** Signed in as `user`: the sign-in face is gone and the sidebar's Account menu names them; the menu is closed again. */
+export async function expectSignedInAs(page: Page, user: string): Promise<void> {
+  await expect(page.locator(".account-gate")).toHaveCount(0, { timeout: 60_000 });
+  const button = page.getByRole("button", { name: "Account", exact: true });
+  await button.click();
+  const menu = page.getByRole("menu", { name: "Account", exact: true });
+  await expect(menu.locator(".account-line")).toHaveAttribute("data-account-user", user, { timeout: 60_000 });
+  await button.click();
+  await expect(menu).toHaveCount(0);
+}
+
+/** Relaunch the packaged process with its original scratch profile and sign-in state. */
+export async function restartDriven(app: DrivenApp, exe: string, extraEnv: Record<string, string>): Promise<DrivenApp> {
+  await app.browser.close().catch(() => undefined);
+  await stopApp(app.child);
+  for (const file of activePortFiles(app.home)) fs.rmSync(file, { force: true });
+  return launchInHome(exe, extraEnv, app.home, 60_000);
+}
+
+async function launchInHome(exe: string, extraEnv: Record<string, string>, home: string, ms: number): Promise<DrivenApp> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...homeEnv(home),
+    CODEX_HOME: path.join(home, ".ragon"),
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    LANG: "en_US.UTF-8",
+    LANGUAGE: "en",
+    ...extraEnv,
+  };
+  // The gate's secrets folder is the harness's, never the app's.
+  delete env.RAGON_GATE_E7_DIR;
+  delete env.RAGON_GATE_ADMIN_DIR;
+  // RAGON_E2E_APP_ARGS: extra command-line flags for a box with no display or no usable sandbox helper
+  // (`--ozone-platform=headless --no-sandbox`); the release gate sets none.
+  const extraArgs = (process.env.RAGON_E2E_APP_ARGS ?? "").split(/\s+/).filter(Boolean);
+  const child = spawn(exe, ["--remote-debugging-port=0", ...extraArgs], { env, stdio: ["ignore", "ignore", "pipe"] });
+  try {
+    const browser = await chromium.connectOverCDP(await devtoolsEndpoint(child, home, ms));
+    return { child, browser, page: await appWindow(browser, ms), home };
+  } catch (error) {
+    await stopApp(child);
+    throw error;
+  }
+}
+
+/** Ends the app by its pid: on Windows its whole process tree (`taskkill /T`), elsewhere SIGTERM
+ * and SIGKILL after five seconds. */
+export async function stopApp(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      // Already gone.
+    }
+  } else {
+    child.kill("SIGTERM");
+  }
+  const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+  await exited;
+  clearTimeout(timer);
+}
+
+/** Closes the connection and the app and removes the scratch profile. */
+export async function closeDriven(app: DrivenApp | null): Promise<void> {
+  if (!app) return;
+  await app.browser.close().catch(() => undefined);
+  await stopApp(app.child);
+  fs.rmSync(app.home, { recursive: true, force: true });
+}
+
+/** A folder holding `user` and `pass` (the password read from the file, never printed). */
+export function credentials(dir: string): { user: string; password: string } {
+  return {
+    user: fs.readFileSync(path.join(dir, "user"), "utf8").trim(),
+    password: fs.readFileSync(path.join(dir, "pass"), "utf8").replace(/\r?\n$/, ""),
+  };
+}
+
+/** One checked statement for the machine-readable result. */
+/**
+ * Why a Nodes row's model cell does not show `model` served (null when it does). The cell is
+ * SettingsDialog's: `<model>[ (N tokens)][ · not a coding model][ · Ragon <version>]` while the node
+ * serves, and the node's state instead of the model (`loading`, `stopped`, `not answering`) while it
+ * serves none, so a loading or stopped node with the right version never passes.
+ */
+export function servingProblem(cell: string, model: string, nodeVersion = ""): string | null {
+  if (!model) return "no expected model was given (RAGON_GATE_NODE_MODEL)";
+  const text = cell.replace(/\s+/g, " ").trim();
+  const parts = text.split(" · ");
+  const shown = parts[0].replace(/ \([\d,. ]+ tokens\)$/, "");
+  if (shown !== model) return `the node shows "${text}", not ${model} served`;
+  if (nodeVersion && !parts.includes(`Ragon ${nodeVersion}`)) return `the node does not report Ragon ${nodeVersion}: "${text}"`;
+  return null;
+}
+
+/**
+ * Why a Nodes row's first cell does not name `node` as the node in use (null when it does). The cell
+ * is SettingsDialog's: the node's label, then ` · in use` on the row in use. The label must be `node`
+ * exactly: node-10 in use is not node-1, though its name contains it.
+ */
+export function inUseNodeProblem(cell: string, node: string): string | null {
+  if (!node) return "no node name was given (RAGON_GATE_NODE)";
+  const text = cell.replace(/\s+/g, " ").trim();
+  if (text === `${node} · in use`) return null;
+  if (!text.endsWith(" · in use")) return `the row "${text}" is not the node in use`;
+  return `the node in use is "${text.slice(0, -" · in use".length)}", not ${node}`;
+}
+
+/** The W19 row's node check on Settings › Connections: one row in use, labelled `node` exactly. */
+export async function nodesTableInUseProblem(page: Page, node: string): Promise<string | null> {
+  const rows = page.getByRole("table", { name: "Nodes" }).locator("tr.node.in-use");
+  const count = await rows.count();
+  if (count !== 1) return `${count} rows of the Nodes table are in use`;
+  return inUseNodeProblem(await rows.locator("td").first().innerText(), node);
+}
+
+export interface Assertion {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
+/** Writes the run's result as JSON (RAGON_GATE_RESULT): the build, the platform, every assertion. */
+export function writeResult(file: string | undefined, build: { version: string; exe: string; node: string }, assertions: Assertion[]): void {
+  if (!file) return;
+  const result = {
+    schema: 1,
+    at: new Date().toISOString(),
+    platform: process.platform,
+    arch: process.arch,
+    version: build.version,
+    app: path.basename(build.exe),
+    node: build.node,
+    ok: assertions.length > 0 && assertions.every((a) => a.ok),
+    assertions,
+  };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(result, null, 2) + "\n");
+}

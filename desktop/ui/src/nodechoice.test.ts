@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import refusals from "../../../ragon-rs/vectors/node-choice-refusals.txt?raw";
 import type { NodeEntry } from "./bridge";
 import { needsNodeChoice, pickable } from "./nodechoice";
 
@@ -8,6 +9,18 @@ describe("the start-up node picker", () => {
     expect(needsNodeChoice(["Error: Several Ragon nodes are on this network:", "  1. a"])).toBe(true);
     expect(needsNodeChoice(["the model server stopped"])).toBe(false);
     expect(needsNodeChoice([])).toBe(false);
+  });
+
+  // Row 105 of the fake-tests audit: not a string typed here, but the headings the launcher's own `choose`
+  // ends `ragon app-server` with (ragon-rs/vectors/node-choice-refusals.txt, asserted against `choose` by
+  // the launcher's test `the_refusal_headings_are_the_ones_the_desktop_picker_reads`). Both are a stop
+  // for want of a chosen node: a remembered node that is gone leaves the user with the same choice.
+  describe("the launcher's refusals", () => {
+    const headings = refusals.split("\n").filter(Boolean);
+    it("has both of the launcher's headings", () => expect(headings).toHaveLength(2));
+    it.each([0, 1])("shows the picker for refusal %i", (index) => {
+      expect(needsNodeChoice([`Error: ${headings[index]}`])).toBe(true);
+    });
   });
 
   it("offers the nodes that can be chosen by a name", () => {

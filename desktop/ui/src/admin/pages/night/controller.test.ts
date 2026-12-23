@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest";
+import { mockNight, type NightApi } from "./api";
+import { NightController } from "./controller";
+import { night as en } from "./english";
+
+const api = () => mockNight();
+const page = (n1: NightApi = api(), node = "alpha") => new NightController(n1, node);
+
+describe("NightController", () => {
+  it("starts bound to its node and notifies on change", () => {
+    const c = page();
+    let ticks = 0;
+    const off = c.subscribe(() => { ticks += 1; });
+    expect(c.snapshot()).toEqual({ nodeId: "alpha", order: [] });
+    c.moveTask(0, 1);
+    expect(ticks).toBe(1);
+    off();
+    c.moveTask(0, 1);
+    expect(ticks).toBe(1);
+  });
+
+  it("loads the status and the queue ids into the order", async () => {
+    const c = page();
+    await c.load();
+    expect(c.state.order).toEqual(["t1", "t2", "t3"]);
+    expect(c.state.status?.window).toBe("22:00-06:00");
+  });
+
+  it("target clears the status, order, report and confirm for a new node", async () => {
+    const c = page(api(), "alpha");
+    await c.load();
+    c.state = { ...c.state, report: "body", confirm: { id: "x", decision: "taken" } };
+    const n2 = api();
+    c.target("beta", n2);
+    expect(c.snapshot()).toEqual({ nodeId: "beta", order: [] });
+  });
+
+  it("moveTask swaps one entry and clamps at the ends", async () => {
+    const c = page();
+    await c.load();
+    c.moveTask(0, -1);
+    expect(c.state.order).toEqual(["t1", "t2", "t3"]);
+    c.moveTask(1, -1);
+    expect(c.state.order).toEqual(["t2", "t1", "t3"]);
+    c.moveTask(2, 1);
+    expect(c.state.order).toEqual(["t2", "t1", "t3"]);
+  });
+
+  it("saveOrder reorders through the api and reports the saved message", async () => {
+    const n1 = api();
+    const c = page(n1);
+    await c.load();
+    c.moveTask(0, 1);
+    await c.saveOrder();
+    expect(n1.calls).toContain("reorder");
+    expect(c.state.message).toBe(en.saved);
+    expect(c.state.order).toEqual(["t2", "t1", "t3"]);
+  });
+
+  it("setWindow rejects a malformed value and saves a good one", async () => {
+    const n1 = api();
+    const c = page(n1);
+    await c.load();
+    await c.setWindow("25:00-06:00");
+    expect(n1.calls).not.toContain("window");
+    expect(c.state.message).toBe(en.windowBad);
+    await c.setWindow("23:00-05:00");
+    expect(n1.calls).toContain("window");
+    expect(n1.state.window).toBe("23:00-05:00");
+    expect(c.state.message).toBe(en.saved);
+  });
+
+  it("togglePause pauses when live and resumes when paused", async () => {
+    const n1 = api();
+    const c = page(n1);
+    await c.load();
+    await c.togglePause();
+    expect(n1.calls).toContain("pause");
+    expect(n1.state.pausedUntil).toBe("8h");
+    expect(c.state.status?.pausedUntil).toBe("8h");
+    await c.togglePause();
+    expect(n1.calls).toContain("resume");
+    expect(n1.state.pausedUntil).toBeUndefined();
+  });
+
+  it("readReport stores the body when the name is listed", async () => {
+    const c = page();
+    await c.readReport("2026-12-01.md");
+    expect(c.state.report).toContain("2026-12-01");
+  });
+
+  it("decide with taken commits at once; dropped asks first", async () => {
+    const n1 = api();
+    const c = page(n1);
+    await c.load();
+    await c.decide("t0", "taken");
+    expect(n1.calls).toContain("taken");
+    expect(c.state.confirm).toBeUndefined();
+    expect(c.state.message).toBe(en.decided("t0", en.taken));
+    const n2 = api();
+    const c2 = page(n2);
+    await c2.load();
+    await c2.decide("t0", "dropped");
+    expect(n2.calls).not.toContain("dropped");
+    expect(c2.state.confirm).toEqual({ id: "t0", decision: "dropped" });
+    await c2.decide("t0", "dropped");
+    expect(n2.calls).toContain("dropped");
+  });
+
+  it("an answer after the node changed is dropped", async () => {
+    const slow = api();
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const status = slow.status;
+    slow.status = async () => { const answer = await status(); await gate; return answer; };
+    const c = page(slow, "alpha");
+    const pending = c.load();
+    c.target("beta", api());
+    await c.load();
+    release();
+    await pending;
+    expect(c.state.nodeId).toBe("beta");
+    expect(c.state.order).toEqual(["t1", "t2", "t3"]);
+  });
+});

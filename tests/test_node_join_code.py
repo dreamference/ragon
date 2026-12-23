@@ -1,6 +1,7 @@
 """Node join by one-time code, with a mocked second node (spec row A11)."""
 
 import json
+import os
 import threading
 from typing import Any
 
@@ -112,9 +113,10 @@ def test_ttl_is_capped_at_one_hour() -> None:
 
 def test_only_a_hash_is_stored() -> None:
     code = JoinCode.mint()["code"]
-    text = JoinCode.path().read_text()
+    text = JoinCode.path().read_text(encoding="utf-8")
     assert code not in text and code.replace("-", "") not in text
-    assert oct(JoinCode.path().stat().st_mode & 0o777) == "0o600"
+    expected = "0o666" if os.name == "nt" else "0o600"
+    assert oct(JoinCode.path().stat().st_mode & 0o777) == expected
 
 
 def test_transport_exception_is_a_failed_step() -> None:
@@ -166,9 +168,9 @@ def test_concurrent_redeem_has_exactly_one_winner() -> None:
 def test_concurrent_wrong_tries_are_all_counted() -> None:
     JoinCode.mint()
     _race(lambda: JoinCode.redeem("WRONG-WRONG-WRONG-WRONG", "b", KEY, PRIMARY), count=4)
-    assert json.loads(JoinCode.path().read_text())["failures"] == 4
+    assert json.loads(JoinCode.path().read_text(encoding="utf-8"))["failures"] == 4
     _race(lambda: JoinCode.redeem("WRONG-WRONG-WRONG-WRONG", "b", KEY, PRIMARY), count=8)
-    data = json.loads(JoinCode.path().read_text())
+    data = json.loads(JoinCode.path().read_text(encoding="utf-8"))
     assert data["failures"] >= MAX_FAILURES and data["codes"] == []
 
 
@@ -223,7 +225,7 @@ def test_grant_with_another_node_id_than_the_qr_is_refused() -> None:
 )
 def test_a_malformed_store_fails_closed(content: str) -> None:
     JoinCode.mint()
-    JoinCode.path().write_text(content)
+    JoinCode.path().write_text(content, encoding="utf-8")
     assert JoinCode.redeem("AAAA-BBBB-CCCC-DDDD", "b", KEY, PRIMARY) is None
     assert JoinCode.redeem("AAAA-BBBB-CCCC-DDDD", "b", KEY, PRIMARY) is None
 
@@ -255,3 +257,49 @@ def test_r2_blocking_2_pairing_grant_is_consumed_on_first_match() -> None:
     code = JoinCode.mint()["code"]
     assert JoinCode.redeem(code, "box-9", KEY, PRIMARY) is not None
     assert [JoinCode.pairing_granted("box-9", KEY) for _ in range(3)] == [True, False, False]
+
+
+def test_windows_lock_retries_until_free_and_always_unlocks(monkeypatch) -> None:
+    import sys
+    import types
+
+    from dreamference.node import join_code
+
+    events: list[str] = []
+    busy = [2]
+
+    def locking(_fd: int, mode: int, _size: int) -> None:
+        if mode == 1:  # LK_NBLCK
+            events.append("try")
+            if busy[0]:
+                busy[0] -= 1
+                raise OSError("held")
+        else:
+            events.append("unlock")
+
+    fake = types.SimpleNamespace(LK_NBLCK=1, LK_UNLCK=0, locking=locking)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    monkeypatch.setattr(join_code.time, "sleep", lambda _s: events.append("sleep"))
+    monkeypatch.setattr(join_code, "WINDOWS_OS", join_code.os.name)
+    with JoinCode._locked():
+        events.append("body")
+    assert events == ["try", "sleep", "try", "sleep", "try", "body", "unlock"]
+
+
+def test_windows_lock_is_released_when_the_body_raises(monkeypatch) -> None:
+    import sys
+    import types
+
+    from dreamference.node import join_code
+
+    events: list[str] = []
+    fake = types.SimpleNamespace(
+        LK_NBLCK=1, LK_UNLCK=0, locking=lambda _f, mode, _s: events.append(str(mode))
+    )
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    monkeypatch.setattr(join_code, "WINDOWS_OS", join_code.os.name)
+    with pytest.raises(RuntimeError), JoinCode._locked():
+        raise RuntimeError("boom")
+    assert events == ["1", "0"]
+    with JoinCode._locked():  # the in-process lock was freed too
+        pass

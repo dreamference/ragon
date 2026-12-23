@@ -11,7 +11,8 @@ import {
   parseSourceCapability,
   validateDeveloperInputs,
 } from "./developer";
-import { DeveloperPage, DeveloperSettings } from "./DeveloperPage";
+import { DeveloperPage, DeveloperSettings, RunOutcome } from "./DeveloperPage";
+import { vi } from "vitest";
 
 const admin: Session = {
   reachable: true,
@@ -47,12 +48,12 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
   it("keeps the Developer area off by default and hides Settings switch, nav, and actions without source or when unknown", () => {
     const withSource = mockPrimary();
     const defaultShell = render(h(AdminLayout, { session: admin, modes: null, transport: withSource, phone: false }));
-    expect(defaultShell).not.toContain(">Developer</button>");
+    expect(defaultShell).not.toContain(">Developer</a>");
 
     const enabledShell = render(
       h(AdminLayout, { session: admin, modes: null, transport: withSource, phone: false, initialDeveloper: true }),
     );
-    expect(enabledShell).toContain(">Developer</button>");
+    expect(enabledShell).toContain(">Developer</a>");
 
     const sourceless = mockPrimary({
       developer: { primary: { hasSource: false }, member: { hasSource: null } },
@@ -69,8 +70,8 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
           initialArea: "developer",
         }),
       );
-      expect(shell).not.toContain(">Developer</button>");
-      expect(shell).toContain(`Dashboard on ${target === "primary" ? "Primary" : "Member"}`);
+      expect(shell).not.toContain(">Developer</a>");
+      expect(shell).toContain("Fleet overview");
 
       const settingsHtml = render(
         h(AdminPage, {
@@ -83,7 +84,7 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
         }),
       );
       expect(settingsHtml).not.toContain("Enable Developer area");
-      expect(settingsHtml).toContain("This node offers no actions in this area.");
+      expect(settingsHtml).toContain("Area unavailable");
 
       const devHtml = render(
         h(AdminPage, {
@@ -95,7 +96,7 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
           developerEnabled: true,
         }),
       );
-      expect(devHtml).toContain("This node offers no actions in this area.");
+      expect(devHtml).toContain("Area unavailable");
       expect(sourceless.catalogue(target).filter(action => action.area === "developer")).toEqual([]);
     }
   });
@@ -114,6 +115,8 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
     const devPage = render(
       h(DeveloperPage, { node: transport.nodes[0], session: admin, transport, openJob: noop, openArea: noop }),
     );
+    // The sections sit one level below the page heading.
+    expect([...devPage.matchAll(/<h3([^>]*)>/g)].every(match => match[1] === ' aria-level="2"')).toBe(true);
     expect(devPage).toContain("Egress audit");
     expect(devPage).toContain("Builds from source");
     expect(devPage).toContain("Codex tests");
@@ -211,5 +214,38 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
     });
     expect(prod.catalogue(MEMBER).filter(item => item.area === "developer")).toEqual([]);
     await expect(prod.run({ node: MEMBER, action: "codex.build", inputs: {} })).rejects.toThrow();
+  });
+});
+
+describe("F21 Developer tool families", () => {
+  it("folds each tool family under its heading with a short explanation, and SWE-bench steps one by one", () => {
+    const transport = mockPrimary();
+    const html = render(h(DeveloperPage, { node: transport.nodes[0], session: admin, transport, openJob: noop, openArea: noop }));
+    for (const [title, note] of [
+      ["Egress audit", "Checks that a surface sends nothing off the node"],
+      ["Builds from source", "Rebuilds the agent or the desktop app"],
+      ["Codex tests", "Runs the patched agent&#x27;s own test suite"],
+      ["SWE-bench", "Sets up, runs and scores the SWE-bench benchmark"],
+    ]) {
+      expect(html).toContain(`<details class="admin-developer-group" aria-label="${title}"><summary><h3 aria-level="2">${title}</h3></summary><p class="admin-help">${note}`);
+    }
+    expect(html).not.toContain("<details open");
+    expect(html).toMatch(/<details class="admin-action" aria-label="[^"]+"><summary><h4 aria-level="3">/);
+  });
+
+  it("offers View job after a run that started a job", () => {
+    const openJob = vi.fn();
+    expect(render(h(RunOutcome, { summary: "Build queued.", job: "job-7", openJob }))).toContain("Build queued. <button type=\"button\" data-admin-control=\"developer-view-job\">View job</button>");
+    expect(render(h(RunOutcome, { summary: "Refused.", openJob }))).not.toContain("View job");
+    const element = RunOutcome({ summary: "Build queued.", job: "job-7", openJob })!;
+    const fragment = (element.props.children as { props: { children: unknown[] } }[])[1];
+    const button = fragment.props.children[1] as { props: { onClick(): void } };
+    button.props.onClick();
+    expect(openJob).toHaveBeenCalledExactlyOnceWith("job-7");
+  });
+
+  it("announces a failed check as an alert and shows no job", () => {
+    const html = render(h(RunOutcome, { summary: "Check the marked fields.", openJob: vi.fn(), alert: true }));
+    expect(html).toBe('<p role="alert">Check the marked fields.</p>');
   });
 });

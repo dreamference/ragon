@@ -216,6 +216,29 @@ fn the_window_comes_from_the_nodes_config_and_may_cross_midnight() {
     assert!(night::text(&serve(&places, "night-status", &[ID.into()], Local::now()).expect("served").1, "status") == "queued");
 }
 
+#[test]
+fn the_scheduled_worker_consumes_one_live_tick_inside_the_current_window() {
+    let (places, base) = node("timer");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    import(&places);
+    let timer = places.queue.join(TIMER);
+    std::fs::create_dir(&timer).unwrap();
+    let now = Local::now();
+    let current = now.format("%H:%M");
+    let end = (now + chrono::TimeDelta::minutes(2)).format("%H:%M").to_string();
+    std::fs::write(&places.config, format!("[night]\nwindow = \"{current}-{end}\"\n")).unwrap();
+    assert!(!timer_due(&places, now).unwrap());
+    scheduled_tick(&places).unwrap();
+    scheduled_tick(&places).unwrap();
+    assert!(timer_due(&places, Local::now()).unwrap());
+    assert!(!timer_due(&places, Local::now()).unwrap());
+    scheduled_tick(&places).unwrap();
+    assert!(!timer_due(&places, now + chrono::TimeDelta::days(1)).unwrap());
+    scheduled_tick(&places).unwrap();
+    std::fs::write(&places.config, "[night]\nwindow = \"00:00-00:00\"\n").unwrap();
+    assert!(!timer_due(&places, Local::now()).unwrap());
+}
+
 /// A fake `ragon` that records its arguments and `CODEX_HOME`, writes hello.txt on `exec`, and runs
 /// `sandbox -- cmd` (after any `-c`).
 #[cfg(unix)]
@@ -446,4 +469,48 @@ fn on_windows_the_private_folders_stop_inheriting_the_job_accounts_read() {
     close_private(&queue, false).expect("remade");
     assert_eq!(held_by(&queue.join("reports")), (true, three));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_request_is_read_with_or_without_base64_padding_and_url_safe_letters() {
+    // A sender that strips the padding (or a shell that mangles `=`) must still be understood.
+    let value = json!({"id": ID, "task": "??>>~~ é!"});
+    let padded = base64::engine::general_purpose::URL_SAFE.encode(value.to_string());
+    let bare = padded.trim_end_matches('=').to_string();
+    assert_ne!(padded, bare, "the sample needs padding for the test to mean anything");
+    assert_eq!(decode(&padded).expect("padded"), value);
+    assert_eq!(decode(&bare).expect("unpadded"), value);
+    assert_eq!(decode(&format!("  {bare}\n")).expect("surrounding whitespace"), value);
+    // The standard alphabet's `+` and `/` are not the URL-safe ones.
+    assert_eq!(decode("+/+/").unwrap_err(), "the request is not base64");
+    assert_eq!(decode(&base64::engine::general_purpose::URL_SAFE.encode("not json")).unwrap_err(), "the request is not JSON");
+}
+
+#[test]
+fn an_unreadable_or_malformed_window_falls_back_to_the_default() {
+    let (places, _base) = node("window-fallback");
+    for config in ["[night]\nwindow = \"soon\"\n", "[night]\nwindow = 7\n", "not = [toml", "[other]\nwindow = \"09:00-17:00\"\n"] {
+        std::fs::write(&places.config, config).unwrap_or_default();
+        assert_eq!(window(&places).2, DEFAULT_WINDOW, "config {config:?}");
+    }
+    std::fs::remove_file(&places.config).unwrap_or_default();
+    assert_eq!(window(&places).2, DEFAULT_WINDOW);
+    // Spaces around the configured text are dropped from the text the sender is shown.
+    std::fs::write(&places.config, "[night]\nwindow = \" 22:00-06:00 \"\n").unwrap_or_default();
+    assert_eq!(window(&places).2, "22:00-06:00");
+    // `parse_window` rejects an out-of-range or half-given time.
+    assert_eq!(parse_window("25:00-06:00"), None);
+    assert_eq!(parse_window("22:00-"), None);
+    assert_eq!(parse_window("22:00"), None);
+}
+
+#[test]
+fn the_submit_note_says_whether_the_node_works_it_now_or_in_the_next_night() {
+    let (places, _base) = node("window-note");
+    std::fs::write(&places.config, "[night]\nwindow = \"22:00-06:00\"\n").unwrap_or_default();
+    let at = |text: &str| NaiveTime::parse_from_str(text, "%H:%M").unwrap_or_default();
+    assert_eq!(window_note(&places, at("23:00")), "this node's night run starts it within a minute (its window is 22:00-06:00)");
+    assert_eq!(window_note(&places, at("12:00")), "outside this node's window (22:00-06:00); the task is worked in its next night run");
+    // The end of the window is outside it.
+    assert!(window_note(&places, at("06:00")).starts_with("outside"));
 }

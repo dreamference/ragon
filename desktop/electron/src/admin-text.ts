@@ -7,6 +7,7 @@ export const ADMIN_TEXT = {
   "admin.plainHttp": "The primary must be reached over HTTPS under its pinned CA. Plain HTTP is refused.",
   "admin.badPin": "The primary's certificate does not chain to the pinned CA of this node, or the node was never pinned. Nothing was sent.",
   "admin.unreachable": "The primary did not answer.",
+  "admin.updatePrimary": "The primary does not serve this Admin function. Update the primary node, then try again.",
   "admin.tooLarge": "The primary's answer was larger than this app accepts.",
   "admin.notJson": "The primary's answer was not readable.",
 } as const;

@@ -43,13 +43,13 @@ export class NightController {
   }
 
   moveTask(index: number, by: -1 | 1) { this.set({ order: move(this.state.order, index, by) }); }
-  saveOrder() { const order = this.state.order; return this.act(api => api.reorder(order), en.saved); }
+  saveOrder() { const order = this.state.order; return this.act(api => api.reorder!(order), en.saved); }
   setWindow(window: string) {
     if (!WINDOW.test(window)) { this.set({ message: en.windowBad }); return Promise.resolve(); }
     return this.act(api => api.setWindow(window), en.saved);
   }
   togglePause() { const paused = this.state.status?.pausedUntil; return this.act(api => paused ? api.resume() : api.pause("8h"), en.saved); }
-  readReport(name: string) { return this.guarded(api => api.report(name), report => this.set({ report })); }
+  readReport(name: string) { return this.guarded(api => api.report!(name), report => this.set({ report })); }
   /** A drop asks first: the first call shows the effect, the second one for the same task and node does it. */
   decide(id: string, decision: Decision) {
     const { confirm } = this.state;
@@ -58,6 +58,6 @@ export class NightController {
       return Promise.resolve();
     }
     this.set({ confirm: undefined });
-    return this.act(api => api.decide(id, decision), en.decided(id, en[decision]));
+    return this.act(api => api.decide!(id, decision), en.decided(id, en[decision]));
   }
 }

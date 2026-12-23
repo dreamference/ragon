@@ -13,7 +13,7 @@
     "verbatimModuleSyntax": true,
     "resolveJsonModule": true,
     "esModuleInterop": true,
-    "types": ["node"]
+    "types": ["node", "vite/client"]
   },
   "include": ["src", "../shared", "e2e", "forge.config.js", "vite.*.config.ts", "app.json"]
 }

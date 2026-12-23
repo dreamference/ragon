@@ -23,7 +23,18 @@ const MEMBER_IN_ALIAS: i32 = -2147023518;
 const MEMBER_NOT_IN_ALIAS: i32 = -2147023519;
 
 fn ps(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    // PowerShell ends a single-quoted string at any of its four single-quote characters, the
+    // typographic ones included (a path under a user named O’Brien), and a doubled one is the
+    // escape for itself.
+    let mut out = String::from("'");
+    for c in text.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// The lines every script starts with: `$m` is the service SID's ADSI path, `$g` the group.
@@ -84,6 +95,15 @@ pub fn revoke(service: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typographic_quote_in_a_path_cannot_end_the_string() {
+        for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
+            let path = format!("C:\\Users\\O{quote}Brien\\x.exe");
+            assert_eq!(ps(&path), format!("'C:\\Users\\O{quote}{quote}Brien\\x.exe'"), "{quote:?}");
+        }
+        assert_eq!(ps(""), "''");
+    }
 
     #[test]
     fn the_group_and_the_member_are_named_by_sid() {

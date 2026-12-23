@@ -11,6 +11,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { FAILED as DESKTOP_FAILED } from "../../../desktop/electron/src/api";
 import type { PromptSource, WorkspaceSandbox } from "../../../desktop/shared/policy";
+import { automationsEnabledByRequirements, requirementsFiles } from "../../../desktop/electron/src/ask";
 import { EditorPrompts, FAILED, POLICY, PolicyFilter, TEXT, isRefusal, promptToCompose, type FromPanel } from "./policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
@@ -24,6 +25,7 @@ interface Case {
   pending?: string[];
   pendingAfter?: string[];
   airgapped?: "off" | "on";
+  automations?: "off" | "on";
   repoCheckouts?: Record<string, boolean>;
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
@@ -78,6 +80,7 @@ describe("the extension's policy", () => {
       newScratchFolder: () => `SCRATCH/${++made}`,
       scratchFolderOf: (thread) => (thread.startsWith("ask-") || thread.startsWith("chat-") ? `ASK/${thread}` : null),
       airgappedOn: () => testCase.airgapped === "on",
+      automationsEnabled: () => (testCase.automations ?? "on") === "on",
       repoCheckout: (cwd) => testCase.repoCheckouts?.[cwd] ?? null,
       repoThreadCwd: (thread) => testCase.repoThreads?.[thread] ?? null,
       repoThreadFullAccess: (thread) => (testCase.repoFullAccess ?? []).includes(thread),
@@ -87,6 +90,7 @@ describe("the extension's policy", () => {
     };
     for (testCase of vectors.cases) {
       expect(["off", "on"], testCase.name).toContain(testCase.airgapped ?? "off");
+      expect(["off", "on"], testCase.name).toContain(testCase.automations ?? "on");
       const filter = waitingOn(testCase.pending ?? []);
       const answer = filter.fromPanel(testCase.message, stub);
       if (testCase.accept) {
@@ -115,6 +119,69 @@ describe("the extension's policy", () => {
         const value = carried[key];
         if (typeof value === "string" && value.length > 0) expect(answer.refuse[FAILED].includes(value), `${testCase.name}: the refusal names ${key}`).toBe(false);
       }
+    }
+  });
+
+  it("reads the live requirements gate: automation_update is offered by default and dropped when requirements.toml turns in_app_local_automation off", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-req-"));
+    try {
+      const askRoot = path.join(home, "ask");
+      fs.mkdirSync(askRoot);
+      const start = { id: 1, method: "thread/start", params: { cwd: "/work/repo", windowTools: ["automation_update"] } };
+      const offered = (): boolean => {
+        const answer = new PolicyFilter().fromPanel(start, new EditorPrompts({ prompt: null, airgapped: false, askRoot }));
+        const params = sent(answer).params as Record<string, unknown>;
+        return JSON.stringify(params.dynamicTools ?? []).includes("automation_update");
+      };
+      expect(offered()).toBe(true);
+      fs.writeFileSync(path.join(home, "requirements.toml"), "[features]\nin_app_local_automation = false\n");
+      expect(offered()).toBe(false);
+      fs.writeFileSync(path.join(home, "requirements.toml"), "[features]\nin_app_local_automation = true\n");
+      expect(offered()).toBe(true);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the machine-wide requirements file on Windows (%ProgramData%\\OpenAI\\Codex), not only the user's", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-win-"));
+    try {
+      const programData = path.join(home, "ProgramData");
+      fs.mkdirSync(path.join(programData, "OpenAI", "Codex"), { recursive: true });
+      const askRoot = path.join(home, "user", "ask");
+      fs.mkdirSync(askRoot, { recursive: true });
+      const start = { id: 1, method: "thread/start", params: { cwd: "/work/repo", windowTools: ["automation_update"] } };
+      const offered = (): boolean => {
+        const prompts = new EditorPrompts({ prompt: null, airgapped: false, askRoot, automationsEnabled: () => automationsEnabledByRequirements(path.dirname(askRoot), "win32", programData) });
+        const params = sent(new PolicyFilter().fromPanel(start, prompts)).params as Record<string, unknown>;
+        return JSON.stringify(params.dynamicTools ?? []).includes("automation_update");
+      };
+      expect(requirementsFiles("", "win32", "D:\\PD").at(-1)).toMatch(/PD.OpenAI.Codex.requirements\.toml$/);
+      expect(offered()).toBe(true);
+      fs.writeFileSync(path.join(programData, "OpenAI", "Codex", "requirements.toml"), "[features]\nin_app_local_automation = false\n");
+      expect(offered()).toBe(false);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores the process environment's ProgramData for the machine file, and an empty Ask root names no current-folder file", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-env-"));
+    const before = process.env.ProgramData;
+    const cwd = process.cwd();
+    try {
+      process.env.ProgramData = home;
+      expect(requirementsFiles("", "win32").every((file) => !file.startsWith(home))).toBe(true);
+      // An empty Ask root (no Ragon home known) must not read ./requirements.toml from the working folder.
+      process.chdir(home);
+      fs.writeFileSync(path.join(home, "requirements.toml"), "[features]\nin_app_local_automation = false\n");
+      const prompts = new EditorPrompts({ prompt: null, airgapped: false, askRoot: "" });
+      expect(prompts.automationsEnabled()).toBe(true);
+    } finally {
+      process.chdir(cwd);
+      if (before === undefined) delete process.env.ProgramData;
+      else process.env.ProgramData = before;
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 

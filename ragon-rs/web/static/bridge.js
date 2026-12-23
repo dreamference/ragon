@@ -110,23 +110,6 @@
     else document.addEventListener("DOMContentLoaded", show);
   }
 
-  function showPairingCode(code) {
-    const show = () => {
-      document.body.textContent = "";
-      const main = document.createElement("main");
-      main.style.cssText = "font: 16px system-ui, sans-serif; padding: 24px; line-height: 1.5; text-align: center;";
-      const title = document.createElement("h1");
-      title.textContent = "Approve this device in the bot";
-      const text = document.createElement("p");
-      text.style.cssText = "font: 600 28px ui-monospace, monospace; letter-spacing: 0.08em; margin: 16px 0;";
-      text.textContent = code;
-      main.append(title, text);
-      document.body.append(main);
-    };
-    if (document.body) show();
-    else document.addEventListener("DOMContentLoaded", show);
-  }
-
   function validRepoPart(part) {
     return (
       typeof part === "string" &&
@@ -209,11 +192,12 @@
       body: JSON.stringify({ initData: launch.initData }),
     })
       .then((response) => {
-        if (response && response.status === 401) return { unpaired: true };
+        if (response && response.status === 401) return { signedOut: true };
         return response.json();
       })
       .then((answer) => {
-        if (answer && answer.unpaired) return launchPair();
+        // Signed out: the page is (or reloads to) the sign-in form; leave it, never cover it.
+        if (answer && answer.signedOut) return false;
         if (answer && answer.ok) return true;
         refuse((answer && answer.reason) || "This page could not be checked.");
         return false;
@@ -224,67 +208,15 @@
       });
   }
 
-  let reloadingLockedPage = false;
-
-  function pollLaunchPair(pendingId) {
-    return fetch(`/api/telegram/launch-pair?pending=${encodeURIComponent(pendingId)}`, {
-      method: "GET",
-      headers: { "X-Telegram-Init-Data": launch.initData },
-    })
-      .then((response) => response.json())
-      .then((answer) => {
-        if (answer && (answer.ok || answer.status === "approved")) {
-          const wasLockedPage = document.documentElement.dataset.unpaired === "1";
-          delete document.documentElement.dataset.unpaired;
-          return runCheck().then((ok) => {
-            if (ok && wasLockedPage && typeof location.reload === "function") {
-              reloadingLockedPage = true;
-              location.reload();
-            }
-            return ok;
-          });
-        }
-        if (answer && answer.status === "pending") {
-          const delay = typeof window.__ragonPollMs === "number" ? window.__ragonPollMs : 1500;
-          return new Promise((resolve) => setTimeout(resolve, delay)).then(() => pollLaunchPair(pendingId));
-        }
-        refuse((answer && answer.reason) || "That pairing request has expired or was declined.");
-        return false;
-      })
-      .catch(() => {
-        refuse("ragon web did not answer the pairing check.");
-        return false;
-      });
-  }
-
-  function launchPair() {
-    return fetch("/api/telegram/launch-pair", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ initData: launch.initData }),
-    })
-      .then((response) => response.json())
-      .then((answer) => {
-        if (!answer || !answer.pending || !answer.code) {
-          refuse((answer && answer.reason) || "This device could not ask to pair.");
-          return false;
-        }
-        showPairingCode(answer.code);
-        return pollLaunchPair(answer.pending);
-      })
-      .catch(() => {
-        refuse("ragon web did not answer the pairing request.");
-        return false;
-      });
-  }
-
+  // A Mini App launch signs in with the account's username and password like any browser: the
+  // locked page keeps its sign-in form (launch pairing was retired with every other pairing).
   const checked = (launch
     ? document.documentElement.dataset.unpaired === "1"
-      ? launchPair()
+      ? Promise.resolve(false)
       : runCheck()
     : Promise.resolve(true)
   ).then((ok) => {
-    if (ok && !reloadingLockedPage) consumeOpenTarget();
+    if (ok) consumeOpenTarget();
     return ok;
   });
 

@@ -1,4 +1,4 @@
-import type { AdminTransport, Result } from "../../transport";
+import type { AdminTransport } from "../../transport";
 
 export const groupings = ["user", "group", "day"] as const;
 export type Grouping = (typeof groupings)[number];
@@ -20,9 +20,9 @@ export const validPeriod = (q: UsageQuery): boolean =>
 const count = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0);
 
 /** Keeps the label and the four counts of each row; any other field the answer carries is dropped. */
-export function parseReport(summary: string): UsageRow[] {
+export function parseReport(summary: unknown): UsageRow[] {
   let data: unknown;
-  try { data = JSON.parse(summary); } catch { throw new Error("report"); }
+  try { data = typeof summary === "string" ? JSON.parse(summary) : summary; } catch { throw new Error("report"); }
   const rows = (data as { rows?: unknown })?.rows;
   if (!Array.isArray(rows)) throw new Error("report");
   return rows.map((row: Record<string, unknown>) => ({
@@ -34,8 +34,8 @@ export function parseReport(summary: string): UsageRow[] {
 export async function loadUsage(transport: AdminTransport, node: string, query: UsageQuery): Promise<UsageRow[]> {
   if (!validPeriod(query)) throw new Error("period");
   const answer = await transport.run({ node, action: "node.user.usage", inputs: { ...query } });
-  if ("stepUp" in answer) throw new Error("step-up");
-  return parseReport((answer as Result).summary);
+  if ("stepUp" in answer || answer.ok === false || answer.greyed) throw new Error("step-up");
+  return parseReport(answer.fields ?? answer.summary);
 }
 
 /** A cell that a spreadsheet could read as a formula is prefixed, and quotes are doubled. */

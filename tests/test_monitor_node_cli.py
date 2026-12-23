@@ -78,7 +78,7 @@ def test_the_binary_is_looked_for_beside_ragon(monkeypatch, tmp_path):
     assert MonitorCommand.executable() is None
     binary = tmp_path / "bin" / monitor_command.MONITOR_BINARY
     binary.parent.mkdir()
-    binary.write_text("#!/bin/sh\n")
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     assert MonitorCommand.executable() == str(binary)
 

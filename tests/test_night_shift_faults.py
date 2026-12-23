@@ -72,21 +72,21 @@ def test_an_agent_killed_mid_task_fails_the_task_and_the_report_says_so(
     assert _run(setup) == 0
     stored = NightShiftQueue.read(setup["night"], record["id"])
     assert stored is not None and stored["status"] in ("failed", "stalled", "interrupted")
-    report = _reports(setup)[0].read_text()
+    report = _reports(setup)[0].read_text(encoding="utf-8")
     assert record["id"] in report
     _nothing_published(setup, record["id"])
 
 
 def test_a_signal_killed_agent_is_a_failure_not_a_crash(setup, fake_host, monkeypatch, tmp_path):
     killer = tmp_path / "ragon-killed"
-    killer.write_text("#!/bin/sh\nkill -9 $$\n")
+    killer.write_text("#!/bin/sh\nkill -9 $$\n", encoding="utf-8")
     killer.chmod(0o755)
     record = queue(setup["night"], setup["repo"])
     setup["ragon"] = str(killer)
     assert _run(setup) == 0
     stored = NightShiftQueue.read(setup["night"], record["id"])
     assert stored is not None and stored["status"] != "running"
-    assert record["id"] in _reports(setup)[0].read_text()
+    assert record["id"] in _reports(setup)[0].read_text(encoding="utf-8")
     _nothing_published(setup, record["id"])
 
 
@@ -94,10 +94,10 @@ def test_a_corrupt_queue_line_does_not_hide_the_other_tasks(setup, fake_host, mo
     monkeypatch.setenv("FAKE_RAGON_MODE", "change")
     good = queue(setup["night"], setup["repo"], task_id="20151001-0100-aaa")
     bad = setup["night"] / "tasks" / "20151001-0100-bbb.json"
-    bad.write_text('{"id": "20151001-0100-bbb", "task": "half writ')
+    bad.write_text('{"id": "20151001-0100-bbb", "task": "half writ', encoding="utf-8")
     assert _run(setup) == 0
     assert NightShiftQueue.read(setup["night"], good["id"])["status"] == "done"
-    assert bad.read_text().startswith('{"id"')  # not deleted, not rewritten
+    assert bad.read_text(encoding="utf-8").startswith('{"id"')  # not deleted, not rewritten
 
 
 def test_a_task_that_prints_binary_and_huge_lines_still_finishes(
@@ -110,7 +110,8 @@ def test_a_task_that_prints_binary_and_huge_lines_still_finishes(
         "import sys, os\n"
         "sys.stdout.buffer.write(os.urandom(100000) + bytes([255, 254, 0]) + b'x' * 10_000_000 + b'\\n')\n"
         "PY\n"
-        f'exec {setup["ragon"]} "$@"\n'
+        f'exec {setup["ragon"]} "$@"\n',
+        encoding="utf-8",
     )
     noisy.chmod(0o755)
     monkeypatch.setenv("FAKE_RAGON_MODE", "change")
@@ -157,7 +158,7 @@ def test_the_worktree_removed_under_a_running_task_fails_it(setup, fake_host, mo
     assert _run(setup) == 0
     stored = NightShiftQueue.read(setup["night"], record["id"])
     assert stored is not None and stored["status"] != "running"
-    assert record["id"] in _reports(setup)[0].read_text()
+    assert record["id"] in _reports(setup)[0].read_text(encoding="utf-8")
     _nothing_published(setup, record["id"])
 
 
@@ -179,9 +180,9 @@ def test_a_clock_that_jumps_back_does_not_lose_the_task(setup, fake_host, monkey
 
 def test_a_second_run_while_one_works_is_refused_and_touches_nothing(setup, fake_host):
     record = queue(setup["night"], setup["repo"])
-    before = (setup["night"] / "tasks" / f"{record['id']}.json").read_text()
+    before = (setup["night"] / "tasks" / f"{record['id']}.json").read_text(encoding="utf-8")
     with NightShiftQueue.runner_lock(setup["night"]) as held:
         assert held
         assert _run(setup) == 1
-    assert (setup["night"] / "tasks" / f"{record['id']}.json").read_text() == before
+    assert (setup["night"] / "tasks" / f"{record['id']}.json").read_text(encoding="utf-8") == before
     assert not (setup["night"] / "reports").exists()

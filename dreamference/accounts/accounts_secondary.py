@@ -1,7 +1,8 @@
 """A secondary node's accounts service: proxy and verify, no store (specs/DREAMFERENCE_AUTH.md §7).
 
 A secondary keeps no accounts. It forwards the authentication routes unchanged to its pinned
-primary, holds the primary's public key (fetched once), and keeps the primary's answer to the live
+primary, holds the primary's key set (re-read every hour and, at most once a minute, on a key id it does
+not hold: ENTERPRISE_AUTH §6.2), and keeps the primary's answer to the live
 check (`GET /ragon/v1/users/me` with the request's bearer) for 60 s in memory, keyed by the SHA-256
 of the bearer. The JWT signature alone never admits a request here: there is no local trust. With
 the primary unreachable, a forwarded route answers 503 and an uncached live check answers 401
@@ -9,6 +10,7 @@ the primary unreachable, a forwarded route answers 503 and an uncached live chec
 `/backend-api/*` stubs are the gate's own and never reach this service.
 """
 
+import base64
 import hashlib
 import json
 import ssl
@@ -21,14 +23,29 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.accounts.accounts_oauth import ME_PATH, AccountsOauth, Answer
+from dreamference.accounts.accounts_source import (
+    CLIENT_ADDRESS_HEADER,
+    LOCAL_SOURCE,
+    NODE_KEY_HEADER,
+    AccountsSource,
+)
+from dreamference.node.service_key import ServiceKey
 
 CACHE_TTL_S: Final[float] = 60.0
 CACHE_LIMIT: Final[int] = 4096
 FETCH_TIMEOUT_S: Final[float] = 5.0
+# The held key set is re-read this often, and on an unknown key id no more often than this.
+JWKS_REFRESH_S: Final[float] = 3600.0
+JWKS_UNKNOWN_KID_S: Final[float] = 60.0
+JWT_PARTS: Final[int] = 3
 JWKS_PATH: Final[str] = "/.well-known/jwks.json"
 USERINFO_PATH: Final[str] = "/oauth/userinfo"
 CA_PATH: Final[str] = "/ragon/v1/ca.pem"
 INFO_PATH: Final[str] = "/ragon/v1/info"
+# The primary's `Retry-After`, carried beside the JSON body from the wire to `relay`.
+RETRY_AFTER: Final[str] = ":retry-after"
+# The pseudo-header `handle` puts the request's source in.
+SOURCE: Final[str] = ":source"
 # The most of a node's `/ragon/v1/info` read at first contact.
 INFO_LIMIT: Final[int] = 64 * 1024
 UNREACHABLE: Final[str] = "authentication server unreachable"
@@ -45,7 +62,25 @@ FORWARDED_PREFIXES: Final[tuple[str, ...]] = (
     "/ragon/v1/users",
     "/ragon/v1/bindings",
     "/ragon/v1/nodes",
+    "/ragon/v1/plugins.git",
+    "/backend-api/ps/plugins",
+    "/backend-api/plugins/featured",
 )
+PLUGIN_PAGE_ROUTES: Final[frozenset[str]] = frozenset(
+    {
+        "/backend-api/ps/plugins/list",
+        "/backend-api/ps/plugins/search",
+        "/backend-api/ps/plugins/installed",
+        "/backend-api/ps/plugins/workspace/shared",
+    }
+)
+PLUGIN_SUGGESTED_ROUTE: Final[str] = "/backend-api/ps/plugins/suggested/codex"
+PLUGIN_FEATURED_ROUTE: Final[str] = "/backend-api/plugins/featured"
+PUBLIC_HOST_HEADER: Final[str] = "x-ragon-public-host"
+LOOPBACK_ACCOUNTS_HOST: Final[str] = "127.0.0.1:18100"
+BINARY_MARKER: Final[str] = ":binary"
+JSON_MIME: Final[str] = "application/json"
+METHOD_GET: Final[str] = "GET"
 FORWARD_HEADERS: Final[tuple[str, ...]] = (
     "authorization",
     "api-key",
@@ -82,6 +117,9 @@ class AccountsSecondary:
         self.transport = transport or self._https
         self.clock = clock
         self.jwks_document: dict[str, Any] | None = None
+        self.jwks_fetched: float | None = None
+        # The last re-read an unknown key id caused: the minute's bound counts these alone.
+        self.jwks_unknown_at = float("-inf")
         self.cache: dict[str, tuple[float, Answer]] = {}
 
     @classmethod
@@ -193,23 +231,44 @@ class AccountsSecondary:
         else:
             context = ssl.create_default_context()
         request = urllib.request.Request(url, data=body or None, headers=headers, method=method)
+        wait = None
         try:
             with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_S, context=context) as reply:
                 status, raw = reply.status, reply.read()
+                raw_ct = (reply.headers.get("Content-Type") if reply.headers else None) or ""
         except urllib.error.HTTPError as error:
             status, raw = error.code, error.read()
+            wait = error.headers.get("Retry-After") if error.headers else None
+            raw_ct = (error.headers.get("Content-Type") if error.headers else None) or ""
         except (urllib.error.URLError, ssl.SSLError, TimeoutError) as error:
             raise OSError(UNREACHABLE) from error
+        if raw_ct and not raw_ct.lower().startswith(JSON_MIME) and raw:
+            return status, {BINARY_MARKER: raw, "content_type": raw_ct}
         try:
-            return status, json.loads(raw)
+            document = json.loads(raw)
         except ValueError:
             return status, None
+        if wait and isinstance(document, dict):
+            document[RETRY_AFTER] = wait
+        return status, document
 
     def ask(
         self, method: str, path: str, headers: dict[str, str], body: bytes = b""
     ) -> tuple[int, Any]:
-        """Sends one request to the primary with only the headers that matter."""
+        """Sends one request to the primary with only the headers that matter.
+
+        With a node key the address the request came from goes too; the primary counts its
+        rate limits by it, and by this node without one (enterprise auth spec §6.1).
+        """
         kept = {name: value for name, value in headers.items() if name in FORWARD_HEADERS}
+        incoming_host = headers.get("host", "").strip()
+        if incoming_host and incoming_host != LOOPBACK_ACCOUNTS_HOST:
+            kept[PUBLIC_HOST_HEADER] = incoming_host
+        key = ServiceKey.read()
+        if key and SOURCE in headers:
+            source = headers[SOURCE]
+            kept[CLIENT_ADDRESS_HEADER] = "127.0.0.1" if source == LOCAL_SOURCE else source
+            kept[NODE_KEY_HEADER] = key
         return self.transport(method, self.primary_url + path, kept, body)
 
     # ----- the routes ---------------------------------------------------------------------
@@ -240,11 +299,13 @@ class AccountsSecondary:
     def handle(self, method: str, path: str, headers: dict[str, str], body: bytes) -> Answer:  # noqa: PLR0911
         """Answers one request: the held key and the cached live check, else the primary's answer."""
         split = urllib.parse.urlsplit(path)
+        headers = {**headers, SOURCE: AccountsSource.of(headers)}
         route = split.path.rstrip("/") or "/"
         if AccountsOauth.query_has_secret(path):
             return AccountsOauth.unauthorized()
         if route == JWKS_PATH and method == "GET":  # noqa: PLR2004
-            return self.jwks()
+            asked = urllib.parse.parse_qs(split.query).get("kid")
+            return self.jwks(asked[0] if asked else None)
         if route == ME_PATH and method == "GET":  # noqa: PLR2004
             return self.live_check(headers)
         if route == USERINFO_PATH and method in ("GET", "POST"):
@@ -257,8 +318,22 @@ class AccountsSecondary:
         try:
             status, document = self.ask(method, target, headers, body)
         except OSError:
-            return self.unreachable()
+            fallback = self._plugin_down_fallback(method, route)
+            return fallback if fallback is not None else self.unreachable()
         return self.relay(status, document)
+
+    @classmethod
+    def _plugin_down_fallback(cls, method: str, route: str) -> Answer | None:
+        """Spec §3.2 V18: when the primary is unreachable, plugin catalogue reads answer an empty list."""
+        if method != METHOD_GET:
+            return None
+        if route in PLUGIN_PAGE_ROUTES:
+            return 200, {}, {"plugins": [], "pagination": {"next_page_token": None}}
+        if route == PLUGIN_SUGGESTED_ROUTE:
+            return 200, {}, {"enabled": False, "plugins": []}
+        if route == PLUGIN_FEATURED_ROUTE:
+            return 200, {}, []
+        return None
 
     def no_minting(self) -> Answer:
         """The 403 for a key minted here: a secondary never mints (as `ragon-admin node user key`)."""
@@ -273,19 +348,69 @@ class AccountsSecondary:
     def relay(cls, status: int, document: Any) -> Answer:  # noqa: ANN401
         """The primary's answer, with the `WWW-Authenticate` a 401 carries."""
         headers = {"WWW-Authenticate": 'Bearer realm="ragon"'} if status == 401 else {}  # noqa: PLR2004
-        return status, headers, document if isinstance(document, dict) else {}
+        if isinstance(document, list):
+            return status, headers, list(document)
+        if isinstance(document, dict) and BINARY_MARKER in document:
+            headers["Content-Type"] = str(
+                document.get("content_type") or "application/octet-stream"
+            )
+            return status, headers, document[BINARY_MARKER]
+        body = dict(document) if isinstance(document, dict) else {}
+        wait = body.pop(RETRY_AFTER, None)
+        if wait:
+            headers["Retry-After"] = str(wait)
+        return status, headers, body
 
-    def jwks(self) -> Answer:
-        """The primary's public key, fetched once and then kept."""
+    def jwks(self, kid: str | None = None) -> Answer:
+        """The primary's key set: fetched at first use, re-read hourly and on an unknown `kid`.
+
+        An unknown key id (a token signed by a key the primary rolled to since the last read) makes
+        one re-read, and no more than one a minute. A failed re-read keeps the held set.
+        """
+        now = self.clock()
         if self.jwks_document is None:
-            try:
-                status, document = self.ask("GET", JWKS_PATH, {})
-            except OSError:
-                return self.unreachable()
-            if status != 200 or not isinstance(document, dict):  # noqa: PLR2004
-                return self.relay(status, document)
-            self.jwks_document = document
+            return self.read_keys(now, keep=False)
+        unknown = self.unknown_kid(kid, now)
+        if unknown:
+            self.jwks_unknown_at = now
+        if unknown or now - (self.jwks_fetched or 0.0) >= JWKS_REFRESH_S:
+            self.read_keys(now, keep=True)
         return 200, {}, self.jwks_document
+
+    def unknown_kid(self, kid: str | None, now: float) -> bool:
+        """True when `kid` is not in the held set and no unknown-kid re-read ran this minute."""
+        if not kid or self.jwks_document is None:
+            return False
+        held = {
+            key.get("kid") for key in self.jwks_document.get("keys", []) if isinstance(key, dict)
+        }
+        return kid not in held and now - self.jwks_unknown_at >= JWKS_UNKNOWN_KID_S
+
+    def read_keys(self, now: float, keep: bool) -> Answer:
+        """One read of the primary's JWKS into the held set; `keep` leaves it alone on a failure."""
+        try:
+            status, document = self.ask("GET", JWKS_PATH, {})
+        except OSError:
+            self.jwks_fetched = now if keep else self.jwks_fetched  # no hammering a down primary
+            return self.unreachable() if not keep else (200, {}, self.jwks_document or {})
+        if status != 200 or not isinstance(document, dict):  # noqa: PLR2004
+            self.jwks_fetched = now if keep else self.jwks_fetched
+            return self.relay(status, document) if not keep else (200, {}, self.jwks_document or {})
+        self.jwks_document, self.jwks_fetched = document, now
+        return 200, {}, document
+
+    def note_token(self, bearer: str) -> None:
+        """A JWT bearer with a key id the held set lacks refreshes the set (bounded to a minute)."""
+        parts = bearer.split(".")
+        if len(parts) != JWT_PARTS or self.jwks_document is None:
+            return
+        try:
+            header = json.loads(base64.urlsafe_b64decode(parts[0] + "=" * (-len(parts[0]) % 4)))
+        except ValueError:
+            return
+        kid = header.get("kid") if isinstance(header, dict) else None
+        if isinstance(kid, str):
+            self.jwks(kid)
 
     # ----- the live check -----------------------------------------------------------------
 
@@ -298,6 +423,7 @@ class AccountsSecondary:
         if bearer is None:
             return AccountsOauth.unauthorized()
         digest = hashlib.sha256(bearer.encode("latin-1", "replace")).hexdigest()
+        self.note_token(bearer)
         now = self.clock()
         hit = self.cache.get(digest)
         if hit is not None and now - hit[0] < CACHE_TTL_S:
@@ -308,6 +434,8 @@ class AccountsSecondary:
             status_, headers_, body = AccountsOauth.api_error(401, "invalid_api_key", UNREACHABLE)
             return status_, headers_, body
         answer = self.relay(status, document)
+        if not isinstance(answer[2], dict):
+            answer = (answer[0], answer[1], {})
         if len(self.cache) >= CACHE_LIMIT:
             self.cache.pop(next(iter(self.cache)))
         self.cache[digest] = (now, answer)

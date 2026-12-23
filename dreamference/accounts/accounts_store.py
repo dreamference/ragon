@@ -8,7 +8,9 @@ line never carries a password, a token or a key.
 import base64
 import contextlib
 import hashlib
+import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -27,17 +29,37 @@ from argon2.exceptions import InvalidHashError, VerificationError
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
+from dreamference.accounts.accounts_limiter import (
+    PASSWORD_BLOCK_S,
+    PASSWORD_FAILURES,
+    PASSWORD_GLOBAL_FAILURES,
+    PASSWORD_GLOBAL_WINDOW_S,
+)
+from dreamference.accounts.accounts_password_policy import AccountsPasswordPolicy
+from dreamference.accounts.accounts_source import LOCAL_SOURCE
 
 # What `password_state` answers.
 PASSWORD_OK: Final[str] = "ok"
 PASSWORD_WRONG: Final[str] = "wrong"
 PASSWORD_EMPTY: Final[str] = "empty"
+PASSWORD_NONE: Final[str] = "none"
+# "No password credential" (a person who signs in only with the company account): not a hash, so
+# no password verifies against it, the empty one included.
+NO_PASSWORD_HASH: Final[str] = "!"
+NO_CREDENTIAL: Final[str] = (
+    "{name} has no password: an admin sets a temporary one with"
+    " `ragon-admin node sso temp-password`."
+)
 ROLE_ADMIN: Final[str] = "admin"
 ROLE_USER: Final[str] = "user"
-USERNAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+USERNAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}\Z")
 MAX_PASSWORD_LENGTH: Final[int] = 256
 MAX_ADMIN_KEY_LIFE: Final[int] = 90 * 86400
 KEY_PREFIX: Final[str] = "sk-ragon-"
+# The machine name of the sessions the node's internet sign-in opens (`ragon-rs/web/src/public_front.rs`
+# PUBLIC_MACHINE): a password change revokes them, so every internet session of the account ends
+# (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md PW-31); the account's other sessions are kept.
+PUBLIC_WEB_MACHINE: Final[str] = "public-web"
 KEY_REFERENCE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 KEY_SECRET_IN_LABEL: Final[re.Pattern[str]] = re.compile(
     rf"{re.escape(KEY_PREFIX)}[A-Za-z0-9_-]{{43}}|[0-9a-fA-F]{{64}}"
@@ -47,6 +69,12 @@ KEY_STORE_UNAVAILABLE: Final[str] = "The primary API key store is unavailable."
 SERVICE_PREFIX: Final[str] = "ragon-node-"
 AUDIT_TAG: Final[str] = "ragon-accounts-audit"
 STORE_MODE: Final[int] = 0o600
+# A browser device is valid while it was used within this long (each use renews it); the use is
+# written at most once per `DEVICE_TOUCH_S`.
+DEVICE_LIFE_S: Final[int] = 30 * 86400
+DEVICE_TOUCH_S: Final[int] = 60
+DEVICE_USE_COLUMN: Final[str] = "last_use"
+EMPTY_PASSWORD_REFUSED: Final[str] = "A password cannot be empty."
 
 SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS users (
@@ -65,6 +93,26 @@ CREATE TABLE IF NOT EXISTS tokens (
     token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_id TEXT NOT NULL,
     machine TEXT NOT NULL, created REAL NOT NULL, last_use REAL, revoked REAL
 );
+CREATE TABLE IF NOT EXISTS browser_password_attempts (
+    account TEXT NOT NULL, source TEXT NOT NULL, failures INTEGER NOT NULL, until REAL NOT NULL,
+    PRIMARY KEY (account, source)
+);
+CREATE INDEX IF NOT EXISTS browser_attempt_expiry ON browser_password_attempts(until);
+CREATE TABLE IF NOT EXISTS browser_devices (
+    cookie_hash TEXT PRIMARY KEY, session_id INTEGER NOT NULL UNIQUE, user_id TEXT NOT NULL,
+    last_use REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS browser_password_failures (
+    account TEXT NOT NULL, at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS browser_failure_account ON browser_password_failures(account, at);
+CREATE TRIGGER IF NOT EXISTS forget_deleted_browser AFTER DELETE ON tokens BEGIN
+    DELETE FROM browser_devices WHERE session_id = OLD.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS forget_revoked_browser AFTER UPDATE OF revoked ON tokens
+WHEN NEW.revoked IS NOT NULL BEGIN
+    DELETE FROM browser_devices WHERE session_id = NEW.rowid;
+END;
 CREATE TABLE IF NOT EXISTS keys (
     key_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, key_name TEXT NOT NULL,
     created REAL NOT NULL, last_use REAL, revoked REAL
@@ -136,6 +184,9 @@ CREATE TABLE IF NOT EXISTS usage (
     requests INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, user_id, client_kind)
 );
+CREATE TABLE IF NOT EXISTS provider_suspensions (
+    user_id TEXT PRIMARY KEY, since REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS forgejo_clients (
     client_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, secret_hash TEXT NOT NULL,
     redirect_uris TEXT NOT NULL, updated REAL NOT NULL
@@ -171,6 +222,7 @@ class AccountsStore:
         self.path = path or self.default_path()
         self.primary_name = primary_name or socket.gethostname()
         self.audit_sink = audit_sink or self._journal
+        self.policy = AccountsPasswordPolicy(self)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, STORE_MODE)
         os.close(fd)
@@ -180,7 +232,19 @@ class AccountsStore:
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self._migrate_devices()
         self.db.commit()
+        # Made before the first request, so an unknown name never pays for the generation.
+        self._dummy = self._hasher.hash(secrets.token_urlsafe(24))
+
+    def _migrate_devices(self) -> None:
+        """Adds `browser_devices.last_use` to an older table; its rows count as used now."""
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(browser_devices)")}
+        if DEVICE_USE_COLUMN not in columns:
+            self.db.execute(
+                "ALTER TABLE browser_devices ADD COLUMN last_use REAL NOT NULL DEFAULT 0"
+            )
+            self.db.execute("UPDATE browser_devices SET last_use = ?", (time.time(),))
 
     @classmethod
     def default_path(cls) -> Path:
@@ -225,7 +289,9 @@ class AccountsStore:
 
     @classmethod
     def check_password(cls, password: str) -> None:
-        """Raises AccountsError when the password is longer than 256 characters (empty is fine)."""
+        """Raises AccountsError when the password is empty or longer than 256 characters."""
+        if not password:
+            raise AccountsError(EMPTY_PASSWORD_REFUSED)
         if len(password) > MAX_PASSWORD_LENGTH:
             raise AccountsError(f"A password is at most {MAX_PASSWORD_LENGTH} characters.")
 
@@ -258,6 +324,7 @@ class AccountsStore:
             "role": row["role"],
             "service": bool(row["service"]),
             "must_change": bool(row["must_change"]),
+            "has_password": row["password_hash"] != NO_PASSWORD_HASH,
             "created": row["created"],
         }
 
@@ -266,7 +333,7 @@ class AccountsStore:
 
         Args:
             name: The username (case-insensitively unique).
-            password: 0-256 characters; empty is allowed.
+            password: 1-256 characters; a service account's is random.
             service: True for a node's service account.
 
         Returns:
@@ -276,7 +343,10 @@ class AccountsStore:
             AccountsError: On a bad name or password, or a name already taken.
         """
         self.check_username(name)
-        self.check_password(password)
+        if password or not service:
+            self.check_password(password)
+        if not service:
+            self.policy.require(password, name)
         if self.db.execute(
             "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL", (name.lower(),)
         ).fetchone():
@@ -298,35 +368,71 @@ class AccountsStore:
             ),
         )
         self.db.commit()
+        self.policy.after_new_password(user_id)
         self.audit("create", name, "admin", "ok")
         return self._public(self._row(name))
 
+    def has_empty_password(self, row: sqlite3.Row) -> bool:
+        """Whether the account's password is the empty one."""
+        try:
+            self._hasher.verify(row["password_hash"], "")
+        except (VerificationError, InvalidHashError):
+            return False
+        return True
+
     def verify_password(
-        self, name: str, password: str, client: str = "cli"
+        self, name: str, password: str, client: str = "cli", *, may_set: bool = False
     ) -> dict[str, Any] | None:
         """Checks a password sign-in; a service account is refused here.
 
+        The empty password never signs in: with `may_set` an account that still has it is
+        flagged must-change and returned (the caller then asks for a new password, as after a
+        reset); without it the check fails. While company sign-in is on, a below-policy password
+        is flagged and a local admin's must be changed first
+        (specs/DREAMFERENCE_ENTERPRISE_AUTH.md §6.3).
+
         Args:
             name: The username (any case).
-            password: The password, possibly empty.
+            password: The password typed.
             client: The client kind, for the audit line.
+            may_set: The caller answers a must-change account with the new-password step.
 
         Returns:
             dict[str, Any] | None: The user, or None when the sign-in fails.
         """
+        user = self._checked_password(name, password, may_set=may_set)
+        self.db.commit()
+        self.audit("signin", name, client, "ok" if user else "invalid_grant")
+        return user
+
+    def _checked_password(
+        self, name: str, password: str, *, may_set: bool = False
+    ) -> dict[str, Any] | None:
+        """Verifies the password before the caller audits the final outcome."""
         row = self.db.execute(
             "SELECT * FROM users WHERE username_lower = ? AND removed IS NULL", (name.lower(),)
         ).fetchone()
         if row is None or row["service"]:
-            self.audit("signin", name, client, "invalid_grant")
+            # The same hashing work as a human account, so the time does not name the usernames.
+            with contextlib.suppress(VerificationError, InvalidHashError):
+                self._hasher.verify(self._dummy_hash(), password)
             return None
         try:
             self._hasher.verify(row["password_hash"], password)
         except (VerificationError, InvalidHashError):
-            self.audit("signin", name, client, "invalid_grant")
             return None
-        self.audit("signin", name, client, "ok")
+        if not password:
+            if not may_set:
+                return None
+            self.db.execute("UPDATE users SET must_change = 1 WHERE user_id = ?", (row["user_id"],))
+            return self._public(self._row(row["username"]))
+        if self.policy.active() and self.policy.signed_in(row, password):
+            row = self._row(name)
         return self._public(row)
+
+    def _dummy_hash(self) -> str:
+        """The fixed hash of a random secret, made at start, for the missing-user timing path."""
+        return self._dummy
 
     def password_state(self, name: str, password: str) -> str:
         """Checks a typed password for a step-up, without a sign-in audit line.
@@ -336,8 +442,9 @@ class AccountsStore:
             password: The password typed again.
 
         Returns:
-            str: `empty` when the account has no password (a step-up then proves nothing, so even
-                a typed empty string is not accepted), `ok` when it matches, otherwise `wrong`.
+            str: `none` when the account has no password credential, `empty` when its password is
+                the empty one (a step-up then proves nothing, so even a typed empty string is not
+                accepted), `ok` when it matches, otherwise `wrong`.
         """
         row = self.db.execute(
             "SELECT password_hash, service FROM users WHERE username_lower = ? AND removed IS NULL",
@@ -345,6 +452,8 @@ class AccountsStore:
         ).fetchone()
         if row is None or row["service"]:
             return PASSWORD_WRONG
+        if row["password_hash"] == NO_PASSWORD_HASH:
+            return PASSWORD_NONE
         try:
             self._hasher.verify(row["password_hash"], "")
             return PASSWORD_EMPTY
@@ -357,26 +466,43 @@ class AccountsStore:
         return PASSWORD_OK
 
     def set_password(self, name: str, password: str) -> None:
-        """Sets a new password and clears the must-change flag."""
+        """Sets a new password, clears the must-change flag and ends the internet sessions (PW-31).
+
+        Raises:
+            AccountsError: Also for an account with no password credential: only
+                `reset_password(..., first=True)` gives one.
+        """
         self.check_password(password)
         row = self._row(name)
+        if row["password_hash"] == NO_PASSWORD_HASH:
+            raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
+        self.policy.require(password, row["username"])
         self.db.execute(
             "UPDATE users SET password_hash = ?, must_change = 0 WHERE user_id = ?",
             (self._hasher.hash(password), row["user_id"]),
         )
+        self.db.execute(
+            "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL AND machine = ?",
+            (time.time(), row["user_id"], PUBLIC_WEB_MACHINE),
+        )
         self.db.commit()
+        self.policy.after_new_password(row["user_id"])
         self.audit("password", row["username"], "user", "ok")
 
-    def reset_password(self, name: str) -> str:
+    def reset_password(self, name: str, first: bool = False) -> str:
         """Sets a random one-time password, requires a change, revokes the refresh tokens.
 
         Args:
             name: The user.
+            first: Also for an account with no password credential (the audited temporary
+                password, which the second step guards).
 
         Returns:
             str: The one-time password, returned once and kept nowhere.
         """
         row = self._row(name)
+        if row["password_hash"] == NO_PASSWORD_HASH and not first:
+            raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
         one_time = secrets.token_urlsafe(12)
         self.db.execute(
             "UPDATE users SET password_hash = ?, must_change = 1 WHERE user_id = ?",
@@ -387,6 +513,7 @@ class AccountsStore:
             (time.time(), row["user_id"]),
         )
         self.db.commit()
+        self.policy.after_new_password(row["user_id"])
         self.audit("reset", row["username"], "admin", "ok")
         return one_time
 
@@ -420,6 +547,10 @@ class AccountsStore:
             AccountsError: When demoting the last admin.
         """
         row = self._row(name)
+        if role == ROLE_ADMIN and row["password_hash"] == NO_PASSWORD_HASH:
+            raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
+        if role == ROLE_ADMIN and row["role"] != ROLE_ADMIN:
+            self.policy.require_admin_ready(row)
         if role != ROLE_ADMIN and row["role"] == ROLE_ADMIN and self._admins() <= 1:
             raise AccountsError(f"{row['username']} is the last admin of {self.primary_name}.")
         self.db.execute("UPDATE users SET role = ? WHERE user_id = ?", (role, row["user_id"]))
@@ -466,6 +597,124 @@ class AccountsStore:
             "SELECT rowid FROM tokens WHERE token_hash = ?", (self._hash(token),)
         ).fetchone()
         return token, int(row[0])
+
+    @staticmethod
+    def loopback_source(source: str) -> bool:
+        """Whether a source string is the node itself (`local`, 127.0.0.0/8 or ::1)."""
+        if source == LOCAL_SOURCE:
+            return True
+        try:
+            return ipaddress.ip_address(source.strip("[]")).is_loopback
+        except ValueError:
+            return False
+
+    def _global_wait(self, account: str, now: float) -> int:
+        """Seconds until an account's non-loopback failures drop to the limit; 0 when under."""
+        times = [
+            row[0]
+            for row in self.db.execute(
+                "SELECT at FROM browser_password_failures WHERE account = ? AND at > ? ORDER BY at",
+                (account, now - PASSWORD_GLOBAL_WINDOW_S),
+            )
+        ]
+        if len(times) <= PASSWORD_GLOBAL_FAILURES:
+            return 0
+        return math.ceil(
+            times[len(times) - PASSWORD_GLOBAL_FAILURES - 1] + PASSWORD_GLOBAL_WINDOW_S - now
+        )
+
+    def browser_password(
+        self, username: str, password: str, source: str
+    ) -> tuple[dict[str, Any] | None, int]:
+        """Checks a browser password under two limits.
+
+        Per account and address: a delay of 2**(n-1) seconds after the nth failure and a
+        `PASSWORD_BLOCK_S` lock at the `PASSWORD_FAILURES`th. Per account across addresses: more
+        than `PASSWORD_GLOBAL_FAILURES` failures within `PASSWORD_GLOBAL_WINDOW_S` from
+        non-loopback sources lock the account for all of them until the window passes; loopback
+        sources are never locked by it. Both survive a restart. The accounts HTTP service
+        serializes checks.
+        The sign-in route writes the one audit line per outcome.
+
+        Returns:
+            tuple[dict[str, Any] | None, int]: The user, or None with the seconds to wait.
+        """
+        now = time.time()
+        account = username.lower()
+        remote = not self.loopback_source(source)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM browser_password_attempts WHERE until < ?", (now - 86400,))
+            self.db.execute(
+                "DELETE FROM browser_password_failures WHERE at <= ?",
+                (now - PASSWORD_GLOBAL_WINDOW_S,),
+            )
+            row = self.db.execute(
+                "SELECT failures, until FROM browser_password_attempts WHERE account = ? AND source = ?",
+                (account, source),
+            ).fetchone()
+            if row and row["until"] > now:
+                return None, math.ceil(row["until"] - now)
+            # While the account's shared lock holds, no remote password is checked at all, so the
+            # lock bounds the guesses across every address; the owner's recovery path is a local
+            # sign-in (loopback is never locked). An empty password sets a first password only
+            # from this machine: remotely it proves nothing about who is typing.
+            locked = self._global_wait(account, now) if remote else 0
+            if locked:
+                return None, locked
+            user = self._checked_password(username, password, may_set=not remote)
+            if user:
+                self.db.execute(
+                    "DELETE FROM browser_password_attempts WHERE account = ? AND source = ?",
+                    (account, source),
+                )
+                return user, 0
+            failures = (row["failures"] if row else 0) + 1
+            delay = PASSWORD_BLOCK_S if failures == PASSWORD_FAILURES else 2 ** (failures - 1)
+            self.db.execute(
+                "INSERT OR REPLACE INTO browser_password_attempts VALUES (?, ?, ?, ?)",
+                (account, source, failures % PASSWORD_FAILURES, time.time() + delay),
+            )
+            if remote:
+                self.db.execute(
+                    "INSERT INTO browser_password_failures VALUES (?, ?)", (account, now)
+                )
+            return None, max(delay, locked)
+
+    def remember_browser(self, session_id: int, user_id: str) -> str:
+        """Binds an opaque browser cookie to the account session that lists this device."""
+        cookie = secrets.token_urlsafe(32)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO browser_devices VALUES (?, ?, ?, ?)",
+                (self._hash(cookie), session_id, user_id, time.time()),
+            )
+        return cookie
+
+    def browser_account(self, cookie: str, *, revoke: bool = False) -> str | None:
+        """Returns the bound account while the session is live and the device used in 30 days.
+
+        A valid use renews the device; the use is written at most once a minute.
+        """
+        now = time.time()
+        row = self.db.execute(
+            "SELECT d.user_id, d.session_id, d.last_use FROM browser_devices d JOIN tokens t"
+            " ON t.rowid = d.session_id AND t.user_id = d.user_id JOIN users u"
+            " ON u.user_id = t.user_id WHERE d.cookie_hash = ? AND t.revoked IS NULL"
+            " AND u.removed IS NULL AND d.last_use > ?",
+            (self._hash(cookie), now - DEVICE_LIFE_S),
+        ).fetchone()
+        if row is None:
+            return None
+        if revoke:
+            self.revoke_sessions(row["user_id"], row["session_id"])
+        elif now - row["last_use"] >= DEVICE_TOUCH_S:
+            with self.db:
+                self.db.execute(
+                    "UPDATE browser_devices SET last_use = ? WHERE cookie_hash = ?",
+                    (now, self._hash(cookie)),
+                )
+        return str(row["user_id"])
 
     def session_for_refresh(self, token: str) -> dict[str, Any] | None:
         """Finds the live session of a refresh token and records its use.
@@ -739,6 +988,7 @@ class AccountsStore:
             "SELECT u.*, k.key_name, a.expires AS admin_expiry FROM keys k"
             " JOIN users u USING (user_id) LEFT JOIN admin_key_expiry a USING (key_hash)"
             " WHERE k.key_hash = ? AND k.revoked IS NULL AND u.removed IS NULL"
+            " AND u.user_id NOT IN (SELECT user_id FROM provider_suspensions)"
             " AND (a.expires IS NULL OR (? AND a.expires > ? AND u.role = ? AND u.service = 0))",
             (self._hash(key), allow_admin, time.time(), ROLE_ADMIN),
         ).fetchone()

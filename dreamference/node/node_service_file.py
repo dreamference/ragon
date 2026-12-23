@@ -10,7 +10,7 @@ enabled is never advertised by a side effect.
 import re
 from html import escape, unescape
 from pathlib import Path
-from typing import Any, Final
+from typing import Final, cast
 
 from dreamference.node.node_settings import DISPLAY_NAME_RECORD
 
@@ -33,6 +33,7 @@ AUTH_PRIMARY: Final[str] = "primary"
 # The TXT record keys `update()` checks in the installed file.
 NODE_RECORD: Final[str] = "node"
 MAIN_RECORD: Final[str] = "main"
+ADVISOR_RECORD: Final[str] = "advisor"
 
 
 class NodeServiceFile:
@@ -56,6 +57,7 @@ class NodeServiceFile:
         auth_primary: bool = False,
         platform: str | None = None,
         display_name: str | None = None,
+        advisor: bool = False,
     ) -> str:
         """Renders the service file.
 
@@ -75,6 +77,8 @@ class NodeServiceFile:
                 (specs/DREAMFERENCE_AUTH.md §7).
             platform: The node's GPU platform (`gb10`, `strix-halo-linux`); None leaves it out.
             display_name: Optional name set explicitly for bridge refusal messages.
+            advisor: Whether the node's model has role `advisor`; adds `advisor=1` and takes
+                `main=1` out, so a client never picks the node as its coder.
 
         Returns:
             str: The file's exact text. The instance name is the host name (`%h`).
@@ -87,7 +91,9 @@ class NodeServiceFile:
         if search_port is not None:
             records.append(f"search={search_port}")
         records.append(f"state={state}")
-        if main:
+        if advisor:
+            records.append("advisor=1")
+        elif main:
             records.append("main=1")
         if remote:
             records.append(f"remote={remote}")
@@ -195,7 +201,7 @@ class NodeServiceFile:
         advertised.
         """
         try:
-            return cls.parse(cls.service_path.read_text())
+            return cls.parse(cls.service_path.read_text(encoding="utf-8"))
         except OSError:
             return None
 
@@ -215,7 +221,7 @@ class NodeServiceFile:
         if not cls.service_path.is_file():
             return False
         try:
-            cls.service_path.write_text(text)
+            cls.service_path.write_text(text, encoding="utf-8")
         except OSError:
             return False
         return True
@@ -227,12 +233,13 @@ class NodeServiceFile:
         port: int | None = None,
         main: bool | None = None,
         version: str | None = None,
-        web_port: Any = KEEP,
-        search_port: Any = KEEP,
+        web_port: object = KEEP,
+        search_port: object = KEEP,
         remote: object = KEEP,
         forge: object = KEEP,
         auth_primary: bool | None = None,
         platform: object = KEEP,
+        advisor: bool | None = None,
     ) -> bool | None:
         """Changes records of the installed file and leaves the others as they are.
 
@@ -247,6 +254,7 @@ class NodeServiceFile:
             forge: The forge's (role, port), or None to stop advertising it; `KEEP` leaves it.
             auth_primary: Whether `auth=primary` is advertised; None leaves it as it is.
             platform: The node's GPU platform, or None to stop advertising it; `KEEP` leaves it.
+            advisor: Whether `advisor=1` is advertised; None leaves it as it is.
 
         Returns:
             Optional[bool]: None when the node is not advertised (nothing to do), True when the
@@ -257,7 +265,7 @@ class NodeServiceFile:
             return None
         if forge is KEEP:
             try:
-                forge = cls.parse_forge(cls.service_path.read_text())
+                forge = cls.parse_forge(cls.service_path.read_text(encoding="utf-8"))
             except OSError:
                 forge = None
         advertised_forge = forge if isinstance(forge, tuple) else None
@@ -268,10 +276,10 @@ class NodeServiceFile:
             state=state or current.get("state", "stopped"),
             web_port=(int(current["web"]) if current.get("web", "").isdigit() else None)
             if web_port is KEEP
-            else web_port,
+            else (None if web_port is None else int(cast("int", web_port))),
             search_port=(int(current["search"]) if current.get("search", "").isdigit() else None)
             if search_port is KEEP
-            else search_port,
+            else (None if search_port is None else int(cast("int", search_port))),
             main=(MAIN_RECORD in current) if main is None else main,
             remote=(current.get("remote") or None)
             if remote is KEEP
@@ -284,9 +292,10 @@ class NodeServiceFile:
             if platform is KEEP
             else (str(platform) if platform else None),
             display_name=current.get(DISPLAY_NAME_RECORD),
+            advisor=(ADVISOR_RECORD in current) if advisor is None else advisor,
         )
         try:
-            if cls.service_path.read_text() == text:
+            if cls.service_path.read_text(encoding="utf-8") == text:
                 return True
         except OSError:
             pass

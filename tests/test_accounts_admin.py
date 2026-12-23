@@ -21,7 +21,7 @@ def _store(tmp_path, lines):
 def test_accounts_admin_add_list_promote_demote_remove(tmp_path, capsys):
     lines: list[str] = []
     store = _store(tmp_path, lines)
-    with patch("getpass.getpass", return_value=""):
+    with patch("getpass.getpass", return_value="a-chosen-secret"):
         assert AccountsAdmin.run(_parse("add", "root"), store) == 0
         assert AccountsAdmin.run(_parse("add", "bob"), store) == 0
     assert AccountsAdmin.run(_parse("promote", "bob"), store) == 0
@@ -48,7 +48,7 @@ def test_accounts_admin_reset_key_export_import_usage(tmp_path, capsys):
     capsys.readouterr()
     assert AccountsAdmin.run(_parse("export"), store) == 0
     dump = tmp_path / "dump.json"
-    dump.write_text(capsys.readouterr().out)
+    dump.write_text(capsys.readouterr().out, encoding="utf-8")
     other = AccountsStore(tmp_path / "b.db", audit_sink=lambda _l: None)
     assert AccountsAdmin.run(_parse("import", str(dump)), other) == 0
     store.record_usage("u", "ragon", 3, 4)
@@ -77,7 +77,7 @@ def test_the_first_account_from_node_user_add_makes_the_node_primary(tmp_path, c
         accounts_migrate.AccountsMigrate, "advertise", classmethod(lambda cls: advertised.append(1))
     )
     store = _store(tmp_path, [])
-    with patch("getpass.getpass", return_value=""):
+    with patch("getpass.getpass", return_value="a-chosen-secret"):
         assert AccountsAdmin.run(_parse("add", "root"), store) == 0
         assert "This node is now the primary" in capsys.readouterr().out
         assert NodeSettings.auth_primary() and advertised == [1]
@@ -120,7 +120,7 @@ def test_node_user_add_without_a_node_id_says_what_to_run(tmp_path, capsys, monk
 
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: None))
     store = _store(tmp_path, [])
-    with patch("getpass.getpass", return_value=""):
+    with patch("getpass.getpass", return_value="a-chosen-secret"):
         assert AccountsAdmin.run(_parse("add", "root"), store) == 0
     assert "run ragon-admin node migrate" in capsys.readouterr().out
 

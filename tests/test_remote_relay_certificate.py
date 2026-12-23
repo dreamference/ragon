@@ -37,8 +37,8 @@ def _set_up(**extra):
 def _relay_files(certificate="relay-crt", key="relay-key"):
     crt, key_path = RemotePublicCertificate.files(RELAY)
     crt.parent.mkdir(parents=True, exist_ok=True)
-    crt.write_text(certificate)
-    key_path.write_text(key)
+    crt.write_text(certificate, encoding="utf-8")
+    key_path.write_text(key, encoding="utf-8")
     return crt, key_path
 
 
@@ -166,7 +166,7 @@ def test_an_old_address_cloudflare_would_not_delete_is_not_reported_in_place(mon
 def test_the_relay_has_its_own_account_and_its_own_caa_record(monkeypatch):
     token = pathlib.Path(remote_settings.CLOUDFLARE_TOKEN_FILE).expanduser()
     token.parent.mkdir(parents=True, exist_ok=True)
-    token.write_text(SECRET_TOKEN)
+    token.write_text(SECRET_TOKEN, encoding="utf-8")
     token.chmod(0o600)
     binary = RemotePublicCertificate.folder() / "bin" / "lego"
     monkeypatch.setattr(RemotePublicCertificate, "lego", classmethod(lambda cls: binary))
@@ -185,13 +185,13 @@ def test_the_relay_has_its_own_account_and_its_own_caa_record(monkeypatch):
             )
             path.mkdir(parents=True)
             (path / "account.json").write_text(
-                json.dumps({"registration": {"accountURL": RELAY_ACCOUNT}})
+                json.dumps({"registration": {"accountURL": RELAY_ACCOUNT}}), encoding="utf-8"
             )
         else:
             crt, key = RemotePublicCertificate.files(RELAY)
             crt.parent.mkdir(parents=True, exist_ok=True)
-            crt.write_text("c")
-            key.write_text("k")
+            crt.write_text("c", encoding="utf-8")
+            key.write_text("k", encoding="utf-8")
         return _done(argv)
 
     monkeypatch.setattr(RemotePublicCertificate, "_run", classmethod(run))
@@ -262,7 +262,7 @@ def test_with_no_relay_name_the_box_never_gets_the_control_planes_own_certificat
     _set_up(public_certificate=True)
     for path in RemotePublicCertificate.files(BOX):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("box")
+        path.write_text("box", encoding="utf-8")
     assert RemoteRelayCertificate.box_files(BOX, node) == node
 
 
@@ -328,7 +328,7 @@ def test_a_relay_that_does_not_present_the_new_leaf_is_put_back(monkeypatch):
 
 def _node_ca(text):
     path = RemoteSettings.write_private("certs/relay.crt", text)
-    path.with_suffix(".key").write_text("node-key")
+    path.with_suffix(".key").write_text("node-key", encoding="utf-8")
     return path
 
 

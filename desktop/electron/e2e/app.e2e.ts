@@ -255,7 +255,7 @@ test("SIGTERM quits the app, the agent's server with it", async () => {
     }, { timeout: 5_000 }).toBe("gone");
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 
@@ -272,7 +272,7 @@ test("New thread with a folder named starts nothing until the first message, whi
     const page = await app.firstWindow();
     await page.waitForLoadState("domcontentloaded");
     await expect.poll(() => received(home).some((m) => m.method === "initialize"), { timeout: 30_000 }).toBe(true);
-    await workIn(page, project);
+    await workIn(app, page, project);
     await page.getByRole("button", { name: "New chat" }).click();
     await page.waitForTimeout(1_000);
     // No empty thread was started by the click.
@@ -322,6 +322,6 @@ test("SIGTERM quits the app while a read of the user's folders hangs", async () 
     expect(await ended).toBe(true);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

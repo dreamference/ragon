@@ -1,0 +1,377 @@
+"""Conformance T11 (spec §10.2): a vendor request reaches the primary as Codex would send it, the vendor sees nothing.
+
+Each row of the table below is one vendor request of §3.1 / Appendix C that a client can start
+without a model turn. For every row:
+
+- parity: an unmodified `codex` whose `chatgpt_base_url` names a fake primary and `ragon` launched
+  against that fake primary (`DREAMFERENCE_VLLM_HOST`, the launcher writes `chatgpt_base_url`)
+  send the same method, path, query and headers (the bearer and the user agent are normalized);
+- no vendor: the same `ragon` run, with every outbound connection forced through a recording proxy
+  standing for the fake vendor host (`HTTPS_PROXY`; only loopback is exempt), makes none.
+
+Codex starts most plugin-catalogue requests in the background: their order, their number and
+whether they still name the program instead of the client as `originator` differ between two runs of
+the same binary. Those rows (`background`) compare the distinct requests once the primary is quiet,
+and bound how often `ragon` sends one of them (`MOST_SEEN`), so a burst fails.
+
+A row Ragon does not re-point yet carries `gap` and is a strict `xfail`: the release check does not
+accept an expected failure, and a gap that closed fails until its mark is removed. Needs `RAGON_CONFORM_CODEX` and
+`RAGON_CONFORM_RAGON` (tests/remote_conform.py); skipped without them.
+"""
+
+import base64
+import collections
+import contextlib
+import dataclasses
+import http.server
+import json
+import socket
+import subprocess
+import threading
+import time
+
+import pytest
+from remote_conform import binary, environment
+
+pytestmark = pytest.mark.installed_binary
+
+SKIP_HEADERS = {
+    "authorization",
+    "user-agent",
+    "host",
+    "accept-encoding",
+    "content-length",
+    "connection",
+}
+
+
+class FakePrimary:
+    """Records every request and answers `/v1/models` (the launcher's model lookup), else the vendor-shaped 404."""
+
+    def __init__(self):
+        self.seen = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def handle_any(self):
+                size = int(self.headers.get("content-length") or 0)
+                body = self.rfile.read(size) if size else b""
+                outer.seen.append(
+                    (self.command, self.path, {k.lower(): v for k, v in self.headers.items()}, body)
+                )
+                if self.path.startswith("/v1/models"):
+                    answer, code = (
+                        {
+                            "object": "list",
+                            "data": [{"id": "mock", "object": "model", "max_model_len": 32768}],
+                        },
+                        200,
+                    )
+                else:
+                    answer, code = {}, 404
+                payload = json.dumps(answer).encode()
+                self.send_response(code)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        for verb in ("GET", "POST", "PUT", "DELETE", "PATCH"):
+            setattr(Handler, f"do_{verb}", Handler.handle_any)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def requests(self):
+        """What a client sent, minus the launcher's own model and node lookups."""
+        return [
+            r
+            for r in self.seen
+            if not r[1].startswith(
+                ("/v1/models", "/model_info", "/get_model_info", "/ragon/", "/metrics")
+            )
+        ]
+
+    def wait_quiet(self, quiet_s=1.0, limit_s=15.0):
+        """Returns when no request has come for `quiet_s`; fails when they never stop."""
+        deadline = time.monotonic() + limit_s
+        count = -1
+        while count != len(self.seen):
+            assert time.monotonic() < deadline, "the client never stopped sending requests"
+            count = len(self.seen)
+            time.sleep(quiet_s)
+
+    def close(self):
+        self.server.shutdown()
+
+
+class VendorProxy:
+    """The fake vendor host: a proxy that records the first line of every connection and serves nothing."""
+
+    def __init__(self):
+        self.lines = []
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with contextlib.suppress(OSError):
+                self.lines.append(conn.recv(2000).split(b"\r\n")[0].decode("latin-1"))
+            conn.close()
+
+    def close(self):
+        self.sock.close()
+
+
+def sign_in(home):
+    """An `auth.json` of a signed-in account; the tokens are made up and only parsed."""
+
+    def part(data):
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+    claims = {
+        "exp": int(time.time()) + 86400,
+        "email": "t@example.test",
+        "https://api.openai.com/auth": {
+            "chatgpt_plan_type": "plus",
+            "chatgpt_account_id": "acct1",
+            "chatgpt_user_id": "u1",
+        },
+    }
+    token = f"{part({'alg': 'none'})}.{part(claims)}.sig"
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    body = {
+        "auth_mode": "chatgpt",
+        "OPENAI_API_KEY": None,
+        "tokens": {
+            "id_token": token,
+            "access_token": token,
+            "refresh_token": "r",
+            "account_id": "acct1",
+        },
+        "last_refresh": stamp,
+    }
+    (home / "codex" / "auth.json").write_text(json.dumps(body))
+
+
+def env_for(home, primary, proxy, launcher):
+    env = environment(home)
+    env.update(
+        {
+            "HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}",
+            "HTTP_PROXY": f"http://127.0.0.1:{proxy.port}",
+            "NO_PROXY": "127.0.0.1",
+        }
+    )
+    if launcher:
+        env["DREAMFERENCE_VLLM_HOST"] = primary.url
+    return env
+
+
+def drive_cli(path, args, env, primary):
+    subprocess.run(
+        [path, *args],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def drive_rpc(method, params):
+    """A driver that starts `app-server` on stdio, initializes, sends one request and waits for its answer.
+
+    The server is stopped only when its background requests have reached the primary too.
+    """
+
+    def drive(path, args, env, primary):
+        proc = subprocess.Popen(
+            [path, "app-server"],
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        frames = [
+            {
+                "id": 1,
+                "method": "initialize",
+                "params": {"clientInfo": {"name": "conform", "version": "1"}, "capabilities": {}},
+            },
+            {"method": "initialized"},
+            {"id": 2, "method": method, "params": params},
+        ]
+        try:
+            for frame in frames:
+                proc.stdin.write(json.dumps(frame) + "\n")
+                proc.stdin.flush()
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                line = proc.stdout.readline()
+                if not line or json.loads(line).get("id") == 2:
+                    break
+            primary.wait_quiet()
+        finally:
+            proc.kill()
+            proc.wait()
+
+    return drive
+
+
+@dataclasses.dataclass
+class Row:
+    ident: str
+    what: str
+    drive: object
+    path_ends: str
+    method: str = "GET"
+    args: tuple = ()
+    background: bool = False
+    gap: str | None = None
+
+
+ROWS = [
+    Row("V10", "codex apply TASK_ID", drive_cli, "/wham/tasks/abc123", args=("apply", "abc123")),
+    Row(
+        "C6", "rate limits (wham/usage)", drive_rpc("account/rateLimits/read", None), "/wham/usage"
+    ),
+    Row(
+        "V18a",
+        "plugin catalogue: installed",
+        drive_rpc("plugin/list", {}),
+        "/ps/plugins/installed",
+        background=True,
+    ),
+    Row(
+        "V18b",
+        "plugin catalogue: featured",
+        drive_rpc("plugin/list", {}),
+        "/plugins/featured",
+        background=True,
+    ),
+    Row(
+        "V18c",
+        "plugin catalogue: list",
+        drive_rpc("plugin/list", {}),
+        "/ps/plugins/list",
+        background=True,
+    ),
+    Row(
+        "V18d",
+        "plugin catalogue: suggested",
+        drive_rpc("plugin/list", {}),
+        "/ps/plugins/suggested/codex",
+        background=True,
+    ),
+]
+
+
+def normalized(requests):
+    return [
+        (method, path, {k: v for k, v in sorted(headers.items()) if k not in SKIP_HEADERS}, body)
+        for method, path, headers, body in requests
+    ]
+
+
+# The most often each request came in one of 64 measured runs, 32 of unmodified Codex and 32 of ragon.
+# ragon's numbers were these in all 32, Codex's these or lower. A burst can end before the primary is
+# quiet and is then lost among the distinct requests, so each request may come once more than this (a
+# refresh that falls into the run) and no more.
+MOST_SEEN = {
+    "/plugins/featured?platform=codex": 1,
+    "/ps/plugins/installed?scope=GLOBAL": 1,
+    "/ps/plugins/installed?limit=200": 4,
+    "/ps/plugins/installed?limit=200&includeDownloadUrls=true": 2,
+    "/ps/plugins/list?scope=GLOBAL&limit=200": 2,
+    "/ps/plugins/suggested/codex?scope=GLOBAL": 2,
+}
+REPEAT_MARGIN = 1
+
+# The program's own name, sent until the client's `initialize` is through, and the client's name after.
+# Which of the two a background request carries depends on that race: two runs of unmodified Codex
+# differ, so the rows do not compare it. Any other value, or none, is a fault.
+ORIGINATORS = ("codex_cli_rs", "conform")
+
+
+def one_name(requests):
+    """The requests with either of the two `originator` names made equal; any other one fails."""
+    strange = [(r[1], r[2].get("originator")) for r in requests]
+    strange = [s for s in strange if s[1] not in ORIGINATORS]
+    assert not strange, f"originator is none of {ORIGINATORS}: {strange}"
+    return [(m, p, {**h, "originator": "<either name>"}, b) for m, p, h, b in requests]
+
+
+def distinct(requests):
+    """Each different request once, in a fixed order."""
+    found = [r for i, r in enumerate(requests) if r not in requests[:i]]
+    return sorted(found, key=lambda r: r[:2])
+
+
+def run_row(row, kind, tmp_path):
+    """The requests `kind` (`codex` or `ragon`) sends for `row` to the fake primary, and what the fake vendor saw."""
+    path = binary(kind)
+    primary, proxy = FakePrimary(), VendorProxy()
+    home = tmp_path / kind
+    (home / "codex").mkdir(parents=True)
+    try:
+        if kind == "ragon":
+            # The launcher writes the node's addresses into config.toml on a command that needs the model.
+            drive_cli(path, ["debug", "models"], env_for(home, primary, proxy, True), primary)
+        else:
+            (home / "codex" / "config.toml").write_text(
+                f'chatgpt_base_url = "{primary.url}/backend-api/"\n'
+            )
+        sign_in(home)
+        primary.seen.clear()
+        row.drive(path, list(row.args), env_for(home, primary, proxy, kind == "ragon"), primary)
+        time.sleep(0.3)
+        return normalized(primary.requests()), list(proxy.lines)
+    finally:
+        primary.close()
+        proxy.close()
+
+
+def mark(row, parity=False):
+    """Only the parity test is `xfail` for a gap: a closed row already passes "the vendor sees nothing"."""
+    return pytest.param(
+        row,
+        id=row.ident,
+        marks=[pytest.mark.xfail(reason=row.gap, strict=True)] if row.gap and parity else [],
+    )
+
+
+@pytest.mark.parametrize("row", [mark(r, parity=True) for r in ROWS])
+def test_t11_the_primary_gets_the_request_codex_would_send_the_vendor(tmp_path, row):
+    expected, _ = run_row(row, "codex", tmp_path)
+    got, _ = run_row(row, "ragon", tmp_path)
+    # The row's own request; a client's other background requests (version dependent) are not compared.
+    want = [
+        r for r in expected if r[0] == row.method and r[1].split("?")[0].endswith(row.path_ends)
+    ]
+    have = [r for r in got if r[0] == row.method and r[1].split("?")[0].endswith(row.path_ends)]
+    assert want, (row.what, "codex sent no such request", [r[:2] for r in expected])
+    if row.background:
+        have, want = one_name(have), one_name(want)
+        sent = collections.Counter(r[1].removeprefix("/backend-api") for r in have)
+        burst = {r: n for r, n in sent.items() if n > MOST_SEEN.get(r, 1) + REPEAT_MARGIN}
+        assert not burst, (row.what, "sent more often than measured", burst)
+        have, want = distinct(have), distinct(want)
+    assert have == want, (row.what, [r[:2] for r in got])
+
+
+@pytest.mark.parametrize("row", [mark(r) for r in ROWS])
+def test_t11_the_vendor_host_sees_nothing(tmp_path, row):
+    _, vendor = run_row(row, "ragon", tmp_path)
+    assert vendor == [], (row.what, vendor)

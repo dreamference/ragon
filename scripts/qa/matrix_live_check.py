@@ -403,7 +403,9 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     args = build_parser().parse_args(argv)
     if args.dry_run:
-        print(f"DRY-RUN MATRIX-QA PASS: node={args.node} homeserver={TUWUNEL_IMAGE.split('@')[0]}")
+        sys.stdout.write(
+            f"DRY-RUN MATRIX-QA PASS: node={args.node} homeserver={TUWUNEL_IMAGE.split('@')[0]}\n"
+        )
         return 0
 
     started = time.monotonic()
@@ -441,9 +443,9 @@ def main(argv: list[str] | None = None) -> int:
         ans: dict[str, Any] = json.loads(proc.stdout.strip().splitlines()[-1])
         elapsed = round(time.monotonic() - started, 1)
         reply = str(ans.get("reply", "")).replace("\n", " ")[:80]
-        print(
+        sys.stdout.write(
             f"MATRIX-QA PASS: node={args.node} homeserver=tuwunel:v1.9.3 "
-            f"bot={ans.get('botId')} room={ans.get('roomId')} seconds={elapsed} reply={reply!r}"
+            f"bot={ans.get('botId')} room={ans.get('roomId')} seconds={elapsed} reply={reply!r}\n"
         )
         return 0
     finally:

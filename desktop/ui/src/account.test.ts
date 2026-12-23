@@ -12,11 +12,13 @@ import {
   accountView, checkForm, dismissible, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
-import { AccountChip, AccountGate, pressSend, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
+import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
 import gateSource from "./AccountGate.tsx?raw";
 import accountSource from "./account.ts?raw";
 import tableText from "../../../ragon-rs/tests/fixtures/account-text.json?raw";
-import css from "./styles.css?raw";
+import design from "../../../ragon-rs/web/static/design.css?raw";
+import fonts from "./fonts.css?raw";
+import workspace from "./styles.css?raw";
 
 const TABLES = JSON.parse(tableText) as Record<string, Record<string, string>>;
 const LANGS = ["en", "pt", "es", "de", "fr"];
@@ -86,6 +88,7 @@ describe("the words", () => {
     expect(refusalText(TABLES.de, { code: -32001, message: "Wrong username or password." })).toBe(TABLES.de.WrongCredentials);
     expect(refusalText(TABLES.pt, { code: -32002, message: "That username is taken." })).toBe(TABLES.pt.NameTaken);
     expect(refusalText(TABLES.es, { code: -32003, message: "main-box answered 503." })).toBe(`${TABLES.es.AccountsUnreachable} main-box answered 503.`);
+    expect(refusalText(TABLES.de, { code: -32004, message: "Your password must be changed first: sign in on the node's web page or ask its admin." })).toBe("Your password must be changed first: sign in on the node's web page or ask its admin.");
     expect(refusalText(TABLES.en, { code: null, message: "the agent's server is not running" })).toBe("the agent's server is not running");
   });
 });
@@ -232,7 +235,7 @@ describe("the faces as drawn", () => {
       readdirSync(dir: string): string[];
     };
     fs.mkdirSync(dir, { recursive: true });
-    const page = (body: string) => `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root">${body}</div></body></html>`;
+    const page = (body: string) => `<!doctype html><html><head><meta charset="utf-8"><style>${design}${fonts}${workspace}</style></head><body><div id="root">${body}</div></body></html>`;
     const header = (inner: string) => `<header class="topbar" style="display:flex;gap:8px;padding:10px 14px;justify-content:flex-end">${inner}</header>`;
     const faces: Record<string, string> = {
       "1-create-first": gate(state({ setup: true })),
@@ -243,5 +246,43 @@ describe("the faces as drawn", () => {
     };
     for (const [name, body] of Object.entries(faces)) fs.writeFileSync(`${dir}/${name}.html`, page(body));
     expect(fs.readdirSync(dir).filter((file) => file.endsWith(".html"))).toHaveLength(5);
+  });
+});
+
+describe("company-account sign-in", () => {
+  const signedOut = state({ reachable: true, accounts: true });
+  const noop = async () => ({ ok: true });
+
+  it("shows the code the main process returns, and the reason when it cannot start", async () => {
+    const ok = await pressCompany({}, { start: async () => ({ ok: true, loginId: "L1", userCode: "ABCD-EFGH", timeoutMs: 900_000 }), cancel: noop });
+    expect(ok).toEqual({ status: { code: "ABCD-EFGH", error: null, busy: false, loginId: "L1" }, timeoutMs: 900_000 });
+    const refused = await pressCompany({}, { start: async () => ({ ok: false, message: "no provider" }), cancel: noop });
+    expect(refused.status).toEqual({ code: null, error: "no provider", busy: false });
+    const thrown = await pressCompany({}, { start: async () => { throw new Error("gone"); }, cancel: noop });
+    expect(thrown.status.error).toBe("gone");
+  });
+
+  it("only the completion of the login now waiting ends the wait, not a cancelled earlier one's", () => {
+    const waiting = { code: "ABCD-EFGH", error: null, busy: false, loginId: "L2" };
+    expect(endsThisLogin(waiting, { seq: 1, success: false, loginId: "L1" })).toBe(false);
+    expect(endsThisLogin(waiting, { seq: 2, success: false, loginId: null })).toBe(false);
+    expect(endsThisLogin(waiting, { seq: 3, success: true, loginId: "L2" })).toBe(true);
+    expect(endsThisLogin(COMPANY_IDLE, { seq: 4, success: false, loginId: "L1" })).toBe(false);
+  });
+
+  it("offers the button only when the node says company sign-in can start", () => {
+    const view = { kind: "signIn" } as const;
+    const draw = (state: AccountState) => renderToStaticMarkup(createElement(AccountGate, { state, view, submit: vi.fn() as unknown as Submit, onSignedIn() {}, onRetry() {}, onDismiss() {}, company: { start: vi.fn(), cancel: vi.fn() } }));
+    expect(draw(signedOut)).not.toContain("Sign in with company account");
+    expect(draw({ ...signedOut, company: true })).toContain("Sign in with company account");
+    expect(draw(state({ reachable: true, accounts: true, company: true }, "de"))).toContain("Mit dem Firmenkonto anmelden");
+  });
+
+  it("while waiting it shows the code, the wait and Cancel, in the user's language", () => {
+    const fr = state({ reachable: true, accounts: true, company: true }, "fr");
+    const html = renderToStaticMarkup(createElement(AccountGate, { state: fr, view: { kind: "signIn" }, submit: vi.fn() as unknown as Submit, onSignedIn() {}, onRetry() {}, onDismiss() {}, company: { start: vi.fn(), cancel: vi.fn() }, initialCompany: { ...COMPANY_IDLE, code: "ABCD-EFGH" } }));
+    expect(html).toContain("ABCD-EFGH");
+    expect(html).toContain("Annuler");
+    expect(html).not.toContain("Se connecter avec le compte d'entreprise");
   });
 });

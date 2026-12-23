@@ -13,3 +13,4 @@ class AuthCode:
     challenge: str
     expires_at: float
     machine: str = ""
+    approved_at: float = 0.0

@@ -16,6 +16,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A client with a display uses a visible window. Nodes use headless Chromium.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
     Headed,
     Headless,
@@ -35,11 +36,84 @@ pub struct CleanBrowser {
     child: Option<Child>,
     pipe: Option<DevToolsPipe>,
     profile: Profile,
+    mode: Mode,
+    kill: KillSwitch,
+}
+
+/// Ends a clean browser from another thread, without waiting for the call that holds it, and
+/// keeps a new one from starting while it is engaged.
+#[derive(Clone, Default)]
+pub struct KillSwitch(Arc<Mutex<KillState>>);
+
+#[derive(Default)]
+struct KillState {
+    /// The browser's process group, until its leader is reaped.
+    group: Option<libc::pid_t>,
+    engaged: bool,
+}
+
+impl KillSwitch {
+    /// Kills the whole browser process group, and any that starts before [`Self::release`].
+    pub fn engage(&self) {
+        let mut state = self.lock();
+        state.engaged = true;
+        state.kill();
+    }
+
+    /// Lets the next browser start.
+    pub fn release(&self) {
+        self.lock().engaged = false;
+    }
+
+    /// Whether a browser started with this switch is not yet known to be gone.
+    pub fn holds_browser(&self) -> bool {
+        self.lock().group.is_some()
+    }
+
+    fn engaged(&self) -> bool {
+        self.lock().engaged
+    }
+
+    fn started(&self, group: libc::pid_t) {
+        let mut state = self.lock();
+        state.group = Some(group);
+        if state.engaged {
+            state.kill();
+        }
+    }
+
+    fn ended(&self) {
+        self.lock().group = None;
+    }
+
+    fn lock(&self) -> MutexGuard<'_, KillState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl KillState {
+    fn kill(&self) {
+        if let Some(group) = self.group {
+            // SAFETY: the group is cleared, under this lock, before its leader is reaped, so
+            // the ID still names this browser's private process group.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+    }
 }
 
 impl CleanBrowser {
     /// Starts a trusted Chromium executable and waits for a DevTools response.
     pub fn launch(executable: &Path, codex_home: &Path, mode: Mode) -> io::Result<Self> {
+        Self::launch_with(executable, codex_home, mode, &KillSwitch::default())
+    }
+
+    /// [`Self::launch`] with a switch that can end the browser from its first moment.
+    pub fn launch_with(
+        executable: &Path,
+        codex_home: &Path,
+        mode: Mode,
+        kill: &KillSwitch,
+    ) -> io::Result<Self> {
         if !executable.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -48,7 +122,7 @@ impl CleanBrowser {
         }
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
         let directory = profile.prepare()?;
-        Self::launch_prepared(executable, profile, &directory, mode)
+        Self::launch_prepared(executable, profile, &directory, mode, kill)
     }
 
     fn launch_prepared(
@@ -56,6 +130,7 @@ impl CleanBrowser {
         profile: Profile,
         directory: &File,
         mode: Mode,
+        kill: &KillSwitch,
     ) -> io::Result<Self> {
         // Chromium resolves "." to an absolute path for subsequent profile access.
         require_trusted_ancestry(directory)?;
@@ -68,13 +143,15 @@ impl CleanBrowser {
                 "--profile-directory=Default",
                 "--no-first-run",
                 "--no-default-browser-check",
+                // A page's request for a permission is denied without a prompt (§6.2, `BU18`).
+                "--deny-permission-prompts",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // Linux Chromium can start a Crashpad helper in a separate session.
         #[cfg(target_os = "linux")]
-        command.arg("--disable-crashpad-for-testing");
+        command.arg("--disable-breakpad");
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
         }
@@ -106,11 +183,17 @@ impl CleanBrowser {
                 Ok(())
             });
         }
+        if kill.engaged() {
+            return Err(io::Error::other("the browser is switched off"));
+        }
         let (child, pipe) = DevToolsPipe::spawn(command)?;
+        kill.started(child.id() as libc::pid_t);
         let mut browser = Self {
             child: Some(child),
             pipe: Some(pipe),
             profile,
+            mode,
+            kill: kill.clone(),
         };
         browser.wait_for_devtools(Instant::now() + STARTUP_TIMEOUT).map_err(|error| {
             io::Error::new(error.kind(), format!(
@@ -118,6 +201,11 @@ impl CleanBrowser {
             ))
         })?;
         Ok(browser)
+    }
+
+    /// Returns whether this clean browser was started headed or headless.
+    pub const fn mode(&self) -> Mode {
+        self.mode
     }
 
     /// Accesses the transport while this handle owns the process.
@@ -176,11 +264,16 @@ impl CleanBrowser {
         // SAFETY: The unreaped child reserves this positive, private process group ID.
         if unsafe { libc::killpg(group, libc::SIGKILL) } == -1 {
             let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
+            // XNU answers EPERM, not ESRCH, when the unreaped leader is a zombie and every other
+            // member is gone: nothing is left to signal. The group probe below decides.
+            let gone = matches!(error.raw_os_error(), Some(libc::ESRCH))
+                || (cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EPERM));
+            if !gone {
                 return Err(error);
             }
         }
         wait_for_group_exit(group, Instant::now() + CLOSE_TIMEOUT)?;
+        self.kill.ended();
         child.wait()?;
         self.child = None;
         self.profile.lock.set_len(0)
@@ -285,6 +378,9 @@ fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
         pids.resize(pids.len() * 2, 0);
     }
     for pid in pids {
+        if pid <= 0 {
+            continue;
+        }
         let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: info is writable for size bytes and is read only after libproc fills it.
@@ -407,6 +503,10 @@ impl Profile {
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
             Some(libc::ESRCH) => self.lock.set_len(0),
+            // XNU answers EPERM for a group whose only members are zombies; the process listing
+            // tells that apart from a live group the probe may not signal.
+            #[cfg(target_os = "macos")]
+            Some(libc::EPERM) if !group_has_live_processes(group)? => self.lock.set_len(0),
             Some(libc::EPERM) => Err(profile_in_use()),
             _ => Err(error),
         }
@@ -464,7 +564,7 @@ fn profile_in_use() -> io::Error {
     )
 }
 
-fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<File>> {
+pub(crate) fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<File>> {
     let path = std::path::absolute(path)?;
     let mut directory = File::from(open("/", DIRECTORY, FileMode::empty())?);
     require_trusted_directory(&directory.metadata()?)?;
@@ -569,7 +669,7 @@ fn write_preferences(dir: &File, preferences: &Value) -> io::Result<()> {
     Ok(())
 }
 
-fn owned_dir(
+pub(crate) fn owned_dir(
     parent: &File,
     name: &str,
     create: bool,
@@ -671,7 +771,7 @@ for arg in "$@"; do
         --remote-debugging-pipe) debugging_pipe=true ;;
         --headless) headless=true ;;
         --profile-directory=Default) default_profile=true ;;
-        --enable-automation|--disable-crashpad-for-testing|--no-first-run|--no-default-browser-check|about:blank) ;;
+        --enable-automation|--disable-breakpad|--no-first-run|--no-default-browser-check|--deny-permission-prompts|about:blank) ;;
         *) exit 20 ;;
     esac
 done
@@ -768,6 +868,59 @@ printf 'closed\n' >> "$profile/session"
         clear_profile(&scratch.0).unwrap();
         assert!(!profile.exists());
         assert!(scratch.0.join("browser/other-data").exists());
+    }
+
+    #[test]
+    fn launch_denies_permission_prompts_and_reports_its_mode() {
+        let scratch = Scratch::new();
+        let executable = scratch.executable(&format!(
+            "{BROWSER}{}",
+            r#"
+args=" $* "
+[[ "$args" = *" --deny-permission-prompts "* ]]
+printf '%s\n' "${headless:-false}" > "$profile/headless"
+IFS= read -r -d '' request <&3
+printf '%s\0' '{"id":1,"result":{"protocolVersion":"1.3"}}' >&4
+IFS= read -r -d '' request <&3
+"#
+        ));
+        for mode in [Mode::Headed, Mode::Headless] {
+            let browser = CleanBrowser::launch(&executable, &scratch.0, mode).unwrap();
+            assert_eq!(browser.mode(), mode);
+            let expected = if mode == Mode::Headless { "true\n" } else { "false\n" };
+            assert_eq!(
+                fs::read_to_string(scratch.0.join("browser/profile/headless")).unwrap(),
+                expected
+            );
+            browser.close().unwrap();
+        }
+    }
+
+    #[test]
+    fn an_engaged_kill_switch_ends_a_browser_that_is_starting_and_lets_no_other_start() {
+        let scratch = Scratch::new();
+        // Never answers the startup command.
+        let executable = scratch.executable(r#"touch "$0-launched"; exec sleep 60"#);
+        let launched = scratch.0.join("chromium-launched");
+        let kill = KillSwitch::default();
+        let started = Instant::now();
+        thread::scope(|scope| {
+            let launch = scope.spawn(|| {
+                CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill).is_err()
+            });
+            while !launched.exists() {
+                assert!(started.elapsed() < STARTUP_TIMEOUT / 2, "no launch");
+                thread::sleep(Duration::from_millis(10));
+            }
+            kill.engage();
+            assert!(launch.join().unwrap());
+        });
+        assert!(started.elapsed() < STARTUP_TIMEOUT, "{:?}", started.elapsed());
+        assert!(!kill.holds_browser());
+
+        fs::remove_file(&launched).unwrap();
+        assert!(CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill).is_err());
+        assert!(!launched.exists());
     }
 
     fn launch_preferences(profile: &Path) -> Value {
@@ -925,7 +1078,7 @@ IFS= read -r -d '' request <&3
 "#,
         ));
         let mut browser =
-            CleanBrowser::launch_prepared(&executable, original, &directory, Mode::Headless)
+            CleanBrowser::launch_prepared(&executable, original, &directory, Mode::Headless, &KillSwitch::default())
                 .unwrap();
         assert!(moved.join("home/browser/profile/launch-marker").is_file());
         assert!(!home.join("browser/profile/launch-marker").exists());

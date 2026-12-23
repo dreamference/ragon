@@ -64,6 +64,8 @@ convention = "google"
 "dreamference/cli/**" = ["T201"]
 # §3.9: `ragon-admin remote`'s commands are console-facing, like the CLI that calls them (decided).
 "dreamference/remote/remote_access.py" = ["T201"]
+"dreamference/remote/remote_public_route.py" = ["T201"]
+"dreamference/remote/remote_public_web_admin.py" = ["T201"]
 # §3.9: `ragon-admin forge`'s commands are console-facing, like the CLI that calls them.
 "dreamference/forge/**" = ["T201"]
 # §3.9: `ragon-admin node provision --role`'s steps are console-facing, like the provisioner they extend.
@@ -86,6 +88,8 @@ warn_unused_configs = true
 
 [tool.pytest.ini_options]
 markers = [
+    "loopback_ssh: the test runs the real ssh client for `ssh -G` or against a loopback sshd it started (tests/conftest.py)",
     "installed_binary: the test runs the built `ragon` (and may reach the model server); everything else is offline by construction (tests/conftest.py)",
     "forge_container: the test runs a throwaway Forgejo in Docker (tests/test_forge_private.py); skipped unless RAGON_FORGE_CONTAINER_TESTS=1",
+    "keycloak_container: the test runs a throwaway Keycloak in Docker (tests/test_accounts_enterprise_keycloak.py); skipped unless RAGON_KEYCLOAK_CONTAINER_TESTS=1",
 ]

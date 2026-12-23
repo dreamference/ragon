@@ -1,0 +1,30 @@
+{
+  "success": 1,
+  "search": [
+    {
+      "id": "Q43338",
+      "title": "Q43338",
+      "pageid": 45546,
+      "concepturi": "http://www.wikidata.org/entity/Q43338",
+      "repository": "wikidata",
+      "url": "//www.wikidata.org/wiki/Q43338",
+      "display": {
+        "label": {
+          "value": "basalt",
+          "language": "en"
+        },
+        "description": {
+          "value": "mafic igneous rock",
+          "language": "en"
+        }
+      },
+      "label": "basalt",
+      "description": "mafic igneous rock",
+      "match": {
+        "type": "label",
+        "language": "en",
+        "text": "basalt"
+      }
+    }
+  ]
+}

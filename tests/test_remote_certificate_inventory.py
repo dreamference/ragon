@@ -54,7 +54,7 @@ def assert_certificate(row, path, issuer_path, evidence):
 @pytest.fixture
 def local_node(monkeypatch, tmp_path):
     identity = tmp_path / "node-id"
-    identity.write_text(NODE_ID)
+    identity.write_text(NODE_ID, encoding="utf-8")
     monkeypatch.setattr(NodeIdentity, "path", lambda: identity)
     monkeypatch.setattr(RemoteSettings, "folder", lambda: tmp_path / "remote")
     monkeypatch.setattr(ModelGateTls, "directory", lambda: tmp_path / "model-gate")
@@ -64,6 +64,10 @@ def local_node(monkeypatch, tmp_path):
 
 @pytest.fixture
 def overlay(local_node):
+    import shutil
+
+    if shutil.which("openssl") is None:
+        pytest.skip("RemoteCertificateAuthority shells out to openssl")
     record = {
         "dns_name": BOX,
         "overlay_name": RemoteSettings.overlay_name(NODE_ID),
@@ -75,7 +79,7 @@ def overlay(local_node):
     assert control is not None
     relay = RemoteCertificateAuthority.issue("relay", [BOX])
     assert relay is not None
-    RemoteSettings.write_private("server/tls.crt", control[0].read_text())
+    RemoteSettings.write_private("server/tls.crt", control[0].read_text(encoding="utf-8"))
     RemoteSettings.write_private("server/tls.key", SECRET)
     return record
 
@@ -109,7 +113,7 @@ def test_inventory_uses_issuer_scope_for_the_configured_name(overlay, box_only):
 
 def test_overlay_anchor_requires_critical_dns_scope(local_node, monkeypatch):
     issuer = RemoteCertificateAuthority
-    monkeypatch.setattr(issuer, "constraints", lambda scope: f"permitted;DNS:{scope}")
+    monkeypatch.setattr(issuer, "constraints", lambda hosts: f"permitted;DNS:{hosts[0]}")
     assert issuer.ensure("example.test")
     assert issuer.permits(BOX)
     RemoteSettings.write({"dns_name": BOX, "overlay_name": RemoteSettings.overlay_name(NODE_ID)})
@@ -192,7 +196,7 @@ def test_inventory_distinguishes_absent_remote_setup_from_unreadable_state(local
 
 
 def test_inventory_requires_existing_node_identity_and_remote_binding(local_node, overlay):
-    local_node.write_text(OTHER_NODE_ID)
+    local_node.write_text(OTHER_NODE_ID, encoding="utf-8")
     rows = inventory()
     assert rows[OVERLAY_CA]["reason"] == "remote_node_binding_unverified"
     assert "fingerprint" not in rows[CONTROL_PLANE]
@@ -288,7 +292,7 @@ def test_overlay_anchor_excluded_subtree_takes_precedence_over_permitted_scope(
     monkeypatch.setattr(
         issuer,
         "constraints",
-        lambda scope: f"critical,permitted;DNS:.{scope},excluded;DNS:{BOX}",
+        lambda hosts: f"critical,permitted;DNS:.{hosts[0]},excluded;DNS:{BOX}",
     )
     assert issuer.ensure("example.test")
     assert issuer.permits(BOX)

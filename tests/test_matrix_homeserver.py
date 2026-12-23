@@ -5,6 +5,7 @@ homeserver replaced: `_run` and `_http` are the module's only ways out, and both
 """
 
 import json
+import os
 import pathlib
 import subprocess
 from typing import Any
@@ -86,7 +87,9 @@ class Machine:
             if (
                 auth["token"]
                 != json.loads(
-                    pathlib.Path(MatrixHomeserver._path("matrix-admin.json")).read_text()
+                    pathlib.Path(MatrixHomeserver._path("matrix-admin.json")).read_text(
+                        encoding="utf-8"
+                    )
                 )["registration_token"]
             ):
                 return 401, {"errcode": "M_FORBIDDEN"}
@@ -147,9 +150,13 @@ def test_start_builds_a_homeserver_with_no_route_out_and_a_bot_account(machine, 
     assert not [arg for argv in machine.runs for arg in argv if token in arg]
     assert run[-1] == mh.MATRIX_IMAGE and "@sha256:" in mh.MATRIX_IMAGE
     # The loopback proxy points at the container.
-    service = pathlib.Path(MatrixHomeserver.unit_dir(), mh.PROXY_SERVICE_UNIT).read_text()
+    service = pathlib.Path(MatrixHomeserver.unit_dir(), mh.PROXY_SERVICE_UNIT).read_text(
+        encoding="utf-8"
+    )
     assert f"ExecStart={mh.SOCKET_PROXYD} {mh.MATRIX_ADDRESS}:{mh.MATRIX_PORT}" in service
-    socket = pathlib.Path(MatrixHomeserver.unit_dir(), mh.PROXY_SOCKET_UNIT).read_text()
+    socket = pathlib.Path(MatrixHomeserver.unit_dir(), mh.PROXY_SOCKET_UNIT).read_text(
+        encoding="utf-8"
+    )
     assert "ListenStream=127.0.0.1:6167" in socket
     # tailscale serve fronts the proxy, never the container's address.
     assert machine.argv("tailscale", "serve")[0] == [
@@ -159,7 +166,9 @@ def test_start_builds_a_homeserver_with_no_route_out_and_a_bot_account(machine, 
         "--https=443",
         mh.PROXY_URL,
     ]
-    config = json.loads(pathlib.Path(MatrixHomeserver._path("matrix.json")).read_text())
+    config = json.loads(
+        pathlib.Path(MatrixHomeserver._path("matrix.json")).read_text(encoding="utf-8")
+    )
     assert config == {
         "user_id": "@ragon:node.tail1234.ts.net",
         "access_token": "bot-token",
@@ -167,8 +176,14 @@ def test_start_builds_a_homeserver_with_no_route_out_and_a_bot_account(machine, 
         "server_name": "node.tail1234.ts.net",
         "allowed": [],
     }
-    assert pathlib.Path(MatrixHomeserver._path("matrix.json")).stat().st_mode & 0o777 == 0o600
-    assert pathlib.Path(MatrixHomeserver.chat_dir()).stat().st_mode & 0o777 == 0o700
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(pathlib.Path(MatrixHomeserver._path("matrix.json")))
+        assert is_private_path(pathlib.Path(MatrixHomeserver.chat_dir()))
+    else:
+        assert pathlib.Path(MatrixHomeserver._path("matrix.json")).stat().st_mode & 0o777 == 0o600
+        assert pathlib.Path(MatrixHomeserver.chat_dir()).stat().st_mode & 0o777 == 0o700
     assert "add-user" in capsys.readouterr().out
 
 
@@ -218,12 +233,12 @@ def test_add_user_prints_the_password_once_and_stores_none(machine, capsys):
     password = register[-1]["password"]
     assert password in out
     for entry in pathlib.Path(MatrixHomeserver.chat_dir()).iterdir():
-        assert password not in pathlib.Path(MatrixHomeserver._path(entry.name)).read_text(), (
-            entry.name
-        )
-    assert json.loads(pathlib.Path(MatrixHomeserver._path("matrix.json")).read_text())[
-        "allowed"
-    ] == ["@owner:node.tail1234.ts.net"]
+        assert password not in pathlib.Path(MatrixHomeserver._path(entry.name)).read_text(
+            encoding="utf-8"
+        ), entry.name
+    assert json.loads(
+        pathlib.Path(MatrixHomeserver._path("matrix.json")).read_text(encoding="utf-8")
+    )["allowed"] == ["@owner:node.tail1234.ts.net"]
     assert MatrixHomeserver.add_user("Bad Name") == 2
 
 
@@ -241,7 +256,7 @@ def test_push_moves_the_container_to_the_sidecar_network(machine, capsys):
 def test_remove_needs_yes_and_then_deletes_everything(machine):
     assert MatrixHomeserver.start() == 0
     # The bridge's sync position and rooms, written by `ragon chat`.
-    pathlib.Path(MatrixHomeserver._path("matrix-state.json")).write_text("{}")
+    pathlib.Path(MatrixHomeserver._path("matrix-state.json")).write_text("{}", encoding="utf-8")
     machine.runs.clear()
     assert MatrixHomeserver.remove(False) == 1
     assert not machine.runs
@@ -370,7 +385,9 @@ def test_an_unreachable_or_non_json_homeserver_answers_status_zero(monkeypatch):
 def test_a_corrupt_or_non_object_config_file_reads_as_empty(machine):
     pathlib.Path(MatrixHomeserver.chat_dir()).mkdir(exist_ok=True, parents=True)
     for text in ("{broken", "[1, 2]", ""):
-        with pathlib.Path(MatrixHomeserver._path("matrix.json")).open("w") as handle:
+        with pathlib.Path(MatrixHomeserver._path("matrix.json")).open(
+            "w", encoding="utf-8"
+        ) as handle:
             handle.write(text)
         assert MatrixHomeserver._load("matrix.json") == {}
 
@@ -641,7 +658,7 @@ OVERLAY_NAME = "ragon-node-1.netbird.selfhosted"
 @pytest.fixture
 def overlay(machine, monkeypatch, tmp_path):
     """A node with remote access: the overlay name, an address on wt0, socat, and a certificate."""
-    from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+    from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
 
     real = machine.run
     state = {"socat": True, "address": "198.51.100.7"}
@@ -666,10 +683,10 @@ def overlay(machine, monkeypatch, tmp_path):
 
     def ensure(label, names, renew_before_days=60):
         issued.append((label, names))
-        return pathlib.Path("/c/matrix.crt"), pathlib.Path("/c/matrix.key")
+        return pathlib.PurePosixPath("/c/matrix.crt"), pathlib.PurePosixPath("/c/matrix.key")
 
     monkeypatch.setattr(
-        RemoteCertificateAuthority,
+        MatrixCertificateAuthority,
         "ensure_certificate",
         classmethod(lambda cls, label, names, renew_before_days=60: ensure(label, names)),
     )
@@ -686,7 +703,7 @@ def test_a_new_homeserver_on_a_node_with_remote_access_is_named_for_the_overlay(
     ]
     assert overlay.issued == [("matrix", [OVERLAY_NAME])]
     assert not overlay.argv("tailscale", "serve"), "no tailscale serve on the overlay path"
-    unit = (overlay.units / mh.TLS_SERVICE_UNIT).read_text()
+    unit = (overlay.units / mh.TLS_SERVICE_UNIT).read_text(encoding="utf-8")
     assert "bind=198.51.100.7" in unit and f"OPENSSL-LISTEN:{mh.TLS_PORT}" in unit
     assert "cert=/c/matrix.crt,key=/c/matrix.key" in unit
     assert f"TCP:127.0.0.1:{mh.MATRIX_PORT}" in unit
@@ -717,10 +734,10 @@ def test_the_overlay_path_refuses_without_socat_or_an_overlay_address(overlay, c
 def test_matrix_homeserver_serve_on_overlay_refuses_when_the_ca_cannot_issue(
     overlay, monkeypatch, caplog
 ):
-    from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+    from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
 
     monkeypatch.setattr(
-        RemoteCertificateAuthority,
+        MatrixCertificateAuthority,
         "ensure_certificate",
         classmethod(lambda cls, label, names, renew_before_days=60: None),
     )

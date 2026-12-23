@@ -89,8 +89,11 @@ pub fn open_rw(path: &Path) -> Result<Connection> {
     let fresh = !path.exists();
     let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     if fresh {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
     }
     conn.busy_timeout(std::time::Duration::from_secs(30))?;
     conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL;")?;
@@ -153,9 +156,12 @@ pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
 
 /// `mkdir -p` with mode 700 on the last component.
 pub fn create_private_dir(dir: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     Ok(())
 }
 
@@ -557,19 +563,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("docs/c.db");
         let mut conn = open_rw(&path).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            std::fs::metadata(path.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(path.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
         conn.execute("INSERT INTO documents(path, kind, size, mtime_ns, status) VALUES ('a.md', 'markdown', 1, 1, 'pending')", []).unwrap();
         let id = conn.last_insert_rowid();
         let unit = Unit {

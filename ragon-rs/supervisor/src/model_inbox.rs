@@ -715,8 +715,18 @@ pub fn serve_receive(
             }
             Err(e) => return Err(e),
         };
-        let lock = File::options().create(true).truncate(false).write(true).open(dir.join("lock"))?;
-        lock.try_lock().map_err(io::Error::from)?;
+        // The service's own maintenance pass takes this lock for an instant; a
+        // second sender holds it for the whole copy. Wait out the instant only.
+        let mut tries = 0;
+        let lock = loop {
+            match WriterLock::try_acquire(&dir.join("lock"), true) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && tries < 40 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                other => break other?,
+            }
+        };
         Ok::<_, io::Error>((parent, directory, lock))
     })();
     let _writer = match lock {
@@ -826,8 +836,8 @@ fn maintain_partials(jobs: &Path, logged: &mut BTreeMap<PathBuf, (usize, u64)>, 
         if !dir.file_type().is_ok_and(|t| t.is_dir()) { continue; }
         let dir = dir.path();
         let Ok(_directory) = open_directory(&dir) else { continue };
-        let Ok(lock) = File::options().write(true).open(dir.join("lock")) else { continue };
-        if lock.try_lock().is_err() || (dir.join(READY).exists() && !dir.join(RESULT).exists()) {
+        let Ok(_lock) = WriterLock::try_acquire(&dir.join("lock"), false) else { continue };
+        if dir.join(READY).exists() && !dir.join(RESULT).exists() {
             continue;
         }
         let files = dir.join(FILES);
@@ -911,6 +921,23 @@ pub fn service_sid(name: &str) -> String {
 /// the job sandbox's accounts may write.
 pub fn staging_sddl(service_sid: &str, receiver_sid: &str) -> String {
     format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{service_sid})(A;OICI;FA;;;{receiver_sid})")
+}
+
+struct WriterLock(File);
+
+impl WriterLock {
+    fn try_acquire(path: &Path, create: bool) -> io::Result<Self> {
+        let file = File::options().create(create).truncate(false).write(true).open(path)?;
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Release the open-file-description flock before close so a concurrent fork before exec cannot hold it open.
+        let _ = self.0.unlock();
+    }
 }
 
 /// Keep the directory in place while using paths beneath it. In particular a
@@ -1288,7 +1315,9 @@ mod tests {
             ("an absolute name", Tar::new().raw("/etc", b"", tar::EntryType::Directory).bytes()),
             ("an absolute name in the folder", Tar::new().raw(&format!("/{a}/blobs/{w}"), WEIGHTS, tar::EntryType::Regular).bytes()),
             ("a drive letter", Tar::new().raw("C:", b"", tar::EntryType::Directory).bytes()),
-            ("a backslash", Tar::new().file(&format!("{a}\\blobs\\{w}"), WEIGHTS).bytes()),
+            // Raw: on Windows the builder takes a backslash for a separator and would write a
+            // well-formed name, so the case would test nothing there.
+            ("a backslash", Tar::new().raw(&format!("{a}\\blobs\\{w}"), WEIGHTS, tar::EntryType::Regular).bytes()),
             ("a device name", Tar::new().file(&format!("{a}/blobs/NUL"), WEIGHTS).bytes()),
             ("a blob not named by a hash", Tar::new().file(&format!("{a}/blobs/readme"), WEIGHTS).bytes()),
             ("a blob below blobs", Tar::new().file(&format!("{a}/blobs/x/{w}"), WEIGHTS).bytes()),
@@ -1520,7 +1549,8 @@ mod tests {
 
     #[test]
     fn idle_partials_are_logged_and_expire_under_the_writer_lock() {
-        let jobs = temp("expire");
+        let root = temp("expire");
+        let jobs = root.join("jobs");
         let dir = partial_dir(&jobs, "the-key");
         let full = cache_stream();
         let data = full.windows(WEIGHTS.len()).position(|window| window == WEIGHTS).unwrap();
@@ -1544,15 +1574,14 @@ mod tests {
             options.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
         }
         options.open(&files).unwrap().set_modified(std::time::SystemTime::now() - KEEP_PARTIAL).unwrap();
-        let writer = File::options().write(true).open(dir.join("lock")).unwrap();
-        writer.try_lock().unwrap();
+        let writer = WriterLock::try_acquire(&dir.join("lock"), false).unwrap();
         maintain_partials(&jobs, &mut logged, &say);
         assert!(files.exists());
         drop(writer);
         maintain_partials(&jobs, &mut logged, &say);
         assert!(!files.exists());
         assert!(messages.borrow().last().unwrap().contains("expired"));
-        fs::remove_dir_all(jobs).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1614,4 +1643,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn the_writer_lock_is_exclusive_until_dropped_and_not_created_unless_asked() {
+        let dir = temp("writerlock");
+        let path = dir.join("lock");
+        assert!(WriterLock::try_acquire(&path, false).is_err(), "create=false must not make the file");
+        assert!(!path.exists());
+        let first = WriterLock::try_acquire(&path, true).unwrap();
+        assert!(WriterLock::try_acquire(&path, false).is_err(), "a second holder is refused while the first lives");
+        drop(first);
+        let again = WriterLock::try_acquire(&path, false).unwrap();
+        drop(again);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

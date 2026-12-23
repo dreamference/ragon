@@ -1,6 +1,9 @@
 """Tests for the night shift's host probes: every request and command is a stand-in."""
 
-import fcntl
+try:  # POSIX only; the tests that lock a file are skipped on Windows (tests/conftest.py)
+    import fcntl
+except ImportError:
+    fcntl = None
 import io
 import json
 import subprocess
@@ -143,7 +146,7 @@ def test_a_held_build_lock_is_heavy_work_and_a_free_one_is_not(quiet_units, tmp_
     lock = tmp_path / ".build.lock"
     lock.touch()
     assert "a ragon build holds the build lock" not in NightShiftHost.heavy_jobs()
-    with lock.open("a") as holder:
+    with lock.open("a", encoding="utf-8") as holder:
         fcntl.flock(holder, fcntl.LOCK_EX)
         assert "a ragon build holds the build lock" in NightShiftHost.heavy_jobs()
 
@@ -182,7 +185,7 @@ def test_a_process_that_cannot_be_read_is_skipped_by_heavy_jobs(monkeypatch, tmp
     real_iterdir = pathlib.Path.iterdir
 
     def fake_iterdir(self):
-        if str(self) == "/proc":
+        if self.as_posix() == "/proc":
             return iter([UnreadableEntry()])
         return real_iterdir(self)
 
@@ -212,7 +215,7 @@ def test_a_running_ragon_admin_index_is_named_with_its_pid(monkeypatch, tmp_path
     real_iterdir = pathlib.Path.iterdir
 
     def fake_iterdir(self):
-        if str(self) == "/proc":
+        if self.as_posix() == "/proc":
             return iter([IndexEntry()])
         return real_iterdir(self)
 

@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Ragon bado haijakaguliwa kwenye kizazi hiki cha chipu ({chip}); kwa sasa inaweza kutumia Ragon kama mteja wa nodi.",
   "fc.next_node": "Sakinisha nodi kupitia install.sh --role node (kwenye Windows, install.ps1 -Role node).",
   "fc.next_client": "Sakinisha mteja kupitia install.sh (au install.ps1 kwenye Windows) kisha uunganishe na nodi kwenye mtandao wako.",
-  "fc.next_free_disk": "Achilia takriban {disk_short_gb} GB zaidi za nafasi ya diski kabla ya kusakinisha nodi."
+  "fc.next_free_disk": "Achilia takriban {disk_short_gb} GB zaidi za nafasi ya diski kabla ya kusakinisha nodi.",
+  "fc.cmd.install_note": "Amri hizi zinakagua kompyuta yako tu; hazisakinishi chochote. Ili kusakinisha, tumia amri ya ukurasa wa usakinishaji:"
 }

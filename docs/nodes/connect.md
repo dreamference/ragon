@@ -1,6 +1,6 @@
 # Using a DGX Spark from another computer {#using-a-gb10-from-another-computer}
 
-`ragon` on a laptop can use the model on a DGX Spark in the same network (<strong class="new-0910">New in 0.9.10</strong> — released in December 2026: Linux on AMD Ryzen AI Max serves clients over the local network the same way, and an Apple silicon Mac or a Windows 11 PC with AMD Ryzen AI Max from 0.9.10.1; see [Nodes](overview.md)). The model machine is the *node*; the
+`ragon` on a laptop can use the model on a DGX Spark, a Linux or Windows 11 PC on AMD Ryzen AI Max, or an Apple silicon Mac in the same network (a Linux or Windows 11 PC on AMD Ryzen AI Max and an Apple silicon Mac serve clients over the local network the same way; see [Nodes](overview.md)). The model machine is the *node*; the
 laptop is a *client*, and only the agent's prompts and answers cross the network: your code, the
 commands the agent runs and the code index stay on the laptop.
 
@@ -13,8 +13,8 @@ ragon-admin node enable        # asks for your password once; `--no-web` keeps t
 That announces the node on the local network and lets other computers reach its web search and
 its web UI. **Anyone on your network can then use the model and search through the node**, and
 nothing is encrypted on the local network, so do this only on a network you trust; the web UI
-(`ragon web`, port 3100) serves another computer or phone only once paired on the node
-(`ragon web pair`). `ragon-admin node disable` undoes it, and `ragon-admin node status` shows what is
+(`ragon web`, port 3100) serves another computer or phone only after it signs in with a Ragon
+account's username and password. `ragon-admin node disable` undoes it, and `ragon-admin node status` shows what is
 announced.
 
 On the other computer, type `ragon`. It finds the node and remembers it:
@@ -38,7 +38,7 @@ bundled `ragon` against the node's model. See
 
 ## A second DGX Spark
 
-Every DGX Spark is installed the same way and announces itself the same way; none is "primary". The one
+Every DGX Spark is installed the same way and announces itself the same way. The one
 you are sitting at manages the others, with `ragon-admin`:
 
 | Command | What it does |

@@ -1,0 +1,315 @@
+#!/usr/bin/env node
+// The page half of the browser end-to-end run (ragon-rs/web/tests/browser_e2e.rs): a real
+// Chromium opens the shipped pages of a real `ragon web` server that talks to a real accounts
+// service, submits their forms and checks what the accounts service and the server then hold.
+// Nothing here answers for the product: every judgment reads the accounts service itself (a
+// token grant, a refresh, a device grant) or asks the Rust test for the server's own state.
+//
+//   stdin  first line: {url, accounts, modules, codes: [one-time login codes], ann, cat}
+//          then one line per answer to a probe.
+//   stdout one JSON line per observation: {check, ok, detail?} or {probe: name} (the Rust test
+//          answers {"value": ...} on stdin).
+//   argv   --scenarios a,b,c   (default: all)   --modules DIR: where `playwright` is installed.
+import { createInterface } from "node:readline";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+
+const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+const next = async () => JSON.parse((await lines.next()).value);
+const emit = o => process.stdout.write(JSON.stringify(o) + "\n");
+const check = (name, ok, detail = "") => emit({ check: name, ok: Boolean(ok), detail: String(detail).slice(0, 300) });
+const probe = async name => { emit({ probe: name }); return (await next()).value; };
+
+const cfg = await next();
+const { chromium } = createRequire(resolve(cfg.modules, "package.json"))("playwright");
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined });
+const T = 30_000;
+
+// A fresh browser profile that holds the node's sign-in cookie, as the owner's browser does.
+async function owner() {
+  const context = await browser.newContext({ baseURL: cfg.url });
+  const page = await context.newPage();
+  page.setDefaultTimeout(T);
+  const code = cfg.codes.shift();
+  if (!code) throw new Error("no login code left");
+  await page.goto(`/login?code=${code}`);
+  return { context, page };
+}
+
+// One request straight to the accounts service: what the product left behind, not what a page says.
+async function accounts(path, fields) {
+  const r = await fetch(cfg.accounts + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(fields),
+  });
+  return { status: r.status, body: await r.json().catch(() => ({})) };
+}
+const grant = (user, password) => accounts("/oauth/token", { grant_type: "password", username: user, password, client_id: "ragon-web" });
+const refreshGrant = token => accounts("/oauth/token", { grant_type: "refresh_token", refresh_token: token, client_id: "ragon-web" });
+const stored = (page, key) => page.evaluate(k => localStorage.getItem(k), key);
+const hidden = (page, id) => page.evaluate(i => document.getElementById(i).hidden, id);
+const message = page => page.evaluate(() => (document.getElementById("message") || document.getElementById("status")).textContent);
+const answers = page => {
+  const seen = [];
+  page.on("response", r => { if (r.url().includes("/api/admin/v1/")) seen.push({ method: r.request().method(), path: new URL(r.url()).pathname, status: r.status() }); });
+  return seen;
+};
+
+async function signInPage(page, who, password) {
+  await page.fill("#username", who);
+  await page.fill("#password", password);
+  await page.click("#do-signin");
+}
+
+// The sign-in page at "/": the one way a browser gets the UI (its cookie) besides the page's tokens.
+async function signInUi(page, who, password) {
+  await page.goto("/");
+  await page.waitForSelector("#signin-form", { state: "visible" });
+  await signInPage(page, who, password);
+  await page.waitForSelector("#signin-form", { state: "detached" });
+}
+
+// After a wrong password the accounts service holds that account back for a second (the delay doubles
+// with each further one), so even the right password typed at once is refused.
+const RETRY_WAIT_MS = 1500;
+
+const scenarios = {
+  // Row 54: the Account page's own form, a wrong then the right password.
+  async account() {
+    // A `/login` code gives a phone bridge's session, which opens no page of the UI: a person signs
+    // in with their password on the root page, and that browser then opens Account.
+    const context = await browser.newContext({ baseURL: cfg.url });
+    const page = await context.newPage();
+    page.setDefaultTimeout(T);
+    await page.goto("/");
+    await signInPage(page, cfg.ann.name, cfg.ann.password);
+    await page.waitForFunction(() => localStorage.getItem("ragon.account.token") && !document.getElementById("do-signin"));
+    await page.goto("/account");
+    await page.waitForSelector("#signed-in:not([hidden])");
+    check("54 a browser signed in on the root page opens Account", true);
+    // The page's own form is for a signed-in browser that no longer holds the session's tokens.
+    await page.evaluate(() => ["ragon.session", "ragon.account.token", "ragon.account.refresh"].forEach(k => localStorage.removeItem(k)));
+    const seen = answers(page);
+    await page.reload();
+    await page.waitForSelector("#signin:not([hidden])");
+    await page.fill("#username", cfg.ann.name);
+    await page.fill("#password", "wrong-" + cfg.ann.password);
+    await page.click("#signin button[type=submit], #signin input[type=submit]");
+    await page.waitForSelector("#status.error");
+    check("54 a wrong password is refused on the Account page", seen.some(r => r.path === "/api/admin/v1/account/token" && r.status === 400) &&
+      await hidden(page, "signed-in") && !(await stored(page, "ragon.account.token")), await message(page));
+    await page.waitForTimeout(RETRY_WAIT_MS);
+    await page.fill("#username", cfg.ann.name);
+    await page.fill("#password", cfg.ann.password);
+    await page.click("#signin button[type=submit], #signin input[type=submit]");
+    await page.waitForSelector("#signed-in:not([hidden])");
+    const token = await stored(page, "ragon.account.token");
+    const refresh = await stored(page, "ragon.account.refresh");
+    check("54 the Account page signed in through the shipped route and holds both tokens", token && refresh, JSON.stringify(seen));
+    check("54 the page lists the signed-in account", (await page.textContent("#identity-rows")).includes(cfg.ann.name));
+    const me = await fetch(cfg.accounts + "/ragon/v1/users/me", { headers: { Authorization: "Bearer " + token } }).then(r => r.json());
+    check("54 the token the page holds is the accounts service's own session for the user", me.username === cfg.ann.name, JSON.stringify(me).slice(0, 120));
+    const keys = await page.evaluate(() => fetch("/api/admin/v1/account/keys", { headers: { Authorization: "Bearer " + localStorage.getItem("ragon.account.token") } }).then(r => r.status));
+    check("54 the key list loads for the new session", keys === 200, keys);
+    // Row 57: Sign out ends that session at the service.
+    await page.click("#signout");
+    await page.waitForSelector("#signin:not([hidden])");
+    check("57 Sign out clears the page's tokens", !(await stored(page, "ragon.account.refresh")));
+    const after = await refreshGrant(refresh);
+    check("57 the accounts service no longer honours the signed-out refresh token", after.status >= 400, after.status);
+    await context.close();
+  },
+
+  // Rows 55 and 59: /signin, a refusal, the forced replacement, a reload that refreshes.
+  async signin() {
+    const { context, page } = await owner();
+    await page.goto("/signin");
+    await page.waitForSelector("#signin:not([hidden])");
+    await signInPage(page, cfg.ann.name, "wrong-" + cfg.ann.password);
+    await page.waitForFunction(() => document.getElementById("message").className === "bad");
+    check("55 a wrong password is refused and the form stays", !(await hidden(page, "signin")), await message(page));
+    await page.waitForTimeout(RETRY_WAIT_MS);
+    // The forced replacement belongs to another account than the one this server serves: the
+    // node serves `cat` for this step.
+    await probe("serve:cat");
+    await signInPage(page, cfg.cat.name, cfg.cat.one_time);
+    await page.waitForSelector("#new-password-row:not([hidden])");
+    check("55 an administrator-issued password asks for a replacement", true, await message(page));
+    await page.fill("#new-password", cfg.cat.new_password);
+    await page.click("#do-signin");
+    await page.waitForSelector("#done:not([hidden])");
+    const replaced = await grant(cfg.cat.name, cfg.cat.new_password);
+    check("55 the replacement password the form sent is the account's password now", replaced.status === 200, replaced.status);
+    check("55 the one-time password no longer signs in", (await grant(cfg.cat.name, cfg.cat.one_time)).status >= 400);
+    await page.click("#do-logout");
+    await page.waitForSelector("#signin:not([hidden])");
+    await probe("serve:ann");
+
+    const seen = answers(page);
+    await signInPage(page, cfg.ann.name, cfg.ann.password);
+    await page.waitForSelector("#done:not([hidden])");
+    const first = JSON.parse(await stored(page, "ragon.session"));
+    check("55 sign-in attached the session to the server", seen.some(s => s.path.endsWith("/access/session") && s.status === 200), JSON.stringify(seen));
+    check("55 the server holds the signed-in session", (await probe("has_session")) === true);
+    // Row 59: reopen the page: it refreshes the saved session and attaches the successor.
+    await page.reload();
+    await page.waitForSelector("#done:not([hidden])");
+    const second = JSON.parse(await stored(page, "ragon.session"));
+    check("59 the reopened page holds a rotated refresh token", second.refresh_token && second.refresh_token !== first.refresh_token);
+    await page.reload();
+    await page.waitForSelector("#done:not([hidden])");
+    const third = JSON.parse(await stored(page, "ragon.session"));
+    check("59 a second reopen rotates the token again and stays signed in", third.refresh_token && third.refresh_token !== second.refresh_token && third.refresh_token !== first.refresh_token);
+    check("59 the reopened page attached the successor to the server", seen.filter(s => s.path.endsWith("/access/session") && s.status === 200).length >= 2 && (await probe("has_session")) === true, JSON.stringify(seen));
+    const me = await fetch(cfg.accounts + "/ragon/v1/users/me", { headers: { Authorization: "Bearer " + third.access_token } }).then(r => r.json());
+    check("59 the browser and the server agree on the live account", me.username === cfg.ann.name);
+    // Row 58: Sign out closes the handoff.
+    await page.click("#do-logout");
+    await page.waitForSelector("#signin:not([hidden])");
+    await page.waitForTimeout(500);
+    check("58 Sign out closed the server's handoff", (await probe("has_session")) === false);
+    check("58 the page dropped its session", (await stored(page, "ragon.session")) === null);
+    await context.close();
+  },
+
+  // Row 62 (needs the `signin` scenario's password replacement for cat): the Admin UI at "/" on the
+  // owner's browser, signed in through /signin. A stored token the accounts service no longer honours
+  // (expired, revoked) must give no Admin and no Admin data, no route may hand the browser the account
+  // session the server holds, and a new password sign-in must bring Admin back; a signed-in non-admin
+  // must not get Admin.
+  // Audit row 62 is REOPENED, a known gap for 0.9.12: the refused page shows no sign-in prompt either.
+  async admin() {
+    await probe("serve:ann");
+    // Another browser signs in at /signin, which hands its session to the server: the account
+    // session the server holds, which the browser under test must never receive.
+    const holder = await owner();
+    await holder.page.goto("/signin");
+    await holder.page.waitForSelector("#signin:not([hidden])");
+    await signInPage(holder.page, cfg.ann.name, cfg.ann.password);
+    await holder.page.waitForSelector("#done:not([hidden])");
+    const held = JSON.parse(await stored(holder.page, "ragon.session"));
+    const { context, page } = await owner();
+    await signInUi(page, cfg.ann.name, cfg.ann.password);
+    // The Admin shell lists its areas; Ask alone does not.
+    const adminUp = (pg, ms) => pg.waitForFunction(() => /Dashboard/.test(document.body.innerText) && /Audit/.test(document.body.innerText), null, { timeout: ms }).then(() => true, () => false);
+    await page.goto("/?admin=dashboard");
+    check("62 the owner's browser, signed in, opens Admin", await adminUp(page, T));
+
+    // Each case leaves the browser its node cookie and dead tokens only, so any working account
+    // session it holds or receives afterwards came from the server.
+    const dead = "expired.token.value";
+    const cases = [
+      ["refused", "/ragon/v1/users/me", null],
+      ["expired", "/api/admin/v1/access/refresh", { access_token: dead, refresh_token: dead, at: 0, expires: 0, device: true }],
+    ];
+    for (const [what, refusal, session] of cases) {
+      // Leave Admin first, so that nothing of the signed-in page rewrites the storage.
+      await page.goto("/pair.css");
+      await page.evaluate(([token, saved]) => {
+        localStorage.clear();
+        localStorage.setItem("ragon.account.token", token);
+        if (saved) localStorage.setItem("ragon.session", JSON.stringify(saved));
+      }, [dead, session]);
+      const seen = [];
+      // A streamed answer never ends: its body is given up after a moment.
+      const text = r => Promise.race([r.text().catch(() => ""), new Promise(done => setTimeout(done, 5_000, ""))]);
+      const watch = r => seen.push({ path: new URL(r.url()).pathname, status: r.status(), body: text(r) });
+      context.on("response", watch);
+      const refused = page.waitForResponse(r => new URL(r.url()).pathname === refusal && r.status() >= 400).then(() => true, () => false);
+      await page.goto("/?admin=dashboard");
+      check(`62 the ${what} stored token is refused`, await refused, JSON.stringify(seen.map(r => [r.path, r.status])));
+      check(`62 with the ${what} stored token Admin stays closed`, !(await adminUp(page, 8_000)), await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 160)));
+      await page.waitForTimeout(3000); // an Admin that did open has asked for its data by now
+      context.off("response", watch);
+      const data = seen.filter(r => r.path.startsWith("/api/admin/") && r.status < 300);
+      check(`62 with the ${what} stored token no Admin data reaches the page`, data.length === 0, JSON.stringify(data.map(r => [r.path, r.status])));
+      // The server still holds the session (or there would be nothing to hand out).
+      check(`62 the server still holds its session (${what})`, (await probe("has_session")) === true);
+      // The route that used to answer it, asked as the page would, with the node cookie.
+      const old = await page.evaluate(() => fetch("/api/auth/browser-session", { cache: "no-store" }).then(async r => ({ status: r.status, body: await r.text() })));
+      const bodies = [old.body, ...await Promise.all(seen.map(r => r.body))];
+      const kept = await page.evaluate(() => Object.values(localStorage).join(" "));
+      const got = [...bodies, kept, ...(await context.cookies()).map(c => c.value)].join(" ");
+      // The held session's own tokens, and any other token-shaped value.
+      const tokens = [held.access_token, held.refresh_token].filter(t => got.includes(t)).length +
+        (got.match(/eyJ[\w-]+\.[\w-]+\.[\w-]+|"(?:access|refresh)_token"\s*:\s*"(?!expired\.token\.value)[^"]+/g) || []).length;
+      check(`62 no route hands the browser the server's account session (${what})`, old.status >= 400 && tokens === 0, `browser-session=${old.status} tokens_seen=${tokens}`);
+    }
+    process.stderr.write("KNOWN GAP (0.9.12, audit row 62 reopened): the Admin page with a refused or expired stored token shows no sign-in prompt\n");
+
+    // The way back without a prompt: the Account page's own password form ("/signin" does not
+    // replace the token the UI stored).
+    await page.goto("/account");
+    await page.waitForSelector("#signin:not([hidden])");
+    await page.fill("#username", cfg.ann.name);
+    await page.fill("#password", cfg.ann.password);
+    await page.click("#signin button[type=submit], #signin input[type=submit]");
+    await page.waitForSelector("#signed-in:not([hidden])");
+    const seen = answers(page);
+    await page.goto("/?admin=dashboard");
+    const back = await adminUp(page, T);
+    check("62 after a new password sign-in Admin works again", back, `${JSON.stringify(seen)} ${await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 200))}`);
+    await context.close();
+    await holder.context.close();
+
+    // A signed-in non-administrator: the account is good, and Admin stays closed.
+    const other = await owner();
+    await probe("serve:cat");
+    await signInUi(other.page, cfg.cat.name, cfg.cat.new_password);
+    await other.page.goto("/?admin=dashboard");
+    check("62 a signed-in non-administrator does not get Admin", !(await adminUp(other.page, 8_000)));
+    await other.context.close();
+  },
+
+  // Row 56: the device form approves and denies for a waiting client.
+  async device() {
+    const { context, page } = await owner();
+    await page.goto("/device");
+    await page.waitForSelector("#signin:not([hidden])");
+    await signInPage(page, cfg.ann.name, cfg.ann.password);
+    await page.waitForSelector("#device:not([hidden])");
+    const waiting = async () => {
+      const r = await accounts("/oauth/device/code", { client_id: "ragon-e2e-device" });
+      return r.body;
+    };
+    // The service asks a device client to wait its interval between polls (`slow_down` otherwise).
+    const pause = () => new Promise(r => setTimeout(r, 5500));
+    const poll = async code => { await pause(); return pollNow(code); };
+    const pollNow = code => accounts("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: code.device_code, client_id: "ragon-e2e-device" });
+    const approve = await waiting();
+    check("56 the waiting client has no token before the decision", (await poll(approve)).status >= 400);
+    await page.fill("#user-code", approve.user_code);
+    await page.click("#do-approve");
+    await page.waitForFunction(() => document.getElementById("request-info").textContent.length > 0);
+    await page.click("#do-approve");
+    await page.waitForFunction(() => /Approved/.test(document.getElementById("message").textContent));
+    const granted = await poll(approve);
+    const tokenPresent = Boolean(granted.body.access_token);
+    check("56 Approve (check, then allow) gives the waiting client a session", granted.status === 200 && tokenPresent, `status=${granted.status} token_present=${tokenPresent}`);
+    const deny = await waiting();
+    await page.fill("#user-code", deny.user_code);
+    await page.click("#do-deny");
+    await page.waitForFunction(() => document.getElementById("message").textContent.length > 0 && document.getElementById("message").className === "ok");
+    const denied = await poll(deny);
+    check("56 Deny refuses the waiting client", denied.status >= 400 && denied.body.error === "access_denied", `status=${denied.status} token_present=${Boolean(denied.body.access_token)}`);
+    await page.fill("#user-code", "ZZZZ-ZZZZ");
+    await page.click("#do-approve");
+    await page.waitForFunction(() => document.getElementById("message").className === "bad");
+    check("56 an unknown code is refused on the page", true, await message(page));
+    await context.close();
+  },
+};
+
+const wanted = (process.argv.find(a => a.startsWith("--scenarios=")) || "").slice(12).split(",").filter(Boolean);
+let failed = false;
+try {
+  for (const [name, run] of Object.entries(scenarios)) {
+    if (wanted.length && !wanted.includes(name)) continue;
+    try { await run(); } catch (e) { failed = true; check(`scenario ${name} ran to its end`, false, e.message); }
+  }
+} finally {
+  await browser.close();
+}
+emit({ done: true, failed });
+process.exit(0);

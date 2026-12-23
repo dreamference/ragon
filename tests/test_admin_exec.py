@@ -4,15 +4,19 @@ import argparse
 import io
 import json
 import shlex
+import shutil
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from dreamference.admin import catalogue
 from dreamference.admin.runner import AdminRunner
+from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
 try:
@@ -181,6 +185,12 @@ def test_t17_the_level_of_the_node_decides_when_not_given(monkeypatch):
     out = run(monkeypatch, "update.check", {}, platform="linux")
     assert out["refused"] == "airgapped"
     monkeypatch.setattr(AdminRunner, "airgap_level", classmethod(lambda cls: "off"))
+    # No real release feed: a build host without a route to it would refuse as unavailable.
+    monkeypatch.setattr(
+        AdminUpdatePowerActions,
+        "_fetch_latest_release",
+        classmethod(lambda cls, repo: {"tag_name": "v0.0.1", "assets": []}),
+    )
     assert run(monkeypatch, "update.check", {}, platform="linux").get("refused") is None
 
 
@@ -240,6 +250,57 @@ def test_t27_a_platform_that_cannot_do_it_gets_a_greyed_answer(monkeypatch, plat
     assert run(monkeypatch, "backup.status", {}, platform=platform, airgapped=False)["ok"] is True
 
 
+def test_dashboard_reads_the_tags_fleet_wrote_without_importing_fleet(tmp_path):
+    """The runner reads the tags `Fleet` wrote without importing `Fleet`.
+
+    Same place, same parsing, in a fresh interpreter in which the fleet module is never imported,
+    so the Windows runner never needs its SSH side.
+    """
+    import json
+    import os
+    import subprocess
+    import sys
+
+    pytest.importorskip("fcntl")  # Fleet.tag_set takes its lock with fcntl: POSIX only
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    env.pop("PYTHONPATH", None)
+    seed = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from dreamference.admin.fleet import Fleet\n"
+        "Fleet.tag_set('node-a', 'canary', known=['node-a'])\n"
+        "Fleet.tag_set('node-a', 'edge', known=['node-a'])\n"
+        "print(Fleet.tags_path())\n"
+    )
+    written = subprocess.run(
+        [sys.executable, "-I", "-c", seed, repo],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert written.startswith(str(home))
+    read = (
+        "import json, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from dreamference.admin.runner import AdminRunner\n"
+        "tags = AdminRunner._read_fleet_tags()\n"
+        "assert 'dreamference.admin.fleet' not in sys.modules\n"
+        "print(json.dumps(tags))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", read, repo],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert json.loads(out) == {"node-a": ["canary", "edge"]}
+
+
 def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
     import json
     import os
@@ -286,7 +347,7 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
             airgapped=False,
         )
         assert local_now["ok"] is True and local_now["fields"]["file"].endswith(".bak")
-        assert "dreamference.admin.fleet" not in sys.modules
+        assert sys.modules.get("fcntl") is None
         remote_now = AdminRunner.run(
             {"action": "backup.now", "inputs": {"nodes": ["linux-peer"]}},
             platform="win32",
@@ -306,13 +367,18 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
                 platform="win32",
                 airgapped=False,
             )
+            if sys.platform == "win32":
+                # A real Windows host takes the fleet lock natively, so the tag action is answered.
+                assert tag_out["ok"] is True
+                continue
             assert (
                 tag_out["ok"] is False
                 and tag_out["greyed"] is True
                 and tag_out["reason"] == expected_reason
                 and tag_out["summary"] == expected_reason
             )
-        assert "dreamference.admin.fleet" not in sys.modules
+        # The fleet module now loads on Windows (its lock imports `fcntl` where it is taken, and the
+        # tag actions above reached it and greyed from that ImportError), so it may be in sys.modules.
         summary = AdminRunner.run(
             {"action": "dashboard.summary", "inputs": {}},
             platform="win32",
@@ -331,13 +397,15 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
             and egress["greyed"] is True
             and egress["reason"] == expected_reason
         )
-        assert "dreamference.audit.egress_audit" not in sys.modules
+        # The audit modules now load on Windows (their lock imports `fcntl` where it is taken), so
+        # the dashboard may have imported egress_audit; the action itself stays greyed, above.
         """
     )
     repo = str(Path(__file__).resolve().parents[1])
     env = {
         **os.environ,
         "HOME": str(win_home),
+        "USERPROFILE": str(win_home),
         "PYTHONPATH": os.pathsep.join(filter(None, [repo, os.environ.get("PYTHONPATH", "")])),
     }
     subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True)
@@ -353,7 +421,7 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        assert module.EgressAudit is None
+        assert module.EgressAudit is not None  # the audit modules load without fcntl since the lock imports it lazily
         """
     )
     subprocess.run(
@@ -374,7 +442,7 @@ def test_t27_every_catalogue_action_gets_an_answer_never_a_hole(monkeypatch):
 def test_planned_and_unwired_actions_are_greyed(monkeypatch):
     out = run(monkeypatch, "node.drain", {"name": "n1"}, platform="linux", airgapped=False)
     assert out["greyed"] is True and "SINGLE_ENDPOINT" in out["reason"]
-    out = run(monkeypatch, "alerts.list", {}, platform="linux", airgapped=False)
+    out = run(monkeypatch, "admin.key.list", {}, platform="linux", airgapped=False)
     assert out["greyed"] is True
 
 
@@ -458,8 +526,19 @@ def test_every_wired_action_builds_what_the_shown_command_parses():
     assert mismatched == []
     # Refused on purpose: the catalogue lacks a required input (node.add `name`, forge.password
     # `show`), the parser takes a text where the catalogue has a bool (night.every.add `test`,
-    # swe-bench.run `compat`), or the sample is no choice of the parser's own list.
+    # swe-bench.run `compat`), or the sample is no choice of the parser's own list. The company
+    # sign-in changes run through their handlers; their CLI takes `--admin` for its second step,
+    # which the API proves with step-up instead.
     assert set(refused) <= {
+        "node.sso.mode",
+        "node.sso.temp-password",
+        "node.sso.approve-link",
+        "node.sso.clear-deny",
+        "node.sso.recheck.interval",
+        "node.sso.recheck.confirm",
+        "node.sso.recheck.release",
+        "node.sso.recheck.on",
+        "node.sso.recheck.off",
         "node.add",
         "forge.password",
         "night.every.add",
@@ -501,7 +580,7 @@ def test_a_child_process_writing_to_fd_1_is_captured_and_scrubbed(monkeypatch, c
     import subprocess
 
     def command(namespace):
-        subprocess.run(["echo", "token hf_CHILDSECRET_1"], check=False)
+        subprocess.run([sys.executable, "-c", "print('token hf_CHILDSECRET_1')"], check=False)
 
     monkeypatch.setattr(AdminRunner, "_call_command", command)
     out = AdminRunner.run(
@@ -587,7 +666,10 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
     assert printed_secrets <= SECRET_OUTPUT
 
 
-@pytest.mark.skipif(EgressAudit is None, reason="POSIX fcntl required")
+@pytest.mark.skipif(
+    EgressAudit is None or sys.platform == "win32",
+    reason="the bridges are read from systemd units, which Windows has not",
+)
 def test_dashboard_summary_reads_enabled_primary_messengers(monkeypatch, tmp_path):
     from dreamference.node.node_settings import NodeSettings
 
@@ -890,7 +972,7 @@ def test_t15_labs_set_persists_and_labs_list_reads_it_back(monkeypatch, tmp_path
     )
 
     path = tmp_path / "config.toml"
-    path.write_text("[night]\nbest_of = 2\n")
+    path.write_text("[night]\nbest_of = 2\n", encoding="utf-8")
     monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
     assert not ModelMatrixRegistry.is_offered(DEFAULT_DIFFUSION_MODEL_ALIAS)
     for on in (True, False):
@@ -899,7 +981,7 @@ def test_t15_labs_set_persists_and_labs_list_reads_it_back(monkeypatch, tmp_path
         listed = labs_request("labs.list", {})["fields"]["switches"]
         assert [s["on"] for s in listed if s["name"] == "diffusion_sidecar"] == [on]
         assert ModelMatrixRegistry.is_offered(DEFAULT_DIFFUSION_MODEL_ALIAS) is on
-    assert "[night]\nbest_of = 2" in path.read_text()
+    assert "[night]\nbest_of = 2" in path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -921,12 +1003,12 @@ def test_t15_invalid_labs_config_fails_closed_and_is_not_overwritten(monkeypatch
 
     path = tmp_path / "config.toml"
     broken = "[labs\ndiffusion_sidecar = true\n"
-    path.write_text(broken)
+    path.write_text(broken, encoding="utf-8")
     monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
     assert ModelMatrixRegistry.diffusion_enabled() is False
     assert labs_request("labs.list", {})["ok"] is False
     assert labs_request("labs.set", {"switch": "diffusion_sidecar", "on": True})["ok"] is False
-    assert path.read_text() == broken
+    assert path.read_text(encoding="utf-8") == broken
 
 
 def _exec_json(payload: dict) -> dict:
@@ -948,11 +1030,11 @@ def _fake_job_units(monkeypatch, home):
     node_id = "11111111-1111-4111-8111-111111111111"
     cfg = home / ".config" / "dreamference"
     cfg.mkdir(parents=True, exist_ok=True)
-    (cfg / "node-id").write_text(node_id)
+    (cfg / "node-id").write_text(node_id, encoding="utf-8")
     bin_dir = home / ".local" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     admin_bin = bin_dir / "ragon-admin"
-    admin_bin.write_text("#!/bin/sh\nexit 0\n")
+    admin_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     admin_bin.chmod(0o700)
     assert NodeIdentity.read() == node_id
 
@@ -1062,8 +1144,8 @@ def test_local_job_dispatch_runs_cli_worker_scrubs_secrets_and_releases_lock(mon
     for secret in (planted_in, planted_once):
         assert secret not in json.dumps(record)
         assert secret not in "\n".join(log["lines"])
-        assert secret not in (AdminJobs.job_dir(job_id) / "record.json").read_text()
-        assert secret not in (AdminJobs.job_dir(job_id) / "log.txt").read_text()
+        assert secret not in (AdminJobs.job_dir(job_id) / "record.json").read_text(encoding="utf-8")
+        assert secret not in (AdminJobs.job_dir(job_id) / "log.txt").read_text(encoding="utf-8")
 
     listed = _exec_json({"op": "job.list", "node": node_id})
     assert listed["ok"] is True and listed["jobs"][0]["id"] == job_id
@@ -1258,9 +1340,9 @@ def test_ambiguous_job_bindings_refuse_reads_and_mutations(monkeypatch):
     with pytest.raises(ValueError, match="ambiguous"):
         AdminJobs.index_record({**record, "node": "another-node"})
     path = AdminJobs.index_path()
-    original = json.loads(path.read_text())
+    original = json.loads(path.read_text(encoding="utf-8"))
     original["jobs"].append({**original["jobs"][0], "node": "another-node"})
-    path.write_text(json.dumps(original))
+    path.write_text(json.dumps(original), encoding="utf-8")
     before = path.read_bytes()
     for op in ("job.status", "job.log", "job.cancel", "job.list"):
         answer = _exec_json({"op": op, "job": job, "admin": admin})
@@ -1278,7 +1360,7 @@ def test_two_member_routes_with_the_same_id_fail_closed_after_restart(monkeypatc
     path = AdminJobs.index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     entries = [{"id": job, "node": owner, "state": "running"} for owner in ("member-a", "member-b")]
-    path.write_text(json.dumps({"jobs": entries}))
+    path.write_text(json.dumps({"jobs": entries}), encoding="utf-8")
     before = path.read_bytes()
     admin = {"id": "u1", "username": "admin"}
     for op in ("job.status", "job.cancel", "job.log"):
@@ -1360,7 +1442,7 @@ def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_
         "none": None,
     }
     assert record["result"]["summary"] == f"code {hidden}, first {hidden}"
-    text = (AdminJobs.job_dir(job_id) / "record.json").read_text()
+    text = (AdminJobs.job_dir(job_id) / "record.json").read_text(encoding="utf-8")
     for secret in (
         str(code),
         str(ratio),
@@ -1446,7 +1528,7 @@ def test_member_start_binding_is_idempotent_and_answers_its_receipt(monkeypatch)
     assert _exec_json({**bind, "refresh": True})["refused"] == "request"
     assert _exec_json({**bind, "requestKey": "not-a-key"})["refused"] == "request"
     # A binding whose index entry was pruned is restored by the retried start.
-    AdminJobs.index_path().write_text(json.dumps({"jobs": []}))
+    AdminJobs.index_path().write_text(json.dumps({"jobs": []}), encoding="utf-8")
     assert _exec_json(bind)["entry"]["state"] == "queued"
     assert [item["id"] for item in AdminJobs.index_entries()] == [job]
 
@@ -1478,10 +1560,13 @@ def test_the_real_helper_answers_every_receipt_step_web_reads(monkeypatch):
     from dreamference.admin.jobs import AdminJobs
 
     node, _, calls = _fake_job_units(monkeypatch, Path.home())
-    vector = json.loads(RECEIPTS_VECTOR.read_text())
+    vector = json.loads(RECEIPTS_VECTOR.read_text(encoding="utf-8"))
     assert vector["primary"] == node
     for step in vector["steps"]:
         assert _exec_json(step["request"]) == step["reply"], step["name"]
+    from dreamference.node.node_admin_hop import NodeAdminHop
+
+    assert NodeAdminHop.hop_refused("intent_changed") == vector["hopIntentChanged"]
     # A primary start refused for a request reserved for a member creates no record, no unit.
     assert AdminJobs.records() == []
     assert not any(args[0] == "start" for args in calls)
@@ -1535,7 +1620,7 @@ def test_a_reservation_survives_a_failed_bind_and_only_the_receipt_replaces_it(m
         expires = db.execute(
             "SELECT expires FROM start_reservations WHERE request = ?", ("f" * 64,)
         ).fetchone()[0]
-    assert expires - AdminJobs.now().timestamp() > 14 * 60
+    assert expires - AdminJobs.now().timestamp() > 24 * 60 * 60
 
 
 def test_an_action_conflict_over_a_pruned_entry_leaves_the_index_file_untouched(monkeypatch):
@@ -1556,7 +1641,7 @@ def test_an_action_conflict_over_a_pruned_entry_leaves_the_index_file_untouched(
     assert _exec_json(bind)["ok"] is True
     path = AdminJobs.index_path()
     # Pruned, in a form a rewrite would change (no indent, no newline).
-    path.write_text('{"jobs":[]}')
+    path.write_text('{"jobs":[]}', encoding="utf-8")
     before, inode = path.read_bytes(), path.stat().st_ino
     other_action = {**bind, "record": {**entry, "action": "adapter.install"}}
     assert _exec_json(other_action)["refused"] == "request"
@@ -1571,7 +1656,7 @@ def test_an_action_conflict_over_a_pruned_entry_leaves_the_index_file_untouched(
         assert _exec_json(refresh)["ok"] is False
         assert (path.read_bytes(), path.stat().st_ino) == (before, inode)
     # The same tuple restores the pruned entry.
-    path.write_text('{"jobs":[]}')
+    path.write_text('{"jobs":[]}', encoding="utf-8")
     assert _exec_json(bind)["entry"]["action"] == "server.stop"
     assert [item["id"] for item in AdminJobs.index_entries()] == [job]
 
@@ -1600,13 +1685,13 @@ def test_offline_member_bindings_are_checked_before_the_index_is_replaced(monkey
         [record, {**other, "state": "done", "admin": {"username": "sample"}}],
         [record, {**other, "admin": {"id": "u2", "username": " "}}],
     ):
-        path.write_text(json.dumps({"jobs": rows}))
+        path.write_text(json.dumps({"jobs": rows}), encoding="utf-8")
         before = path.read_bytes(), path.stat().st_ino
         for request in (unknown, listing, {"op": "job.status", "job": rows[-1]["id"]}):
             assert _exec_json(request)["ok"] is False
             assert (path.read_bytes(), path.stat().st_ino) == before
 
-    path.write_text(json.dumps({"jobs": [record, {**other, "state": "done"}]}))
+    path.write_text(json.dumps({"jobs": [record, {**other, "state": "done"}]}), encoding="utf-8")
     assert _exec_json(unknown) == {
         "ok": True,
         "node": member,
@@ -1666,7 +1751,7 @@ def test_job_list_checks_every_row_and_settles_local_jobs_in_one_replacement(mon
         [member, local | {"admin": {"id": "u2", "username": "other"}}],
         [member, member | {"node": node}],
     ):
-        path.write_text(json.dumps({"jobs": rows}))
+        path.write_text(json.dumps({"jobs": rows}), encoding="utf-8")
         before = path.read_bytes(), path.stat().st_ino
         answer = _exec_json({"op": "job.list"})
         assert (answer["ok"], answer["refused"]) == (False, "ownership")
@@ -1674,7 +1759,7 @@ def test_job_list_checks_every_row_and_settles_local_jobs_in_one_replacement(mon
         # Nothing settled: a refused list writes neither the index nor a local record.
         assert [AdminJobs.read(job)["state"] for job in (first, second)] == ["running"] * 2
 
-    path.write_text(json.dumps({"jobs": [member]}))
+    path.write_text(json.dumps({"jobs": [member]}), encoding="utf-8")
     jobs = {job["id"]: job for job in _exec_json({"op": "job.list"})["jobs"]}
     assert {job: jobs[job]["state"] for job in jobs} == {
         first: "interrupted",
@@ -1702,7 +1787,7 @@ def test_member_index_repair_requires_the_callers_settled_receipt(monkeypatch):
     repair = {"op": "job.repair", "requestKey": key, "record": record}
     path = AdminJobs.index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"jobs":[]}')
+    path.write_text('{"jobs":[]}', encoding="utf-8")
     before = path.read_bytes(), path.stat().st_ino
 
     def unchanged(request):
@@ -1752,17 +1837,17 @@ def test_member_index_repair_requires_the_callers_settled_receipt(monkeypatch):
         {"admin": {"id": "u1"}},
         *({"admin": {"id": value, "username": "sample"}} for value in ("", " ", 1, None, "u2")),
     ):
-        path.write_text(json.dumps({"jobs": [{**partial, **fields}]}))
+        path.write_text(json.dumps({"jobs": [{**partial, **fields}]}), encoding="utf-8")
         before = path.read_bytes(), path.stat().st_ino
         unchanged(repair)
         unchanged({**repair, "op": "job.index"})
         unchanged({**refresh, "record": record})
 
-    path.write_text(json.dumps({"jobs": [record, {**partial, "admin": None}]}))
+    path.write_text(json.dumps({"jobs": [record, {**partial, "admin": None}]}), encoding="utf-8")
     before = path.read_bytes(), path.stat().st_ino
     unchanged(repair)
 
-    path.write_text('{"jobs":[]}')
+    path.write_text('{"jobs":[]}', encoding="utf-8")
     before = path.read_bytes(), path.stat().st_ino
     unchanged({**repair, "record": partial})
     assert _exec_json(repair)["entry"]["admin"] == record["admin"]
@@ -1819,7 +1904,7 @@ def test_once_values_used_as_mapping_keys_never_reach_the_record(monkeypatch, tm
         "nested": [{hidden: 1, "null": 2}],
         "odd": {"('t', 1)": "f"},
     }
-    text = (AdminJobs.job_dir(job_id) / "record.json").read_text()
+    text = (AdminJobs.job_dir(job_id) / "record.json").read_text(encoding="utf-8")
     for secret in (str(code), str(ratio), "keyed_once_secret_41"):
         assert secret not in text
 
@@ -1897,7 +1982,7 @@ def test_a_key_json_cannot_write_never_stops_a_result_with_nothing_hidden(monkey
         DreamferenceCLIController.run_cli(["admin-exec", "--job", job_id])
     assert stop.value.code == 0
     states[AdminJobs.unit_name(job_id)] = "inactive"
-    disk = json.loads((AdminJobs.job_dir(job_id) / "record.json").read_text())
+    disk = json.loads((AdminJobs.job_dir(job_id) / "record.json").read_text(encoding="utf-8"))
     assert disk["state"] == "done"
     assert disk["result"]["fields"] == {
         "nested": [{"('tuple', 1)": "ok", "true": "flag", "null": "empty", "9": "nine"}],
@@ -1922,7 +2007,7 @@ def test_a_local_start_binds_its_request_so_no_retry_goes_elsewhere(monkeypatch)
     assert _exec_json({**reserve, "op": "job.receipt"})["refused"] == "ownership"
     adapter = {"repo": "sample-org/sample-adapter", "thirdParty": False}
     other_action = {**request, "action": "adapter.install", "inputs": adapter}
-    assert _exec_json(other_action)["refused"] == "ownership"
+    assert _exec_json(other_action)["refused"] == "intent_changed"
     assert _exec_json({**reserve, "node": node}) == {
         "ok": True,
         "job": job,
@@ -1963,7 +2048,7 @@ def test_inline_action_is_refused_when_request_key_is_reserved_or_bound_to_a_job
     AdminJobs.finish(started["job"], "done")
     for key in (reserved_key, settled_key):
         assert _exec_json({"action": "chat.stop", "inputs": {}, "requestKey": key})["refused"] == (
-            "ownership"
+            "intent_changed"
         )
         assert (
             _exec_json(
@@ -1975,7 +2060,7 @@ def test_inline_action_is_refused_when_request_key_is_reserved_or_bound_to_a_job
                     "inline": True,
                 }
             )["refused"]
-            == "ownership"
+            == "intent_changed"
         )
     assert inline_effects == []
     assert sum(args[0] == "start" for args in calls) == 1
@@ -2833,6 +2918,10 @@ def test_a44_host_check_and_root_helper_actions(monkeypatch):
     assert helper_status["fields"]["works"] is True
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="the host setup runs the Linux helper verbs, which a Darwin host does not have",
+)
 def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     import subprocess
 
@@ -3255,6 +3344,8 @@ def _setup_a53_node_fixture(tmp_path, monkeypatch):
     from dreamference.remote.remote_settings import RemoteSettings
     from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
+    if shutil.which("openssl") is None:
+        pytest.skip("RemoteCertificateAuthority shells out to openssl, absent on this machine")
     node_uuid = "7bf13a7f-0d54-4e56-9c46-50be82abfb5b"
     box_host = "box.example.test"
     planted_secret = "SYNTHETIC-ISSUER-SSH-SECRET-9911"
@@ -3379,6 +3470,7 @@ def test_a53_cert_list_fail_closed_and_mutations_stay_parked(tmp_path, monkeypat
     )
     with monkeypatch.context() as sec_ctx:
         sec_ctx.setenv("HOME", str(sec_home))
+        sec_ctx.setenv("USERPROFILE", str(sec_home))  # Windows resolves `~` from this
         sec_out = AdminRunner.run({"action": "cert.list", "inputs": {}}, platform="linux")
     assert sec_out["fields"]["nodeId"] == other_uuid
     assert (
@@ -3412,3 +3504,506 @@ def test_a53_cert_list_fail_closed_and_mutations_stay_parked(tmp_path, monkeypat
     assert job_revoke["ok"] is False and job_revoke["refused"] == "cert_lifecycle_unavailable"
     assert (tls_dir / SERVER_CERT).is_file() and (tls_dir / SERVER_KEY).is_file()
     assert (tls_dir / CA_CERT).is_file() and RemotePublicCertificate.served_files()[0].is_file()
+
+
+def test_group_control_runs_the_audited_cli_only_on_the_primary(monkeypatch):
+    import subprocess
+
+    from dreamference.admin.accounts import AdminAccounts
+
+    calls = []
+
+    def record(args, **options):
+        calls.append(args[1:])
+        options["stdout"].write(b"Named.")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    request = {
+        "action": "chat.group.member-add",
+        "inputs": {"messenger": "matrix", "group": "matrix:!room", "user": "member"},
+    }
+    assert not AdminRunner.run(request, platform="linux", airgapped=False)["ok"]
+    request["admin"] = {"id": "owner", "username": "owner"}
+    monkeypatch.setattr(AdminAccounts, "owns_primary", lambda self: False)
+    assert not AdminRunner.run(request, platform="linux", airgapped=False)["ok"]
+    assert calls == []
+    monkeypatch.setattr(AdminAccounts, "owns_primary", lambda self: True)
+    assert AdminRunner.run(request, platform="linux", airgapped=False)["ok"]
+    assert calls == [["chat", "matrix", "group", "members", "add", "matrix:!room", "member"]]
+
+
+def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
+    import io
+    import json
+
+    requests = (
+        "\n".join(
+            [
+                json.dumps({"action": "labs.list", "inputs": {}, "_rid": 11}),
+                json.dumps(
+                    {
+                        "action": "labs.set",
+                        "inputs": {"switch": "sample", "on": True},
+                        "admin": {"id": "a1", "username": "alice"},
+                        "_rid": 12,
+                    }
+                ),
+                json.dumps({"action": "diag.bundle", "inputs": {"node": "node-a"}}),
+                json.dumps({"op": "job.start", "action": "backup.now", "inputs": {}}),
+                json.dumps({"action": "host.root-helper.install", "inputs": {}, "_rid": 15}),
+            ]
+        )
+        + "\n"
+    )
+    stdout = io.StringIO()
+    code = AdminRunner.main(io.StringIO(requests), stdout, read_worker=True)
+    assert code == 0
+    lines = [json.loads(line) for line in stdout.getvalue().strip().splitlines()]
+    assert lines[0] == {"ready": True, "mode": "read-only"}
+    assert lines[1]["ok"] is True and lines[1]["_rid"] == 11
+    assert "switches" in lines[1]["fields"]
+    assert (
+        lines[2]["ok"] is False
+        and lines[2]["refused"] == "read_only_worker"
+        and lines[2]["_rid"] == 12
+    )
+    assert lines[3]["ok"] is False and lines[3]["refused"] == "read_only_worker"
+    assert lines[4]["ok"] is False and lines[4]["refused"] == "read_only_worker"
+    assert lines[5]["_rid"] == 15
+    if sys.platform == "linux":
+        assert lines[5]["ok"] is True and "command" in lines[5]["fields"]
+    else:  # the root helper is Linux only: the worker answers with the greyed reason
+        assert lines[5]["ok"] is False and lines[5]["greyed"] is True
+        assert lines[5].get("refused") != "read_only_worker"
+    assert (
+        AdminRunner.main(
+            io.StringIO(""), io.StringIO(), job_id="0123456789abcdef", read_worker=True
+        )
+        == 1
+    )
+
+
+def test_a_retry_with_other_inputs_under_the_same_request_key_is_refused(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    request = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": "c" * 64,
+        "action": "server.stop",
+        "inputs": {"port": 8000},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    first = _exec_json(request)
+    changed = _exec_json({**request, "inputs": {"port": 8001}})
+    assert (changed["ok"], changed["refused"]) == (False, "intent_changed")
+    assert _exec_json(request)["job"] == first["job"]
+    assert sum(args[0] == "start" for args in calls) == 1
+    with AdminJobs.request_receipts() as db:
+        stored = db.execute("SELECT intent, expires FROM start_receipts").fetchone()
+    assert "8000" not in stored[0] and len(stored[0]) == 64
+    assert stored[1] - AdminJobs.now().timestamp() > 23 * 60 * 60
+
+
+def test_a_receipt_store_from_before_the_intent_column_still_answers(monkeypatch):
+    import sqlite3
+
+    from dreamference.admin.jobs import AdminJobs
+
+    _fake_job_units(monkeypatch, Path.home())
+    path = AdminJobs.private_dir(AdminJobs.jobs_dir()) / ".requests.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE start_receipts "
+            "(request TEXT PRIMARY KEY, node TEXT, job TEXT, action TEXT, expires INTEGER)"
+        )
+        db.execute(
+            "INSERT INTO start_receipts VALUES ('k', 'n', 'j', 'server.stop', ?)",
+            (int(AdminJobs.now().timestamp()) + 600,),
+        )
+    with AdminJobs.request_receipts() as db:
+        assert AdminJobs.receipt(db, "k") == {"node": "n", "job": "j", "action": "server.stop"}
+        assert AdminJobs.same_intent(db, "k", "anything")
+
+
+@pytest.mark.parametrize("op", ["job.receipt", "job.reserve"])
+def test_a_receipt_lookup_with_other_inputs_is_refused(monkeypatch, op):
+    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    request = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": "b" * 64,
+        "action": "server.stop",
+        "inputs": {"port": 8000},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    job = _exec_json(request)["job"]
+    lookup = {"op": op, "node": node, "action": "server.stop", "requestKey": "b" * 64}
+    assert _exec_json({**lookup, "inputs": {"port": 8000}})["job"] == job
+    changed = _exec_json({**lookup, "inputs": {"port": 8001}})
+    assert (changed["ok"], changed["refused"]) == (False, "intent_changed")
+
+
+def test_a_member_job_keeps_the_digest_of_its_reservation(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    _fake_job_units(monkeypatch, Path.home())
+    member, key = "22222222-2222-4222-8222-222222222222", "a" * 64
+    reserve = {
+        "op": "job.reserve",
+        "node": member,
+        "action": "server.stop",
+        "requestKey": key,
+        "inputs": {"port": 8000},
+    }
+    assert _exec_json(reserve)["job"] is None
+    assert _exec_json({**reserve, "inputs": {"port": 8001}})["refused"] == "intent_changed"
+    with AdminJobs.request_receipts() as db:
+        record = {"node": member, "id": "abcdef0123456789", "action": "server.stop"}
+        AdminJobs.bind_receipt(db, key, record)
+    changed = _exec_json({**reserve, "op": "job.receipt", "inputs": {"port": 8001}})
+    assert changed["refused"] == "intent_changed"
+
+
+def test_the_receipt_key_is_created_once_and_never_rewritten(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    _fake_job_units(monkeypatch, Path.home())
+    first = AdminJobs.intent("server.stop", {})
+    assert AdminJobs.intent("server.stop", {}) == first
+    path = AdminJobs.jobs_dir() / ".intent.key"
+    path.write_bytes(b"short")
+    with pytest.raises(ValueError, match="receipt key"):
+        AdminJobs.intent("server.stop", {})
+    assert path.read_bytes() == b"short"
+    assert sorted(p.name for p in path.parent.glob(".intent.key*")) == [".intent.key"]
+
+
+def test_a_member_replays_only_the_same_request(monkeypatch):
+    from dreamference.node.node_admin_hop import NodeAdminHop
+    from dreamference.node.node_serve import NodeServe
+
+    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    started = []
+
+    def start(envelope, before_unit=None):
+        record = {"node": node, "id": "abcdef0123456789", "action": envelope["action"]}
+        before_unit(record)
+        started.append(record)
+        return {"ok": True, "job": record["id"], "node": node, "action": record["action"]}
+
+    monkeypatch.setattr(NodeServe, "admin_jobs_supported", classmethod(lambda cls: True))
+    monkeypatch.setattr(NodeAdminHop, "hop_start_vet", classmethod(lambda cls, action: None))
+    monkeypatch.setattr(NodeAdminHop, "hop_job_start", staticmethod(start))
+    monkeypatch.setattr(NodeAdminHop, "hop_exclusive", staticmethod(lambda env, run: run(env)))
+    envelope = {"requestKey": "9" * 64, "action": "server.stop", "inputs": {"port": 8000}}
+    first = NodeAdminHop.hop_start_once(envelope)
+    assert NodeAdminHop.hop_start_once(envelope)["job"] == first["job"]
+    for changed in ({"inputs": {"port": 8001}}, {"action": "server.start"}):
+        refused = NodeAdminHop.hop_start_once({**envelope, **changed})
+        assert refused["ok"] is False and "intent_changed" in str(refused)
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_read_worker_and_oneshot_runner_support_windows_and_macos_contracts(
+    monkeypatch, tmp_path, platform
+):
+    import io
+    import json
+    import os
+    import sys
+
+    home = tmp_path / f"home-{platform}"
+    cfg = home / ".config" / "dreamference"
+    cfg.mkdir(parents=True)
+    node_id = "11111111-1111-4111-8111-111111111111"
+    (cfg / "node-id").write_text(node_id, encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda _cls: platform))
+    if platform == "win32":
+        for attr in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "getuid"):
+            monkeypatch.delattr(os, attr, raising=False)
+
+    # 1. Warm read-only worker answers reads + availability + job.receipt(inline=True) with BOM.
+    worker_in = (
+        "\ufeff"
+        + "\n".join(
+            [
+                json.dumps({"action": "labs.list", "inputs": {}, "_rid": 1}),
+                json.dumps({"action": "dashboard.summary", "inputs": {}, "_rid": 2}),
+                json.dumps({"action": "backup.status", "inputs": {}, "_rid": 3}),
+                json.dumps({"op": "availability", "_rid": 4}),
+                json.dumps(
+                    {
+                        "op": "job.receipt",
+                        "node": node_id,
+                        "action": "labs.set",
+                        "requestKey": "a" * 64,
+                        "inline": True,
+                        "_rid": 5,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "action": "labs.set",
+                        "inputs": {"switch": "diffusion_sidecar", "on": True},
+                        "_rid": 6,
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    worker_out = io.StringIO()
+    assert AdminRunner.main(io.StringIO(worker_in), worker_out, read_worker=True) == 0
+    replies = [json.loads(line) for line in worker_out.getvalue().strip().splitlines()]
+    assert replies[0] == {"ready": True, "mode": "read-only"}
+    assert replies[1]["ok"] is True and replies[1]["_rid"] == 1
+    assert replies[2]["ok"] is True and replies[2]["_rid"] == 2
+    assert replies[3]["ok"] is True and replies[3]["_rid"] == 3
+    assert (
+        replies[4]["ok"] is True
+        and replies[4]["fields"]["platform"] == platform
+        and replies[4]["_rid"] == 4
+    )
+    assert replies[5]["ok"] is True and replies[5]["job"] is None and replies[5]["_rid"] == 5
+    assert replies[6]["ok"] is False and replies[6]["refused"] == "read_only_worker"
+
+    # 2. Fresh one-shot process reconfigures non-UTF-8 Windows console streams and executes writes.
+    reconfigured: list[str] = []
+
+    class _AnsiPipe(io.TextIOWrapper):
+        def reconfigure(self, **kwargs):
+            reconfigured.append(str(kwargs.get("encoding")))
+            return super().reconfigure(**kwargs)
+
+    raw_in = io.BytesIO(
+        (
+            "\ufeff"
+            + json.dumps(
+                {
+                    "action": "labs.set",
+                    "inputs": {"switch": "diffusion_sidecar", "on": True},
+                    "admin": {"id": "u1", "username": "Ragón"},
+                }
+            )
+        ).encode("utf-8")
+    )
+    raw_out = io.BytesIO()
+    ansi_stdin = _AnsiPipe(raw_in, encoding="cp1252")
+    ansi_stdout = _AnsiPipe(raw_out, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdin", ansi_stdin)
+    monkeypatch.setattr(sys, "stdout", ansi_stdout)
+    assert AdminRunner.main() == 0
+    assert reconfigured == ["utf-8", "utf-8"]
+    one_shot = json.loads(raw_out.getvalue().decode("utf-8"))
+    assert one_shot["ok"] is True
+
+    # 3. Job list and inline receipt reads work cleanly on Windows and macOS too.
+    jobs_reply = AdminRunner.run({"op": "job.list", "node": node_id}, platform=platform)
+    assert jobs_reply["ok"] is True and jobs_reply["jobs"] == []
+
+
+def test_a_job_request_id_reused_for_something_else_is_a_conflict(monkeypatch):
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    start = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": "e" * 64,
+        "action": "server.stop",
+        "inputs": {},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    assert AdminRunner.run(start)["ok"] is True
+    started = len(calls)
+    other = {**start, "action": "storage.clean", "inputs": {"node": node, "kind": "caches"}}
+    assert AdminRunner.run(other)["refused"] == "intent_changed"
+    inline = {
+        "op": "job.receipt",
+        "node": node,
+        "requestKey": "e" * 64,
+        "action": "server.stop",
+        "inline": True,
+    }
+    assert AdminRunner.run(inline)["refused"] == "intent_changed"
+    direct = {"action": "server.start", "inputs": {"noGate": True}, "requestKey": "e" * 64}
+    assert AdminRunner.run(direct, platform="linux", airgapped=False)["refused"] == "intent_changed"
+    assert len(calls) == started
+
+
+def test_an_omitted_boolean_and_false_are_one_intent():
+    from dreamference.admin.jobs import AdminJobs
+
+    assert AdminJobs.intent("server.start", {}) == AdminJobs.intent(
+        "server.start", {"noGate": False}
+    )
+    assert AdminJobs.intent("server.start", {}) != AdminJobs.intent(
+        "server.start", {"noGate": True}
+    )
+
+
+def _inline_change(key: str, **inputs: object) -> dict[str, Any]:
+    return {"action": "server.start", "inputs": {"noGate": True, **inputs}, "requestKey": key}
+
+
+def test_an_inline_change_runs_once_and_a_retry_gets_the_first_answer(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    ran = []
+
+    def command(namespace):
+        ran.append(namespace)
+        print(f"token {namespace.hf_token} accepted")
+        AdminRunner.emit_once("code", "ONCE-VALUE-88")
+
+    monkeypatch.setattr(AdminRunner, "_call_command", command)
+    options = {"platform": "linux", "airgapped": False}
+    change = _inline_change("b" * 64, hfToken="hf_FIRST_1")
+    first = AdminRunner.run(change, **options)
+    retry = AdminRunner.run(change, **options)
+    assert len(ran) == 1
+    assert first["once"] and not retry["once"]
+    assert (retry["ok"], retry["summary"]) == (first["ok"], first["summary"])
+    other = AdminRunner.run(_inline_change("b" * 64, hfToken="hf_OTHER_1"), **options)
+    assert other["refused"] == "intent_changed"
+    assert len(ran) == 1
+    with AdminJobs.request_receipts() as db:
+        kept = db.execute("SELECT intent, answer FROM inline_receipts").fetchone()
+    for value in ("ONCE-VALUE-88", "hf_FIRST_1", "hf_OTHER_1"):
+        assert value not in "".join(kept)
+
+
+def test_an_inline_change_without_an_answer_is_not_run_again(monkeypatch):
+    class Died(BaseException):
+        pass
+
+    def command(namespace):
+        raise Died
+
+    monkeypatch.setattr(AdminRunner, "_call_command", command)
+    options = {"platform": "linux", "airgapped": False}
+    with pytest.raises(Died):
+        AdminRunner.run(_inline_change("c" * 64), **options)
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda namespace: pytest.fail("ran again"))
+    retry = AdminRunner.run(_inline_change("c" * 64), **options)
+    assert (retry["ok"], retry["refused"]) == (False, "conflict")
+
+
+def test_a_member_inline_claim_on_the_primary_holds_the_request_id(monkeypatch):
+    _fake_job_units(monkeypatch, Path.home())
+    member, key = "22222222-2222-4222-8222-222222222222", "9" * 64
+    claim = {
+        "op": "job.receipt",
+        "node": member,
+        "action": "labs.set",
+        "inputs": {"switch": "diffusion_sidecar", "on": True},
+        "requestKey": key,
+        "inline": True,
+        "claim": True,
+    }
+    assert not AdminRunner._is_read_worker_request(claim)
+    assert _exec_json(claim) == {"ok": True, "node": member, "job": None}
+    assert _exec_json(claim) == {"ok": True, "node": member, "job": None}
+    assert _exec_json({"op": "job.claimed", "requestKey": key})["claimed"] is True
+    other = {**claim, "inputs": {"switch": "diffusion_sidecar", "on": False}}
+    assert _exec_json(other)["refused"] == "intent_changed"
+
+
+def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkeypatch, tmp_path):
+    """Row S06: picker reads skip the CLI report; action runs keep it and degrade without Docker."""
+    from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+    from dreamference.swe_bench import swe_bench_docker, swe_bench_settings
+    from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
+
+    monkeypatch.setattr(CodexBrandedBuilder, "has_source", classmethod(lambda cls: True))
+    results_dir = tmp_path / "swe-s06"
+    monkeypatch.setattr(swe_bench_settings, "RESULTS_DIR", results_dir)
+    (results_dir / "lists").mkdir(parents=True)
+    (results_dir / "lists" / "phone-slice.txt").write_text(
+        "astropy__astropy-12907\n", encoding="utf-8"
+    )
+    SweBenchRunStore("s06-run").write_manifest({"dataset": "verified"})
+
+    cli_calls: list[object] = []
+
+    def _report_cli(ns):
+        cli_calls.append(ns)
+        print("Images: 3 validated")
+        print("Disk free: 120 GiB; gate ready")
+
+    monkeypatch.setattr(AdminRunner, "_call_command", staticmethod(_report_cli))
+
+    # 1. Picker read (`_picker: True`) skips the CLI report completely and returns local lists.
+    pick_out = AdminRunner.run(
+        {"action": "swe-bench.status", "inputs": {"_picker": True}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert pick_out["ok"] is True
+    assert cli_calls == []
+    assert "s06-run" in pick_out["fields"]["runs"]
+    assert "phone-slice.txt" in pick_out["fields"]["lists"]
+
+    # 2. Direct action read preserves the full CLI report in `log` and `summary`.
+    full_out = AdminRunner.run(
+        {"action": "swe-bench.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert full_out["ok"] is True
+    assert len(cli_calls) == 1
+    assert full_out["log"] == ["Images: 3 validated", "Disk free: 120 GiB; gate ready"]
+    assert full_out["summary"] == "Disk free: 120 GiB; gate ready"
+
+    # 3. If the CLI report fails (e.g. Docker binary missing), the action still returns the lists cleanly.
+    def _missing_docker(_ns):
+        raise FileNotFoundError("docker not installed")
+
+    monkeypatch.setattr(AdminRunner, "_call_command", staticmethod(_missing_docker))
+    monkeypatch.setattr(swe_bench_docker.subprocess, "run", _missing_docker)
+    degraded_out = AdminRunner.run(
+        {"action": "swe-bench.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert degraded_out["ok"] is True
+    assert "s06-run" in degraded_out["fields"]["runs"]
+    assert "phone-slice.txt" in degraded_out["fields"]["lists"]
+
+
+def test_chat_pair_code_is_greyed_on_a_real_node_not_run():
+    """`chat.pair-code` prints a secret and has no AdminRunner handler: the node greys it."""
+    from dreamference.admin.runner import AdminRunner
+
+    out = AdminRunner.run(
+        {"action": "chat.pair-code", "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
+    )
+    assert out["ok"] is False
+    assert out.get("greyed") is True
+    assert "prints a secret" in out["reason"]
+    assert out["once"] == {}
+
+
+def test_rest_pair_code_actions_match_the_real_runner_refusal():
+    """The Rust web test `x12-pair-code` runs a stand-in that answers 200 for these actions.
+
+    The actions it loops over must be exactly those the real node runner greys, so a
+    stand-in 200 can never cover an action the node actually runs (or the reverse).
+    """
+    import re
+    from pathlib import Path
+
+    from dreamference.admin.runner import AdminRunner
+
+    src = (Path(__file__).resolve().parent.parent / "ragon-rs/web/tests/admin.rs").read_text(
+        encoding="utf-8"
+    )
+    m = re.search(r'let env = env\("x12-pair-code".*?for action in \[([^\]]*)\]', src, re.S)
+    assert m, "x12-pair-code loop not found in admin.rs"
+    actions = re.findall(r'"([^"]+)"', m.group(1))
+    assert set(actions) == {"signal.pair-code", "chat.pair-code"}
+    for action in actions:
+        out = AdminRunner.run(
+            {"action": action, "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
+        )
+        assert out["ok"] is False and out.get("greyed") is True, (action, out)

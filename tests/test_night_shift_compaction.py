@@ -85,7 +85,7 @@ def test_an_unknown_pool_runs_one_task_at_a_time():
 def test_the_launchers_pool_share_is_mirrored():
     source = (
         Path(__file__).resolve().parent.parent / "ragon-rs" / "src" / "compaction.rs"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     match = re.search(r"pub const POOL_SHARE_PERCENT: u64 = (\d+);", source)
     assert match, "POOL_SHARE_PERCENT not found in ragon-rs/src/compaction.rs"
     assert int(match.group(1)) == LAUNCHER_POOL_SHARE_PERCENT
@@ -117,7 +117,7 @@ def test_a_night_run_holds_every_task_to_its_share(setup, fake_host, monkeypatch
     assert len(execs) == 6  # three tasks, each a first turn and one nudge
     for call in execs:
         assert call[call.index("-c") + 1] == "model_auto_compact_token_limit=70608"
-    report = next((setup["night"] / "reports").glob("*.md")).read_text()
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert "Up to 2 task(s) at once" in report and "compacts at 70608 tokens" in report
 
 
@@ -171,7 +171,7 @@ def test_compact_at_zero_passes_no_limit_and_says_so(setup, fake_host, monkeypat
     assert execs and not any(
         arg.startswith("model_auto_compact_token_limit") for call in execs for arg in call
     )
-    report = next((setup["night"] / "reports").glob("*.md")).read_text()
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert "not held to the pool" in report
 
 
@@ -186,7 +186,7 @@ def test_the_ledger_default_is_the_launchers(tmp_path, monkeypatch):
 
     source = (
         Path(__file__).resolve().parent.parent / "ragon-rs" / "src" / "compaction.rs"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     match = re.search(r"pub const LEDGER_DEFAULT: bool = (true|false);", source)
     assert match, "LEDGER_DEFAULT not found in ragon-rs/src/compaction.rs"
     assert (match.group(1) == "true") == cfg_mod.DEFAULT_RAGON_COMPACTION_LEDGER
@@ -203,7 +203,7 @@ def test_the_ledger_setting_survives_a_save(tmp_path, monkeypatch):
     assert DreamferenceConfig(config_file=str(path)).ragon_compaction_ledger is chosen
     # The default is not written, so a round trip does not fossilise it.
     DreamferenceConfig(config_file=str(path), ragon_compaction_ledger=not chosen).save_config()
-    assert "ragon_compaction_ledger" not in path.read_text()
+    assert "ragon_compaction_ledger" not in path.read_text(encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_RAGON_COMPACTION_LEDGER", "on" if chosen else "off")
     assert DreamferenceConfig(config_file=str(path)).ragon_compaction_ledger is chosen
 

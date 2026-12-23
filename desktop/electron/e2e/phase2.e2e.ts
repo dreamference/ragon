@@ -340,7 +340,7 @@ test("6 review pane: scopes, stage by hunk, comments, split view, a generated me
 });
 
 test("7 worktrees: a new thread in a worktree with setup, Create branch here, hand-off, actions, the environment editor", async () => {
-  const { page, home, shoot, close } = await open();
+  const { app, page, home, shoot, close } = await open();
   const root = scratchRepo(home);
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
@@ -351,10 +351,12 @@ test("7 worktrees: a new thread in a worktree with setup, Create branch here, ha
   gitIn(root, "commit", "-q", "-m", "Work in progress");
   try {
     await mode(page, "Work");
-    await workIn(page, root);
+    await workIn(app, page, root);
+    // Local or Worktree is the location chip's menu; the worktree's details show once it is chosen.
+    await page.getByRole("button", { name: "Local", exact: true }).click();
+    await page.getByRole("menu", { name: "Work in" }).getByRole("menuitemradio", { name: "Worktree" }).click();
     const options = page.getByLabel("Where the new chat works");
     await expect(options).toBeVisible();
-    await options.getByRole("radio", { name: "Worktree" }).click();
     await options.getByRole("combobox", { name: "Local environment" }).selectOption({ label: "Fetcher" });
     await shoot("7-new-thread-worktree.png");
 
@@ -817,7 +819,7 @@ test("14 notifications and sleep: a finished turn notifies as Settings say, name
     await page.keyboard.press("Escape");
     // A new thread's turn runs and finishes: sleep was held, and a notification names it.
     await mode(page, "Work");
-    await workIn(page, projectFolders(home).website);
+    await workIn(app, page, projectFolders(home).website);
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     await composer.fill("Shrink the hero image.");
     await composer.press("Enter");

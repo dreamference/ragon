@@ -1,0 +1,469 @@
+//! An internet session's WebSocket (PUBLIC_WEB PW-30, PW-31, §8; audit row 74, security round 3):
+//! a `/ws` opened through the sign-in front (`public_signin::router` over `public::public_inner`
+//! with `public_front::SessionAuth`, as the startup wiring serves it) is held to its session. It
+//! closes when the session ends here (sign-out, an ended session in the list, the admin's end),
+//! when a periodic check finds it barred (`deny`), ended at the primary or unconfirmed, and when
+//! either lifetime passes, idle or not; a message after the end is never dispatched; a turn the tab
+//! started is interrupted when the session ends; an account holds five sockets (the sixth closes
+//! the oldest) and a message is at most 1 MiB. Stand-ins only: an accounts seam in memory, an
+//! app-server on a Unix socket; no network, no certificate.
+
+use std::net::IpAddr;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::Request;
+use axum::http::header;
+use futures::SinkExt;
+use futures::StreamExt;
+use futures::future::BoxFuture;
+use ragon_web_server::auth;
+use ragon_web_server::public;
+use ragon_web_server::public_front::SessionAuth;
+use ragon_web_server::public_session;
+use ragon_web_server::public_session::NewSession;
+use ragon_web_server::public_session::Tokens;
+use ragon_web_server::public_signin;
+use ragon_web_server::public_signin::Accounts;
+use ragon_web_server::public_signin::Grant;
+use ragon_web_server::public_signin::PasswordChange;
+use ragon_web_server::public_signin::Service;
+use ragon_web_server::public_signin::Standing;
+use ragon_web_server::public_signin::Upstream;
+use ragon_web_server::server::Config;
+use ragon_web_server::server::Server;
+use serde_json::Value;
+use serde_json::json;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tower::ServiceExt;
+
+const NAME: &str = "node.example.org";
+/// The id of the stand-in app-server's `thread/start` that starts a turn.
+const TURN_OPENER: u64 = 70;
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What the primary says, switched by the tests.
+#[derive(Default)]
+struct Primary {
+    barred: bool,
+    ended: bool,
+    down: bool,
+}
+
+struct Stand(Mutex<Primary>);
+
+impl Stand {
+    fn set(&self, f: impl FnOnce(&mut Primary)) {
+        f(&mut self.0.lock().unwrap());
+    }
+}
+
+impl Accounts for Stand {
+    fn standing(&self, _account: &str) -> Option<Standing> {
+        Some(Standing { barred: self.0.lock().unwrap().barred, epoch: 0 })
+    }
+    fn grant<'a>(&'a self, _addr: IpAddr, _account: &'a str, _password: &'a str) -> BoxFuture<'a, Grant> {
+        Box::pin(async { Grant::Denied })
+    }
+    fn dummy_grant<'a>(&'a self, _password: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+    fn change_password<'a>(&'a self, _addr: IpAddr, _account: &'a str, _old: &'a str, _new: &'a str) -> BoxFuture<'a, PasswordChange> {
+        Box::pin(async { PasswordChange { changed: false, leftover: None } })
+    }
+    fn revoke<'a>(&'a self, _tokens: Tokens) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+    fn check<'a>(&'a self, _tokens: &'a Tokens) -> BoxFuture<'a, Upstream> {
+        Box::pin(async move {
+            let p = self.0.lock().unwrap();
+            if p.down {
+                Upstream::Unknown
+            } else if p.ended {
+                Upstream::Ended
+            } else {
+                Upstream::Alive
+            }
+        })
+    }
+}
+
+struct Env {
+    _dir: Scratch,
+    svc: Arc<Service>,
+    primary: Arc<Stand>,
+    clock: Arc<AtomicU64>,
+    app: Router,
+    port: u16,
+    received: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    next: AtomicU64,
+}
+
+/// The front over a real `Server`, served on a loopback port; `check_ms`: how often an idle socket
+/// is checked (production: `UPSTREAM_CHECK_SECS`).
+async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env {
+    let dir = std::env::temp_dir().join(format!("pw-ws-{tag}-{}", auth::random_hex(16)));
+    std::fs::create_dir(&dir).unwrap();
+    let dir = Scratch(dir);
+    let config = Config {
+        public_names: vec![NAME.to_string()],
+        lan_names: vec!["192.168.1.2".to_string()],
+        ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
+    };
+    let server = Server::new(config).unwrap();
+    // A stand-in app-server: every frame it gets goes to the test. A `thread/start` with id
+    // [`TURN_OPENER`] starts a turn at once (`turn/started`, thread `th-70`, turn `turn-70`), and a
+    // `turn/interrupt` is answered.
+    let socket = server.config.socket.clone();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = ragon_web_server::app_server::TestListener::bind(&socket).unwrap();
+    let (frames, received) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        while let Ok(stream) = listener.accept().await {
+            let frames = frames.clone();
+            tokio::spawn(async move {
+                let (mut to_tab, mut from_tab) = tokio_tungstenite::accept_async(stream).await.unwrap().split();
+                while let Some(Ok(Message::Text(text))) = from_tab.next().await {
+                    let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                    let reply = match frame["method"].as_str() {
+                        Some("thread/start") if frame["id"] == TURN_OPENER => Some(json!({
+                            "method": "turn/started",
+                            "params": { "threadId": format!("th-{TURN_OPENER}"), "turn": { "id": format!("turn-{TURN_OPENER}") } },
+                        })),
+                        Some("turn/interrupt") => Some(json!({ "id": frame["id"], "result": {} })),
+                        _ => None,
+                    };
+                    let _ = frames.send(frame);
+                    if let Some(reply) = reply {
+                        let _ = to_tab.send(Message::Text(reply.to_string().into())).await;
+                    }
+                }
+            });
+        }
+    });
+    let primary = Arc::new(Stand(Mutex::new(Primary::default())));
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let svc = {
+        let clock = clock.clone();
+        Service::new(
+            primary.clone(),
+            ragon_web_server::public_limits::Config::default(),
+            sessions,
+            public_signin::Config::default(),
+            Arc::new(move || clock.load(Ordering::SeqCst)),
+            Arc::new(public_signin::SystemTiming::new()),
+        )
+        .unwrap()
+    };
+    svc.set_socket_check_ms(check_ms);
+    let app = public_signin::router(svc.clone(), public::public_inner(server.clone(), Arc::new(SessionAuth::new(svc.clone()))));
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let served = app.clone();
+    tokio::spawn(async move { axum::serve(tcp, served.into_make_service_with_connect_info::<SocketAddr>()).await });
+    Env { _dir: dir, svc, primary, clock, app, port, received, next: AtomicU64::new(0) }
+}
+
+impl Env {
+    /// A session of `account` made as a sign-in makes it: (cookie id, handle, CSRF value).
+    fn session(&self, account: &str) -> (String, String, String) {
+        let n = self.next.fetch_add(1, Ordering::SeqCst);
+        let new = NewSession {
+            account: account.to_string(),
+            role: "admin".to_string(),
+            tokens: Tokens { access: format!("access-{n}"), refresh: format!("refresh-{n}") },
+            epoch: 0,
+            must_change: false,
+        };
+        let (id, view) = self.svc.sessions().create(new, self.clock.load(Ordering::SeqCst)).unwrap();
+        (id, view.handle, view.csrf)
+    }
+
+    fn advance(&self, secs: u64) {
+        self.clock.fetch_add(secs, Ordering::SeqCst);
+    }
+
+    /// An HTTP request of the session through the same front.
+    async fn http(&self, method: &str, path: &str, id: &str, csrf: &str) -> u16 {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, NAME)
+            .header(header::ORIGIN, format!("https://{NAME}"))
+            .header(header::COOKIE, format!("{}={id}", public_signin::SESSION_COOKIE))
+            .header(public_signin::CSRF_HEADER, csrf)
+            .body(Body::empty())
+            .unwrap();
+        self.app.clone().oneshot(req).await.unwrap().status().as_u16()
+    }
+
+    /// A browser tab on `/ws` of the session, its CSRF value in the header.
+    async fn tab(&self, id: &str, csrf: &str) -> Result<Tab, String> {
+        let mut request = format!("ws://127.0.0.1:{}/ws", self.port).into_client_request().unwrap();
+        let headers = request.headers_mut();
+        headers.insert(header::HOST, NAME.parse().unwrap());
+        headers.insert(header::ORIGIN, format!("https://{NAME}").parse().unwrap());
+        headers.insert(header::COOKIE, format!("{}={id}", public_signin::SESSION_COOKIE).parse().unwrap());
+        headers.insert(public_signin::CSRF_HEADER, csrf.parse().unwrap());
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let (socket, _) = tokio_tungstenite::client_async(request, tcp).await.map_err(|err| err.to_string())?;
+        Ok(Tab { socket, calls: 0 })
+    }
+}
+
+struct Tab {
+    socket: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    calls: u64,
+}
+
+impl Tab {
+    /// Sends one call and waits for its answer; None when the socket closed first.
+    async fn call(&mut self, message: Value) -> Option<Value> {
+        self.calls += 1;
+        let id = self.calls;
+        self.socket.send(Message::Text(json!({ "call": id, "message": message }).to_string().into())).await.ok()?;
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(10), self.socket.next()).await.expect("an answer or a close within 10 s");
+            match frame {
+                Some(Ok(Message::Text(text))) => {
+                    let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                    if value.get("answer") == Some(&json!(id)) {
+                        return Some(value);
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+
+    /// Whether the tab answers a harmless call (the air-gap level).
+    async fn answers(&mut self) -> bool {
+        self.call(json!({ "type": "work/airgapped" })).await.is_some_and(|v| v.get("error").is_none())
+    }
+
+    /// Whether the server closes the socket within `secs`, the tab sending nothing; the close
+    /// frame names the policy when one comes.
+    async fn closed_within(&mut self, secs: u64) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+        loop {
+            match tokio::time::timeout_at(deadline, self.socket.next()).await {
+                Err(_) => return false,
+                Ok(Some(Ok(Message::Close(frame)))) => {
+                    if let Some(frame) = frame {
+                        assert_eq!(u16::from(frame.code), 1008, "{frame:?}");
+                    }
+                    return true;
+                }
+                Ok(Some(Err(_)) | None) => return true,
+                Ok(Some(Ok(_))) => {}
+            }
+        }
+    }
+}
+
+fn short_lived() -> public_session::Config {
+    public_session::Config { idle_secs: 100, absolute_secs: 150, ..public_session::Config::default() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deny_an_end_at_the_primary_or_an_unanswering_primary_closes_an_idle_socket() {
+    // Round 2's blocking finding: the check ran only at the upgrade. An idle socket is now checked
+    // every `UPSTREAM_CHECK_SECS` (here 100 ms) and closes on the first failure.
+    let env = env("causes", public_session::Config::default(), 100).await;
+    for cause in ["deny", "ended at the primary", "primary down"] {
+        let (id, _, csrf) = env.session("ann");
+        let mut tab = env.tab(&id, &csrf).await.unwrap();
+        assert!(tab.answers().await, "{cause}: the tab works before");
+        assert!(!tab.closed_within(1).await, "{cause}: a live session's socket stays open");
+        env.primary.set(|p| match cause {
+            "deny" => p.barred = true,
+            "ended at the primary" => p.ended = true,
+            _ => p.down = true,
+        });
+        assert!(tab.closed_within(3).await, "{cause}: the socket was not closed");
+        env.primary.set(|p| *p = Primary::default());
+    }
+    // Every socket's place is given back.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while env.svc.open_sockets() != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the open-socket table empties");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_an_ended_list_entry_and_the_admins_end_close_the_sockets_at_once() {
+    // The periodic check is an hour away: only the end itself can close these sockets.
+    let env = env("ends", public_session::Config::default(), 3_600_000).await;
+    let (a, _, a_csrf) = env.session("ann");
+    let (b, b_handle, b_csrf) = env.session("ann");
+    let mut tab_a = env.tab(&a, &a_csrf).await.unwrap();
+    let mut tab_b = env.tab(&b, &b_csrf).await.unwrap();
+    assert!(tab_a.answers().await && tab_b.answers().await);
+    // Session A ends session B from the list (PW-31, Settings).
+    assert_eq!(env.http("DELETE", &format!("/auth/sessions/{b_handle}"), &a, &a_csrf).await, 200);
+    assert!(tab_b.closed_within(2).await, "the ended session's socket stayed open");
+    assert!(tab_a.answers().await, "the other session's socket is untouched");
+    // Sign-out.
+    assert_eq!(env.http("POST", "/auth/logout", &a, &a_csrf).await, 200);
+    assert!(tab_a.closed_within(2).await, "the signed-out session's socket stayed open");
+    // The admin's end of every session of the account (`deny`, a reset in the node's process).
+    let (c, _, c_csrf) = env.session("ann");
+    let mut tab_c = env.tab(&c, &c_csrf).await.unwrap();
+    assert!(tab_c.answers().await);
+    assert_eq!(env.svc.end_account("ann").await, 1);
+    assert!(tab_c.closed_within(2).await, "the admin's end left the socket open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_socket_keeps_its_session_past_neither_lifetime() {
+    let env = env("lifetimes", short_lived(), 100).await;
+    // Idle: a socket alone is not activity; past the idle timeout it closes.
+    let (id, _, csrf) = env.session("ann");
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    assert!(tab.answers().await);
+    env.advance(99);
+    assert!(!tab.closed_within(1).await, "closed before the idle timeout");
+    env.advance(1);
+    assert!(tab.closed_within(3).await, "the socket outlived the idle timeout");
+    // Absolute: kept busy by requests, the session still ends at 150 s, and its socket with it.
+    let (id, _, csrf) = env.session("ann");
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    env.advance(60);
+    assert_eq!(env.http("GET", "/auth/csrf", &id, &csrf).await, 200);
+    env.advance(60);
+    assert_eq!(env.http("GET", "/auth/csrf", &id, &csrf).await, 200);
+    assert!(tab.answers().await, "alive at 120 s with requests");
+    env.advance(30);
+    assert!(tab.closed_within(3).await, "the socket outlived the absolute lifetime");
+    assert_eq!(env.http("GET", "/auth/csrf", &id, &csrf).await, 401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_after_a_deny_is_never_dispatched() {
+    // The idle check is an hour away: the check before each message is what stops this one.
+    let mut env = env("dispatch", public_session::Config::default(), 3_600_000).await;
+    let (id, _, csrf) = env.session("ann");
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    assert!(tab.call(json!({ "type": "work/start" })).await.unwrap().get("error").is_none());
+    let start = |n: u64| json!({ "type": "work/send", "message": { "id": n, "method": "thread/start", "params": { "cwd": "/work/repo" } } });
+    tab.call(start(7)).await.expect("answered while signed in");
+    let frame = tokio::time::timeout(Duration::from_secs(10), env.received.recv()).await.unwrap().unwrap();
+    assert_eq!(frame["id"], 7, "{frame}");
+    env.primary.set(|p| p.barred = true);
+    assert!(tab.call(start(8)).await.is_none(), "the denied session's message was answered");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(env.received.try_recv().is_err(), "the denied session's message reached the app-server");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_holds_five_sockets_and_the_sixth_closes_the_oldest() {
+    let env = env("five", public_session::Config::default(), 3_600_000).await;
+    let mut tabs = Vec::new();
+    for _ in 0..6 {
+        let (id, _, csrf) = env.session("ann");
+        let mut tab = env.tab(&id, &csrf).await.unwrap();
+        assert!(tab.answers().await);
+        tabs.push(tab);
+    }
+    assert!(tabs[0].closed_within(2).await, "the oldest socket stayed open past five");
+    for (i, tab) in tabs.iter_mut().enumerate().skip(1) {
+        assert!(tab.answers().await, "socket {i} was closed");
+    }
+    assert_eq!(env.svc.open_sockets(), 5);
+    // Another account's sockets are counted apart.
+    let (id, _, csrf) = env.session("bob");
+    let mut other = env.tab(&id, &csrf).await.unwrap();
+    assert!(other.answers().await);
+    assert!(tabs[1].answers().await, "another account's socket closed one of ann's");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_over_one_mebibyte_closes_the_socket() {
+    let env = env("size", public_session::Config::default(), 3_600_000).await;
+    let (id, _, csrf) = env.session("ann");
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    // Just under the limit: answered.
+    let pad = "x".repeat((1 << 20) - 200);
+    assert!(tab.call(json!({ "type": "work/airgapped", "pad": pad })).await.is_some(), "a message under 1 MiB was refused");
+    // Over it: the socket closes, nothing answered.
+    let pad = "x".repeat((1 << 20) + 1);
+    assert!(tab.call(json!({ "type": "work/airgapped", "pad": pad })).await.is_none(), "a message over 1 MiB was taken");
+}
+
+/// Opens the tab's app-server connection and a thread whose turn the stand-in starts at once
+/// (thread `th-70`, turn `turn-70`); returns when the tab has heard the turn start.
+async fn start_turn(env: &mut Env, tab: &mut Tab) {
+    assert!(tab.call(json!({ "type": "work/start" })).await.unwrap().get("error").is_none());
+    let opener = json!({ "type": "work/send", "message": { "id": TURN_OPENER, "method": "thread/start", "params": { "cwd": "/work/repo" } } });
+    tab.call(opener).await.expect("answered while signed in");
+    let frame = tokio::time::timeout(Duration::from_secs(10), env.received.recv()).await.unwrap().unwrap();
+    assert_eq!(frame["id"], TURN_OPENER, "{frame}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_the_tab_started_is_interrupted_when_the_session_ends() {
+    // The app-server keeps a turn running when a connection closes: closing the socket alone would
+    // leave a denied session's turn at work. The tab interrupts what it heard start.
+    let mut env = env("interrupt", public_session::Config::default(), 100).await;
+    let (id, _, csrf) = env.session("ann");
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    start_turn(&mut env, &mut tab).await;
+    env.primary.set(|p| p.barred = true);
+    assert!(tab.closed_within(3).await, "the denied session's socket stayed open");
+    let frame = tokio::time::timeout(Duration::from_secs(5), env.received.recv())
+        .await
+        .expect("the running turn was not interrupted")
+        .unwrap();
+    assert_eq!(frame["method"], "turn/interrupt", "{frame}");
+    assert_eq!(frame["params"]["threadId"], format!("th-{TURN_OPENER}"), "{frame}");
+    assert_eq!(frame["params"]["turnId"], format!("turn-{TURN_OPENER}"), "{frame}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_closed_while_its_session_lives_leaves_the_turn_running() {
+    // The account's sixth socket and a primary that cannot be asked close a socket, but the
+    // session is not gone: its turns go on (the page opens a socket again and follows them).
+    for cause in ["sixth socket", "primary down"] {
+        let mut env = env("live", public_session::Config::default(), 100).await;
+        let (id, _, csrf) = env.session("ann");
+        let mut tab = env.tab(&id, &csrf).await.unwrap();
+        start_turn(&mut env, &mut tab).await;
+        let mut others = Vec::new();
+        if cause == "sixth socket" {
+            for _ in 0..5 {
+                let (id, _, csrf) = env.session("ann");
+                let mut other = env.tab(&id, &csrf).await.unwrap();
+                assert!(other.answers().await, "{cause}: a newer socket does not answer");
+                others.push(other);
+            }
+        } else {
+            env.primary.set(|p| p.down = true);
+        }
+        assert!(tab.closed_within(3).await, "{cause}: the socket stayed open");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        while let Ok(frame) = env.received.try_recv() {
+            assert_ne!(frame["method"], "turn/interrupt", "{cause}: the live session's turn was interrupted: {frame}");
+        }
+        assert!(env.svc.sessions().has(&public_session::key_of(&id)), "{cause}: the session was ended");
+    }
+}

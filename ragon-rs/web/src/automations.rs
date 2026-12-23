@@ -104,7 +104,7 @@ impl Caller {
                     Err(api_error(403, "watch devices cannot modify automations"))
                 }
             }
-            CallerKind::BridgeBinding { .. } => check_bridge_binding_operation(method, path, body),
+            CallerKind::BridgeBinding { .. } => check_bridge_route_operation(method, path, body),
         }
     }
 
@@ -119,7 +119,7 @@ impl Caller {
             CallerKind::WatchDevice { .. } => {
                 Err(api_error(403, "watch devices cannot modify automations"))
             }
-            CallerKind::BridgeBinding { .. } => check_bridge_binding_operation(method, path, body),
+            CallerKind::BridgeBinding { .. } => check_bridge_dispatch_operation(method, path, body),
         }
     }
 
@@ -327,6 +327,11 @@ impl Routes {
     /// Installs a plain test/local handler; the first installation wins and later ones return `false`.
     pub fn install(&self, handler: Arc<Handler>) -> bool {
         self.installed.set(Installed::Plain(handler)).is_ok()
+    }
+
+    /// Whether this server answers automations itself; without a handler every call is a 503.
+    pub fn installed(&self) -> bool {
+        self.installed.get().is_some()
     }
 
     fn install_scheduler(&self, scheduler: SchedulerRoutes) -> bool {
@@ -1162,13 +1167,13 @@ fn classify_owner_dispatch_route<'a>(
     }
 }
 
-fn check_bridge_binding_operation(
+fn check_bridge_route_operation(
     method: &str,
     path: &str,
     body: &[u8],
 ) -> Result<(), ApiResponse> {
     if path == "/api/automations" {
-        return if method == "GET" {
+        return if matches!(method, "GET" | "POST") {
             Ok(())
         } else {
             Err(api_error(403, "operation not permitted for phone bridge binding"))
@@ -1183,13 +1188,42 @@ fn check_bridge_binding_operation(
     }
     match (method, parts.as_slice()) {
         ("GET", ["index" | "reports"]) => Ok(()),
+        ("PATCH" | "DELETE", [id]) if valid_automation_id(id) => Ok(()),
         ("POST", [id, "run"]) if valid_automation_id(id) => Ok(()),
         ("POST", ["owners", seg, "entries", id, "run"])
             if valid_owner_segment(seg) && valid_automation_id(id) =>
         {
             Ok(())
         }
+        ("PATCH", ["owners", seg, "entries", id])
+            if valid_owner_segment(seg) && valid_automation_id(id) =>
+        {
+            validate_bridge_patch_body(body)
+        }
+        _ => Err(api_error(403, "operation not permitted for phone bridge binding")),
+    }
+}
+
+fn check_bridge_dispatch_operation(
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<(), ApiResponse> {
+    let Some(rest) = path.strip_prefix("/api/automations/") else {
+        return Err(api_error(403, "operation not permitted for phone bridge binding"));
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return Err(api_error(403, "operation not permitted for phone bridge binding"));
+    }
+    match (method, parts.as_slice()) {
+        ("POST", [id, "run"]) if valid_automation_id(id) => Ok(()),
         ("PATCH", [id]) if valid_automation_id(id) => validate_bridge_patch_body(body),
+        ("POST", ["owners", seg, "entries", id, "run"])
+            if valid_owner_segment(seg) && valid_automation_id(id) =>
+        {
+            Ok(())
+        }
         ("PATCH", ["owners", seg, "entries", id])
             if valid_owner_segment(seg) && valid_automation_id(id) =>
         {
@@ -1245,7 +1279,7 @@ pub(crate) fn valid_owner_segment(segment: &str) -> bool {
             let Ok(hex_str) = std::str::from_utf8(hex) else {
                 return false;
             };
-            let Ok(decoded) = u8::from_str_radix(hex_str, 16) else {
+            let Some(decoded) = crate::ascii_hex_u64(hex_str).and_then(|value| u8::try_from(value).ok()) else {
                 return false;
             };
             if matches!(decoded, b'/' | b'\\' | b'%') || decoded < 0x20 || decoded == 0x7f {
@@ -1272,19 +1306,51 @@ enum OwnerSendError {
     Indeterminate,
 }
 
+/// The first of the vetted addresses that accepts a connection, tried in order.
+fn connect_first(addrs: &[SocketAddr]) -> Option<TcpStream> {
+    addrs.iter().find_map(|addr| TcpStream::connect_timeout(addr, CONNECT_TIMEOUT).ok())
+}
+
+#[cfg(test)]
+mod connect_first_tests {
+    use super::*;
+
+    #[test]
+    fn a_dead_first_address_falls_through_to_the_live_one() {
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+        let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let tcp = connect_first(&[dead_addr, live_addr]).expect("the second address connects");
+        assert_eq!(tcp.peer_addr().unwrap(), live_addr);
+        assert!(live.accept().is_ok());
+    }
+
+    #[test]
+    fn no_live_address_is_offline() {
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+        assert!(connect_first(&[dead_addr]).is_none());
+        assert!(connect_first(&[]).is_none());
+    }
+}
+
 fn send_owner_once(
     pairing: &VerifiedPairing,
     method: &str,
     path: &str,
     payload: &[u8],
 ) -> Result<RawOwnerReply, OwnerSendError> {
-    let addr = resolve_allowed_endpoint_addr(&pairing.endpoint)?;
-    if !pairing.endpoint.https && !is_loopback_ip(addr.ip()) {
+    let addrs = resolve_allowed_endpoint_addrs(&pairing.endpoint)?;
+    if !pairing.endpoint.https && !addrs.iter().all(|addr| is_loopback_ip(addr.ip())) {
         return Err(OwnerSendError::DestinationAuth);
     }
 
-    let mut tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .map_err(|_| OwnerSendError::Offline)?;
+    // `localhost` may resolve to `::1` first while the owner listens on `127.0.0.1` only (macOS lists
+    // `::1` first), so every vetted address is tried in order and the first that connects is used.
+    let mut tcp = connect_first(&addrs).ok_or(OwnerSendError::Offline)?;
     let peer = tcp.peer_addr().map_err(|_| OwnerSendError::DestinationAuth)?;
     if !is_allowed_node_ip(peer.ip()) || (!pairing.endpoint.https && !is_loopback_ip(peer.ip())) {
         return Err(OwnerSendError::DestinationAuth);
@@ -1468,7 +1534,7 @@ fn decode_chunked_strict(mut input: &[u8]) -> Result<Vec<u8>, String> {
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid chunk size".into());
         }
-        let size = usize::from_str_radix(hex, 16).map_err(|_| "invalid chunk size")?;
+        let size = crate::ascii_hex_u64(hex).and_then(|size| usize::try_from(size).ok()).ok_or(()).map_err(|_| "invalid chunk size")?;
         input = &input[line_end + 2..];
         if size == 0 {
             loop {
@@ -1575,8 +1641,7 @@ fn parse_owner_url(raw: &str) -> Result<OwnerEndpoint, String> {
         let port = if suffix.is_empty() {
             default_port
         } else if let Some(p) = suffix.strip_prefix(':') {
-            p.parse::<u16>()
-                .ok()
+            crate::ascii_uint::<u16>(p)
                 .filter(|&p| p > 0)
                 .ok_or("invalid port in owner URL")?
         } else {
@@ -1587,9 +1652,7 @@ fn parse_owner_url(raw: &str) -> Result<OwnerEndpoint, String> {
         if h.is_empty() || h.contains(':') {
             return Err("invalid host in owner URL".into());
         }
-        let port = p
-            .parse::<u16>()
-            .ok()
+        let port = crate::ascii_uint::<u16>(p)
             .filter(|&p| p > 0)
             .ok_or("invalid port in owner URL")?;
         (h.to_string(), port, format!("{h}:{port}"))
@@ -1618,7 +1681,7 @@ fn parse_pinned_roots(pem: &[u8]) -> Result<rustls::RootCertStore, String> {
     Ok(roots)
 }
 
-fn resolve_allowed_endpoint_addr(endpoint: &OwnerEndpoint) -> Result<SocketAddr, OwnerSendError> {
+fn resolve_allowed_endpoint_addrs(endpoint: &OwnerEndpoint) -> Result<Vec<SocketAddr>, OwnerSendError> {
     let clean_host = endpoint
         .host
         .trim_start_matches('[')
@@ -1636,10 +1699,10 @@ fn resolve_allowed_endpoint_addr(endpoint: &OwnerEndpoint) -> Result<SocketAddr,
     if !endpoint.https && !addrs.iter().all(|a| is_loopback_ip(a.ip())) {
         return Err(OwnerSendError::DestinationAuth);
     }
-    Ok(addrs[0])
+    Ok(addrs)
 }
 
-fn is_allowed_node_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_allowed_node_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();
@@ -1755,5 +1818,190 @@ fn api_error(status: u16, message: impl Into<String>) -> ApiResponse {
     ApiResponse {
         status,
         body: json!({ "error": message.into() }),
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn owner_text_refuses_a_sign_and_a_non_ascii_digit() {
+        assert!(valid_owner_segment("a%41"));
+        assert!(!valid_owner_segment("a%+1"));
+        assert!(!valid_owner_segment("a%\u{661}1"));
+        assert_eq!(decode_chunked_strict(b"1\r\nx\r\n0\r\n\r\n").unwrap(), b"x");
+        assert!(decode_chunked_strict(b"+1\r\nx\r\n0\r\n\r\n").is_err());
+        assert!(decode_chunked_strict("\u{661}\r\nx\r\n0\r\n\r\n".as_bytes()).is_err());
+        assert!(parse_owner_url("https://example.org:443").is_ok());
+        assert!(parse_owner_url("https://example.org:+443").is_err());
+        assert!(parse_owner_url("https://example.org:\u{664}43").is_err());
+        assert!(parse_owner_url("https://[::1]:+443").is_err());
+    }
+}
+
+#[cfg(test)]
+mod owner_wire_tests {
+    use super::*;
+
+    fn reply(head: &str, body: &[u8]) -> Vec<u8> {
+        let mut raw = format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n").into_bytes();
+        raw.extend_from_slice(body);
+        raw
+    }
+
+    #[test]
+    fn a_reply_is_read_only_with_one_explicit_framing() {
+        let ok = parse_strict_http_response(&reply("Content-Length: 2", b"hi")).unwrap();
+        assert_eq!((ok.status, ok.body.as_slice(), ok.node_id.is_none()), (200, &b"hi"[..], true));
+        let chunked = parse_strict_http_response(&reply("Transfer-Encoding: chunked", b"2\r\nhi\r\n0\r\n\r\n")).unwrap();
+        assert_eq!(chunked.body, b"hi");
+        for (head, body) in [
+            ("Content-Length: 3", &b"hi"[..]),
+            ("Content-Length: 2\r\nContent-Length: 2", b"hi"),
+            ("Content-Length: +2", b"hi"),
+            ("Content-Length: 2\r\nTransfer-Encoding: chunked", b"hi"),
+            ("Transfer-Encoding: chunked\r\nContent-Length: 2", b"hi"),
+            ("Transfer-Encoding: gzip", b"hi"),
+            ("X-Other: 1", b"hi"),
+            ("Content-Length: 2\r\n folded", b"hi"),
+            ("Content-Length: 2\r\nno colon", b"hi"),
+            ("Bad Name: 1\r\nContent-Length: 2", b"hi"),
+        ] {
+            assert!(parse_strict_http_response(&reply(head, body)).is_err(), "{head}");
+        }
+        assert!(parse_strict_http_response(b"HTTP/2 200 OK\r\nContent-Length: 0\r\n\r\n").is_err());
+        assert!(parse_strict_http_response(b"HTTP/1.1 20 OK\r\nContent-Length: 0\r\n\r\n").is_err());
+        assert!(parse_strict_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n").is_err());
+        assert_eq!(parse_strict_http_response(b"HTTP/1.0 404 Nope\r\nContent-Length: 0\r\n\r\n").unwrap().status, 404);
+    }
+
+    #[test]
+    fn the_node_id_header_is_flagged_when_empty_or_repeated() {
+        let one = parse_strict_http_response(&reply(&format!("{NODE_ID_HEADER}: n1\r\nContent-Length: 0"), b"")).unwrap();
+        assert_eq!((one.node_id.as_deref(), one.node_id_conflict), (Some("n1"), false));
+        let twice = parse_strict_http_response(&reply(&format!("{NODE_ID_HEADER}: n1\r\n{NODE_ID_HEADER}: n1\r\nContent-Length: 0"), b"")).unwrap();
+        assert!(twice.node_id_conflict);
+        let empty = parse_strict_http_response(&reply(&format!("{NODE_ID_HEADER}:  \r\nContent-Length: 0"), b"")).unwrap();
+        assert!(empty.node_id_conflict && empty.node_id.is_none());
+    }
+
+    #[test]
+    fn a_chunked_body_keeps_extensions_and_trailers_but_refuses_damage() {
+        assert_eq!(decode_chunked_strict(b"3;ext=1\r\nabc\r\n2\r\nde\r\n0\r\nX-T: v\r\n\r\n").unwrap(), b"abcde");
+        for bad in [
+            &b"3\r\nabc\r\n"[..],
+            b"3\r\nab",
+            b"3\r\nabcXX0\r\n\r\n",
+            b"zz\r\n",
+            b"\r\n0\r\n\r\n",
+            b"0\r\n\r\nextra",
+            b"0\r\nno colon\r\n\r\n",
+            b"0\r\nBad Name: v\r\n\r\n",
+            b"0\r\nX-T: v\x01\r\n\r\n",
+            b"0\r\nX-T: v",
+        ] {
+            assert!(decode_chunked_strict(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn an_owner_url_names_one_host_and_a_port() {
+        let d = parse_owner_url(" https://node.example/ ").unwrap();
+        assert_eq!((d.https, d.host.as_str(), d.port, d.authority.as_str()), (true, "node.example", 3100, "node.example:3100"));
+        let h = parse_owner_url("http://10.0.0.5:8080").unwrap();
+        assert_eq!((h.https, h.port, h.authority.as_str()), (false, 8080, "10.0.0.5:8080"));
+        let v6 = parse_owner_url("http://[fd00::1]").unwrap();
+        assert_eq!((v6.host.as_str(), v6.port, v6.authority.as_str()), ("[fd00::1]", 3100, "[fd00::1]:3100"));
+        assert_eq!(parse_owner_url("https://[fd00::1]:9").unwrap().authority, "[fd00::1]:9");
+        for bad in [
+            "ftp://h", "h:80", "https://", "https://u@h", "https://h/path", "https://h?q", "https://h#f", "https://h :80",
+            "https://h:0", "https://h:65536", "https://h:x", "https://:80", "https://a:b:c", "https://[::1", "https://[]:80",
+            "https://[nope]", "https://[::1]x", "https://[::1]:0",
+        ] {
+            assert!(parse_owner_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pairing_cookie_is_one_device_token() {
+        assert_eq!(parse_device_cookie(" tok123 ").unwrap(), "tok123");
+        assert_eq!(parse_device_cookie(&format!("{}=tok", auth::DEVICE_COOKIE)).unwrap(), "tok");
+        for bad in ["", "  ", "a b", "a;b", "a,b", "ragon_session=x", "other=tok", &format!("{}=", auth::DEVICE_COOKIE), "t\u{0}k", "a\nb"] {
+            assert!(parse_device_cookie(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_private_and_loopback_addresses_are_allowed_nodes() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        for ok in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1"] {
+            assert!(is_allowed_node_ip(ip(ok)), "{ok}");
+        }
+        assert!(is_allowed_node_ip(std::net::Ipv4Addr::new(100, 127, 255, 255).into()), "top of the overlay range");
+        for no in ["8.8.8.8", "100.63.255.255", "100.128.0.1", "172.32.0.1", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(!is_allowed_node_ip(ip(no)), "{no}");
+        }
+        assert!(is_loopback_host("LocalHost") && is_loopback_host("[::1]") && is_loopback_host("127.0.0.2") && is_loopback_host("::ffff:127.0.0.1"));
+        assert!(!is_loopback_host("10.0.0.1") && !is_loopback_host("localhost.example") && !is_loopback_host(""));
+    }
+
+    #[test]
+    fn a_dispatched_view_is_bound_to_its_owner_or_refused() {
+        let view = |auto: Value| json!({ "automation": auto });
+        let mut good = view(json!({ "id": "a-1", "owner": "n1", "sidecar": { "node": "n1" } }));
+        assert!(bind_dispatched_automation_view(&mut good, "n1"));
+        assert_eq!(good["automation"]["foreign"], json!(true));
+        let mut null_node = view(json!({ "id": "a1", "owner": "n1", "sidecar": { "node": null } }));
+        assert!(bind_dispatched_automation_view(&mut null_node, "n1"));
+        for bad in [
+            json!({ "id": "runs", "owner": "n1" }),
+            json!({ "id": "a/b", "owner": "n1" }),
+            json!({ "owner": "n1" }),
+            json!({ "id": "a1", "owner": "n2" }),
+            json!({ "id": "a1" }),
+            json!({ "id": "a1", "owner": "n1", "foreign": true }),
+            json!({ "id": "a1", "owner": "n1", "sidecar": { "node": "n2" } }),
+        ] {
+            let mut v = view(bad.clone());
+            assert!(!bind_dispatched_automation_view(&mut v, "n1"), "{bad}");
+        }
+        assert!(!bind_dispatched_automation_view(&mut json!({ "other": 1 }), "n1"));
+        assert!(!bind_dispatched_automation_view(&mut json!({ "automation": [] }), "n1"));
+    }
+
+    #[test]
+    fn a_phone_bridge_may_only_pause_or_resume() {
+        for ok in [r#"{"status":"PAUSED"}"#, r#"{"status":"ACTIVE"}"#] {
+            assert!(validate_bridge_patch_body(ok.as_bytes()).is_ok(), "{ok}");
+        }
+        for (bad, status) in [
+            (r#"{"status":"DELETED"}"#, 403),
+            (r#"{"status":"PAUSED","name":"x"}"#, 403),
+            (r#"{"status":"paused"}"#, 403),
+            (r#"{}"#, 403),
+            (r#"{"status":1}"#, 403),
+            (r#"[]"#, 400),
+            (r#"nope"#, 400),
+        ] {
+            let err = validate_bridge_patch_body(bad.as_bytes()).unwrap_err();
+            assert_eq!(err.status, status, "{bad}");
+        }
+    }
+
+    #[test]
+    fn automation_ids_and_pairing_files_refuse_path_tricks() {
+        assert!(valid_automation_id("a_B-9") && valid_automation_id(&"x".repeat(128)));
+        for bad in ["", "runs", "reports", "a.b", "a/b", "a b", "é"] {
+            assert!(!valid_automation_id(bad), "{bad}");
+        }
+        assert!(!valid_automation_id(&"x".repeat(129)));
+        assert!(valid_owner_segment("node-1.x_y~z") && valid_owner_segment("a%20b"));
+        for bad in ["", ".", "..", "a/b", "a%2Fb", "a%5Cb", "a%25b", "a%00b", "a%7f", "a%2", "a%zz", "a b"] {
+            assert!(!valid_owner_segment(bad), "{bad}");
+        }
+        assert!(!valid_owner_segment(&"a".repeat(257)));
+        assert_eq!(pairing_file_name("node1").unwrap(), "node1.json");
+        assert!(pairing_file_name("a/b").is_err());
     }
 }
