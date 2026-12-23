@@ -43,5 +43,9 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     assert "The same command has failed three times" in page
     assert all(f"| `{level}` |" in page for level in ("auto", "verdict", "off"))
     assert "`RAGON_ADVISOR_LEVEL` to `off`" in page
+    # A project's own file cannot undo the user's `off`, and a shared name is not guessed at.
+    assert "with_user_advisor(chosen, from_repository, &user)" in launcher
+    assert "can lower the level for that project, but cannot raise it above yours" in page
+    assert "when two of them share the name you set, neither is asked" in page
     assert "your messages in the session" in page and "the output of its commands" in page
     assert "uncommitted changes (`git diff HEAD`" in page
