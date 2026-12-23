@@ -3,7 +3,8 @@
 import asyncio
 import socket
 import ssl
-from collections.abc import AsyncIterator, Awaitable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Final
 
 from dreamference.node.cluster_tls import ClusterTls
@@ -38,13 +39,20 @@ PROBES: Final[tuple[tuple[str, int], ...]] = (
 class NodeLink:
     """A connection that serves one request and is then dropped."""
 
-    def __init__(self, node: ForwardNode, context: ssl.SSLContext | None, stall_s: float) -> None:
+    def __init__(
+        self,
+        node: ForwardNode,
+        context: ssl.SSLContext | None,
+        stall_s: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         """Prepare a connection without opening it.
 
         Args:
             node: The node.
             context: The primary's TLS context; None only for a local node.
             stall_s: How long the upload of the request may stand still.
+            clock: Seconds source that never goes back.
         """
         self._node = node
         self._context = context
@@ -54,8 +62,18 @@ class NodeLink:
         self._headers: dict[str, str] = {}
         # How long a read may wait; None for ever. The caller changes it as the answer goes on.
         self.limit: float | None = None
+        self._clock = clock
+        # Since when the node owes the next piece of the answer, a token or a mark.
+        self._owed = clock()
+        # The client still takes the last piece, so nothing is read and the node owes nothing.
+        self._held = False
         # Whether HTTP itself says where the body ends.
         self.framed = True
+
+    @property
+    def quiet_s(self) -> float:
+        """How long the node has brought nothing while the primary waited for it."""
+        return 0.0 if self._held else self._clock() - self._owed
 
     async def open(self, connect_s: float) -> None:
         """Connect and shake hands.
@@ -132,7 +150,9 @@ class NodeLink:
             self.framed = False
             reader, _ = self._open_streams()
             while piece := await self._guard(reader.read(BUFFER), self.limit):
+                self._held = True
                 yield piece
+                self._owed, self._held = self._clock(), False
             if self._dropped:
                 raise NodeFailedError(LOST)
 
@@ -154,7 +174,9 @@ class NodeLink:
             if not piece:
                 raise NodeFailedError(LOST)
             size -= len(piece)
+            self._held = True
             yield piece
+            self._owed, self._held = self._clock(), False
 
     @staticmethod
     def _number(text: str, base: int) -> int:
