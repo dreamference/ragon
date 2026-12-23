@@ -90,6 +90,12 @@ def verified(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def docker_is_there(monkeypatch):
+    """These tests read the launch line and start nothing, so they pass on a host without Docker."""
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+
+
 def memory_cap(cmd):
     return int(
         next(a for a in cmd if a.startswith("--memory=")).removeprefix("--memory=").rstrip("g")
