@@ -1326,6 +1326,7 @@
   "admin.shell.catalogueText.fields.job": "काम",
   "admin.shell.catalogueText.fields.join": "सामील होण्यास परवानगी द्या",
   "admin.shell.catalogueText.fields.kind": "प्रकार",
+  "admin.shell.catalogueText.fields.localOnly": "फक्त प्राथमिक नोडवर साफसफाई करा",
   "admin.shell.catalogueText.fields.maxChars": "कमाल अक्षरे",
   "admin.shell.catalogueText.fields.mesh": "मेश",
   "admin.shell.catalogueText.fields.model": "मॉडेल",

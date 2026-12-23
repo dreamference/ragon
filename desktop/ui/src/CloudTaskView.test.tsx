@@ -144,4 +144,39 @@ describe("CloudTaskView and cloud NewThreadOptions", () => {
     expect(diffRegion?.textContent).toContain("src/remote.ts");
     expect(diffRegion?.textContent).toContain("+export const place = 'cloud';");
   });
+
+  const RUNNING: bridge.CloudTaskSnapshot = {
+    id: "task_cloud_2", environmentId: "env_b", environmentLabel: "Beta Cloud", branch: "main", prompt: "Fix it", title: "Fix it",
+    status: "in_progress", assistantMessages: [], diff: "", error: null,
+  };
+  const refreshLine = () => host.querySelector('[aria-label="Cloud task refresh"]')?.textContent ?? null;
+
+  it("says that it could not refresh while polls fail, and stops saying it once one works", async () => {
+    vi.useFakeTimers();
+    try {
+      const notice = vi.fn();
+      const poll = vi.spyOn(bridge.cloud, "task").mockRejectedValue(new Error("The primary node could not be reached."));
+      await act(async () => root.render(<CloudTaskView task={RUNNING} onUpdate={vi.fn()} onNewChat={vi.fn()} notice={notice} />));
+      expect(refreshLine()).toContain("Could not refresh this task: The primary node could not be reached.");
+      expect(host.querySelector('[aria-label="Cloud task status"]')?.textContent).toBe("Running");
+      // The polls go on, without a notice for each.
+      poll.mockResolvedValue(RUNNING);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(poll).toHaveBeenCalledTimes(2);
+      expect(refreshLine()).toBeNull();
+      expect(notice).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an answer that comes after the view was left does not bring the task back", async () => {
+    let answer!: (task: bridge.CloudTaskSnapshot) => void;
+    vi.spyOn(bridge.cloud, "task").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const onUpdate = vi.fn();
+    await act(async () => root.render(<CloudTaskView task={RUNNING} onUpdate={onUpdate} onNewChat={vi.fn()} notice={vi.fn()} />));
+    await act(async () => root.render(<p>New chat</p>));
+    await act(async () => answer({ ...RUNNING, status: "completed" }));
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
 });

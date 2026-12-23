@@ -1326,6 +1326,7 @@
   "admin.shell.catalogueText.fields.job": "জব",
   "admin.shell.catalogueText.fields.join": "যুক্ত হওয়ার অনুমতি দিন",
   "admin.shell.catalogueText.fields.kind": "ধরন",
+  "admin.shell.catalogueText.fields.localOnly": "শুধু প্রধান নোডে পরিষ্কার করুন",
   "admin.shell.catalogueText.fields.maxChars": "সর্বোচ্চ অক্ষর",
   "admin.shell.catalogueText.fields.mesh": "মেশ",
   "admin.shell.catalogueText.fields.model": "মডেল",

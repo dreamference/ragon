@@ -889,7 +889,7 @@ def test_e7_spec_reloads_in_flight_and_uses_the_current_account_controls() -> No
     assert (
         'name: "Account"' in spec
         and 'name: "Log out"' in spec
-        and ".avatar-menu .account-line" in spec
+        and ".avatar-menu .account-name" in spec
     )
     # The sign-in is sent and the page navigates in the same script task; nothing is resubmitted.
     helper = spec[spec.index("const signInThenReload") : spec.index("// Reload guard (patch 0042)")]

@@ -15,6 +15,8 @@ import type {
   CloudEnvironment,
   CloudEnvironmentsAnswer,
   CloudTaskRef,
+  CloudTaskRow,
+  CloudTasksAnswer,
   CloudTaskSnapshot,
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
@@ -36,6 +38,9 @@ const NODE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const PROMPT_MAX_BYTES = 64 * 1024;
 const LABEL_MAX_CHARS = 100;
+const TITLE_MAX_CHARS = 200;
+/** How many earlier tasks the location menu offers, newest first. */
+const TASK_ROWS = 20;
 const CLOUD_REPLY_MAX = 16 * 1024 * 1024;
 const LOOPBACK_TIMEOUT_MS = 20_000;
 
@@ -471,6 +476,42 @@ function extractDiff(turn: unknown): string {
   return "";
 }
 
+function parseTaskRow(raw: unknown): CloudTaskRow | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.id !== "string" || !ID_RE.test(row.id) || row.archived === true) return null;
+  const display = (row.task_status_display ?? {}) as Record<string, unknown>;
+  const turn = (display.latest_turn_status_display ?? {}) as Record<string, unknown>;
+  const title = typeof row.title === "string" ? row.title.trim() : "";
+  const label = typeof display.environment_label === "string" ? display.environment_label.trim() : "";
+  return {
+    id: row.id,
+    title: (title || row.id).slice(0, TITLE_MAX_CHARS),
+    environmentLabel: label.slice(0, LABEL_MAX_CHARS),
+    status: normalizeTaskStatus(turn.turn_status),
+  };
+}
+
+/** Lists the user's newest cloud tasks at the primary, so one can be opened again. */
+export async function listCloudTasks(
+  codexHome: string | null,
+  localHome: string,
+  options: CloudClientOptions = {},
+): Promise<CloudTasksAnswer> {
+  if (!remoteSessionsEnabled(codexHome)) return { enabled: false, tasks: [], error: null };
+  try {
+    const { status, data } = await requestCloudJson(codexHome, localHome, "GET", `/wham/tasks/list?limit=${TASK_ROWS}`, null, options);
+    if (status !== 200) {
+      return { enabled: true, tasks: [], error: errorMessage(data, `Cloud tasks unavailable (${status}).`) };
+    }
+    const items = typeof data === "object" && data !== null ? (data as Record<string, unknown>).items : null;
+    const tasks = (Array.isArray(items) ? items : []).map(parseTaskRow).filter((row): row is CloudTaskRow => row !== null);
+    return { enabled: true, tasks, error: null };
+  } catch (error) {
+    return { enabled: true, tasks: [], error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /** Reads the latest status, assistant turns and diff of a submitted cloud task. */
 export async function readCloudTask(
   codexHome: string | null,
@@ -520,7 +561,7 @@ export async function readCloudTask(
     id: task.id,
     environmentId: typeof task.environmentId === "string" ? task.environmentId : "",
     environmentLabel: typeof task.environmentLabel === "string" && task.environmentLabel ? task.environmentLabel : task.environmentId,
-    branch: typeof task.branch === "string" && task.branch ? task.branch : "main",
+    branch: typeof task.branch === "string" ? task.branch : "",
     prompt,
     title: firstTitleLine(prompt),
     status: turnStatus,

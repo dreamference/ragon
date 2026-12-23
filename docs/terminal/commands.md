@@ -54,3 +54,5 @@ Use `ragon worktree on` before starting a new interactive session in a Git repos
 | `ragon audit egress` | Check network activity for a local Windows session. On Linux, see [`ragon-admin audit egress`](../reference/admin.md#ragon-admin-audit-egress). |
 
 On Linux and macOS, `ragon browser clear` clears the local profile for the terminal browser tool. See [Web and browser tools](web-search.md).
+
+`ragon browser status [--json]` shows which browser the next session uses, whether your own browser can be attached and, if not, why, and whether the clean browser is installed. It does not connect to your browser. `--test-attach` makes a real connection, and the browser then asks you to allow it.

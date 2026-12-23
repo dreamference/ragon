@@ -41,6 +41,9 @@ export function CloudTaskView(props: {
 }) {
   const { task, onUpdate, onNewChat, notice } = props;
   const [refreshing, setRefreshing] = useState(false);
+  /** Why the last read failed; null once one worked. What is shown is older than it looks until then. */
+  const [stale, setStale] = useState<string | null>(null);
+  const shown = useRef(true);
   const inFlight = useRef(false);
   const latestRef = useRef(task);
   latestRef.current = task;
@@ -59,8 +62,13 @@ export function CloudTaskView(props: {
           branch: current.branch,
           prompt: current.prompt,
         });
-        if (latestRef.current.id === updated.id) onUpdate(updated);
+        // An answer that comes after the user left the view must not bring the task back.
+        if (!shown.current || latestRef.current.id !== updated.id) return;
+        setStale(null);
+        onUpdate(updated);
       } catch (error) {
+        if (!shown.current) return;
+        setStale(error instanceof Error ? error.message : String(error));
         if (reportError) notice(error);
       } finally {
         inFlight.current = false;
@@ -69,6 +77,13 @@ export function CloudTaskView(props: {
     },
     [notice, onUpdate],
   );
+
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -87,6 +102,7 @@ export function CloudTaskView(props: {
     };
   }, [task.id, task.status, pull]);
 
+  const running = task.status === "pending" || task.status === "in_progress";
   const counts = useMemo(() => diffCounts(task.diff), [task.diff]);
 
   return (
@@ -96,9 +112,11 @@ export function CloudTaskView(props: {
           <span className="chip location cloud" data-environment-id={task.environmentId}>
             <Icon name="globe" size={12} /> Cloud: {task.environmentLabel}
           </span>
-          <span className="chip cloud-branch" aria-label="Cloud branch">
-            <Icon name="gitFork" size={12} /> {task.branch}
-          </span>
+          {task.branch ? (
+            <span className="chip cloud-branch" aria-label="Cloud branch">
+              <Icon name="gitFork" size={12} /> {task.branch}
+            </span>
+          ) : null}
           <span
             className={`chip cloud-status cloud-status-${task.status}`}
             role="status"
@@ -123,6 +141,12 @@ export function CloudTaskView(props: {
         </div>
       </header>
 
+      {stale !== null ? (
+        <div className="notice cloud-stale" role="status" aria-label="Cloud task refresh">
+          Could not refresh this task: {stale} {running ? "It may have moved on since. Trying again…" : "Use Refresh to try again."}
+        </div>
+      ) : null}
+
       <div className="item user cloud-prompt">
         <div className="user-bubble">{task.prompt}</div>
       </div>
@@ -142,9 +166,9 @@ export function CloudTaskView(props: {
               dangerouslySetInnerHTML={{ __html: renderMarkdown(message) }}
             />
           ))
-        ) : task.status === "pending" || task.status === "in_progress" ? (
+        ) : running ? (
           <p className="empty small">
-            Running remotely in {task.environmentLabel} on branch {task.branch}…
+            Running remotely in {task.environmentLabel}{task.branch ? ` on branch ${task.branch}` : ""}…
           </p>
         ) : (
           <p className="empty small">The remote task left no message.</p>
@@ -189,7 +213,7 @@ export function CloudTaskView(props: {
               </span>
             ))}
           </pre>
-        ) : task.status === "pending" || task.status === "in_progress" ? (
+        ) : running ? (
           <p className="empty small">Waiting for remote changes…</p>
         ) : (
           <p className="empty small">No changes.</p>

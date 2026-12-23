@@ -17,6 +17,20 @@ export interface CloudEnvironmentsAnswer {
 
 export type CloudTaskStatus = "pending" | "in_progress" | "completed" | "failed";
 
+/** One of the user's earlier cloud tasks, as the primary's list names it (no branch, no answer yet). */
+export interface CloudTaskRow {
+  id: string;
+  title: string;
+  environmentLabel: string;
+  status: CloudTaskStatus;
+}
+
+export interface CloudTasksAnswer {
+  enabled: boolean;
+  tasks: CloudTaskRow[];
+  error: string | null;
+}
+
 export interface CloudCreateInput {
   environmentId: string;
   environmentLabel: string;
@@ -28,6 +42,7 @@ export interface CloudTaskRef {
   id: string;
   environmentId: string;
   environmentLabel: string;
+  /** Empty when it is not known: a task opened from the primary's list. */
   branch: string;
   prompt: string;
 }
