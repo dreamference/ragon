@@ -543,6 +543,7 @@ fn code(
     let deadline = tokio::time::Instant::now() + enrol_server::CODE_LIFETIME;
     println!("Code: {code}.{pin} (valid for ten minutes, for one client on this LAN).");
     println!("On the client: ragon node remote join --code {code}.{pin}");
+    println!("If the client answers with its usage text, update Ragon there first.");
     std::io::Write::flush(&mut std::io::stdout()).map_err(|error| error.to_string())?;
     enrol_server::serve(
         &runtime,

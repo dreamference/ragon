@@ -53,7 +53,15 @@ HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
 HTTP_FORBIDDEN: Final[int] = 403
 HTTP_NOT_FOUND: Final[int] = 404
+HTTP_UPGRADE: Final[int] = 426
 HTTP_ERROR: Final[int] = 500
+# The first byte of a TLS connection (a handshake record).
+TLS_HANDSHAKE: Final[bytes] = b"\x16"
+OLDER_CLIENT: Final[str] = "older-client"
+OLDER_CLIENT_ANSWER: Final[str] = (
+    "this node needs the full pairing code. Update Ragon on this computer, make a new code on "
+    "the node, then run the command it shows"
+)
 
 
 class RemoteEnrolment:
@@ -227,6 +235,25 @@ class RemoteEnrolment:
         state["outcome"] = f"enrolled:{str(request.get('client') or 'client')[:MAX_LABEL]}"
         return HTTP_OK, answer
 
+    @classmethod
+    def refuse_older_client(
+        cls, code: str, request: dict[str, Any], state: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """Refuses a request that came without TLS, as an older client sends it.
+
+        Args:
+            code: The eight digits.
+            request: The client's JSON.
+            state: `failures` and `outcome`, updated in place; a request that used the code ends it.
+
+        Returns:
+            tuple[int, dict[str, Any]]: The HTTP status and the JSON answer.
+        """
+        cls.respond(code, request, lambda client: {}, state)
+        if state["outcome"] not in (None, "withdrawn"):
+            state["outcome"] = OLDER_CLIENT
+        return HTTP_UPGRADE, {ERROR_KEY: OLDER_CLIENT_ANSWER}
+
     class _ProtectedPairingServer(HTTPServer):
         """Wrap each accepted LAN connection under the pairing window's deadline."""
 
@@ -248,6 +275,9 @@ class RemoteEnrolment:
                 if remaining <= 0:
                     raise ConnectionAbortedError
                 connection.settimeout(min(REQUEST_TIMEOUT_S, remaining))
+                first = connection.recv(1, socket.MSG_PEEK)
+                if first and first != TLS_HANDSHAKE:
+                    return connection, address  # an older client: the handler refuses it
                 return self.context.wrap_socket(connection, server_side=True), address
             except OSError:
                 connection.close()
@@ -275,7 +305,7 @@ class RemoteEnrolment:
             tls: The TLS context for the issued certificate pin.
 
         Returns:
-            str: `enrolled:<client>`, `expired` or `withdrawn` (ten wrong proofs).
+            str: `enrolled:<client>`, `expired`, `withdrawn` (ten wrong proofs) or `older-client`.
         """
         state: dict[str, Any] = {"failures": 0, "outcome": None}
 
@@ -312,11 +342,11 @@ class RemoteEnrolment:
                 if time.monotonic() >= deadline:
                     self._send(HTTP_FORBIDDEN, {ERROR_KEY: "the enrolment code expired"})
                     return
-                self._send(
-                    *cls.respond(
-                        code, request if isinstance(request, dict) else {}, make_bundle, state
-                    )
-                )
+                request = request if isinstance(request, dict) else {}
+                if not isinstance(self.connection, ssl.SSLSocket):
+                    self._send(*cls.refuse_older_client(code, request, state))
+                    return
+                self._send(*cls.respond(code, request, make_bundle, state))
 
         server = cls._ProtectedPairingServer((host, port), Handler, tls, deadline)
         server.timeout = 1

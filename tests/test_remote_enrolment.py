@@ -97,14 +97,6 @@ class _Listener:
 def test_protected_pairing_uses_tls_and_issues_the_served_certificate_pin():
     listener = _Listener(minutes=0.1)
     body = json.dumps(_good()).encode()
-    plain = http.client.HTTPConnection("127.0.0.1", listener.port, timeout=2)
-    try:
-        with pytest.raises((OSError, http.client.RemoteDisconnected)):
-            plain.request("POST", "/ragon/enrol", body=body)
-            plain.getresponse()
-    finally:
-        plain.close()
-
     # The fixture verifies the pin from the generated code before sending the proof.
     client = http.client.HTTPSConnection(
         "127.0.0.1", listener.port, timeout=2, context=listener.client_tls
@@ -120,6 +112,34 @@ def test_protected_pairing_uses_tls_and_issues_the_served_certificate_pin():
         client.close()
     assert listener.finish() == "enrolled:laptop"
     assert listener.minted == ["laptop"]
+
+
+def _post_without_tls(listener, request):
+    client = http.client.HTTPConnection("127.0.0.1", listener.port, timeout=5)
+    try:
+        client.request("POST", "/ragon/enrol", body=json.dumps(request).encode())
+        answer = client.getresponse()
+        return answer.status, json.loads(answer.read())
+    finally:
+        client.close()
+
+
+def test_an_older_client_is_refused_in_plain_words_and_its_code_is_withdrawn():
+    listener = _Listener()
+    refusal = (426, {"error": module.OLDER_CLIENT_ANSWER})
+    assert _post_without_tls(listener, {**_good(), "proof": "0" * 64}) == refusal
+    assert listener.thread.is_alive()  # a wrong proof is one attempt, not the end
+    assert _post_without_tls(listener, _good()) == refusal
+    assert listener.finish() == "older-client"
+    assert listener.minted == []
+
+
+def test_ten_wrong_proofs_without_tls_withdraw_the_code():
+    listener = _Listener()
+    for _ in range(10):
+        assert _post_without_tls(listener, {**_good(), "proof": "0" * 64})[0] == 426
+    assert listener.finish() == "withdrawn"
+    assert listener.minted == []
 
 
 # -- the answer

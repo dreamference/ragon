@@ -3050,6 +3050,7 @@ def _code_ready(monkeypatch, outcome):
         ("enrolled:laptop", 0, "laptop has its bundle"),
         ("withdrawn", 1, "ten wrong attempts"),
         ("expired", 1, "expired"),
+        ("older-client", 1, "Update Ragon on the client"),
         (KeyboardInterrupt(), 1, "withdrawn"),
         (OSError("address in use"), 1, "Could not listen"),
     ],
