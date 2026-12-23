@@ -41,6 +41,7 @@ from dreamference.node.node_settings import (
     NODE_PAIRING_V2,
     ROLE_PRIMARY,
     ROLE_SECONDARY,
+    UNPAIRED,
     NodeSettings,
 )
 from dreamference.node.pairing_completion import TERMINAL_REFUSALS, PairingCompletion
@@ -128,7 +129,7 @@ class SecondaryPairing:
         if installer and not primaries:
             sys.stdout.write(NONE_FOUND + "\n")
             if input(OFFER_FIRST).strip().lower() in ("", "y", "yes"):
-                NodeSettings.write_value("unpaired", None)
+                NodeSettings.write_value(UNPAIRED, None)
                 return FIRST_MACHINE
         host_key = cls._host_key()
         if host_key is None:

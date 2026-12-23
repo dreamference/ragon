@@ -1439,7 +1439,7 @@ def test_add_to_my_cluster_with_no_primary_becomes_the_first_machine(tmp_path, r
     real = f"PYTHONPATH={shlex.quote(str(package))} exec {shlex.quote(sys.executable)} -P -c"
     script = f"""#!/bin/sh
 echo "$*" >> "$HOME/admin.log"
-case "$1 $2" in "node features"|"node request")
+case "$1 $2" in "node features"|"node request"|"node wait")
     {real} 'from dreamference.cli import main; main()' "$@";;
 "node id") mkdir -p "$HOME/.config/dreamference"
     echo 5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11 | tee "$HOME/.config/dreamference/node-id";;
@@ -1460,6 +1460,10 @@ esac"""
     # Python writes the prompt of `input` to standard error.
     shown = result.stdout + result.stderr
     assert WORDS["none_found"] in shown and WORDS["offer_first"] in shown
+    # `node wait` made it an unpaired node, which refuses to serve; the first machine is none.
+    assert "waiting for a primary" not in result.stdout
+    role = tmp_path / ".config/dreamference/node-advertise.json"
+    assert "unpaired" not in json.loads(role.read_text(encoding="utf-8"))
     calls = admin_calls(tmp_path)
     assert calls[calls.index("node request --installer") + 1 :] == [
         "node door --install --yes",
@@ -1469,19 +1473,33 @@ esac"""
     assert result.stdout.rstrip().endswith(WORDS["grow_note"])
 
 
-@pytest.mark.parametrize("waiting", [False, True])
-def test_a_machine_that_was_set_up_before_is_not_asked(tmp_path, release_server, waiting):
+@pytest.mark.parametrize("terminal", [None, "2\n"])
+@pytest.mark.parametrize(
+    "role, waiting",
+    [
+        (None, False),
+        ({"unpaired": True}, True),
+        # The setting stays in the file, and the role chosen later overrides it.
+        ({"unpaired": True, "primary": "0f0e0d0c-1111-4222-8333-444455556666"}, False),
+        ({"unpaired": True, "auth": "primary"}, False),
+    ],
+)
+def test_a_machine_that_was_set_up_before_is_not_asked(
+    tmp_path, release_server, role, waiting, terminal
+):
     """An update keeps what the machine is: a node that waits for its primary goes on waiting."""
     folder = tmp_path / ".config/dreamference"
     folder.mkdir(parents=True)
     (folder / "node-id").write_text("5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11\n", encoding="utf-8")
-    if waiting:
-        (folder / "node-advertise.json").write_text('{\n  "unpaired": true\n}\n', encoding="utf-8")
+    if role:
+        text = json.dumps(role, indent=2) + "\n"
+        (folder / "node-advertise.json").write_text(text, encoding="utf-8")
     result = run_install(
         tmp_path,
         release_server(node_release()),
         gpu="NVIDIA GB10",
         env_extra=DOCKER_USER,
+        terminal_input=terminal,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert WORDS["question"] not in result.stdout and WORDS["grow_note"] not in result.stdout
@@ -1489,6 +1507,8 @@ def test_a_machine_that_was_set_up_before_is_not_asked(tmp_path, release_server,
     assert ("server start" in calls) is not waiting
     assert ("node door --install --yes" in calls) is not waiting
     assert "node request --installer" not in calls
+    assert not (folder / "config.toml").exists(), "an update turns no switch on"
+    assert ("👉 not paired yet: run `ragon-admin node request`" in result.stdout) is waiting
 
 
 @pytest.mark.parametrize(
@@ -2132,6 +2152,11 @@ def test_help_from_the_file_prints_its_header(tmp_path):
         check=False,
     )
     assert result.returncode == 0 and result.stdout.startswith("Installs Ragon from a release")
+    # The whole comment, to its last line: a line without its `#` ended it early.
+    script = INSTALL_SH.read_text(encoding="utf-8")
+    header = script[: script.index("\nset -")].splitlines()[1:]
+    comment = [line.removeprefix("#").removeprefix(" ") for line in header if line.startswith("#")]
+    assert result.stdout.splitlines() == comment
 
 
 def test_the_docker_group_note_names_sg_only_when_the_model_used_it(tmp_path, release_server):
@@ -3723,6 +3748,32 @@ def test_a_node_install_stops_on_short_disk_before_the_model_and_no_model_only_w
     )
     assert warned.returncode == 0, warned.stdout + warned.stderr
     assert "more free disk" in warned.stdout
+
+
+@pytest.mark.parametrize("answers, request_code", [("1\n", "0"), ("2\n", "0"), ("2\n", "4")])
+def test_a_short_disk_stops_only_a_machine_that_downloads_the_model_now(
+    tmp_path, release_server, answers, request_code
+):
+    assets = node_release()
+    assets["fit.sh"] = assets["fit.sh"].replace(b'"disk_short_gb":0', b'"disk_short_gb":7')
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_REQUEST": request_code},
+        terminal_input=answers,
+    )
+    calls = admin_calls(tmp_path)
+    assert "model download" not in calls and "server start" not in calls
+    if answers == "1\n":
+        assert result.returncode == 1 and "free at least 7 GB" in result.stderr
+        assert calls == [] and logged(tmp_path, "sudo.log") == ""
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "node request --installer" in calls
+    # No primary was found, and it is the first machine after all: the install says what is left.
+    left = "👉 no model yet: free at least 7 GB, then run `ragon-admin server start`"
+    assert (left in result.stdout) is (request_code == "4")
 
 
 @pytest.mark.parametrize("tamper", [False, True])

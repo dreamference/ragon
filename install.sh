@@ -72,7 +72,7 @@
 # pairing (`ragon-admin node request`), and the primary sends its model once an admin approves. It turns
 # `node_pairing_v2` on in this machine's config.toml, which the primary needs too. With no terminal it
 # is a first machine, and a machine that Ragon already set up is never asked again.
-
+#
 # --no-advertise keeps the node off the local network (`ragon-admin node enable` offers it later).
 #
 # It downloads the same assets, by the same names and with the same checks, as `ragon update`
@@ -769,6 +769,7 @@ fit_unavailable() {
         fail "cannot install a Ragon node without a usable fit check ($1). Nothing was installed. Use a release with a signed fit.sh, or install the client (--role client)."
     fi
 }
+DISK_SHORT=0   # GB of disk missing for the default model
 fit_check() {
     local FIT_JSON tier chip mem short sentence word
     FIT_JSON="$(sh "$1" --json 2>/dev/null < /dev/null)" || return 1
@@ -789,9 +790,7 @@ fit_check() {
     if [ "$short" -gt 0 ] 2>/dev/null && [ "$MAC_NODE" = 0 ]; then
         step off "⚠️  disk: free $short GB more before the node's model download"
         say "⚠️  The default model needs about $short GB more free disk than this machine has."
-        if [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ]; then
-            fail "free at least $short GB and run this again, or pass --no-model to install the node without the model. Nothing was installed."
-        fi
+        DISK_SHORT="$short"
     fi
 }
 
@@ -1028,12 +1027,18 @@ INSTALL_KIND="first"   # first, or join: a node of a primary that is already the
 NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
 NODE_CONFIG="$HOME/.config/dreamference"
 
+# As NodeSettings.unpaired(): the setting stays in the file after pairing, where a role overrides it.
+waits_for_primary() {
+    local role="$NODE_CONFIG/node-advertise.json"
+    grep -q '"unpaired": *true' "$role" 2>/dev/null && ! grep -Eq '"(auth|primary)": *"' "$role"
+}
+
 # Sets both. A machine with a node id was set up before: it stays what it is, and one still waiting
-# for its primary (`"unpaired": true`) goes on waiting. `node push` and provisioning pair it themselves.
+# for its primary goes on waiting. `node push` and provisioning pair it themselves.
 ask_install_kind() {
     local answer
     if [ -s "$NODE_CONFIG/node-id" ]; then
-        if grep -q '"unpaired": *true' "$NODE_CONFIG/node-advertise.json" 2>/dev/null; then INSTALL_KIND="join"; fi
+        if waits_for_primary; then INSTALL_KIND="join"; fi
         return 0
     fi
     if [ "${RAGON_JOINS_CLUSTER:-0}" = 1 ] || [ "$HOST_SETUP" = 0 ]; then return 0; fi
@@ -1053,6 +1058,10 @@ ask_install_kind() {
     done
 }
 if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then ask_install_kind; fi
+# Only a machine that downloads the model now needs the disk for it now.
+if [ "$DISK_SHORT" -gt 0 ] && [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ] && [ "$INSTALL_KIND" = first ]; then
+    fail "free at least $DISK_SHORT GB and run this again, or pass --no-model to install the node without the model. Nothing was installed."
+fi
 
 # -- root, asked for once --------------------------------------------------------------------
 
@@ -1746,7 +1755,8 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     PAIRED=0
     if [ "$INSTALL_KIND" = join ]; then
         request=1
-        if ! have_terminal; then
+        # An update of a machine that waits changes nothing: no switch, no question, no request.
+        if [ "$NEW_MACHINE" = 0 ] || ! have_terminal; then
             step todo "not paired yet: run \`ragon-admin node request\` here, in a terminal"
         elif ! turn_pairing_on; then
             step todo "not paired yet: set \`node_pairing_v2 = true\` under [features] in $NODE_CONFIG/config.toml, then run \`ragon-admin node request\`"
@@ -1805,6 +1815,9 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     fi
     if [ "$INSTALL_KIND" = join ]; then
         step off "model: none downloaded, the primary sends its own once this machine is paired"
+    elif [ "$MODEL" = 1 ] && [ "$DISK_SHORT" -gt 0 ]; then
+        # "Add to my cluster" found no primary, and this is the first machine after all.
+        step todo "no model yet: free at least $DISK_SHORT GB, then run \`ragon-admin server start\`, which downloads and serves it"
     elif [ "$MODEL" = 1 ]; then
         say ""
         say "⬇️  Downloading the default model (tens of GB; this is the long part) ... log: $LOG"
