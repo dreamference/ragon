@@ -212,6 +212,7 @@
 /.github/workflows/engine-ctest.yml             @dreamference/release @dreamference/engine
 /scripts/engine_host_ctest.sh                   @dreamference/engine @dreamference/release
 /tests/test_engine_ctest_workflow.py            @dreamference/release @dreamference/engine
+/.github/workflows/jetbrains-core.yml           @dreamference/release @dreamference/quality
 /.github/workflows/forge-mac.yml                  @dreamference/release @dreamference/security
 /.github/workflows/forge-container.yml              @dreamference/release @dreamference/security
 /scripts/amd_linux_release_check.sh             @dreamference/release
