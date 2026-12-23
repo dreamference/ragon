@@ -482,13 +482,34 @@ pub(crate) fn direct_windows_hook(command: &str) -> Option<Invocation> {
 /// `[x]` in it, it begins in its own program folder, a hook that names a file relatively fails,
 /// and the call it should refuse runs. PowerShell 7 and cmd begin in the right folder, and a line of
 /// ours starts without a shell.
+///
+/// The hook's own text stays a script of its own: `using`, `param` and `begin` have to come first in
+/// one. `-Command` ends with 1 when the last command of its script failed, and a script block hides
+/// that, so a check follows the text on a line of its own. A script of `begin` and `end` blocks takes
+/// no such line and runs as it is.
 pub(crate) fn windows_hook_line_in(shell: &str, line: &str, folder: &Path) -> Option<String> {
     let program = shell.rsplit(['\\', '/']).next().unwrap_or(shell).to_ascii_lowercase();
     let folder = folder.to_str().filter(|folder| folder.contains(['[', ']', '`']))?;
     if !matches!(program.as_str(), "powershell.exe" | "powershell") || direct_windows_hook(line).is_some() {
         return None;
     }
-    Some(format!("Set-Location -LiteralPath {}; {line}", powershell_literal(folder)))
+    let exit = powershell_literal("\nif (!$?) { exit 1 }");
+    Some(format!(
+        "Set-Location -LiteralPath {}; $ragon = {}; {}. $(try {{ [scriptblock]::Create($ragon + {exit}) }} catch {{ [scriptblock]::Create($ragon) }})",
+        powershell_literal(folder),
+        powershell_literal(line),
+        if reads_powershell_input(line) { "$input | " } else { "" },
+    ))
+}
+
+/// Whether a script takes the hook's input from `$input`. Windows PowerShell then reads all of the
+/// standard input for it, so a script that reads the console, or only has a variable such as
+/// `$inputText`, must not get it that way.
+fn reads_powershell_input(script: &str) -> bool {
+    let script = script.to_ascii_lowercase();
+    let named = script.contains("${input}")
+        || script.split("$input").skip(1).any(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || "_:".contains(ch)));
+    named && !["::in.", "::read", "::openstandardinput"].iter().any(|reader| script.contains(reader))
 }
 
 /// One command line for Windows PowerShell, pwsh and cmd. Encode the script before either parser
@@ -1200,12 +1221,28 @@ mod tests {
             (r"C:\w\a`b", r"'C:\w\a`b'"),
             (r"\\server\share\[x]", r"'\\server\share\[x]'"),
         ] {
-            let expected = format!("Set-Location -LiteralPath {quoted}; findstr deny answer");
+            let expected = format!(
+                "Set-Location -LiteralPath {quoted}; $ragon = 'findstr deny answer'; . $(try {{ [scriptblock]::Create($ragon + '\nif (!$?) {{ exit 1 }}') }} catch {{ [scriptblock]::Create($ragon) }})"
+            );
             assert_eq!(line(SHELL, folder), Some(expected.clone()));
             assert_eq!(line("powershell", folder), Some(expected));
             for other in ["", "cmd.exe", r"C:\Program Files\PowerShell\7\pwsh.exe", "/bin/sh"] {
                 assert_eq!(line(other, folder), None, "{other}");
             }
+        }
+        let quoted = windows_hook_line_in(SHELL, "'it''s ’'", Path::new(r"C:\w\[x]")).unwrap();
+        assert!(quoted.contains("; $ragon = '''it''''s ’’'''; . $("), "{quoted}");
+        for (script, piped) in [
+            ("$input | findstr tool", true),
+            ("$j = @($Input)", true),
+            ("${input}", true),
+            ("$inputText = 'a'", false),
+            ("$input = [Console]::In.ReadToEnd()", false),
+            ("function f { $input }; [Console]::ReadLine() | f", false),
+            ("findstr input answer", false),
+        ] {
+            let sent = windows_hook_line_in(SHELL, script, Path::new(r"C:\w\[x]")).unwrap();
+            assert_eq!(sent.contains("; $input | . $("), piped, "{script}");
         }
         // A folder that PowerShell finds by itself: the user's line goes there as it was written.
         assert_eq!(line(SHELL, r"C:\w\b's ü & (x)"), None);
