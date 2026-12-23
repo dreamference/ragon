@@ -1,5 +1,5 @@
 {
-  "about": "GET /ragon/v1/users/me as dreamference/accounts/accounts_oauth.py answers it for each kind of credential, and what ragon web makes of it (web_login.rs Identity::from_profile, AUTH §13, §14.1, §14.4). `binding_verified` attests that the presented credential is a live binding's own key; it is false for a session JWT and for a person's own API key, which are not refused for it. A key named in the binding namespace (`bridge-`) that Accounts does not attest opens nothing. tests/test_accounts_users_me_contract.py checks the profiles against the service; web_login.rs checks the outcomes.",
+  "about": "GET /ragon/v1/users/me as dreamference/accounts/accounts_oauth.py answers it for each kind of credential, and what ragon web makes of it (web_login.rs Identity::from_profile, AUTH §13, §14.1, §14.4). `binding_verified` attests that the presented credential is a live binding's own key; it is false for a session JWT and for a person's own API key, which are not refused for it. `key_ref` is an API key's opaque reference, by which a node counts the key's usage; ragon web does not read it. A key named in the binding namespace (`bridge-`) that Accounts does not attest opens nothing. tests/test_accounts_users_me_contract.py checks the profiles against the service; web_login.rs checks the outcomes.",
   "cases": [
     {
       "name": "session JWT of a browser or terminal sign-in",
@@ -29,6 +29,7 @@
         "must_change": false,
         "has_password": true,
         "key_name": "laptop",
+        "key_ref": "fedcba9876543210fedcba9876543210",
         "binding_verified": false
       },
       "accepted": true,
@@ -46,6 +47,7 @@
         "must_change": false,
         "has_password": true,
         "key_name": "bridge-0123456789abcdef",
+        "key_ref": "fedcba9876543210fedcba9876543210",
         "binding_verified": true
       },
       "accepted": true,
@@ -63,6 +65,7 @@
         "must_change": false,
         "has_password": true,
         "key_name": "bridge-0123456789abcdef",
+        "key_ref": "fedcba9876543210fedcba9876543210",
         "binding_verified": false
       },
       "accepted": false,
