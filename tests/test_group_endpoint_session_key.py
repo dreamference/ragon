@@ -1,11 +1,14 @@
 """Table test of the group endpoint's session key (SINGLE_ENDPOINT §2.1)."""
 
+import json
+
 import pytest
 
 from dreamference.node.group_endpoint.conversation_start import ConversationStart
 from dreamference.node.group_endpoint.session_key import (
     conversation_start,
     named_session_key,
+    parent_session_key,
     session_group,
     session_key,
 )
@@ -172,3 +175,29 @@ def test_a_named_session_has_the_same_key_for_the_placement(headers, body):
 def test_a_request_that_names_no_session_has_none_for_the_placement():
     """Its start is no session: conversations that begin alike have the same one."""
     assert named_session_key({"thread-id": "  "}, CHAT, "u") is None
+
+
+def test_a_fork_names_the_key_of_its_parents_requests():
+    parent = named_session_key({"thread-id": "t1", "session-id": "t1"}, CHAT, "u")
+    turn = {"x-codex-turn-metadata": json.dumps({"forked_from_thread_id": "t1"})}
+    assert parent_session_key(turn, CHAT, "u") == parent
+    assert parent_session_key({}, {**CHAT, "client_metadata": turn}, "u") == parent
+    assert parent_session_key(turn, CHAT, "v") != parent, "nobody follows another user's session"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "x",
+        "[]",
+        "{}",
+        '{"forked_from_thread_id": null}',
+        '{"forked_from_thread_id": 3}',
+        "[" * 99999,
+    ],
+)
+def test_a_request_that_names_no_parent_has_none(text):
+    turn = {"x-codex-turn-metadata": text}
+    assert parent_session_key(turn, {"client_metadata": turn}, "u") is None
+    assert parent_session_key({}, {"client_metadata": text}, "u") is None

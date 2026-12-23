@@ -29,6 +29,7 @@ class PlacementRequest:
             when it comes back after a node failed it.
         start: The start of its conversation, for a request without a history key, or None. The user
             cap does not count it.
+        parent: The history key of the session its session was forked from, or None.
     """
 
     request_id: int
@@ -43,3 +44,4 @@ class PlacementRequest:
     group: str | None = None
     waited_out: bool = False
     start: ConversationStart | None = None
+    parent: str | None = None
