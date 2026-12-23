@@ -384,7 +384,6 @@ def test_plain_http_without_credentials_is_served_and_counted(tls_gate, remote):
         ("/v1/models", {"Authorization": "Bearer token-1"}),
         ("/v1/models", {"api-key": "token-1"}),
         ("/oauth/token", {}),
-        ("/api/accounts/deviceauth/token", {}),
         ("/ragon/v1/info", {}),
         ("/ragon/v1/ca.pem", {}),
     ],
@@ -396,6 +395,31 @@ def test_plain_http_with_a_credential_or_a_node_route_is_told_to_use_https(
     assert status == 403
     assert json.loads(body)["error"]["message"] == "Use https://"
     assert tls_gate["service"].plain_counts == {}
+
+
+DEVICE_REQUESTS = [
+    ("POST", "/api/accounts/deviceauth/usercode"),
+    ("POST", "/api/accounts/deviceauth/token"),
+    ("GET", "/codex/device"),
+    ("GET", "/codex/device?x=1"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), DEVICE_REQUESTS)
+def test_plain_http_from_another_machine_starts_no_device_sign_in(tls_gate, remote, method, path):
+    status, body, headers = ask(tls_gate["port"], path, method=method)
+    assert (status, json.loads(body)["error"]["code"]) == (403, "https_required")
+    assert "Location" not in headers
+    assert tls_gate["service"].plain_counts == {}
+
+
+@pytest.mark.parametrize(("method", "path"), DEVICE_REQUESTS)
+def test_plain_http_from_loopback_reaches_the_device_sign_in(tls_gate, method, path):
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        tls_gate["service"].accounts = spare.getsockname()
+    # Nothing listens there: 503 is the gate's word for an accounts service it could not reach.
+    assert ask(tls_gate["port"], path, method=method)[0] == 503
 
 
 def test_plain_http_from_loopback_keeps_its_credentials(tls_gate, signed_in):

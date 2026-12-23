@@ -1160,14 +1160,15 @@ DEVICE_CODE = "/api/accounts/deviceauth/usercode"
 DEVICE_POLL = "/api/accounts/deviceauth/token"
 
 
-def test_only_the_device_sign_ins_own_requests_are_account_routes():
+def test_only_the_device_sign_ins_own_requests_are_account_routes(tmp_path):
+    service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 0), str(tmp_path))
     for method, path in (
         ("POST", DEVICE_CODE),
         ("POST", DEVICE_POLL),
         ("POST", DEVICE_POLL + "?x=1"),
         ("GET", "/codex/device"),
     ):
-        assert ModelGateService.is_device_route(method, path), (method, path)
+        assert service.is_device_route(method, path), (method, path)
     for method, path in (
         ("GET", DEVICE_CODE),
         ("DELETE", DEVICE_POLL),
@@ -1179,7 +1180,7 @@ def test_only_the_device_sign_ins_own_requests_are_account_routes():
         ("POST", "/oauth/device/code"),
         ("POST", "/oauth/device/approve"),
     ):
-        assert not ModelGateService.is_device_route(method, path), (method, path)
+        assert not service.is_device_route(method, path), (method, path)
         assert not ModelGateService.is_account_route(path), path
 
 
@@ -1203,6 +1204,24 @@ def test_a_device_sign_in_goes_through_the_gate_and_its_neighbours_do_not(accoun
     with contextlib.suppress(urllib.error.HTTPError):
         post(port, "/api/accounts/deviceauth/approve", b"{}")
     assert [path for _method, path, *_ in StandIn.seen] == ["/api/accounts/deviceauth/approve"]
+
+
+def test_a_secondarys_gate_offers_no_device_sign_in(accounts_live):
+    """The exchange is bound to the primary's issuer: these go where every other path goes."""
+    write(accounts_live["state"], "node.json", {"node_id": "id-2", "secondary": True})
+    port = accounts_live["port"]
+    for path in (DEVICE_CODE, DEVICE_POLL):
+        with contextlib.suppress(urllib.error.HTTPError):
+            post(port, path, b'{"client_id": "ragon"}')
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.request("GET", "/codex/device")
+    assert connection.getresponse().getheader("Location") is None
+    connection.close()
+    assert [path for _method, path, *_ in StandIn.seen] == [
+        DEVICE_CODE,
+        DEVICE_POLL,
+        "/codex/device",
+    ]
 
 
 # -- the first account is made on the node itself (specs/DREAMFERENCE_AUTH.md §8.6) ------------

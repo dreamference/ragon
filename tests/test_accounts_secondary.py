@@ -71,15 +71,6 @@ def test_routes_are_forwarded(secondary, primary, route):
     assert primary.calls[-1][1] == route and primary.calls[-1][3] == b"x"
 
 
-def test_a_secondary_sends_a_browser_to_the_primarys_device_page(secondary, primary, clock):
-    """A forwarded redirect would be followed here and its page served from the wrong origin."""
-    status, headers, _ = secondary.handle("GET", "/codex/device", {}, b"")
-    assert (status, headers["Location"]) == (302, "https://10.0.0.1:3100/device")
-    assert primary.calls == []
-    six = AccountsSecondary("https://[fd00::5]:8000", transport=primary, clock=clock)
-    assert six.device_page()[1]["Location"] == "https://[fd00::5]:3100/device"
-
-
 def test_a_secondary_never_mints_a_key_but_lists_and_revokes_on_the_primary(secondary, primary):
     """As `ragon-admin node user key` refuses on a pinned node."""
     for path in (

@@ -167,7 +167,7 @@ ACCOUNT_PATHS: Final[tuple[str, ...]] = (
 )
 # Company sign-in from the desktop app and `ragon login --device-auth` (AUTH §5.5): Codex's device
 # client asks for a code, polls for its approval and names the page to open. These three requests
-# and no other method or path below them.
+# and no other method or path below them, and on a primary's gate only.
 ACCOUNT_DEVICE_ROUTES: Final[tuple[tuple[str, str], ...]] = (
     ("POST", "/api/accounts/deviceauth/usercode"),
     ("POST", "/api/accounts/deviceauth/token"),
@@ -295,11 +295,7 @@ NOT_FOUND: Final[int] = 404
 # While the gate serves TLS, plain HTTP is served only to requests without credentials (0.9.8
 # clients); one with a credential, or to the sign-in and node routes, is refused (§6).
 API_KEY: Final[bytes] = b"api-key"
-HTTPS_ONLY_PREFIXES: Final[tuple[str, ...]] = (
-    "/oauth",
-    "/ragon/v1",
-    "/api/accounts/deviceauth",
-)
+HTTPS_ONLY_PREFIXES: Final[tuple[str, ...]] = ("/oauth", "/ragon/v1")
 HTTPS_REQUIRED: Final[str] = "Use https://"
 HTTPS_REQUIRED_CODE: Final[str] = "https_required"
 # Days of plain-HTTP counts kept for the probe.
@@ -1099,7 +1095,7 @@ class ModelGateService:
         if self.is_loopback(peer_address):
             return False
         method, path, headers = request
-        if not self.needs_https(path, headers):
+        if not self.needs_https(path, headers) and not self.is_device_route(method, path):
             self.count_plain(peer_address)
             return False
         self.log(f"refused plain {method} {path.split('?', 1)[0]} from {peer_address}")
@@ -2630,10 +2626,16 @@ class ModelGateService:
             route == prefix or route.startswith(prefix + "/") for prefix in ACCOUNT_PREFIXES
         )
 
-    @classmethod
-    def is_device_route(cls, method: str, path: str) -> bool:
-        """True for one of the device sign-in's own requests (`ACCOUNT_DEVICE_ROUTES`)."""
-        return (method, path.split("?", 1)[0]) in ACCOUNT_DEVICE_ROUTES
+    def is_device_route(self, method: str, path: str) -> bool:
+        """True for one of the device sign-in's own requests (`ACCOUNT_DEVICE_ROUTES`).
+
+        Never on a secondary: the code's exchange is bound to the primary's own issuer, so a
+        sign-in started there could not finish.
+        """
+        if (method, path.split("?", 1)[0]) not in ACCOUNT_DEVICE_ROUTES:
+            return False
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        return node.get("secondary") is not True
 
     @classmethod
     def on_this_machine(cls, writer: asyncio.StreamWriter, peer: str) -> bool:
