@@ -731,6 +731,10 @@ def test_a_pairing_the_node_asked_for_answers_its_request(nodes, monkeypatch):
     assert row["not_after"] is None and "confirms" in row["problem"]
     assert row["list_number"] is None
     NodeCertificateReceiver.check(signed["certificate"], signed["trust"], NODE)
+    nodes["offline"].add(NODE)
+    NodeCertificate.renew_all()
+    assert not NodeCertificate.withdraw(nodes[NODE].record), "it may hold the one that was sent"
+    nodes["offline"].clear()
     assert NodeCertificate.renew_all() == []
     [row] = NodeCertificate.nodes()
     assert row["not_after"] and row["problem"] == ""
