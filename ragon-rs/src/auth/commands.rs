@@ -57,6 +57,12 @@ pub enum Cmd {
     },
     /// `ragon login status --json`: what the desktop app's account window shows, as one JSON line.
     StatusJson,
+    /// `ragon login --reset-pin [--certificate <sha256>]`: trust the primary's changed certificate;
+    /// with the fingerprint, only that one (what the desktop app and the editor extension send).
+    ResetPin {
+        /// The fingerprint the user was asked about.
+        certificate: Option<String>,
+    },
     /// `ragon sessions [--revoke <id>]`.
     Sessions {
         /// The session to revoke, if one was named.
@@ -84,6 +90,13 @@ pub fn parse_login(args: &[String]) -> Result<Cmd, String> {
         let mut forward = vec!["login".to_string()];
         forward.extend(args.iter().cloned());
         return Ok(Cmd::Forward(forward));
+    }
+    if has("--reset-pin") {
+        return match args {
+            [_] => Ok(Cmd::ResetPin { certificate: None }),
+            [reset, flag, value] if reset == "--reset-pin" && flag == "--certificate" => Ok(Cmd::ResetPin { certificate: Some(value.clone()) }),
+            _ => Err("usage: ragon login --reset-pin [--certificate <sha256>]".to_string()),
+        };
     }
     let mut username = None;
     let mut iter = args.iter();
@@ -194,14 +207,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         let lenient = base().danger_accept_invalid_certs(true).build().context("could not build the HTTP client")?;
         if let Some(found) = get_text(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info) {
             if let Some(pem) = get_text(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
-                match pin::check_or_pin(codex_home, &found.node_id, &pem)? {
-                    pin::Outcome::Changed => bail!(
-                        "The certificate of {} has changed. If the node was set up again, run ragon login --reset-pin.",
-                        found.node_name
-                    ),
-                    pin::Outcome::Pinned(path) => super::hint_trust_ca(&found, &path),
-                    pin::Outcome::Known(_) => {}
-                }
+                super::meet(codex_home, &gate, &found, &pem)?;
                 ca_pem = Some(pem.into_bytes());
             }
             info = Some(found);
@@ -241,13 +247,73 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
 pub async fn status_json(gate: &str, codex_home: &Path, lang: Lang) -> Value {
     match connect(gate, codex_home).await {
         Ok(primary) => status_doc(&primary, lang).await,
-        Err(error) => {
-            let mut doc = status_base(lang);
-            doc["node"] = Value::String(super::node_label(gate.trim_end_matches('/')));
-            doc["error"] = Value::String(format!("{error:#}"));
-            doc
-        }
+        Err(error) => status_error(super::node_label(gate.trim_end_matches('/')), &error, lang),
     }
+}
+
+/// The status document of a primary that could not be asked; `replaced` names one whose
+/// certificate changed, with the fingerprint the answer to the question repeats.
+fn status_error(node: String, error: &anyhow::Error, lang: Lang) -> Value {
+    let mut doc = status_base(lang);
+    doc["node"] = Value::String(node);
+    doc["error"] = Value::String(format!("{error:#}"));
+    if let Some(replaced) = error.downcast_ref::<pin::Replaced>() {
+        doc["replaced"] = json!({ "name": replaced.host, "certificate": replaced.fingerprint() });
+    }
+    doc
+}
+
+/// What is left to do after a command met a changed certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Met {
+    /// The new certificate is trusted: run the command again, once.
+    Trusted,
+    /// The command is done with this exit status.
+    Done(i32),
+}
+
+/// A `login`, `logout` or `sessions` that ended with `error`. A changed certificate is what
+/// `login --reset-pin` came to trust and what `login status --json` reports; any other form asks
+/// about it at a terminal ([`ask_replaced`]).
+///
+/// # Errors
+/// `error` itself when it is another one, or when the user did not say yes; a certificate that is
+/// not the one `--certificate` names.
+pub fn met_replaced(which: &str, args: &[String], error: anyhow::Error, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Met> {
+    let Some(replaced) = error.downcast_ref::<pin::Replaced>() else { return Err(error) };
+    match if which == "login" { parse_login(args) } else { Ok(Cmd::LogoutAll) } {
+        Ok(Cmd::StatusJson) => {
+            writeln!(io.out, "{}", status_error(replaced.host.clone(), &error, Lang::detect()))?;
+            Ok(Met::Done(0))
+        }
+        Ok(Cmd::ResetPin { certificate }) => {
+            if certificate.is_some_and(|asked| !asked.eq_ignore_ascii_case(&replaced.fingerprint())) {
+                bail!("{} now presents another certificate than the one you were asked about. Nothing was changed.", replaced.host);
+            }
+            super::trust_replaced(codex_home, replaced)?;
+            writeln!(io.out, "The new certificate of {} is remembered.", replaced.host)?;
+            Ok(Met::Done(0))
+        }
+        _ if io.tty && ask_replaced(replaced, codex_home, io.input, io.out)? => Ok(Met::Trusted),
+        _ => Err(error),
+    }
+}
+
+/// The one question about a changed certificate (FRONTDOOR OP24). Anything but a yes changes
+/// nothing. Returns whether the new certificate is trusted now.
+///
+/// # Errors
+/// The terminal or the store failed.
+pub fn ask_replaced(replaced: &pin::Replaced, codex_home: &Path, input: &mut dyn BufRead, out: &mut dyn Write) -> anyhow::Result<bool> {
+    write!(out, "{} [y/N] ", strings::fmt(Key::ReplacedAsk, &[&replaced.host]))?;
+    out.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Ok(false);
+    }
+    super::trust_replaced(codex_home, replaced)?;
+    Ok(true)
 }
 
 fn status_base(lang: Lang) -> Value {
@@ -255,7 +321,7 @@ fn status_base(lang: Lang) -> Value {
         Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
     json!({
         "lang": lang.code(), "text": text, "reachable": false, "accounts": false, "setup": false, "local": false,
-        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null,
+        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null, "replaced": null,
     })
 }
 
@@ -767,6 +833,11 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
         }
         Cmd::StatusJson => {
             writeln!(io.out, "{}", status_doc(primary, Lang::detect()).await)?;
+            0
+        }
+        // A changed certificate never gets here (`met_replaced`): this one is the remembered one.
+        Cmd::ResetPin { .. } => {
+            writeln!(io.out, "The certificate of {} is the one this computer remembers.", super::node_label(&primary.gate))?;
             0
         }
         Cmd::Sessions { revoke } => sessions(primary, revoke.as_deref(), io).await?,
