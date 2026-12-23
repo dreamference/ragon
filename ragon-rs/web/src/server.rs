@@ -1022,6 +1022,10 @@ pub fn router(server: Arc<Server>) -> Router {
 /// What every request passes first: the `Host` it names, its `Origin` when it changes something
 /// or opens the bridge, and a credential everywhere but the three pages that hand one out.
 async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Next) -> Response {
+    // A machine that was told to wait for a primary while this server runs (primary_only.rs).
+    if let Some(answer) = crate::primary_only::waiting(server.config.user_config.as_deref()) {
+        return answer;
+    }
     // Only this guard may say a request came with a verified phone-bridge binding key.
     request.headers_mut().remove(BINDING_CALLER_HEADER);
     let headers = request.headers();

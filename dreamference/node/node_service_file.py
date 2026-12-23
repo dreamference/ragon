@@ -214,8 +214,9 @@ class NodeServiceFile:
         """Tells what the machine is in its cluster, for the `role` and `cluster` records.
 
         The settings decide: a machine that follows a primary is a node, the accounts primary is a
-        primary. A machine with neither serves a model alone, which is a primary with no nodes. It
-        is an unpaired box until its model server first starts, and again after it leaves a cluster.
+        primary, and one that waits for a primary is unpaired. Any other machine serves a model
+        alone, which is a primary with no nodes. It is an unpaired box until its model server first
+        starts, and again after it leaves a cluster.
 
         Args:
             previous: The advertised records, or None when the machine was not advertised.
@@ -229,6 +230,8 @@ class NodeServiceFile:
 
         if NodeSettings.pinned_primary():
             return ROLE_NODE, None
+        if NodeSettings.unpaired():
+            return ROLE_UNPAIRED, None
         waits = previous is None or previous.get(ROLE_RECORD) in (ROLE_NODE, ROLE_UNPAIRED)
         if not auth_primary and state == STOPPED and waits:
             return ROLE_UNPAIRED, None
