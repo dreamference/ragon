@@ -9,6 +9,7 @@ this exists, so each test fails on the parent commit.
 import asyncio
 import datetime
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -143,6 +144,21 @@ def test_enroll_refusals(env, bearer, installation, body, status):
     assert not hosts.hosts
     if bearer and bearer.startswith("sk-ragon-"):
         assert accounts.calls == 0
+
+
+def test_enroll_handles_decoder_recursion_failure(env, monkeypatch):
+    hosts, _, _ = env
+    decoder = Mock(wraps=json)
+    decoder.loads.side_effect = RecursionError
+    with monkeypatch.context() as patch:
+        patch.setattr(mgr, "json", decoder)
+        assert call(hosts, "POST", ENROLL, b"{}", "tok-ann", x_codex_installation_id="inst-1") == (
+            400,
+            {"detail": "Request body is not JSON"},
+        )
+    decoder.loads.assert_called_once_with(b"{}")
+    assert not hosts.hosts
+    assert enroll(hosts)[0] == 200
 
 
 def test_accounts_service_down_is_503_and_userinfo_is_cached(env):

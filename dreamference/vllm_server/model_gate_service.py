@@ -52,7 +52,6 @@ import time
 import urllib.parse
 import uuid
 from collections.abc import Awaitable, Callable
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -161,6 +160,10 @@ HTTP_OK_FLOOR: Final[int] = 200
 HTTP_BAD_REQUEST: Final[int] = 400
 # The longest a node's or a client's cloud body may take to arrive.
 CLOUD_READ_TIMEOUT_S: Final[float] = 60.0
+# The longest a refused node call is drained, so that the caller can still read the refusal.
+NODE_DRAIN_S: Final[float] = 2.0
+# Node reports (16 MB each) held in memory at once; a node sends a refused one again later.
+CLOUD_REPORT_SLOTS: Final[int] = 2
 REFUSED_DRAIN_IDLE_S: Final[float] = 0.25
 REFUSED_BODY_DRAIN_BYTES: Final[int] = 32 * 1024
 HTTP_NOT_FOUND: Final[int] = 404
@@ -390,6 +393,7 @@ class ModelGateService:
         self.cloud = GateCloud(state_dir)
         self.cloud.note_restart()
         self.cloud_jobs: set[asyncio.Future[Any]] = set()
+        self.cloud_reports_reading = 0
         self.claude: Any = None  # the Claude routes, loaded on their first request
         self.ids: list[str] = []
         self.listed: Any = None  # the model list the ids came from
@@ -1108,12 +1112,16 @@ class ModelGateService:
         if not self.needs_https(path, headers):
             self.count_plain(peer_address)
             return False
-        self.log(f"refused plain {method} {path.split('?', 1)[0]} from {peer_address}")
-        await self.drain(
-            reader,
-            self.framing(headers),
-            EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower(),
-        )
+        route = path.split("?", 1)[0]
+        self.log(f"refused plain {method} {route} from {peer_address}")
+        # A cloud node call may announce 16 MB: it is answered first, and its body never waited for.
+        cloud_call = route in (gate_cloud.REPORT_PATH, gate_cloud.JOB_PATH)
+        if not cloud_call:
+            await self.drain(
+                reader,
+                self.framing(headers),
+                EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower(),
+            )
         await self.respond(
             writer,
             FORBIDDEN,
@@ -1128,6 +1136,8 @@ class ModelGateService:
             },
             head_only=method == METHOD_HEAD,
         )
+        if cloud_call:
+            await self.discard_refused_call(reader)
         return True
 
     def node_info(self) -> dict[str, Any]:
@@ -2561,8 +2571,9 @@ class ModelGateService:
 
         async def run() -> None:
             try:
-                place = partial(self.cloud_place, group=group)
-                await self.cloud.dispatch(user, identifier, place, self.cloud_launch)
+                place = functools.partial(self.cloud_place, group=group)
+                launch = functools.partial(self.cloud_launch, user=user, group=group)
+                await self.cloud.dispatch(user, identifier, place, launch)
             except (OSError, ValueError) as error:
                 self.log(f"cloud dispatch of {identifier} failed: {type(error).__name__}")
 
@@ -2586,23 +2597,31 @@ class ModelGateService:
     async def cloud_place(self, user: str, *, group: str | None = None) -> str | None:
         """A secondary that is up for a task; None when this gate is no primary or none can take it.
 
+        Only a node the per-node rules let this account use, and none under maintenance.
+
         Never the primary itself: a job runs on a node the primary reports to by a signed call, and
         a gate with no placement file has no node to give it (the task then ends as an error).
         """
         config = self.placement.config()
         if not self.cloud.enabled() or config is None or config.role != gate_placement.PRIMARY:
             return None
-        groups = [group] if group else []
+        if self.placement.check_maintenance() is not None:
+            return None
         views = [
             view
             for view in await self.placement.views(config)
-            if not view.primary
-            and self.placement.node_allows_user(config, view.node_id, user, groups)
+            if not view.primary and self.cloud_node_allowed(config, view.node_id, user, group)
         ]
         chosen = gate_placement.Rule.choose(self.placement.last_table().get(user), views)
         return chosen[0].node_id if chosen is not None else None
 
-    async def cloud_launch(self, node: str, job: dict[str, Any]) -> bool:
+    def cloud_node_allowed(self, config: "Config", node: str, user: str, group: str | None) -> bool:
+        """The attach's per-node rules; without a known group, a reserved group refuses."""
+        return self.placement.node_allows_user(config, node, user, [group] if group else [])
+
+    async def cloud_launch(
+        self, node: str, job: dict[str, Any], user: str = "", *, group: str | None = None
+    ) -> bool:
         """Hand a job to a secondary over the signed node channel; True only when it kept it."""
         config = self.placement.config()
         peer = config.peers.get(node) if config is not None else None
@@ -2611,6 +2630,9 @@ class ModelGateService:
             or config is None
             or config.role != gate_placement.PRIMARY
             or peer is None
+            # Again at the start: the rules may have changed since the node was chosen.
+            or self.placement.check_maintenance() is not None
+            or not self.cloud_node_allowed(config, node, user, group)
         ):
             return False
         try:
@@ -2650,10 +2672,29 @@ class ModelGateService:
         except (TimeoutError, ConnectionError):
             return
 
+    @classmethod
+    async def discard_refused_call(cls, reader: asyncio.StreamReader) -> None:
+        """After a cloud node call was refused: drops at most 512 KB of it, for at most 2 s."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(
+                cls.drain_refused_body(reader, gate_cloud.JOB_BODY_LIMIT), NODE_DRAIN_S
+            )
+
     async def read_capped_body(
         self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]], limit: int
     ) -> bytes | None:
         """A body by Content-Length alone, at most `limit`; None for chunked, bad, or too large."""
+        size = self.capped_length(headers, limit)
+        if size is None:
+            return None
+        try:
+            return await asyncio.wait_for(reader.readexactly(size), CLOUD_READ_TIMEOUT_S)
+        except (TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+            return None
+
+    @classmethod
+    def capped_length(cls, headers: list[tuple[bytes, bytes]], limit: int) -> int | None:
+        """The one plain Content-Length, at most `limit`; None for chunked, bad, or too large."""
         lengths = [value for key, value in headers if key == CONTENT_LENGTH_HEADER]
         if len(lengths) != 1 or any(key == gate_placement.CHUNKED_HEADER for key, _ in headers):
             return None
@@ -2662,12 +2703,43 @@ class ModelGateService:
         if not raw.isdigit() or len(digits) > len(str(limit)):
             return None
         size = int(digits)
-        if size > limit:
+        return size if size <= limit else None
+
+    async def read_signed_body(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        config: "Config",
+    ) -> tuple[str, bytes | None] | None:
+        """The calling node and its body; None refuses the call.
+
+        TLS, the length and the caller's signature are checked on the head, so nothing of the
+        body is read for a caller that is not one of this node's own. A node whose report finds
+        every slot taken gets no body: it is answered to try again later.
+        """
+        method, route, headers = request
+        reporting = route == gate_cloud.REPORT_PATH
+        limit = gate_cloud.REPORT_BODY_LIMIT if reporting else gate_cloud.JOB_BODY_LIMIT
+        if (
+            writer.get_extra_info("ssl_object") is None
+            or self.capped_length(headers, limit) is None
+        ):
             return None
+        signed = self.placement.verify_head(config, (method, route), dict(headers))
+        if signed is None:
+            return None
+        caller, digest = signed
+        if reporting and self.cloud_reports_reading >= CLOUD_REPORT_SLOTS:
+            return caller, None
+        self.cloud_reports_reading += reporting
         try:
-            return await asyncio.wait_for(reader.readexactly(size), CLOUD_READ_TIMEOUT_S)
-        except (TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+            body = await self.read_capped_body(reader, headers, limit)
+        finally:
+            self.cloud_reports_reading -= reporting
+        if body is None or hashlib.sha256(body).hexdigest() != digest:
             return None
+        return caller, body
 
     async def answer_exec_registry(
         self,
@@ -2702,7 +2774,7 @@ class ModelGateService:
         )
         await self.exec_registry.dispatch(writer, request, body)
 
-    async def answer_cloud_route(
+    async def answer_cloud_route(  # noqa: PLR0911
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
@@ -2713,8 +2785,9 @@ class ModelGateService:
 
         Node calls only: cloud on, the right role (a primary takes reports and never jobs, a
         secondary takes jobs and never reports), TLS, and the caller's signature must hold (a
-        secondary accepts only its primary, the primary only its registered secondaries). Any
-        other state answers 404 as if the route did not exist.
+        secondary accepts only its primary, the primary only its registered secondaries). The
+        signature is checked before the body is read. Any other state answers 404 as if the route
+        did not exist.
         """
         method, path, headers = request
         route = path.split("?", 1)[0]
@@ -2736,14 +2809,8 @@ class ModelGateService:
                 writer, (METHOD_NOT_ALLOWED, "Method Not Allowed"), [("Allow", POST)]
             )
             return True
-        limit = gate_cloud.REPORT_BODY_LIMIT if reporting else gate_cloud.JOB_BODY_LIMIT
-        body = await self.read_capped_body(reader, headers, limit)
-        caller = (
-            self.placement.verify_call(config, (method, route, body), dict(headers))
-            if body is not None and writer.get_extra_info("ssl_object") is not None
-            else None
-        )
-        if body is None or caller is None:
+        call = await self.read_signed_body(reader, writer, (method, route, headers), config)
+        if call is None:
             self.log(f"cloud node call refused from {peer_address}")
             await self.respond(
                 writer,
@@ -2752,6 +2819,17 @@ class ModelGateService:
                 gate_auth.INVALID_BODY,
                 [("WWW-Authenticate", gate_auth.BEARER_REALM)],
             )
+            await self.discard_refused_call(reader)
+            return True
+        caller, body = call
+        if body is None:
+            await self.respond(
+                writer,
+                gate_placement.HTTP_UNAVAILABLE,
+                "Service Unavailable",
+                {"error": {"message": "Try again later.", "code": "unavailable"}},
+            )
+            await self.drain_refused_body(reader, gate_cloud.REPORT_BODY_LIMIT)
             return True
         if reporting:
             status, document = self.cloud.report_call(caller, body)

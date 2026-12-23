@@ -1,8 +1,17 @@
 # Manage Night Shift
 
-Keep the run directory small and find out why a night did not do what you expected.
+Keep old runs out of the way and find out why a night did not do what you expected.
 
-## Tidying up
+## Start a run now
+
+```bash
+ragon-admin night status    # the timer, the window and every repository's queue
+ragon-admin night run       # work through the queue now, until the window ends
+```
+
+`ragon-admin night run --minutes 60` runs for an hour, whatever the window says.
+
+## Tidy up
 
 ```bash
 ragon-admin night archive              # move runs older than four weeks away; branches stay
@@ -11,10 +20,11 @@ ragon-admin night archive --weeks 8
 
 ## Troubleshooting
 
-- **Nothing ran.** `ragon-admin night status` shows the timer and the queue. A task that was queued
-  after the window opened waits for the next night.
-- **"The model is busy".** A benchmark or an open session holds it; see *What stops a night*.
-- **A task failed in the sandbox.** Run from the timer, the sandbox needs the AppArmor profile that
-  `ragon-admin host setup` installs.
-- **`apply` refuses.** Your checkout has changes that conflict; commit or stash them and try again.
-- **Fewer attempts than expected.** The window was too short; the task's `Best of` line in the report says so, for example `2 of 3 attempts ran (...)`.
+| What you see | What to do |
+|---|---|
+| Nothing ran | Check `ragon-admin night status`. The timer must be on, and `ragon web` must be running (`ragon web status`). |
+| The report says a `ragon` session was open, or the model was in use | Night Shift waits for 10 idle minutes. Close sessions you no longer use. |
+| Nothing runs after you log out | Allow your user to keep services running: `sudo loginctl enable-linger $USER` |
+| A task failed in the sandbox | Run `ragon-admin host setup` once. |
+| `apply` refuses | Your own changes conflict. Commit or stash them, then apply again. |
+| Fewer attempts than expected | The window was too short. The report's `Best of` line says so. |

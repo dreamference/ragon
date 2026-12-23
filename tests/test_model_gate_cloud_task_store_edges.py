@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
 
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks, bounded_text
+
+REPO = "https://forge.example/acme/repo.git"
 
 
 def test_bounded_text_counts_bytes_and_rejects_lone_surrogates() -> None:
@@ -244,3 +247,92 @@ def test_expired_marker_is_removed_only_past_the_job_limit(tmp_path: Path) -> No
         os.close(fd)
     assert not old.exists()
     assert new.exists()
+
+
+# -- store space per member --------------------------------------------------------------------
+
+
+def store(tmp_path):
+    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled": true}')
+    tasks = CloudTasks(str(tmp_path))
+    return tasks, tasks.add_environment("acme", REPO)
+
+
+def create(tasks, env, user, prompt="add y"):
+    content = [{"content_type": "text", "text": prompt}]
+    doc = {
+        "new_task": {"environment_id": env},
+        "input_items": [{"type": "message", "role": "user", "content": content}],
+    }
+    return tasks.answer(user, "POST", "wham/tasks", {}, json.dumps(doc).encode())
+
+
+def finish(tasks, identifier, diff):
+    state = tasks.load()
+    state["tasks"][identifier].update(
+        status=mgc.RUNNING, node_id="S", report_digest=mgc.digest("s")
+    )
+    tasks.save(state)
+    return tasks.report("S", identifier, "s", {"status": "completed", "diff": diff})
+
+
+def used(tasks, user):
+    mine = [t for t in tasks.load()["tasks"].values() if t["user"] == user]
+    return len(json.dumps(mine))
+
+
+def test_one_members_large_prompts_leave_room_for_the_others(tmp_path):
+    tasks, env = store(tmp_path)
+    for _ in range(180):  # each character is six in the stored JSON
+        code, made = create(tasks, env, "alice", "\x01" * (mgc.PROMPT_LIMIT - 1) + "x")
+        assert code == 200, made
+        state = tasks.load()
+        state["tasks"][made["id"]]["status"] = mgc.COMPLETED
+        tasks.save(state)
+    assert used(tasks, "alice") <= mgc.USER_LIMIT
+    assert create(tasks, env, "bob")[0] == 200
+
+
+def test_one_members_large_results_leave_room_for_the_others(tmp_path):
+    tasks, env = store(tmp_path)
+    for _ in range(10):
+        identifier = create(tasks, env, "alice")[1]["id"]
+        assert finish(tasks, identifier, "+" * (mgc.DIFF_LIMIT - 1))[0] == 200
+    assert used(tasks, "alice") <= mgc.USER_LIMIT
+    assert create(tasks, env, "bob")[0] == 200
+
+
+def test_a_result_that_cannot_fit_ends_the_task_with_a_clear_message(tmp_path, monkeypatch):
+    tasks, env = store(tmp_path)
+    monkeypatch.setattr(mgc, "USER_LIMIT", 4096, raising=False)
+    identifier = create(tasks, env, "alice")[1]["id"]
+    assert finish(tasks, identifier, "+" * 8192)[0] == 200  # the node stops resending
+    task = tasks.load()["tasks"][identifier]
+    assert task["status"] == mgc.FAILED and task["diff"] == ""
+    assert "storage limit" in task["error"]
+
+
+def test_a_member_whose_open_tasks_use_the_whole_limit_is_told_so(tmp_path, monkeypatch):
+    tasks, env = store(tmp_path)
+    monkeypatch.setattr(mgc, "USER_LIMIT", 4096, raising=False)
+    assert create(tasks, env, "alice", "p" * 2000)[0] == 200
+    code, refused = create(tasks, env, "alice", "p" * 2000)
+    assert code == 429 and "storage limit" in refused["error"]["message"]
+
+
+def test_a_full_store_answers_like_an_unwritable_one(tmp_path, monkeypatch):
+    tasks, env = store(tmp_path)
+    identifier = create(tasks, env, "alice")[1]["id"]
+    state = tasks.load()
+    state["tasks"][identifier].update(status=mgc.RUNNING, node_id="S", created_at=time.time())
+    tasks.save(state)
+    monkeypatch.setattr(mgc, "STATE_LIMIT", (tmp_path / mgc.STATE_FILE).stat().st_size)
+    assert create(tasks, env, "bob")[0] == 503
+    tasks.sync_away({"S"})  # pausing adds bytes; it must not raise
+    tasks.clock = lambda: time.time() + 2 * mgc.JOB_LIMIT_S
+    state = tasks.load()
+    state["tasks"][identifier]["paused_at"] = None
+    tasks.expire(state)
+    report = {"status": "completed", "diff": "+y" * 500}
+    state["tasks"][identifier].update(status=mgc.RUNNING)
+    assert tasks.accept_report(state, state["tasks"][identifier], report)[0] == 503

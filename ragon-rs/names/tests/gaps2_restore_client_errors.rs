@@ -201,10 +201,10 @@ fn the_command_line_reports_missing_arguments_and_bad_addresses() {
 }
 
 #[test]
-fn the_service_address_must_be_plain_http_and_reachable() {
+fn the_service_address_must_name_a_scheme_and_be_reachable() {
     let t = |b: &str| HttpTransport { base: b.into() };
-    assert!(t("names.example:80").post("/v1/claim", "{}").unwrap_err().contains("must start with http://"));
-    assert!(t("ftp://names.example").post("/v1/claim", "{}").unwrap_err().contains("must start with http://"));
+    assert!(t("names.example:80").post("/v1/claim", "{}").unwrap_err().contains("must start with https://"));
+    assert!(t("ftp://names.example").post("/v1/claim", "{}").unwrap_err().contains("must start with https://"));
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     drop(l);

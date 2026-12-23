@@ -7,6 +7,7 @@ network beyond loopback, no account, no model, no container.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import stat
@@ -19,6 +20,7 @@ from test_model_gate_placement import ALICE, BOB, KEY, OTHER_KEY, cluster, node_
 from test_model_gate_router_wiring import set_rules
 from test_model_gate_session_ws import body, status
 
+from dreamference.remote.cloud_job_consumer import default_report_sender
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
@@ -710,3 +712,378 @@ def test_a_secondary_refuses_a_job_whose_prompt_is_over_the_byte_bound(tmp_path,
     assert not CloudTasks(str(tmp_path)).spool({**job, "task_id": "task_y"})
     kept = {f.stem for f in (tmp_path / mgc.SPOOL_DIR).iterdir()}
     assert kept == {"task_x"}  # the control job only: nothing was written for the hostile one
+
+
+# -- the caller is checked before its body is read -----------------------------------------------
+
+
+async def head_then_wait(c, to, path, how):
+    """Sends a node call's head that announces the largest body, and `how["sent"]` of that body.
+
+    Returns the whole answer: a gate that waits for the rest of the body does not answer in time.
+    """
+    limit = mgc.REPORT_BODY_LIMIT if path == mgc.REPORT_PATH else mgc.JOB_BODY_LIMIT
+    lines = [f"POST {path} HTTP/1.1", "Host: localhost", f"Content-Length: {limit}"]
+    signed = mgp.NodeCall.headers(
+        how.get("key", KEY), how["caller"], "POST", how.get("signed_path", path), b"{}", how["now"]
+    )
+    lines += [f"{n}: {v}" for n, v in signed if n not in how.get("without", ())]
+    lines += how.get("extra", [])
+    port = c.nodes[to]["port"]
+    if how.get("plain"):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    else:
+        target = mgp.Target(to, "127.0.0.1", port, c.cas[to], "localhost")
+        reader, writer = await asyncio.open_connection(
+            "127.0.0.1", port, ssl=target.context(), server_hostname="localhost"
+        )
+    try:
+        writer.write(("\r\n".join(lines) + "\r\n\r\n").encode() + how.get("sent", b""))
+        await writer.drain()
+        return await asyncio.wait_for(reader.read(), 5)
+    finally:
+        writer.close()
+
+
+DIGEST = mgp.DIGEST_HEADER.decode()
+UNREAD = {
+    "unsigned": {
+        "without": tuple(
+            h.decode()
+            for h in (mgp.NODE_HEADER, mgp.TIME_HEADER, mgp.MAC_HEADER, mgp.DIGEST_HEADER)
+        )
+    },
+    "no_digest": {"without": (DIGEST,)},
+    "another_digest": {"without": (DIGEST,), "extra": [f"{DIGEST}: {'0' * 64}"]},
+    "digest_not_hex": {"without": (DIGEST,), "extra": [f"{DIGEST}: {'z' * 64}"]},
+    "wrong_key": {"key": OTHER_KEY},
+    "stranger": {"caller": "Z"},
+    "stale": {"age": 120},
+    "another_route": {"signed_path": mgp.PLACE_PATH},
+    "plain_http": {"plain": True},
+    "sends_some": {"key": OTHER_KEY, "sent": b"x" * 200_000},
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNREAD))
+@pytest.mark.parametrize("to", ["P", "S"])
+def test_a_node_call_is_refused_before_its_body_is_read(tmp_path, monkeypatch, to, case):
+    path, caller = (mgc.REPORT_PATH, "S") if to == "P" else (mgc.JOB_PATH, "P")
+    reads = []
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            gate = c.nodes[to]["gate"]
+            real = gate.read_capped_body
+
+            def watched(*args):
+                reads.append(args)
+                return real(*args)
+
+            monkeypatch.setattr(gate, "read_capped_body", watched)
+            how = {"caller": caller, **UNREAD[case]}
+            how["now"] = time.time() - how.get("age", 0)
+            return await head_then_wait(c, to, path, how)
+
+    assert status(run(go())) == 401
+    assert reads == []
+
+
+@pytest.mark.parametrize("sent", [b"", b"x" * 200_000], ids=["head_only", "sends_some"])
+@pytest.mark.parametrize("path", [mgc.REPORT_PATH, mgc.JOB_PATH])
+@pytest.mark.parametrize("to", ["P", "S"])
+def test_plain_http_from_another_machine_is_refused_before_the_body(
+    tmp_path, monkeypatch, to, path, sent
+):
+    """The dispatcher's own HTTPS rule answers first there, and it must not wait for the body."""
+    drained = []
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            gate = c.nodes[to]["gate"]
+            monkeypatch.setattr(gate, "is_loopback", lambda peer: False)
+            real = gate.drain
+
+            def watched(*args):
+                drained.append(args)
+                return real(*args)
+
+            monkeypatch.setattr(gate, "drain", watched)
+            monkeypatch.setattr(gate, "read_capped_body", None)
+            caller = "S" if to == "P" else "P"
+            how = {"caller": caller, "now": time.time(), "plain": True, "sent": sent}
+            return await head_then_wait(c, to, path, how)
+
+    answer = run(go())  # `head_then_wait` gives the whole exchange 5 s; the old drain took 30 s
+    assert status(answer) == 403
+    assert json.loads(body(answer))["error"]["code"] == "https_required"
+    assert drained == []
+
+
+def test_a_signed_node_call_with_another_body_is_refused_and_a_replayed_head_is_not_read(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "S")
+            gate, config = c.nodes["S"]["gate"], c.nodes["S"]["gate"].placement.config()
+            data = json.dumps(valid_job()).encode()
+            signed = mgp.NodeCall.headers(KEY, "P", "POST", mgc.JOB_PATH, data, time.time())
+            headers = [(n.encode(), v.encode()) for n, v in signed]
+            headers.append((b"content-length", str(len(data)).encode()))
+            assert dict(headers)[mgp.DIGEST_HEADER].decode() == hashlib.sha256(data).hexdigest()
+
+            class Tls:
+                def get_extra_info(self, name):
+                    return object() if name == "ssl_object" else None
+
+            async def read(sent):
+                reader = asyncio.StreamReader()
+                reader.feed_data(sent)
+                reader.feed_eof()
+                request = ("POST", mgc.JOB_PATH, headers)
+                return await gate.read_signed_body(reader, Tls(), request, config), reader
+
+            other, _ = await read(b"y" * len(data))
+            replayed, reader = await read(data)
+            left = await reader.read()
+            gate.placement.seen.clear()
+            good, _ = await read(data)
+            return other, replayed, left == data, good == ("P", data)
+
+    assert run(go()) == (None, None, True, True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_a_report_at_the_size_limit_from_the_placed_node_is_still_read_whole(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            await create_task(c)
+            (job,) = spooled(c)
+            raw = json.dumps(report_doc(job)).encode()
+            raw += b" " * (mgc.REPORT_BODY_LIMIT - len(raw))
+            return await node_call(c, "P", "POST", mgc.REPORT_PATH, caller="S", raw=raw)
+
+    assert status(run(go())) == 200
+
+
+# -- nodes of two versions, while they are updated one after the other -----------------------------
+
+
+def make_older(c, monkeypatch, *names):
+    """Makes these nodes speak as before 0.9.12: no digest sent, none named, none looked at."""
+    real = mgp.NodeCall.headers
+
+    def headers(key, caller, *rest):
+        sent = real(key, caller, *rest)
+        return [(n, v) for n, v in sent if n != DIGEST] if caller in names else sent
+
+    monkeypatch.setattr(mgp.NodeCall, "headers", staticmethod(headers))
+    for name in names:
+        gate = c.nodes[name]["gate"]
+
+        def status_document(*args, gate=gate, real=gate.placement.status_document, **more):
+            document = real(*args, **more)
+            document.pop("signed_digest", None)
+            return document
+
+        async def read_signed_body(reader, writer, request, config, gate=gate):
+            method, route, sent = request
+            reporting = route == mgc.REPORT_PATH
+            limit = mgc.REPORT_BODY_LIMIT if reporting else mgc.JOB_BODY_LIMIT
+            data = await gate.read_capped_body(reader, sent, limit)
+            if data is None or writer.get_extra_info("ssl_object") is None:
+                return None
+            caller = gate.placement.verify_call(config, (method, route, data), dict(sent))
+            return None if caller is None else (caller, data)
+
+        monkeypatch.setattr(gate.placement, "status_document", status_document)
+        monkeypatch.setattr(gate, "read_signed_body", read_signed_body)
+
+
+@pytest.mark.parametrize("to", ["P", "S"])
+def test_a_known_legacy_node_is_refused_before_its_body_is_read(tmp_path, monkeypatch, to):
+    path, caller = (mgc.REPORT_PATH, "S") if to == "P" else (mgc.JOB_PATH, "P")
+    reads = []
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            make_older(c, monkeypatch, caller)
+            primary = c.nodes["P"]["gate"].placement
+            await primary.views(primary.config())  # warm the status cache over pinned TLS
+            gate = c.nodes[to]["gate"]
+            read = gate.read_capped_body
+
+            async def watched(*args):
+                reads.append(args)
+                return await read(*args)
+
+            monkeypatch.setattr(gate, "read_capped_body", watched)
+            return await node_call(c, to, "POST", path, caller=caller, raw=b"{}")
+
+    answer = run(go())
+    assert reads == []
+    assert status(answer) == 401
+
+
+@pytest.mark.parametrize(
+    ("older", "report_status", "task_status"),
+    [
+        ("", 200, "completed"),
+        ("P", None, "failed"),
+        ("S", 401, "in_progress"),
+        ("PS", 200, "completed"),
+    ],
+    ids=["neither", "primary", "secondary", "both"],
+)
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_cloud_calls_between_old_and_updated_nodes(
+    tmp_path, monkeypatch, older, report_status, task_status
+):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            primary = CloudTasks(str(c.nodes["P"]["state"]))
+            sent = None
+            with monkeypatch.context() as legacy:
+                make_older(c, legacy, *older)
+                await create_task(c)
+                jobs = spooled(c)
+                assert len(jobs) == (0 if report_status is None else 1)
+                if jobs:
+                    state = c.nodes["S"]["state"]
+                    doc = report_doc(jobs[0])
+                    sent = await asyncio.to_thread(default_report_sender, state, doc)
+                (task,) = primary.load()["tasks"].values()
+                assert (sent, task["status"]) == (report_status, task_status)
+            if report_status == 401:
+                # Retry the same report once the secondary sends the signed digest.
+                assert await asyncio.to_thread(default_report_sender, state, doc) == 200
+                (task,) = primary.load()["tasks"].values()
+                assert task["status"] == "completed"
+
+    run(go())
+
+
+# -- a node call before its body ---------------------------------------------------------------
+
+
+async def announce(c, headers, *, tls=True, length=mgc.REPORT_BODY_LIMIT, wait=3):
+    """Send a report call's head and no body; the gate's answer, or b"" when it waits for it."""
+    node = c.nodes["P"]
+    target = mgp.Target("P", "127.0.0.1", node["port"], c.cas["P"], "localhost")
+    over = {"ssl": target.context(), "server_hostname": "localhost"} if tls else {}
+    reader, writer = await asyncio.open_connection("127.0.0.1", node["port"], **over)
+    lines = [f"POST {mgc.REPORT_PATH} HTTP/1.1", "Host: localhost"]
+    lines += [f"{n}: {v}" for n, v in headers]
+    lines += [f"Content-Length: {length}", "Connection: close"]
+    writer.write(("\r\n".join(lines) + "\r\n\r\n").encode())
+    await writer.drain()
+    try:
+        return await asyncio.wait_for(reader.read(200), wait), writer
+    except TimeoutError:
+        return b"", writer
+
+
+def signed(caller="S", stamp=None):
+    return mgp.NodeCall.headers(KEY, caller, "POST", mgc.REPORT_PATH, b"", stamp or time.time())
+
+
+@pytest.mark.parametrize("case", ["unsigned", "stranger", "stale", "plain"])
+def test_a_report_body_is_not_read_for_a_caller_that_cannot_be_a_node(tmp_path, case):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P")
+            headers = {
+                "unsigned": [],
+                "stranger": signed("Z"),
+                "stale": signed(stamp=time.time() - 120),
+                "plain": signed(),
+            }[case]
+            answer, writer = await announce(c, headers, tls=case != "plain")
+            writer.close()
+            return answer
+
+    answer = run(go())
+    assert answer and status(answer) == 401
+
+
+def test_only_a_few_report_bodies_are_held_at_once(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P")
+            held = [await announce(c, signed(stamp=time.time() + i), wait=0.3) for i in range(2)]
+            third = await announce(c, signed(stamp=time.time() + 2))
+            for _, writer in [*held, third]:
+                writer.close()
+            return [a for a, _ in held], third[0]
+
+    held, third = run(go())
+    assert held == [b"", b""]
+    assert third and status(third) == 503
+
+
+# -- the per-node rules ------------------------------------------------------------------------
+
+
+def set_rule(c, rule):
+    path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+    data = json.loads(path.read_text())
+    data["rules"] = {"S": rule}
+    path.write_text(json.dumps(data))
+
+
+RULES = [{"accepts": False}, {"reservedUser": "bob"}, {"reservedGroup": "ops"}]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("rule", RULES)
+def test_a_task_is_not_placed_on_a_node_the_rules_keep_from_the_member(tmp_path, rule):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            set_rule(c, rule)
+            made = await create_task(c)
+            path = f"/backend-api/wham/tasks/{json.loads(body(made))['id']}"
+            return await user_call(c, "GET", path, ALICE), spooled(c)
+
+    after, jobs = run(go())
+    assert jobs == [] and b"No node took the job." in after
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("change", ["rule", "maintenance"])
+def test_the_rules_are_applied_again_when_the_task_is_handed_over(tmp_path, change):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            gate = c.nodes["P"]["gate"]
+            place = gate.cloud_place
+
+            async def place_then_change(user, **asked):
+                node = await place(user, **asked)
+                assert node == "S"
+                if change == "rule":
+                    set_rule(c, {"accepts": False})
+                else:
+                    (c.nodes["P"]["state"] / mgp.MAINTENANCE_FILE).write_text('{"active": true}')
+                return node
+
+            gate.cloud_place = place_then_change
+            await create_task(c)
+            return spooled(c)
+
+    assert run(go()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_no_task_is_placed_while_the_primary_is_under_maintenance(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            (c.nodes["P"]["state"] / mgp.MAINTENANCE_FILE).write_text('{"active": true}')
+            return await c.nodes["P"]["gate"].cloud_place("alice")
+
+    assert run(go()) is None
