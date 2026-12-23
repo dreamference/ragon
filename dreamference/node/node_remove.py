@@ -89,8 +89,8 @@ class NodeRemove:
         # Here, not at the top: `dreamference.accounts` needs argon2, which a client lacks.
         from dreamference.accounts.accounts_error import AccountsError
 
-        if local_only and (refusal := cls._local_only_refusal(wipe)):
-            return cls.answer(False, False, [], [], refusal)
+        if local_only and wipe:
+            return cls.answer(False, False, [], [], "Choose either wipe or local-only cleanup.")
         record = NodePairing.find(name, browse=False)
         if record is None:
             return cls.answer(
@@ -127,17 +127,6 @@ class NodeRemove:
             )
         return cls.finish(record, label, wiped, revoked, local_only=local_only)
 
-    @staticmethod
-    def _local_only_refusal(wipe: bool) -> str:
-        if wipe:
-            return "Choose either wipe or local-only cleanup."
-        if not NodePairing.local_only_removal_enabled():
-            return (
-                "Local-only node removal is disabled. Set [features] node_remove_local_only "
-                "to true in the primary's Ragon config to enable it."
-            )
-        return ""
-
     @classmethod
     def _confirm_wipe(cls, record: dict[str, Any], label: str) -> dict[str, Any] | None:
         token = str(record.get("wipe_token") or "")
@@ -148,7 +137,9 @@ class NodeRemove:
         # The token travels on stdin. The secondary drops the pairing key before wiping.
         if NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n").returncode != 0:
             message = MESSAGES["node.remove.wipe_failed"].format(name=label)
-            return cls.answer(False, False, [], [], f"{message}{NodePairing.local_only_guidance()}")
+            return cls.answer(
+                False, False, [], [], f"{message}{NodePairing.local_only_guidance(label)}"
+            )
         record[WIPE_CONFIRMED] = True
         try:
             NodePairing._save(record)
@@ -158,7 +149,7 @@ class NodeRemove:
                 True,
                 [],
                 ["pairing"],
-                f"Could not save the wipe confirmation for {label}.{NodePairing.local_only_guidance()}",
+                f"Could not save the wipe confirmation for {label}.{NodePairing.local_only_guidance(label)}",
             )
         return None
 
@@ -223,7 +214,7 @@ class NodeRemove:
                 revoked,
                 ["pairing"],
                 f"Could not finish local cleanup for {label}; retry removal."
-                f"{NodePairing.local_only_guidance()}",
+                f"{NodePairing.local_only_guidance(label)}",
             )
         if warning:
             result = cls.answer(False, wiped, revoked, ["node-key"], warning)

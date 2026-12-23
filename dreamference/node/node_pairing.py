@@ -12,6 +12,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -52,9 +53,10 @@ NODE_ID: Final[re.Pattern] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 KEY_COMMENT: Final[str] = "ragon-node"
 UNPAIR_CONFIRMED: Final[str] = "unpair_confirmed"
 LOCAL_ONLY_GUIDANCE: Final[str] = (
-    " Use `ragon-admin node remove <name> --local-only` or Admin node.remove with localOnly "
-    "only after verifying the pairing key is absent from the secondary's authorized_keys "
-    "or the secondary was decommissioned or reinstalled without the key."
+    " If it will not answer again, finish on this primary with "
+    '`ragon-admin node remove {name} --local-only`, or with "Clean up on the primary only" in '
+    "Admin. Do that only when the pairing key is gone from the secondary's authorized_keys, or the "
+    "secondary was decommissioned or reinstalled without the key."
 )
 MIN_KEY_FIELDS: Final[int] = 2
 MIN_PARTIAL_ID_LENGTH: Final[int] = 4
@@ -1360,8 +1362,8 @@ class NodePairing:
         ):
             print(
                 f"❌ The host key of {node_id[:8]}… differs from the one pinned at an earlier pairing; "
-                f"refusing. If the machine was reinstalled without the old key, "
-                "use `ragon-admin node remove <name> --local-only` first."
+                f"refusing. If the machine was reinstalled without the old key, use "
+                f"`ragon-admin node remove {shlex.quote(node_id)} --local-only` first."
             )
             return False
         if not pinned:
@@ -1495,21 +1497,16 @@ class NodePairing:
         return True
 
     @staticmethod
-    def local_only_removal_enabled() -> bool:
-        """Reads the primary's opt-in for removing a pairing without remote confirmation."""
-        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+    def local_only_guidance(name: str) -> str:
+        """The way out when a node cannot confirm: the operator's own choice, by name.
 
-        home = Path(os.environ.get("CODEX_HOME") or "~/.ragon").expanduser()
-        try:
-            features = NightShiftSettings.read_table(home / "config.toml", section="features")
-        except UnicodeDecodeError:
-            return False
-        return features.get("node_remove_local_only") is True
+        Args:
+            name: The paired node.
 
-    @classmethod
-    def local_only_guidance(cls) -> str:
-        """Offers the recovery command when local-only removal is enabled."""
-        return LOCAL_ONLY_GUIDANCE if cls.local_only_removal_enabled() else ""
+        Returns:
+            str: A sentence to add to the warning.
+        """
+        return LOCAL_ONLY_GUIDANCE.format(name=shlex.quote(name))
 
     @classmethod
     def forget(cls, record: dict[str, Any], ask_node: bool = True) -> str:
@@ -1532,7 +1529,7 @@ class NodePairing:
                 return (
                     f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
                     "The pairing was kept. Retry when the node is reachable, after checking authorized_keys."
-                    f"{cls.local_only_guidance()}"
+                    f"{cls.local_only_guidance(record['name'])}"
                 )
             # Once revoked, the key cannot authenticate another cleanup request.
             cls._save({**record, UNPAIR_CONFIRMED: True})
