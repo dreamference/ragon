@@ -284,6 +284,7 @@
 /tests/test_engine_chat_workflow.py             @dreamference/release @dreamference/engine
 /tests/test_engine_host_ctest.py                @dreamference/release @dreamference/engine
 /scripts/engine_hand_run.py                     @dreamference/engine @dreamference/release
+/scripts/engine_hand_run_plugin/                @dreamference/engine @dreamference/release
 /scripts/engine_server_build.sh                 @dreamference/engine @dreamference/release
 /scripts/engine_ctest_classes.py                @dreamference/engine @dreamference/release
 /scripts/engine_ctest_classes/                  @dreamference/engine @dreamference/release
