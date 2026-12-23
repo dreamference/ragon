@@ -4,7 +4,9 @@ import json
 import os
 import re
 import sys
-from contextlib import closing
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
@@ -26,6 +28,10 @@ from dreamference.node.pairing_requests import REQUEST_ID
 from dreamference.node.service_key import set_windows_acl
 
 TIMEOUT_S: Final[int] = 10
+# The launcher's rule for auth.json.lock (ragon-rs/src/auth/switcher.rs).
+LOCK_WAIT_S: Final[float] = 10.0
+LOCK_POLL_S: Final[float] = 0.05
+LOCK_STALE_S: Final[float] = 30.0
 MAX_RESPONSE: Final[int] = 8192
 AUTH_ENTRIES: Final[str] = "entries"
 AUTH_REFUSED: Final[tuple[HTTPStatus, ...]] = (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN)
@@ -70,8 +76,11 @@ class NodePairingAdmin:
                 renewed = cls._refresh_access_token(auth_file, primary_id, token)
                 if renewed is not None:
                     status, answer = cls._request(renewed, request_id)
-        except (OSError, HTTPException, ValueError):
-            return cls._refuse("Could not read the local accounts service response.")
+        except (OSError, HTTPException, ValueError) as error:
+            locked = isinstance(error, BlockingIOError)
+            return cls._refuse(
+                str(error) if locked else "Could not read the local accounts service response."
+            )
         return cls._handle_response(status, answer, request_id)
 
     @classmethod
@@ -112,20 +121,48 @@ class NodePairingAdmin:
     def _valid_token(token: object) -> str | None:
         return token if isinstance(token, str) and TOKEN_PATTERN.fullmatch(token) else None
 
+    @staticmethod
+    @contextmanager
+    def _auth_lock(auth_file: Path) -> Iterator[None]:
+        """Holds the exclusive-create lock that the launcher takes for auth.json writes.
+
+        Raises:
+            BlockingIOError: Another process kept the lock for longer than the wait.
+        """
+        lock = auth_file.with_suffix(".json.lock")
+        give_up = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                with lock.open("xb"):
+                    break
+            except FileExistsError:
+                pass
+            try:
+                stale = time.time() - lock.stat().st_mtime > LOCK_STALE_S
+            except FileNotFoundError:
+                continue
+            if stale:
+                lock.unlink(missing_ok=True)
+            elif time.monotonic() > give_up:
+                raise BlockingIOError(
+                    f"Your sign-in could not be renewed: another ragon holds {lock}. "
+                    "Run this command again in a moment."
+                )
+            else:
+                time.sleep(LOCK_POLL_S)
+        try:
+            yield
+        finally:
+            lock.unlink(missing_ok=True)
+
     @classmethod
     def _refresh_access_token(cls, auth_file: Path, primary_id: str, rejected: str) -> str | None:
-        # The launcher uses this same exclusive-create lock for auth.json writes.
-        lock = auth_file.with_suffix(".json.lock")
-        try:
-            with lock.open("xb"):
-                pass
-        except FileExistsError:
-            return None
-        try:
+        with cls._auth_lock(auth_file):
             document = cls._read_auth(auth_file)
             tokens = cls._auth_tokens(document, primary_id)
             if tokens.get("access_token") != rejected:
-                return None
+                # Another process renewed it since this one read the file.
+                return cls._valid_token(tokens.get("access_token"))
             refresh = cls._valid_token(tokens.get("refresh_token"))
             if refresh is None:
                 return None
@@ -141,8 +178,6 @@ class NodePairingAdmin:
                 tokens.update(updated)
                 cls._write_auth(auth_file, document)
             return updated["access_token"]
-        finally:
-            lock.unlink()
 
     @staticmethod
     def _write_auth(auth_file: Path, document: dict[str, object]) -> None:

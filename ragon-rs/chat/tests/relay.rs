@@ -162,6 +162,10 @@ async fn only_the_node_secret_path_reaches_the_adapter_and_strangers_get_the_fix
     assert!(status_line(&kakao(&w, &sni, &post("/other", b"{}")).await).contains("404"));
     // GET is refused
     assert!(status_line(&kakao(&w, &sni, b"GET /kakao/x HTTP/1.1\r\n\r\n").await).contains("404"));
+    // an image link too: images are served by a node's own hooks listener, never through the relay
+    let image = format!("GET /kakao-media/{} HTTP/1.1\r\nHost: x\r\n\r\n", "a".repeat(64));
+    assert!(ragon_chat::hooks::valid_media_token(&"a".repeat(64)));
+    assert!(status_line(&kakao(&w, &sni, image.as_bytes()).await).contains("404"));
     // a name nobody holds, and a name outside the domain
     let target = format!("/kakao/{}", config.secret);
     assert!(status_line(&kakao(&w, &format!("aaaaaaaaaaaaaaaaaaaa.{DOMAIN}"), &post(&target, b"{}")).await).contains("404"));

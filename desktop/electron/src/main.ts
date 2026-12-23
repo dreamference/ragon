@@ -48,6 +48,7 @@ import { automationsRequest, closeLocalWebSession, localWebSession } from "./aut
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
+import { isControllerAction, RemoteSessions } from "./remote-sessions";
 import { AppServer } from "./server";
 import { programOnPath } from "./platform";
 import { SshProject, sshProjectsEnabled, sshProjectTarget } from "./ssh-project";
@@ -65,6 +66,7 @@ import { Nodes, statusText } from "./nodes";
 import { RemoteAwake, watchExternalPower } from "./remote-awake";
 import { SshConnections } from "./ssh-connections";
 import { createCloudTask, listCloudEnvironments, readCloudTask } from "./cloud-tasks";
+import { isWorkingFolder, listSnapshots, requireDeskWork, snapshotsForTask, undo as deskUndo } from "./desk-undo";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -203,6 +205,7 @@ export async function main(options: MainOptions): Promise<void> {
     if (message.channel === "work://exit") {
       mcpSignin.reset();
       syncHost?.stop();
+      remoteSessions.closeAll();
       hub.reset();
       terminals.clear();
       sendTerminals();
@@ -292,6 +295,7 @@ export async function main(options: MainOptions): Promise<void> {
     });
     win.on("closed", () => {
       closeSshProject(id);
+      remoteSessions.close(id);
       appWindows.delete(id);
       hub.close(key);
       sendWindows();
@@ -616,6 +620,15 @@ export async function main(options: MainOptions): Promise<void> {
     const ragon = findRagon(resourcesPath());
     if (!ragon || countsAsOn(await airgappedLevel(ragon, thread, cwd))) throw new Error(MCP_SIGNIN_BLOCKED);
   }, (url) => shell.openExternal(url));
+  const remoteSessions = new RemoteSessions(
+    codexHome,
+    () => offline(null, "remote sessions"),
+    (id, payload) => {
+      const window = windowFor(id);
+      if (window) send(window, { channel: "remote-sessions://event", payload });
+    },
+    options.audit === null,
+  );
   /** Preview tabs (preview.ts): their rules read Settings › Browser and the thread's air-gap level. */
   const previews = new Previews(
     (target, event) => send(target, { channel: "preview://event", payload: event }),
@@ -640,7 +653,7 @@ export async function main(options: MainOptions): Promise<void> {
     paintTheme, petStatus, prefs, previews, nodes, server, session, showThread, syncHost, tasks, terminals,
     send, sendPet, sendTerminals, sendWindows, syncNight, syncPet, syncQuick, syncRecall,
     quickStatus: () => quickStatus, saveWindowState: options.audit === null, renewSignIn,
-    startupAudit: options.audit !== null, sshProjects, closeSshProject, sshConnections, mcpSignin, remoteAwake,
+    startupAudit: options.audit !== null, sshProjects, closeSshProject, sshConnections, mcpSignin, remoteAwake, remoteSessions,
   });
 
   // The system's theme changed, or the preference did (themeSource): every window repaints its own
@@ -673,6 +686,7 @@ export async function main(options: MainOptions): Promise<void> {
   app.on("before-quit", (event) => {
     remoteAwake.setPreference(false);
     syncHost?.stop();
+    remoteSessions.closeAll();
     closeLocalWebSession();
     server.stop();
     // The timer exits directly after evaluating the verdict. An ordinary quit skips that check.
@@ -823,6 +837,8 @@ interface MessageHandlerContext {
   sshConnections: SshConnections;
   mcpSignin: McpSignin;
   remoteAwake: Pick<RemoteAwake, "available" | "setPreference">;
+  /** This app's own connections to other paired computers (remote-sessions.ts). */
+  remoteSessions: Pick<RemoteSessions, "closeAll" | "handle">;
 }
 
 /** The full-window IPC router. Electron's listener supplies the verified sender window. */
@@ -831,7 +847,7 @@ export function createMessageHandler({
   paintTheme, petStatus, prefs, previews, nodes, server, session, showThread, syncHost, tasks, terminals,
   send, sendPet, sendTerminals, sendWindows, syncNight, syncPet, syncQuick, syncRecall,
   quickStatus, saveWindowState, renewSignIn,
-  startupAudit, sshProjects, closeSshProject, sshConnections, mcpSignin, remoteAwake,
+  startupAudit, sshProjects, closeSshProject, sshConnections, mcpSignin, remoteAwake, remoteSessions,
 }: MessageHandlerContext) {
   let editors: Editor[] | null = null;
   /** The worktree root the page read from the agent's config, or `$CODEX_HOME/worktrees`. */
@@ -877,7 +893,10 @@ export function createMessageHandler({
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
     // Every account/ message goes to the router in ipc-account.ts, which names the ones it answers.
-    if (typeof message.type === "string" && message.type.startsWith("account/")) return accountMessage(message as AccountMessage, accountIpc);
+    if (typeof message.type === "string" && message.type.startsWith("account/")) {
+      if (message.type === "account/signOut" || message.type === "account/signIn") remoteSessions.closeAll();
+      return accountMessage(message as AccountMessage, accountIpc);
+    }
     switch (message.type) {
       case "ssh-project/enabled":
         return !startupAudit && sshProjectsEnabled(codexHome());
@@ -924,6 +943,8 @@ export function createMessageHandler({
         syncHost?.start();
         return started;
       }
+      case "remote-sessions":
+        return isControllerAction(message) ? remoteSessions.handle(own.webContents.id, message) : server.remoteSessions(message);
       case "work/send": {
         // Routed per window, refused when the thread's composer is in another window (windows.ts),
         // then vetted against the policy like every message (server.ts).
@@ -1131,7 +1152,7 @@ export function createMessageHandler({
         return home ? pruneRecall(home, message.keep) : 0;
       }
       case "monitor/status":
-        return monitorChip(fetch, async (fresh) => {
+        return monitorChip(async (fresh) => {
           const home = codexHome();
           return home ? localWebSession(home, fresh, renewSignIn) : null;
         });
@@ -1319,6 +1340,25 @@ export function createMessageHandler({
         const { command, args } = openCommand(editor, dir, null);
         git.launch(command, args, dir);
         return null;
+      }
+      case "desk/undo-list":
+      case "desk/undo": {
+        // "Undo this change" / "Undo the whole task" (DESK_WORK §6.3): `ragon desk undo` in the folder, vetted in desk-undo.ts.
+        const ragon = findRagon(resourcesPath());
+        if (!ragon) throw new Error("ragon is not installed");
+        const home = codexHome();
+        await requireDeskWork(home);
+        const env = home ? { ...process.env, CODEX_HOME: home } : process.env;
+        const window = String(own.webContents.id);
+        const thread = hub.shown(window);
+        const folder = thread ? server.threadFolder(thread) : undefined;
+        if (!thread || hub.owner(thread) !== window || !folder || !await isWorkingFolder([folder], message.dir)) {
+          throw new Error("Undo works only in the task folder of this window's composer");
+        }
+        const userHome = app.getPath("home");
+        if (message.type === "desk/undo-list") return snapshotsForTask(await listSnapshots(ragon, folder, userHome, env), thread);
+        if (message.target !== "task" && message.target !== "change") throw new Error("unknown undo request");
+        return deskUndo(ragon, folder, thread, message.target, userHome, env);
       }
       case "docs/open": {
         // A citation of the user's documents: the id goes to `ragon docs locate`, the file it names to the system.

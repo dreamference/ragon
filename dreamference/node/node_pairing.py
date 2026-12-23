@@ -6,6 +6,8 @@ restricts to one forced command, `ragon-admin node serve-job`. `ragon-admin node
 sets the key up once; the user never types an SSH command.
 """
 
+import base64
+import hmac
 import ipaddress
 import json
 import os
@@ -1314,7 +1316,25 @@ class NodePairing:
     def _pinned_host_keys(cls, path: Path, node_id: str) -> set[str]:
         alias = cls.host_alias(node_id)
         lines = path.read_text().splitlines() if path.is_file() else []
-        return {" ".join(line.split()[1:3]) for line in lines if line.split()[:1] == [alias]}
+        return {
+            " ".join(line.split()[1:3])
+            for line in lines
+            if line.split() and cls._names_alias(line.split()[0], alias)
+        }
+
+    @staticmethod
+    def _names_alias(field: str, alias: str) -> bool:
+        """Whether a known-hosts line names `alias`, also as `HashKnownHosts yes` writes it.
+
+        ssh then stores `|1|<salt>|<HMAC-SHA1 of the name>`, the default on Debian and Ubuntu.
+        """
+        if not field.startswith("|1|"):
+            return field == alias
+        try:
+            salt, digest = (base64.b64decode(part, validate=True) for part in field[3:].split("|"))
+        except ValueError:
+            return False
+        return hmac.compare_digest(hmac.digest(salt, alias.encode(), "sha1"), digest)
 
     @classmethod
     def _host_keys_compatible(cls, path: Path, node_id: str, keys: list[str]) -> bool:

@@ -1,5 +1,6 @@
 //! Conformance of the O-A1 reference carrier and the typed log size projection.
 
+use ragon_log::telemetry::TraceContext;
 use ragon_log::{Env, Field, Formatter, Level};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -26,6 +27,26 @@ fn traceparent_vectors() {
     for case in cases {
         let got = parse_traceparent(&pattern, case["input"].as_str().unwrap());
         assert_eq!(json!(got), case["expected"], "{}", case["name"]);
+    }
+}
+
+/// The product's own carrier reads every shared case as the reference parser does, and what it
+/// sends on is version 00 with the reserved flag bits cleared.
+#[test]
+fn the_carrier_reads_the_traceparent_vectors() {
+    let vectors: Value = serde_json::from_str(VECTORS).unwrap();
+    for case in vectors["traceparent"].as_array().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        let context = TraceContext::parse(input);
+        let got = context.map(|c| (c.trace_id(), c.span_id(), c.flags()));
+        assert_eq!(json!(got), case["expected"], "{}", case["name"]);
+        if let Some(context) = context {
+            let sampled = u8::from(context.sampled());
+            assert_eq!(context.header(), format!("{}{sampled:02x}", &input[..53]));
+            let child = context.child().unwrap();
+            assert_eq!(child.trace_id(), context.trace_id());
+            assert_ne!(child.span_id(), context.span_id());
+        }
     }
 }
 

@@ -2,11 +2,11 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-struct FixtureProbes {
-    role: Role,
+pub(crate) struct FixtureProbes {
+    pub(crate) role: Role,
     ownership_lost: bool,
     reads: usize,
-    sample: Observation,
+    pub(crate) sample: Observation,
 }
 
 impl Probes for FixtureProbes {
@@ -67,7 +67,7 @@ impl Store for PowerLossStore<'_> {
     }
 }
 
-fn healthy(now: u64) -> FixtureProbes {
+pub(crate) fn healthy(now: u64) -> FixtureProbes {
     FixtureProbes {
         role: Role::Primary,
         ownership_lost: false,
@@ -97,7 +97,7 @@ fn model_fault(now: u64) -> FixtureProbes {
     probes
 }
 
-fn enabled() -> Settings {
+pub(crate) fn enabled() -> Settings {
     Settings::from_toml("[features]\nprimary_watchdog = true\n").unwrap()
 }
 

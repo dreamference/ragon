@@ -242,7 +242,7 @@ describe("a scripted session", () => {
   });
 
   it("a hook's warning reaches the notices, the same one once, and model-only entries do not", () => {
-    const warning = "Undo is unavailable for this change: Desk undo requires verified private storage permissions and handle-relative workspace access on this platform. Changes made by this tool call cannot be undone.";
+    const warning = "Undo is unavailable for this change: Undo is not available on Windows yet: Ragon keeps no earlier versions of your files there. Changes made by this tool call cannot be undone.";
     const hook = (entries: { kind: string; text: string }[]) => note("hook/completed", { threadId: "t1", turnId: "turn1", run: { id: "h1", eventName: "preToolUse", status: "completed", entries } });
     const told = run([hook([{ kind: "warning", text: warning }]), hook([{ kind: "warning", text: warning }])], opened);
     expect(told.notices).toEqual([warning]);

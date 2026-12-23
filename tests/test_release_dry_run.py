@@ -37,6 +37,7 @@ BUILD_JOBS: Final = {
     "mac-engine",
     "desktop-mac",
     "ide-extension",
+    "required-jobs",
 }
 PUBLISHING: Final = (
     "gh release",
@@ -410,14 +411,15 @@ def test_dry_run_rejects_an_empty_attestation_manifest(tmp_path: Path) -> None:
     assert result.returncode != 0
 
 
-def test_a_scheduled_run_is_skipped_when_main_has_not_moved() -> None:
-    gate = workflow("release-dry-run.yml")["jobs"]["gate"]
-    check = next(s for s in gate["steps"] if s.get("id") == "check")
-    run = str(check["run"])
-    assert '"$EVENT" == "schedule"' in run
-    assert "release-dry-run.yml/runs?branch=main&status=success&per_page=1" in run
-    assert '"$last" == "$GITHUB_SHA"' in run
-    assert "run=false" in run
+def test_dry_runs_always_build_and_run_suites() -> None:
+    jobs = workflow("release-dry-run.yml")["jobs"]
+    check = next(s for s in jobs["gate"]["steps"] if s.get("id") == "check")
+    assert '"run=true"' in check["run"]
+    assert '"run=false"' not in check["run"]
+    assert "needs.gate.outputs.run" in jobs["build"]["if"]
+    assert "needs.gate.outputs.run" in jobs["suites"]["if"]
+    assert jobs["report"]["if"] == "${{ !cancelled() }}"
+    assert jobs["report"]["steps"][0]["run"].rstrip().endswith("exit 1")
 
 
 def test_the_report_opens_updates_and_closes_one_issue() -> None:
@@ -559,7 +561,6 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     fixture_specs = {
         "node-pieces",
         "node-chat",
-        "admin-entry",
         "web-signin",
         "gate-forge",
         "admin-style-shots",
@@ -567,8 +568,17 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     assert set(exempt.group(1).split("|")) == fixture_specs
     e2e = ROOT / "desktop" / "electron" / "e2e"
     admin = (e2e / "admin-entry.e2e.ts").read_text(encoding="utf-8")
-    fixture = re.search(r"const (\w+) = process\.env\.RAGON_GATE_ADMIN_CASE;", admin)
-    assert fixture and f"test.skip(!{fixture[1]}," in admin
+    assert "test.skip(" not in admin
+    packaged = next(
+        step
+        for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+        if step.get("name") == "Packaged Admin against a disposable web primary"
+    )
+    assert "if" not in packaged
+    assert packaged.get("continue-on-error") in (None, False)
+    assert 'xvfb-run -a "$fixture_python" e2e/admin-primary.py "$app_dir/Ragon"' in packaged["run"]
+    assert "playwright test -c e2e/playwright.config.ts admin-entry" in packaged["run"]
+    assert "grep -Eq '^ +1 passed'" in packaged["run"]
     # Every spec that skips on an env var is fed here, required in its own step, or exempt above.
     skipping = {
         path.stem.removesuffix(".e2e")

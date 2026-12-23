@@ -72,7 +72,7 @@ export function welcomedWithChat(home: string): SeededChat {
 }
 
 /** One turn in `chat.repo` through the bundled app-server, as the app's own chats are made. */
-function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
+export function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
   const ragon = path.join(path.dirname(packagedExe()), "resources", "ragon");
   const env = { ...process.env, ...homeEnv(chat.home), CODEX_HOME: path.join(chat.home, ".ragon"), ...appEnv(modelUrl) };
   const server = spawn(ragon, ["app-server"], { cwd: chat.repo, env, stdio: ["pipe", "pipe", "ignore"] });
@@ -97,13 +97,18 @@ function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
   }).finally(() => server.kill());
 }
 
+/** Switches the window to Work. */
+export async function workMode(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Mode", exact: true }).click({ timeout: 90_000 });
+  await page.getByRole("menuitemradio", { name: /^Work/ }).click();
+}
+
 /** Holds a saved chat in `chat.repo` on the real server, then opens it in the app's Work mode. Call once the app is up. */
 export async function openWorkChat(page: Page, modelUrl: string, chat: SeededChat): Promise<void> {
   await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 90_000 });
   await holdTurn(modelUrl, chat);
   await page.reload();
-  await page.getByRole("button", { name: "Mode", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: /^Work/ }).click();
+  await workMode(page);
   await page.locator(".thread", { hasText: chat.title }).click({ timeout: 60_000 });
   await expect(page.getByText("pong").first()).toBeVisible({ timeout: 60_000 });
 }

@@ -1947,6 +1947,6 @@
   "app.projectText.notAdded": "O projeto foi criado, mas {count, plural, one {# arquivo não foi adicionado} other {# arquivos não foram adicionados}}.",
   "admin.shell.en.serverResidentSessions": "Sessões na memória",
   "admin.shell.en.serverActiveRequests": "Pedidos ativos",
-  "admin.placement.placementText.admin.placement.setAside": "As regras de nós guardadas por uma versão anterior foram postas de lado e não são aplicadas.",
-  "admin.power.powerText.onTheNode": "O servidor web não pode reiniciar nem desligar uma máquina. Digite o comando em um terminal em {node}; espere antes os trabalhos em andamento terminarem."
+  "admin.power.powerText.onTheNode": "O servidor web não pode reiniciar nem desligar uma máquina. Digite o comando em um terminal em {node}; espere antes os trabalhos em andamento terminarem.",
+  "admin.placement.placementText.admin.placement.setAside": "As regras de nós guardadas por uma versão anterior foram postas de lado e não são aplicadas."
 }

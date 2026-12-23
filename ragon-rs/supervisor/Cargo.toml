@@ -42,6 +42,8 @@ path = "src/bin/ragon-job-standin.rs"
 drill-panic = []
 
 [dependencies]
+# The local telemetry writer runs in the supervisor while `[features] telemetry` is on (src/telemetry.rs).
+ragon-log = { path = "../log" }
 # The Windows node's model receive (src/model_inbox.rs): the sender's tar stream and the blobs' hashes.
 sha1 = "0.10"
 sha2 = "0.10"

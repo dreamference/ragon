@@ -246,7 +246,35 @@ pub(crate) struct Record {
     clock_fault: bool,
 }
 
+/// The ledger's own account of the current incident, without its internals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    pub episode: u64,
+    pub incident_open: bool,
+    pub clock_fault: bool,
+    /// The last reservation of each step and its time. A reservation is written before the
+    /// request, so it also shows an action whose result was lost.
+    pub actions: Vec<(u64, Action)>,
+}
+
 impl Record {
+    pub(crate) fn history(&self) -> History {
+        let mut actions: Vec<_> = self
+            .incident
+            .iter()
+            .flat_map(|incident| incident.attempts)
+            .filter_map(|attempts| attempts.last)
+            .map(|reservation| (reservation.at, reservation.action))
+            .collect();
+        actions.sort_by_key(|(at, action)| (*at, action.step()));
+        History {
+            episode: self.episode,
+            incident_open: self.incident.is_some(),
+            clock_fault: self.clock_fault,
+            actions,
+        }
+    }
+
     pub(crate) fn evaluate(&mut self, sample: Observation) -> (Outcome, Option<Action>) {
         if self.clock_fault || sample.now < self.last_at {
             self.clock_fault = true;

@@ -8,6 +8,7 @@ mod level;
 mod redact;
 mod sampler;
 mod sink;
+pub mod telemetry;
 mod time;
 mod writer;
 

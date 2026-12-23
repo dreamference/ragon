@@ -860,6 +860,26 @@ def test_a_host_key_pinned_for_one_node_does_not_refuse_another():
     assert not NodePairing.pin_host_keys(NODE, ["ssh-ed25519 AAAAtwo"])
 
 
+def test_a_pinned_host_key_is_found_when_openssh_hashed_its_name(tmp_path):
+    # `HashKnownHosts yes`, the default on Debian and Ubuntu: a name no longer reads as itself.
+    keys = []
+    for name in ("first", "second"):
+        key = tmp_path / name
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        keys.append(" ".join(key.with_suffix(".pub").read_text().split()[:2]))
+    assert NodePairing.pin_host_keys(NODE, keys[:1])
+    known = NodePairing.known_hosts()
+    subprocess.run(["ssh-keygen", "-q", "-H", "-f", known], check=True, capture_output=True)
+    hashed = known.read_text()
+    assert NODE not in hashed and hashed.startswith("|1|")
+
+    assert not NodePairing.pin_host_keys(NODE, keys[1:]), "a changed host key"
+    assert NodePairing.pin_host_keys(NODE, keys[:1], exact=True)
+    assert known.read_text() == hashed
+    known.write_text("|1|\n|1|%%|%%\n\n" + hashed)
+    assert not NodePairing.pin_host_keys(NODE, keys[1:]), "a damaged line hides no pin"
+
+
 # -- the forced command ------------------------------------------------------------------------------
 
 
@@ -2860,6 +2880,14 @@ def test_node_push_with_an_existing_key_on_a_real_sshd_leaves_only_the_locked_ke
         check=True,
     )
     public_key = identity.with_suffix(".pub").read_text()
+    # A key the node does not know is refused: no password is asked for in its place.
+    run = push_primary("--identity", str(identity))
+    assert run.finish() != 0, run.screen
+    assert "password:" not in run.screen and "Paired with" not in run.screen
+    assert _sshd_accepted(container, "publickey") == 0
+    assert _in_container(container, 'test ! -e "$HOME/.ssh/authorized_keys"').returncode == 0
+    assert not list(NodePairing.nodes_dir().glob("*.json"))
+
     enrolled = _in_container(
         container,
         'umask 077; mkdir -p "$HOME/.ssh" && cat > "$HOME/.ssh/authorized_keys"',

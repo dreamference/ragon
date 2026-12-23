@@ -100,11 +100,9 @@ export function PluginsTab(props: {
         </section>
       ) : null}
       {offered === null ? <p className="empty small">…</p> : (marketplaces ?? []).every((market) => market.plugins.length === 0) ? <p className="empty small">No marketplace offers a plugin here.</p> : offered.length === 0 ? <p className="empty small">No plugin matches the search.</p> : offered.map((market) => (
-        <section key={market.name} className="plugin-market">
-          <div className="plugin-market-header">
-            <h3>{market.name}</h3>
-            <button className="link-button" aria-label={`Remove the marketplace ${market.name}`} onClick={() => removeMarketplace(market.name)}>Remove marketplace</button>
-          </div>
+        <details key={market.name} className="plugin-market card-section" open>
+          <summary><h3>{market.name}</h3><Icon name="chevronRight" size={16} /></summary>
+          <button className="link-button plugin-market-remove" aria-label={`Remove the marketplace ${market.name}`} onClick={() => removeMarketplace(market.name)}>Remove marketplace</button>
           <div className="card-grid">
             {market.plugins.map((plugin) => (
               <div key={plugin.id} className={`card plugin-card${props.focusPlugin === plugin.id ? " focused" : ""}`} aria-current={props.focusPlugin === plugin.id ? "true" : undefined}
@@ -115,12 +113,12 @@ export function PluginsTab(props: {
                 <span className="card-action">
                   {plugin.installed
                     ? <button className="card-button" aria-label={`Remove ${plugin.name}`} onClick={() => void act("plugin/uninstall", { pluginId: plugin.id })}>Remove</button>
-                    : <button className="card-button" aria-label={`Install ${plugin.name}`} disabled={!market.path} title={market.path ? "" : "Only marketplaces on this machine install here"} onClick={() => market.path && void showDetails(market.path, plugin.name)}><Icon name="plus" size={16} /></button>}
+                    : <button className="card-button icon-only" aria-label={`Install ${plugin.name}`} disabled={!market.path} title={market.path ? "" : "Only marketplaces on this machine install here"} onClick={() => market.path && void showDetails(market.path, plugin.name)}><Icon name="plus" size={16} /></button>}
                 </span>
               </div>
             ))}
           </div>
-        </section>
+        </details>
       ))}
     </>
   );

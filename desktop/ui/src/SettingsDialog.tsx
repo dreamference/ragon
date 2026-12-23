@@ -19,6 +19,7 @@ import { PetPreview } from "./PetView";
 import type { Project } from "./protocol/v2/Project";
 import type { Thread } from "./protocol/v2/Thread";
 import { ExtensionsView } from "./ExtensionsView";
+import { RemoteSessions } from "./RemoteSessions";
 import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
@@ -757,7 +758,7 @@ const CONNECTION_PANES = [
 ] as const;
 
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice, prefs, onChange, connection, setConnection }: SettingsProps) {
+function ConnectionsPage({ notice, prefs, onChange, onClose, connection, setConnection }: SettingsProps) {
   const pane = connection?.pane;
   const [awakeAvailable, setAwakeAvailable] = useState(false);
   useEffect(() => {
@@ -787,6 +788,7 @@ function ConnectionsPage({ notice, prefs, onChange, connection, setConnection }:
       {connection?.addAlias !== undefined ? (
         <AddSshDialog alias={connection.addAlias} onClose={() => setConnection?.({ pane: "ssh" })} />
       ) : null}
+      {!pane || pane === "devices" ? <RemoteSessions notice={notice} onClose={onClose} /> : null}
       {!pane || pane === "devices" ? (
         <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
           note="A phone or another computer signs in to this machine's web page by a pairing code you can revoke. A node elsewhere on the internet joins with a remote code."
@@ -810,13 +812,14 @@ function SshConnectionsPane({ notice }: { notice: (error: unknown) => void }) {
     return () => { current = false; };
   }, [notice]);
 
-  const update = async (alias: string, choice: "enabled" | "removed") => {
+  const update = async (alias: string, choice: "enabled" | "removed" | "listed") => {
     setBusy(true);
     try {
       await bridge.sshConnections.update(alias, choice);
-      setConnections((rows) => choice === "removed"
-        ? rows?.filter((row) => row.alias !== alias) ?? null
-        : rows?.map((row) => row.alias === alias ? { ...row, enabled: true } : row) ?? null);
+      // A host shown again needs what OpenSSH says about it, so the list is read afresh.
+      if (choice === "listed") return setConnections(await bridge.sshConnections.list());
+      setConnections((rows) => rows?.map((row) => row.alias !== alias ? row
+        : choice === "removed" ? { ...row, enabled: false, removed: true } : { ...row, enabled: true }) ?? null);
     } catch (error) {
       notice(error);
     } finally {
@@ -825,12 +828,14 @@ function SshConnectionsPane({ notice }: { notice: (error: unknown) => void }) {
   };
 
   if (!connections) return null;
+  const listed = connections.filter((row) => !row.removed);
+  const removed = connections.filter((row) => row.removed);
   return (
     <SettingCard legend="SSH">
-      {connections.length === 0 ? <p className="empty small">No OpenSSH aliases.</p> : (
+      {listed.length === 0 ? <p className="empty small">No OpenSSH aliases.</p> : (
         <table className="shortcut-table" aria-label="SSH connections">
           <thead><tr><th>Alias</th><th>OpenSSH settings</th><th>Actions</th></tr></thead>
-          <tbody>{connections.map(({ alias, enabled, endpoint }) => (
+          <tbody>{listed.map(({ alias, enabled, endpoint }) => (
             <tr key={alias}>
               <th scope="row">{alias}</th>
               <td>{endpoint
@@ -844,6 +849,14 @@ function SshConnectionsPane({ notice }: { notice: (error: unknown) => void }) {
           ))}</tbody>
         </table>
       )}
+      {removed.length ? (
+        <ul className="ssh-removed" aria-label="Removed hosts">{removed.map(({ alias }) => (
+          <li key={alias}>
+            <span>{alias}</span>
+            <button type="button" disabled={busy} aria-label={`Show ${alias} again`} title="Put it back in the list, not enabled" onClick={() => void update(alias, "listed")}>Show again</button>
+          </li>
+        ))}</ul>
+      ) : null}
     </SettingCard>
   );
 }
@@ -863,7 +876,7 @@ function AddSshDialog({ alias, onClose }: { alias: string; onClose: () => void }
     >
       <h2>Add SSH connection</h2>
       <label className="field">SSH alias<input readOnly value={alias} /></label>
-      <p className="dialog-note">The link only names this host. Enable the host in the SSH list to use it.</p>
+      <p className="dialog-note">The link only names this host. Enable the host in the SSH list to use it; one you removed is under the list, with Show again.</p>
       <button type="button" onClick={onClose}>Close</button>
     </dialog>
   );
