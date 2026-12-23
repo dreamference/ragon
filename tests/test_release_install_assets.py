@@ -204,13 +204,20 @@ def test_the_gate_passes_exactly_the_debs_the_matrix_builds(
     flags = _deb_flags(desktop, ragon, clients, runner)
     required = [f for f in flags if f.endswith(".deb")]
     assert sorted(required) == sorted(built)
+    # Each architecture's update rollback program (ragon-rescue) is required beside its deb.
+    machines = ["aarch64" if "arm64" in deb else "x86_64" for deb in built]
+    rescues = [f"ragon-rescue-{machine}-unknown-linux-gnu.gz" for machine in machines]
+    assert sorted(f for f in flags if f.startswith("ragon-rescue-")) == sorted(rescues)
     (tmp_path / "ok").mkdir()
-    ok = _run_the_gate(tmp_path / "ok", built, flags)
+    ok = _run_the_gate(tmp_path / "ok", built + rescues, flags)
     assert ok.returncode == 0, ok.stdout
     if built:
         (tmp_path / "bad").mkdir()
-        bad = _run_the_gate(tmp_path / "bad", built[1:], flags)
+        bad = _run_the_gate(tmp_path / "bad", built[1:] + rescues, flags)
         assert bad.returncode == 1 and built[0] in bad.stdout
+        (tmp_path / "worse").mkdir()
+        worse = _run_the_gate(tmp_path / "worse", built + rescues[1:], flags)
+        assert worse.returncode == 1 and rescues[0] in worse.stdout
 
 
 def test_the_runner_choice_reaches_the_gate_only_through_env():

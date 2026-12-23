@@ -1226,10 +1226,10 @@ say "$SIGNATURE_NOTE"
 # ragon-delegate, the delegation plugin's server as a binary of its own, is Linux only too and
 # linked like ragon (see the install loop below).
 REQUIRED="ragon codex-code-mode-host"
-OPTIONAL="ragon-search ragon-fetch ragon-code"
+# ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
+# fixed path.
+OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
-# The update rollback's program, which `ragon update --set-up-rollback` copies to its fixed path.
-[ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-rescue"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"

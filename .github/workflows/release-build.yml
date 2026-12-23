@@ -1433,6 +1433,10 @@ jobs:
           gzip -9 -c "$bin/ragon-automation-run-one" > "dist/ragon-automation-run-one-$target.gz"
           # Scheduled automations' CLI, dispatched beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §6.3).
           gzip -9 -c "$bin/ragon-automations" > "dist/ragon-automations-$target.gz"
+          # The update rollback's program (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md). It has no
+          # installation to act on here, and says so.
+          { "$bin/ragon-rescue" --status || true; } | grep "not set up"
+          gzip -9 -c "$bin/ragon-rescue" > "dist/ragon-rescue-$target.gz"
           # Ragon began as a fork of the Codex CLI (Apache 2.0), whose licence and notice must
           # travel with the binaries (Apache 2.0 section 4); the names say what they belong to.
           cp codex/LICENSE dist/THIRD-PARTY-LICENSE-codex-cli.txt
@@ -1441,7 +1445,8 @@ jobs:
           (cd dist && sha256sum "ragon-$target.gz" "codex-code-mode-host-$target.gz" \
             "ragon-search-$target.gz" "ragon-fetch-$target.gz" "ragon-code-$target.gz" \
             "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
-            "ragon-node-monitor-$target.gz" "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
+            "ragon-node-monitor-$target.gz" "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" \
+            "ragon-rescue-$target.gz" > "ragon-$target.sha256sums")
           ls -l dist
       - name: Build plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')

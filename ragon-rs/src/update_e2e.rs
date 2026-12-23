@@ -47,6 +47,7 @@ fn serve_with(
     for (name, body) in [
         ("ragon", program(&format!("ragon {}", tag.trim_start_matches('v')))),
         (CODE_MODE_HOST, program("code mode host from the release")),
+        (RESCUE_COMMAND, program("rescue from the release")),
     ] {
         let archive = gz(&body);
         per_target.push_str(&format!("{}  {name}-{target}.gz\n", hex_sha256(&archive)));
@@ -154,6 +155,9 @@ fn a_candidate_release_replaces_the_installed_one_with_everything_it_carries() {
     assert_eq!(version_of(&bin), CANDIDATE);
     let host = std::fs::read_to_string(bin.join(CODE_MODE_HOST)).expect("the host program came too");
     assert!(host.contains("code mode host from the release"));
+    // `ragon update --set-up-rollback` needs it beside `ragon`, on every platform.
+    let rescue = std::fs::read_to_string(bin.join(RESCUE_COMMAND)).expect("the rollback's program came too");
+    assert!(rescue.contains("rescue from the release"));
 }
 
 #[test]
