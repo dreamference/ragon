@@ -64,7 +64,7 @@ pub(crate) enum Holder {
 
 /// The home's active sign-in in `auth.json` as it stands on disk, with its access token. Only the
 /// accounts service can say whether it is good ([`holder`]).
-fn recorded_sign_in(codex_home: &Path) -> Option<(Holder, String)> {
+pub(crate) fn recorded_sign_in(codex_home: &Path) -> Option<(Holder, String)> {
     let auth: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).ok()?).ok()?;
     let tokens = auth.get("entries")?.get(auth.get("active")?.as_str()?)?.get("tokens")?;
     let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string);

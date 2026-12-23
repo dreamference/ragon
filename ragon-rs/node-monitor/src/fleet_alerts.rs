@@ -72,6 +72,19 @@ pub struct Event {
     /// "still red" (§8.3).
     pub fresh: bool,
     pub red_secs: u64,
+    /// Set on a notice about a service that Ragon repairs. Older stores have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<Urgency>,
+}
+
+/// How a repair notice meets the quiet hours (NODE_HEALTH N5). No urgency passes a muted phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Urgency {
+    /// A start or an end: it waits until they are over.
+    Waits,
+    /// The repair failed: it does not wait.
+    Now,
 }
 
 /// The recipient of a notice for every bound admin (a node-wide condition no one admin owns, such as
@@ -83,6 +96,20 @@ impl Event {
     /// A ringing notice about `component` of `node` whose text is `reason`.
     pub fn notice(node: &str, component: &str, reason: &str) -> Event {
         Event::new(Kind::Red, &(node.to_string(), component.to_string()), 0, reason)
+    }
+
+    /// A quiet line that `component` of `node` works again after `red_secs`.
+    pub fn recovered(node: &str, component: &str, red_secs: u64) -> Event {
+        let days = u32::try_from(red_secs / DAY_SECS).unwrap_or(u32::MAX);
+        let mut event = Event::new(
+            Kind::Green,
+            &(node.to_string(), component.to_string()),
+            days,
+            "",
+        );
+        event.ring = false;
+        event.red_secs = red_secs;
+        event
     }
 
     fn new(kind: Kind, k: &Key, day: u32, reason: &str) -> Event {
@@ -98,6 +125,7 @@ impl Event {
             acked: false,
             fresh: false,
             red_secs: 0,
+            repair: None,
         }
     }
 }

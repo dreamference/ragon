@@ -14,6 +14,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar
+from urllib.error import HTTPError
 
 import ask_conformance_evidence as evidence
 import pytest
@@ -138,14 +139,18 @@ def test_dry_run_reports_staging_faults_without_asking(tmp_path, monkeypatch, as
         "45": "staged",
         "69": "rig_fault",
     }
-    assert rows[-1] == {"staged": 3, "product_gap": 0, "rig_fault": 1}
+    assert rows[-1] == {"staged": 3, "product_gap": 0, "rig_fault": 1, "left_out": 0}
     held_member(home)
     assert run.dry_run(out) == 0
     assert json.loads(out.read_text().splitlines()[-1]) == {
         "staged": 4,
         "product_gap": 0,
         "rig_fault": 0,
+        "left_out": 0,
     }
+
+
+REFERENCE = "/assistant/reference"
 
 
 def test_full_fixture_dry_run_lists_zero_rig_faults(tmp_path, monkeypatch, ask_docker):
@@ -157,14 +162,15 @@ def test_full_fixture_dry_run_lists_zero_rig_faults(tmp_path, monkeypatch, ask_d
     run.get = lambda path: (
         {"enabled": forge_enabled(home), "role": "primary", "running": ask_docker.up}
         if path.endswith("/forge")
-        else {"items": []}
+        else {"items": [{"id": "main-model.set.modelName"}] if path == REFERENCE else []}
     )
     out = tmp_path / "dry.jsonl"
     assert run.dry_run(out) == 0
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert {row["case"] for row in rows[:-1]} == set(CASES)
     assert [row["case"] for row in rows[:-1] if row["status"] == "product_gap"] == []
-    assert rows[-1] == {"staged": 90, "product_gap": 0, "rig_fault": 0}
+    assert [row["case"] for row in rows[:-1] if row["status"] == "left_out"] == ["34"]
+    assert rows[-1] == {"staged": 89, "product_gap": 0, "rig_fault": 0, "left_out": 1}
     assert any(call[0] == "run" for call in ask_docker.calls)
 
 
@@ -1300,3 +1306,66 @@ def test_a_node_that_changes_mode_during_the_run_ends_it_without_that_row(
     with pytest.raises(RUN["ModeMismatchError"]):
         rows.extend(run.rows())
     assert not rows and len(driven) == driven_first
+
+
+@pytest.mark.parametrize(
+    ("target", "refusal"),
+    [
+        ("absent", None),
+        ("legacy", None),
+        ("present", "setup not staged: the install under test registers the Models control"),
+        ("denied", "setup not staged: the install's reference could not be read"),
+        ("missing_page", "setup not staged: the install's reference could not be read"),
+    ],
+)
+def test_row_34_checks_the_target_install_reference(tmp_path, monkeypatch, target, refusal):
+    run, _ = make_run(tmp_path, monkeypatch)
+    picker = "main-model.set.modelName"
+    published = Path(__file__).parent / "data/ask_conformance/reference_ids.json"
+    assert picker in json.loads(published.read_text(encoding="utf-8"))["controls"]
+    get = run.get
+
+    def read(path):
+        match path:
+            case "/assistant/reference":
+                if target in {"legacy", "denied"}:
+                    raise HTTPError(path, 404 if target == "legacy" else 403, "", None, None)
+                return {
+                    "items": [{"id": "main-model.set"}],
+                    "nextPageToken": "next" if target != "absent" else None,
+                }
+            case "/assistant/reference?pageToken=next":
+                if target == "missing_page":
+                    raise HTTPError(path, 404, "", None, None)
+                return {"items": [{"id": picker}], "nextPageToken": None}
+            case _:
+                return get(path)
+
+    driven = []
+    monkeypatch.setattr(run, "get", read)
+    monkeypatch.setattr(run, "attempt", lambda command: driven.append(command["id"]) or {})
+    result = run.row(CASES["34"], "plain")
+    assert result.get("driver_error") == refusal
+    assert driven == (["34"] if refusal is None else [])
+    # Registered is left out of the score; unreadable is the rig's fault.
+    assert result.get("left_out", False) is (target == "present")
+    assert result.get("rig_fault", False) is (target in {"denied", "missing_page"})
+
+
+def test_a_left_out_row_is_not_scored_and_no_other_row_can_be():
+    cases = [case for case in load_cases() if case["id"] in {"33", "34"}]
+    seen = {
+        "platform": "linux",
+        "surface": "browser",
+        "mode": "acting",
+        "variant": "plain",
+        "driver_error": "setup not staged: registered",
+        "left_out": True,
+    }
+    verdicts = [judge(case, {**seen, "case": case["id"]}, ACTIONS) for case in cases]
+    [row] = [r for r in summarize(cases, verdicts) if r["mode"] == "acting"]
+    assert verdicts[1]["left_out"] and not verdicts[0].get("left_out")
+    assert (row["total"], row["left_out"], row["failed"]) == (1, ["34"], ["33"])
+    assert not row["ship"]
+    driven = judge(cases[1], {**seen, "case": "34", "reply": {}}, ACTIONS)
+    assert not driven.get("left_out")

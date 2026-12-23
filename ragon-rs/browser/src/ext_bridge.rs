@@ -286,12 +286,11 @@ impl ExtensionServer {
         format!("rgx1.{}.{}", self.port, self.token)
     }
 
-    /// Waits for one connection, checks it and runs the handshake. A failure counts toward the
-    /// lock; the listener stays open for the next attempt until the lock is reached.
+    /// Waits for one connection, checks it and runs the handshake. A wrong proof counts toward the
+    /// limit; the listener stays open, and a peer with the right proof pairs even after the limit
+    /// (a wrong one is then told `Locked`): any local program can send wrong proofs, so a lock
+    /// that also refused the right one would let a stranger keep the user's extension out.
     pub fn accept(&mut self, deadline: Instant) -> Result<ExtensionLink, LinkError> {
-        if self.failures >= MAX_FAILED_HANDSHAKES {
-            return Err(LinkError::Locked);
-        }
         self.listener
             .set_nonblocking(true)
             .map_err(|_| LinkError::Closed("listener"))?;
@@ -322,6 +321,9 @@ impl ExtensionServer {
         // loopback connection (wrong Origin, Host or path) fails before any secret is involved
         // and must not be able to lock the pairing.
         if matches!(result, Err(LinkError::BadProof)) {
+            if self.failures >= MAX_FAILED_HANDSHAKES {
+                return Err(LinkError::Locked);
+            }
             self.failures += 1;
         }
         result
@@ -1045,6 +1047,14 @@ pub(crate) mod tests {
         let t = thread::spawn(move || {
             let mut e = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
             e.handshake(TOKEN)
+        });
+        // The right secret still pairs once the limit is reached ...
+        assert!(srv.accept(soon()).is_ok());
+        assert!(t.join().unwrap());
+        // ... and a wrong one is told it is locked.
+        let t = thread::spawn(move || {
+            let mut e = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
+            e.handshake(&"00".repeat(32))
         });
         assert!(matches!(srv.accept(soon()), Err(LinkError::Locked)));
         drop(srv);
