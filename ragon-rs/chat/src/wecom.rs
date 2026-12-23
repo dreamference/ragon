@@ -994,6 +994,8 @@ impl Renderer {
             Outbound::Notice { text, .. } => self.send(&chat, &text, ReplyTo::Callback).await,
             // Repository work happens in the app; nothing about a repository goes to Tencent.
             Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.", ReplyTo::Callback).await,
+            // The hub offers node pairing only to NODE_PAIR_KINDS.
+            Outbound::NodePairApproval { .. } => {}
             Outbound::Approval { id, text, options, .. } => {
                 if self.request(&chat, ReplyTo::Turn).is_none() { return; }
                 let Some(code) = self.new_code(&chat) else { return };

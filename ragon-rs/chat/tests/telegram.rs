@@ -2841,3 +2841,59 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     assert_eq!((&answer["chat_id"], &answer["message_thread_id"], &answer["text"]), (&json!(GROUP), &json!(41), &json!("A language.")));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_private_chat() {
+    use ragon_chat::agent::AgentHandle;
+    use ragon_chat::hub::{Hub, HubConfig};
+
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = scratch("node-pair-button");
+    let (tx, mut actions) = mpsc::unbounded_channel();
+    let (out, mut messages) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api.clone(), dir.clone(), tx);
+    let renderer = Renderer::new(api);
+    let approvals = Arc::new(Mutex::new(Vec::new()));
+    let recorded = approvals.clone();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_node_pairing(Box::new(move |_, body| {
+            let response = if let Some(id) = body.get("id") {
+                recorded.lock().unwrap().push(id.clone());
+                json!({ "status": "approved" })
+            } else {
+                json!({ "requests": [{ "id": "request-a", "node_id": "node-a", "code": "123 456" }] })
+            };
+            Box::pin(async move { Ok(response) })
+        }));
+    hub.add_adapter("telegram", out);
+    hub.push_node_pairs().await;
+    let prompt = messages.try_recv().unwrap();
+    let Outbound::NodePairApproval { id, text, .. } = &prompt else { panic!("expected a node prompt") };
+    renderer.render(Outbound::NodePairApproval {
+        chat: "telegram:-100".into(), identity: "111".into(), id: id.clone(), text: text.clone(),
+    }).await;
+    assert!(stand.bodies("sendMessage").is_empty());
+    renderer.render(prompt).await;
+    let sent = stand.bodies("sendMessage");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["chat_id"], 111);
+    assert!(sent[0]["text"].as_str().unwrap().contains("123 456"));
+    let buttons = sent[0]["reply_markup"]["inline_keyboard"][0].as_array().unwrap();
+    assert_eq!(buttons.len(), 1);
+    let button = buttons[0]["callback_data"].as_str().unwrap();
+
+    let mut group = callback(111, button);
+    group["callback_query"]["message"]["chat"] = json!({ "id": 111, "type": "group" });
+    poller.handle(&group).await;
+    poller.handle(&callback(222, button)).await;
+    assert!(actions.try_recv().is_err());
+
+    for _ in 0..2 {
+        poller.handle(&callback(111, button)).await;
+        hub.on_inbound(actions.try_recv().unwrap()).await;
+    }
+    assert_eq!(*approvals.lock().unwrap(), vec![json!("request-a")]);
+    renderer.render(messages.try_recv().unwrap()).await;
+    assert!(messages.try_recv().is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}

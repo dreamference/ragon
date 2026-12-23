@@ -73,6 +73,9 @@ import { PreviewTab } from "./PreviewTab";
 import { PullRequestsTab } from "./PullRequestsTab";
 import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
+import { AutomationRunBanner } from "./AutomationRunBanner";
+import { badgeRuns, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
+import { AutomationsPanel } from "./AutomationsPanel";
 import { ScheduledView } from "./ScheduledView";
 import { markRead, prunedNight, unreadRuns } from "./nightinbox";
 import { SyncedView, useSynced } from "./SyncedView";
@@ -256,6 +259,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
+  const [approveForMe, setApproveForMe] = useState(false);
   const [airgap, setAirgap] = useState<bridge.Airgapped | null>(null);
   // The Advisor line (advisor.ts): `ragon advise --status`, read when the server is ready and after a consult; "waiting" while one runs.
   const [advisor, setAdvisor] = useState<bridge.AdvisorStatus | null>(null);
@@ -483,6 +487,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The agent message board (Phase 3 item 10): whether config.toml has it on, and its view. */
   const [board, setBoard] = useState<{ on: boolean; sqliteHome: string | null }>({ on: false, sqliteHome: null });
   const [reviewSettings, setReviewSettings] = useState(false);
+  /** Automations in Scheduled (`[features] scheduled_view`): the switch, what a link asked for, the run shown in Work, and the unread ones. */
+  const [scheduledView, setScheduledView] = useState(false);
+  const [automationAsked, setAutomationAsked] = useState<{ run: string | null } | null>(null);
+  const [automationRun, setAutomationRun] = useState<{ run: AutomationRun; automation: AutomationView | null } | null>(null);
+  const [automationsUnread, setAutomationsUnread] = useState<readonly AutomationRun[]>([]);
   /** The configuration this connection read; a new task waits for it (`commandReviewFields`), and a failed read is made again. */
   const configRead = useRef<Promise<Record<string, unknown> | null> | null>(null);
   const readUserConfig = useCallback((): Promise<Record<string, unknown> | null> => {
@@ -490,6 +499,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const read = client.request("config/read", {}).then((answer) => {
       const config = (answer as { config?: Record<string, unknown> }).config ?? null;
       setReviewSettings(reviewSettingsOn(config));
+      setScheduledView(scheduledViewOn(config, HOST));
       return config;
     });
     configRead.current = read;
@@ -710,7 +720,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
       await client.initialized();
       // The launcher has written (or removed) the node's label by now; the answer to `start` came before.
-      bridge.startServer().then((again) => setSlowerMode(again.slower_mode ?? null)).catch(() => {});
+      bridge.startServer().then((again) => {
+        setSlowerMode(again.slower_mode ?? null);
+        setApproveForMe(again.approve_for_me === true);
+      }).catch(() => setApproveForMe(false));
       // Asked before the window can send: the first task needs it. A reconnect reads it afresh.
       configRead.current = null;
       const configured = readUserConfig();
@@ -758,6 +771,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const target = linkFollowed.current ? null : launchTarget;
       if (target?.cwd) setNewCwd(target.cwd);
       if (target?.page === "settings") linkRef.current(target);
+      // The window opened for an automation's run (a notification, with every window closed).
+      if (!POPOUT && target?.automationRun !== undefined) linkRef.current(target);
       // Several windows (§13): who holds which composer, and every terminal tab of the app.
       if (bridge.windows.available()) {
         bridge.windows.state().then(setWindowsState).catch(() => {});
@@ -969,6 +984,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return () => clearInterval(every);
   }, [state.server, prefsIn, prefs.nightSeen, prefs.nightRead]);
 
+  // The unread runs of automations, on Scheduled's badge; none while `ragon web` does not answer.
+  useEffect(() => {
+    if (state.server !== "ready" || !scheduledView || POPOUT) return;
+    const look = () => bridge.automations.runs("inbox").then((answer) => setAutomationsUnread(badgeRuns(answer.runs))).catch(() => setAutomationsUnread([]));
+    void look();
+    const every = setInterval(() => void look(), 60_000);
+    return () => clearInterval(every);
+  }, [state.server, scheduledView]);
+  const automationRunsChanged = useCallback((runs: readonly AutomationRun[]) => setAutomationsUnread(badgeRuns(runs)), []);
+  const automationPermissions = useCallback(async (cwd: string | null) => {
+    const [config, requirements] = await Promise.all([
+      client.request("config/read", cwd ? { cwd } : {}),
+      client.request("configRequirements/read", undefined).catch(() => null),
+    ]);
+    return resolveAutomationPermissions({ config: config as Record<string, unknown>, requirements: requirements as Record<string, unknown> | null, airgappedOn: airgap?.level === "on" });
+  }, [client, airgap?.level]);
+  useEffect(() => { if (!scheduledOpen) setAutomationAsked(null); }, [scheduledOpen]);
+
   // Earlier questions for the agent (DESKTOP_PARITY_CLAUDE §4.4): while Settings › Memories has it on,
   // each Ask question of the user's (never an incognito one) is kept as the Markdown the agent's
   // earlier-questions skill searches: all of them when the app starts or it is turned on, one after
@@ -1092,7 +1125,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     };
   }, [state.selected, state.server, notice]);
 
-  const choices = permissionChoices(profiles, airgap?.level === "on");
+  const choices = permissionChoices(profiles, airgap?.level === "on", view === "work" && approveForMe);
   useEffect(() => {
     const current = choices.find((choice) => choice.id === profile);
     if (!current || current.disabled) setProfile(":workspace");
@@ -2338,6 +2371,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** What a `ragon://` link names (DESKTOP_PARITY §2.20). */
   const linkRef = useRef<(target: bridge.LinkTarget) => void>(() => {});
+  const openAutomationRun = (run: AutomationRun, automation: AutomationView | null) => {
+    setScheduledOpen(false);
+    setAutomationRun({ run, automation });
+    showView("work");
+    if (run.thread_id) void openThread(run.thread_id);
+  };
   linkRef.current = (target) => {
     if (target.thread) {
       const known = state.threads[target.thread]?.thread;
@@ -2365,7 +2404,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return setSettingsOpen(true);
     }
     if (target.page === "skills") return setExtensions("skills");
-    if (target.page === "night") return setScheduledOpen(true);
+    if (target.page === "night") {
+      const asked = target.automationRun;
+      if (asked === undefined) return setScheduledOpen(true);
+      void readUserConfig().catch(() => null).then(async (config) => {
+        if (scheduledViewOn(config, HOST)) {
+          const [ran, listed] = asked === null ? [null, null] : await Promise.all([bridge.automations.runs().catch(() => null), bridge.automations.list().catch(() => null)]);
+          const run = ran?.runs.find((entry) => entry.run_id === asked);
+          if (run && !run.read) bridge.automations.mark(run.run_id, "read", true).catch(() => {});
+          if (run?.thread_id) return openAutomationRun({ ...run, read: true }, listed?.automations.find((entry) => entry.id === run.automation_id) ?? null);
+          setAutomationAsked({ run: asked });
+        }
+        setScheduledOpen(true);
+      });
+      return;
+    }
     if (target.page === "plugins") {
       setPluginFocus(target.plugin ?? null);
       return setExtensions("plugins");
@@ -2663,7 +2716,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (IN_EDITOR) return notice("Use the editor's own terminal.");
     const cwd = workFolder ?? (view === "work" ? newCwd.trim() || null : null);
     if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
-    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
+    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile: profile === ":approve-for-me" ? ":workspace" : profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
       (processId, code, error) => {
         setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, exitCode: code, error } : entry)));
         if (bridge.terminals.available()) bridge.terminals.publish({ ...session, exitCode: code, error }).catch(() => {});
@@ -3499,7 +3552,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // Every unread mark, and Night Shift's finished tasks counted as seen now.
     updatePrefs({ unreadThreads: [], ...(nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
     setNightUnseen(0);
+    if (automationsUnread.length) {
+      setAutomationsUnread([]);
+      void Promise.all(automationsUnread.map((run) => bridge.automations.mark(run.run_id, "read", true))).catch(notice);
+    }
   };
+  const scheduledUnread = nightUnseen + automationsUnread.length;
   /** The rail's places: each one closes the others, so Back returns to where the window was. */
   const pageOpen = !POPOUT && (scheduledOpen || extensions !== null);
   const openSpace = (space: "scheduled" | "customize" | "activity" | null) => {
@@ -3581,7 +3639,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       <aside className="sidebar" aria-label={desktopText("chats")}>
         {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen} scheduledActive={scheduledOpen} customizeActive={!scheduledOpen && extensions !== null}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
-          onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={nightUnseen}
+          onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnread}
           avatar={POPOUT ? null : (
             <AvatarMenu label={sharedText("admin.shell.en.name")} initial={accountFace.kind === "signedIn" ? accountFace.user.slice(0, 1).toUpperCase() || "R" : "R"}
               name={account && accountFace.kind === "signedIn" ? accountFace.user : desktopText("notSignedIn")}
@@ -3611,7 +3669,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {activitySide ? (
           <>
             <button className="nav-row new-thread-button" onClick={view === "ask" ? newQuestion : newThread}><Icon name="squarePen" />{view === "ask" ? desktopText("newQuestion") : desktopText("newChat")}</button>
-            <ActivitySidebar entries={attentionEntries} pinned={workThreads.filter((thread) => prefs.pinnedThreads.includes(thread.id))} scheduled={nightUnseen} hidden={prefs.activityHidden}
+            <ActivitySidebar entries={attentionEntries} pinned={workThreads.filter((thread) => prefs.pinnedThreads.includes(thread.id))} scheduled={scheduledUnread} hidden={prefs.activityHidden}
               label={(thread) => (isAskThread(thread, askRoot) ? askTitle(thread) : workLabel(thread))}
               onToggleSection={(id) => updatePrefs({ activityHidden: prefs.activityHidden.includes(id) ? prefs.activityHidden.filter((entry) => entry !== id) : [...prefs.activityHidden, id] })}
               onOpen={(threadId) => {
@@ -3965,6 +4023,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               {startingProject ? <p>{startingProject.name}{primaryFolder(startingProject) ? ` (${primaryFolder(startingProject)})` : ""}</p> : newCwd.trim() ? <p>{newCwd.trim()}</p> : null}
             </div>
           )}
+          {automationRun && view === "work" && selected?.thread.id === automationRun.run.thread_id ? (
+            <AutomationRunBanner key={automationRun.run.run_id} run={automationRun.run} automation={automationRun.automation} cwd={workFolder} notice={notice}
+              onRunUpdated={(run) => setAutomationRun((shown) => (shown?.run.run_id === run.run_id ? { ...shown, run } : shown))}
+              onOpenScheduled={() => setScheduledOpen(true)} onDismiss={() => setAutomationRun(null)} />
+          ) : null}
           {selected && view === "work" && bridge.host() === "electron" ? (
             <NightCards key={selected.thread.id} ids={tasksOf(prefs.nightThreads, selected.thread.id)} cwd={workFolder} notice={notice}
               onOpenResult={(id) => { setScheduledRun(id); setScheduledOpen(true); }} />
@@ -4280,6 +4343,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           read={prefs.nightRead} onRead={(id) => { if (!prefsRef.current.nightRead.includes(id)) updatePrefs({ nightRead: markRead(prefsRef.current.nightRead, id) }); }} onClose={() => { setScheduledOpen(false); setScheduledRun(null); }} notice={notice}
           fromThread={selected && view === "work" ? { title: workLabel(selected.thread), context: threadContext(selected) } : null}
           onOpenThread={(threadId) => { showView("work"); void openThread(threadId); }}
+          automations={scheduledView ? (
+            <AutomationsPanel key={automationAsked ? `asked-${automationAsked.run ?? ""}` : "panel"} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)}
+              defaultProject={workFolder ?? null} openCreate={automationAsked?.run === null} openRun={automationAsked?.run}
+              permissions={automationPermissions} onOpenRun={openAutomationRun} onRuns={automationRunsChanged} notice={notice} />
+          ) : null}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
       {syncedOpen && synced.status ? <SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}
@@ -4357,13 +4425,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               pinned: new Set(prefs.pinnedThreads),
               isAsk: (thread) => isAskThread(thread, askRoot),
             }),
-            scheduled: nightUnseen,
+            scheduled: scheduledUnread,
             label: (thread) => (isAskThread(thread, askRoot) ? askTitle(thread) : workLabel(thread)),
-            onMarkAllRead: () => {
-              // Every unread mark, and Night Shift's finished tasks counted as seen now.
-              updatePrefs({ unreadThreads: [], ...(nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
-              setNightUnseen(0);
-            },
+            onMarkAllRead: markAllRead,
             onOpenScheduled: () => setScheduledOpen(true),
           }}
           onOpen={(threadId) => {
@@ -4571,6 +4635,11 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
       {shown}
       <AdvisorAnswers entries={turn.advisor} />
       {turn.status === "inProgress" ? <span className="typing" aria-hidden="true">Working</span> : null}
+      {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
+        <div key={id} className="turn-note" role="status">
+          {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}
+        </div>
+      ))}
       {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turnErrorText(turn.error.message)}</div> : null}
       {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
