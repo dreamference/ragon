@@ -1318,6 +1318,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         if tui {
             notice::say("Claude project files are enabled. See ragon compat doctor for details.");
         }
+        if configured.level == airgapped::Level::On
+            && let Some(line) = compat_hooks::airgapped_line(&codex_home, &dir)
+        {
+            notice::say(&line);
+        }
         (args, plan)
     } else {
         (args, compat_hooks::Plan::default())

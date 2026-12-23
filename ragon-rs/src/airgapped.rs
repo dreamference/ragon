@@ -569,9 +569,12 @@ fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
     )];
     lines.extend(guard_lines_now(level, thread_id));
     match level {
-        Level::On => lines.push(
-            "Sandboxed commands now run with no network. Not covered: Full Access, commands you approve to run outside the sandbox, MCP servers.".to_string(),
-        ),
+        Level::On => {
+            lines.push(
+                "Sandboxed commands now run with no network. Not covered: Full Access, commands you approve to run outside the sandbox, MCP servers.".to_string(),
+            );
+            lines.extend(crate::compat::takeover_airgapped_line());
+        }
         Level::Off => {}
     }
     lines
