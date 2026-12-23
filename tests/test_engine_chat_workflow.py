@@ -469,13 +469,26 @@ CHAT = "tests/server/tiny_chat.py::"
             f"PASSED {CHAT}test_stream\n" + printed("tiny_chat", CASES[:3]),
             f"no pass of {CHAT}test_stream\n",
         ),
+        (printed("tiny_sessions") + printed("tiny_chat"), "2 lists of outcomes\n"),
+        (printed("tiny_chat", CASES[:3]) + printed("tiny_chat"), "2 lists of outcomes\n"),
+        (
+            printed("tiny_chat", CASES[:3]) + f"PASSED {CHAT}test_stream\n",
+            f"no pass of {CHAT}test_stream\n",
+        ),
+        (
+            printed("tiny_chat", closing="14 passed in 0.01s"),
+            "pytest names 4 passed cases, but counts 14 passed\n",
+        ),
     ],
-    ids=["fewer", "none", "another", "twice", "another file", "only a count", "printed by a test"],
+    ids=[
+        "fewer", "none", "another", "twice", "another file", "only a count", "printed by a test",
+        "another file first", "a second list", "after the closing line", "another count",
+    ],  # fmt: skip
 )
 def test_exactly_the_engines_cases_must_have_passed(
     recorded: HandRun, ran: str, error: str
 ) -> None:
-    """The closing count is right every time, so only the names tell."""
+    """The closing count is right every time but the last, so only the names tell."""
     recorded.write(report(PASSES | {"tiny_chat": ran}))
     result = recorded.gate()
     assert result and f"tiny_chat: {error}" in result
