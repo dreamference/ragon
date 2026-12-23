@@ -31,6 +31,7 @@ enum Mode {
 }
 
 struct Wire {
+    service: String,
     svc: RefCell<Service<MemoryZone>>,
     mode: RefCell<Mode>,
     calls: Cell<usize>,
@@ -40,7 +41,7 @@ impl Wire {
     fn new() -> (Wire, MemoryZone) {
         let z = MemoryZone::new();
         let svc = Service::new(Config::new("names.test"), Store::in_memory(), z.clone());
-        (Wire { svc: RefCell::new(svc), mode: RefCell::new(Mode::Pass), calls: Cell::new(0) }, z)
+        (Wire { service: "https://a.test:443".into(), svc: RefCell::new(svc), mode: RefCell::new(Mode::Pass), calls: Cell::new(0) }, z)
     }
     fn set(&self, m: Mode) {
         *self.mode.borrow_mut() = m;
@@ -48,6 +49,9 @@ impl Wire {
 }
 
 impl Transport for Wire {
+    fn service(&self) -> Result<String, String> {
+        Ok(self.service.clone())
+    }
     fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
         self.calls.set(self.calls.get() + 1);
         let mode = self.mode.borrow().clone();
@@ -116,7 +120,7 @@ fn a_pending_claim_is_given_up_by_a_release_and_another_name_can_be_claimed() {
     let n = node(&dir, &w);
     w.set(Mode::Undelivered);
     assert!(n.claim_with("gamma", A1, NOW, |_| Ok(())).is_err());
-    std::fs::write(dir.join("name.pending.json"), format!(r#"{{"name":"www","address":"{A1}"}}"#)).unwrap();
+    std::fs::write(dir.join("name.pending.json"), format!(r#"{{"name":"www","address":"{A1}","service":"https://a.test:443"}}"#)).unwrap();
     w.set(Mode::Pass);
     assert!(n.claim_with("www", A1, NOW, |_| Ok(())).is_err(), "the retry is refused by the rules");
     assert!(n.claim_with("delta", A1, NOW, |_| Ok(())).unwrap_err().contains("name release"));
@@ -133,6 +137,78 @@ fn a_pending_claim_is_given_up_by_a_release_and_another_name_can_be_claimed() {
     assert!(!dir.join("name.pending.json").exists());
     assert_eq!(z.lookup("beta").unwrap().0.to_string(), A1);
     assert!(n.release(NOW + 5).unwrap_err().contains("holds no name"));
+}
+
+/// Two services of their own, one node (#1423).
+fn two_services() -> ((Wire, MemoryZone), (Wire, MemoryZone)) {
+    let (a, (mut b, bz)) = (Wire::new(), Wire::new());
+    b.service = "https://b.test:443".into();
+    (a, (b, bz))
+}
+
+#[test]
+fn a_held_name_is_only_updated_or_released_at_the_service_that_holds_it() {
+    let ((a, az), (b, _)) = two_services();
+    let dir = tmp("two-held");
+    node(&dir, &a).claim_with("alpha", A1, NOW, |_| Ok(())).unwrap();
+    for err in [node(&dir, &b).release(NOW + 1).unwrap_err(), node(&dir, &b).update(A2, NOW + 1).unwrap_err()] {
+        assert!(err.contains("https://a.test:443"), "{err}");
+    }
+    assert_eq!(b.calls.get(), 0, "the other service is not asked");
+    assert_eq!(node(&dir, &a).held().unwrap().name, "alpha", "the record is kept");
+    assert!(az.lookup("alpha").is_some());
+    node(&dir, &a).update(A2, NOW + 2).unwrap();
+    node(&dir, &a).release(NOW + 3).unwrap();
+    assert!(az.lookup("alpha").is_none() && node(&dir, &a).held().is_none());
+}
+
+#[test]
+fn a_pending_claim_is_only_retried_or_given_up_at_the_service_it_was_sent_to() {
+    let ((a, az), (b, bz)) = two_services();
+    let dir = tmp("two-pending");
+    a.set(Mode::LostAnswer);
+    assert!(node(&dir, &a).claim_with("alpha", A1, NOW, |_| Ok(())).is_err());
+    a.set(Mode::Pass);
+    for err in [node(&dir, &b).release(NOW + 1).unwrap_err(), node(&dir, &b).claim_with("alpha", A1, NOW + 1, |_| Ok(())).unwrap_err()] {
+        assert!(err.contains("https://a.test:443"), "{err}");
+    }
+    assert_eq!(b.calls.get(), 0, "the other service is not asked");
+    assert!(dir.join("name.pending.json").exists() && az.lookup("alpha").is_some());
+    node(&dir, &a).release(NOW + 2).unwrap();
+    assert!(az.lookup("alpha").is_none() && !dir.join("name.pending.json").exists());
+    node(&dir, &b).claim_with("alpha", A1, NOW + 2, |_| Ok(())).unwrap();
+    assert!(bz.lookup("alpha").is_some());
+}
+
+#[test]
+fn a_record_without_its_service_is_dropped_only_by_the_service_that_has_the_name() {
+    let ((a, az), (b, _)) = two_services();
+    for (file, label) in [("name.json", "old-held"), ("name.pending.json", "old-pending")] {
+        let dir = tmp(label);
+        node(&dir, &a).claim_with("alpha", A1, NOW, |_| Ok(())).unwrap();
+        std::fs::remove_file(dir.join("name.json")).unwrap();
+        std::fs::write(dir.join(file), format!(r#"{{"name":"alpha","address":"{A1}"}}"#)).unwrap();
+        let err = node(&dir, &b).release(NOW + 1).unwrap_err();
+        assert!(err.contains("does not say which service"), "{err}");
+        assert!(dir.join(file).exists() && az.lookup("alpha").is_some());
+        node(&dir, &a).release(NOW + 2).unwrap();
+        assert!(!dir.join(file).exists() && az.lookup("alpha").is_none());
+    }
+    // An accepted update tells which service it is, and the record then says so.
+    let dir = tmp("old-update");
+    node(&dir, &a).claim_with("beta", A1, NOW, |_| Ok(())).unwrap();
+    std::fs::write(dir.join("name.json"), format!(r#"{{"name":"beta","address":"{A1}"}}"#)).unwrap();
+    node(&dir, &a).update(A2, NOW + 1).unwrap();
+    assert_eq!(node(&dir, &a).held().unwrap().service.as_deref(), Some("https://a.test:443"));
+}
+
+#[test]
+fn one_service_has_one_address_however_it_is_written() {
+    let same = |a: &str, b: &str| ragon_names::http::service_address(a).unwrap() == ragon_names::http::service_address(b).unwrap();
+    assert!(same("https://Names.Example", "https://names.example:443/"));
+    assert!(!same("https://names.example", "https://names.example:8443"));
+    assert!(!same("https://names.example", "https://other.example"));
+    assert!(!same("https://127.0.0.1:80", "http://127.0.0.1:80"));
 }
 
 #[test]

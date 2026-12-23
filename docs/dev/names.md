@@ -32,7 +32,9 @@ certificate authority.
   name claim|update|release` (`remote_public_web_name.py`) asks the one air-gap reader, refuses unless it
   says `off`, and runs the `ragon-name` binary beside `ragon` with `--airgapped off`; the binary takes any
   other word, or none, as on. A claim whose answer was lost stays pending: the same claim again finishes
-  it, `release` gives it up. There is no default service address (`--service` or `RAGON_NAME_SERVICE`).
+  it, `release` gives it up. A record keeps its service's address: a command for another service is
+  refused before anything is sent, and a record without one is dropped only by a release that service
+  accepts. There is no default service address (`--service` or `RAGON_NAME_SERVICE`).
 - **Switch:** `[features] public_names` in `~/.config/dreamference/config.toml`, off by default: `claim`
   and `update` refuse, `release` still works. No release carries `ragon-name` yet (the service has no
   domain and is not deployed, §13); without it the command says so.

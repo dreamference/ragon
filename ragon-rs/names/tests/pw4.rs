@@ -402,6 +402,9 @@ struct Counting<'a> {
     calls: Cell<usize>,
 }
 impl Transport for Counting<'_> {
+    fn service(&self) -> Result<String, String> {
+        Ok("https://names.test:443".into())
+    }
     fn post(&self, p: &str, b: &str) -> Result<(u16, String), String> {
         self.calls.set(self.calls.get() + 1);
         self.inner.post(p, b)
@@ -530,6 +533,9 @@ fn notice_and_durable_pending_claim_precede_transport_and_recover_a_lost_reply()
         service: Mutex<Service<MemoryZone>>, dir: PathBuf, shown: Cell<bool>, calls: Cell<usize>,
     }
     impl Transport for Lost {
+        fn service(&self) -> Result<String, String> {
+            Ok("https://names.test:443".into())
+        }
         fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
             assert!(self.shown.get());
             assert!(self.dir.join("name.pending.json").is_file());
@@ -628,6 +634,9 @@ fn ipv6_forms_that_carry_a_private_ipv4_are_refused() {
 fn a_pending_claim_another_key_won_is_dropped_so_another_name_can_be_claimed() {
     struct Via<'a>(&'a Mutex<Service<MemoryZone>>, Cell<usize>);
     impl Transport for Via<'_> {
+        fn service(&self) -> Result<String, String> {
+            Ok("https://names.test:443".into())
+        }
         fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
             self.1.set(self.1.get() + 1);
             if self.1.get() == 1 { return Err("lost response".into()); }
@@ -673,19 +682,23 @@ fn a_plus_sign_is_not_a_hex_digit_so_a_key_has_one_spelling() {
 
 #[test]
 fn releasing_a_name_the_service_already_forgot_clears_the_local_hold() {
-    struct Gone;
+    struct Gone(String);
     impl Transport for Gone {
+        fn service(&self) -> Result<String, String> {
+            ragon_names::http::service_address(&self.0)
+        }
         fn post(&self, _: &str, _: &str) -> Result<(u16, String), String> {
             Ok((404, r#"{"ok":false,"error":"unknown","message":"no such name"}"#.into()))
         }
     }
     let (base, _, _) = serve_loopback();
     let dir = tmp("forgot");
-    let live = HttpTransport { base };
+    let live = HttpTransport { base: base.clone() };
     let n = NodeNames { dir: dir.clone(), transport: &live, airgapped_on: false };
     n.claim("alpha-box", A1, ragon_names::http::now_secs()).unwrap();
     assert!(n.held().is_some());
-    let gone = Gone;
+    // The same service, after it lost its store.
+    let gone = Gone(base);
     let n = NodeNames { dir, transport: &gone, airgapped_on: false };
     assert!(n.release(NOW).is_ok());
     assert!(n.held().is_none());

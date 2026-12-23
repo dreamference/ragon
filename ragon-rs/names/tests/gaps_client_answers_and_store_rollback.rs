@@ -20,6 +20,9 @@ fn tmp() -> TempDir {
 /// Answers every call with the next canned reply; an empty queue is a transport error.
 struct Canned(RefCell<Vec<Result<(u16, String), String>>>, Cell<usize>);
 impl Transport for Canned {
+    fn service(&self) -> Result<String, String> {
+        Ok("https://names.test:443".into())
+    }
     fn post(&self, _path: &str, _body: &str) -> Result<(u16, String), String> {
         self.1.set(self.1.get() + 1);
         let mut q = self.0.borrow_mut();
