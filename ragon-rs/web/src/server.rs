@@ -54,6 +54,9 @@ pub const IMAGE_CAP: u64 = 20 * 1024 * 1024;
 pub const FILE_CAP: u64 = 100 * 1024 * 1024;
 /// How long a device cookie lasts: as long as browsers allow.
 pub(crate) const BROWSER_DEVICE_COOKIE: &str = "ragon_browser_device";
+/// What proves that a refresh comes from the browser that handed its session to the app-server
+/// (`Login::browser_presents`). It opens nothing by itself.
+pub const HANDOFF_COOKIE: &str = "ragon_handoff";
 
 #[derive(Clone)]
 struct BrowserDevice(String);
@@ -637,13 +640,26 @@ impl Server {
     }
 
     /// Hands a checked session to the app-servers. None when someone signed in or out since `mark`
-    /// (`Login::mark`, taken before the check): the session stays as that left it.
-    pub(crate) fn attach_login(&self, mark: u64, headers: &HeaderMap, token: &str, refresh: &str, identity: crate::web_login::Identity) -> Option<usize> {
+    /// (`Login::mark`, taken before the check): the session stays as that left it. Otherwise how many
+    /// app-servers were told, and the cookie to set in the browser that gave the session.
+    pub(crate) fn attach_login(&self, mark: u64, headers: &HeaderMap, extensions: &axum::http::Extensions, token: &str, refresh: &str, identity: crate::web_login::Identity) -> Option<(usize, Option<HeaderValue>)> {
         if auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).is_some() {
             // The browser owns this refresh token. Keep it out of the node-wide handoff.
-            return Some(0);
+            return Some((0, None));
         }
-        self.login.set_session_since(mark, token, refresh, identity)
+        let secret = auth::random_hex(32);
+        let told = self.login.set_session_since(mark, token, refresh, identity, &secret)?;
+        let secure = self.secure_cookie(headers, extensions);
+        let cookie = format!("{HANDOFF_COOKIE}={secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}{secure}");
+        let mut cookie = HeaderValue::from_str(&cookie).expect("a generated cookie is ASCII");
+        cookie.set_sensitive(true);
+        Some((told, Some(cookie)))
+    }
+
+    /// The attribute that keeps a cookie on HTTPS, for a request that came over it.
+    pub(crate) fn secure_cookie(&self, headers: &HeaderMap, extensions: &axum::http::Extensions) -> &'static str {
+        let tls = extensions.get::<axum::extract::ConnectInfo<crate::tls::Peer>>().is_some_and(|peer| peer.0.tls);
+        if tls || self.public_host(header_str(headers, header::HOST)) { "; Secure" } else { "" }
     }
 
     /// `sign_in_peer` as the socket address `account::forward` names to the accounts service; the
@@ -2090,13 +2106,14 @@ fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> 
     }
 }
 
-async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes) -> Response {
+async fn auth_refresh(State(server): State<Arc<Server>>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
     let Some(refresh) = field(&body, "refresh_token") else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_request", "error_description": "refresh_token is required." }));
     };
-    let renewal = server.login.browser_presents(refresh);
-    let fields = [("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", crate::web_login::CLIENT_ID)];
+    let renewal = server.login.browser_presents(refresh, auth::cookie(header_str(&headers, header::COOKIE), HANDOFF_COOKIE));
+    let sent = renewal.as_ref().map_or(refresh, |renewal| renewal.token()).to_string();
+    let fields = [("grant_type", "refresh_token"), ("refresh_token", sent.as_str()), ("client_id", crate::web_login::CLIENT_ID)];
     match server.login.token(&fields).await {
         Ok((status, body)) => forwarded(Ok(server.login.browser_answered(renewal, status, body).await)),
         Err(reason) => forwarded(Err(reason)),
@@ -2112,7 +2129,7 @@ fn forwarded(answer: Result<(u16, serde_json::Value), String>) -> Response {
 
 /// The page hands its session over (after sign-in and after each refresh): the app-server works
 /// under it from now on. The access token must be one the accounts service accepts.
-async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
+async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, extensions: axum::http::Extensions, raw: axum::body::Bytes) -> Response {
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
     let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
@@ -2129,10 +2146,14 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
         },
     };
     let refresh = field(&body, "refresh_token").unwrap_or_default();
-    let Some(told) = server.attach_login(mark, &headers, token, refresh, identity.clone()) else {
+    let Some((told, cookie)) = server.attach_login(mark, &headers, &extensions, token, refresh, identity.clone()) else {
         return json_response(StatusCode::CONFLICT, json!({ "error": "session_changed", "error_description": SESSION_CHANGED }));
     };
-    json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }))
+    let mut response = json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }));
+    if let Some(cookie) = cookie {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    response
 }
 
 /// End only the account session bound to this cookie, even after its access token expires.

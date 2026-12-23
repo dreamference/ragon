@@ -23,6 +23,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
+use crate::auth;
 use crate::relay::next_internal_id;
 
 /// The accounts service on loopback (`ports.py` ACCOUNTS_PORT).
@@ -128,6 +129,11 @@ struct Handoff {
     /// The refresh token the browser holds: the last one it gave or was answered with. The
     /// app-server's own refreshes rotate past it.
     browser: Refresh,
+    /// The token that browser last asked with. It still holds this one when the answer that brought
+    /// `browser` was lost on its way.
+    asked: String,
+    /// The hash of the cookie the hand-over gave that browser (`HANDOFF_COOKIE`). None: it gave none.
+    bound: Option<String>,
     identity: Identity,
 }
 
@@ -149,6 +155,15 @@ impl Handoff {
 pub struct Renewal {
     started: Handoff,
     presented: Refresh,
+    /// The token the browser asked with. None: the app-server's own refresh.
+    asked: Option<String>,
+}
+
+impl Renewal {
+    /// The refresh token to send to the accounts service.
+    pub fn token(&self) -> &str {
+        &self.presented.token
+    }
 }
 
 /// What became of a refresh.
@@ -386,7 +401,7 @@ impl Login {
     /// Keeps the browser session's tokens and hands them to every app-server connection.
     /// Returns how many connections were told.
     pub fn set_session(&self, access_token: &str, refresh_token: &str, identity: Identity) -> usize {
-        self.hand_over(None, access_token, refresh_token, identity).unwrap_or(0)
+        self.hand_over(None, access_token, refresh_token, identity, None).unwrap_or(0)
     }
 
     /// The mark of the latest sign-in or sign-out: taken before a hand-over's token is checked, and
@@ -395,19 +410,20 @@ impl Login {
         self.generations.load(Ordering::Relaxed)
     }
 
-    /// `set_session`, unless someone signed in or out since `mark`: None, and nothing changes.
-    pub fn set_session_since(&self, mark: u64, access_token: &str, refresh_token: &str, identity: Identity) -> Option<usize> {
-        self.hand_over(Some(mark), access_token, refresh_token, identity)
+    /// `set_session` for the browser that is given the cookie `secret`, unless someone signed in or out
+    /// since `mark`: None, and nothing changes.
+    pub fn set_session_since(&self, mark: u64, access_token: &str, refresh_token: &str, identity: Identity, secret: &str) -> Option<usize> {
+        self.hand_over(Some(mark), access_token, refresh_token, identity, Some(auth::sha256_hex(secret)))
     }
 
-    fn hand_over(&self, since: Option<u64>, access_token: &str, refresh_token: &str, identity: Identity) -> Option<usize> {
+    fn hand_over(&self, since: Option<u64>, access_token: &str, refresh_token: &str, identity: Identity, bound: Option<String>) -> Option<usize> {
         let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if since.is_some_and(|mark| mark != self.mark()) {
             return None;
         }
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
         let refresh = Refresh { token: refresh_token.to_string(), step: 0, issued: 0 };
-        *slot = Some(Handoff { generation, access_token: access_token.to_string(), refresh: refresh.clone(), pending: None, browser: refresh, identity: identity.clone() });
+        *slot = Some(Handoff { generation, access_token: access_token.to_string(), refresh: refresh.clone(), pending: None, browser: refresh, asked: refresh_token.to_string(), bound, identity: identity.clone() });
         drop(slot);
         let mut told = 0;
         for tx in self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values() {
@@ -419,13 +435,21 @@ impl Login {
     }
 
     /// To be called before a browser's refresh goes out with `presented`: Some when that is the token
-    /// the session's browser holds. A browser's refresh always goes to the accounts service with the
-    /// token the browser presented, never the session's newer one, so the service's reuse rule holds
-    /// for it: a spent token is good for 30 seconds only, also when its answer was withheld here.
-    pub fn browser_presents(&self, presented: &str) -> Option<Renewal> {
+    /// the session's browser holds; `Renewal::token` is then the one to send. The browser the session
+    /// was handed over by proves itself with the cookie it got (`secret`) and goes on with the session's
+    /// current token, however often the app-server renewed it, also with the token it asked with last,
+    /// whose answer it may never have got. Anyone else who has the token, such as
+    /// the holder of a copy, sends it as it is, so the accounts service's reuse rule holds for them: a
+    /// spent token is good for 30 seconds only.
+    pub fn browser_presents(&self, presented: &str, secret: Option<&str>) -> Option<Renewal> {
         let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held = held.as_ref().filter(|held| held.browser.token == presented)?;
-        Some(Renewal { started: held.clone(), presented: held.browser.clone() })
+        let held = held.as_ref()?;
+        let its_own = held.bound.is_some() && held.bound == secret.map(auth::sha256_hex);
+        if held.browser.token != presented && !(its_own && held.asked == presented) {
+            return None;
+        }
+        let sent = if its_own { held.next() } else { &held.browser };
+        Some(Renewal { started: held.clone(), presented: sent.clone(), asked: Some(presented.to_string()) })
     }
 
     /// Takes the service's answer to a browser's refresh into the session that refresh started from,
@@ -471,6 +495,7 @@ impl Login {
         }
         if successor.follows(&now.browser) {
             now.browser = successor;
+            now.asked = renewal.asked.clone().unwrap_or_default();
         }
         Told::Set
     }
@@ -511,7 +536,7 @@ impl Login {
         let Some(started) = held else {
             return failed("No one is signed in to ragon web.");
         };
-        let renewal = Renewal { presented: started.next().clone(), started };
+        let renewal = Renewal { presented: started.next().clone(), asked: None, started };
         let fields = [("grant_type", "refresh_token"), ("refresh_token", renewal.presented.token.as_str()), ("client_id", CLIENT_ID)];
         let (renewed, unchanged) = match self.token(&fields).await {
             Ok((200, set)) => match set.get("access_token").and_then(Value::as_str) {

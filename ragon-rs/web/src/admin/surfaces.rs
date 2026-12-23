@@ -399,11 +399,13 @@ fn accounts_answer(status: StatusCode, wait: Option<HeaderValue>, parsed: Value)
 
 /// A browser's refresh grant: sent and answered as the session it belongs to says
 /// (`Login::browser_presents`, `Login::browser_answered`).
-async fn refresh_browser(server: &Arc<Server>, refresh: &str, peer: Option<SocketAddr>) -> Response {
-    let renewal = server.login.browser_presents(refresh);
+async fn refresh_browser(server: &Arc<Server>, headers: &HeaderMap, refresh: &str, peer: Option<SocketAddr>) -> Response {
+    let secret = auth::cookie(header_str(headers, header::COOKIE), server::HANDOFF_COOKIE);
+    let renewal = server.login.browser_presents(refresh, secret);
+    let sent = renewal.as_ref().map_or(refresh, |renewal| renewal.token()).to_string();
     let encoded = web_login::form_encode(&[
         ("grant_type", "refresh_token"),
-        ("refresh_token", refresh),
+        ("refresh_token", sent.as_str()),
         ("client_id", web_login::CLIENT_ID),
     ]);
     let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
@@ -544,9 +546,7 @@ pub(super) async fn pre_admit(
                     if let Some(cookie) = cookie.as_ref().and_then(Value::as_str)
                         && cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
                     {
-                        let tls = head.extensions.get::<ConnectInfo<crate::tls::Peer>>().is_some_and(|p| p.0.tls);
-                        let front = server.public_host(header_str(&head.headers, header::HOST));
-                        let secure = if tls || front { "; Secure" } else { "" };
+                        let secure = server.secure_cookie(&head.headers, &head.extensions);
                         let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::BROWSER_DEVICE_COOKIE, server::DEVICE_COOKIE_MAX_AGE);
                         if let Ok(value) = HeaderValue::from_str(&value) {
                             response.headers_mut().insert(header::SET_COOKIE, value);
@@ -574,7 +574,7 @@ pub(super) async fn pre_admit(
                     "refresh_token is required.",
                 );
             };
-            refresh_browser(server, refresh, peer).await
+            refresh_browser(server, &head.headers, refresh, peer).await
         }
         "attachSession" => {
             let Some(token) = web_login::bearer(header_str(&head.headers, header::AUTHORIZATION))
@@ -622,10 +622,10 @@ pub(super) async fn pre_admit(
                     }
                 },
             };
-            let Some(told) = server.attach_login(mark, &head.headers, token, refresh, identity.clone()) else {
+            let Some((told, cookie)) = server.attach_login(mark, &head.headers, &head.extensions, token, refresh, identity.clone()) else {
                 return err(StatusCode::CONFLICT, "session_changed", server::SESSION_CHANGED);
             };
-            no_store(answer(
+            let mut response = no_store(answer(
                 StatusCode::OK,
                 json!({
                     "state": "attached",
@@ -633,7 +633,11 @@ pub(super) async fn pre_admit(
                     "role": identity.role,
                     "app_servers": told,
                 }),
-            ))
+            ));
+            if let Some(cookie) = cookie {
+                response.headers_mut().insert(header::SET_COOKIE, cookie);
+            }
+            response
         }
         "signOut" => {
             // Whatever the accounts service answers, this session's Ask conversation ends here.
@@ -1002,7 +1006,7 @@ async fn account_surface(
                             "refresh_token is required.",
                         );
                     };
-                    return refresh_browser(server, rt, peer).await;
+                    return refresh_browser(server, &head.headers, rt, peer).await;
                 }
                 _ => {
                     return err(

@@ -862,9 +862,129 @@ async fn handed_over_and_refreshed(tag: &str, times: u64) -> (Arc<Server>, Arc<R
     (server, rotation, dir)
 }
 
-/// The accounts service owns the reuse rule, so every browser refresh route sends it the token the
-/// browser presented, never the newer one the app-server's refreshes left in the session. Within
-/// the 30 seconds the spent token passes.
+/// `post_json` from a browser that sends `cookie`.
+fn from_browser(uri: &str, cookie: &str, body: Value) -> Request<Body> {
+    let mut request = post_json(uri, None, body);
+    request.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    request
+}
+
+/// Signs a browser in with rt1 over `uri` and returns the cookie the hand-over gave it.
+async fn handed_over_with_cookie(tag: &str, uri: &str) -> (Arc<Server>, Arc<Rotation>, String, Scratch) {
+    let rotation = Rotation::new();
+    let (server, dir) = server_for_at(tag, accounts_with(Some(rotation.clone())).await).await;
+    let answer = server::router(server.clone()).oneshot(post_json(uri, Some("at1"), json!({ "refresh_token": "rt1" }))).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    let set = answer.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+    for attribute in ["HttpOnly", "SameSite=Strict", "Path=/"] {
+        assert!(set.split("; ").any(|part| part == attribute), "the cookie lacks {attribute}");
+    }
+    let cookie = set.split(';').next().unwrap().to_string();
+    assert!(cookie.starts_with(&format!("{}=", server::HANDOFF_COOKIE)));
+    (server, rotation, cookie, dir)
+}
+
+/// The refresh token of a token set in `body`.
+fn refresh_token(body: &str) -> String {
+    serde_json::from_str::<Value>(body).unwrap()["refresh_token"].as_str().unwrap().to_string()
+}
+
+/// The browser that gave the session and the app-server refresh in turn for as long as they like,
+/// however far apart: the browser always asks with the token it was last given, and the app-server
+/// may have renewed it many times and long ago.
+#[tokio::test]
+async fn a_browser_and_the_app_server_that_refresh_in_turn_stay_signed_in() {
+    for hand_over in ["/api/auth/session", "/api/admin/v1/access/session"] {
+        for (at, (tag, uri, _)) in refresh_routes("").into_iter().enumerate() {
+            let said = format!("{hand_over} {uri}");
+            let (server, rotation, cookie, _dir) = handed_over_with_cookie(&format!("turn-{}-{tag}", hand_over.len()), hand_over).await;
+            let mut held = "rt1".to_string();
+            let mut current = 1;
+            for renewals in [1, 2, 0, 3] {
+                for _ in 0..renewals {
+                    current += 1;
+                    assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], format!("at{current}"), "{said}");
+                    rotation.now.fetch_add(31, Ordering::Relaxed);
+                }
+                let (status, body) = call(&server, from_browser(uri, &cookie, refresh_routes(&held)[at].2.clone())).await;
+                assert_eq!(status, StatusCode::OK, "{said}: {body}");
+                current += 1;
+                held = refresh_token(&body);
+                assert_eq!(held, format!("rt{current}"), "{said}");
+                rotation.now.fetch_add(31, Ordering::Relaxed);
+            }
+            assert!(server.login.has_session(), "{said}");
+        }
+    }
+}
+
+/// The answer to a browser's refresh is lost on its way: it asks again with the token it has, also
+/// long after, and more than once.
+#[tokio::test]
+async fn a_browser_that_never_got_its_answer_asks_again_with_the_token_it_has() {
+    for (tag, uri, request) in refresh_routes("rt1") {
+        let (server, rotation, cookie, _dir) = handed_over_with_cookie(&format!("lost-{tag}"), "/api/auth/session").await;
+        for n in 2..5 {
+            let (status, body) = call(&server, from_browser(uri, &cookie, request.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(refresh_token(&body), format!("rt{n}"), "{uri}");
+            rotation.now.fetch_add(31, Ordering::Relaxed);
+        }
+        assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at5", "{uri}");
+    }
+}
+
+/// The app-server's refresh came back while the account could not be asked, so its new token waits
+/// in the session. The browser goes on with that one when the check works again, however late, and
+/// not with the token that refresh spent.
+#[tokio::test]
+async fn a_browser_goes_on_after_an_outage_of_the_check_however_long() {
+    for by_app_server in [true, false] {
+        for (tag, uri, request) in refresh_routes("rt1") {
+            let said = format!("{uri}, first asked by the app-server: {by_app_server}");
+            let (server, rotation, cookie, _dir) = handed_over_with_cookie(&format!("late-{by_app_server}-{tag}"), "/api/auth/session").await;
+            *rotation.profile.lock().unwrap() = (503, 7);
+            if by_app_server {
+                assert!(server.login.refresh_answer(json!(1)).await["error"].is_object(), "{said}");
+            } else {
+                let (status, body) = call(&server, from_browser(uri, &cookie, request.clone())).await;
+                assert_eq!(status, StatusCode::BAD_GATEWAY, "{said}: {body}");
+                assert!(!body.contains("rt2") && !body.contains("at2"), "{said}: {body}");
+            }
+            rotation.now.fetch_add(3600, Ordering::Relaxed);
+            *rotation.profile.lock().unwrap() = (200, 7);
+            let (status, body) = call(&server, from_browser(uri, &cookie, request)).await;
+            assert_eq!(status, StatusCode::OK, "{said}: {body}");
+            assert_eq!(refresh_token(&body), "rt3", "{said}");
+            assert_eq!(rotation.sent(), ["rt1", "rt2"], "{said}");
+        }
+    }
+}
+
+/// The cookie alone, and a copied token with another browser's cookie, get nothing of the session:
+/// such a token goes to the service as it is and meets its reuse rule.
+#[tokio::test]
+async fn only_the_token_and_the_cookie_together_reach_the_sessions_newer_token() {
+    for (at, (tag, uri, _)) in refresh_routes("").into_iter().enumerate() {
+        let (server, rotation, cookie, _dir) = handed_over_with_cookie(&format!("both-{tag}"), "/api/auth/session").await;
+        for n in 2..4 {
+            assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], format!("at{n}"));
+        }
+        let other = format!("{}={}", server::HANDOFF_COOKIE, "0".repeat(64));
+        let empty = format!("{}=", server::HANDOFF_COOKIE);
+        for (sent, with) in [("rt0", cookie.as_str()), ("rt1", other.as_str()), ("rt1", empty.as_str())] {
+            let (status, body) = call(&server, from_browser(uri, with, refresh_routes(sent)[at].2.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {sent}: {body}");
+            assert!(!body.contains("access_token"), "{uri} {sent}: {body}");
+        }
+        assert_eq!(rotation.sent(), ["rt1", "rt2", "rt0", "rt1", "rt1"], "{uri}: a newer token went out");
+    }
+}
+
+/// Without the cookie of its hand-over a browser is not told apart from the holder of a copy: the
+/// accounts service owns the reuse rule, so every refresh route sends it the token that was
+/// presented, never the newer one the app-server's refreshes left in the session. Within the 30
+/// seconds the spent token passes.
 #[tokio::test]
 async fn a_browsers_spent_token_passes_within_the_grace() {
     for (tag, uri, request) in refresh_routes("rt1") {
