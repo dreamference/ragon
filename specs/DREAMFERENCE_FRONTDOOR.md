@@ -110,6 +110,8 @@ The policy decides, for each model request, which node runs it and when. It is w
 | `a(r)` | the time `r` arrived; a retry keeps it | |
 | `F(r)` | the nodes that already failed `r` | [A10] |
 | `T` | the session table: session id to home node | [A33] |
+| `f(r)` | for a request without a session id: the fingerprint of its conversation's start, scoped by the user. The start is everything before the model's first answer: the system prompt and the first messages of the user, whole. Missing when the body has no message of the user | [A34] |
+| `T_f` | the table of starts: `f(r)` to the node that had it last | [A34] |
 
 | Parameter | Meaning | Value |
 |---|---|---|
@@ -135,7 +137,9 @@ For one request `r`, the first rule that applies decides:
 4. **The primary's model last.** If `r` fits `p` and `p` has a seat, `r` goes to `p`. [A70]
 5. **Queue.** Otherwise `r` waits. Its position is shown. [A20]
 
-If `h` is not in `P` (down, draining, held out or removed), rule 2 does not apply and there is no wait for it. [A10, A32] If `h` is `p`, rule 2 still applies: history first is placed above primary last (OP6). A request without a session id has no home and starts at rule 3. [A65]
+If `h` is not in `P` (down, draining, held out or removed), rule 2 does not apply and there is no wait for it. [A10, A32] If `h` is `p`, rule 2 still applies: history first is placed above primary last (OP6). A request without a session id has the home `T_f[f(r)]` if it is a later turn of its conversation, that is, if an answer of the model follows the start. [A34] A first turn has no history anywhere: it has no home and starts at rule 3, so conversations that begin alike spread over the nodes. They share an entry of `T_f`, so a later turn may go to the node of another one and recompute its history there; the answer is right in any case. The fingerprint stays on the primary: an engine binds one session to a key, and this is not one.
+
+A fork whose own session has no home yet goes to its parent's node, if it fits that node and the node has a seat. It never waits for one: without a seat there it starts at rule 3, and the node it gets computes the history. The client names the parent's thread in its turn metadata (`forked_from_thread_id`); a sub-agent's request names none and is placed like a new session. [A35]
 
 #### 2.4.3 Who goes next
 
@@ -156,15 +160,18 @@ on event:                                      # arrival, free seat, node state,
         remove r from waiting;  R(n) += 1
         last_served(u(r)) = now;  last_given(n) = now
         if s(r) exists: T[s(r)] = n
+        else if f(r) exists: T_f[f(r)] = n
         forward(r, n);  break
     if nothing was sent: stop
 
 choose(r):
   if running_sessions(u(r)) >= K:                       return none     # rule 1
-  h = T.get(s(r))
+  h = T.get(s(r)) if s(r) exists
+      else T_f.get(f(r)) if r is a later turn
   if h exists and fits(r, h):
     if seat(r, h):                                      return h        # rule 2a
     if waited_for_home(r) < W_home:                     return none     # rule 2b
+  else if r is of a fork, g = T.get(parent(s(r))), fits(r, g) and seat(r, g): return g   # A35
   N = { n in B : fits(r, n) and seat(r, n) }
   if N is not empty:
     return min N by ( L(n), -(C(n) - R(n)), last_given(n), id(n) )      # rule 3
@@ -176,7 +183,7 @@ choose(r):
 
 #### 2.4.4 The session table
 
-- **R66.** An entry is written when a request is sent to a node. It is dropped when the node reports that it dropped the history, and when the node is removed. [A33, A91]
+- **R66.** An entry is written when a request is sent to a node. It is dropped when the node reports that it dropped the history, and when the node is removed. [A33, A91] An entry of `T_f` is written in the same way. A node does not know the fingerprint, so no report names one: the entry goes when the node reports that it dropped all its histories and when the node is removed. If the node dropped only this history, the next turn recomputes it there. The two tables have a size limit each, so requests that never come back push no session out.
 - **R67.** A node keeps an idle history until it needs the memory. It then drops the one that has been idle longest, and tells the primary. [A91]
 - **R68.** In the MVP the table is in memory only. After a restart of the primary it is empty, and each history is recomputed once. [A64]
 - **R69.** A moved session keeps the same model and settings. Small differences in wording are accepted. [A90]
@@ -194,7 +201,7 @@ choose(r):
 - **R26 (user cap).** No request is sent that would give its user more than `K` running sessions. [A19]
 - **R27 (repeatable).** The same events in the same order, with the same clock, give the same decisions. (Needed for A79, a policy precise enough for a paper.)
 
-In the MVP all nodes count as equal in speed if speed weighting slips. [A65] The full behaviour is in §3.
+Rule 3 weights the load with the speed reading of the self-test: the smallest `(L(n) + 1) / v(n)`. [A8, OP42] A node without a reading counts as fast as the slowest one that has one; nodes of equal speed, and nodes that all have no reading, are placed by `L(n)` as in §2.4.2.
 
 #### 2.4.6 The queue as users see it
 
@@ -298,8 +305,8 @@ These four may move to the next release if the date is threatened. [A65] Nothing
 
 | May slip | The full behaviour | The MVP without it |
 |---|---|---|
-| Routing without a session id | match by a fingerprint of the conversation's start; use its node as the home [A34] | rule 3: least loaded |
-| Forks | a fork goes to its parent's node while that has room, else to another node [A35] | a fork is placed like a new session |
+| Routing without a session id | match by a fingerprint of the conversation's start; use its node as the home [A34]. Built (§2.4.2) | rule 3: least loaded |
+| Forks | a fork goes to its parent's node while that has room, else to another node [A35]. Built (§2.4.2) | a fork is placed like a new session |
 | Speed weighting | nodes are weighted by speed [A8]: the formula is OP42 | nodes count as equal |
 | Usage numbers in Admin | usage per user is shown [A52] | not shown |
 
@@ -368,7 +375,7 @@ Each is one question with a recommended default. The text above uses the default
 | OP13 | How many times is one request retried? | Once, then a clear error |
 | OP14 | Which field is the session id? | Check first what the real client sends (§7, item 1). Until then the order in the existing `session_key.py` |
 | OP15 | Nodes of different size may accept different lengths. May a request go only where it fits? | Yes. If it fits no node, a clear error with the largest length |
-| OP16 | A65 lets fingerprints, forks and speed weighting slip; A81 lists them for stage 3. Are they built for the MVP at all? | No. Plan them for stage 3 and build the MVP without them |
+| OP16 | A65 lets fingerprints, forks and speed weighting slip; A81 lists them for stage 3. Are they built for the MVP at all? | No. Plan them for stage 3 and build the MVP without them. Routing by fingerprint and forks are built (§2.4.2) |
 | OP17 | What are the caps per tier? *(listed by the owner)* | To be measured (M4). Until then the session count each tier's recipe uses today |
 | OP18 | How does the queue position reach a client without starting the answer? | Ragon's clients ask a small status route on the door while they wait. Other tools only wait |
 | OP42 | If speed weighting is built, how does speed enter rule 3? | The smallest `(L(n) + 1) / v(n)`, where `v(n)` is the speed reading of the self-test |
@@ -454,8 +461,8 @@ Sizes are those of the audit: S is half a working day, M is 1, L is 2. "Audit n"
 | 33 | Two-box end-to-end tests, and the quality check through the door | L | all above | – | missing; audit 18 without the delay measurement |
 | 34 | Docs: a user page, an admin page, the API note; correct the pages that contradict this spec | S | 15, 25 | `docs/nodes/connect.md`, `remote-sessions.md`, `remote.md`, `specs/README.md:24` | wrong today (audit, section 5); audit 19 |
 | 35 | Measure the seats per hardware tier against the speed floor (M4) | M per tier | – | – | missing; needs machine time; can start now, needed before item 33 |
-| 36 | Routing without a session id, by a fingerprint of the start | M | 10 | `group_endpoint/session_key.py` | a first version is written, not wired; **may slip** [A65], pending OP16 |
-| 37 | Forks go to the parent's node | M | 10 | `group_endpoint/placement.py` | missing; **may slip** [A65], pending OP16 |
+| 36 | Routing without a session id, by a fingerprint of the start | M | 10 | `group_endpoint/session_key.py`, `group_endpoint/placement.py` | built; it was allowed to slip [A65] |
+| 37 | Forks go to the parent's node | M | 10 | `group_endpoint/placement.py`, `group_endpoint/session_key.py` | built; it was allowed to slip [A65] |
 | 38 | Speed weighting | S | 10, 22 | `group_endpoint/placement.py` | missing; **may slip** [A65], pending OP16 and OP42 |
 | 39 | Usage per user shown in Admin | S | 10 | `accounts_usage.py` | counting exists (docs/dev/accounts.md); not covered by the audit; **may slip** [A65] |
 

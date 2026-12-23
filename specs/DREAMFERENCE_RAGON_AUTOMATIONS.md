@@ -465,7 +465,7 @@ The last row keeps Night Shift's rule that a day the month lacks is its last day
 
 ### 6.1 Schedule vectors (shared with upstream's format)
 
-- **The file.** `tests/data/automations/rrule_vectors.json` holds the vectors, one per rule, each with `rrule`, the time zone, `after`, and the next times expected in UTC. The Rust crate and the desktop's form preview read the same file.
+- **The file.** `ragon-rs/vectors/automations/rrule_vectors.json` holds the vectors, one per rule, each with `rrule`, the time zone, `after`, and the next times expected in UTC. The Rust crate and the desktop's form preview read the same file.
 - **Formats covered.**
   - Both forms, with and without the `RRULE:` prefix.
   - `FREQ=DAILY;BYHOUR=9;BYMINUTE=0` read as daily, not weekly (#21342).

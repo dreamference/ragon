@@ -1,9 +1,11 @@
-import { createElement as h } from "react";
+// @vitest-environment happy-dom
+import { act, createElement as h } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { mockPrimary, type AdminTransport } from "../../transport";
 import { UsagePage, UsageTable } from "./UsagePage";
-import { csvCell, loadUsage, parseReport, toCsv, validDate, validPeriod } from "./usage";
+import { countedSince, csvCell, loadUsage, parseReport, toCsv, validDate, validPeriod } from "./usage";
 
 const report = JSON.stringify({ rows: [
   { key: "sample-a", devices: 2, sessions: 1, tokens: 1500, keys: 1, message: "secret text", prompt: "x" },
@@ -25,9 +27,10 @@ describe("T15 usage", () => {
 
   it("asks node.user.usage for the picked period and grouping, and refuses a bad one unsent", async () => {
     const seen: unknown[] = [];
-    const rows = await loadUsage(stub(report, seen), "n1", { from: "2026-11-01", to: "2026-11-30", by: "group" });
+    const { rows, since } = await loadUsage(stub(report, seen), "n1", { from: "2026-11-01", to: "2026-11-30", by: "group" });
     expect(seen).toEqual([{ node: "n1", action: "node.user.usage", inputs: { from: "2026-11-01", to: "2026-11-30", by: "group" } }]);
     expect(rows).toHaveLength(2);
+    expect(since).toBe("");
     await expect(loadUsage(stub(report, seen), "n1", { from: "2026-11-30", to: "2026-11-01", by: "user" })).rejects.toThrow();
     expect(seen).toHaveLength(1);
   });
@@ -46,6 +49,13 @@ describe("T15 usage", () => {
     expect(csvCell("=cmd|calc")).toBe("'=cmd|calc");
     expect(csvCell('a"b,c')).toBe('"a""b,c"');
     expect(toCsv(parseReport(report), headers)).toContain("'=cmd|calc,0,0,7,0");
+  });
+
+  it("reads the time from which a rotated log counts, and nothing else in its place", async () => {
+    const partial = JSON.stringify({ rows: [], since: "2026-12-15T10:20:30Z" });
+    const query = { from: "2026-12-15", to: "2026-12-15", by: "user" } as const;
+    expect((await loadUsage(stub(partial), "n1", query)).since).toBe("2026-12-15 10:20:30");
+    for (const since of [undefined, 5, "secret text", "2026-12-15"]) expect(countedSince({ since })).toBe("");
   });
 
   it("clamps bad counts and rejects a malformed answer", () => {
@@ -82,5 +92,23 @@ it("renders Usage through the primary catalogue and reads a typed count response
     transport, openJob() {} }));
   expect(accountsOff).not.toContain("<button");
   expect(accountsOff).not.toContain("Show command");
-  expect(await loadUsage(transport, transport.primary, { from: "2026-12-01", to: "2026-12-02", by: "group" })).toEqual(parseReport(report));
+  expect(await loadUsage(transport, transport.primary, { from: "2026-12-01", to: "2026-12-02", by: "group" })).toEqual({ rows: parseReport(report), since: "" });
+});
+
+it("says on the page from when requests are counted, only when the report says so", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const shown = async (summary: string) => {
+    const box = document.createElement("div");
+    const root = createRoot(box);
+    await act(async () => root.render(h(UsagePage, { transport: stub(summary), node: "n1", today: "2026-12-15" })));
+    await act(async () => box.querySelector<HTMLButtonElement>('[data-admin-control="usage.show"]')!.click());
+    const text = box.textContent;
+    act(() => root.unmount());
+    return text;
+  };
+  const partial = JSON.stringify({ ...JSON.parse(report), since: "2026-12-15T10:20:30Z" });
+  expect(await shown(partial)).toContain("Requests through the FrontDoor are counted since 2026-12-15 10:20:30 UTC.");
+  const whole = await shown(report);
+  expect(whole).toContain("sample-a");
+  expect(whole).not.toContain("counted since");
 });

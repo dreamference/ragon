@@ -206,6 +206,14 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     return v1Fetch(restRequest({ operation: "operationLog", node: fields.node, params: { id: fields.job }, inputs: { pageSize: 200, ...(typeof fields.after === "string" && { after: fields.after }) } }), token);
   }
 
+  if (type === "admin/v1/traces" && typeof fields.node === "string" && typeof fields.days === "number") {
+    return v1Fetch(restRequest({ operation: "localTraces", node: fields.node, inputs: { days: fields.days } }), token);
+  }
+
+  if (type === "admin/v1/trace" && typeof fields.node === "string" && typeof fields.trace === "string") {
+    return v1Fetch(restRequest({ operation: "localTrace", node: fields.node, params: { id: fields.trace } }), token);
+  }
+
   if (type === "admin/v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string") {
     return v1Fetch(restRequest({ operation: "cancelOperation", node: fields.node, params: { id: fields.job }, nonce: fields.nonce }), token);
   }
@@ -459,6 +467,8 @@ async function encodeInputs(inputs: Inputs, declaredInputs?: Record<string, stri
   })));
 }
 
+const HOST_NAME_RE = /^(?=.{1,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
+
 function nodesFrom(answer: ObjectValue): NodeInfo[] {
   if (!Array.isArray(answer.nodes)) throw new Error(en.failed);
   return answer.nodes.map(raw => {
@@ -471,6 +481,7 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
       name: node.name,
       ...(typeof answer.publicCertificateWarning === "string" && answer.publicCertificateWarning.length <= 1024
         ? { publicCertificateWarning: answer.publicCertificateWarning } : {}),
+      ...(typeof answer.publicPage === "string" && HOST_NAME_RE.test(answer.publicPage) ? { publicPage: answer.publicPage } : {}),
       state,
       ...(cap ? { hasSource: cap.hasSource, sources: { codex: cap.codex, desktop: cap.desktop } } : {}),
     };
@@ -838,7 +849,7 @@ function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeIn
 }
 
 // Reads a locked page parks once however often they are asked; a change or a password is never merged.
-const PARKED_READ = /^admin\/(?:v1\/operations?|nodes|catalogue|pick)$/;
+const PARKED_READ = /^admin\/(?:v1\/(?:operations?|traces?)|nodes|catalogue|pick)$/;
 function coalesceLockKey(message: AdminMessage): string | null {
   return PARKED_READ.test(message.type) ? JSON.stringify(message) : null;
 }
@@ -867,6 +878,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   let inventory: ObjectValue = { primary: "primary", nodes: [] };
   let nodes: NodeInfo[] = [{ id: "primary", name: "Primary", state: "unknown" }];
   let primary = "primary";
+  let telemetry = false;
   let actions: ObjectValue = {};
   let available: Action[] = [];
   let bootstrapPending = false;
@@ -963,6 +975,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     inventory = nextInventory;
     nodes = nextNodes;
     setAskMode(nextInventory.askMode === "acting" ? "acting" : "advisor");
+    telemetry = nextInventory.telemetry === true;
     primary = nextNodes.some(node => node.id === nextInventory.primary)
       ? String(nextInventory.primary)
       : nextNodes[0].id;
@@ -1362,6 +1375,9 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       }
       throw Error(en.failed);
     },
+    telemetry: () => telemetry,
+    traces: async days => successful(await call({ type: "admin/v1/traces", node: primary, days })),
+    trace: async id => successful(await call({ type: "admin/v1/trace", node: primary, trace: id })),
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     watchJobs(listener) {
       jobListeners.add(listener);

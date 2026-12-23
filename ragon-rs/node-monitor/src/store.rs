@@ -302,6 +302,8 @@ impl Store {
         )
         .map_err(err)?;
         conn.execute_batch(crate::metrics::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::instruments::SCHEMA)
+            .map_err(err)?;
         Ok(Store {
             conn,
             cap_bytes: CAP_BYTES,
@@ -473,7 +475,7 @@ impl Store {
     /// Tells the admins what is new about the incidents: that one began, that its repair failed and
     /// that the service recovered, each once. The marks and the messages are one transaction, so a
     /// restart neither repeats nor loses one and a second monitor does not tell it again. In quiet
-    /// hours only a failed repair is told; what is still true when they end is told then, in one
+    /// hours only what is urgent is told (a failed repair, a dead or unreachable node); what is still true when they end is told then, in one
     /// message. An incident seen only after it ended is not told. The incidents of the
     /// other nodes that the health pull stored are told with them, by the same rules.
     pub fn tell_repairs<'a>(
@@ -773,6 +775,7 @@ impl Store {
         cut("rollup_1h", HOUR_KEEP_SECS, &self.conn).map_err(err)?;
         cut("notice_outbox", OUTBOX_KEEP_SECS, &self.conn).map_err(err)?;
         crate::metrics::prune(&self.conn, now)?;
+        crate::instruments::prune(&self.conn, now)?;
         // A pre-upgrade backlog can already exceed the outbox budget. Keep it through the normal
         // alert retention window and keep its excess from consuming the history budget.
         let legacy_excess = (outbox_bytes(&self.conn)? - OUTBOX_CAP_BYTES).max(0);

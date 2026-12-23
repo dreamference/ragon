@@ -20,6 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ragon_launcher::node_update::{CommandHost, NodeHost, NodeInstall};
 
+#[path = "support/own_main.rs"]
+mod own_main;
+
 const LOG: &str = "RAGON_FAKE_LOG";
 const JOBS: &str = "RAGON_FAKE_JOBS";
 const REFUSE: &str = "RAGON_FAKE_REFUSE";
@@ -36,12 +39,7 @@ fn main() {
         ("start_healthy starts the service and is healthy only when the engine and the canary answer", start_healthy),
         ("sidecar_prepare and sidecar_restore run the supervisor's commands", sidecars),
     ];
-    for (name, test) in tests {
-        print!("test {name} ... ");
-        std::io::stdout().flush().ok();
-        test();
-        println!("ok");
-    }
+    own_main::run(tests);
 }
 
 // ---- the fake `ragon server` -------------------------------------------------------------------

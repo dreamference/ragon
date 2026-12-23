@@ -41,6 +41,7 @@ mod rest;
 pub mod runtime;
 mod seams;
 mod text;
+mod traces;
 pub mod warm_worker;
 mod wire_json;
 
@@ -1453,6 +1454,11 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         }
         return rest::command(&server, &caller, &headers, &head.uri, op, node, body).await;
     }
+    if let Some((op, params)) = &fixed
+        && traces::handles(&op.id)
+    {
+        return traces::serve(&server, &caller, &headers, &head.uri, op, params.node.unwrap_or_default(), params.id).await;
+    }
     if let Some((op, _)) = &fixed {
         let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
         let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation" || operations::handles(&op.id);
@@ -2144,6 +2150,16 @@ fn nodes(server: &Server) -> Response {
     let ask_mode = if server.admin.parts().ask_acting { "acting" } else { "advisor" };
     let mut body = json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now), "askMode": ask_mode });
     drop(state);
+    if server.telemetry.store().is_some() {
+        body["telemetry"] = Value::Bool(true);
+    }
+    // PW-54: while the internet page is on, every Admin page says so. Read live: `/airgapped on` closes
+    // the page without a restart.
+    if let Some((name, closed)) = server.public_page.get() {
+        if !*closed.borrow() {
+            body["publicPage"] = json!(name);
+        }
+    }
     if let Some((folder, name)) = server.public_certificate.get() {
         if let Some(warning) = crate::public_cert::banner(folder, name, now) {
             body["publicCertificateWarning"] = Value::String(warning.text);

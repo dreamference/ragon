@@ -26,6 +26,7 @@
   "energy",
   "labs",
   "audit",
+  "traces",
   "developer"
  ],
  "controls": [
@@ -328,6 +329,10 @@
   "voice.stop",
   "storage.clean",
   "storage.usage",
+  "fact.traces.list",
+  "fact.traces.scope",
+  "traces.days",
+  "traces.refresh",
   "node.user.usage",
   "node.user.usage.by",
   "node.user.usage.from",
@@ -358,7 +363,6 @@
   "peer.job-list",
   "node.enable",
   "node.disable",
-  "node.join-code",
   "node.add",
   "node.remove",
   "node.reboot",

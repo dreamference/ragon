@@ -90,7 +90,8 @@ OPERATION_FAILED: Final[frozenset[str]] = frozenset(
 SUMS_ASSET: Final[str] = "SHA256SUMS"
 SIG_ASSET: Final[str] = "SHA256SUMS.sig"
 HTTP_TIMEOUT_S: Final[int] = 20
-CLI_TIMEOUT_S: Final[int] = 120
+# Allow slow bundle downloads while leaving time for recovery before the remote poll expires.
+CLI_TIMEOUT_S: Final[int] = 20 * 60
 PRIVATE_DIR_MODE: Final[int] = 0o700
 PRIVATE_FILE_MODE: Final[int] = 0o600
 EXEC_FILE_MODE: Final[int] = 0o755
@@ -431,8 +432,8 @@ class AdminUpdatePowerActions:
             return None if done is None else str(done["summary"])
 
     @classmethod
-    def _undo_locked(cls, *, restart: bool) -> dict[str, Any] | None:
-        """Puts the kept programs back when an update left its mark; call it under the lock.
+    def _undo_locked(cls, *, restart: bool, failure: str = "") -> dict[str, Any] | None:
+        """Puts the kept programs back after a failed or cut-off update; call it under the lock.
 
         Returns:
             Optional[Dict[str, Any]]: None without a mark. Else an answer: `ok` is false when the
@@ -447,7 +448,8 @@ class AdminUpdatePowerActions:
         kept = cls._read_state_json(UPDATE_PREV_FILE)
         version = str(pending.get("version") or "")
         ok, changed = True, False
-        detail = "The update was cut off before it changed anything."
+        retry = False
+        detail = failure or "The update was cut off before it changed anything."
         if not pending or (
             pending.get("installing") is True
             and not (pending.get("stashed") is True and cls._names_a_copy(kept))
@@ -455,19 +457,27 @@ class AdminUpdatePowerActions:
             ok = False
             detail = UPDATE_LOST_DETAIL
         elif pending.get("installing") is True and cls._programs_differ(kept):
-            answer = cls._local_rollback()
+            answer = cls._local_rollback(record_status=False)
             if answer["ok"] is not True:
-                # The mark stays: the next start tries again.
-                return cls._refused(
-                    f"The update was cut off and is not undone yet. {answer['summary']}",
-                    code="unavailable",
+                ok, retry = False, True
+                reason = failure or "The update was cut off."
+                detail = f"{reason} The update is not undone yet. {answer['summary']}"
+            else:
+                changed = True
+                reason = (
+                    f"{failure} The update was undone"
+                    if failure
+                    else "The update was cut off and undone"
                 )
-            changed = True
-            detail = f"The update was cut off and undone: this node is back on {version}."
-            if restart:
-                cls._restart_program_units()
+                detail = f"{reason}: this node is back on {version}."
+                if restart:
+                    cls._restart_program_units()
         if ok:
+            if pending.get("installing") is True:
+                # Once the programs match, a restart must only settle the older backups.
+                cls._write_state_json(UPDATE_PENDING_FILE, {**pending, "installing": False})
             cls._settle_aside_backup(prior if isinstance(prior, dict) else {}, keep_new=False)
+        installed = version if ok else cls._installed_version()
         cls._write_state_json(
             UPDATE_STATUS_FILE,
             {
@@ -475,12 +485,14 @@ class AdminUpdatePowerActions:
                 "state": "failed",
                 "detail": detail,
                 "previousVersion": version,
-                "version": version if ok else cls._installed_version(),
+                "version": installed,
                 "at": int(time.time()),
             },
         )
+        if retry:
+            return {**cls._refused(detail, code="unavailable"), "fields": {"version": installed}}
         marker.unlink(missing_ok=True)
-        return {"ok": ok, "summary": detail, "fields": {"version": version, "changed": changed}}
+        return {"ok": ok, "summary": detail, "fields": {"version": installed, "changed": changed}}
 
     @staticmethod
     def _names_a_copy(kept: Mapping[str, Any]) -> bool:
@@ -579,6 +591,19 @@ class AdminUpdatePowerActions:
         except OSError:
             return cls._refused("Could not write the update's record; nothing was changed.")
         ok, summary = cls._invoke_ragon_update(binary, lock)
+        if not ok and stashed:
+            undone = cls._undo_locked(restart=False, failure=summary)
+            if undone is not None:
+                return {
+                    **undone,
+                    "ok": False,
+                    "fields": {
+                        "previousVersion": prev_ver,
+                        "version": undone["fields"]["version"],
+                        "changed": False,
+                        "restartNeeded": [],
+                    },
+                }
         (cls._admin_state_dir() / UPDATE_PENDING_FILE).unlink(missing_ok=True)
         new_ver = cls._installed_version() if ok else prev_ver
         changed = ok and new_ver != prev_ver
@@ -815,7 +840,7 @@ class AdminUpdatePowerActions:
             return cls._local_rollback()
 
     @classmethod
-    def _local_rollback(cls) -> dict[str, Any]:
+    def _local_rollback(cls, *, record_status: bool = True) -> dict[str, Any]:
         prev = cls._read_state_json(UPDATE_PREV_FILE)
         backup = Path(str(prev.get("backupPath") or ""))
         target = Path(str(prev.get("binaryPath") or cls._ragon_executable()))
@@ -844,16 +869,17 @@ class AdminUpdatePowerActions:
                 "fields": {},
             }
         restored_ver = str(prev.get("previousVersion") or cls._installed_version())
-        cls._write_state_json(
-            UPDATE_STATUS_FILE,
-            {
-                "ok": True,
-                "state": "ok",
-                "detail": "",
-                "version": restored_ver,
-                "at": int(time.time()),
-            },
-        )
+        if record_status:
+            cls._write_state_json(
+                UPDATE_STATUS_FILE,
+                {
+                    "ok": True,
+                    "state": "ok",
+                    "detail": "",
+                    "version": restored_ver,
+                    "at": int(time.time()),
+                },
+            )
         return {
             "ok": True,
             "summary": f"Rolled back to {restored_ver}.",

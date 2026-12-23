@@ -4914,6 +4914,25 @@ async fn only_an_admin_receives_the_expired_public_certificate_warning() {
     assert!(!send(&env, &Spec::get("nodes")).await.1.contains("publicCertificateWarning"));
 }
 
+#[tokio::test]
+async fn an_admin_is_told_of_the_internet_page_only_while_it_is_on() {
+    let env = env("public-page-notice", true, &[]).await;
+    let nodes = || async {
+        let (status, body) = send(&env, &Spec::get("nodes")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    assert_eq!(nodes().await.get("publicPage"), None, "off: the page was never started");
+    let (closed, flag) = tokio::sync::watch::channel(false);
+    env.server.public_page.set(("page.example".to_string(), flag)).unwrap();
+    assert_eq!(nodes().await["publicPage"], "page.example");
+    let (status, body) = send(&env, &Spec::get("nodes").as_token(CY)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a user who is no admin");
+    assert!(!body.contains("page.example"), "{body}");
+    closed.send(true).unwrap();
+    assert_eq!(nodes().await.get("publicPage"), None, "closed without a restart");
+}
+
 /// `OneRunning`, except that stopping a job never answers: the caller gives up first.
 struct HangingCancel(OneRunning);
 
@@ -5329,6 +5348,75 @@ async fn assert_typed_citation_refusal(tag: &str, first: &'static str, reason: &
 }
 
 #[tokio::test]
+async fn citation_policy_shows_an_answer_from_the_reference_with_the_entry_it_explains() {
+    for (i, (question, answer, cite)) in [
+        ("What is a group?", "A group is a set of people who share the same limits.", "node.group.set"),
+        ("What is a group?", "A group is a set of people who share the same limits.", "accounts"),
+        ("What's a group for?", "It gives its members the same limits.", "node.group.list"),
+        ("Tell me what a group is.", "A set of people who share the same limits.", "node.group.set"),
+        ("What does Invite a person do?", "It makes a link with which one person signs up.", "node.user.invite"),
+        ("What happens when I invite a person?", "They get a link with which they sign up.", "node.user.invite"),
+    ].into_iter().enumerate() {
+        let said = json!({ "kind": "answer", "answer": answer, "cite": [cite] }).to_string();
+        let (model, seen) = model_script(vec![("200 OK", said)], None).await;
+        let env = env_with_config(&format!("citation-reference-{i}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(question))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert_eq!(reply["summary"], answer, "{question}");
+        assert_eq!(reply["citations"], json!([{ "id": cite, "value": "", "source": "Accounts", "observedAt": "" }]), "{question}");
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 1, "{question}");
+        let allowed = json_of(&sent[0]).pointer("/response_format/json_schema/schema/properties/cite/items/enum").cloned().unwrap();
+        assert!(allowed.as_array().unwrap().contains(&json!(cite)), "{question}: {allowed}");
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_never_shows_an_unrelated_fact_as_the_source_of_a_reference_answer() {
+    let answer = "A group is a set of people who share the same limits.";
+    let unrelated = json!({ "kind": "answer", "answer": answer, "cite": ["fact.audit.retention"] }).to_string();
+    let named = json!({ "kind": "answer", "answer": answer, "cite": ["node.group.set"] }).to_string();
+    for (tag, second, shown) in [("repaired", named, true), ("repeated", unrelated.clone(), false)] {
+        let (model, seen) = model_script(vec![("200 OK", unrelated.clone()), ("200 OK", second)], None).await;
+        let env = env_with_config(&format!("citation-unrelated-{tag}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body("What is a group?"))).await;
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{tag}: {body}");
+        assert!(sent[1].contains("cite the id of the control or action in the REFERENCE"), "{tag}");
+        if shown {
+            assert_eq!(json_of(&body)["summary"], answer);
+            assert_eq!(json_of(&body)["citations"][0]["id"], "node.group.set");
+        } else {
+            assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+        }
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_needs_a_fact_for_what_the_node_has_even_with_a_reference_entry() {
+    for (i, (question, answer, cite)) in [
+        ("Is the audit log trimmed?", "The audit log is kept for seven days.", json!(["audit"])),
+        ("Is the forge running?", "The forge is running.", json!(["forge"])),
+        ("What is a group?", "A group is a set of people. There are 3 groups.", json!(["node.group.set"])),
+        ("What is a group, and how many are there?", "A set of people; you have a couple.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people who share the same limits.", json!([])),
+    ].into_iter().enumerate() {
+        let said = json!({ "kind": "answer", "answer": answer, "cite": cite }).to_string();
+        let (model, seen) = model_script(vec![("200 OK", said.clone()), ("200 OK", said)], None).await;
+        let env = env_with_config(&format!("citation-node-{i}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(question))).await;
+        assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{question}");
+        assert!(sent[1].contains("Your answer cites no fact"), "{question}: {answer}");
+    }
+}
+
+#[tokio::test]
 async fn citation_policy_allows_navigation_without_a_citation() {
     let (model, seen) = local_model(r#"{"kind":"open","answer":"Open the Accounts page.","page":"accounts"}"#).await;
     let env = env_with_config("citation-navigation", true, &[], Some(model), TYPED_ON).await;
@@ -5455,4 +5543,105 @@ async fn ask_in_advisor_mode_refuses_every_review_cancel_and_run_of_a_review_for
     env.server.admin.set_parts(|parts| parts.ask_acting = true);
     let (_, body) = send(&env, &Spec::get("nodes")).await;
     assert_eq!(json_of(&body)["askMode"], "acting", "{body}");
+}
+
+/// Writes the switch into the configuration the server reads.
+fn telemetry_of(env: &Env, on: bool) {
+    let home = env._dir.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+}
+
+const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+
+fn trace_vector() -> Value {
+    json_of(include_str!("../../vectors/logging/trace-view.json"))
+}
+
+/// Writes the vector's records as the writer stores them, moved so that its `now_ms` is this minute.
+fn store_the_vector(env: &Env) -> u64 {
+    let vector = trace_vector();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let moved = now - vector["now_ms"].as_i64().unwrap();
+    let dir = env._dir.0.join("t");
+    std::fs::create_dir_all(dir.join("traces")).unwrap();
+    let mut lines = String::new();
+    for record in vector["records"].as_array().unwrap() {
+        let mut record = record.clone();
+        record["ts"] = json!(record["ts"].as_i64().unwrap() + moved * 1_000_000);
+        lines.push_str(&format!("{record}\n"));
+    }
+    let first = (vector["trace"]["start_ms"].as_i64().unwrap() + moved) as u64;
+    std::fs::write(dir.join("traces").join(format!("{first:013}-000000.jsonl")), lines).unwrap();
+    env.server.telemetry.set_dir(dir);
+    first
+}
+
+#[tokio::test]
+async fn the_trace_routes_show_the_store_of_the_primary_while_telemetry_is_on() {
+    let env = env("traces-on", true, &[]).await;
+    telemetry_of(&env, true);
+    let first = store_the_vector(&env);
+    let vector = trace_vector();
+    let (status, headers, body) = send_head(&env, &Spec::get(&format!("v1/nodes/{N1}/traces/{TRACE}"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    let mut expected = vector["trace"].clone();
+    expected["start_ms"] = json!(first);
+    assert_eq!(json_of(&body), expected);
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/traces?days=2"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seen = json_of(&body);
+    assert_eq!(seen["total"], 1);
+    assert_eq!(seen["traces"][0]["id"], TRACE);
+    assert_eq!(seen["errors"], vector["overview"]["errors"]);
+    assert_eq!(seen["nodeCharts"], Value::Null, "no node monitor is configured");
+    assert_eq!(json_of(&send(&env, &Spec::get("nodes")).await.1)["telemetry"], true);
+    let audited: Vec<Value> = env.audit.0.lock().unwrap().clone().into_iter().filter(|line| line["action"].as_str().is_some_and(|a| a.starts_with("localTrace"))).collect();
+    assert_eq!(audited.len(), 2, "{audited:?}");
+
+    for bad in ["days=0", "days=15", "days=x", "page=2"] {
+        assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N1}/traces?{bad}"))).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let key = rest_key(&env, "read", &["status"], 1).await;
+    let unknown = send(&env, &Spec::get("v1/no-such-path")).await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    for hidden in [
+        format!("v1/nodes/{N2}/traces"),
+        format!("v1/nodes/{N2}/traces/{TRACE}"),
+        format!("v1/nodes/{N1}/traces/{}", TRACE.to_uppercase()),
+        format!("v1/nodes/{N1}/traces/..%2F..%2Fcounters.json"),
+        format!("v1/nodes/{N1}/traces/00000000000000000000000000000001"),
+    ] {
+        assert_eq!(send(&env, &Spec::get(&hidden)).await, unknown, "{hidden}");
+    }
+    for path in [format!("v1/nodes/{N1}/traces"), format!("v1/nodes/{N1}/traces/{TRACE}")] {
+        assert_eq!(send(&env, &Spec::get(&path).as_token(CY)).await, unknown, "a user who is no administrator");
+        let mut by_key = Spec::get(&path).as_token(key);
+        by_key.origin = None;
+        assert_eq!(send(&env, &by_key).await, unknown, "an admin key");
+        assert_eq!(send(&env, &Spec { token: None, ..Spec::get(&path) }).await.0, StatusCode::NOT_FOUND, "no credential");
+    }
+}
+
+#[tokio::test]
+async fn with_telemetry_off_the_trace_routes_are_paths_that_do_not_exist() {
+    let env = env("traces-off", true, &[]).await;
+    let unknown = send_head(&env, &Spec::get("v1/no-such-path")).await;
+    // No configuration, then the switch written as off: a store left from before is not shown.
+    for written in [false, true] {
+        if written {
+            telemetry_of(&env, false);
+            store_the_vector(&env);
+        }
+        for path in [format!("v1/nodes/{N1}/traces"), format!("v1/nodes/{N1}/traces?days=0"), format!("v1/nodes/{N1}/traces/{TRACE}")] {
+            assert_eq!(send_head(&env, &Spec::get(&path)).await, unknown, "{path}");
+        }
+        assert!(json_of(&send(&env, &Spec::get("nodes")).await.1).get("telemetry").is_none());
+    }
+    // The switch is read at each request, so turning it on needs no restart.
+    telemetry_of(&env, true);
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N1}/traces/{TRACE}"))).await.0, StatusCode::OK);
 }

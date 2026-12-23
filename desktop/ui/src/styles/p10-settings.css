@@ -1,5 +1,5 @@
-/* Settings as a page of the main window (R17): its navigation where the sidebar is, the page where the thread is. The left edge leaves room for the rail. */
-.settings-view { position: fixed; top: 0; right: 0; bottom: 0; left: var(--rail-width, 0px); z-index: 25; display: grid; grid-template-columns: 280px 1fr; background: var(--canvas); }
+/* Settings as a page of the main window (R17): its navigation where the sidebar is, the page where the thread is. It starts beside the rail. */
+.settings-view { position: fixed; inset: 0; inset-inline-start: var(--rail, 0px); z-index: 25; display: grid; grid-template-columns: 280px 1fr; background: var(--canvas); }
 .settings-view .settings-sidebar { flex-direction: column; position: static; transform: none; width: auto; box-shadow: none; gap: 6px; padding: 10px 4px 12px; }
 .settings-sidebar h2 { margin: 6px 12px 2px; font-size: 18px; font-weight: 600; }
 .settings-home { margin-bottom: 4px; }
@@ -25,6 +25,7 @@
 .card-head > .setting-card-title { margin: 0; }
 .card-head > button.icon { justify-content: center; width: 28px; height: 28px; margin-block: -4px; padding: 0; border-radius: 12.5px; }
 .setting-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.setting-path + button { flex: none; height: 28px; padding: 0 10px; border-radius: 12.5px; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 12px 16px; }
 /* The line between two rows stands 16px in from the card's edges. */
 .setting-row + .setting-row, .setting-rows > .status-text, .status-text + .setting-row { background: linear-gradient(var(--line), var(--line)) center top / calc(100% - 32px) 1px no-repeat; }
@@ -54,7 +55,7 @@
 .colour-pill input::-webkit-color-swatch-wrapper { padding: 0; }
 .colour-pill input::-webkit-color-swatch { border: none; border-radius: 50%; }
 .theme-tools { display: inline-flex; gap: 8px; }
-.theme-tools .icon { width: 28px; height: 28px; justify-content: center; border-radius: var(--radius-pill); }
+.theme-tools .icon { width: 32px; height: 32px; justify-content: center; border-radius: var(--radius-pill); }
 .setting-value { font-size: 12px; color: var(--muted); min-width: 36px; text-align: right; }
 input[type="checkbox"].switch { appearance: none; -webkit-appearance: none; flex: 0 0 auto; width: 32px; height: 20px; margin: 0; padding: 0; border: none; border-radius: 10px; background: color-mix(in srgb, var(--text) 10%, transparent); position: relative; cursor: pointer; transition: background var(--motion-fast) cubic-bezier(0, 0, 0.2, 1); }
 input[type="checkbox"].switch::after { content: ""; position: absolute; top: 2px; inset-inline-start: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: inset-inline-start var(--motion-fast) cubic-bezier(0, 0, 0.2, 1); }
@@ -90,7 +91,7 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--focus-rin
 .key-line button.icon:hover { color: var(--text); }
 .key-tools { display: inline-flex; justify-content: flex-end; gap: 4px; min-width: 92px; margin-inline-start: auto; }
 .key-chip { flex: 1 1 auto; text-align: end; }
-.key-chip kbd { border-radius: 8px; box-shadow: none; }
+.key-chip kbd { border-radius: 10px; box-shadow: none; }
 .shortcut-table td.shortcut-keys { width: 296px; white-space: nowrap; }
 .table-card .setting-title, .table-card .setting-note { display: block; }
 .settings-page h3:first-child { margin-top: 0; margin-bottom: 16px; font-size: 28px; font-weight: 500; line-height: 33.6px; }

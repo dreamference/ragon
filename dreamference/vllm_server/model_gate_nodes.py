@@ -10,6 +10,10 @@ stays for what a node cannot answer or the forwarder cannot carry: a request for
 old-style `functions` whose answer the gate translates (`ModelGateService.answered_by_node`), a body
 above the gate's limit, and a body that is not a JSON object.
 
+A benchmark run that holds this machine stops only the own engine (OP31): the door goes on with the
+nodes, what would go to the own engine is refused, and the run's own requests go there and nowhere
+else. Maintenance holds the own engine in the same way.
+
 Runs inside the gate's container beside `model_gate_service.py`, with a copy of the few modules of
 `dreamference.node` that it needs in the folder `frontdoor` (`ModelGate.copy_front_door`).
 """
@@ -26,6 +30,9 @@ NODES_FILE: Final[str] = "frontdoor-nodes.json"
 PACKAGE_DIR: Final[str] = "frontdoor"
 FRONT_DOOR: Final[str] = "dreamference.node.group_endpoint.front_door"
 POST: Final[str] = "POST"
+# `STATE_CLOSED` of `model_gate_service.py`, and what its `respond_backend` answers.
+CLOSED: Final[str] = "closed"
+BACKEND_PATHS: Final[str] = "/backend-api/"
 CHUNKED: Final[str] = "chunked"
 # What the gate reads whole (`BODY_LIMIT` of `model_gate_service.py`).
 BODY_LIMIT: Final[int] = 64 << 20
@@ -92,6 +99,23 @@ class ModelGateNodes:
             self.front.follow()
         return bool(self.front.active)
 
+    def open_while_held(self, method: str, path: str, framing: tuple[str, int]) -> bool:
+        """Whether a request is served although a run holds this machine; arguments as `takes`.
+
+        That is what a node may answer and what the gate answers itself, not the own engine.
+        """
+        return self.takes(method, path, framing) or (
+            path.startswith(BACKEND_PATHS) and self.active()
+        )
+
+    def held(self) -> str:
+        """Why the own engine takes no request now, in the gate's words; empty when it does."""
+        state = self.gate.state(str(self.state_dir))
+        if state["state"] == CLOSED:
+            return str(self.gate.refusal(state)["error"]["message"])
+        maintenance = self.gate.placement.check_maintenance()
+        return "" if maintenance is None else str(maintenance.message)
+
     def load(self) -> Any:  # noqa: ANN401 - the module is loaded only when there are nodes
         """The `FrontDoor` of this gate."""
         try:
@@ -102,7 +126,7 @@ class ModelGateNodes:
             module = importlib.import_module(FRONT_DOOR)
         settings = self.gate.placement.node_settings
         return module.FrontDoor(
-            self.own_engine, self.state_dir, self.folder, settings, self.report.report
+            self.own_engine, self.state_dir, self.folder, settings, self.report.report, self.held
         )
 
     @staticmethod

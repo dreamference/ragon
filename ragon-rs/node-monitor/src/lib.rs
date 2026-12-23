@@ -19,6 +19,7 @@ pub mod health_pull;
 pub mod health_rules;
 pub mod health_state;
 pub mod host;
+pub mod instruments;
 pub mod liveness;
 pub mod memory;
 pub mod metrics;

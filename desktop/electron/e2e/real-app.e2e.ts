@@ -13,7 +13,7 @@
 //                        so the sandbox is the one the user's install has.
 // Sign-in and Admin mode stay with the gate's specs (gate-signin.e2e.ts, node-pieces.e2e.ts), which run
 // the same packaged app against a real node; this build has no accounts service to sign in to.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -375,6 +375,9 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
   });
 });
 
+const languagePicker = (page: Page) =>
+  page.locator(".settings-page select").filter({ has: page.locator('option[value="pt"]') });
+
 test.describe("packaged desktop languages", () => {
   let app: DrivenApp | null = null;
   let stub: Stub;
@@ -426,7 +429,7 @@ test.describe("packaged desktop languages", () => {
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
     await appearance(page);
-    const languages = page.locator(".settings-page select").first();
+    const languages = languagePicker(page);
     await expect(languages.locator("option")).toHaveCount(21, { timeout: 5_000 });
     expect(await languages.locator("option").evaluateAll(options =>
       options.slice(0, 3).map(option => (option as HTMLOptionElement).value))).toEqual(["", "en", "pt"]);
@@ -481,7 +484,9 @@ test.describe("packaged desktop languages", () => {
     await page.reload();
     await expect(page.locator(".new-question")).toHaveText("New question");
     await appearance(page);
-    await expect(page.locator(".settings-page select")).toHaveCount(0);
+    // The page is drawn, and none of its lists (the two fonts have one each) offers a language.
+    await expect(page.locator(".settings-page select").first()).toBeVisible();
+    await expect(languagePicker(page)).toHaveCount(0);
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
   });
@@ -542,7 +547,8 @@ code_mode = false
       await expect(auto).toBeEnabled();
       await auto.click();
     } else {
-      await expect(auto).toBeDisabled();
+      await expect(page.getByRole("menuitemradio", { name: /^Ask for approval/ })).toBeVisible();
+      await expect(auto).toHaveCount(0);
       await page.keyboard.press("Escape");
     }
     const composer = page.getByRole("textbox", { name: "Message", exact: true });

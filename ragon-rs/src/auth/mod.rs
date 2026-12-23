@@ -945,10 +945,15 @@ async fn answers_by_name(gate: &str, pem: &str, home: &Path) -> bool {
 
 // This feature uses the user configuration tier shared with node settings.
 fn node_pairing_v2() -> bool {
+    user_feature("node_pairing_v2")
+}
+
+/// Whether the user's own `config.toml` turns NAME on under `[features]`; a workspace cannot.
+pub(crate) fn user_feature(name: &str) -> bool {
     ragon_airgapped::user_config_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
-        .and_then(|config| config.get("features")?.as_table()?.get("node_pairing_v2")?.as_bool())
+        .and_then(|config| config.get("features")?.as_table()?.get(name)?.as_bool())
         .unwrap_or(false)
 }
 

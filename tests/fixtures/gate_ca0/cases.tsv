@@ -38,7 +38,7 @@ claude	beta	mcp-tunnels-2026-05-19	not supported	786
 claude	beta	mcp-tunnels-2026-06-22	not supported	786
 claude	beta	message-threads-2026-08-12	not supported	786
 claude	beta	mid-conversation-output-config-2026-07-01	not supported	786
-claude	beta	mid-conversation-system-clear-at-2026-08-21	not supported	786
+claude	beta	mid-conversation-system-clear-at-2026-08-21	partly	786
 claude	beta	mid-conversation-tool-changes-2026-07-01	not supported	786
 claude	beta	model-context-window-exceeded-2025-08-26	not supported	786
 claude	beta	output-128k-2025-02-19	not supported	786
@@ -3539,16 +3539,14 @@ claude	body	messages.<AssistantMessageParam>.content.<CodeExecutionToolResultBlo
 claude	body	messages.<AssistantMessageParam>.content.<CodeExecutionToolResultBlockParam>.content.<EncryptedCodeExecutionResultBlockParam>.type	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<CodeExecutionToolResultBlockParam>.tool_use_id	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<CodeExecutionToolResultBlockParam>.type	not supported	570,575
-claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>	partly	575
-claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>	works	570
+claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>.cache_control	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>.cache_control.ttl	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>.cache_control.ttl.=1h	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>.cache_control.ttl.=5m	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>.cache_control.type	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>.file_id	not supported	570,575
-claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>.type	partly	575
-claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>.type	works	570
+claude	body	messages.<AssistantMessageParam>.content.<ContainerUploadBlockParam>.type	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>	partly	570,575
 claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.cache_control	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.cache_control.ttl	not supported	570,575
@@ -5051,70 +5049,63 @@ claude	body	messages.<BetaAssistantMessageParam>.content.<BetaCompactionBlockPar
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaCompactionBlockParam>.tool_changes.<BetaRequestToolRemovalBlock>.tool.<BetaToolChangeToolReference>	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaCompactionBlockParam>.tool_changes.<BetaRequestToolRemovalBlock>.type	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaCompactionBlockParam>.type	not supported	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>	partly	575
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>	works	570,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control.ttl	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control.ttl.=1h	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control.ttl.=5m	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control.type	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>.file_id	not supported	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>.type	partly	575
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>.type	works	570,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>	partly	575
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>	works	570,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from	partly	575
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from	works	570,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5-1	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5-2	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-4-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-4-5-20251001	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-5-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5-1	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5-2	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-5-20251101	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-6	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-7	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-8	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5-6	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-4-6	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5-6	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to	partly	575
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to	works	570,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5-1	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5-2	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-4-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-4-5-20251001	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-5-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5-1	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5-2	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-5-20251101	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-6	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-7	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-8	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5-6	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-4-6	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5-5	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5-6	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.trigger	partly	575
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.trigger	works	570,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.type	partly	575
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.type	works	570,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaContainerUploadBlockParam>.type	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5-1	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5-2	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-4-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-4-5-20251001	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5-1	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5-2	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-5-20251101	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-6	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-7	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-8	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5-6	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-4-6	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5-6	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5-1	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5-2	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-4-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-4-5-20251001	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5-1	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5-2	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-5-20251101	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-6	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-7	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-8	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5-6	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-4-6	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5-6	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.trigger	not supported	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaFallbackBlockParam>.type	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>	partly	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.cache_control	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.cache_control.ttl	not supported	570,575,576,577
@@ -7531,70 +7522,63 @@ claude	body	messages.<BetaUserMessageParam>.content.<BetaCompactionBlockParam>.t
 claude	body	messages.<BetaUserMessageParam>.content.<BetaCompactionBlockParam>.tool_changes.<BetaRequestToolRemovalBlock>.tool.<BetaToolChangeToolReference>	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaCompactionBlockParam>.tool_changes.<BetaRequestToolRemovalBlock>.type	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaCompactionBlockParam>.type	not supported	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>	partly	575
-claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>	works	570,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control.ttl	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control.ttl.=1h	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control.ttl.=5m	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>.cache_control.type	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>.file_id	not supported	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>.type	partly	575
-claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>.type	works	570,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>	partly	575
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>	works	570,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from	partly	575
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from	works	570,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5-1	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5-2	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-4-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-4-5-20251001	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-5-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5-1	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5-2	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-5-20251101	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-6	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-7	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-8	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5-6	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-4-6	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5-6	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to	partly	575
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to	works	570,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5-1	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5-2	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-4-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-4-5-20251001	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-5-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5-1	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5-2	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-5-20251101	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-6	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-7	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-8	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5-6	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-4-6	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5-5	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5-6	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.trigger	partly	575
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.trigger	works	570,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.type	partly	575
-claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.type	works	570,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaContainerUploadBlockParam>.type	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5-1	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-fable-5-2	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-4-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-4-5-20251001	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-haiku-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5-1	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-mythos-5-2	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-5-20251101	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-6	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-7	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-4-8	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-opus-5-6	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-4-6	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.from.model.=claude-sonnet-5-6	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5-1	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-fable-5-2	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-4-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-4-5-20251001	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-haiku-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5-1	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-mythos-5-2	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-5-20251101	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-6	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-7	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-4-8	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-opus-5-6	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-4-6	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5-5	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.to.model.=claude-sonnet-5-6	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.trigger	not supported	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaFallbackBlockParam>.type	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>	partly	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.cache_control	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.cache_control.ttl	not supported	570,575,576,577
@@ -9191,16 +9175,14 @@ claude	body	messages.<UserMessageParam>.content.<CodeExecutionToolResultBlockPar
 claude	body	messages.<UserMessageParam>.content.<CodeExecutionToolResultBlockParam>.content.<EncryptedCodeExecutionResultBlockParam>.type	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<CodeExecutionToolResultBlockParam>.tool_use_id	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<CodeExecutionToolResultBlockParam>.type	not supported	570,575
-claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>	partly	575
-claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>	works	570
+claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>.cache_control	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>.cache_control.ttl	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>.cache_control.ttl.=1h	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>.cache_control.ttl.=5m	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>.cache_control.type	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>.file_id	not supported	570,575
-claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>.type	partly	575
-claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>.type	works	570
+claude	body	messages.<UserMessageParam>.content.<ContainerUploadBlockParam>.type	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>	partly	570,575
 claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.cache_control	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.cache_control.ttl	not supported	570,575
@@ -10180,7 +10162,7 @@ claude	body	thinking.<BetaThinkingConfigAdaptive>.block_binding.prefix_mismatch_
 claude	body	thinking.<BetaThinkingConfigAdaptive>.block_binding.prefix_mismatch_behavior.=drop_block	partly	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigAdaptive>.block_binding.prefix_mismatch_behavior.=error	partly	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigAdaptive>.display	not supported	570,575,576,577
-claude	body	thinking.<BetaThinkingConfigAdaptive>.display.=omitted	not supported	570,575,576,577
+claude	body	thinking.<BetaThinkingConfigAdaptive>.display.=omitted	partly	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigAdaptive>.display.=summarized	not supported	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigAdaptive>.display.=titles	not supported	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigAdaptive>.display.=updates	not supported	570,575,576,577
@@ -10196,14 +10178,14 @@ claude	body	thinking.<BetaThinkingConfigEnabled>.block_binding.prefix_mismatch_b
 claude	body	thinking.<BetaThinkingConfigEnabled>.block_binding.prefix_mismatch_behavior.=error	partly	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigEnabled>.budget_tokens	partly	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigEnabled>.display	not supported	570,575,576,577
-claude	body	thinking.<BetaThinkingConfigEnabled>.display.=omitted	not supported	570,575,576,577
+claude	body	thinking.<BetaThinkingConfigEnabled>.display.=omitted	partly	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigEnabled>.display.=summarized	not supported	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigEnabled>.display.=titles	not supported	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigEnabled>.display.=updates	not supported	570,575,576,577
 claude	body	thinking.<BetaThinkingConfigEnabled>.type	partly	570,575,576,577
 claude	body	thinking.<ThinkingConfigAdaptive>	partly	570,575
 claude	body	thinking.<ThinkingConfigAdaptive>.display	not supported	570,575
-claude	body	thinking.<ThinkingConfigAdaptive>.display.=omitted	not supported	570,575
+claude	body	thinking.<ThinkingConfigAdaptive>.display.=omitted	partly	570,575
 claude	body	thinking.<ThinkingConfigAdaptive>.display.=summarized	not supported	570,575
 claude	body	thinking.<ThinkingConfigAdaptive>.type	partly	570,575
 claude	body	thinking.<ThinkingConfigBetweenTools>	partly	570,575
@@ -10213,7 +10195,7 @@ claude	body	thinking.<ThinkingConfigDisabled>.type	partly	570,575
 claude	body	thinking.<ThinkingConfigEnabled>	partly	570,575
 claude	body	thinking.<ThinkingConfigEnabled>.budget_tokens	partly	570,575
 claude	body	thinking.<ThinkingConfigEnabled>.display	not supported	570,575
-claude	body	thinking.<ThinkingConfigEnabled>.display.=omitted	not supported	570,575
+claude	body	thinking.<ThinkingConfigEnabled>.display.=omitted	partly	570,575
 claude	body	thinking.<ThinkingConfigEnabled>.display.=summarized	not supported	570,575
 claude	body	thinking.<ThinkingConfigEnabled>.type	partly	570,575
 claude	body	thread	not supported	570,577
@@ -11703,7 +11685,7 @@ claude	body	workspace_role.=workspace_user	not supported	678,679,720,721,722,723
 claude	body	workspaces	not supported	688,689,694,695
 claude	error	400:already_member	not supported	648,649
 claude	error	400:approval_required	not supported	716,717,730,731
-claude	error	400:available_tools_limit_exceeded	partly	570,575,576,577
+claude	error	400:available_tools_limit_exceeded	not supported	570,575,576,577
 claude	error	400:baa_confirmation_required	not supported	716,717,730,731
 claude	error	400:bundle_attachment_not_supported	not supported	24,25,26,27,591,592,593,594,595,596,597,598,599,600,601,602,603,606
 claude	error	400:bundle_limit_exceeded	not supported	590,607
@@ -11757,7 +11739,7 @@ claude	error	400:gcp_project_not_verified	not supported	666,667
 claude	error	400:grant_required	not supported	628,630,631,633,716,717,730,731
 claude	error	400:human_review_not_available	not supported	716,717,730,731
 claude	error	400:human_review_on_with_external_storage	not supported	716,717,730,731
-claude	error	400:image_dimensions_too_large	partly	570,577
+claude	error	400:image_dimensions_too_large	not supported	570,577
 claude	error	400:inference_geo_required	not supported	570,577
 claude	error	400:invalid_config_type_change	not supported	543,554
 claude	error	400:invalid_metadata	not supported	546,553
@@ -11901,7 +11883,7 @@ claude	error	413:request_too_large	works	486
 claude	error	429:contract_spend_limit_reached	not supported	570,577
 claude	error	429:enforced_spend_limit_reached	not supported	570,571,574,575,576,577
 claude	error	429:ramp_limit_exceeded	not supported	570,577
-claude	error	429:rate_limit_error	not supported	486
+claude	error	429:rate_limit_error	works	486
 claude	error	429:schema_compilation_rate_limit_exceeded	not supported	570,577
 claude	error	500:api_error	works	486
 claude	error	503:authorization_check_unavailable	not supported	467,468,469,470,471,472,628,630,631,633,666,667,716,717,730,731
@@ -11921,7 +11903,7 @@ claude	error-code	api_key_requester_unconfirmed	not supported	486
 claude	error-code	api_key_scope_missing	not supported	486
 claude	error-code	approval_required	not supported	486
 claude	error-code	authorization_check_unavailable	not supported	486
-claude	error-code	available_tools_limit_exceeded	partly	486
+claude	error-code	available_tools_limit_exceeded	not supported	486
 claude	error-code	baa_confirmation_required	not supported	486
 claude	error-code	block_not_recorded	not supported	486
 claude	error-code	block_not_removed	not supported	486
@@ -12003,7 +11985,7 @@ claude	error-code	grant_required	not supported	486
 claude	error-code	heartbeat_precondition_failed	not supported	486
 claude	error-code	human_review_not_available	not supported	486
 claude	error-code	human_review_on_with_external_storage	not supported	486
-claude	error-code	image_dimensions_too_large	partly	486
+claude	error-code	image_dimensions_too_large	not supported	486
 claude	error-code	inference_geo_required	not supported	486
 claude	error-code	invalid_config_type_change	not supported	486
 claude	error-code	invalid_metadata	not supported	486
@@ -12130,7 +12112,7 @@ claude	error-type	memory_precondition_failed_error	not supported	486
 claude	error-type	not_found_error	works	486
 claude	error-type	overloaded_error	works	486
 claude	error-type	permission_error	works	486
-claude	error-type	rate_limit_error	not supported	486
+claude	error-type	rate_limit_error	works	486
 claude	error-type	timeout_error	partly	486
 claude	event	citations_delta	not supported	570
 claude	event	content_block_delta	works	570
@@ -18229,9 +18211,9 @@ claude	response	<BetaMemoryTool20250818>.input_examples	not supported	158,159,20
 claude	response	<BetaMemoryTool20250818>.name	not supported	158,159,206,207
 claude	response	<BetaMemoryTool20250818>.strict	not supported	158,159,206,207
 claude	response	<BetaMemoryTool20250818>.type	not supported	158,159,206,207
-claude	response	<BetaMessage>	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta	not supported	570,577
+claude	response	<BetaMessage>	works	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>	works	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta	works	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaCitationsDelta>	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaCitationsDelta>.citation	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaCitationsDelta>.citation.<BetaCitationCharLocation>	not supported	570,577
@@ -18256,45 +18238,45 @@ claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaCompact
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaCompactionContentBlockDelta>.content	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaCompactionContentBlockDelta>.encrypted_content	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaCompactionContentBlockDelta>.type	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaInputJSONDelta>	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaInputJSONDelta>.partial_json	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaInputJSONDelta>	works	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaInputJSONDelta>.partial_json	works	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaInputJSONDelta>.type	works	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaSignatureDelta>	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaSignatureDelta>.signature	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaSignatureDelta>	partly	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaSignatureDelta>.signature	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaSignatureDelta>.type	works	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaTextDelta>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaTextDelta>	works	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaTextDelta>.text	works	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaTextDelta>.type	works	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaThinkingDelta>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaThinkingDelta>.estimated_tokens	partly	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaThinkingDelta>.estimated_tokens	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaThinkingDelta>.thinking	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.delta.<BetaThinkingDelta>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.index	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.index	works	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockDeltaEvent>.type	works	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.encrypted_content	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.stop_reason	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.stop_reason	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.text	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=execution_time_exceeded	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=max_uses_exceeded	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=model_not_found	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=overloaded	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=prompt_too_long	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=too_many_requests	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=unavailable	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.tool_use_id	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.type	partly	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>	works	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block	works	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.encrypted_content	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.stop_reason	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.stop_reason	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.text	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=execution_time_exceeded	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=max_uses_exceeded	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=model_not_found	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=overloaded	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=prompt_too_long	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=too_many_requests	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=unavailable	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.tool_use_id	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaAdvisorToolResultBlock>.type	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaBashCodeExecutionToolResultBlock>	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaBashCodeExecutionToolResultBlock>.content	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaBashCodeExecutionToolResultBlock>.content.<BetaBashCodeExecutionResultBlock>	not supported	570,577
@@ -19145,54 +19127,54 @@ claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<Bet
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaCompactionBlock>.type	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaContainerUploadBlock>	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaContainerUploadBlock>.file_id	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaContainerUploadBlock>.type	works	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaContainerUploadBlock>.type	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-fable-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-fable-5-1	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-fable-5-2	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-haiku-4-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-haiku-4-5-20251001	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-haiku-5-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-mythos-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-mythos-5-1	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-mythos-5-2	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-5-20251101	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-6	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-7	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-8	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-5-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-5-6	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-sonnet-4-6	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-sonnet-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-sonnet-5-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-sonnet-5-6	partly	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-fable-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-fable-5-1	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-fable-5-2	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-haiku-4-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-haiku-4-5-20251001	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-haiku-5-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-mythos-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-mythos-5-1	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-mythos-5-2	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-5-20251101	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-6	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-7	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-4-8	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-5-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-opus-5-6	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-sonnet-4-6	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-sonnet-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-sonnet-5-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.from.model.=claude-sonnet-5-6	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-fable-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-fable-5-1	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-fable-5-2	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-haiku-4-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-haiku-4-5-20251001	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-haiku-5-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-mythos-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-mythos-5-1	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-mythos-5-2	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-5-20251101	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-6	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-7	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-8	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-5-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-5-6	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-sonnet-4-6	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-sonnet-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-sonnet-5-5	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-sonnet-5-6	partly	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-fable-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-fable-5-1	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-fable-5-2	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-haiku-4-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-haiku-4-5-20251001	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-haiku-5-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-mythos-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-mythos-5-1	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-mythos-5-2	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-5-20251101	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-6	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-7	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-4-8	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-5-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-opus-5-6	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-sonnet-4-6	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-sonnet-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-sonnet-5-5	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.to.model.=claude-sonnet-5-6	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.trigger	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.trigger.category	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.trigger.category.=bio	not supported	570,577
@@ -19201,38 +19183,38 @@ claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<Bet
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.trigger.category.=frontier_llm	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.trigger.category.=general_harms	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.trigger.category.=reasoning_extraction	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.trigger.type	works	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.type	works	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.mcp_server_name	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.tools	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.tools.description	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.tools.input_schema	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.tools.name	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.data	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/gif	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/jpeg	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/png	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/webp	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaTextBlock>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.is_error	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.tool_use_id	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.id	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.input	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.name	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.server_name	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.type	partly	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.trigger.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaFallbackBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.mcp_server_name	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.tools	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.tools.description	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.tools.input_schema	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.tools.name	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolListingBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.data	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/gif	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/jpeg	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/png	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/webp	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.content.<BetaTextBlock>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.is_error	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.tool_use_id	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolResultBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.id	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.input	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.name	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.server_name	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaMCPToolUseBlock>.type	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaRedactedThinkingBlock>	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaServerToolUseBlock>	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaServerToolUseBlock>.caller	partly	570,577
@@ -19251,7 +19233,7 @@ claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<Bet
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaServerToolUseBlock>.name.=web_fetch	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaServerToolUseBlock>.name.=web_search	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaServerToolUseBlock>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaTextBlock>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaTextBlock>	works	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaTextEditorCodeExecutionToolResultBlock>	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaTextEditorCodeExecutionToolResultBlock>.content	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaTextEditorCodeExecutionToolResultBlock>.content.<BetaTextEditorCodeExecutionCreateResultBlock>	not supported	570,577
@@ -19304,19 +19286,19 @@ claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<Bet
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolSearchToolResultBlock>.tool_use_id	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolSearchToolResultBlock>.type	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaDirectCaller>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaDirectCaller>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>.tool_id	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller>.tool_id	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller>.type	partly	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaDirectCaller>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaDirectCaller>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>.tool_id	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller>.tool_id	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.caller.<BetaServerToolCaller>.type	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.id	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.input	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.name	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.toolset_name	partly	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.toolset_name	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaToolUseBlock>.type	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaWebFetchToolResultBlock>	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaWebFetchToolResultBlock>.caller	partly	570,577
@@ -19378,12 +19360,12 @@ claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<Bet
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaWebSearchToolResultBlock>.content.<BetaWebSearchToolResultErrorObject>.url	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaWebSearchToolResultBlock>.tool_use_id	partly	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.content_block.<BetaWebSearchToolResultBlock>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.index	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.index	works	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStartEvent>.type	works	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStopEvent>	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawContentBlockStopEvent>.index	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStopEvent>	works	570,577
+claude	response	<BetaMessage>.<BetaRawContentBlockStopEvent>.index	works	570,577
 claude	response	<BetaMessage>.<BetaRawContentBlockStopEvent>.type	works	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.context_management	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.context_management.applied_edits	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.context_management.applied_edits.<BetaClearThinking20251015EditResponse>	not supported	570,577
@@ -19394,7 +19376,7 @@ claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.context_management.appl
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.context_management.applied_edits.<BetaClearToolUses20250919EditResponse>.cleared_input_tokens	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.context_management.applied_edits.<BetaClearToolUses20250919EditResponse>.cleared_tool_uses	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.context_management.applied_edits.<BetaClearToolUses20250919EditResponse>.type	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.container	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.container.expires_at	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.container.id	not supported	570,577
@@ -19424,51 +19406,51 @@ claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.stop_reason.=max_
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.stop_reason.=model_context_window_exceeded	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.stop_reason.=pause_turn	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.stop_reason.=refusal	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.stop_reason.=schema_enforcement_failed	works	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.stop_reason.=schema_enforcement_failed	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.stop_reason.=stop_sequence	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.stop_reason.=tool_use	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.delta.stop_sequence	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations	not supported	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.path	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=end_user_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=model_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=organization_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=prefix_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.path	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=end_user_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=model_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=organization_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=prefix_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.type	partly	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.path	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=end_user_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=model_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=organization_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=prefix_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingDroppedInputTransformation>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.path	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=end_user_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=model_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=organization_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=prefix_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.type	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.type	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage	partly	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.cache_creation_input_tokens	partly	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.cache_read_input_tokens	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=body_mismatch	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=continuation_excluded	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=continuation_only	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=expired	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=invalid_target_model	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=not_enabled	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=reprice_unavailable	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=temporarily_unavailable	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=variant_fields_present	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_organization	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_platform	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_workspace	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.remove_to_redeem	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.type	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditRedeemed>	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditRedeemed>.type	partly	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=body_mismatch	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=continuation_excluded	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=continuation_only	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=expired	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=invalid_target_model	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=not_enabled	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=reprice_unavailable	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=temporarily_unavailable	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=variant_fields_present	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_organization	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_platform	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_workspace	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.remove_to_redeem	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.type	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditRedeemed>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.fallback_credit.status.<BetaFallbackCreditRedeemed>.type	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.input_tokens	partly	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.iterations	not supported	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.iterations.<BetaAdvisorMessageIterationUsage>	not supported	570,577
@@ -19579,10 +19561,10 @@ claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.output_tokens_det
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.server_tool_use	partly	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.server_tool_use.web_fetch_requests	partly	570,577
 claude	response	<BetaMessage>.<BetaRawMessageDeltaEvent>.usage.server_tool_use.web_search_requests	partly	570,577
-claude	response	<BetaMessage>.<BetaRawMessageStartEvent>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageStartEvent>	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageStartEvent>.message	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageStartEvent>.type	works	570,577
-claude	response	<BetaMessage>.<BetaRawMessageStopEvent>	not supported	570,577
+claude	response	<BetaMessage>.<BetaRawMessageStopEvent>	works	570,577
 claude	response	<BetaMessage>.<BetaRawMessageStopEvent>.type	works	570,577
 claude	response	<BetaMessage>.container	not supported	570,577
 claude	response	<BetaMessage>.container.expires_at	not supported	570,577
@@ -19594,28 +19576,28 @@ claude	response	<BetaMessage>.container.skills.type.=anthropic	not supported	570
 claude	response	<BetaMessage>.container.skills.type.=custom	not supported	570,577
 claude	response	<BetaMessage>.container.skills.version	not supported	570,577
 claude	response	<BetaMessage>.content	works	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.encrypted_content	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.stop_reason	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.stop_reason	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.text	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=execution_time_exceeded	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=max_uses_exceeded	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=model_not_found	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=overloaded	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=prompt_too_long	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=too_many_requests	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=unavailable	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.tool_use_id	partly	570,577
-claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.type	partly	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.encrypted_content	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.stop_reason	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorRedactedResultBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.stop_reason	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.text	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorResultBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=execution_time_exceeded	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=max_uses_exceeded	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=model_not_found	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=overloaded	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=prompt_too_long	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=too_many_requests	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.error_code.=unavailable	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.content.<BetaAdvisorToolResultErrorObject>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.tool_use_id	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaAdvisorToolResultBlock>.type	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaBashCodeExecutionToolResultBlock>	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaBashCodeExecutionToolResultBlock>.content	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaBashCodeExecutionToolResultBlock>.content.<BetaBashCodeExecutionResultBlock>	not supported	570,577
@@ -20464,87 +20446,87 @@ claude	response	<BetaMessage>.content.<BetaCompactionBlock>.tool_changes.<BetaRe
 claude	response	<BetaMessage>.content.<BetaCompactionBlock>.tool_changes.<BetaResponseToolRemovalBlock>.tool.<BetaResponseToolChangeToolReference>	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaCompactionBlock>.tool_changes.<BetaResponseToolRemovalBlock>.type	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaCompactionBlock>.type	not supported	570,577
-claude	response	<BetaMessage>.content.<BetaContainerUploadBlock>	works	570,577
+claude	response	<BetaMessage>.content.<BetaContainerUploadBlock>	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaContainerUploadBlock>.file_id	not supported	570,577
-claude	response	<BetaMessage>.content.<BetaContainerUploadBlock>.type	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-fable-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-fable-5-1	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-fable-5-2	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-haiku-4-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-haiku-4-5-20251001	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-haiku-5-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-mythos-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-mythos-5-1	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-mythos-5-2	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-5-20251101	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-6	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-7	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-8	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-5-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-5-6	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-sonnet-4-6	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-sonnet-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-sonnet-5-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-sonnet-5-6	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-fable-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-fable-5-1	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-fable-5-2	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-haiku-4-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-haiku-4-5-20251001	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-haiku-5-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-mythos-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-mythos-5-1	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-mythos-5-2	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-5-20251101	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-6	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-7	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-8	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-5-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-5-6	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-sonnet-4-6	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-sonnet-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-sonnet-5-5	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-sonnet-5-6	partly	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=bio	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=cryptanalysis	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=cyber	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=frontier_llm	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=general_harms	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=reasoning_extraction	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.type	works	570,577
-claude	response	<BetaMessage>.content.<BetaFallbackBlock>.type	works	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.mcp_server_name	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.tools	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.tools.description	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.tools.input_schema	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.tools.name	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.data	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/gif	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/jpeg	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/png	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/webp	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>	partly	570,577
+claude	response	<BetaMessage>.content.<BetaContainerUploadBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-fable-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-fable-5-1	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-fable-5-2	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-haiku-4-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-haiku-4-5-20251001	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-haiku-5-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-mythos-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-mythos-5-1	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-mythos-5-2	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-5-20251101	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-6	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-7	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-4-8	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-5-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-opus-5-6	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-sonnet-4-6	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-sonnet-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-sonnet-5-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.from.model.=claude-sonnet-5-6	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-fable-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-fable-5-1	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-fable-5-2	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-haiku-4-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-haiku-4-5-20251001	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-haiku-5-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-mythos-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-mythos-5-1	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-mythos-5-2	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-5-20251101	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-6	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-7	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-4-8	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-5-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-opus-5-6	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-sonnet-4-6	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-sonnet-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-sonnet-5-5	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.to.model.=claude-sonnet-5-6	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=bio	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=cryptanalysis	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=cyber	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=frontier_llm	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=general_harms	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.category.=reasoning_extraction	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.trigger.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaFallbackBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.mcp_server_name	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.tools	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.tools.description	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.tools.input_schema	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.tools.name	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolListingBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.data	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/gif	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/jpeg	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/png	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.media_type.=image/webp	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.source.<BetaBase64ImageSource>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaMCPToolResultImageBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.citations	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.citations.<BetaCitationCharLocation>	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.citations.<BetaCitationCharLocation>.cited_text	not supported	570,577
@@ -20584,17 +20566,17 @@ claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaText
 claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.citations.<BetaCitationsWebSearchResultLocation>.title	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.citations.<BetaCitationsWebSearchResultLocation>.type	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.citations.<BetaCitationsWebSearchResultLocation>.url	not supported	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.text	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.is_error	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.tool_use_id	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.id	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.input	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.name	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.server_name	partly	570,577
-claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.type	partly	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.text	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.content.<BetaTextBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.is_error	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.tool_use_id	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolResultBlock>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.id	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.input	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.name	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.server_name	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaMCPToolUseBlock>.type	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaRedactedThinkingBlock>	partly	570,577
 claude	response	<BetaMessage>.content.<BetaRedactedThinkingBlock>.data	partly	570,577
 claude	response	<BetaMessage>.content.<BetaRedactedThinkingBlock>.type	partly	570,577
@@ -20712,19 +20694,19 @@ claude	response	<BetaMessage>.content.<BetaToolSearchToolResultBlock>.content.<B
 claude	response	<BetaMessage>.content.<BetaToolSearchToolResultBlock>.tool_use_id	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaToolSearchToolResultBlock>.type	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaToolUseBlock>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaDirectCaller>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaDirectCaller>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>.tool_id	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>.type	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller>	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller>.tool_id	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller>.type	partly	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaDirectCaller>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaDirectCaller>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>.tool_id	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller20260120>.type	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller>	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller>.tool_id	not supported	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.caller.<BetaServerToolCaller>.type	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaToolUseBlock>.id	partly	570,577
 claude	response	<BetaMessage>.content.<BetaToolUseBlock>.input	partly	570,577
 claude	response	<BetaMessage>.content.<BetaToolUseBlock>.name	partly	570,577
-claude	response	<BetaMessage>.content.<BetaToolUseBlock>.toolset_name	partly	570,577
+claude	response	<BetaMessage>.content.<BetaToolUseBlock>.toolset_name	not supported	570,577
 claude	response	<BetaMessage>.content.<BetaToolUseBlock>.type	partly	570,577
 claude	response	<BetaMessage>.content.<BetaWebFetchToolResultBlock>	partly	570,577
 claude	response	<BetaMessage>.content.<BetaWebFetchToolResultBlock>.caller	partly	570,577
@@ -20816,22 +20798,22 @@ claude	response	<BetaMessage>.diagnostics.cache_miss_reason.<BetaCacheMissUnavai
 claude	response	<BetaMessage>.diagnostics.cache_miss_reason.<BetaCacheMissUnavailable>.type	not supported	570,577
 claude	response	<BetaMessage>.id	works	570,577
 claude	response	<BetaMessage>.input_transformations	not supported	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.path	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=end_user_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=model_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=organization_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=prefix_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.type	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.path	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=end_user_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=model_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=organization_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=prefix_binding_mismatch	partly	570,577
-claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.type	partly	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.path	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=end_user_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=model_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=organization_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.reason.=prefix_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingDroppedInputTransformation>.type	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.path	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=end_user_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=model_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=organization_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.reason.=prefix_binding_mismatch	not supported	570,577
+claude	response	<BetaMessage>.input_transformations.<BetaThinkingMismatchAllowedInputTransformation>.type	not supported	570,577
 claude	response	<BetaMessage>.model	partly	570,577
 claude	response	<BetaMessage>.model.=claude-fable-5	partly	570,577
 claude	response	<BetaMessage>.model.=claude-fable-5-1	partly	570,577
@@ -20875,7 +20857,7 @@ claude	response	<BetaMessage>.stop_reason.=max_tokens	partly	570,577
 claude	response	<BetaMessage>.stop_reason.=model_context_window_exceeded	works	570,577
 claude	response	<BetaMessage>.stop_reason.=pause_turn	works	570,577
 claude	response	<BetaMessage>.stop_reason.=refusal	not supported	570,577
-claude	response	<BetaMessage>.stop_reason.=schema_enforcement_failed	works	570,577
+claude	response	<BetaMessage>.stop_reason.=schema_enforcement_failed	not supported	570,577
 claude	response	<BetaMessage>.stop_reason.=stop_sequence	works	570,577
 claude	response	<BetaMessage>.stop_reason.=tool_use	works	570,577
 claude	response	<BetaMessage>.stop_sequence	works	570,577
@@ -20886,26 +20868,26 @@ claude	response	<BetaMessage>.usage.cache_creation.ephemeral_1h_input_tokens	par
 claude	response	<BetaMessage>.usage.cache_creation.ephemeral_5m_input_tokens	partly	570,577
 claude	response	<BetaMessage>.usage.cache_creation_input_tokens	partly	570,577
 claude	response	<BetaMessage>.usage.cache_read_input_tokens	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=body_mismatch	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=continuation_excluded	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=continuation_only	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=expired	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=invalid_target_model	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=not_enabled	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=reprice_unavailable	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=temporarily_unavailable	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=variant_fields_present	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_organization	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_platform	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_workspace	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.remove_to_redeem	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.type	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditRedeemed>	partly	570,577
-claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditRedeemed>.type	partly	570,577
+claude	response	<BetaMessage>.usage.fallback_credit	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=body_mismatch	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=continuation_excluded	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=continuation_only	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=expired	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=invalid_target_model	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=not_enabled	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=reprice_unavailable	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=temporarily_unavailable	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=variant_fields_present	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_organization	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_platform	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.reason.=wrong_workspace	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.remove_to_redeem	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditNotApplied>.type	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditRedeemed>	not supported	570,577
+claude	response	<BetaMessage>.usage.fallback_credit.status.<BetaFallbackCreditRedeemed>.type	not supported	570,577
 claude	response	<BetaMessage>.usage.inference_geo	not supported	570,577
 claude	response	<BetaMessage>.usage.input_tokens	partly	570,577
 claude	response	<BetaMessage>.usage.iterations	not supported	570,577
@@ -21178,8 +21160,7 @@ claude	response	<BetaMessageIterationUsage>.model.=claude-sonnet-5-5	not support
 claude	response	<BetaMessageIterationUsage>.model.=claude-sonnet-5-6	not supported	158,159,206,207
 claude	response	<BetaMessageIterationUsage>.output_tokens	not supported	158,159,206,207
 claude	response	<BetaMessageIterationUsage>.type	not supported	158,159,206,207
-claude	response	<BetaMessageTokensCount>	not supported	576
-claude	response	<BetaMessageTokensCount>	partly	575
+claude	response	<BetaMessageTokensCount>	partly	575,576
 claude	response	<BetaMessageTokensCount>.context_management	not supported	575,576
 claude	response	<BetaMessageTokensCount>.context_management.original_input_tokens	not supported	575,576
 claude	response	<BetaMessageTokensCount>.input_tokens	partly	575,576
@@ -21220,7 +21201,7 @@ claude	response	<BetaMessagesUsageReport>.data.results.workspace_id	not supporte
 claude	response	<BetaMessagesUsageReport>.data.starting_at	not supported	404,405
 claude	response	<BetaMessagesUsageReport>.has_more	not supported	404,405
 claude	response	<BetaMessagesUsageReport>.next_page	not supported	404,405
-claude	response	<BetaModelInfo>	not supported	211,212
+claude	response	<BetaModelInfo>	works	211,212
 claude	response	<BetaModelInfo>.allowed_fallback_models	not supported	211,212
 claude	response	<BetaModelInfo>.capabilities	partly	211,212
 claude	response	<BetaModelInfo>.capabilities.async_tools	partly	211,212
@@ -21282,8 +21263,8 @@ claude	response	<BetaModelInfo>.created_at	works	211,212
 claude	response	<BetaModelInfo>.deprecated_at	not supported	211,212
 claude	response	<BetaModelInfo>.display_name	works	211,212
 claude	response	<BetaModelInfo>.id	works	211,212
-claude	response	<BetaModelInfo>.lifecycle	not supported	211,212
-claude	response	<BetaModelInfo>.lifecycle.=active	not supported	211,212
+claude	response	<BetaModelInfo>.lifecycle	works	211,212
+claude	response	<BetaModelInfo>.lifecycle.=active	works	211,212
 claude	response	<BetaModelInfo>.lifecycle.=deprecated	not supported	211,212
 claude	response	<BetaModelInfo>.lifecycle.=retired	not supported	211,212
 claude	response	<BetaModelInfo>.line	not supported	211,212
@@ -28108,9 +28089,9 @@ claude	response	<MembersLimit>	not supported	120
 claude	response	<MembersLimit>.current_value	not supported	120
 claude	response	<MembersLimit>.previous_value	not supported	120
 claude	response	<MembersLimit>.type	not supported	120
-claude	response	<Message>	not supported	570
-claude	response	<Message>.<RawContentBlockDeltaEvent>	not supported	570
-claude	response	<Message>.<RawContentBlockDeltaEvent>.delta	not supported	570
+claude	response	<Message>	works	570
+claude	response	<Message>.<RawContentBlockDeltaEvent>	works	570
+claude	response	<Message>.<RawContentBlockDeltaEvent>.delta	works	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<CitationsDelta>	not supported	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<CitationsDelta>.citation	not supported	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<CitationsDelta>.citation.<CitationCharLocation>	not supported	570
@@ -28131,22 +28112,22 @@ claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<CitationsDelta>.cit
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<CitationsDelta>.citation.<CitationsWebSearchResultLocation>.type	not supported	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<CitationsDelta>.citation.<CitationsWebSearchResultLocation>.url	not supported	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<CitationsDelta>.type	not supported	570
-claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<InputJSONDelta>	not supported	570
-claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<InputJSONDelta>.partial_json	not supported	570
+claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<InputJSONDelta>	works	570
+claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<InputJSONDelta>.partial_json	works	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<InputJSONDelta>.type	works	570
-claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<SignatureDelta>	not supported	570
-claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<SignatureDelta>.signature	not supported	570
+claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<SignatureDelta>	partly	570
+claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<SignatureDelta>.signature	partly	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<SignatureDelta>.type	works	570
-claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<TextDelta>	not supported	570
+claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<TextDelta>	works	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<TextDelta>.text	works	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<TextDelta>.type	works	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<ThinkingDelta>	partly	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<ThinkingDelta>.thinking	partly	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.delta.<ThinkingDelta>.type	partly	570
-claude	response	<Message>.<RawContentBlockDeltaEvent>.index	not supported	570
+claude	response	<Message>.<RawContentBlockDeltaEvent>.index	works	570
 claude	response	<Message>.<RawContentBlockDeltaEvent>.type	works	570
-claude	response	<Message>.<RawContentBlockStartEvent>	not supported	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>	works	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block	works	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<BashCodeExecutionToolResultBlock>	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<BashCodeExecutionToolResultBlock>.content	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<BashCodeExecutionToolResultBlock>.content.<BashCodeExecutionResultBlock>	not supported	570
@@ -28196,7 +28177,7 @@ claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<CodeExecuti
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<CodeExecutionToolResultBlock>.type	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ContainerUploadBlock>	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ContainerUploadBlock>.file_id	not supported	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ContainerUploadBlock>.type	works	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ContainerUploadBlock>.type	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<RedactedThinkingBlock>	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ServerToolUseBlock>	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ServerToolUseBlock>.caller	partly	570
@@ -28214,7 +28195,7 @@ claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ServerToolU
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ServerToolUseBlock>.name.=web_fetch	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ServerToolUseBlock>.name.=web_search	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ServerToolUseBlock>.type	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<TextBlock>	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<TextBlock>	works	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<TextEditorCodeExecutionToolResultBlock>	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<TextEditorCodeExecutionToolResultBlock>.content	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<TextEditorCodeExecutionToolResultBlock>.content.<TextEditorCodeExecutionCreateResultBlock>	not supported	570
@@ -28267,19 +28248,19 @@ claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolSearchT
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolSearchToolResultBlock>.tool_use_id	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolSearchToolResultBlock>.type	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<DirectCaller>	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<DirectCaller>.type	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller20260120>	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller20260120>.tool_id	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller20260120>.type	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller>	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller>.tool_id	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller>.type	partly	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<DirectCaller>	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<DirectCaller>.type	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller20260120>	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller20260120>.tool_id	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller20260120>.type	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller>	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller>.tool_id	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.caller.<ServerToolCaller>.type	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.id	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.input	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.name	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.toolset_name	partly	570
+claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.toolset_name	not supported	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<ToolUseBlock>.type	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<WebFetchToolResultBlock>	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<WebFetchToolResultBlock>.caller	partly	570
@@ -28341,13 +28322,13 @@ claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<WebSearchTo
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<WebSearchToolResultBlock>.content.<WebSearchToolResultErrorObject>.url	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<WebSearchToolResultBlock>.tool_use_id	partly	570
 claude	response	<Message>.<RawContentBlockStartEvent>.content_block.<WebSearchToolResultBlock>.type	partly	570
-claude	response	<Message>.<RawContentBlockStartEvent>.index	not supported	570
+claude	response	<Message>.<RawContentBlockStartEvent>.index	works	570
 claude	response	<Message>.<RawContentBlockStartEvent>.type	works	570
-claude	response	<Message>.<RawContentBlockStopEvent>	not supported	570
-claude	response	<Message>.<RawContentBlockStopEvent>.index	not supported	570
+claude	response	<Message>.<RawContentBlockStopEvent>	works	570
+claude	response	<Message>.<RawContentBlockStopEvent>.index	works	570
 claude	response	<Message>.<RawContentBlockStopEvent>.type	works	570
-claude	response	<Message>.<RawMessageDeltaEvent>	not supported	570
-claude	response	<Message>.<RawMessageDeltaEvent>.delta	not supported	570
+claude	response	<Message>.<RawMessageDeltaEvent>	works	570
+claude	response	<Message>.<RawMessageDeltaEvent>.delta	works	570
 claude	response	<Message>.<RawMessageDeltaEvent>.delta.container	not supported	570
 claude	response	<Message>.<RawMessageDeltaEvent>.delta.container.expires_at	not supported	570
 claude	response	<Message>.<RawMessageDeltaEvent>.delta.container.id	not supported	570
@@ -28373,7 +28354,7 @@ claude	response	<Message>.<RawMessageDeltaEvent>.delta.stop_reason.=max_tokens	p
 claude	response	<Message>.<RawMessageDeltaEvent>.delta.stop_reason.=model_context_window_exceeded	works	570
 claude	response	<Message>.<RawMessageDeltaEvent>.delta.stop_reason.=pause_turn	works	570
 claude	response	<Message>.<RawMessageDeltaEvent>.delta.stop_reason.=refusal	not supported	570
-claude	response	<Message>.<RawMessageDeltaEvent>.delta.stop_reason.=schema_enforcement_failed	works	570
+claude	response	<Message>.<RawMessageDeltaEvent>.delta.stop_reason.=schema_enforcement_failed	not supported	570
 claude	response	<Message>.<RawMessageDeltaEvent>.delta.stop_reason.=stop_sequence	works	570
 claude	response	<Message>.<RawMessageDeltaEvent>.delta.stop_reason.=tool_use	works	570
 claude	response	<Message>.<RawMessageDeltaEvent>.delta.stop_sequence	works	570
@@ -28388,10 +28369,10 @@ claude	response	<Message>.<RawMessageDeltaEvent>.usage.output_tokens_details.thi
 claude	response	<Message>.<RawMessageDeltaEvent>.usage.server_tool_use	partly	570
 claude	response	<Message>.<RawMessageDeltaEvent>.usage.server_tool_use.web_fetch_requests	partly	570
 claude	response	<Message>.<RawMessageDeltaEvent>.usage.server_tool_use.web_search_requests	partly	570
-claude	response	<Message>.<RawMessageStartEvent>	not supported	570
+claude	response	<Message>.<RawMessageStartEvent>	works	570
 claude	response	<Message>.<RawMessageStartEvent>.message	works	570
 claude	response	<Message>.<RawMessageStartEvent>.type	works	570
-claude	response	<Message>.<RawMessageStopEvent>	not supported	570
+claude	response	<Message>.<RawMessageStopEvent>	works	570
 claude	response	<Message>.<RawMessageStopEvent>.type	works	570
 claude	response	<Message>.container	not supported	570
 claude	response	<Message>.container.expires_at	not supported	570
@@ -28450,9 +28431,9 @@ claude	response	<Message>.content.<CodeExecutionToolResultBlock>.content.<Encryp
 claude	response	<Message>.content.<CodeExecutionToolResultBlock>.content.<EncryptedCodeExecutionResultBlock>.type	not supported	570
 claude	response	<Message>.content.<CodeExecutionToolResultBlock>.tool_use_id	not supported	570
 claude	response	<Message>.content.<CodeExecutionToolResultBlock>.type	not supported	570
-claude	response	<Message>.content.<ContainerUploadBlock>	works	570
+claude	response	<Message>.content.<ContainerUploadBlock>	not supported	570
 claude	response	<Message>.content.<ContainerUploadBlock>.file_id	not supported	570
-claude	response	<Message>.content.<ContainerUploadBlock>.type	works	570
+claude	response	<Message>.content.<ContainerUploadBlock>.type	not supported	570
 claude	response	<Message>.content.<RedactedThinkingBlock>	partly	570
 claude	response	<Message>.content.<RedactedThinkingBlock>.data	partly	570
 claude	response	<Message>.content.<RedactedThinkingBlock>.type	partly	570
@@ -28569,19 +28550,19 @@ claude	response	<Message>.content.<ToolSearchToolResultBlock>.content.<ToolSearc
 claude	response	<Message>.content.<ToolSearchToolResultBlock>.tool_use_id	not supported	570
 claude	response	<Message>.content.<ToolSearchToolResultBlock>.type	not supported	570
 claude	response	<Message>.content.<ToolUseBlock>	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.caller	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.caller.<DirectCaller>	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.caller.<DirectCaller>.type	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller20260120>	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller20260120>.tool_id	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller20260120>.type	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller>	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller>.tool_id	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller>.type	partly	570
+claude	response	<Message>.content.<ToolUseBlock>.caller	not supported	570
+claude	response	<Message>.content.<ToolUseBlock>.caller.<DirectCaller>	not supported	570
+claude	response	<Message>.content.<ToolUseBlock>.caller.<DirectCaller>.type	not supported	570
+claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller20260120>	not supported	570
+claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller20260120>.tool_id	not supported	570
+claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller20260120>.type	not supported	570
+claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller>	not supported	570
+claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller>.tool_id	not supported	570
+claude	response	<Message>.content.<ToolUseBlock>.caller.<ServerToolCaller>.type	not supported	570
 claude	response	<Message>.content.<ToolUseBlock>.id	partly	570
 claude	response	<Message>.content.<ToolUseBlock>.input	partly	570
 claude	response	<Message>.content.<ToolUseBlock>.name	partly	570
-claude	response	<Message>.content.<ToolUseBlock>.toolset_name	partly	570
+claude	response	<Message>.content.<ToolUseBlock>.toolset_name	not supported	570
 claude	response	<Message>.content.<ToolUseBlock>.type	partly	570
 claude	response	<Message>.content.<WebFetchToolResultBlock>	partly	570
 claude	response	<Message>.content.<WebFetchToolResultBlock>.caller	partly	570
@@ -28701,7 +28682,7 @@ claude	response	<Message>.stop_reason.=max_tokens	partly	570
 claude	response	<Message>.stop_reason.=model_context_window_exceeded	works	570
 claude	response	<Message>.stop_reason.=pause_turn	works	570
 claude	response	<Message>.stop_reason.=refusal	not supported	570
-claude	response	<Message>.stop_reason.=schema_enforcement_failed	works	570
+claude	response	<Message>.stop_reason.=schema_enforcement_failed	not supported	570
 claude	response	<Message>.stop_reason.=stop_sequence	works	570
 claude	response	<Message>.stop_reason.=tool_use	works	570
 claude	response	<Message>.stop_sequence	works	570
@@ -28862,7 +28843,7 @@ claude	response	<ModelAccess>.value.max_effort_level.=low	not supported	153
 claude	response	<ModelAccess>.value.max_effort_level.=max	not supported	153
 claude	response	<ModelAccess>.value.max_effort_level.=medium	not supported	153
 claude	response	<ModelAccess>.value.max_effort_level.=xhigh	not supported	153
-claude	response	<ModelInfo>	not supported	211
+claude	response	<ModelInfo>	works	211
 claude	response	<ModelInfo>.capabilities	partly	211
 claude	response	<ModelInfo>.capabilities.async_tools	partly	211
 claude	response	<ModelInfo>.capabilities.async_tools.supported	partly	211
@@ -28919,8 +28900,8 @@ claude	response	<ModelInfo>.created_at	works	211
 claude	response	<ModelInfo>.deprecated_at	not supported	211
 claude	response	<ModelInfo>.display_name	works	211
 claude	response	<ModelInfo>.id	works	211
-claude	response	<ModelInfo>.lifecycle	not supported	211
-claude	response	<ModelInfo>.lifecycle.=active	not supported	211
+claude	response	<ModelInfo>.lifecycle	works	211
+claude	response	<ModelInfo>.lifecycle.=active	works	211
 claude	response	<ModelInfo>.lifecycle.=deprecated	not supported	211
 claude	response	<ModelInfo>.lifecycle.=retired	not supported	211
 claude	response	<ModelInfo>.line	not supported	211
@@ -33837,7 +33818,7 @@ claude	response	data.agent.version	not supported	98,113,162,165,166,169,428,447
 claude	response	data.agent_id	not supported	141
 claude	response	data.allow_any_value	not supported	248,253
 claude	response	data.allow_on_chats_and_sessions	not supported	248,253
-claude	response	data.allowed_fallback_models	works	210,213
+claude	response	data.allowed_fallback_models	not supported	210,213
 claude	response	data.allowed_hosts	not supported	266,269
 claude	response	data.amount	not supported	238,239,382,383,384,387
 claude	response	data.applies_to_all_workspaces	not supported	324,329
@@ -34358,19 +34339,19 @@ claude	response	data.latest_requested_at	not supported	298,303
 claude	response	data.latest_version_id	not supported	342,355,448,457
 claude	response	data.lifecycle	works	210,213
 claude	response	data.lifecycle.=active	works	210,213
-claude	response	data.lifecycle.=deprecated	works	210,213
-claude	response	data.lifecycle.=retired	works	210,213
+claude	response	data.lifecycle.=deprecated	not supported	210,213
+claude	response	data.lifecycle.=retired	not supported	210,213
 claude	response	data.limits	not supported	358,359,420,421
 claude	response	data.limits.org_limit	not supported	420,421
 claude	response	data.limits.source	not supported	420,421
 claude	response	data.limits.type	not supported	358,359,420,421
 claude	response	data.limits.value	not supported	358,359,420,421
 claude	response	data.line	works	210,213
-claude	response	data.line.=fable	works	210,213
-claude	response	data.line.=haiku	works	210,213
-claude	response	data.line.=mythos	works	210,213
-claude	response	data.line.=opus	works	210,213
-claude	response	data.line.=sonnet	works	210,213
+claude	response	data.line.=fable	not supported	210,213
+claude	response	data.line.=haiku	not supported	210,213
+claude	response	data.line.=mythos	not supported	210,213
+claude	response	data.line.=opus	not supported	210,213
+claude	response	data.line.=sonnet	not supported	210,213
 claude	response	data.list_amount	not supported	238,239
 claude	response	data.managed_auth	not supported	304,309
 claude	response	data.managed_auth_distinct_user_count	not supported	220,221
@@ -34931,8 +34912,8 @@ claude	response	data_refreshed_at	not supported	222,223,224,225,234,235,236,237,
 claude	response	deleted_at	not supported	128,135
 claude	response	description	not supported	135,144,148
 claude	response	error	not supported	624,625
-claude	response	error.details	partly	487
-claude	response	error.details.error_code	partly	487
+claude	response	error.details	not supported	487
+claude	response	error.details.error_code	not supported	487
 claude	response	error.message	works	487
 claude	response	error.type	works	487
 claude	response	evaluated_at	not supported	152

@@ -47,6 +47,17 @@ def test_a_request_knows_its_session_and_a_node_does_not_learn_the_user():
     assert (unnamed.session, unnamed.group) == (None, None)
 
 
+def test_the_start_of_a_conversation_stays_on_the_primary():
+    """The engine binds one session to a key: two conversations that begin alike share a start."""
+    body = json.dumps({"input": "hi"}).encode()
+    unnamed = DoorRequest.build("/v1/responses", [], body, "user-7", None)
+    assert unnamed.start and not unnamed.start.later
+    sent = repr(unnamed.forward)
+    assert unnamed.start.key not in sent and "prompt_cache_key" not in sent
+    named = DoorRequest.build("/v1/responses", [(b"thread-id", b"t")], body, "user-7", None)
+    assert named.session and named.start is None
+
+
 @pytest.mark.parametrize("body", [b"", b"[]", b"{", b'"text"', b"\xff"])
 def test_a_body_that_no_node_could_answer_is_left_to_the_gate(body):
     with pytest.raises(ValueError):
@@ -66,6 +77,23 @@ def test_the_list_of_the_nodes(tmp_path):
     (tmp_path / SERVED_FILE).write_text('{"version": "1", "build": "p"}', encoding="utf-8")
     passed = DoorNode("192.0.2.7", 18200, True, "", ("1", "b"))
     assert read_door_nodes(tmp_path) == {NODE: passed}
+
+
+@pytest.mark.parametrize(
+    "speed,known",
+    [
+        (41.5, 41.5),
+        (40, 40.0),
+        *((wrong, None) for wrong in (None, 0, -1, True, "41", [], 10**400, float("nan"))),
+        (float("inf"), None),
+    ],
+)
+def test_a_speed_that_cannot_be_used_does_not_hold_a_node_out(tmp_path, speed, known):
+    (tmp_path / SERVED_FILE).write_text('{"version": "1", "build": "p"}', encoding="utf-8")
+    rows = {NODE: {**ROW, **PASSED, "speed": speed}}
+    (tmp_path / NODES_FILE).write_text(json.dumps({"version": 1, "nodes": rows}))
+    listed = DoorNode("192.0.2.7", 18200, True, "", ("1", "b"), known)
+    assert read_door_nodes(tmp_path) == {NODE: listed}
 
 
 @pytest.mark.parametrize(
@@ -136,7 +164,7 @@ def test_the_own_model_is_in_the_pool_while_it_answers():
         return said
 
     async def scenario():
-        own = OwnModel(pool, "p", ask, lambda _step: None)
+        own = OwnModel(pool, "p", ask, lambda _step: None, str)
         await own.check()
         assert pool.largest() is None
         said.update(report())
@@ -174,7 +202,7 @@ def test_the_own_models_requests_end_when_it_is_gone_or_hangs(monkeypatch):
 
     async def scenario():
         seen = []
-        own = OwnModel(Placement("p"), "p", ask, lambda _step: seen.append(own.lost.is_set()))
+        own = OwnModel(Placement("p"), "p", ask, lambda _step: seen.append(own.lost.is_set()), str)
 
         async def checks(count, **fields):
             said.clear()
@@ -221,7 +249,7 @@ def test_the_gates_own_report_shows_an_engine_that_freezes(monkeypatch, tmp_path
         gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", port), str(tmp_path))
         pool = Placement("p")
         gate_report = ModelGateReport(gate, ("127.0.0.1", 0), tmp_path)
-        own = OwnModel(pool, "p", gate_report.report, lambda _step: None)
+        own = OwnModel(pool, "p", gate_report.report, lambda _step: None, str)
         await own.check()
         assert pool.largest() == 100
         frozen.set()

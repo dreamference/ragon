@@ -445,3 +445,76 @@ class TestRequiredCIJobs(unittest.TestCase):
                         ["bash", "-c", step["run"]], env=env, capture_output=True, check=False
                     )
                     self.assertEqual(result.returncode, int(disabled in required))
+
+
+class TestBuildHostSteps(unittest.TestCase):
+    """Replay the reports of landings that are tested on build hosts, where no hosted run exists."""
+
+    PLAN: Final = {
+        "python": ["tests/test_a.py"],
+        "node": {"ide/vscode": ["src/a.ts"]},
+        "crates": ["ragon-chat"],
+        "alone": [],
+    }
+    NAMES: Final = ("python", "rust", "ide/vscode-types", "ide/vscode-package", "ide/vscode")
+
+    def check(self, steps: list[tuple[str, str]], **changed: object) -> tuple[int, str]:
+        """Run the program as a landing does, with the report on its standard input."""
+        report = {
+            "head": HEAD,
+            "plan": self.PLAN,
+            "steps": [{"name": name, "conclusion": conclusion} for name, conclusion in steps],
+            **changed,
+        }
+        script = Path(required_ci.__file__)
+        result = subprocess.run(
+            [sys.executable, str(script), "build-hosts", "--head", HEAD],
+            input=json.dumps(report),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode, result.stdout + result.stderr
+
+    def test_every_planned_step_ran(self) -> None:
+        # each host installs for itself, so that step may come twice
+        green = [("install", "success"), ("install", "success")]
+        green += [(name, "success") for name in self.NAMES]
+        self.assertEqual(
+            self.check(green), (0, f"All {len(self.NAMES)} required CI jobs passed on {HEAD}.\n")
+        )
+        green[2] = ("python", "known-red")
+        self.assertEqual(self.check(green)[0], 0)
+
+    def test_a_skipped_missing_red_or_doubled_step_refuses(self) -> None:
+        for name in self.NAMES:
+            others = [(other, "success") for other in self.NAMES if other != name]
+            for steps, reason in (
+                ([], "missing"),
+                ([(name, "skipped")], "skipped"),
+                ([(name, "failure")], "failure"),
+                ([(name, "")], "no conclusion"),
+                ([(name, "success")] * 2, "ambiguous step name"),
+            ):
+                with self.subTest(name=name, reason=reason):
+                    code, said = self.check(others + steps)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"Required CI job failed: {name}: {reason}\n", said)
+
+    def test_a_step_outside_the_plan_that_failed_refuses(self) -> None:
+        steps = [(name, "success") for name in self.NAMES]
+        self.assertEqual(self.check([*steps, ("install", "failure")])[0], 1)
+
+    def test_a_report_that_proves_nothing_refuses(self) -> None:
+        steps = [(name, "success") for name in self.NAMES]
+        empty = {"python": [], "node": {}, "crates": [], "alone": []}
+        for changed, reason in (
+            ({"head": "b" * 40}, "different commit"),
+            ({"plan": empty}, "no tests"),
+            ({"plan": {**self.PLAN, "node": {"new/app": ["a.ts"]}}}, "new/app"),
+            ({"plan": {}}, "could not be verified"),
+        ):
+            with self.subTest(reason=reason):
+                code, said = self.check(steps, **changed)
+                self.assertEqual(code, 1)
+                self.assertIn(reason, said)

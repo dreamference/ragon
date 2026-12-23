@@ -110,5 +110,8 @@ describe("TabArea", () => {
     click(items[0]);
     expect(terminal).toHaveBeenCalledTimes(1);
     expect(q("[role=menu]")).toBeNull();
+    click(q("button[aria-label='New tab']"));
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+    expect(q("[role=menu]")).toBeNull();
   });
 });

@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from dreamference.node.group_endpoint.conversation_start import ConversationStart
+from dreamference.node.group_endpoint.forked_session import ForkedSession
 from dreamference.node.group_endpoint.placement import Placement
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
 from dreamference.node.group_endpoint.placement_request import BACKGROUND, INTERACTIVE
@@ -39,6 +41,8 @@ class Req:
     home_full_since: float | None = None
     stays: list[list[float]] = field(default_factory=list)  # [entered, left] of the queue
     g: str | None = None  # the session group, for the user cap only
+    f: ConversationStart | None = None  # without a session: how its conversation began
+    p: str | None = None  # the session its own was forked from
 
     def counts_as(self) -> str | int:
         return self.g or self.s or self.a
@@ -53,6 +57,7 @@ class Reference:
         self.limits = limits
         self.P: dict[str, tuple[int, int]] = {}  # node -> (C(n), length limit)
         self.T: dict[tuple[str, str], str] = {}
+        self.T_f: dict[tuple[str, str], str] = {}
         self.waiting: list[Req] = []
         self.running: list[tuple[Req, str]] = []
         self.last_served: dict[str, int] = {}
@@ -105,7 +110,16 @@ class Reference:
 
     def home(self, r: Req) -> str | None:
         h = self.T.get((r.u, r.s)) if r.s is not None else None
+        if r.f is not None and r.f.later:
+            h = self.T_f.get((r.u, r.f.key))
         return h if h is not None and self.fits(r, h) else None
+
+    def parent(self, r: Req) -> str | None:
+        """The node a fork without a home goes to now: its parent's, if it fits and has a seat."""
+        if r.p is None or self.home(r) is not None:
+            return None
+        g = self.T.get((r.u, r.p))
+        return g if g is not None and self.fits(r, g) and self.seat(r, g) else None
 
     # The pseudocode.
 
@@ -129,6 +143,7 @@ class Reference:
         if h is not None:
             if self.seat(r, h):
                 self.rules["2a on the primary" if h == "p" else "2a"] += 1
+                self.rules["2a by the start"] += r.f is not None
                 return h
             if r.home_full_since is None:
                 r.home_full_since = self.now
@@ -136,6 +151,15 @@ class Reference:
                 self.rules["2b"] += 1
                 return None
             self.rules["2c"] += 1
+        elif r.p is not None and (r.u, r.p) in self.T:
+            g = self.parent(r)
+            self.rules["parent" if g else "parent without room"] += 1
+            if g:
+                return g
+        return self.without_a_home(r)
+
+    def without_a_home(self, r: Req) -> str | None:
+        """Rules 3 to 5."""
         nodes = [n for n in self.P if n != "p" and self.fits(r, n) and self.seat(r, n)]
         if nodes:
             self.rules["3"] += 1
@@ -163,6 +187,8 @@ class Reference:
         self.last_served[r.u] = self.last_given[n] = self.counter
         if r.s is not None:
             self.T[r.u, r.s] = n
+        if r.f is not None:
+            self.T_f[r.u, r.f.key] = n
 
     def run(self) -> tuple[list[tuple[int, str]], list[int]]:
         expired = self.expire()
@@ -205,9 +231,19 @@ class Reference:
     def on_advance(self, now: float) -> None:
         self.now = now
 
-    def on_arrive(self, u: str, s: str | None, length: int, k: str, g: str | None) -> None:
+    def on_arrive(
+        self,
+        u: str,
+        s: str | ForkedSession | ConversationStart | None,
+        length: int,
+        k: str,
+        g: str | None,
+    ) -> None:
         self.arrivals += 1
-        r = Req(self.arrivals, u, s, k, length, g=g)
+        start = s if isinstance(s, ConversationStart) else None
+        fork = s if isinstance(s, ForkedSession) else None
+        own = fork.key if fork else s if isinstance(s, str) else None
+        r = Req(self.arrivals, u, own, k, length, g=g, f=start, p=fork.parent if fork else None)
         r.stays.append([self.now, self.now])
         self.waiting.append(r)
 
@@ -233,6 +269,7 @@ class Reference:
         self.P.pop(n, None)
         self.last_given.pop(n, None)
         self.T = {slot: home for slot, home in self.T.items() if home != n}
+        self.T_f = {slot: home for slot, home in self.T_f.items() if home != n}
 
     def on_history_dropped(self, n: str, u: str, s: str) -> None:
         if self.T.get((u, s)) == n:
@@ -316,7 +353,9 @@ class Generator:
     def arrival(self) -> Event:
         rng = self.rng
         klass = BACKGROUND if rng.random() < 0.3 else INTERACTIVE
-        session = rng.choice(("s", "t", "x", None))
+        start = ConversationStart(rng.choice("yz"), later=rng.random() < 0.7)
+        fork = ForkedSession(f"fork{self.arrivals // 8}", parent=rng.choice("stx"))
+        session = rng.choice(("s", "t", "x", None, start, fork))
         group = rng.choice(("g", "h", None, None))
         length = rng.choice((10, 10, 10, 80))
         return ("arrive", rng.choice("abc"), session, length, klass, group)
@@ -417,7 +456,20 @@ def test_the_policy_decides_like_the_pseudocode() -> None:
             assert list(step.expired) == expired, where
             assert places == reference.positions(), where
         rules += reference.rules
-    every = {"1", "2a", "2a on the primary", "2b", "2c", "3", "3 with a waiting load", "4", "5"}
+    every = {
+        "1",
+        "2a",
+        "2a on the primary",
+        "2a by the start",
+        "2b",
+        "2c",
+        "parent",
+        "parent without room",
+        "3",
+        "3 with a waiting load",
+        "4",
+        "5",
+    }
     assert {rule for rule, count in rules.items() if count >= 20} >= every | {
         "expired",
         "cap below running",
@@ -447,6 +499,17 @@ def test_r20_a_home_with_a_seat_gets_its_session() -> None:
         replay(run, before)
 
 
+def test_a_fork_without_a_home_gets_its_parents_node_while_that_has_a_seat() -> None:
+    for run in runs():
+
+        def before(world: Reference, r: Req, n: str, seed: int = run.seed) -> None:
+            parent = world.parent(r)
+            if parent is not None:
+                assert n == parent, f"seed={seed} {r} sent to {n}, its parent's {parent} has a seat"
+
+        replay(run, before)
+
+
 def test_r21_a_request_waits_for_a_busy_home_and_then_moves() -> None:
     for run in runs():
 
@@ -471,7 +534,7 @@ def test_r22_a_request_without_its_home_goes_to_the_least_loaded_node() -> None:
     for run in runs():
 
         def before(world: Reference, r: Req, n: str, seed: int = run.seed) -> None:
-            if n in ("p", world.home(r)):
+            if n in ("p", world.home(r), world.parent(r)):
                 return
             loads = {m: world.L(m) for m in open_nodes(world, r) if m != "p"}
             assert loads[n] == min(loads.values()), f"seed={seed} {r} sent to {n} of {loads}"
@@ -483,7 +546,7 @@ def test_r23_the_primary_is_used_last() -> None:
     for run in runs():
 
         def before(world: Reference, r: Req, n: str, seed: int = run.seed) -> None:
-            if n == "p" and world.home(r) != "p":
+            if n == "p" and "p" not in (world.home(r), world.parent(r)):
                 assert open_nodes(world, r) == ["p"], f"seed={seed} {r} sent to the primary"
 
         replay(run, before)
@@ -578,3 +641,12 @@ def test_a_backlog_leaves_in_the_order_of_the_positions(limits: PlacementLimits)
     while len(left) < len(ids):
         left.append(driver.policy.end(left[-1]).sent[0].request_id)
     assert left == [places[n] for n in range(1, 41)]
+
+
+def test_op42_equal_speeds_change_no_decision() -> None:
+    for run in runs():
+        plain, equal = Driver(run.k, run.limits), Driver(run.k, run.limits)
+        for event, step, _ in run.log:
+            for node in ("p", "n0", "n1", "n2"):
+                equal.policy.set_speed(node, 33.3)
+            assert plain.apply(event) == equal.apply(event) == step, f"seed={run.seed} {event}"

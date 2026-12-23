@@ -117,14 +117,19 @@ class ModelGateClaudeAccess:
         """
         if cls.is_local(peer):
             return None
-        try:
-            status, told = await auth.fetch(LEVEL_PATH)
-        except OSError:
-            return UNKNOWN
-        level = told.get(LEVEL) if status == HTTP_OK and isinstance(told, dict) else None
+        level = await cls.level(auth)
         if level == LEVEL_OFF:
             return None
         return AIRGAPPED if level == LEVEL_ON else UNKNOWN
+
+    @classmethod
+    async def level(cls, auth: Any) -> object:  # noqa: ANN401 - the gate's `ModelGateAuth`
+        """The node's air-gap level as the accounts service tells it now; None when it cannot."""
+        try:
+            status, told = await auth.fetch(LEVEL_PATH)
+        except OSError:
+            return None
+        return told.get(LEVEL) if status == HTTP_OK and isinstance(told, dict) else None
 
     # -- credentials ---------------------------------------------------------------------------
 
