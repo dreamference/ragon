@@ -18,6 +18,10 @@ from test_model_gate import live, write  # noqa: F401 - fixture
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.chat.searxng_sidecar import SearxngSidecar
+from dreamference.forge.forge_bind import ForgeBind
+from dreamference.forge.forge_container import ForgeContainer
+from dreamference.forge.forge_service import ForgeService
+from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.node import node_provisioner
 from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
 from dreamference.node.node_advertiser import NodeAdvertiser
@@ -343,6 +347,52 @@ def test_a_search_kept_on_the_machine_is_not_said_to_be_open_again(paired, machi
     said = capsys.readouterr().err
     assert "not a node of a cluster any more" in said and "8888" not in said
     assert machine.published == LOOPBACK and machine.started == 0
+
+
+@pytest.fixture
+def mirror(monkeypatch):
+    """A forge that runs as a read-only mirror, and the addresses each start gave it."""
+    seen = SimpleNamespace(starts=[], works=True)
+
+    def restart(cls):
+        if seen.works:
+            seen.starts.append(ForgeBind.advertised_addresses())
+            ForgeSettings.update_state(addresses_at_start=seen.starts[-1])
+        return seen.works
+
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeBind, "lan_addresses", classmethod(lambda cls, *a, **k: [OWN]))
+    monkeypatch.setattr(ForgeService, "restart", classmethod(restart))
+    ForgeSettings.update_state(role="mirror", record_node=PRIMARY, addresses_at_start=[OWN])
+    return seen
+
+
+def test_a_running_mirror_leaves_the_network_with_the_pairing_and_comes_back(
+    paired, machine, mirror, capsys
+):
+    NodePrimaryOnly.apply()
+    assert mirror.starts == [[]]
+    NodePrimaryOnly.apply()  # a renewal of the certificate
+    assert mirror.starts == [[]]
+    NodeCertificateReceiver.install("", "")
+    assert mirror.starts == [[], [OWN]]
+    assert capsys.readouterr().out == "", "the primary reads this step's stdout"
+
+
+@pytest.mark.parametrize("way", ["it does not start", "docker is gone"])
+def test_a_mirror_that_did_not_move_is_named_and_the_pairing_stands(
+    paired, machine, mirror, monkeypatch, capsys, way
+):
+    def gone(cls):
+        raise OSError("no docker")
+
+    mirror.works = False
+    if way == "docker is gone":
+        monkeypatch.setattr(ForgeContainer, "running", classmethod(gone))
+    NodePrimaryOnly.apply()
+    said = capsys.readouterr().err
+    assert ("no docker" if way == "docker is gone" else "did not start again") in said
+    assert machine.published == LOOPBACK
 
 
 def test_a_search_that_did_not_open_again_is_named_and_tried_again(
