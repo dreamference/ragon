@@ -557,6 +557,8 @@ fn leaky_lines() -> Vec<String> {
     let span = TraceContext::root().unwrap();
     let event = Record::event(operation, Severity::Error, now_ns()).in_span(&span);
     let span = Record::span(operation, &span, None, now_ns(), 5, Outcome::Error);
+    // Marked, so that only the text in them keeps them back.
+    let (event, span) = (event.exportable(true), span.exportable(true));
     let mut lines = Vec::new();
     for text in sentinels().iter().flat_map(|text| forms(text)) {
         for record in [&event, &span] {
@@ -602,9 +604,10 @@ fn a_decoded_export_holds_no_content_while_the_debug_store_does() {
         let span = TraceContext::root().unwrap();
         let size = text.len() as u64;
         let first = Record::event(submit, Severity::Info, now_ns()).in_span(&span);
-        assert!(producer.emit(&first.duration_ns(1_000_000).bytes(size)));
+        let first = first.duration_ns(1_000_000).bytes(size);
+        assert!(producer.emit(&first.exportable(true)));
         let turn = Record::span(submit, &span, None, now_ns(), 5, Outcome::Error);
-        assert!(producer.emit(&turn.bytes(size)));
+        assert!(producer.emit(&turn.bytes(size).exportable(true)));
     }
     for _ in 0..2 * WORDS.len() {
         b.generation
