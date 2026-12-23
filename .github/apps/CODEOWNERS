@@ -798,6 +798,8 @@
 /tests/test_admin_fleet.py                       @dreamference/security @dreamference/web
 /tests/test_admin_catalogue.py                   @dreamference/security @dreamference/web
 /tests/test_admin_exec.py                         @dreamference/security @dreamference/web
+/tests/admin_pages_driver.js                      @dreamference/web
+/tests/test_admin_pages_browser.py                @dreamference/web
 /tests/test_admin_api_disposable.py               @dreamference/security @dreamference/web
 /tests/test_admin_availability.py                @dreamference/security @dreamference/web
 /tests/test_admin_ascii_digits.py                @dreamference/security @dreamference/web
@@ -1013,6 +1015,8 @@
 /desktop/electron/e2e/real-work-stop-revert.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-continue.e2e.ts   @dreamference/desktop
 /desktop/electron/e2e/real-app-init.e2e.ts       @dreamference/desktop
+/desktop/electron/e2e/real-app-delete.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-side-chat.e2e.ts @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
 /tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
