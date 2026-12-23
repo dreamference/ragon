@@ -629,11 +629,14 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
         close_state_gap(state, &prefix, removed);
     }
 
-    // The trust entries that are ours carry the hash of our command, the one in the file until
-    // now or the one written now. They go, and the one for the group's position is written.
+    // The trust entries that are ours carry the hash of our command, the one in the file until now or
+    // the one written now. One is kept at the group's position; the others go.
     let ours: Vec<String> = old_command.iter().map(|old| hook_hash_for(old, hook)).chain([hook_hash_for(command, hook)]).collect();
+    let own_key = position.map(|position| format!("{prefix}{position}:0"));
+    // Off, for a handler the user switched off: Codex keeps that beside the hash.
+    let mut enablement = None;
     if let Some(state) = hooks.get_mut("state").and_then(Item::as_table_mut) {
-        let stale: Vec<String> = state
+        let mut stale: Vec<String> = state
             .iter()
             .filter(|(key, entry)| {
                 key.starts_with(&prefix)
@@ -644,17 +647,35 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
             })
             .map(|(key, _)| key.to_string())
             .collect();
+        // Codex goes by the position, so the entry there speaks for the group that was there already,
+        // whatever hash it carries. A group added now takes over nothing from an entry left behind.
+        let speaks = match &own_key {
+            Some(own) if stale.contains(own) => Some(own),
+            Some(own) if stale.is_empty() && found.is_some() => Some(own),
+            _ => stale.first(),
+        };
+        enablement = speaks.and_then(|key| state.get(key)?.get("enabled")?.as_bool());
+        stale.retain(|key| Some(key) != own_key.as_ref());
         for key in stale {
             state.remove(&key);
         }
     }
-    if let Some(position) = position {
+    if let Some(own_key) = own_key {
         let state = hooks["state"].or_insert(Item::Table(Table::new()));
         if let Some(state) = state.as_table_mut() {
             state.set_implicit(true);
-            let mut entry = Table::new();
-            entry.insert("trusted_hash", value(hook_hash_for(command, hook)));
-            state.insert(&format!("{prefix}{position}:0"), Item::Table(entry));
+            let hash = hook_hash_for(command, hook);
+            let unchanged = state.get(&own_key).is_some_and(|entry| {
+                entry.get("trusted_hash").and_then(Item::as_str) == Some(hash.as_str())
+            });
+            if !unchanged {
+                let mut entry = Table::new();
+                if let Some(enabled) = enablement {
+                    entry.insert("enabled", value(enabled));
+                }
+                entry.insert("trusted_hash", value(hash));
+                state.insert(&own_key, Item::Table(entry));
+            }
         }
     } else if hooks.get("state").and_then(Item::as_table).is_some_and(Table::is_empty) {
         hooks.remove("state");
@@ -1047,6 +1068,46 @@ mod tests {
             }
             assert_eq!(groups(&with_ledger_hook(&moved, path, "/opt/ragon ledger", false).unwrap()).len(), 1);
         }
+    }
+
+    /// The hooks page writes `enabled = false` beside the hash. A restart, an update, a moved launcher
+    /// and a repaired hash leave the handler off; only the hash follows the command.
+    #[test]
+    fn a_handler_the_user_switched_off_stays_off() {
+        let path = Path::new("/h/config.toml");
+        let key = "/h/config.toml:session_start:0:0";
+        let hash = |command: &str| hook_hash(command);
+        let on = with_ledger_hook("", path, "/opt/ragon ledger", true).unwrap();
+        let off = on.replace("trusted_hash", "enabled = false\ntrusted_hash");
+        let entry = |text: &str| text.parse::<toml::Table>().unwrap()["hooks"]["state"].clone();
+        let expected = |command: &str| toml::Value::Table(format!("\"{key}\" = {{ enabled = false, trusted_hash = \"{}\" }}", hash(command)).parse().unwrap());
+
+        // Unchanged: not a byte differs.
+        assert_eq!(with_ledger_hook(&off, path, "/opt/ragon ledger", true).unwrap(), off);
+        // An update that changes a field of the handler, and so its hash.
+        let older = off.replace("timeout = ", "timeout = 9").replace(&hash("/opt/ragon ledger"), "sha256:before");
+        assert_ne!(older, off);
+        assert_eq!(entry(&with_ledger_hook(&older, path, "/opt/ragon ledger", true).unwrap()), expected("/opt/ragon ledger"));
+        // A moved launcher.
+        assert_eq!(entry(&with_ledger_hook(&off, path, "/new/ragon ledger", true).unwrap()), expected("/new/ragon ledger"));
+        // Repair: a hash that is wrong, and one that is missing.
+        let hash_line = format!("trusted_hash = \"{}\"\n", hash("/opt/ragon ledger"));
+        assert!(off.contains(&hash_line), "{off}");
+        for broken in ["trusted_hash = \"sha256:old\"\n", ""] {
+            let repaired = with_ledger_hook(&off.replace(&hash_line, broken), path, "/opt/ragon ledger", true).unwrap();
+            assert_eq!(entry(&repaired), expected("/opt/ragon ledger"), "{repaired}");
+        }
+        // The user put a hook of theirs before ours: the choice is found by our hash and moves along.
+        let theirs = "[[hooks.SessionStart]]\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"echo hi\"\n\n";
+        let shifted = with_ledger_hook(&format!("{theirs}{off}"), path, "/opt/ragon ledger", true).unwrap();
+        let state = entry(&shifted);
+        assert_eq!(state.as_table().map(toml::Table::len), Some(1), "{shifted}");
+        assert_eq!(state["/h/config.toml:session_start:1:0"]["enabled"].as_bool(), Some(false));
+
+        // A handler that is on stays on, and an entry of a hook that is gone says nothing about ours.
+        assert_eq!(entry(&with_ledger_hook(&on, path, "/new/ragon ledger", true).unwrap())[key].get("enabled"), None);
+        let left = format!("[hooks.state.\"{key}\"]\nenabled = false\ntrusted_hash = \"sha256:theirs\"\n");
+        assert_eq!(entry(&with_ledger_hook(&left, path, "/opt/ragon ledger", true).unwrap())[key].get("enabled"), None);
     }
 
     #[test]
