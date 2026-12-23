@@ -5,6 +5,10 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
 
+[[bin]]
+name = "ragon-primary-watchdog"
+path = "src/main.rs"
+
 [dependencies]
 crc32fast = "1"
 ragon-airgapped = { path = "../airgapped" }

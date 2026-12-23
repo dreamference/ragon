@@ -4,7 +4,7 @@
 //! for the sample and once more right before the action. The switch and the primary's role are
 //! [`crate::tick`]'s: with either missing, nothing in here is called.
 //!
-//! No release ships the watchdog program yet, so nothing implements [`Machine`] outside the tests.
+//! Nothing implements [`Machine`] outside the tests yet: the program (`program`) alerts only.
 
 use crate::service::Platform;
 use crate::status::service_name;

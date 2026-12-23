@@ -6,6 +6,7 @@ pub mod console;
 mod ledger;
 pub mod manifest;
 mod policy;
+pub mod program;
 pub mod reclaim;
 pub mod repair;
 pub mod rollback;
