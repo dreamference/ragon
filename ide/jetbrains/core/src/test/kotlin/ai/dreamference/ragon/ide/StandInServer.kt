@@ -5,7 +5,8 @@ package ai.dreamference.ragon.ide
  * enough for the session tests. The policy itself is the Rust bridge's, tested in `ragon-rs/web`; this only
  * plays the bridge's side of the wire (answers, a refusal line, a diagnostic, an approval request).
  * `args[0]` picks a behaviour: `normal`, `die-first` (exits at once the first time, marked by the file in
- * `args[1]`), `chatty` (a stderr line, a non-JSON line and a bridge diagnostic first), `composer` (starts
+ * `args[1]`), `chatty` (a stderr line, a non-JSON line and a bridge diagnostic first), `waits` (says that it
+ * waits for the primary, and answers `initialize` a second later), `composer` (starts
  * threads and echoes each turn) or `refuse-first-thread` (the same, but refuses the first thread).
  */
 object StandInServer {
@@ -40,6 +41,10 @@ object StandInServer {
             when {
                 message.containsKey(ACCOUNT) -> println(Json.stringify(obj(ACCOUNT to message[ACCOUNT])))
                 message["method"] == "initialize" -> {
+                    if (mode == "waits") {
+                        System.err.println("⏳ Waiting for the primary (spark-1), which does not answer")
+                        Thread.sleep(1_000)
+                    }
                     val info = Json.asObject(Json.asObject(message["params"])?.get("clientInfo"))
                     println(Json.stringify(obj("id" to id, "result" to obj("userAgent" to "stand-in", "echoedClient" to info?.get("name")))))
                 }

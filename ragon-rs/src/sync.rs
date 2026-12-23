@@ -26,7 +26,7 @@ fn node_host(resolution: Resolution) -> Result<String, String> {
         Resolution::LastAddress { node, .. } | Resolution::Overlay { node } => Ok(ragon_node_locator::url_host(&node.address)),
         Resolution::Choose { .. } | Resolution::Least { .. } => Err("several nodes answer on this network: choose one with `ragon node use <name>`".to_string()),
         Resolution::NoneFound => Err(node::none_found_message()),
-        Resolution::NoPrimary(message) | Resolution::Refused(message) => Err(message),
+        Resolution::Down(node::Down { text: message, .. }) | Resolution::Refused(message) => Err(message),
     }
 }
 
