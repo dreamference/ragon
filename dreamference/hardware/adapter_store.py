@@ -74,16 +74,23 @@ class AdapterStore:
         return cls.entries().get(name)
 
     @classmethod
-    def put(cls, entry: dict[str, object]) -> None:
-        """Records an adapter (replacing an entry of the same name).
+    def put(cls, entry: dict[str, object], *, replace: bool = True) -> bool:
+        """Records an adapter.
 
         Args:
             entry: The entry; its `name` is the key.
+            replace: Replace an entry of the same name; False leaves that one as it is.
+
+        Returns:
+            bool: Whether it was recorded.
         """
         with cls._locked():
             entries = cls._entries_to_change()
+            if not replace and str(entry["name"]) in entries:
+                return False
             entries[str(entry["name"])] = entry
             cls._write(entries)
+        return True
 
     @classmethod
     def drop(cls, name: str) -> bool:

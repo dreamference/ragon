@@ -21,6 +21,7 @@ from dreamference.node.group_endpoint.forward_request import ForwardRequest
 from dreamference.node.group_endpoint.node_failed_error import (
     LOST,
     REFUSED,
+    STALLED,
     UNREACHABLE,
     NodeFailedError,
 )
@@ -40,6 +41,7 @@ FLOOR: Final[float] = 0.5
 TRIES: Final[int] = 3
 REPORT_S: Final[float] = 5.0
 CONNECT_S: Final[float] = 5.0
+# All tries together, so that a node that hangs has an end.
 GENERATION_S: Final[float] = 120.0
 TOKENS: Final[int] = 96
 PATH: Final[str] = "/v1/chat/completions"
@@ -48,6 +50,8 @@ PROMPT: Final[str] = "Write the numbers from 1 to 60 in words, separated by comm
 ANY_MODEL: Final[str] = "self-test"
 HTTP_OK: Final[int] = 200
 HTTP_UNAVAILABLE: Final[int] = 503
+# Request timeout, too many requests, gateway timeout: it has too much to do.
+HTTP_BUSY: Final[tuple[int, ...]] = (408, 429, 504)
 DATA: Final[bytes] = b"data:"
 DONE: Final[bytes] = b"[DONE]"
 TEXT_FIELDS: Final[tuple[str, ...]] = ("content", "reasoning_content", "reasoning")
@@ -107,10 +111,13 @@ class NodeSelfTest:
             return NodeVerdict(
                 node_verdict.BUILD, detail=f"{build or 'its model'} is no build that Ragon ships"
             )
-        same = {key, own_key}
-        if own_key and len(same) > 1 and not any(same <= builds for builds in SAME_MODEL):
+        if not own[1]:
             return NodeVerdict(
-                node_verdict.MODEL, detail=f"it serves {key}, this primary {own_key}"
+                waiting=node_verdict.LOADING, detail="this primary serves no model to compare with"
+            )
+        if key != own_key and not any({key, own_key} <= builds for builds in SAME_MODEL):
+            return NodeVerdict(
+                node_verdict.MODEL, detail=f"it serves {key}, this primary {own_key or own[1]}"
             )
         return NodeVerdict()
 
@@ -129,27 +136,46 @@ class NodeSelfTest:
             return NodeVerdict(waiting=node_verdict.LOADING, detail="its model does not answer yet")
         return NodeVerdict()
 
-    def generation(self, node: ForwardNode, floor: float | None, model: str = ANY_MODEL) -> float:
+    @staticmethod
+    def busy(report: NodeReport) -> bool:
+        """Whether a node runs or queues requests."""
+        return bool((report.running or 0) + (report.queued or 0))
+
+    def generation(
+        self,
+        node: ForwardNode,
+        floor: float | None,
+        model: str = ANY_MODEL,
+        limit: float | None = None,
+    ) -> float:
         """Run the short generation, again while it is below the floor, and return the best speed.
 
         Args:
             node: The node, or the primary's own engine.
             floor: Tokens per second that are enough; None for one run.
             model: The model's name, for an engine that is asked directly.
+            limit: Seconds for all runs together; `GENERATION_S` unless named.
 
         Raises:
+            TimeoutError: It took too long, or it says that it has too much to do.
             NodeFailedError: The node is gone, refuses this primary, or a job took it.
             ClusterTlsError: This primary has no usable certificate.
             ValueError: It ran and gave no whole answer; the text says what came.
         """
-        best = 0.0
+        best, until = 0.0, time.monotonic() + (GENERATION_S if limit is None else limit)
         for _ in range(TRIES):
-            best = max(best, asyncio.run(self._generate(node, model)))
+            try:
+                left = max(0.0, until - time.monotonic())
+                best = max(best, asyncio.run(self._generate(node, model, left)))
+            except TimeoutError:
+                if node.local and best:
+                    break  # the primary's own reading: what it had time for is good enough
+                raise
             if floor is None or best >= floor:
                 break
         return best
 
-    async def _generate(self, node: ForwardNode, model: str) -> float:
+    async def _generate(self, node: ForwardNode, model: str, limit: float) -> float:
         body = {
             "model": model,
             "messages": [{"role": "user", "content": PROMPT}],
@@ -160,22 +186,24 @@ class NodeSelfTest:
         }
         request = ForwardRequest.build(PATH, (), json.dumps(body).encode(), None, None)
         context = None if node.local else ClusterTls.primary_client_context(self._folder)
-        link = NodeLink(node, context, GENERATION_S)
+        link = NodeLink(node, context, limit)
         try:
-            async with asyncio.timeout(GENERATION_S):
+            async with asyncio.timeout(limit):
                 await link.open(CONNECT_S)
                 await link.send(request)
                 status, _ = await link.head()
                 if status == HTTP_UNAVAILABLE:
                     raise NodeFailedError(UNREACHABLE)
+                if status in HTTP_BUSY:
+                    raise TimeoutError(f"it answered a short request with the status {status}")
                 if status != HTTP_OK:
                     raise ValueError(f"it answered a short request with the status {status}")
                 return await self._speed(link)
-        except TimeoutError as error:
-            raise ValueError(f"a short answer took more than {GENERATION_S:.0f} s") from error
         except NodeFailedError as error:
             if error.kind in (LOST, REFUSED, UNREACHABLE):
                 raise
+            if error.kind == STALLED:
+                raise TimeoutError from error
             raise ValueError(f"a short request failed: {error.kind}") from error
         finally:
             link.drop()
@@ -223,9 +251,18 @@ class NodeSelfTest:
 
         Args:
             node: The node.
-            before: The report that says that it is free to be tested.
+            before: The report that its version and build were read from.
             own: The speed of the primary's own model, when it is known.
         """
+        # The load first: what a node does beside other requests says nothing about it.
+        now = self.report(node.node_id, node.host, node.port)
+        verdict = self.not_now(now)
+        if now is not None and not verdict.waiting and self.busy(now):
+            verdict = NodeVerdict(waiting=node_verdict.BUSY, detail="others use it")
+        return verdict if verdict.waiting else self._run(node, before, own)
+
+    def _run(self, node: ForwardNode, before: NodeReport, own: float | None) -> NodeVerdict:
+        """Run the generation, and look at the node again before the result counts."""
         floor = None if own is None else own * FLOOR
         speed: float | None = None
         failed = ""
@@ -233,6 +270,9 @@ class NodeSelfTest:
             speed = self.generation(node, floor)
         except (NodeFailedError, ClusterTlsError) as error:
             return NodeVerdict(waiting=node_verdict.UNREACHABLE, detail=str(error))
+        except TimeoutError as error:
+            late = str(error) or "a short answer took too long"
+            return NodeVerdict(waiting=node_verdict.BUSY, detail=late)
         except ValueError as error:
             failed = str(error)
         # Asked again: what ran meanwhile, or started anew, makes the result another one's.
@@ -241,14 +281,17 @@ class NodeSelfTest:
             return self.not_now(after)
         if (after.version, after.build) != (before.version, before.build):
             return NodeVerdict(waiting=node_verdict.CHANGED, detail="its model was changed")
-        if failed:
-            return NodeVerdict(node_verdict.GENERATION, detail=failed)
-        busy = any((each.running or 0) + (each.queued or 0) for each in (before, after))
-        return self._judged(speed, own, busy=busy)
+        return self._judged(speed, own, busy=self.busy(after), failed=failed)
 
     @staticmethod
-    def _judged(speed: float | None, own: float | None, *, busy: bool) -> NodeVerdict:
-        """Compare the speed with the floor. A slow answer beside others' says nothing."""
+    def _judged(
+        speed: float | None, own: float | None, *, busy: bool, failed: str = ""
+    ) -> NodeVerdict:
+        """Compare the speed with the floor. A bad answer beside others' says nothing."""
+        if failed:
+            if busy:
+                return NodeVerdict(waiting=node_verdict.BUSY, detail=f"{failed}; others use it")
+            return NodeVerdict(node_verdict.GENERATION, detail=failed)
         if speed is None or own is None or speed >= own * FLOOR:
             return NodeVerdict(speed=speed)
         slow = f"{speed:.1f} tokens per second, this primary {own:.1f}"

@@ -15,19 +15,19 @@ import pytest
 
 from dreamference import __version__
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
-from dreamference.night_shift.night_shift_host import NightShiftHost
 from dreamference.node import node_pool_check, node_self_test, node_verdict
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.group_endpoint.door_nodes import read_door_nodes
+from dreamference.node.node_adapter_sync import NodeAdapterSync
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_model_sync import NodeModelSync
+from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_check import NodePoolCheck
 from dreamference.node.node_pool_timer import MODEL_UNIT, SERVICE_UNIT, TIMER_UNIT, NodePoolTimer
-from dreamference.node.node_remote import NodeRemote
 from dreamference.node.node_self_test import SAME_MODEL, NodeSelfTest
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server import model_gate
@@ -93,6 +93,7 @@ class Cluster:
     def __init__(self, tmp_path, made, monkeypatch):
         self.tmp_path, self.nodes = tmp_path, made
         self.machines, self.off, self.infos, self.looked = {}, set(), {}, []
+        self.used = ""
         self.front = self.machine(PRIMARY, ClusterTls.directory(), "m")
         for node_id in (NODE, OTHER):
             assert NodeCertificate.ensure(made[node_id].record) == ""
@@ -140,10 +141,13 @@ class Cluster:
         }
 
     def run(self, _, record, request, capture=True, input_text=None, timeout=None, **__):
-        assert request == "info" and timeout, "a node that hangs would hold up all the others"
+        assert timeout, "a node that hangs would hold up all the others"
         node = record["node"]
         if node in self.off:
             return subprocess.CompletedProcess([], 255, "", "no route to host")
+        if request == "first-model":
+            return subprocess.CompletedProcess([], 0, json.dumps({"in_use": self.used}), "")
+        assert request == "info"
         info = {"node": node, "version": __version__, "runner": None, **self.infos.get(node, {})}
         return subprocess.CompletedProcess([], 0, json.dumps(info), "")
 
@@ -201,32 +205,27 @@ def test_a_new_node_gets_the_model_and_is_ready_only_after_its_self_test(
 
     started = []
 
-    def set_model(cls, name, key):
+    def first_model(key):
         assert (there / NodeModelSync.folder_name(repos[0])).is_dir(), "started without its files"
-        started.append((name, key))
+        started.append(key)
         cluster.node(NODE, "a").engine.free.clear()
-        return 0
+        return subprocess.CompletedProcess([], 0, "", "")
 
     monkeypatch.setattr(NodePairing, "ssh_command", classmethod(ssh_command))
-    monkeypatch.setattr(NodeRemote, "set_model", classmethod(set_model))
-    run = cluster.run
-    monkeypatch.setattr(
-        NodePairing,
-        "run",
-        classmethod(
-            lambda cls, record, request, **more: (
-                run(cls, record, request, **more)
-                if request == "info"
-                else subprocess.CompletedProcess([], 2, "", "refused")
-            )
-        ),
-    )
+
+    def run(cls, record, request, **more):
+        if request in ("info", "first-model"):
+            return cluster.run(cls, record, request, **more)
+        if request.startswith("first-model "):
+            return first_model(request.split()[1])
+        return subprocess.CompletedProcess([], 2, "", "refused")
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
     monkeypatch.setattr(
         NodePairing,
         "model_probe_addresses",
         classmethod(lambda cls, ids: {each: ["127.0.0.1:1"] for each in ids}),
     )
-    monkeypatch.setattr(NightShiftHost, "served_model", classmethod(served_model))
 
     cluster.pair(NODE)
     NodePoolCheck.paired(NODE)
@@ -239,7 +238,7 @@ def test_a_new_node_gets_the_model_and_is_ready_only_after_its_self_test(
     assert cluster.answered() == "m"
 
     assert NodePoolCheck.run(send_model=NODE) == 0
-    assert started == [(NODE, SYNC_KEY)]
+    assert started == [SYNC_KEY]
     monkeypatch.setattr(NodePairing, "model_probe_addresses", classmethod(cluster.browse))
     node = cluster.machines[NODE]
     assert DoorNodeList.read()["new"] == []
@@ -253,13 +252,6 @@ def test_a_new_node_gets_the_model_and_is_ready_only_after_its_self_test(
     assert (row()["tested"], row()["problem"], row()["waiting"]) == (True, "", "")
     assert row()["speed"] > 0 and node.engine.tests
     cluster.front.until(lambda: cluster.answered() == "a")
-
-
-REAL_SERVED_MODEL = NightShiftHost.served_model.__func__
-
-
-def served_model(cls, host, timeout=3.0):
-    return None if host.endswith(":8000") else REAL_SERVED_MODEL(cls, host, timeout)
 
 
 @pytest.mark.parametrize(
@@ -473,6 +465,7 @@ def test_a_single_box_and_a_node_look_at_nobody(cluster, primary, monkeypatch, c
     assert primary == [], "no timer without nodes"
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: "another"))
     cluster.pair(NODE)
+    NodePoolCheck.expect(NODE)
     NodePoolCheck.paired(NODE)
     NodePoolCheck.follow_nodes()
     assert primary == [] and not DoorNodeList.path().exists()
@@ -480,6 +473,235 @@ def test_a_single_box_and_a_node_look_at_nobody(cluster, primary, monkeypatch, c
     assert NodePoolCheck.run() == 1
     assert "Only a primary" in capsys.readouterr().out
     assert ("disable", "--now", TIMER_UNIT) in primary
+
+
+REAL_RUN = NodePairing.run.__func__
+# The node takes the connection and then says nothing. `ssh -G` only prints options.
+HANGING_SSH = """#!/bin/sh
+case " $* " in *" -G "*) exit 0;; esac
+exec sleep 40
+"""
+
+
+def test_a_node_that_takes_the_connection_and_hangs_holds_up_no_other(
+    cluster, tmp_path, monkeypatch
+):
+    """Over the real pinned SSH call, with an `ssh` that never ends by itself."""
+    cluster.node(NODE, "a")
+    cluster.node(OTHER, "b")
+    cluster.pair(NODE, OTHER)
+    hanging = tmp_path / "hanging-node"
+    hanging.write_text(HANGING_SSH)
+    hanging.chmod(0o755)
+    real_run = subprocess.run
+
+    def with_a_hanging_node(argv, **more):
+        return real_run([str(hanging), *argv[1:]] if argv[0] == "ssh" else argv, **more)
+
+    monkeypatch.setattr(subprocess, "run", with_a_hanging_node)
+    NodePairing.key_path().parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(NodePairing.key_path())],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    public = NodePairing.key_path().with_suffix(".pub").read_text().split()[:2]
+    assert NodePairing.pin_host_keys(NODE, [" ".join(public)])
+    monkeypatch.setattr(
+        NodePairing, "ssh_command", classmethod(lambda cls, record, request: ["ssh", "h", request])
+    )
+
+    def run(cls, record, request, **more):
+        real = record["node"] == NODE
+        return (REAL_RUN if real else cluster.run)(cls, record, request, **more)
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    monkeypatch.setattr(node_pool_check, "INFO_S", 1.0)
+    began = time.monotonic()
+    assert NodePoolCheck.run() == 0
+    assert time.monotonic() - began < 25
+    assert row(OTHER)["tested"]
+    assert (row()["tested"], row()["problem"], row()["waiting"]) == (False, "", "unreachable")
+
+
+def test_the_whole_look_at_one_node_has_an_end(cluster, monkeypatch):
+    """Whatever it is that hangs; and what it finds after its time is not written."""
+    node = cluster.node(NODE, "a")
+    cluster.node(OTHER, "b")
+    cluster.pair(NODE, OTHER)
+    goes_on, held = threading.Event(), NodePoolCheck._held
+
+    def hang(self, record):
+        if record["node"] == NODE:
+            goes_on.wait(40)
+        return held(self, record)
+
+    monkeypatch.setattr(NodePoolCheck, "_held", hang)
+    monkeypatch.setattr(node_pool_check, "NODE_S", 8.0, raising=False)
+    began = time.monotonic()
+    assert NodePoolCheck.run() == 0
+    assert time.monotonic() - began < 30
+    assert row(OTHER)["tested"]
+    assert (row()["tested"], row()["waiting"]) == (False, node_verdict.UNREACHABLE)
+    goes_on.set()
+    node.until(lambda: node.engine.tests)
+    time.sleep(1.5)  # the late test is over: ten pieces, `PACE` apart
+    assert not row()["tested"]
+
+
+def test_a_loaded_node_keeps_its_verdict_and_is_looked_at_again(cluster):
+    """R41: the load is read first. Under load even a wrong answer says nothing."""
+    node = cluster.node(NODE, "a")
+    cluster.pair(NODE)
+    assert NodePoolCheck.run() == 0
+    before = row()
+    cluster.serve(node, MINIMA)
+    node.engine.load, node.engine.status = 1, 500
+    assert NodePoolCheck.run() == 0
+    kept = {name: row()[name] for name in ("tested", "problem", "version", "build", "tested_at")}
+    assert kept == {name: before[name] for name in kept}
+    assert row()["waiting"] == node_verdict.BUSY and node.engine.tests == 1
+    node.engine.load, node.engine.status = 0, 200
+    assert NodePoolCheck.run() == 0, "at the next look, not after ten minutes"
+    assert (row()["tested"], row()["build"], row()["waiting"]) == (True, build(MINIMA), "")
+
+
+@pytest.mark.parametrize("fault", [{"pause": 1.0}, {"status": 429}, {"load_comes": True}])
+def test_a_test_without_a_clear_end_is_no_verdict(cluster, monkeypatch, fault):
+    """It took too long, the node says that it is busy, or others came while it ran."""
+    monkeypatch.setattr(node_self_test, "GENERATION_S", 3.0)
+    node = cluster.node(NODE, "a")
+    if fault.pop("load_comes", False):
+        node.engine.status = 500
+        node.engine.meanwhile = lambda: setattr(node.engine, "load", 1)
+    for name, value in fault.items():
+        setattr(node.engine, name, value)
+    cluster.pair(NODE)
+    assert NodePoolCheck.run() == 0
+    assert (row()["tested"], row()["problem"]) == (False, "")
+    assert row()["waiting"] == node_verdict.BUSY and node.engine.tests
+    node.engine.pause, node.engine.status = PACE, 200
+    node.engine.load, node.engine.meanwhile = 0, None
+    assert NodePoolCheck.run() == 0
+    assert (row()["tested"], row()["waiting"]) == (True, "")
+
+
+def test_a_pass_belongs_to_the_model_the_primary_serves(cluster):
+    """R32: after a change of the primary's model the node is out until it passed for the new one."""
+    node = cluster.node(NODE, "a")
+    cluster.pair(NODE)
+    assert NodePoolCheck.run() == 0
+    cluster.front.until(lambda: cluster.answered() == "a")
+    cluster.serve(cluster.front, FLASH)
+    assert read_door_nodes(cluster.front.folder)[NODE].problem == "model"
+    cluster.front.until(lambda: cluster.answered() == "m")
+    assert NodePoolCheck.run() == 0
+    assert (row()["tested"], row()["problem"]) == (False, node_verdict.MODEL)
+    # Another build of the node's own model: tested again, and in.
+    cluster.serve(cluster.front, MINIMA)
+    tests = node.engine.tests
+    assert NodePoolCheck.run() == 0
+    assert row()["tested"] and node.engine.tests > tests
+    cluster.front.until(lambda: cluster.answered() == "a")
+
+
+def test_a_row_that_does_not_say_what_was_tested_is_tested_again(cluster):
+    node = cluster.node(NODE, "a")
+    cluster.pair(NODE)
+    listed = {"host": "127.0.0.1", "port": node.link, "tested": True}
+    text = json.dumps({"version": 1, "nodes": {NODE: listed}})
+    DoorNodeList.path().write_text(text)
+    assert not read_door_nodes(cluster.front.folder)[NODE].tested
+    assert NodePoolCheck.run() == 0
+    assert node.engine.tests and row()["version"] == __version__
+    assert read_door_nodes(cluster.front.folder)[NODE].tested
+
+
+def test_a_primary_with_a_model_of_its_own_passes_no_node(cluster):
+    """Its model is not in the matrix, so no node can be shown to serve the same one."""
+    node = cluster.node(NODE, "a")
+    cluster.serve(cluster.front, "/models/home-made")
+    cluster.pair(NODE)
+    assert NodePoolCheck.run() == 0
+    assert (row()["tested"], row()["problem"]) == (False, node_verdict.MODEL)
+    assert "/models/home-made" in row()["detail"] and node.engine.tests == 0
+    (cluster.front.folder / "served.json").unlink()
+    assert NodePoolCheck.run() == 0
+    assert not row()["tested"] and row()["waiting"] == node_verdict.LOADING
+
+
+@pytest.fixture
+def new_node(cluster, monkeypatch):
+    """A node that was just paired and gives no report; the requests it gets beside `info`."""
+    asked = []
+
+    def run(cls, record, request, **more):
+        if request in ("info", "first-model"):
+            return cluster.run(cls, record, request, **more)
+        asked.append(request)
+        return subprocess.CompletedProcess([], 75, "", "")
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    monkeypatch.setattr(
+        NodePairing,
+        "model_probe_addresses",
+        classmethod(lambda cls, ids: {each: ["127.0.0.1:1"] for each in ids}),
+    )
+    cluster.pair(NODE)
+    NodePoolCheck.paired(NODE)
+    return asked
+
+
+COPIED = "ragon-cluster-node-model@"
+
+
+def test_a_silent_models_endpoint_is_not_an_empty_node(cluster, primary, new_node):  # noqa: F811
+    cluster.used = "a server runs on its model port"
+    assert NodePoolCheck.run() == 0
+    assert not any(COPIED in str(call) for call in primary)
+    assert cluster.used in row()["detail"] and row()["waiting"] == node_verdict.LOADING
+    cluster.used = ""
+    assert NodePoolCheck.run() == 0
+    assert any(COPIED in str(call) for call in primary)
+
+
+def test_the_first_copy_leaves_what_the_node_has_by_then(cluster, new_node, monkeypatch):
+    synced = []
+    monkeypatch.setattr(
+        NodeModelSync, "sync", classmethod(lambda cls, name, key, **_: synced.append(key) or 0)
+    )
+    monkeypatch.setattr(
+        NodeAdapterSync,
+        "send_to",
+        classmethod(lambda cls, *_, **how: synced.append(how) or (0, [])),
+    )
+    assert NodePoolCheck.run() == 0
+    # Something was started while the copy waited for its turn: nothing is copied.
+    cluster.used = "a server runs on its model port"
+    assert NodePoolCheck.run(send_model=NODE) == 0
+    assert synced == [] and new_node == []
+    # And while it ran: the node says so when it is asked to start the model.
+    cluster.used = ""
+    assert NodePoolCheck.run(send_model=NODE) == 0
+    assert synced == [SYNC_KEY, {"keep": True}], "an adapter of the same name stays"
+    assert new_node == [f"first-model {SYNC_KEY}"], "never `set-model`, which stops the server"
+    assert row()["waiting"] == node_verdict.LOADING and "in use" in row()["detail"]
+
+
+def test_a_primary_whose_last_node_is_gone_removes_its_timer(cluster, primary):  # noqa: F811
+    cluster.node(NODE, "a")
+    cluster.pair(NODE)
+    NodePoolCheck.follow_nodes()
+    unit = NodeMonitorService.unit_dir() / TIMER_UNIT
+    assert NodePoolCheck.run() == 0
+    assert unit.is_file() and ("disable", "--now", TIMER_UNIT) not in primary
+    NodePairing.record_path(NODE).unlink()
+    assert NodePoolCheck.run() == 0
+    assert not unit.exists() and ("disable", "--now", TIMER_UNIT) in primary
+    assert DoorNodeList.rows() == {}
+    cluster.pair(NODE)
+    NodePoolCheck.paired(NODE)
+    assert unit.is_file(), "the next pairing starts it again"
 
 
 def test_the_builds_of_one_model_are_entries_of_the_matrix():

@@ -13,7 +13,7 @@ import time
 import pytest
 
 from dreamference.node.group_endpoint import front_door, node_state, own_model
-from dreamference.node.group_endpoint.door_nodes import NODES_FILE
+from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.door_request import DoorRequest
 from dreamference.node.group_endpoint.forward_client import ForwardClient
 from dreamference.node.group_endpoint.forward_node import ForwardNode
@@ -128,7 +128,10 @@ class Cluster:
             node.server.close()
 
     def write(self, *listed, tested=True):
-        rows = {n.node_id: {"host": "127.0.0.1", "port": n.port, "tested": tested} for n in listed}
+        served = {"version": "1", "build": "b"}
+        (self.folder / SERVED_FILE).write_text(json.dumps(served), encoding="utf-8")
+        passed = {"tested": tested, **served, "primary": "b"}
+        rows = {n.node_id: {"host": "127.0.0.1", "port": n.port, **passed} for n in listed}
         text = json.dumps({"version": 1, "nodes": rows})
         (self.folder / NODES_FILE).write_text(text, encoding="utf-8")
 

@@ -16,7 +16,7 @@ import time
 import pytest
 
 from dreamference.node.cluster_tls import ClusterTls
-from dreamference.node.group_endpoint.door_nodes import NODES_FILE
+from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.session_key import session_key
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.vllm_server import model_gate
@@ -48,6 +48,11 @@ def sse(model):
     return [f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events]
 
 
+SERVED = {"version": "1", "build": "b"}
+# What a row says of a node that passed its self-test with this primary.
+PASSED = {**SERVED, "primary": SERVED["build"]}
+
+
 class Engine:
     """An engine: it lists its model, tells its load, and answers model requests."""
 
@@ -55,6 +60,7 @@ class Engine:
         self.model, self.cap = model, cap
         self.heads, self.bodies = [], []
         self.running = self.left = 0
+        self.load = 0  # requests of others that it runs
         self.free = threading.Event()
         self.free.set()
         engine = self
@@ -81,7 +87,7 @@ class Engine:
                 if self.path == "/v1/models":
                     self.reply(200, json.dumps({"data": [row]}).encode())
                 elif self.path == "/metrics":
-                    text = f"sglang:num_running_reqs 0\nragon:batch {engine.cap}\n"
+                    text = f"sglang:num_running_reqs {engine.load}\nragon:batch {engine.cap}\n"
                     self.reply(200, text.encode(), "text/plain")
                 else:
                     self.reply(404, b"{}")
@@ -161,6 +167,7 @@ class Machine(Rig):
             patched.setattr(model_gate.subprocess, "run", lambda *_, **__: None)
             assert ModelGate.start(8000, "image") is False  # no container here: files only
         (folder / "node.json").write_text(json.dumps({"node_id": node_id}))
+        (folder / SERVED_FILE).write_text(json.dumps(SERVED))
         self.start()
 
     def start(self):
@@ -224,7 +231,7 @@ def machines(nodes, tmp_path):  # noqa: F811 - the fixture above
 
 def listed(front, *others):
     rows = {
-        node_id: {"host": "127.0.0.1", "port": node.link, "tested": True}
+        node_id: {"host": "127.0.0.1", "port": node.link, "tested": True, **PASSED}
         for node_id, node in zip((NODE, OTHER), others, strict=False)
     }
     text = json.dumps({"version": 1, "nodes": rows})

@@ -326,6 +326,30 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     assert (node.folder / "node.pem").read_text() == held
 
 
+def test_a_pairing_that_stops_at_its_success_message_leaves_the_node_marked_as_new(
+    nodes, primary, pairing_key, monkeypatch
+):
+    """Cut off there, the next look still gives the node its first model."""
+
+    def stop(*_, **__):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(NodePairing, "_certify", stop)
+    with pytest.raises(KeyboardInterrupt):
+        NodePairing.pair_over_session(Session(answer(out=f"{NODE}\nspark-1\n")))
+    assert NodePairing.record_path(NODE).is_file()
+    assert DoorNodeList.read()["new"] == [NODE]
+
+    found = {"node": OTHER, "name": "spark-2", "address": "spark-2.local"}
+    monkeypatch.setattr(NodePairing, "discover", classmethod(lambda cls, name: found))
+    monkeypatch.setattr(NodePairing, "ssh_config", classmethod(lambda cls, _: ("owner", Path())))
+    monkeypatch.setattr(NodePairing, "authorize_on_node", classmethod(lambda cls, *_: True))
+    with pytest.raises(KeyboardInterrupt):
+        NodePairing.add("spark-2")
+    assert NodePairing.record_path(OTHER).is_file()
+    assert DoorNodeList.read()["new"] == [NODE, OTHER]
+
+
 def test_pairing_without_the_root_helper_still_pairs_and_says_what_is_missing(
     nodes, authority, pairing_key, capsys
 ):

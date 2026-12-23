@@ -137,7 +137,7 @@
     "model-have",
     "model-receive",
     "adapter-receive",
-    "set-model"
+    "first-model"
    ],
    "node.disable": "local",
    "node.drain": "no-cli",
@@ -824,12 +824,26 @@
    ]
   },
   {
+   "verb": "first-model",
+   "class": "action",
+   "scope": "operate",
+   "cli": [
+    "node check"
+   ],
+   "actions": [
+    "main-model.set"
+   ],
+   "note": "Asks whether the node is free, or starts its first model there; never stops a server.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
    "verb": "set-model",
    "class": "action",
    "scope": "operate",
    "cli": [
-    "node set NAME --model",
-    "node check"
+    "node set NAME --model"
    ],
    "actions": [
     "main-model.set"
@@ -968,6 +982,8 @@
    "dreamference/node/node_model_sync.py::NodeModelSync._native_sync": 2,
    "dreamference/node/node_pairing.py::NodePairing.run": 2,
    "dreamference/node/node_pool_check.py::NodePoolCheck._info": 1,
+   "dreamference/node/node_pool_check.py::NodePoolCheck._in_use": 1,
+   "dreamference/node/node_pool_check.py::NodePoolCheck.send_model": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._plug": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._answers": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._step_pair": 1,

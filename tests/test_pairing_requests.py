@@ -771,6 +771,7 @@ def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
     reachable, signed, installed, renewals = [False, True], [], [], []
 
     def sign(node_id, request):
+        assert DoorNodeList.read()["new"] == [node_id], "marked before anything can stop it"
         signed.append((node_id, request, NodePairing.record_path(node_id).is_file()))
         return {"certificate": "a certificate", "trust": "a trust"}
 

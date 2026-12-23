@@ -7,6 +7,7 @@ The model gate reads the list (`group_endpoint/door_nodes.py`) and sends request
      "problem", "detail",           why the node is held out: a word of `node_self_test.py`, a sentence
      "waiting",                     why its self-test could not run yet; no verdict
      "version", "build", "speed",   what the last self-test found; the speed in tokens per second
+     "primary",                     the build this primary served then; a pass counts for no other
      "tested_at"}                   when that was, in seconds since 1970
 
 Beside `nodes`, `new` names the nodes that were just paired and may still get the model, and
@@ -121,7 +122,7 @@ class DoorNodeList:
             node_id: The node.
             problem: The word for what is wrong; empty when it passed.
             detail: The same as a sentence.
-            **found: `version`, `build` and `speed`.
+            **found: `version`, `build`, `primary` and `speed`.
         """
         cls.note(
             node_id,

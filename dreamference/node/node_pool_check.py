@@ -10,14 +10,21 @@ paired before this release gets its list without a new pairing. For each node it
 - runs the self-test when it has not passed one with this version and build. A node that failed is
   tried again after `AGAIN_S`; a node that is held by a job is left alone.
 
-A node that was just paired and serves nothing gets the primary's model first. A node that was
-paired before, or that serves something, is never changed from here.
+Each node is looked at in a thread of its own and for `NODE_S` at most, so one that hangs holds up
+no other.
+
+A node that was just paired and is free gets the primary's model first; the node says itself
+whether it is (`node_first_model.py`). A node that was paired before, or that has a server or a
+model of its own, is never changed from here. A primary whose last node is gone removes the timer.
 """
 
 import json
 import sys
+import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
@@ -29,14 +36,20 @@ from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_first_model import IN_USE, LEFT_ALONE
 from dreamference.node.node_pairing import INFO_OPERATION, NODE_ID, NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
-from dreamference.node.node_self_test import NodeSelfTest
+from dreamference.node.node_self_test import GENERATION_S, REPORT_S, NodeSelfTest
+from dreamference.node.node_serve import FIRST_MODEL_OPERATION
 from dreamference.node.node_verdict import NodeVerdict
 
 # How long a node that failed its self-test rests before the next one, if nothing changed there.
 AGAIN_S: Final[float] = 600.0
 INFO_S: Final[float] = 30.0
+# The primary's own engine is measured while the nodes wait for the result.
+OWN_S: Final[float] = 30.0
+# The whole look at one node: more than its steps together may take, each of which has its own limit.
+NODE_S: Final[float] = 2 * INFO_S + OWN_S + GENERATION_S + 6 * REPORT_S
 # A node that is away must not hold up the look at the others; the next look comes in a minute.
 LOOKUP_S: Final[float] = 0.0
 LOOPBACK: Final[str] = "127.0.0.1"
@@ -52,6 +65,9 @@ class NodePoolCheck:
         """Read what this primary serves."""
         self._test = NodeSelfTest()
         self._own = self.own_model()
+        self._measuring = threading.Lock()
+        self._speed: list[float | None] = []  # this look's one reading of the primary
+        self._late: set[str] = set()
 
     @staticmethod
     def own_model() -> tuple[str, str]:
@@ -62,6 +78,16 @@ class NodePoolCheck:
         path = DoorNodeList.path().with_name(SERVED_FILE)
         served = ModelGateService.read_json(str(path)) or {}
         return str(served.get("version") or __version__), str(served.get("build") or "")
+
+    @classmethod
+    def expect(cls, node_id: str) -> None:
+        """Mark a node as new right before its pairing is saved, so a cut-off one is finished.
+
+        `paired` marks it again and says so when it cannot.
+        """
+        with suppress(OSError, ValueError):
+            if NodeCertificate.is_primary():
+                DoorNodeList.welcome(node_id)
 
     @classmethod
     def paired(cls, node_id: str) -> None:
@@ -113,11 +139,18 @@ class NodePoolCheck:
                     sys.stdout.write("The nodes are being looked at already.\n")
                     return 0
                 cls().look()
+            cls._end_without_nodes()
             sys.stdout.write("\n".join(cls.lines()) + "\n")
         except (OSError, ValueError) as error:
             sys.stderr.write(f"❌ {error}\n")
             return 1
         return 0
+
+    @staticmethod
+    def _end_without_nodes() -> None:
+        """Remove the timer when the last node is gone; the next pairing starts it again."""
+        if not NodePairing.paired() and NodePoolTimer.remove() and NodePairing.paired():
+            NodePoolTimer.install()  # a node was paired in between
 
     @staticmethod
     def lines() -> list[str]:
@@ -143,24 +176,92 @@ class NodePoolCheck:
         DoorNodeList.keep()
         records = {str(record["node"]): record for record in NodePairing.paired()}
         rows = DoorNodeList.rows()
-        reports = {
-            node: self._test.report(node, row["host"], row["port"]) for node, row in rows.items()
-        }
+        reports: dict[str, NodeReport | None] = self._each(
+            {
+                node: partial(self._test.report, node, row["host"], row["port"])
+                for node, row in rows.items()
+            },
+            2 * REPORT_S,
+        )
         silent = [node for node in records if reports.get(node) is None]
-        for node, place in self._places(silent).items():
-            for host, port in place:
-                reports[node] = self._test.report(node, host, port)
-                if reports[node] is not None:
-                    break
-            else:
-                if node in rows or not place:
-                    continue  # it may be off: what is listed stays
-                host, port = place[0]
-            DoorNodeList.place(node, host, port)
-        rows = DoorNodeList.rows()
-        for node, record in records.items():
-            if node in rows:
-                self._judge(record, rows[node], reports.get(node))
+        places = self._places(silent)
+        self._each(
+            {
+                node: partial(self._look_at, record, reports.get(node), places.get(node, []))
+                for node, record in records.items()
+            },
+            NODE_S,
+            self._overdue,
+        )
+
+    @staticmethod
+    def _each[T](
+        work: dict[str, Callable[[], T]],
+        limit: float,
+        overdue: Callable[[str], None] = lambda _: None,
+    ) -> dict[str, T]:
+        """Do the work for all nodes at once and return what ended in time.
+
+        Args:
+            work: What to do for each node.
+            limit: Seconds for all of it.
+            overdue: Called for each node whose work did not end; it is left behind.
+
+        Raises:
+            OSError: The list could not be written; the work for the other nodes is done.
+            ValueError: As before.
+        """
+        done: dict[str, T] = {}
+        failed: list[Exception] = []
+
+        def do(node: str) -> None:
+            try:
+                done[node] = work[node]()
+            except Exception as error:  # noqa: BLE001 - told below, when the other nodes are done
+                failed.append(error)
+
+        threads = {node: threading.Thread(target=do, args=(node,), daemon=True) for node in work}
+        for thread in threads.values():
+            thread.start()
+        until = time.monotonic() + limit
+        for node, thread in threads.items():
+            thread.join(max(0.0, until - time.monotonic()))
+            if thread.is_alive():
+                overdue(node)
+        if failed:
+            raise failed[0]
+        return dict(done)
+
+    def _overdue(self, node: str) -> None:
+        """Note a node whose look did not end. What it finds later is not written any more."""
+        self._late.add(node)
+        row = DoorNodeList.rows().get(node)
+        if row is not None:
+            late = f"the look at it took more than {NODE_S:.0f} s"
+            self._note(node, row, NodeVerdict(waiting=node_verdict.UNREACHABLE, detail=late))
+
+    def _look_at(
+        self, record: dict[str, Any], report: NodeReport | None, places: list[Place]
+    ) -> None:
+        """Find one node if it is silent, and judge it.
+
+        Args:
+            record: Its pairing.
+            report: What it said at the listed address.
+            places: Where else it may be.
+        """
+        node = str(record["node"])
+        for host, port in places:
+            report = self._test.report(node, host, port)
+            if report is not None:
+                DoorNodeList.place(node, host, port)
+                break
+        else:
+            if places and node not in DoorNodeList.rows():  # else it may be off: its row stays
+                DoorNodeList.place(node, *places[0])
+        row = DoorNodeList.rows().get(node)
+        if row is not None:
+            self._judge(record, row, report)
 
     def _places(self, nodes: list[str]) -> dict[str, list[Place]]:
         """Find where nodes may be now, with one look at the network for all of them."""
@@ -187,23 +288,28 @@ class NodePoolCheck:
             return
         if new:
             DoorNodeList.settled(node)
-        found = {"version": report.version, "build": report.build}
+        found = {"version": report.version, "build": report.build, "primary": self._own[1]}
         same = all(row.get(name) == value for name, value in found.items())
         verdict = self._test.mismatch(report.version, report.build, self._own)
-        if verdict.problem:
-            if (row["tested"], row.get("problem"), same) != (False, verdict.problem, True):
-                DoorNodeList.judged(node, verdict.problem, verdict.detail, speed=None, **found)
+        if verdict.problem and same and row.get("problem") == verdict.problem:
+            return  # as it is listed
+        if verdict == NodeVerdict():
+            if same and row["tested"]:
+                if row.get("waiting"):
+                    DoorNodeList.note(node, waiting="", detail="")
+                return
+            tried = row.get("tested_at", 0) if same and row.get("problem") else 0
+            if 0 <= time.time() - tried < AGAIN_S:
+                return
+            verdict = self._try(record, row, report)
+        self._write(node, row, verdict, found)
+
+    def _write(self, node: str, row: Row, verdict: NodeVerdict, found: dict[str, Any]) -> None:
+        """Write what came out, unless the look at the node was given up before."""
+        if node in self._late:
             return
-        if same and row["tested"]:
-            if row.get("waiting"):
-                DoorNodeList.note(node, waiting="", detail="")
-            return
-        tried = row.get("tested_at", 0) if same and row.get("problem") else 0
-        if 0 <= time.time() - tried < AGAIN_S:
-            return
-        verdict = self._try(record, row, report)
         if verdict.waiting:
-            self._wait(node, row, verdict)
+            self._note(node, row, verdict)
         else:
             DoorNodeList.judged(node, verdict.problem, verdict.detail, speed=verdict.speed, **found)
 
@@ -216,7 +322,7 @@ class NodePoolCheck:
         return self._held(record) or self._test.test(node, report, self._own_speed())
 
     @staticmethod
-    def _wait(node: str, row: Row, verdict: NodeVerdict) -> None:
+    def _note(node: str, row: Row, verdict: NodeVerdict) -> None:
         """Note why a node could not be tested. The reason of a failed test stays beside it."""
         fields = {"waiting": verdict.waiting}
         if not row.get("problem"):
@@ -247,47 +353,68 @@ class NodePoolCheck:
 
     def _silent(self, record: dict[str, Any], row: Row, *, new: bool) -> None:
         """A node that never passed gives no report: give a new one the model, or say why."""
-        from dreamference.night_shift.night_shift_host import NightShiftHost
-        from dreamference.node.node_remote import NodeRemote
-
         node = str(record["node"])
         verdict = NodeSelfTest.not_now(None)
         info = self._info(record) if new else None
         if info is not None and info.get("version") != self._own[0]:
             verdict = self._test.mismatch(info.get("version"), None, self._own)
-            DoorNodeList.judged(node, verdict.problem, verdict.detail)
+            self._write(node, row, verdict, {})
             return
         if info is not None and info.get("runner"):
             verdict = NodeVerdict(waiting=node_verdict.HELD, detail=f"{info['runner']} holds it")
         elif info is not None:
-            port = info.get("model_port") or DEFAULT_MODEL_PORT
-            host = f"http://{NodeRemote.url_host(row['host'])}:{port}"
             key = NodeSelfTest.shipped(self._own[1])
-            rested = not 0 <= time.time() - row.get("sent_at", 0) < AGAIN_S
-            if NightShiftHost.served_model(host) is None and key and rested:
-                verdict = NodeVerdict(
-                    waiting=node_verdict.LOADING, detail=f"it gets {key} from this primary"
-                )
-                NodePoolTimer.send_model(node)
-            elif not rested:
+            if 0 <= time.time() - row.get("sent_at", 0) < AGAIN_S:
                 return
-        self._wait(node, row, verdict)
+            if key:
+                used = self._in_use(record)
+                detail = f"it gets no model from here: {used}" if used else f"it gets {key}"
+                verdict = NodeVerdict(waiting=node_verdict.LOADING, detail=detail)
+                if not used and node not in self._late:
+                    NodePoolTimer.send_model(node)
+        self._write(node, row, verdict, {})
+
+    @staticmethod
+    def _in_use(record: dict[str, Any]) -> str:
+        """Ask a node what uses it; empty only when it says that nothing does.
+
+        A models endpoint that does not answer says nothing: a server may be loading, or slow.
+        """
+        answer = NodePairing.run(record, FIRST_MODEL_OPERATION, timeout=INFO_S)
+        with suppress(ValueError, TypeError, KeyError):
+            if answer.returncode == 0:
+                return str(json.loads(answer.stdout)[IN_USE])
+        return "it does not say whether something is served there"
 
     def send_model(self, node_id: str) -> int:
-        """Copy the primary's model to a node over the network and start it there (R40)."""
+        """Copy the primary's model to a free node over the network and start it there (R40).
+
+        The node looks at itself again right before the start, since the copy takes minutes. One
+        that is in use by then is left as it is, which is no failure.
+        """
         from dreamference.node.node_adapter_sync import NodeAdapterSync
         from dreamference.node.node_model_sync import NodeModelSync
-        from dreamference.node.node_remote import NodeRemote
 
         key = NodeSelfTest.shipped(self._own[1])
         if not NODE_ID.fullmatch(node_id) or not NodePairing.record_path(node_id).is_file():
             raise ValueError(f"{node_id} is not the id of a paired node")
         if key is None:
             raise ValueError("this primary serves no model that Ragon ships")
-        code, lines = NodeAdapterSync.after(NodeModelSync.sync(node_id, key), node_id, key, None)
+        record = NodePairing.find(node_id)
+        if record is None:
+            raise ValueError(f"{node_id} is not the id of a paired node")
+        if used := self._in_use(record):
+            return self._left(node_id, used)
+        code, lines = NodeAdapterSync.after(
+            NodeModelSync.sync(node_id, key), node_id, key, None, keep=True
+        )
         sys.stdout.writelines(f"{line}\n" for line in lines)
-        code = code or NodeRemote.set_model(node_id, key)
+        if code == 0:
+            request = f"{FIRST_MODEL_OPERATION} {key}"
+            code = NodePairing.run(record, request, capture=False).returncode
         DoorNodeList.note(node_id, sent_at=int(time.time()))
+        if code == LEFT_ALONE:
+            return self._left(node_id, "it is in use by now")
         if code:
             DoorNodeList.note(
                 node_id,
@@ -298,8 +425,22 @@ class NodePoolCheck:
             DoorNodeList.settled(node_id)
         return code
 
+    @staticmethod
+    def _left(node_id: str, why: str) -> int:
+        detail = f"it gets no model from here: {why}"
+        sys.stdout.write(f"{node_id}: {detail}\n")
+        DoorNodeList.note(node_id, waiting=node_verdict.LOADING, detail=detail)
+        return 0
+
     def _own_speed(self) -> float | None:
-        """Return the speed of the primary's own model, measured once for each version and build."""
+        """Return the speed of the primary's own model; one reading serves all nodes of a look."""
+        with self._measuring:
+            if not self._speed:
+                self._speed.append(self._read_own_speed())
+            return self._speed[0]
+
+    def _read_own_speed(self) -> float | None:
+        """Return the speed that is kept for this version and build, or measure it."""
         kept = DoorNodeList.read()["primary"]
         if (kept.get("version"), kept.get("build")) == self._own:
             return float(kept["speed"])
@@ -333,6 +474,6 @@ class NodePoolCheck:
         )
         try:
             # The best of all tries: a slow first answer must not lower the floor.
-            return NodeSelfTest().generation(engine, float("inf"), served[0])
-        except (NodeFailedError, ValueError):
+            return NodeSelfTest().generation(engine, float("inf"), served[0], OWN_S)
+        except (NodeFailedError, TimeoutError, ValueError):
             return None

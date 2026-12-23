@@ -846,7 +846,7 @@ class NodePairing:
         if not cls.authorize_on_node(record, public_key, identity):
             print("❌ The node did not authorise the key.")
             return False
-        cls._prepare_certificate()
+        cls._prepare_certificate(record)
         cls._save(record)
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
@@ -877,11 +877,16 @@ class NodePairing:
         return True
 
     @staticmethod
-    def _prepare_certificate() -> None:
-        """Starts the daily renewal before the pairing is saved, so a cut-off one is finished."""
+    def _prepare_certificate(record: dict[str, Any]) -> None:
+        """Starts the daily renewal before the pairing is saved, so a cut-off one is finished.
+
+        For the same reason the node is marked as new here (FRONTDOOR R40).
+        """
         from dreamference.node.node_certificate import NodeCertificate
+        from dreamference.node.node_pool_check import NodePoolCheck
 
         NodeCertificate.prepare()
+        NodePoolCheck.expect(str(record["node"]))
 
     @staticmethod
     def _certify(record: dict[str, Any]) -> None:
@@ -1240,7 +1245,7 @@ class NodePairing:
             keys = sorted(cls._pinned_host_keys(probe, record["node"]))
             if not cls._append_host_keys(cls.known_hosts(), record["node"], keys):
                 return False
-            cls._prepare_certificate()
+            cls._prepare_certificate(record)
             cls._save(record)
             complete = True
         finally:
@@ -1255,7 +1260,7 @@ class NodePairing:
     @classmethod
     def _confirm_pairing(cls, record: dict[str, Any], host: str) -> bool:
         # Older pairings resolve by discovery. Check the original address just this once.
-        cls._prepare_certificate()
+        cls._prepare_certificate(record)
         cls._save(record)
         check = cls.run(dict(record, address=host, address_fixed=True), INFO_OPERATION)
         if cls._matches_info(check, record["node"]):
@@ -1560,7 +1565,7 @@ class NodePairing:
                 from dreamference.node.node_model_probe import PairedModelTrust
 
                 trust = PairedModelTrust.current(record)
-                info = trust.info(argv) if trust is not None else None
+                info = trust.info(argv, timeout) if trust is not None else None
                 if info is not None:
                     return info
             return subprocess.run(
