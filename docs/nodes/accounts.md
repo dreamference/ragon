@@ -251,8 +251,9 @@ What to know:
   removed after it has to be removed again.
 - **A machine that follows another primary, or has nodes of its own,** gets only the accounts, the
   settings and the folders.
-- **Users with their own Linux account** (`node user home`): their folders are not in the backup,
-  and its result says so. Copy their homes yourself.
+- **Users with their own Linux account** (`node user home`): nothing in their home is in
+  the backup, their sessions and Ask results included. The backup's result says so with their number.
+  Copy those homes yourself.
 - **Space:** each backup has its own copy of the users' folders, compressed, in a `.folders` file beside
   the `.bak` file. Both are needed for a restore. Ragon does not delete old backups.
 

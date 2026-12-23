@@ -335,7 +335,14 @@ def test_a_staged_next_key_stays_when_the_current_one_is_lost(first):
     assert set(found.keys) == set(keys.keys) and found.current_kid == keys.current_kid
 
 
-@pytest.mark.parametrize("step", ["_sign_primary", "renew_all"])
+STEPS = [
+    (NodeCertificate, "_sign_primary"),
+    (NodeCertificate, "renew_all"),
+    (AdminBackups, "_note_restored_authority"),
+]
+
+
+@pytest.mark.parametrize("step", STEPS, ids=[name for _, name in STEPS])
 def test_a_restore_that_stopped_after_the_import_is_finished_by_a_retry(
     first,
     second,
@@ -352,7 +359,7 @@ def test_a_restore_that_stopped_after_the_import_is_finished_by_a_retry(
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
-        patch.setattr(NodeCertificate, step, stopped)
+        patch.setattr(*step, stopped)
         with pytest.raises(KeyboardInterrupt):
             second.backups.restore(name, PASS, destination="nas")
     done = second.backups.restore(name, PASS, destination="nas")
@@ -362,11 +369,51 @@ def test_a_restore_that_stopped_after_the_import_is_finished_by_a_retry(
     context = ClusterTls.primary_client_context()
     context.load_cert_chain(second.home / "old-primary.pem")
     assert port.call(context)[0] is None
+    assert "Not in this backup" not in second.backups.run()["summary"]
     # Complete now: once more changes no certificate.
     held = (ClusterTls.directory() / "primary.pem").read_bytes()
     again = second.backups.restore(name, PASS, destination="nas")
     assert "authority" not in again["fields"]["restored"]
     assert (ClusterTls.directory() / "primary.pem").read_bytes() == held
+
+
+def test_a_restore_that_is_stopped_again_and_again_loses_nothing(first, second, monkeypatch):
+    first.backups.accounts_path.with_name("signing-key.pem").write_text("the signing key")
+    name, _ = back_up(first)
+    sections = first.backups.open((first.share / "nas" / name).read_bytes(), PASS)
+    wanted = BackupIdentity.read(sections["identity"])
+    lose(first)
+    second.use()
+    own_id = NodeIdentity.read()
+    write = AdminBackups._write_private
+
+    def attempt(allowed):
+        """One restore that is stopped at the write after `allowed` ones."""
+        left = iter(range(allowed))
+
+        def limited(*arguments):
+            if next(left, None) is None:
+                raise KeyboardInterrupt
+            return write(*arguments)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(AdminBackups, "_write_private", limited)
+            try:
+                return second.backups.restore(name, PASS, destination="nas")
+            except KeyboardInterrupt:
+                return None
+
+    stops = 0
+    while (done := attempt(stops)) is None:
+        stops += 1
+    assert stops > len(wanted), "each file of the identity was once the one that was not written"
+    for path, data in wanted.items():
+        assert (second.home / path).read_bytes() == data, path
+    assert {record["node"] for record in NodePairing.paired()} == {NODE, OTHER}
+    replaced = second.home / ".local/share/dreamference/replaced"
+    kept = [path.read_text().strip() for path in replaced.glob("*/.config/dreamference/node-id")]
+    assert kept == [own_id] and "were moved to" in done["summary"]
+    assert "Not in this backup" not in second.backups.run()["summary"]
 
 
 def test_the_documented_steps_on_a_fresh_machine(first, second):
@@ -414,7 +461,10 @@ def test_users_with_a_home_of_their_own_are_named_as_left_out(first, tmp_path, m
     for name in ("u1", "u2"):
         (tmp_path / "homes" / name).mkdir(parents=True)
     monkeypatch.setattr(backup_folders, "OTHER_HOMES", str(tmp_path / "homes"))
-    assert "the folders of 2 users with a Linux account of their own" in back_up(first)[1]
+    assert (
+        "the folders of 2 users with a Linux account of their own, their sessions and"
+        in back_up(first)[1]
+    )
 
 
 def test_what_a_killed_helper_left_is_gone_after_the_next_call(first):

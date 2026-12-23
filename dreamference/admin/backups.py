@@ -114,8 +114,9 @@ NODE_SECTIONS: Final[tuple[str, ...]] = ("accounts", "settings")
 IDENTITY: Final[str] = "identity"
 FOLDERS: Final[str] = "folders"
 AUTHORITY: Final[str] = "authority"
-# The state's note of an authority whose restore has begun and is not complete.
-AUTHORITY_DUE: Final[str] = "authority_due"
+# The state's note of a primary whose restore on this machine has begun and is not complete: its
+# node id, and the folders its own files were moved to.
+RESTORE_DUE: Final[str] = "restore_due"
 SECTIONS: Final[tuple[str, ...]] = (*NODE_SECTIONS, IDENTITY, FOLDERS, AUTHORITY)
 SECTION_NAMES: Final[dict[str, str]] = {
     IDENTITY: "the pairing with its nodes",
@@ -140,7 +141,8 @@ MEMBER_BACKUP_ACTIONS: Final[frozenset[str]] = frozenset({"backup.destinations",
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
 
 OTHER_HOMES_LEFT_OUT: Final[str] = (
-    "the folders of {count} users with a Linux account of their own; copy those homes yourself"
+    "the folders of {count} users with a Linux account of their own, their sessions and Ask results"
+    " included; copy those homes yourself"
 )
 
 MESSAGES: Final[dict[str, str]] = {
@@ -1501,11 +1503,16 @@ class AdminBackups:
         with self._run_lock():
             self._save_state({**self._state(), AUTHORITY: {"key": name, "problem": problem}})
 
-    def _note_due(self, name: str | None) -> None:
-        """Keep that the restore of this authority has begun, until it is complete."""
+    def _due(self, node: str) -> dict[str, Any]:
+        """The note of a restore of this primary that was stopped before its end; else empty."""
+        due = self._state().get(RESTORE_DUE)
+        return due if isinstance(due, dict) and due.get("node") == node else {}
+
+    def _note_due(self, due: dict[str, Any] | None) -> None:
+        """Keep that a primary's restore has begun, until it is complete."""
         with self._run_lock():
-            state = {k: value for k, value in self._state().items() if k != AUTHORITY_DUE}
-            self._save_state({**state, AUTHORITY_DUE: name} if name else state)
+            state = {key: value for key, value in self._state().items() if key != RESTORE_DUE}
+            self._save_state({**state, RESTORE_DUE: due} if due else state)
 
     def _collect_primary(self, folder: Path, stamped: datetime) -> tuple[dict[str, bytes], str]:
         """Read what only a primary has; the users' folders go into a file of their own.
@@ -1965,6 +1972,8 @@ class AdminBackups:
                 self._save_state(state)
         if AUTHORITY in done and passphrase:
             self._note_restored_authority(passphrase)
+        if IDENTITY in done:
+            self._note_due(None)  # the last step: until here a retry does each one again
         summary = MESSAGES["backup.restored"].format(file=name, created_at=created_at)
         own = [SECTION_NAMES[section] for section in done if section in SECTION_NAMES]
         if own:
@@ -2009,10 +2018,11 @@ class AdminBackups:
             writers[FOLDERS] = self._folders_applier(sections[FOLDERS], folder, notes)
         if IDENTITY not in sections:
             return writers
-        from dreamference.admin.backup_identity import BackupIdentity
+        from dreamference.admin.backup_identity import NODE_ID, BackupIdentity
 
         identity = BackupIdentity(self.home, self._write_private)
         found = identity.read(sections[IDENTITY])
+        node = found[NODE_ID].decode("utf-8", "replace").strip()
         foreign = identity.foreign(found)
         if foreign:
             why = f"{SECTION_NAMES[IDENTITY]} and the {SECTION_NAMES[AUTHORITY]}: {foreign}"
@@ -2022,11 +2032,17 @@ class AdminBackups:
         def put_identity(_data: bytes) -> None:
             stamp = self.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
             aside = self.state_dir.parent.parent / "replaced" / f"{stamp}-{secrets.token_hex(4)}"
-            if identity.restore(found, aside):
-                notes.append(MESSAGES["backup.set_aside"].format(folder=aside))
+            begun = self._due(node)
+            asides = [*begun.get("aside", []), str(aside)]
+            if begun or not identity.is_same(found):
+                self._note_due({"node": node, "aside": asides})
+            identity.restore(found, aside, begun=bool(begun))
+            moved = [folder for folder in asides if Path(folder).is_dir()]
+            if moved:
+                notes.append(MESSAGES["backup.set_aside"].format(folder=" and ".join(moved)))
 
         writers[IDENTITY] = put_identity
-        authority = self._authority_applier(sections.get(AUTHORITY), passphrase, notes)
+        authority = self._authority_applier(sections.get(AUTHORITY), passphrase, notes, node)
         if authority is not None:
             writers[AUTHORITY] = authority
         return writers
@@ -2046,7 +2062,7 @@ class AdminBackups:
         return apply
 
     def _authority_applier(
-        self, sealed: bytes | None, passphrase: str | None, notes: list[str]
+        self, sealed: bytes | None, passphrase: str | None, notes: list[str], node: str
     ) -> Applier | None:
         from dreamference.admin.backup_authority import BackupAuthority
 
@@ -2054,18 +2070,16 @@ class AdminBackups:
             why = f"the {SECTION_NAMES[AUTHORITY]}, which this backup does not hold"
             notes.append(MESSAGES["backup.not_restored"].format(why=why))
             return None
-        # Here already, unless a restore of it stopped before the certificates were replaced.
-        name = BackupAuthority.name_of(sealed)
-        if BackupAuthority.is_here(sealed) and self._state().get(AUTHORITY_DUE) != name:
+        # Here already, unless a restore of it stopped before all that follows the import was done.
+        if BackupAuthority.is_here(sealed) and not self._due(node):
             return None
         if not passphrase:
             raise BackupError(MESSAGES["backup.need_passphrase"])
         opener = BackupAuthority.check(sealed, passphrase)
 
         def apply(data: bytes) -> None:
-            self._note_due(name)
+            self._note_due({"aside": [], **self._due(node), "node": node})
             missed = BackupAuthority.restore(data, opener)
-            self._note_due(None)
             notes.append(MESSAGES["backup.later_certificates"])
             if missed:
                 notes.append(MESSAGES["backup.nodes_missed"].format(why="; ".join(missed)))

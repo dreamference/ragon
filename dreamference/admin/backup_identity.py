@@ -105,23 +105,28 @@ class BackupIdentity:
         except OSError:
             return False
 
-    def restore(self, found: dict[str, bytes], aside: Path) -> bool:
+    def restore(self, found: dict[str, bytes], aside: Path, *, begun: bool = False) -> bool:
         """Writes the files; one that is there is never overwritten and never deleted.
 
         On the backed-up primary itself only what is missing is written: a key made since the
         backup, or a node paired or removed since, stays as it is. Another machine becomes that
-        primary, so the files of its own that would be in the way are moved to `aside` first.
+        primary, so the files of its own that would be in the way are moved to `aside` first. The
+        node id is the first file written after that: with it here and the rest not, the restore
+        was stopped, and every file that is still missing is written.
 
         Args:
             found: The files from `read`.
             aside: A folder that does not exist yet.
+            begun: A restore of this primary on this machine was stopped before its end.
 
         Returns:
             bool: Whether anything was moved to `aside`.
         """
         nodes = tuple(sorted(name for name in found if name not in FILES))
         groups = [*GROUPS, nodes]
-        if self.is_same(found):
+        if self.is_same(found) and begun:
+            groups = [self._missing(group) for group in groups]
+        elif self.is_same(found):
             groups = [group for group in groups if group and not self._is_here(group)]
             if SIGNING in groups and any((self.home / name).exists() for name in SIGNING):
                 # A next key that is staged stays so, and a key retired since does not come back.
@@ -136,6 +141,12 @@ class BackupIdentity:
         for name in (name for group in groups for name in group if name in found):
             self.write(self.home / name, found[name])
         return bool(there)
+
+    def _missing(self, group: tuple[str, ...]) -> tuple[str, ...]:
+        """What a stopped restore did not write; keys that have a timetable are complete."""
+        if group == SIGNING and (self.home / SIGNING[-1]).exists():
+            group = SIGNING[:1]
+        return tuple(name for name in group if not (self.home / name).exists())
 
     def _is_here(self, group: tuple[str, ...]) -> bool:
         """A group goes by its first file, the nodes' records by their folder."""
