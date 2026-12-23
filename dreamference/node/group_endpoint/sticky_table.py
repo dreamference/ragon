@@ -8,6 +8,7 @@ takes the place of the one that has been idle longest.
 """
 
 from collections.abc import Callable, Container
+from itertools import islice
 from typing import Final
 
 # Far more histories than the nodes of a cluster hold at once.
@@ -45,17 +46,28 @@ class StickyTable:
         When the table is full, the longest idle session that is not in ``running`` leaves it.
         """
         self._homes.pop((user, session), None)
-        if len(self._homes) >= self._max_entries:
-            idle = next((slot for slot in self._homes if slot not in running), None)
-            if idle is not None:
-                del self._homes[idle]
+        self._shrink(self._max_entries - 1, running)
         self._homes[user, session] = (node, sent)
 
-    def touch(self, user: str, session: str) -> None:
-        """Record that a request of the session ended: it is idle from now on."""
+    def touch(
+        self, user: str, session: str, running: Container[tuple[str, str | None]] = ()
+    ) -> None:
+        """Record that a request of the session ended: it is idle from now on.
+
+        A table that grew over its size while sessions ran goes back to it: the longest idle
+        sessions that are not in ``running`` leave.
+        """
         entry = self._homes.pop((user, session), None)
         if entry is not None:
             self._homes[user, session] = entry
+        self._shrink(self._max_entries, running)
+
+    def _shrink(self, size: int, running: Container[tuple[str, str | None]]) -> None:
+        excess = len(self._homes) - size
+        if excess > 0:
+            idle = (slot for slot in self._homes if slot not in running)
+            for slot in list(islice(idle, excess)):
+                del self._homes[slot]
 
     def drop(self, user: str, session: str, node: str) -> bool:
         """Forget a history the node reports as dropped.
