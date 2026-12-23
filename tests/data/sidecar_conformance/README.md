@@ -20,6 +20,7 @@ Point it at a real node (read-only requests, loopback only; forward a remote nod
 |--|--|
 | `RAGON_SIDECAR_LIVE=<linux|windows|macos>` | runs every sidecar's cases on its recorded loopback port |
 | `RAGON_IMAGE_SECRET` | the node's image-search credential (the image cases need it) |
+| `RAGON_SIDECAR_PIDS={"search":N,"image":N,"speech":N,"forge":N}` | each sidecar's listener process, for the socket scan (`sudo ss -ltnp`; a container's is its `docker-proxy`). The scan itself runs as the node's user |
 | `RAGON_SIDECAR_SEARCH_URL=http://127.0.0.1:8888` | search only (the native service on a box with no other sidecar) |
 | `RAGON_SIDECAR_WEB_URL=http://127.0.0.1:3100` | the web UI's signed-out cases |
 | `RAGON_SIDECAR_FORGE_SSH=2222` | the forge's SSH banner |

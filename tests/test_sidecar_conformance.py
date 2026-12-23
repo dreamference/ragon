@@ -11,11 +11,14 @@ C3 to C5 simulations specify pending behaviour; the production adapter checks be
 the available budget and status decisions.
 """
 
+import json
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 import sidecar_conformance as sc
+from conftest import REAL_HOME
 
 from dreamference.chat import image_search_sidecar, searxng_sidecar, speech_sidecar
 from dreamference.forge.forge_settings import HTTP_PORT, SSH_PORT
@@ -292,8 +295,6 @@ def test_live_credential_and_invalid_case_remain_distinct():
 
 
 def test_live_scan_includes_unexpected_ports_only_for_the_owning_sidecar():
-    from types import SimpleNamespace
-
     def connection(port):
         return SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(ip=sc.LOOPBACK, port=port))
 
@@ -311,6 +312,89 @@ def test_live_scan_includes_unexpected_ports_only_for_the_owning_sidecar():
         (sc.LOOPBACK, DATA["sidecars"]["speech"]["port"]),
         (sc.LOOPBACK, 4567),
     ]
+
+
+def _other_users_node(listeners, proxies):
+    """Stand in for psutil as the node's user sees it: other users' sockets have no owner."""
+    import psutil
+
+    class Denied:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def net_connections(self, kind):
+            raise psutil.AccessDenied(self.pid)
+
+    commands = {
+        pid: f"/usr/bin/docker-proxy -proto tcp -host-ip {ip} -host-port {port} "
+        f"-container-ip {container} -container-port 80".split()
+        for pid, (ip, port, container) in proxies.items()
+    }
+    commands[1] = ["/sbin/init"]
+    commands[2] = []
+    return SimpleNamespace(
+        Process=Denied,
+        process_iter=lambda attrs: [
+            SimpleNamespace(pid=pid, info={"cmdline": words}) for pid, words in commands.items()
+        ],
+        net_connections=lambda kind: [
+            SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(ip=ip, port=port), pid=None)
+            for ip, port in listeners
+        ],
+    )
+
+
+def _scan(node, sidecar="speech", pid=700):
+    live = sc.LivePlatform("linux", pids=dict.fromkeys(sc.SIDECARS, pid))
+    return live.listening(sidecar, process=node.Process, system=node)
+
+
+SPEECH_PORT = DATA["sidecars"]["speech"]["port"]
+
+
+def test_live_scan_reads_a_port_proxy_of_another_user(recwarn):
+    listeners = [(sc.LOOPBACK, SPEECH_PORT), (sc.LOOPBACK, 4567)]
+    proxies = {
+        700: (sc.LOOPBACK, SPEECH_PORT, "192.0.2.2"),
+        701: (sc.LOOPBACK, 4567, "192.0.2.3"),
+    }
+    assert _scan(_other_users_node(listeners, proxies)) == [(sc.LOOPBACK, SPEECH_PORT)]
+    assert not recwarn.list
+
+
+def test_live_scan_finds_what_another_users_container_publishes_too_widely():
+    from ipaddress import IPv4Address, IPv6Address
+
+    wide, wide6 = str(IPv4Address(0)), str(IPv6Address(0))
+    # A second port of the same container.
+    proxies = {
+        700: (sc.LOOPBACK, SPEECH_PORT, "192.0.2.2"),
+        701: (wide, 4567, "192.0.2.2"),
+    }
+    node = _other_users_node([(sc.LOOPBACK, SPEECH_PORT), (wide, 4567)], proxies)
+    assert sc.non_loopback(_scan(node)) == [(wide, 4567)]
+    # The recorded port itself, whatever the command line says.
+    del proxies[701]
+    node = _other_users_node([(sc.LOOPBACK, SPEECH_PORT), (wide6, SPEECH_PORT)], proxies)
+    assert sc.non_loopback(_scan(node)) == [(wide6, SPEECH_PORT)]
+    # A proxy whose socket is gone.
+    with pytest.raises(ValueError, match="does not own"):
+        _scan(_other_users_node([], proxies))
+
+
+def test_live_scan_names_the_sockets_it_cannot_attribute():
+    from ipaddress import IPv4Address
+
+    wide = str(IPv4Address(0))
+    listeners = [(sc.LOOPBACK, SPEECH_PORT), (wide, 4567), (sc.LOOPBACK, 4568)]
+    proxies = {700: (sc.LOOPBACK, SPEECH_PORT, "192.0.2.2")}
+    named = f"cannot be told: {sc.LOOPBACK} port 4568, {wide} port 4567$"
+    if wide < sc.LOOPBACK:
+        named = f"cannot be told: {wide} port 4567, {sc.LOOPBACK} port 4568$"
+    with pytest.warns(UserWarning, match=named):
+        assert _scan(_other_users_node(listeners, proxies)) == [(sc.LOOPBACK, SPEECH_PORT)]
+    with pytest.raises(ValueError, match=f"process 1 is another user's.*{named}"):
+        _scan(_other_users_node(listeners, proxies), pid=1)
 
 
 def test_stand_in_scan_uses_sockets_without_procfs(node, monkeypatch):
@@ -340,9 +424,23 @@ def test_production_allowance_and_status_with_external_services_faked(monkeypatc
     assert ("running" if running else "absent") in adapter.speech_status()
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_the_live_budget_is_read_in_the_nodes_own_home(tmp_path, monkeypatch, known):
+    from dreamference.forge import forge_service as forge
+
+    monkeypatch.setattr(forge.ForgeContainer, "running", lambda: True)
+    home = tmp_path / "node"
+    state = home / ".config" / "dreamference" / "forge" / "state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"role": "record"} if known else {}), encoding="utf-8")
+    cap = forge.MEMORY_CAP_GIB * forge.GIB_IN_GB
+    expected = {"the forge, ragon-forge": cap} if known else {}
+    assert sc.LivePlatform("linux", home=home).service_allowance() == expected
+
+
 @pytest.mark.skipif(not LIVE, reason="requires installed sidecars on a gate node")
 def test_live_production_status_and_budget():
-    adapter = sc.LivePlatform(LIVE)
+    adapter = sc.LivePlatform(LIVE, home=REAL_HOME)
     assert "running" in adapter.speech_status().lower()
     if LIVE == "linux":
         assert adapter.service_allowance()["the forge, ragon-forge"] > 0

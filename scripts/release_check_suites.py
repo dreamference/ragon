@@ -17,7 +17,8 @@ RAGON_T9_BINARY and RAGON_E2E_RAGON must print it from `--version` (the workflow
 
 Arming (all on the node): RAGON_CONFORM_RAGON, RAGON_T9_BINARY, RAGON_E2E_RAGON and RAGON_TEST_MAKENSIS name built
 files; RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
-live node's web port and forge ssh port; RAGON_VOICE_COOKIE is the paired cookie of the speech cases.
+live node's web port and forge ssh port; RAGON_IMAGE_SECRET is the node's image-search credential, and
+RAGON_SIDECAR_PIDS maps each sidecar to its listener's PID (tests/data/sidecar_conformance/README.md).
 RAGON_E2E_PLAYWRIGHT_DIR is a node-provided switch (the directory holding the browser test runner's node_modules).
 RAGON_KEYCLOAK_CONTAINER_TESTS and RAGON_FORGE_CONTAINER_TESTS are set here.
 """
@@ -62,7 +63,8 @@ SUITES: tuple[Suite, ...] = (
             "RAGON_SIDECAR_LIVE_SEARCH_OK",
             "RAGON_SIDECAR_WEB_URL",
             "RAGON_SIDECAR_FORGE_SSH",
-            "RAGON_VOICE_COOKIE",
+            "RAGON_IMAGE_SECRET",
+            "RAGON_SIDECAR_PIDS",
         ),
         allowed_skips=(LIVE_IMAGE_SKIP,),
     ),

@@ -3,7 +3,8 @@
 `FakeDocker.install(tmp_path, monkeypatch)` puts a `docker` script first on PATH. The script keeps
 containers and networks in a JSON file, answers `inspect`, `network`, `run`, `start`, `rm` and
 `exec` the way Docker does for them, and logs every argv, so a test runs the real sidecar classes
-and reads back the exact commands they issued.
+and reads back the exact commands they issued. `exec` runs its command only when
+`FAKE_DOCKER_SERVER_PORT` names the port where a stand-in for the container's server (8000) listens.
 """
 
 import json
@@ -61,7 +62,17 @@ if argv[0] == "start":
 if argv[:2] == ["rm", "-f"]:
     state["containers"].pop(argv[2], None); save(); sys.exit(0)
 if argv[0] == "exec":
-    sys.exit(0)
+    port = os.environ.get("FAKE_DOCKER_SERVER_PORT")
+    if port is None:
+        sys.exit(0)
+    import subprocess
+    detached = argv[1] == "-d"
+    command = [word.replace(":8000", ":" + port) for word in argv[3 if detached else 2:]]
+    if detached:
+        quiet = subprocess.DEVNULL
+        subprocess.Popen(command, stdin=quiet, stdout=quiet, stderr=quiet)
+        sys.exit(0)
+    sys.exit(subprocess.run(command).returncode)
 fail("fake docker: unhandled " + repr(argv))
 """
 
