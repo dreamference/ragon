@@ -30,7 +30,9 @@ class Machine:
         self.new = root / "generations" / "0.9.13" / "venv" / "bin" / "ragon-admin"
         for folder in (self.state, self.new.parent, self.admin.parent):
             folder.mkdir(parents=True)
-        self.admin.write_text(STARTER.format(state=str(self.state), rescue=str(self.rescue)), encoding="utf-8")
+        self.admin.write_text(
+            STARTER.format(state=str(self.state), rescue=str(self.rescue)), encoding="utf-8"
+        )
         self.new.write_text("import sys\nprint('new version', sys.argv[1:])\n", encoding="utf-8")
 
     def set_up(self, answer: str, code: int = 0) -> None:
@@ -45,10 +47,17 @@ class Machine:
         repo = Path(__file__).resolve().parents[1]
         return subprocess.run(
             [sys.executable, str(program or self.admin), "server", "status"],
-            capture_output=True, text=True, check=False, timeout=60, env={**os.environ, "PYTHONPATH": str(repo)})
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+            env={**os.environ, "PYTHONPATH": str(repo)},
+        )
 
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="ragon-admin is a program of the Linux node")
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="ragon-admin is a program of the Linux node"
+)
 
 
 @pytest.fixture
@@ -71,7 +80,11 @@ def test_the_installed_version_runs_in_its_place(machine: Machine) -> None:
     machine.set_up(json.dumps([sys.executable, str(machine.new)]))
     done = machine.type()
     assert (done.returncode, done.stdout) == (0, "new version ['server', 'status']\n"), done.stderr
-    assert machine.asked.read_text(encoding="utf-8").split() == ["--which", "--", str(machine.admin)]
+    assert machine.asked.read_text(encoding="utf-8").split() == [
+        "--which",
+        "--",
+        str(machine.admin),
+    ]
 
 
 def test_a_link_on_path_is_followed_by_the_answer(machine: Machine, tmp_path: Path) -> None:
@@ -98,7 +111,10 @@ def test_it_stops_when_nothing_may_start(machine: Machine, answer: str) -> None:
     machine.set_up(answer, code=1 if " " in answer else 0)
     done = machine.type()
     assert (done.returncode, done.stdout) == (1, "")
-    assert done.stderr.startswith("❌ ragon-admin was not started: ") and "ragon-rescue --status" in done.stderr
+    assert (
+        done.stderr.startswith("❌ ragon-admin was not started: ")
+        and "ragon-rescue --status" in done.stderr
+    )
     assert answer in done.stderr
 
 
@@ -107,7 +123,11 @@ def test_it_stops_when_the_rescue_program_is_gone(machine: Machine) -> None:
     machine.set_up("[]")
     machine.rescue.unlink()
     done = machine.type()
-    assert done.returncode == 1 and "ragon-admin was not started" in done.stderr and "Traceback" not in done.stderr
+    assert (
+        done.returncode == 1
+        and "ragon-admin was not started" in done.stderr
+        and "Traceback" not in done.stderr
+    )
 
 
 def test_a_program_of_a_version_asks_nobody(machine: Machine) -> None:
@@ -124,10 +144,12 @@ def test_the_paths_are_those_of_the_set_up() -> None:
     """`ragon-rs/update-rollback/src/platform.rs` names them."""
     source = Path(__file__).resolve().parents[1] / "ragon-rs/update-rollback/src/platform.rs"
     text = source.read_text(encoding="utf-8")
-    linux = text[text.index("pub fn linux()"):text.index("pub fn mac()")]
+    linux = text[text.index("pub fn linux()") : text.index("pub fn mac()")]
     version = InstalledVersion()
     assert f'"{version.state.as_posix()}"' in linux
-    assert f'"{version.rescue.parent.as_posix()}"' in linux and version.rescue.name == "ragon-rescue"
+    assert (
+        f'"{version.rescue.parent.as_posix()}"' in linux and version.rescue.name == "ragon-rescue"
+    )
 
 
 def test_the_command_line_asks_first(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,7 +158,9 @@ def test_the_command_line_asks_first(monkeypatch: pytest.MonkeyPatch) -> None:
 
     steps: list[str] = []
     monkeypatch.setattr(cli.InstalledVersion, "hand_over", lambda self: steps.append("asked"))
-    monkeypatch.setattr(cli.DreamferenceCLIController, "run_cli", lambda *args, **kwargs: steps.append("ran"))
+    monkeypatch.setattr(
+        cli.DreamferenceCLIController, "run_cli", lambda *args, **kwargs: steps.append("ran")
+    )
     cli.main()
     assert steps == ["asked", "ran"]
     cli.main(["server", "status"])

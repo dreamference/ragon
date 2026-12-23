@@ -39,7 +39,11 @@ class InstalledVersion:
             SystemExit: With 1 and one line, when no version may start now.
         """
         own = Path.cwd() / sys.argv[0]  # its links are left to ragon-rescue
-        if sys.platform != LINUX or own.name != PROGRAM or not (self.state / "record.json").exists():
+        if (
+            sys.platform != LINUX
+            or own.name != PROGRAM
+            or not (self.state / "record.json").exists()
+        ):
             return
         if own.resolve().is_relative_to(self.rescue.parent.resolve()):
             return
@@ -49,7 +53,10 @@ class InstalledVersion:
                 sys.stdout.flush()
                 os.execv(line[0], [*line, *sys.argv[1:]])
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print(f"❌ ragon-admin was not started: {error}. `{self.rescue} --status` says more.", file=sys.stderr)
+            print(
+                f"❌ ragon-admin was not started: {error}. `{self.rescue} --status` says more.",
+                file=sys.stderr,
+            )
             sys.exit(1)
 
     def _ask(self, own: Path) -> list[str]:
@@ -65,12 +72,20 @@ class InstalledVersion:
             ValueError: If nothing may start, with the reason, or the answer is no command line.
         """
         done = subprocess.run(
-            [str(self.rescue), "--which", "--", str(own)], capture_output=True, text=True, check=False,
-            timeout=ANSWER_LIMIT_S)
+            [str(self.rescue), "--which", "--", str(own)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=ANSWER_LIMIT_S,
+        )
         said = (done.stdout.strip() or done.stderr.strip()).removesuffix(".")
         if done.returncode != 0:
             raise ValueError(said or f"ragon-rescue ended with {done.returncode}")
         line = json.loads(said)
-        if not isinstance(line, list) or not line or not all(isinstance(word, str) for word in line):
+        if (
+            not isinstance(line, list)
+            or not line
+            or not all(isinstance(word, str) for word in line)
+        ):
             raise ValueError(f"ragon-rescue answered {said}")
         return line
