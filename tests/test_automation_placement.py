@@ -1,0 +1,260 @@
+"""AX1 (AUTOMATIONS AU-1): placement of a node run through the primary, against stand-in nodes.
+
+Three gates run in this process (a primary and two secondaries). Their node calls are replaced by
+a function that delivers a call straight to the other gate's handler, so nothing leaves the
+process: no network, no certificate, no account, no model.
+"""
+
+import asyncio
+import json
+
+import pytest
+
+from dreamference.vllm_server import model_gate_placement as mgp
+
+PRIMARY, ONE, TWO = "P", "S1", "S2"
+KEYS = {ONE: bytes(range(32)), TWO: bytes(range(1, 33))}
+REPO = "git@example.invalid:team/app.git"
+OTHER = "git@example.invalid:team/other.git"
+
+
+def target(node_id):
+    return {"node_id": node_id, "host": "127.0.0.1", "port": 9000, "ca_file": "/x/ca.pem"}
+
+
+class Cluster:
+    """Three gates whose calls to each other go through `deliver`."""
+
+    def __init__(self, tmp_path, repos, down=()):
+        self.now = 1000.0
+        self.down = set(down)
+        self.refuse = set()
+        self.delivered = []
+        self.deliver_ok = True
+        self.received = {}
+        peers = [{**target(n), "key": KEYS[n].hex(), "repos": repos.get(n)} for n in (ONE, TWO)]
+        primary_doc = {
+            "node_id": PRIMARY,
+            "role": "primary",
+            "peers": peers,
+            "repos": repos.get(PRIMARY),
+        }
+        self.gates, self.configs = {}, {}
+        for node_id, doc in {
+            PRIMARY: primary_doc,
+            ONE: {
+                "node_id": ONE,
+                "role": "secondary",
+                "key": KEYS[ONE].hex(),
+                "primary": target(PRIMARY),
+            },
+            TWO: {
+                "node_id": TWO,
+                "role": "secondary",
+                "key": KEYS[TWO].hex(),
+                "primary": target(PRIMARY),
+            },
+        }.items():
+            state = tmp_path / node_id
+            state.mkdir()
+            gate = mgp.GatePlacement(str(state), clock=lambda: self.now)
+            gate.call = self.make_call(node_id)
+            self.gates[node_id] = gate
+            self.configs[node_id] = gate.parse(doc)
+            assert self.configs[node_id] is not None
+
+    def make_call(self, caller):
+        async def call(tgt, method, path, body, signer, bearer):
+            node = tgt.node_id
+            if node in self.down:
+                raise OSError("down")
+            if path == mgp.STATUS_PATH:
+                return 200, {"sessions": 0, "capacity": 12}
+            doc = json.loads(body)
+            if path == mgp.RUN_PATH:
+                if node in self.refuse:
+                    return 503, None
+                got = mgp.AutomationPlacement(self.gates[node]).accept(self.configs[node], doc)
+                if got is None:
+                    return 401, None
+                self.received.setdefault(node, []).append(got)
+                return 200, {"ok": True}
+            if path == mgp.AUTOMATION_PLACE_PATH:
+                request = mgp.AutomationPlacement.read_request(doc)
+                if request is None:
+                    return 400, None
+                gate = self.gates[PRIMARY]
+                placement = mgp.AutomationPlacement(gate, self.deliver)
+                return await placement.place(self.configs[PRIMARY], "alice", request, caller)
+            raise AssertionError(path)
+
+        return call
+
+    def ask(self, owner, **more):
+        request = {
+            "automation": "daily",
+            "run": "run-1",
+            "repos": [REPO],
+            "payload": {"file": {"id": "daily"}},
+            **more,
+        }
+        placement = mgp.AutomationPlacement(self.gates[owner])
+        return asyncio.run(placement.ask_primary(self.configs[owner], request))
+
+    async def deliver(self, payload):
+        self.delivered.append(payload)
+        return self.deliver_ok
+
+
+def test_the_run_goes_to_the_node_that_holds_the_repository(tmp_path):
+    cluster = Cluster(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]})
+    status, answer = cluster.ask(ONE)
+    assert (status, answer["node"], answer["local"]) == (200, TWO, False)
+    [run] = cluster.received[TWO]
+    assert run["automation"] == "daily"
+    assert run["run"] == "run-1"
+    assert run["payload"] == {"file": {"id": "daily"}}
+
+
+def test_a_node_that_lists_no_repositories_never_gets_a_run_that_names_one(tmp_path):
+    cluster = Cluster(tmp_path, {PRIMARY: None, ONE: None, TWO: None})
+    status, answer = cluster.ask(ONE)
+    assert status == 503
+    assert answer["code"] == "no_node"
+    assert cluster.received == {}
+
+
+def test_a_node_that_is_down_is_not_chosen(tmp_path):
+    cluster = Cluster(tmp_path, {PRIMARY: [OTHER], ONE: [REPO], TWO: [REPO]}, down=(TWO,))
+    status, answer = cluster.ask(TWO)
+    assert status == 200
+    assert answer["node"] == ONE
+    assert ONE in cluster.received
+
+
+def test_the_asking_node_runs_it_itself_when_it_is_chosen(tmp_path):
+    cluster = Cluster(tmp_path, {PRIMARY: [OTHER], ONE: [REPO], TWO: [OTHER]})
+    status, answer = cluster.ask(ONE)
+    assert (status, answer) == (200, {"node": ONE, "local": True})
+    assert cluster.received == {}
+
+
+def test_the_primary_takes_a_run_it_holds_the_repository_for(tmp_path):
+    cluster = Cluster(tmp_path, {PRIMARY: [REPO], ONE: [OTHER], TWO: [OTHER]})
+    status, answer = cluster.ask(ONE)
+    assert (status, answer) == (200, {"node": PRIMARY, "local": False})
+    assert cluster.delivered == [{"file": {"id": "daily"}}]
+
+
+def test_a_primary_that_cannot_take_the_run_is_a_refusal(tmp_path):
+    cluster = Cluster(tmp_path, {PRIMARY: [REPO], ONE: [OTHER], TWO: [OTHER]})
+    cluster.deliver_ok = False
+    assert cluster.ask(ONE)[0] == 502
+    (tmp_path / "x").mkdir()
+    nobody = Cluster(tmp_path / "x", {PRIMARY: [REPO], ONE: [OTHER], TWO: [OTHER]})
+    placement = mgp.AutomationPlacement(nobody.gates[PRIMARY])
+    request = mgp.AutomationPlacement.read_request(
+        {"automation": "a", "run": "r", "repos": [REPO], "payload": {}}
+    )
+    status, _ = asyncio.run(placement.place(nobody.configs[PRIMARY], "alice", request, ONE))
+    assert status == 502
+
+
+def test_a_node_that_refuses_the_run_is_a_refusal_with_no_second_try(tmp_path):
+    cluster = Cluster(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]})
+    cluster.refuse.add(TWO)
+    status, answer = cluster.ask(ONE)
+    assert status == 502
+    assert answer["code"] == "refused"
+
+
+def test_an_unreachable_primary_is_not_answered_locally(tmp_path):
+    cluster = Cluster(tmp_path, {PRIMARY: [REPO], ONE: [REPO], TWO: [REPO]}, down=(PRIMARY,))
+    assert cluster.ask(ONE) == (0, None)
+
+
+def test_malformed_requests_are_refused(tmp_path):
+    read = mgp.AutomationPlacement.read_request
+    assert read({"automation": "a/b", "run": "r"}) is None
+    assert read({"automation": "a", "run": ""}) is None
+    assert read({"automation": "a", "run": "r", "repos": "x"}) is None
+    assert read({"automation": "a", "run": "r", "repos": ["x"] * 17}) is None
+    assert read({"automation": "a", "run": "r", "repos": [3]}) is None
+    assert read([]) is None
+    assert read({"automation": "a", "run": "r"})["repos"] == []
+
+
+def accept(cluster, node, **changes):
+    placement = mgp.AutomationPlacement(cluster.gates[node])
+    key = KEYS[node]
+    ticket, _ = mgp.Ticket.mint(
+        key, {"aud": node, "sub": "alice", "aut": "daily", "run": "run-1"}, cluster.now
+    )
+    document = {
+        "ticket": ticket,
+        "automation": "daily",
+        "run": "run-1",
+        "payload": {"x": 1},
+        **changes,
+    }
+    return placement.accept(cluster.configs[node], document)
+
+
+def test_a_ticket_works_once_and_only_for_its_run(tmp_path):
+    cluster = Cluster(tmp_path, {})
+    placement = mgp.AutomationPlacement(cluster.gates[ONE])
+    ticket, _ = mgp.Ticket.mint(
+        KEYS[ONE],
+        {
+            "aud": ONE,
+            "sub": "alice",
+            "aut": "daily",
+            "run": "run-1",
+            "own": PRIMARY,
+            "ph": mgp.AutomationPlacement.payload_hash({}),
+        },
+        cluster.now,
+    )
+    document = {"ticket": ticket, "automation": "daily", "run": "run-1", "payload": {}}
+    assert placement.accept(cluster.configs[ONE], {**document, "run": "run-2"}) is None
+    assert placement.accept(cluster.configs[ONE], {**document, "automation": "other"}) is None
+    assert placement.accept(cluster.configs[ONE], document) is not None
+    assert placement.accept(cluster.configs[ONE], document) is None
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        {"ticket": "nonsense"},
+        {"ticket": None},
+        {"payload": None},
+        {"payload": "text"},
+    ],
+)
+def test_a_bad_document_is_refused(tmp_path, mutate):
+    cluster = Cluster(tmp_path, {})
+    assert accept(cluster, ONE, **mutate) is None
+
+
+def test_an_expired_ticket_and_a_ticket_for_another_node_are_refused(tmp_path):
+    cluster = Cluster(tmp_path, {})
+    old, _ = mgp.Ticket.mint(
+        KEYS[ONE], {"aud": ONE, "sub": "alice", "aut": "daily", "run": "run-1"}, cluster.now - 100
+    )
+    assert accept(cluster, ONE, ticket=old) is None
+    other, _ = mgp.Ticket.mint(
+        KEYS[TWO], {"aud": TWO, "sub": "alice", "aut": "daily", "run": "run-1"}, cluster.now
+    )
+    assert accept(cluster, ONE, ticket=other) is None
+    forged, _ = mgp.Ticket.mint(
+        KEYS[TWO], {"aud": ONE, "sub": "alice", "aut": "daily", "run": "run-1"}, cluster.now
+    )
+    assert accept(cluster, ONE, ticket=forged) is None
+
+
+def test_the_primary_takes_no_ticketed_run_and_a_missing_config_refuses(tmp_path):
+    cluster = Cluster(tmp_path, {})
+    placement = mgp.AutomationPlacement(cluster.gates[PRIMARY])
+    assert placement.accept(cluster.configs[PRIMARY], {"ticket": "x", "payload": {}}) is None
+    assert placement.accept(None, {}) is None
+    assert asyncio.run(placement.place(cluster.configs[ONE], "alice", {}, None))[0] == 400
