@@ -1,5 +1,6 @@
 //! Where a Mac and a Windows installation keep their parts (§3 of the spec).
 
+use crate::files::at;
 use crate::{Layout, Old, RESERVE_BYTES, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,23 @@ impl Folders {
             &folder("ProgramFiles")?,
             &folder("ProgramData")?,
         ))
+    }
+
+    /// The state folders that hold `file`: the machine's own, or one for each user with a client alone.
+    pub(crate) fn installations(&self, file: &str) -> Result<Vec<PathBuf>> {
+        let mut found = vec![self.state.clone()];
+        match std::fs::read_dir(&self.state) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(at(&self.state, error)),
+            Ok(items) => {
+                for item in items {
+                    found.push(item.map_err(|error| at(&self.state, error))?.path());
+                }
+            }
+        }
+        found.retain(|folder| std::fs::symlink_metadata(folder.join(file)).is_ok());
+        found.sort();
+        Ok(found)
     }
 
     /// The fixed path of `ragon-rescue`: one for the machine, beside the generations and in none of

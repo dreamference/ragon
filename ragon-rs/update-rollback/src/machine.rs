@@ -4,6 +4,8 @@
 //! The set-up therefore writes down beside the record where the installation is and whose switch counts
 //! ([`Place`]). What is still missing refuses: see [`MISSING`].
 
+#[cfg(unix)]
+use crate::entries::Entries;
 use crate::{Folders, Host, Installed, Launch, Layout, Result, files, os};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -13,7 +15,11 @@ use std::path::{Path, PathBuf};
 
 /// What the set-up needs on a real machine and this version does not have (§7 of the spec). The last
 /// part is here because an update stops on a machine that is set up.
-pub const MISSING: &str = "guarded service entries, the fence for the old programs, the boot job and an update through the record";
+pub const MISSING: &str = if cfg!(windows) {
+    "guarded service entries, the fence for the old programs, the boot job and an update through the record"
+} else {
+    "a guarded start of the desktop app, the fence for the old programs, the boot job and an update through the record"
+};
 /// Why a rollback goes no further than its checks.
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
 
@@ -61,6 +67,18 @@ impl Place {
             .is_some_and(|text| switched_on(&text))
     }
 
+    /// The installation whose generation holds the program `own`.
+    pub fn of_generation(folders: &Folders, own: &Path) -> Result<Option<Self>> {
+        for state in folders.installations(PLACE)? {
+            let place = Self::read(&state)?;
+            // <generations>/<generation>/client/ragon
+            if own.ancestors().nth(3) == Some(&place.layout(folders).generations) {
+                return Ok(Some(place));
+            }
+        }
+        Ok(None)
+    }
+
     /// What the set-up wrote into the folder of a record.
     pub fn read(state: &Path) -> Result<Self> {
         let path = state.join(PLACE);
@@ -100,6 +118,8 @@ pub struct Machine<'a> {
     pub place: &'a Place,
     /// Whether nobody but an administrator can change a folder.
     pub trusted: fn(&Path) -> Result<()>,
+    /// Where launchd finds its definitions.
+    pub entries: Vec<PathBuf>,
 }
 
 impl<'a> Machine<'a> {
@@ -108,7 +128,22 @@ impl<'a> Machine<'a> {
             folders,
             place,
             trusted: os::only_administrators_write,
+            entries: vec![
+                "/Library/LaunchDaemons".into(),
+                "/Library/LaunchAgents".into(),
+            ],
         }
+    }
+}
+
+#[cfg(unix)]
+impl Machine<'_> {
+    fn with_entries<T>(&self, work: impl FnOnce(&Entries) -> Result<T>) -> Result<T> {
+        work(&Entries {
+            layout: &self.place.layout(self.folders),
+            rescue: &self.folders.rescue(),
+            folders: &self.entries,
+        })
     }
 }
 
@@ -129,11 +164,18 @@ impl Host for Machine<'_> {
     fn needs_administrator(&self) -> bool {
         true
     }
+    #[cfg(unix)]
+    fn guards(&self) -> Result<()> {
+        self.with_entries(|entries| entries.verify())
+    }
+    #[cfg(windows)]
     fn guards(&self) -> Result<()> {
         unknown()
     }
     /// Refuses as long as one part is missing, so no record is written that could not be undone.
     fn can_set_up(&self) -> Result<()> {
+        #[cfg(unix)]
+        self.with_entries(|entries| entries.check())?;
         Err(format!(
             "This version cannot set update rollback up yet: it lacks {MISSING}. Nothing was changed."
         ))
@@ -158,6 +200,17 @@ impl Host for Machine<'_> {
         files::install_program(&to, &bytes).map_err(|error| files::at(&to, error))?;
         self.place.write(&layout.state)
     }
+    #[cfg(unix)]
+    fn guard_starts(&mut self, on: bool) -> Result<()> {
+        self.with_entries(|entries| {
+            if on {
+                entries.guard()
+            } else {
+                entries.restore()
+            }
+        })
+    }
+    #[cfg(windows)]
     fn guard_starts(&mut self, _on: bool) -> Result<()> {
         unknown()
     }
