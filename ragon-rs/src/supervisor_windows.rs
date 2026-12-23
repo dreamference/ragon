@@ -269,7 +269,8 @@ mod win {
                 self.said = blocked.clone();
             }
             let ad = super::advertisement(&self.node_id, self.port, state, admitting, blocked.as_deref())
-                .map(|ad| super::with_sidecars(ad, &self.sidecar_ports, super::forge_role(&self.data_root)));
+                .map(|ad| super::with_sidecars(ad, &self.sidecar_ports, super::forge_role(&self.data_root)))
+                .map(|ad| ad.in_cluster(&self.data_root.join("web")));
             if ad == self.advertised {
                 return;
             }

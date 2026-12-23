@@ -31,7 +31,7 @@ installer=$(mktemp)
 trap 'rm -f -- "$installer"' EXIT
 curl --proto '=https' --proto-redir '=https' -fsSL -o "$installer" \
     https://github.com/dreamference/ragon/releases/latest/download/install.sh
-bash "$installer" --role node --no-advertise --no-app --no-model </dev/null
+RAGON_JOINS_CLUSTER=1 bash "$installer" --role node --no-advertise --no-app --no-model </dev/null
 {REMOTE_ADMIN} node id >/dev/null
 touch "$state/node-push-installed"
 """

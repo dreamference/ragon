@@ -151,6 +151,8 @@ pub struct Server {
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
     pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
+    /// The way to the telemetry writer, while `[features] telemetry` is on.
+    pub telemetry: ragon_log::telemetry::Channel,
     #[cfg(target_os = "linux")]
     monitor_notice_reads: Arc<tokio::sync::Semaphore>,
     /// The browser sign-in and the app-server's tokens (web_login.rs).
@@ -162,6 +164,9 @@ pub struct Server {
     /// The folder of the node's CA, set by `serve` when it serves TLS: `/ragon/v1/ca.pem` answers
     /// from it (a Windows node has no gate on port 8000 that would, node_tls.rs).
     node_ca_dir: std::sync::OnceLock<PathBuf>,
+    /// The primary's door (door.rs), taken by `serve_with`.
+    #[cfg(unix)]
+    door: std::sync::Mutex<Option<tokio::net::UnixListener>>,
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
@@ -239,12 +244,15 @@ impl Server {
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
             public_certificate: Default::default(),
+            telemetry: ragon_log::telemetry::Channel::new("web", Some(config.codex_home.join("config.toml"))),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
             admin: crate::admin::Admin::new(),
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
+            #[cfg(unix)]
+            door: std::sync::Mutex::new(None),
             node_dir: std::sync::OnceLock::new(),
             cloud_notices_file: std::sync::OnceLock::new(),
             config,
@@ -273,6 +281,14 @@ impl Server {
             Some(dir) => Some(crate::node_sidecars::forge_password_file(dir)),
             None => crate::forge::password_file(self.config.user_config.as_deref()),
         }
+    }
+
+    /// Also serves the clients of the primary's door, under `names` and the cluster's name, which is
+    /// read below `home` (door.rs).
+    #[cfg(unix)]
+    pub fn open_door(&self, listener: tokio::net::UnixListener, home: &std::path::Path, names: &[String]) {
+        self.addresses.open_door((home.to_path_buf(), crate::door::cluster_host), names);
+        *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
     /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
@@ -1509,7 +1525,8 @@ async fn forge_status(State(server): State<Arc<Server>>, headers: HeaderMap) -> 
     json_response(StatusCode::OK, json!({ "available": available, "control": control, "path": "/forge/" }))
 }
 
-/// `/forge/`: account browsers use their own Forgejo session. Local control uses the owner session.
+/// `/forge/`: the node's forge, signed in as its owner. An account browser that signed in on the
+/// forge's own page keeps that Forgejo session instead.
 async fn forge_proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
     let git = crate::forge::is_git(request.uri().path());
     if !git && !crate::forge::may_sign_in(&server.config.state_dir, server.owner_session(request.headers()), request.headers()) {
@@ -2657,6 +2674,18 @@ pub async fn serve_with(
             }
         }
     }
+    #[cfg(unix)]
+    if let Some(listener) = server.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        let mut stopped = stop.subscribe();
+        let stopped = async move {
+            let _ = stopped.recv().await;
+        };
+        let app = router(server.clone())
+            .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
+            .into_make_service_with_connect_info::<crate::tls::Peer>();
+        let listener = crate::door::DoorListener::new(listener);
+        tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
+    }
     // Full Access ends within one interval of the node taking it away, not at the thread's next turn.
     let mut stopped = stop.subscribe();
     let sweeper = server.clone();
@@ -2744,6 +2773,62 @@ mod tests {
         ];
         for response in responses {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn mini_app_check_finds_the_bot_that_telegram_setup_stored() {
+        const HOME: &str = "RAGON_TEST_MINI_APP_HOME";
+        const TOKEN: &str = "RAGON_TEST_MINI_APP_TOKEN";
+        const NAME: &str = "server::tests::mini_app_check_finds_the_bot_that_telegram_setup_stored";
+        if let (Some(home), Some(token)) = (std::env::var_os(HOME), std::env::var_os(TOKEN)) {
+            let home = PathBuf::from(home);
+            let server = Server::new(Config::for_test(&home, home.join(".ragon"), 3100)).unwrap();
+            let app = Router::new().route("/api/telegram/check", post(telegram_check)).with_state(server);
+            let reason = || async {
+                let request = axum::http::Request::post("/api/telegram/check").body(axum::body::Body::from("{}")).unwrap();
+                let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
+                let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["reason"].clone()
+            };
+            assert_eq!(reason().await, crate::telegram_app::Refusal::BadSignature.reason());
+            std::fs::remove_file(token).unwrap();
+            assert_eq!(reason().await, crate::telegram_app::Refusal::NoBot.reason());
+            return;
+        }
+
+        // What Admin's setup writes (tests/test_admin_x14_2.py holds it to this file), and the token in
+        // the user's own secret store, where an earlier setup may have left it.
+        let mut cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/telegram_setup_files.json")).unwrap();
+        cases["home store"] = json!({
+            "home/.ragon/chat/telegram.json": r#"{"consented":1,"users":[]}"#,
+            "home/.config/dreamference/secrets/telegram-bot-token": "9:fixture",
+        });
+        for case in ["user", "supervised", "home store"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut token = None;
+            for (name, text) in cases[case].as_object().unwrap() {
+                let path = dir.path().join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, text.as_str().unwrap()).unwrap();
+                if name.ends_with("telegram-bot-token") {
+                    token = Some(path);
+                }
+            }
+            let home = dir.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(HOME, &home)
+                .env(TOKEN, token.unwrap())
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .env(crate::node_sidecars::NODE_DIR_VAR, dir.path().join("node"))
+                .output()
+                .unwrap();
+            assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{case}: {}", String::from_utf8_lossy(&output.stdout));
         }
     }
 

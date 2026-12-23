@@ -6,9 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use ragon_log::telemetry;
+use ragon_log::telemetry::Channel;
+use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -203,6 +207,10 @@ struct Daemon {
     group_memory: groups::Memory,
     /// The question in hand's timing, for the journal (§19.8).
     timing: Option<Timing>,
+    /// The way to the telemetry writer, while `[features] telemetry` is on.
+    telemetry: Channel,
+    /// When the message a turn is about to start for was accepted, by its group (`None`: the owner's).
+    accepted: HashMap<Option<String>, Instant>,
 }
 
 /// Why the daemon stopped.
@@ -353,6 +361,8 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         node_pair_prompts: HashMap::new(),
         status: None,
         timing: None,
+        telemetry: Channel::new("signal", telemetry::default_config()),
+        accepted: HashMap::new(),
     };
     Ok((daemon, messages))
 }
@@ -707,6 +717,7 @@ impl Daemon {
         match Connection::open(self.config.port, &self.cookie).await {
             Ok((mut connection, incoming)) => {
                 let starting = connection.call(json!({ "type": "work/start" })).await.ok();
+                connection.traces = self.telemetry.turns("messenger.accept", "messenger.forward").map(TurnTraces::without_sizes);
                 self.translator = Translator::default();
                 self.agent = Some(Agent { connection, incoming, starting });
                 self.attempts = 0;
@@ -750,6 +761,9 @@ impl Daemon {
         match incoming {
             Incoming::Closed => self.disconnect().await,
             Incoming::Answer { call, error } => {
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.connection.answered(call, error.is_some());
+                }
                 let starting = self.agent.as_ref().and_then(|a| a.starting);
                 if starting == Some(call) {
                     if let Some(error) = error {
@@ -775,6 +789,9 @@ impl Daemon {
                 }
             }
             Incoming::Message(message) => {
+                if let Some(traces) = self.agent.as_mut().and_then(|a| a.connection.traces.as_mut()) {
+                    traces.message(&message);
+                }
                 for translated in self.translator.read(&message) {
                     match translated {
                         Translated::GroupThread { group, result } => {
@@ -829,6 +846,9 @@ impl Daemon {
         let decision = groups::decide(&allowed, &mut self.group_memory, linked, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
         if let groups::Decision::Turn { group, sender, text, .. } = decision {
             let todo = self.group_turns.message(&group, &sender, &text);
+            if !todo.is_empty() {
+                self.accepted.insert(Some(group), Instant::now());
+            }
             self.carry_out_groups(todo).await;
         }
     }
@@ -856,7 +876,7 @@ impl Daemon {
                         continue;
                     }
                     let input = agent::turn_input(&text, &[]);
-                    self.request("turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
+                    self.start_turn(Some(group), thread, input).await;
                 }
                 Do::Send { group, sender, parts } => {
                     for part in parts {
@@ -929,6 +949,7 @@ impl Daemon {
                 // the question it joins, or from when it is taken from the queue.
                 if !was_busy && self.bridge.is_busy() {
                     self.timing = Some(Timing::new(id, now));
+                    self.accepted.insert(None, Instant::now());
                 }
                 self.carry_out(actions).await;
                 self.save_conversation();
@@ -1248,7 +1269,7 @@ impl Daemon {
                     timing.handed_ms = Some(now_ms());
                 }
                 let input = agent::turn_input(&text, &images);
-                self.request("turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
+                self.start_turn(None, thread, input).await;
             }
             Action::Interrupt { thread, turn } => self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other).await,
             Action::AnswerApproval { id, result } => {
@@ -1307,6 +1328,20 @@ impl Daemon {
         };
         match agent.connection.request(method, params).await {
             Ok(id) => self.translator.expect(&id, pending),
+            Err(_) => self.disconnect().await,
+        }
+    }
+
+    /// Starts a turn in the owner's conversation, or in that of `group`. A message that waited for
+    /// another answer is traced from here, where its turn starts.
+    async fn start_turn(&mut self, group: Option<String>, thread: String, input: Value) {
+        let waited = self.accepted.remove(&group).map(|at| at.elapsed()).unwrap_or_default();
+        let Some(agent) = self.agent.as_mut() else {
+            self.disconnect_now().await;
+            return;
+        };
+        match agent.connection.start_turn(json!({ "threadId": thread, "input": input }), waited).await {
+            Ok(id) => self.translator.expect(&id, Pending::StartTurn { thread }),
             Err(_) => self.disconnect().await,
         }
     }
@@ -1595,6 +1630,8 @@ mod tests {
             node_pair_prompts: HashMap::new(),
             status: None,
             timing: None,
+            telemetry: Channel::new("signal", telemetry::default_config()),
+            accepted: HashMap::new(),
         }
     }
 
@@ -1887,6 +1924,164 @@ done
         assert_eq!(sent.matches("ragon://automations/run-2").count(), 1, "{sent}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A stand-in for `ragon web`: every thread is off the air gap; `/ws` answers each request and
+    /// hands each `work/send` envelope of a turn to the test. The second turn is refused, the third
+    /// has no answer: the connection closes.
+    async fn turn_envelopes() -> (u16, UnboundedReceiver<Value>) {
+        use futures::{SinkExt, StreamExt};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (turns, seen) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let turns = turns.clone();
+                tokio::spawn(async move {
+                    let mut peek = [0u8; 9];
+                    let n = stream.peek(&mut peek).await.unwrap_or(0);
+                    if peek[..n].starts_with(b"GET /api/") {
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                        let thread = line.split_whitespace().nth(1).and_then(|path| path.split_once("?thread=")).map(|(_, id)| id.to_string());
+                        let body = json!({ "level": "off", "thread": thread, "files": [] }).to_string();
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                        return;
+                    }
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let mut count = 0;
+                    while let Some(Ok(Message::Text(text))) = socket.next().await {
+                        let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                        let (id, method) = (&frame["message"]["message"]["id"], frame["message"]["message"]["method"].as_str().unwrap_or_default());
+                        count += u32::from(method == "turn/start");
+                        let mut out = Vec::new();
+                        let event = |payload: Value| json!({ "event": { "channel": "work://message", "payload": payload } });
+                        match method {
+                            "turn/start" if count == 2 => out.push(json!({ "answer": frame["call"], "error": "no" })),
+                            _ => out.push(json!({ "answer": frame["call"], "result": {} })),
+                        }
+                        match (method, count) {
+                            ("thread/start", _) => out.push(event(json!({ "id": id, "result": { "thread": { "id": "th-1" } } }))),
+                            ("turn/start", 1) => {
+                                out.push(event(json!({ "id": id, "result": { "turn": { "id": "tu-1" } } })));
+                                out.push(event(json!({ "method": "turn/completed", "params": { "threadId": "th-1", "turn": { "id": "tu-1", "status": "completed" } } })));
+                            }
+                            ("turn/start", _) => {}
+                            (_, _) if id.is_u64() => out.push(event(json!({ "id": id, "result": {} }))),
+                            _ => {}
+                        }
+                        if method == "turn/start" {
+                            let _ = turns.send(frame["message"].clone());
+                        }
+                        for value in out {
+                            if socket.send(Message::Text(value.to_string().into())).await.is_err() {
+                                return;
+                            }
+                        }
+                        if count == 3 {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    /// Runs the daemon on what `ragon web` sends until a turn's envelope came, and a little longer.
+    async fn next_turn(daemon: &mut Daemon, turns: &mut UnboundedReceiver<Value>) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut envelope = None;
+        loop {
+            assert!(tokio::time::Instant::now() < deadline, "no turn reached ragon web");
+            let Some(agent) = daemon.agent.as_mut() else { return envelope.expect("a turn before the end") };
+            match tokio::time::timeout(Duration::from_millis(300), agent.incoming.recv()).await {
+                Ok(Some(incoming)) => daemon.on_incoming(incoming).await,
+                Ok(None) => panic!("the reader ended without saying so"),
+                Err(_) if envelope.is_some() => return envelope.unwrap(),
+                Err(_) => {}
+            }
+            envelope = envelope.or_else(|| turns.try_recv().ok());
+        }
+    }
+
+    async fn owners_turn(daemon: &mut Daemon, turns: &mut UnboundedReceiver<Value>, n: u64) -> Value {
+        let message = json!({ "envelope": { "sourceUuid": "owner", "sourceDevice": 1, "timestamp": now_ms() + n, "dataMessage": { "message": "Sentinel words" } } });
+        daemon.on_signal(message).await;
+        next_turn(daemon, turns).await
+    }
+
+    #[tokio::test]
+    async fn an_accepted_message_is_one_trace_named_beside_the_turn_and_nothing_with_telemetry_off() {
+        for on in [true, false] {
+            let dir = exclusive_dir();
+            let records = dir.join("t");
+            let _writer = on.then(|| telemetry::Writer::start(true, &records).unwrap());
+            let (port, mut turns) = turn_envelopes().await;
+            let mut daemon = fake_daemon(&dir, port);
+            std::fs::write(dir.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+            daemon.telemetry = Channel::new("signal", Some(dir.join("config.toml")));
+            daemon.telemetry.set_dir(records.clone());
+            daemon.connect().await;
+            while daemon.agent.as_ref().is_some_and(|a| a.starting.is_some()) {
+                let incoming = daemon.agent.as_mut().unwrap().incoming.recv().await.unwrap();
+                daemon.on_incoming(incoming).await;
+            }
+            // Answered; refused by `ragon web`; the connection lost.
+            let first = owners_turn(&mut daemon, &mut turns, 0).await;
+            let mut envelopes = vec![first];
+            for n in [1, 2] {
+                // The next one starts a turn of its own: what the conversation makes of the refusal is
+                // not this test's subject.
+                daemon.bridge.on_agent(AgentEvent::TurnCompleted { thread: "th-1".to_string(), error: None }, now_ms());
+                envelopes.push(owners_turn(&mut daemon, &mut turns, n).await);
+            }
+            for envelope in &envelopes {
+                // The protocol's message is the same, on or off.
+                let mut keys: Vec<&String> = envelope["message"].as_object().unwrap().keys().collect();
+                keys.sort();
+                assert_eq!(keys, ["id", "method", "params"]);
+                assert_eq!(envelope["message"]["params"]["input"][0]["text"], "Sentinel words");
+                assert_eq!(envelope.get("traceparent").is_some(), on);
+            }
+            if on {
+                let mut spans: Vec<Value> = Vec::new();
+                for _ in 0..250 {
+                    spans = std::fs::read_dir(records.join("traces"))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
+                        .flat_map(|entry| std::fs::read_to_string(entry.path()).unwrap().lines().filter_map(|line| serde_json::from_str(line).ok()).collect::<Vec<Value>>())
+                        .collect();
+                    if spans.len() >= 6 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert_eq!(spans.len(), 6, "{spans:?}");
+                for (envelope, outcome) in envelopes.iter().zip(["ok", "refused", "disconnected"]) {
+                    let named = telemetry::TraceContext::parse(envelope["traceparent"].as_str().unwrap()).unwrap();
+                    let of = |operation: &str| spans.iter().find(|s| s["trace_id"] == named.trace_id() && s["operation"] == operation).unwrap();
+                    let (accept, forward) = (of("messenger.accept"), of("messenger.forward"));
+                    assert_eq!((accept["component"].as_str(), forward["span_id"].as_str()), (Some("signal"), Some(named.span_id().as_str())));
+                    assert_eq!((forward["parent_span_id"].clone(), accept.get("parent_span_id")), (accept["span_id"].clone(), None));
+                    assert_eq!((accept["outcome"].as_str(), forward["outcome"].as_str()), (Some(outcome), Some(outcome)), "{spans:?}");
+                    assert!(accept["duration_ns"].as_u64() > forward["duration_ns"].as_u64(), "{spans:?}");
+                    assert!(accept.get("bytes").is_none() && accept.get("count").is_none());
+                }
+                assert!(!format!("{spans:?}").contains("Sentinel"));
+            } else {
+                assert!(!records.exists());
+            }
+            drop(daemon);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[tokio::test]
     async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
         let dir = exclusive_dir();

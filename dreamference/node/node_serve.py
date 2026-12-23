@@ -48,7 +48,7 @@ MODEL_KEY: Final[re.Pattern] = re.compile(r"[a-z0-9][a-z0-9._-]{1,80}")
 
 REFUSAL: Final[str] = (
     "ragon-admin node serve-job: this key may only ask for Ragon node operations "
-    "(info, status, monitor-status, start, stop, set-model <key>, model-receive <key>, "
+    "(info, status, monitor-status, start, stop, set-model <key>, first-model <key>, model-receive <key>, "
     "adapter-receive, certificate-read, certificate-install, unpair, wipe <token>, jobs, night tasks and the forge's)."
 )
 
@@ -69,6 +69,7 @@ MAX_CERT_BYTES: Final[int] = 8192
 MONITOR_STATUS_OPERATION: Final[str] = "monitor-status"
 MONITOR_STATUS_MAX_ARGUMENTS: Final[int] = 1
 SET_MODEL_OPERATION: Final[str] = "set-model"
+FIRST_MODEL_OPERATION: Final[str] = "first-model"
 UNPAIR_OPERATION: Final[str] = "unpair"
 WIPE_OPERATION: Final[str] = "wipe"
 MODEL_SYNC_VERSION: Final[str] = "model-sync-version"
@@ -76,6 +77,12 @@ MODEL_SYNC_RECEIVE: Final[str] = "model-sync-v2"
 MODEL_RECEIVE_OPERATION: Final[str] = "model-receive"
 # The cluster certificate (node_certificate_receiver.py): the request, and the signed answer.
 CERTIFICATE_OPERATIONS: Final[tuple[str, ...]] = ("certificate-read", "certificate-install")
+MODEL_OPERATIONS: Final[tuple[str, ...]] = (
+    FIRST_MODEL_OPERATION,
+    MODEL_SYNC_VERSION,
+    MODEL_SYNC_RECEIVE,
+    MODEL_RECEIVE_OPERATION,
+)
 MODEL_RECEIVE_ARGUMENTS: Final[int] = 2  # <key> <size>
 JOB_SUBMIT: Final[str] = "job-submit"
 JOB_LIST: Final[str] = "job-list"
@@ -553,7 +560,7 @@ class NodeServe:
         Returns:
             int | None: The exit code, or None when this is not one of these operations.
         """
-        if operation in (MODEL_SYNC_VERSION, MODEL_SYNC_RECEIVE, MODEL_RECEIVE_OPERATION):
+        if operation in MODEL_OPERATIONS:
             return cls._model_operation(operation, arguments)
         if operation == RECEIVE_OPERATION:
             from dreamference.node.node_adapter_sync import NodeAdapterSync
@@ -577,6 +584,10 @@ class NodeServe:
     @classmethod
     def _model_operation(cls, operation: str, arguments: list[str]) -> int | None:
         """Route only the model protocol's fixed request shapes."""
+        if operation == FIRST_MODEL_OPERATION:
+            from dreamference.node.node_first_model import NodeFirstModel
+
+            return NodeFirstModel.serve(arguments)
         if operation in (MODEL_SYNC_VERSION, MODEL_SYNC_RECEIVE) and len(arguments) == 1:
             from dreamference.node.node_model_sync import NodeModelSync
 

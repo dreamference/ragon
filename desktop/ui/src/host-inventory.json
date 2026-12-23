@@ -19,6 +19,9 @@
   "account/state": {
    "ide": "real"
   },
+  "account/trustPrimary": {
+   "ide": "real"
+  },
   "app/home": {
    "ide": "none"
   },

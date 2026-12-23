@@ -1077,7 +1077,7 @@ fn action_dashboard_summary(home: &Path) -> Value {
             "watts": null,
             "disk": { "freeGb": free_bytes / 1_000_000_000, "totalGb": total_bytes / 1_000_000_000 },
             "lastBackup": { "state": "none", "when": null, "detail": "" },
-            "bridges": { "signal": false, "telegram": false, "discord": false, "matrix": false },
+            "bridges": { "signal": false, "telegram": crate::telegram_app::supervised_running(home), "discord": false, "matrix": false },
             "tags": node_tags,
             "fleetTags": fleet_tags,
             "history": [],
@@ -1910,30 +1910,88 @@ fn action_placement_set(home: &Path, inputs: &Value) -> Value {
     )
 }
 
+/// Entries one size walk reads at most, as the Python runner bounds it (`local_reads.py`).
+const MAX_WALK_ENTRIES: usize = 10_000;
+
+/// The bytes of the regular files under `folder`; links are neither followed nor counted.
+fn dir_bytes(folder: &Path) -> u64 {
+    let mut total = 0;
+    let mut seen = 0;
+    let mut stack = if folder.is_dir() { vec![folder.to_path_buf()] } else { Vec::new() };
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else { continue };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_WALK_ENTRIES {
+                return total;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
 fn action_storage_usage(home: &Path, inputs: &Value) -> Value {
     let local = match check_target_node(home, inputs) {
         Ok(id) => id,
         Err(ans) => return ans,
     };
     let (free_bytes, total_bytes) = host_disk_bytes(home);
-    let kinds = json!({
-        "models": 0,
-        "caches": 0,
-        "logs": 0,
-        "indexes": 0,
-        "sessions": 0,
-    });
+    let share = home.join(".local/share/dreamference");
+    let sizes = [
+        ("models", dir_bytes(&share.join("models")) + dir_bytes(&home.join(".cache/huggingface"))),
+        ("caches", dir_bytes(&home.join(".cache/dreamference"))),
+        ("logs", dir_bytes(&state_dir(home).join("logs"))),
+        ("indexes", dir_bytes(&share.join("index"))),
+        ("sessions", dir_bytes(&codex_home_dir(home).join("sessions"))),
+    ];
+    let used: u64 = sizes.iter().map(|(_, bytes)| bytes).sum();
+    let kinds: Map<String, Value> = sizes.iter().map(|(kind, bytes)| ((*kind).to_string(), json!(bytes))).collect();
     ok_answer(
         format!("{} GB free", free_bytes / 1_000_000_000),
         json!({
             "node": local,
             "kinds": kinds,
             "usage": kinds,
-            "usedBytes": 0,
+            "usedBytes": used,
             "freeBytes": free_bytes,
             "totalBytes": total_bytes,
         }),
     )
+}
+
+/// A rotated log (`x.log.1`, `x.log.gz`), never the live `x.log`.
+fn is_rotated_log(name: &str) -> bool {
+    name.ends_with(".log.gz")
+        || name.rsplit_once(".log.").is_some_and(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn clean_rotated_logs(log_dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(log_dir) else { return 0 };
+    let mut freed = 0;
+    for entry in entries.flatten() {
+        // `DirEntry::metadata` does not follow links. A file in use or already gone keeps no other.
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() && entry.file_name().to_str().is_some_and(is_rotated_log) && std::fs::remove_file(entry.path()).is_ok() {
+            freed += meta.len();
+        }
+    }
+    freed
+}
+
+/// `docker image prune -f` through `program`: dangling images only.
+fn prune_unused_images(program: &str) -> Result<(), Value> {
+    let failed = || refused("Could not prune unused container images.", "command_failed");
+    match Command::new(program).args(["image", "prune", "-f"]).stdin(Stdio::null()).output() {
+        Ok(done) if done.status.success() => Ok(()),
+        Ok(_) => Err(failed()),
+        Err(_) => Err(refused("Container runtime is unavailable on this node.", "unavailable")),
+    }
 }
 
 fn action_storage_clean(home: &Path, inputs: &Value) -> Value {
@@ -1941,14 +1999,27 @@ fn action_storage_clean(home: &Path, inputs: &Value) -> Value {
         Ok(id) => id,
         Err(ans) => return ans,
     };
-    let kind = inputs.get("kind").and_then(Value::as_str).unwrap_or("caches");
-    let cache_tmp = home.join(".cache/dreamference/tmp");
-    if kind == "caches" && cache_tmp.is_dir() {
-        let _ = std::fs::remove_dir_all(&cache_tmp);
-    }
+    let kind = inputs.get("kind").and_then(Value::as_str).unwrap_or_default();
+    let freed = match kind {
+        "caches" => {
+            let cache_tmp = home.join(".cache/dreamference/tmp");
+            let before = dir_bytes(&cache_tmp);
+            if cache_tmp.is_dir() && !cache_tmp.is_symlink() {
+                let _ = std::fs::remove_dir_all(&cache_tmp);
+            }
+            // Count only what is really gone.
+            before.saturating_sub(dir_bytes(&cache_tmp))
+        }
+        "rotatedLogs" => clean_rotated_logs(&state_dir(home).join("logs")),
+        "unusedImages" => match prune_unused_images("docker") {
+            Ok(()) => 0,
+            Err(answer) => return answer,
+        },
+        _ => return refused("Unsupported clean-up kind.", "inputs"),
+    };
     ok_answer(
-        format!("Cleaned {kind}."),
-        json!({ "node": local, "kind": kind, "freedBytes": 0, "changed": true }),
+        format!("Cleaned {kind} ({freed} bytes freed)."),
+        json!({ "node": local, "kind": kind, "freedBytes": freed, "changed": true }),
     )
 }
 
@@ -2722,6 +2793,26 @@ fn job_bundle_op(home: &Path, request: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// "Remove unused images" runs the runtime's prune, and a runtime that fails or is missing is
+    /// reported, never answered as a clean-up.
+    #[cfg(unix)]
+    #[test]
+    fn unused_images_are_pruned_or_the_failure_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("runtime");
+        let run = |body: &str| {
+            std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            super::prune_unused_images(script.to_str().unwrap())
+        };
+        assert!(run(r#"test "$*" = "image prune -f""#).is_ok());
+        assert!(run("exit 1").is_err());
+        assert!(super::prune_unused_images(dir.join("absent").to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     const RECEIPT_VECTORS: &str = include_str!("../../vectors/admin-job-receipts.json");
@@ -2827,6 +2918,42 @@ mod tests {
             assert_eq!(settings["accounts"]["other"].as_bool(), Some(true));
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn native_dashboard_reports_configured_supervised_telegram() {
+        const NODE_FIXTURE: &str = "RAGON_TEST_DASHBOARD_TELEGRAM_NODE";
+        if let Some(node) = std::env::var_os(NODE_FIXTURE).map(PathBuf::from) {
+            let home = node.join("user");
+            let state_path = node.join(crate::node_sidecars::STATE_FILE);
+            let request = json!({"action": "dashboard.summary", "inputs": {}});
+            let status = || run_one(&home, &request)["fields"]["bridges"]["telegram"].clone();
+            assert_eq!(status(), false);
+            std::fs::write(&state_path, r#"[{"id":"bridge-telegram","state":"running","port":3192}]"#).unwrap();
+            assert_eq!(status(), false);
+            let secret = node.join("secrets/telegram-bot-token");
+            std::fs::write(&secret, "9:fixture").unwrap();
+            assert_eq!(status(), true);
+            std::fs::remove_file(secret).unwrap();
+            assert_eq!(status(), false);
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("node")).unwrap();
+        std::fs::create_dir(dir.path().join("user")).unwrap();
+        std::fs::create_dir(dir.path().join("secrets")).unwrap();
+        let test = format!("{}::native_dashboard_reports_configured_supervised_telegram",
+            module_path!().split_once("::").unwrap().1);
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(NODE_FIXTURE, dir.path())
+            .env(crate::node_sidecars::NODE_DIR_VAR, dir.path())
+            .env("CODEX_HOME", dir.path().join("other-profile"))
+            .output()
+            .unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}", String::from_utf8_lossy(&output.stdout));
     }
 
     #[test]

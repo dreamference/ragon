@@ -22,6 +22,12 @@ test("Scheduled is a page with six templates; a template fills the dialog and no
     await page.getByRole("button", { name: /Scheduled/ }).click();
     const view = page.getByRole("region", { name: "Scheduled" });
     await expect(view.getByRole("heading", { name: "Schedule a task" })).toBeVisible();
+    // New task and Run now stand in the sidebar; the page repeats them only while the sidebar is away.
+    await expect(view.getByRole("button", { name: "New task" })).toBeHidden();
+    await expect(view.getByRole("button", { name: "Run now" })).toBeHidden();
+    await page.keyboard.press("ControlOrMeta+b");
+    await expect(view.getByRole("button", { name: "Run now" })).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+b");
     await expect(page.getByRole("dialog")).toHaveCount(0);
     const cards = view.getByRole("list", { name: "Templates" }).getByRole("listitem");
     await expect(cards).toHaveCount(6);
@@ -38,7 +44,7 @@ test("Scheduled is a page with six templates; a template fills the dialog and no
     await expect(form).toHaveCount(0);
     expect(runs(home).filter((args) => args[0] === "night" && args[1] === "add")).toHaveLength(0);
 
-    await view.getByRole("button", { name: "New task" }).click();
+    await page.getByRole("navigation", { name: "Scheduled sidebar" }).getByRole("button", { name: "New task" }).click();
     await expect(form.getByRole("button", { name: "Create" })).toBeDisabled();
     await form.getByRole("textbox", { name: "Task" }).fill("Update the changelog");
     await form.getByRole("button", { name: "Create" }).click();

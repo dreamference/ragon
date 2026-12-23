@@ -984,8 +984,8 @@
   "admin.storage.storageText.kinds.logs": "Rikodi",
   "admin.storage.storageText.kinds.indexes": "Kielezo",
   "admin.storage.storageText.cleanLabels.caches": "Futa hifadhi za muda",
-  "admin.storage.storageText.cleanLabels.rotated logs": "Futa rikodi zilizogawanywa",
-  "admin.storage.storageText.cleanLabels.unused images": "Ondoa picha zisizotumika",
+  "admin.storage.storageText.cleanLabels.rotatedLogs": "Futa rikodi zilizogawanywa",
+  "admin.storage.storageText.cleanLabels.unusedImages": "Ondoa picha zisizotumika",
   "admin.storage.storageText.usageTitle": "Matumizi ya diski kwa aina",
   "admin.storage.storageText.total": "Inayotumika",
   "admin.storage.storageText.free": "Huru",
@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "Nodi imeidhinishwa. Risiti ya ukaguzi {receipt}.",
   "admin.nodes.pairingText.stale": "Ombi hili limeisha muda au tayari limeidhinishwa.",
   "admin.nodes.pairingText.denied": "Kipindi chako cha msimamizi hakikuweza kuidhinisha ombi hili.",
+  "admin.nodes.pairingText.unread": "Maombi ya kuoanisha hayakuweza kusomwa. Sasisha maombi ili kujaribu tena.",
   "admin.nodes.pairingText.failed": "Ombi la kuoanisha halikuweza kusasishwa. Sasisha maombi ili kuangalia hali yake."
 }

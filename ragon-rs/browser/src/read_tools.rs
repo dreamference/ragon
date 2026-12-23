@@ -9789,6 +9789,90 @@ mod tests {
 }
 
 #[cfg(test)]
+mod node_choice_tests {
+    use super::*;
+    use crate::choice::Kind;
+    use crate::websocket::test_server as server;
+
+    const CASE: &str = "RAGON_TEST_NODE_CHOICE";
+
+    /// The product's own chooser on a machine with a screen, a person and an attachable browser:
+    /// without a `node-id` file it attaches, with one it never connects (spec D3). A child
+    /// process per case, because the chooser reads the live environment.
+    #[test]
+    fn a_node_with_a_screen_never_uses_the_persons_own_browser() {
+        if let Ok(case) = std::env::var(CASE) {
+            return choose_as(&case);
+        }
+        for case in ["client", "node"] {
+            let dir = crate::downloads::canonical_tempdir();
+            let home = dir.path();
+            let codex_home = home.join(".ragon");
+            std::fs::create_dir_all(&codex_home).unwrap();
+            if case == "node" {
+                let config = home.join(".config/dreamference");
+                std::fs::create_dir_all(&config).unwrap();
+                std::fs::write(config.join("node-id"), "node-1\n").unwrap();
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "read_tools::node_choice_tests::a_node_with_a_screen_never_uses_the_persons_own_browser",
+                ])
+                .env_clear()
+                .env(CASE, case)
+                .env("HOME", home)
+                .env("CODEX_HOME", &codex_home)
+                .env("DISPLAY", ":0")
+                .env(crate::turn::CHANNEL_ENV, "node-choice")
+                // The clean browser must not really start: its launch fails with this name.
+                .env("RAGON_BROWSER_EXECUTABLE", home.join("no-clean-browser"))
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{case}: {text}{}", String::from_utf8_lossy(&output.stderr));
+            assert!(text.contains("1 passed"), "{case}: {text}");
+        }
+    }
+
+    fn choose_as(case: &str) {
+        let home = ragon_airgapped::home_dir().unwrap();
+        let codex_home = ragon_airgapped::codex_home().unwrap();
+        let (listener, port) = server::listen();
+        let profile = crate::attach::default_candidates(&home).remove(0).root;
+        std::fs::create_dir_all(&profile).unwrap();
+        let state = r#"{"devtools":{"remote_debugging":{"user-enabled":true}}}"#;
+        std::fs::write(profile.join("Local State"), state).unwrap();
+        let endpoint = format!("{port}\n/devtools/browser/abc\n");
+        std::fs::write(profile.join("DevToolsActivePort"), endpoint).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(crate::attach::check_root(&profile).is_ok());
+
+        let mut choice = real_choice(&codex_home, &home.join("none.toml"), false, &KillSwitch::default());
+        if case == "node" {
+            let error = choice.runtime(&codex_home).err().unwrap();
+            assert!(error.to_string().contains("RAGON_BROWSER_EXECUTABLE"), "{error}");
+            let untouched = listener.accept().unwrap_err();
+            assert_eq!(untouched.kind(), io::ErrorKind::WouldBlock);
+            return;
+        }
+        listener.set_nonblocking(false).unwrap();
+        let browser = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = server::read_request(&mut stream);
+            server::accept(&mut stream, &request);
+            let message: Value = serde_json::from_slice(&server::read_text(&mut stream).unwrap()).unwrap();
+            let reply = json!({"id": message["id"], "result": {"product": "Chrome/150.0.0.0"}});
+            server::write_text(&mut stream, &reply.to_string());
+            stream
+        });
+        choice.runtime(&codex_home).unwrap();
+        assert_eq!(choice.kind(), Some(Kind::Attached));
+        browser.join().unwrap();
+    }
+}
+
+#[cfg(test)]
 mod unattended_tests {
     use super::*;
     use crate::mcp::run_unattended;

@@ -48,6 +48,17 @@ fn ad1_f1_a_browsed_node_is_never_the_advisor() {
 }
 
 #[test]
+fn a_name_two_paired_nodes_share_selects_neither_in_either_order() {
+    let paired = [peer("shared", false), peer("Shared", true)];
+    for order in [[&paired[0], &paired[1]], [&paired[1], &paired[0]]] {
+        let order = order.map(Clone::clone);
+        let (r, _) = run(Some("shared"), Some("shared"), &order, &[]);
+        let r = r.unwrap();
+        assert_eq!((r.peer.name.as_str(), r.source), ("Shared", Source::Paired));
+    }
+}
+
+#[test]
 fn a_name_that_is_nowhere_falls_through_to_the_next_source() {
     let (r, browses) = run(Some("ghost"), Some("ghost2"), &[peer("adv", true)], &[]);
     assert_eq!(r.unwrap().peer.name, "adv");

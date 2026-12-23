@@ -190,7 +190,9 @@ async fn the_page_serves_the_certificate_the_challenge_and_nothing_else() {
     assert!(challenge.starts_with("HTTP/1.1 200") && challenge.ends_with("tok-1.thumb"), "{challenge}");
     let other = plain_get(running.http_addr, "/anything?x=1").await;
     assert!(other.starts_with("HTTP/1.1 301") && other.contains(&format!("https://{NAME}/")), "{other}");
+    let by_airgap = running.airgap_closed();
     running.stop().await.unwrap();
+    assert!(!by_airgap.await, "a stop that was asked for leaves the route to its owner");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -319,10 +321,12 @@ async fn a_failed_off_record_is_surfaced_retried_and_never_reopens_the_page_sile
     let folder = home.0.join(".config/dreamference");
     let airgap = Arc::new(AtomicBool::new(false));
     let running = start(&home, airgap.clone()).await.unwrap().expect("started");
+    let by_airgap = running.airgap_closed();
     // Storage fails (neither the rewrite nor the removal can happen), then the air gap turns on.
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
     airgap.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("the page closes at once, whatever storage does");
+    assert!(by_airgap.await, "the caller learns why, to close the route too");
     let reason = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Some(reason) = running.unrecorded_off() {

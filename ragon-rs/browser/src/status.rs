@@ -60,7 +60,8 @@ struct Family {
     linux_executables: &'static [&'static str],
     /// The bundle in `/Applications` on macOS.
     mac_app: &'static str,
-    /// A snap or flatpak browser: its profile lives inside its confinement.
+    /// A snap or flatpak browser: its profile lives inside its confinement, so a session that
+    /// finds its endpoint closed uses the clean browser with the reason "confined browser".
     confined: bool,
 }
 
@@ -313,9 +314,9 @@ fn probe(inputs: &Inputs, name: &str, relative: &str) -> Option<BrowserReport> {
         .is_some_and(|major| major < MINIMUM_MAJOR_VERSION);
     let (attachable, reason) = if too_old {
         (false, Some("version too old".to_owned()))
-    } else if family.confined {
-        (false, Some("confined browser".to_owned()))
     } else {
+        // A snap or flatpak browser is judged by its files like any other, because a session tries
+        // it like any other; only connecting tells whether its confinement lets Ragon in.
         match &check {
             Ok(_) | Err(AttachReason::NotRunning) => (true, None),
             // Installed but never run: no profile yet, so the consent cannot be on.
@@ -467,7 +468,7 @@ fn no_browser_reason(inputs: &Inputs, browsers: &[BrowserReport]) -> String {
         .filter_map(|browser| browser.reason.as_deref())
         .collect();
     // The most useful reason first: a browser the person can fix with one switch.
-    for wanted in ["consent switch off", "version too old", "confined browser"] {
+    for wanted in ["consent switch off", "version too old"] {
         if reasons.contains(&wanted) {
             return wanted.to_owned();
         }
@@ -581,6 +582,11 @@ impl Report {
                 "  {} {version}: {state} [{}]\n",
                 browser.name, browser.profile
             ));
+            if browser.confined && browser.attachable {
+                out.push_str(
+                    "    a snap or flatpak browser: if its confinement keeps the connection closed, the session uses the clean browser\n",
+                );
+            }
             if browser.reason.as_deref() == Some("consent switch off") {
                 out.push_str(&format!(
                     "    to switch it on, open {} in {} and turn on \"Allow remote debugging for this browser instance\"\n",
@@ -886,21 +892,31 @@ mod tests {
     }
 
     #[test]
-    fn a_snap_or_flatpak_browser_is_confined() {
+    fn a_snap_or_flatpak_browser_is_judged_by_its_files_as_a_session_does() {
         for (relative, name) in [
             ("snap/chromium/common/chromium", "Chromium (snap)"),
             (".var/app/org.chromium.Chromium/config/chromium", "Chromium (flatpak)"),
             (".var/app/com.google.Chrome/config/google-chrome", "Google Chrome (flatpak)"),
         ] {
+            for port in [Some(PORT_FILE), None] {
+                let fixture = Fixture::new();
+                fixture.profile(relative, Some(true), port, Some("150.0.1.1"));
+                let report = build(&fixture.inputs(Os::Linux));
+                let found = only(&report);
+                assert_eq!(found.name, name);
+                assert!(found.confined && found.attachable);
+                assert_eq!(found.running, port.is_some());
+                assert_eq!(found.reason, None);
+                assert_eq!(report.selection.kind, "own");
+                assert_eq!(report.selection.browser.as_deref(), Some(name));
+                assert!(report.to_text().contains("if its confinement keeps the connection closed"));
+            }
             let fixture = Fixture::new();
-            fixture.profile(relative, Some(true), Some(PORT_FILE), Some("150.0.1.1"));
+            fixture.profile(relative, Some(false), Some(PORT_FILE), Some("150.0.1.1"));
             let report = build(&fixture.inputs(Os::Linux));
-            let found = only(&report);
-            assert_eq!(found.name, name);
-            assert!(found.confined && !found.attachable);
-            assert_eq!(found.reason.as_deref(), Some("confined browser"));
-            assert_eq!(report.selection.reason.as_deref(), Some("confined browser"));
-            assert!(report.selection.notice.as_deref().unwrap().contains("confined browser;"));
+            assert_eq!(only(&report).reason.as_deref(), Some("consent switch off"));
+            assert_eq!(report.selection.reason.as_deref(), Some("consent switch off"));
+            assert!(!report.to_text().contains("if its confinement"));
         }
     }
 

@@ -46,7 +46,7 @@ test("R29: General holds the file and terminal destinations and a Notifications 
     await expect(nav.getByRole("button", { name: "Project and terminal" })).toHaveCount(0);
     // Owner answer 12: the notices have a page of their own, with the messenger bridges.
     await nav.getByRole("button", { name: "Notifications", exact: true }).click();
-    const group = settings.getByRole("group", { name: "Notifications" });
+    const group = settings.getByRole("group", { name: "On this computer" });
     await expect(group.getByRole("combobox", { name: "Turn completion notifications" })).toBeVisible();
     await expect(settings.getByRole("group", { name: "Messenger bridges" })).toBeVisible();
     await nav.getByRole("button", { name: "Connections", exact: true }).click();
@@ -63,8 +63,12 @@ test("R30: Appearance has Mode, Theme, Accent, Background, Foreground, Font in t
     await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Appearance" }).click();
     const settings = page.getByRole("region", { name: "Settings" });
     await expect(settings.getByRole("radiogroup", { name: "Mode", exact: true }).getByRole("radio")).toHaveText([/System/, /Light/, /Dark/]);
-    const legends = await settings.locator("legend").allTextContents();
-    expect(legends.slice(0, 6)).toEqual(["Mode", "Theme", "Accent", "Background", "Foreground", "Font"]);
+    expect(await settings.locator("legend").allTextContents()).toEqual(["Mode", "Theme"]);
+    const rows = await settings.getByRole("group", { name: "Theme" }).locator(".setting-title").allTextContents();
+    expect(rows).toEqual(["Theme file", "Accent", "Background", "Foreground", "Interface font", "Code font"]);
+    // Mode's tiles are small windows, and the rest waits behind Advanced (tracker #968).
+    expect(await settings.locator(".theme-tile").first().boundingBox()).toMatchObject({ width: 80, height: 60 });
+    await expect(settings.getByLabel(/A font made for reading/)).toBeHidden();
     await expect(settings.getByLabel("Text colour")).toHaveCount(0);
   } finally {
     await close();
@@ -117,7 +121,7 @@ test("R34: shortcuts are searched by name or by recorded keys, with several keys
     await search.fill("");
     await settings.getByRole("button", { name: "Record keys" }).click();
     await page.keyboard.press("ControlOrMeta+Shift+S");
-    const row = settings.locator("tbody tr:not(.shortcut-group)");
+    const row = settings.locator("tbody tr");
     await expect(row).toHaveCount(1);
     await expect(row).toContainText("Toggle sidebar");
     await search.fill("sidebar");

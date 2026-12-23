@@ -10,7 +10,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type 
 
 import { ringTooltip, type ContextCount } from "./contextRing";
 import {
-  activeTrigger, applyCompletion, effortChoices, effortWord, hasEffortLevels, enterSends, modelChipLabel, modelChipParts, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
+  BROWSER_MENTION, activeTrigger, applyCompletion, browserChipText, browserCompletion, browserMentioned, type BrowserUse, effortChoices, effortWord, hasEffortLevels, enterSends, modelChipLabel, modelChipParts, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
   THIRD_PARTY_ADAPTER_WARNING, type CommandContext, type ModelEntry, type PromptHistory, type SlashCommand, type Trigger,
 } from "./composer";
 import { Icon, type IconName } from "./icons";
@@ -57,6 +57,8 @@ export interface ComposerProps {
   followUp: "steer" | "queue";
   /** The folder `@` searches and paths are made relative to; null hides `@`. */
   root: string | null;
+  /** Work only: `@Browser` is offered and named under the message; null in Ask (BROWSER_USE §10.3). */
+  browser?: BrowserUse | null;
   context: CommandContext;
   contextCount?: ContextCount | null;
   history: PromptHistory;
@@ -117,7 +119,7 @@ export function Composer(props: ComposerProps) {
   /** The queued message being edited, and its words so far. */
   const [editingQueued, setEditingQueued] = useState<{ id: string; text: string } | null>(null);
   const lastEscape = useRef(0);
-  const { draft, setDraft, root, context, skills, searchFiles } = props;
+  const { draft, setDraft, root, browser, context, skills, searchFiles } = props;
 
   // The menu follows the word at the caret.
   useEffect(() => {
@@ -141,14 +143,27 @@ export function Composer(props: ComposerProps) {
       setEntries(matchSkills(skills, trigger.query).slice(0, 12).map((skill) => ({
         key: skill.path, label: `$${skill.name}`, detail: skill.shortDescription || skill.description, insert: `$${skill.name}`,
       })));
-    } else if (root) {
+    } else if (root || browser) {
+      // `@Browser` comes first, and without a folder it is the only `@` entry.
+      const browserEntries: MenuEntry[] = browser && browserCompletion(trigger.query)
+        ? [{ key: "browser", label: BROWSER_MENTION, detail: "Let Ragon work in a browser window for this chat", insert: BROWSER_MENTION }]
+        : [];
+      if (!root) {
+        setEntries(browserEntries);
+        return;
+      }
+      // Refresh the browser match now and keep the last file results until the search answers.
+      setEntries((previous) => [
+        ...browserEntries,
+        ...previous.filter((entry) => entry.key !== "browser" && entry.insert.startsWith("@")),
+      ]);
       const timer = setTimeout(() => {
         searchFiles(trigger.query).then((files) => {
           if (!current) return;
-          setEntries(files.slice(0, 12).map((file) => ({
+          setEntries([...browserEntries, ...files.slice(0, 12).map((file) => ({
             key: `${file.root}/${file.path}`, label: file.file_name, detail: file.path, insert: `@${mentionPath(root, `${file.root}/${file.path}`)}`,
-          })));
-        }).catch(() => current && setEntries([]));
+          }))]);
+        }).catch(() => current && setEntries(browserEntries));
       }, 120);
       return () => {
         current = false;
@@ -159,13 +174,13 @@ export function Composer(props: ComposerProps) {
     return () => {
       current = false;
     };
-  }, [trigger, context, skills, root, searchFiles]);
+  }, [trigger, context, skills, root, browser, searchFiles]);
 
   useEffect(() => setHighlight(0), [entries.length]);
 
   const follow = (value: string, caret: number) => {
     const found = activeTrigger(value, caret);
-    setTrigger(found && (found.kind !== "@" || root) ? found : null);
+    setTrigger(found && (found.kind !== "@" || root || browser) ? found : null);
   };
 
   const choose = (entry: MenuEntry) => {
@@ -335,6 +350,12 @@ export function Composer(props: ComposerProps) {
             ))}
           </div>
         ) : null}
+        {browser && browserMentioned(draft) ? (
+          <div className={`browser-chip ${browser}`} role="status">
+            <Icon name="globe" size={14} />
+            <span>{browserChipText(browser)}</span>
+          </div>
+        ) : null}
         <textarea ref={text} value={draft} rows={3} onPaste={props.onPaste} aria-label={desktopText("message")}
           placeholder={props.prediction && !draft ? `${props.prediction}   (Tab to use)` : props.placeholder}
           onChange={(event) => {
@@ -446,13 +467,10 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
           {hasEffortLevels(current) ? (
             <>
               <h3>Reasoning effort</h3>
-              <div className="efforts">
-                {efforts.map((effort) => (
-                  <button key={effort} role="menuitemradio" aria-checked={(props.effort ?? preferred) === effort}
-                    className={(props.effort ?? preferred) === effort ? "selected" : ""}
-                    onClick={() => current && props.onPick(current.id, effort)}>{effortWord(effort)}{effort === preferred ? " (default)" : ""}</button>
-                ))}
-              </div>
+              {efforts.map((effort) => (
+                <button key={effort} role="menuitemradio" aria-checked={(props.effort ?? preferred) === effort}
+                  onClick={() => current && props.onPick(current.id, effort)}>{effortWord(effort)}{effort === preferred ? " (default)" : ""}<PickerCheck on={(props.effort ?? preferred) === effort} /></button>
+              ))}
             </>
           ) : null}
         </div>
@@ -497,18 +515,21 @@ export function PickerCheck({ on }: { on: boolean }) {
 /** One icon per permission row, by the profile it runs under (store.ts permissionChoices). */
 const PERMISSION_ICONS: Record<string, IconName> = { ":workspace": "hand", ":approve-for-me": "shield", ":danger-full-access": "alert", ":read-only": "eye" };
 
-/** The permission picker (APP_UI_MATCH R5): a heading, Codex's three names each with a line, Learn more. */
+/** The permission picker (APP_UI_MATCH R5): a heading, Learn more at its right end, Codex's three names each with a line. */
 export function PermissionPicker(props: { choices: { id: string; label: string; detail: string; disabled: boolean; reason: string | null; warning?: boolean }[]; value: string; onChange: (id: string) => void; onLearn: () => void }) {
   const [open, setOpen] = useState(false);
   const current = props.choices.find((choice) => choice.id === props.value) ?? props.choices[0];
   return (
     <span className="picker-anchor permission-anchor">
       <button className={`chip permission-chip${current?.warning ? " warning" : ""}`} aria-label={`Change permissions: ${current?.label ?? ""}`} title="Change permissions" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="chip-label">{current?.label}</span><Icon name="chevronDown" size={12} />
+        <Icon name={PERMISSION_ICONS[current?.id ?? ""] ?? "shield"} size={16} /><span className="chip-label">{current?.label}</span><Icon name="chevronDown" size={12} />
       </button>
       {open ? (
         <div className="picker permission-menu" role="menu" aria-label="Change permissions" onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
-          <h3>What may the agent do?</h3>
+          <div className="permission-head" role="presentation">
+            <h3>What may the agent do?</h3>
+            <button className="link-button" role="menuitem" onClick={() => { setOpen(false); props.onLearn(); }}>Learn more</button>
+          </div>
           {props.choices.map((choice) => (
             <button key={choice.id} role="menuitemradio" aria-checked={choice.id === props.value} disabled={choice.disabled} title={choice.reason ?? undefined}
               className={choice.warning ? "warning" : undefined} onClick={() => { setOpen(false); props.onChange(choice.id); }}>
@@ -520,7 +541,6 @@ export function PermissionPicker(props: { choices: { id: string; label: string; 
               <PickerCheck on={choice.id === props.value} />
             </button>
           ))}
-          <button className="link-button" role="menuitem" onClick={() => { setOpen(false); props.onLearn(); }}>Learn more</button>
         </div>
       ) : null}
     </span>

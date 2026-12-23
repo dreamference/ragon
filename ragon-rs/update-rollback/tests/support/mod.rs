@@ -5,9 +5,9 @@ use ragon_update_rollback::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+#[cfg(unix)]
+use std::process::Command;
 
 pub const N: &str = "0.9.12";
 pub const N1: &str = "0.9.13";
@@ -16,6 +16,7 @@ pub const N2: &str = "0.9.14";
 pub struct Machine {
     pub root: PathBuf,
     pub layout: Layout,
+    pub programs: Vec<String>,
     /// Free bytes by path prefix; everything else has plenty.
     pub free: BTreeMap<PathBuf, u64>,
     pub images: BTreeSet<String>,
@@ -24,6 +25,17 @@ pub struct Machine {
     pub store_after_stop: Option<String>,
     pub job: Option<String>,
     pub guards: std::result::Result<(), String>,
+    /// Whether every start asks the record, and whether the old paths are closed.
+    pub guarded: bool,
+    pub closed: bool,
+    pub fence: std::result::Result<(), String>,
+    pub boots: u32,
+    /// The clock; `None` when it cannot be trusted.
+    pub now: Option<u64>,
+    /// The clock moves on by this while a record with this state is written.
+    pub slow: Option<(State, u64)>,
+    /// The versions run without a model.
+    pub no_model: bool,
     pub sick: BTreeSet<String>,
     pub running: Option<String>,
     pub open: bool,
@@ -47,41 +59,83 @@ pub fn stores() -> BTreeMap<String, Vec<String>> {
 }
 
 impl Machine {
-    /// Version N installed and adopted. The product has no code for this step (R1), so the record is
-    /// written by hand.
+    /// Version N, installed at the old paths and set up for rollback by the product.
     pub fn new(root: &Path) -> Self {
+        let mut machine = Self::open_at(root);
+        for old in &machine.layout.old {
+            fs::create_dir_all(old.path.parent().unwrap()).unwrap();
+        }
+        machine.install_old(N);
+        machine.set_up();
+        machine
+    }
+
+    fn install_old(&mut self, version: &str) {
+        let source = self.unpack(version);
+        for old in &self.layout.old {
+            copy_tree(&source.join(&old.name), &old.path);
+        }
+        self.install_programs(version);
+    }
+
+    /// Write the programs of `version` at the old paths.
+    pub fn install_programs(&mut self, version: &str) {
+        fs::write(self.root.join("bridge.json"), format!("version {version}")).unwrap();
+        for name in &self.programs {
+            write_program(&self.old_program(name), name, version);
+        }
+        self.boot();
+    }
+
+    pub fn set_up(&mut self) {
+        assert_eq!(self.adopt(true), Ok(Outcome::Restart));
+        self.restart();
+        assert_eq!(self.resume(), Ok(Outcome::Adopted));
+        self.log.clear();
+        self.restart();
+    }
+
+    pub fn adopt(&mut self, enabled: bool) -> Result<Outcome> {
+        let launch = self.launch(N);
+        let layout = self.layout.clone();
+        Engine {
+            layout: &layout,
+            host: self,
+            enabled,
+        }
+        .adopt(&Adopt {
+            id: N,
+            version: N,
+            launch,
+            stores: stores(),
+            asked_by: "test",
+        })
+    }
+
+    /// The machine that is already in `root`: three old paths, side by side.
+    pub fn open_at(root: &Path) -> Self {
+        let old = root.join("old");
+        let old = ["ragon", "ragon-web", "venv"].map(|name| Old::new(old.join(name), name));
         let layout = Layout {
             generations: root.join("generations"),
             state: root.join("state"),
             install_lock: root.join(".install.lock"),
             reserve_bytes: 1 << 20,
+            old: old.into(),
         };
-        fs::create_dir_all(&layout.generations).unwrap();
-        fs::create_dir_all(&layout.state).unwrap();
-        fs::write(root.join("bridge.json"), "version 0.9.12").unwrap();
-        let mut machine = Self::open_at(root);
-        let source = machine.unpack(N);
-        let installed = build(&layout, N, N, &source, &machine.launch(N), &stores()).unwrap();
-        let record = serde_json::json!({
-            "format": FORMAT, "state": "stable", "installed": installed, "previous": null,
-            "activated": 0, "operation": null, "target": null, "operation_id": "", "asked_by": "",
-            "was_healthy": true, "returning": false, "retries": 0, "result": "", "leftovers": [],
-        });
-        fs::write(layout.record(), record.to_string()).unwrap();
-        machine.boot();
-        machine
+        Self::with_layout(root, layout, &["ragon", "ragon-web", "venv/bin/python3"])
     }
 
-    /// The machine that is already in `root`.
-    pub fn open_at(root: &Path) -> Self {
+    /// `programs` are the files of a version, by their names in a generation.
+    pub fn with_layout(root: &Path, layout: Layout, programs: &[&str]) -> Self {
+        // What survives a restart is read back from the disk, as on a real machine.
+        let on = |name: &str| root.join(name).exists();
         Self {
             root: root.into(),
-            layout: Layout {
-                generations: root.join("generations"),
-                state: root.join("state"),
-                install_lock: root.join(".install.lock"),
-                reserve_bytes: 1 << 20,
-            },
+            guarded: on("guarded"),
+            closed: on("closed"),
+            layout,
+            programs: programs.iter().map(|name| (*name).into()).collect(),
             free: BTreeMap::new(),
             images: [N, N1, N2]
                 .map(|version| format!("sha256:engine-{version}"))
@@ -90,6 +144,11 @@ impl Machine {
             store_after_stop: None,
             job: None,
             guards: Ok(()),
+            fence: Ok(()),
+            boots: 1,
+            now: Some(1_000_000),
+            slow: None,
+            no_model: false,
             sick: BTreeSet::new(),
             running: None,
             open: false,
@@ -100,6 +159,43 @@ impl Machine {
         }
     }
 
+    pub fn restart(&mut self) {
+        self.boots += 1;
+        self.boot();
+    }
+
+    /// An updater from before rollback, which knows no record and stops after `files` files. As the
+    /// real one, it writes some parts outside its lock.
+    pub fn old_updater(&self, version: &str, files: usize) -> io::Result<()> {
+        if self.closed {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        for name in self.programs.iter().take(files) {
+            write_program(&self.old_program(name), name, version);
+        }
+        Ok(())
+    }
+
+    /// Where a program was before the first generation.
+    pub fn old_program(&self, name: &str) -> PathBuf {
+        let (part, file) = name.split_once('/').unwrap_or((name, ""));
+        let old = self.layout.old.iter().find(|old| old.name == part);
+        let path = &old.unwrap().path;
+        if file.is_empty() {
+            path.clone()
+        } else {
+            path.join(file)
+        }
+    }
+
+    /// The version of every program at the old paths.
+    pub fn old_versions(&self) -> Vec<String> {
+        self.programs
+            .iter()
+            .map(|name| version_of(&self.old_program(name)).unwrap())
+            .collect()
+    }
+
     pub fn launch(&self, version: &str) -> Launch {
         let snapshot = self.root.join("models").join(version);
         fs::create_dir_all(&snapshot).unwrap();
@@ -108,7 +204,10 @@ impl Machine {
             version,
         )
         .unwrap();
+        #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(format!("../blob-{version}"), snapshot.join("weights"));
+        #[cfg(windows)]
+        fs::write(snapshot.join("weights"), version).unwrap();
         let model = Model {
             name: "main".into(),
             revision: version.into(),
@@ -123,13 +222,13 @@ impl Machine {
     /// A small release: a launcher, a sibling program and a Python environment.
     pub fn unpack(&self, version: &str) -> PathBuf {
         let source = self.root.join("unpacked").join(version);
-        fs::create_dir_all(source.join("venv/bin")).unwrap();
-        for name in ["ragon", "ragon-web", "venv/bin/python3"] {
-            let path = source.join(name);
-            fs::write(&path, format!("#!/bin/sh\necho {name} {version}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        for name in &self.programs {
+            write_program(&source.join(name), name, version);
         }
-        let _ = std::os::unix::fs::symlink("python3", source.join("venv/bin/python"));
+        #[cfg(unix)]
+        if source.join("venv").exists() {
+            let _ = std::os::unix::fs::symlink("python3", source.join("venv/bin/python"));
+        }
         source
     }
 
@@ -175,6 +274,22 @@ impl Machine {
         engine.rollback(&plan, "test")
     }
 
+    /// What the watchdog asks for the installed version.
+    pub fn watchdog(&mut self, enabled: bool) -> Result<Outcome> {
+        let update = self.record().installed.number().unwrap();
+        self.watchdog_for(update, enabled)
+    }
+
+    pub fn watchdog_for(&mut self, update: u64, enabled: bool) -> Result<Outcome> {
+        let layout = self.layout.clone();
+        Engine {
+            layout: &layout,
+            host: self,
+            enabled,
+        }
+        .rollback_for_watchdog(update)
+    }
+
     pub fn resume(&mut self) -> Result<Outcome> {
         let layout = self.layout.clone();
         Engine {
@@ -215,8 +330,17 @@ impl Machine {
     pub fn boot(&mut self) {
         self.running = None;
         self.open = false;
-        if let Ok(folder) = entry(&self.layout) {
-            self.running = version_of(&folder).ok();
+        let first = &self.programs[0];
+        let program = if self.guarded {
+            entry(&self.layout).map(|entry| match entry {
+                Entry::Old => self.old_program(first),
+                Entry::Generation(folder) => folder.join(first),
+            })
+        } else {
+            Ok(self.old_program(first))
+        };
+        if let Ok(program) = program {
+            self.running = version_of(&program).ok();
             self.open = self.running.is_some();
         }
     }
@@ -247,7 +371,8 @@ impl Machine {
         }
         for item in fs::read_dir(&self.root).unwrap() {
             let path = item.unwrap().path();
-            if path.is_file() && !path.ends_with(".install.lock") {
+            let marker = [".install.lock", "guarded", "closed"];
+            if path.is_file() && !marker.iter().any(|name| path.ends_with(name)) {
                 found.insert(path.clone(), fs::read(&path).unwrap());
             }
         }
@@ -257,20 +382,20 @@ impl Machine {
     /// Exactly `version` is installed, runs, is open to work and owns the files outside.
     pub fn assert_installed(&self, version: &str, kept: &[&str]) {
         assert_eq!(self.record().state, State::Stable);
-        let folder = entry(&self.layout).unwrap();
-        for name in ["ragon", "ragon-web", "venv/bin/python3", "venv/bin/python"] {
-            let shown = run(&folder.join(name)).unwrap();
-            // `python` is a link to `python3`, as in a real environment.
-            let program = if name.ends_with("python") {
-                "venv/bin/python3"
-            } else {
-                name
-            };
-            assert_eq!(
-                String::from_utf8(shown.stdout).unwrap(),
-                format!("{program} {version}\n")
-            );
+        let Entry::Generation(folder) = entry(&self.layout).unwrap() else {
+            panic!("the old paths would be started")
+        };
+        for name in &self.programs {
+            let shown = shown(&folder.join(name)).unwrap();
+            assert_eq!(shown, format!("{name} {version}"));
         }
+        #[cfg(unix)]
+        if folder.join("venv").exists() {
+            // A link to `python3`, as in a real environment.
+            let shown = shown(&folder.join("venv/bin/python")).unwrap();
+            assert_eq!(shown, format!("venv/bin/python3 {version}"));
+        }
+        assert!(self.old_versions().iter().all(|old| old == N));
         assert_eq!(
             self.running.as_deref(),
             Some(version),
@@ -296,6 +421,15 @@ impl Machine {
         assert!(self.record().leftovers.is_empty());
     }
 
+    fn mark(&self, name: &str, on: bool) {
+        let path = self.root.join(name);
+        if on {
+            fs::write(path, "").unwrap();
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+
     fn effect(&mut self, name: &str) {
         if self.crash_at == Some(self.effects) {
             self.crash_at = None;
@@ -305,23 +439,91 @@ impl Machine {
     }
 }
 
-/// Start a program. Another test that forks at the wrong moment holds a fresh file open for writing.
-fn run(program: &Path) -> io::Result<Output> {
+fn write_program(path: &Path, name: &str, version: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\necho {name} {version}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Start a program and return its line. Another test that forks at the wrong moment holds a fresh file
+/// open for writing.
+#[cfg(target_os = "linux")]
+fn shown(program: &Path) -> io::Result<String> {
     loop {
         match Command::new(program).output() {
             Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
                 std::thread::yield_now()
             }
-            result => return result,
+            result => return Ok(String::from_utf8(result?.stdout).unwrap().trim().into()),
         }
     }
 }
 
-pub fn version_of(folder: &Path) -> io::Result<String> {
-    let shown = run(&folder.join("ragon"))?;
-    let shown = String::from_utf8(shown.stdout).unwrap();
-    let version = shown.trim().strip_prefix("ragon ").map(str::to_owned);
-    version.ok_or_else(|| io::Error::other("the launcher does not start"))
+/// Windows cannot start the test programs, and macOS inspects each new one for up to a second, so their
+/// one command is read.
+#[cfg(not(target_os = "linux"))]
+fn shown(program: &Path) -> io::Result<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(program)?.permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{}", program.display());
+    }
+    let text = fs::read_to_string(program)?;
+    let line = text.lines().find_map(|line| line.strip_prefix("echo "));
+    Ok(line.unwrap_or_default().into())
+}
+
+pub fn version_of(program: &Path) -> io::Result<String> {
+    let shown = shown(program)?;
+    let version = shown.rsplit(' ').next().filter(|word| !word.is_empty());
+    version
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("the program does not start"))
+}
+
+/// Copy a file, or a folder with its links and rights.
+pub fn copy_tree(from: &Path, to: &Path) {
+    #[cfg(unix)]
+    {
+        let copied = Command::new("cp").arg("-a").args([from, to]).status();
+        assert!(copied.unwrap().success());
+    }
+    #[cfg(windows)]
+    if from.is_dir() {
+        fs::create_dir_all(to).unwrap();
+        for item in fs::read_dir(from).unwrap() {
+            let item = item.unwrap();
+            copy_tree(&item.path(), &to.join(item.file_name()));
+        }
+    } else {
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// Run `action` and lose power at every effect in turn. After each loss, `check` gets the machine
+/// before anything recovered. Returns the number of points tried.
+pub fn at_every_point(
+    prepare: impl Fn(&Path) -> Machine,
+    action: impl Fn(&mut Machine) -> Result<Outcome>,
+    check: impl Fn(&mut Machine, usize),
+) -> usize {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for point in 0.. {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = prepare(root.path());
+        machine.effects = 0;
+        machine.crash_at = Some(point);
+        if catch_unwind(AssertUnwindSafe(|| action(&mut machine))).is_ok() {
+            return point;
+        }
+        check(&mut machine, point);
+    }
+    unreachable!()
 }
 
 impl Host for Machine {
@@ -338,13 +540,44 @@ impl Host for Machine {
         vec!["ragon-web".into(), "ragon-engine".into()]
     }
     fn model_loads(&self, launch: &Launch) -> bool {
-        !launch.models.is_empty()
+        !self.no_model && !launch.models.is_empty()
     }
     fn needs_administrator(&self) -> bool {
         true
     }
     fn guards(&self) -> Result<()> {
+        assert!(self.guarded, "asked before the starts were guarded");
         self.guards.clone()
+    }
+    fn guard_starts(&mut self, on: bool) -> Result<()> {
+        self.effect("guard");
+        self.mark("guarded", on);
+        self.guarded = on;
+        self.effect("guarded");
+        Ok(())
+    }
+    fn fence(&mut self, _layout: &Layout, on: bool) -> Result<()> {
+        self.effect("fence");
+        if on {
+            self.fence.clone()?;
+        }
+        self.mark("closed", on);
+        self.closed = on;
+        self.effect("fenced");
+        Ok(())
+    }
+    fn fenced(&self, _layout: &Layout) -> Result<()> {
+        if self.closed {
+            self.fence.clone()
+        } else {
+            Err("the old paths are open".into())
+        }
+    }
+    fn now(&self) -> Option<u64> {
+        self.now
+    }
+    fn boot(&self) -> Result<String> {
+        Ok(self.boots.to_string())
     }
     fn image_present(&self, id: &str) -> bool {
         self.images.contains(id)
@@ -381,7 +614,8 @@ impl Host for Machine {
             entry(&self.layout).is_err(),
             "a guarded entry could start beside the check"
         );
-        let version = version_of(folder).map_err(|error| error.to_string())?;
+        let version =
+            version_of(&folder.join(&self.programs[0])).map_err(|error| error.to_string())?;
         assert_eq!(
             launch.arguments[1], version,
             "the launch record belongs to another version"
@@ -407,7 +641,10 @@ impl Host for Machine {
     }
     fn write_record(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.effect("record");
-        atomic_write(path, bytes, 0o644)?;
+        atomic_write(path, bytes)?;
+        if let Some((_, delay)) = self.slow.filter(|(state, _)| self.record().state == *state) {
+            self.now = self.now.map(|now| now + delay);
+        }
         self.effect("recorded");
         Ok(())
     }

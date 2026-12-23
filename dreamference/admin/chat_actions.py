@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -52,7 +53,13 @@ CHAT_REPOS_TABLE: Final[str] = "chat_repos"
 FULL_ACCESS_KEY: Final[str] = "full_access"
 
 
-ACCOUNTS_MARKER = "accounts"
+ACCOUNTS_MARKER: Final[str] = "accounts"
+BRIDGE_TELEGRAM_DIR: Final[str] = "bridge-telegram"
+TELEGRAM_KIND: Final[str] = "telegram"
+WINDOWS_PREFIX: Final[str] = "win"
+DEFAULT_PROGRAM_DATA: Final[str] = r"C:\ProgramData"
+RAGON_NODE_SUBDIR: Final[str] = "Ragon"
+NODE_ID_FILE: Final[str] = "node-id"
 
 
 class AdminChatActions:
@@ -97,22 +104,45 @@ class AdminChatActions:
             return Path(raw.strip())
         return Path.home() / ".ragon"
 
-    @classmethod
-    def chat_dir(cls) -> Path:
-        """Resolves `<codex_home>/chat` (or supervised `$RAGON_NODE_DIR/bridge-telegram`)."""
+    @staticmethod
+    def _supervised_node_dir() -> Path | None:
         node_dir = os.environ.get("RAGON_NODE_DIR")
         if node_dir and node_dir.strip():
-            bridge_dir = Path(node_dir.strip()) / "bridge-telegram"
-            if bridge_dir.is_dir():
-                return bridge_dir
+            return Path(node_dir.strip())
+        if (
+            sys.platform.startswith(WINDOWS_PREFIX)
+            and not (os.environ.get("CODEX_HOME") or "").strip()
+        ):
+            program_data = os.environ.get("PROGRAMDATA") or DEFAULT_PROGRAM_DATA
+            candidate = Path(program_data) / RAGON_NODE_SUBDIR
+            if (candidate / NODE_ID_FILE).exists():
+                return candidate
+        return None
+
+    @classmethod
+    def chat_dir(cls) -> Path:
+        """The user's chat folder, `<codex_home>/chat`; a supervised Telegram bridge never moves it."""
         return cls._codex_home() / "chat"
+
+    @classmethod
+    def bindings_dir(cls, kind: str) -> Path:
+        """The folder whose `bindings.json` holds a messenger's pairings."""
+        telegram_dir = cls._telegram_dir()
+        if kind == TELEGRAM_KIND and (telegram_dir / "bindings.json").is_file():
+            return telegram_dir
+        return cls.chat_dir()
+
+    @classmethod
+    def _telegram_dir(cls) -> Path:
+        node_dir = cls._supervised_node_dir()
+        return node_dir / BRIDGE_TELEGRAM_DIR if node_dir is not None else cls.chat_dir()
 
     @classmethod
     def _secret_roots(cls) -> list[Path]:
         roots: list[Path] = []
-        node_dir = os.environ.get("RAGON_NODE_DIR")
-        if node_dir and node_dir.strip():
-            roots.append(Path(node_dir.strip()))
+        node_dir = cls._supervised_node_dir()
+        if node_dir is not None:
+            roots.append(node_dir)
         roots.append(Path.home())
         return roots
 
@@ -209,7 +239,11 @@ class AdminChatActions:
                     secret_token = cls._clean_telegram_token(candidate.read_text(encoding="utf-8"))
                 if secret_token is not None:
                     break
-        inline_token = cls._clean_telegram_token(data.get("token"))
+        inline_token = (
+            None
+            if cls._supervised_node_dir() is not None
+            else cls._clean_telegram_token(data.get("token"))
+        )
         token = secret_token or inline_token
         if token is None:
             return None
@@ -314,7 +348,7 @@ class AdminChatActions:
     @classmethod
     def telegram_user_ids(cls) -> list[str]:
         """Paired Telegram user IDs as strings for `pick:chat.telegram.users`."""
-        loaded = cls._load_telegram(cls.chat_dir())
+        loaded = cls._load_telegram(cls._telegram_dir())
         if loaded is None:
             return []
         return [str(uid) for uid in loaded["users"]]
@@ -386,7 +420,7 @@ class AdminChatActions:
         del inputs
         cdir = cls.chat_dir()
         unit_active = cls._unit_is_active()
-        tg = cls._load_telegram(cdir)
+        tg = cls._load_telegram(cls._telegram_dir())
         mx = cls._load_matrix(cdir)
         dc = cls._load_discord(cdir)
         items = [
@@ -501,15 +535,15 @@ class AdminChatActions:
             me = cls._telegram_get_me(token)
         except ValueError as err:
             return cls._refused(str(err))
-        cdir = cls.chat_dir()
+        cdir = cls._telegram_dir()
         existing = cls._read_json(cdir / "telegram.json").get("users")
         users = (
             [u for u in existing if isinstance(u, int) and not isinstance(u, bool)]
             if isinstance(existing, list)
             else []
         )
-        node_dir = os.environ.get("RAGON_NODE_DIR")
-        secret_base = Path(node_dir.strip()) if node_dir and node_dir.strip() else cdir
+        node_dir = cls._supervised_node_dir()
+        secret_base = node_dir if node_dir is not None else cdir
         cls._write_private(secret_base / "secrets" / TELEGRAM_SECRET_NAME, f"{token}\n")
         metadata = {"consented": int(time.time()), "users": users}
         cls._write_private(cdir / "telegram.json", json.dumps(metadata, indent=2) + "\n")
@@ -525,7 +559,7 @@ class AdminChatActions:
     def chat_telegram_off(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.off`: deletes the Telegram bot token, pairings and pending codes."""
         del inputs
-        cdir = cls.chat_dir()
+        cdir = cls._telegram_dir()
         removed = False
         try:
             if cls._drop_kind(cdir, "telegram"):
@@ -556,7 +590,7 @@ class AdminChatActions:
     def chat_telegram_users(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.users`: lists paired Telegram user IDs."""
         del inputs
-        loaded = cls._load_telegram(cls.chat_dir())
+        loaded = cls._load_telegram(cls._telegram_dir())
         if loaded is None:
             return {
                 "ok": True,
@@ -573,7 +607,7 @@ class AdminChatActions:
     @classmethod
     def chat_telegram_remove(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.remove`: unpairs one Telegram user ID."""
-        cdir = cls.chat_dir()
+        cdir = cls._telegram_dir()
         loaded = cls._load_telegram(cdir)
         if loaded is None:
             return cls._refused("Telegram is off.", code="unavailable")

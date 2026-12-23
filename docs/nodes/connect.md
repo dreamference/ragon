@@ -26,8 +26,8 @@ announced.
 
 | Command | What it does |
 |---|---|
-| `ragon node list` | Every node on the network, the model each serves, and the address to paste into other tools |
-| `ragon node use <name or address>` | Use that node from now on. An address works on networks that block discovery |
+| `ragon node list` | Every primary on the network by its cluster's name, the model each serves, and the address to paste into other tools. The other nodes of a cluster are not listed |
+| `ragon node use <name or address>` | Use that node from now on: a cluster's name, a node's own name, or an address. An address works on networks that block discovery |
 | `ragon node forget` | Forget the node; the next start looks again |
 | `RAGON_NODE=<name> ragon …` | Another node, for one command |
 
@@ -88,20 +88,99 @@ SHA-256 checksum; only a file that Hugging Face does not carry, or whose checksu
 from your DGX Spark. If two machines are provisioned in one command and the download keeps failing on
 the second, it takes the files from the first over their own network. The default is `--model-source copy`.
 
-## Pairing by request
+## Pairing a node: the two new ways {#pairing-by-request}
 
-A second node can also ask for the pairing itself, so nobody types its password on the first one.
-This is off by default: set `node_pairing_v2 = true` under `[features]` in
-`~/.config/dreamference/config.toml` on both nodes.
+There are two ways to pair a node: from the primary, or by a request from the new node. Both are
+off by default, and both are for Linux nodes in 0.9.12. To try them, set `node_pairing_v2 = true`
+under `[features]` in `~/.config/dreamference/config.toml` on both nodes:
 
-1. On the new node, run `ragon-admin node request` and choose the primary. It shows a code and waits
-   for ten minutes at most.
-2. On the primary, signed in with `ragon login` as an admin, run `ragon-admin node approve`. It lists
-   each waiting request: its ID, the node and the code.
-3. Compare the code on both nodes. If they are the same, run `ragon-admin node approve <request ID>`.
+```toml
+[features]
+node_pairing_v2 = true
+```
+
+With the switch off, `ragon-admin node push`, `node request` and `node approve` do not exist: pair
+with `ragon-admin node add` or `node provision` as described above.
+
+### From the primary, over SSH
+
+For a new Linux node with SSH switched on. Run this on the primary, the node that keeps the accounts:
+
+1. Connect once with `ssh <account>@<address>` and check the host key it shows. `node push` never
+   accepts an unknown host key.
+2. Install and pair the node:
+
+```bash
+ragon-admin node push <address> --user <account>
+```
+
+SSH asks for that account's password once, without showing it, and Ragon does not keep it. The
+installer may ask for the `sudo` password separately. From then on the primary uses its own key,
+which can only ask for Ragon operations. If the command is interrupted, run it again.
+
+For several machines or a script, use an SSH key that the new machine already accepts, once per machine:
+
+```bash
+ragon-admin node push <address> --user <account> --identity ~/.ssh/<key>
+```
+
+A script also needs `sudo` without a password on the new machine. The node is installed without a
+model; give it one with `ragon-admin node set <node> --model <key>`.
+
+### By a request from the new node
+
+!!! warning "Not finished yet"
+    Approving a request does not pair the node yet: the approval is recorded, and nothing more
+    happens. Use `ragon-admin node push` or `ragon-admin node add` to pair it.
+
+1. On the new Linux node, run `ragon-admin node request`. Choose the primary from the list, or type its
+   domain, address or [overlay](remote.md) name. The node shows a comparison code and waits for ten
+   minutes at most; Ctrl-C cancels.
+2. An admin compares the code with the one shown on the primary. **Approve only if they are the same.**
+   No code is ever typed in.
+3. The admin approves in one of these places:
+
+| Where | How |
+|---|---|
+| Terminal | On the primary, signed in with `ragon login`, `ragon-admin node approve` lists each request: its ID, the node and the code. Then run `ragon-admin node approve <request ID>` |
+| Admin | **Node pairing requests** on the Admin dashboard, then **Approve** |
+| Telegram, Discord or Matrix | A paired admin gets a private message with the node and the code, and a button to approve |
+| Signal | The same message; react to it with ✅ to approve |
+
+At most five requests wait at once; the primary refuses more until one is approved, cancelled or
+expires. KakaoTalk and WeChat cannot approve requests.
 
 `node approve` renews an expired sign-in by itself. If it says that another `ragon` holds
 `auth.json.lock`, run it again in a moment; a lock left by a crash is cleared after 30 seconds.
+
+### SSH on a Mac or Windows node
+
+These nodes cannot use the two new ways yet, but with the switch on their installer can already switch
+SSH on for you. It asks first, and the answer is no
+unless you agree; saying no leaves your SSH settings as they are.
+
+| Node | To agree | To undo it later, at the machine itself |
+|---|---|---|
+| [Mac](mac.md#what-the-installer-does) | Answer `y` | `bash install.sh --role node --undo-remote-login` |
+| [Windows](windows.md#ssh-for-pairing) | Type `yes` | `.\install.ps1 -Role node -UndoSsh` in an elevated PowerShell |
+
+### A computer that only uses the node
+
+A client needs no pairing. With the switch on, its first `ragon` opens the username and password form
+directly; see [First sign-in](accounts.md#first-sign-in).
+
+### Undoing a pairing
+
+Run `ragon-admin node remove <node>` on the primary. If the node does not confirm that it dropped the
+key, the pairing is kept: run the command again when the node answers. Use `--local-only` only when the
+node is gone, or was reinstalled without the key.
+
+### What goes away in 0.9.13
+
+`ragon-admin node add`, `ragon-admin node provision` and pairing a node through `ragon-admin remote
+code` go away in 0.9.13. With the switch on, each still works and prints one line that names its
+replacement. Nodes that are already paired stay paired, and joining the overlay with `ragon-admin remote
+code` stays.
 
 ## Restarting a hung node
 

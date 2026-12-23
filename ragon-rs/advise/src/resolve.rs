@@ -54,9 +54,13 @@ pub struct Inputs<'a> {
     pub browse: &'a dyn Fn() -> Vec<Peer>,
 }
 
-fn named(peers: &[Peer], name: &str) -> Option<usize> {
+/// The one paired node of this name. A name two of them share leads to neither: which is listed first
+/// changes from one browse to the next.
+pub fn named(peers: &[Peer], name: &str) -> Option<usize> {
     let name = name.trim();
-    (!name.is_empty()).then(|| peers.iter().position(|p| p.name.eq_ignore_ascii_case(name))).flatten()
+    let mut same = peers.iter().enumerate().filter(|(_, p)| !name.is_empty() && p.name.eq_ignore_ascii_case(name));
+    let (index, _) = same.next()?;
+    same.next().is_none().then_some(index)
 }
 
 /// First match wins, among the PAIRED nodes only (the node channel's pinned identities). A

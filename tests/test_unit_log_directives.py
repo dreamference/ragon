@@ -14,7 +14,9 @@ from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.forge.forge_service import ForgeService
 from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
 from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+from dreamference.node.cluster_door_setup import ClusterDoorSetup
 from dreamference.node.node_monitor_service import NodeMonitorService
+from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.remote.remote_box import RemoteBox
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
@@ -29,6 +31,7 @@ COMPONENTS = [
     if line.strip() and not line.startswith("#")
 ]
 RUST_UNIT_FILES = {
+    "ragon-rs/automations-sched/src/service.rs": "automations",
     "ragon-rs/monitor/src/units.rs": "monitor",
     # ragon-relay.service for the remote access box (a Linux host the node deploys to over ssh),
     # rendered by a Windows node without Python; the Rust port of RemoteBox.relay_unit, so the same
@@ -104,6 +107,8 @@ def _python_units() -> dict[str, str]:
         + list(RemotePublicCertificate.timer_units().items())
         + list(MatrixHomeserver.proxy_units("127.0.0.1:1").items())
         + list(ClusterCertificateTimer.units().items())
+        + list(ClusterDoorSetup.units("owner").items())
+        + list(NodePoolTimer.units().items())
     ):
         units[name] = text
     return units
@@ -200,8 +205,11 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "remote/remote_control_plane",
             "remote/remote_public_certificate",
             "remote/remote_public_web_timer",
+            "remote/remote_public_web_tunnel",
             "night_shift/night_shift_scheduler",
             "node/cluster_certificate_timer",
+            "node/cluster_door_setup",
+            "node/node_pool_timer",
             "node/node_monitor_service",
             "forge/forge_service",
             "chat/matrix_homeserver",

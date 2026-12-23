@@ -3,6 +3,13 @@
 //! Written at first contact with a node id and at pairing; a different CA presented later for the
 //! same id is a [`Outcome::Changed`]. The pinned CA is also added to the user's own trust store
 //! (never the system's) so browsers and the desktop app warn about nothing.
+//!
+//! This is the one store and the one rule of every client: the terminal, the desktop app and the
+//! editor extension all reach their primary through the launcher (specs/DREAMFERENCE_FRONTDOOR.md
+//! R13). [`meet`] adds the name the primary was reached at (`nodes/.names/<name>` holds the id last
+//! trusted there), because a fresh primary under the old cluster name has another id: by id alone
+//! it would be a first contact. What is pinned is the authority, so a certificate the same
+//! authority renews is no change.
 
 use std::path::{Path, PathBuf};
 
@@ -71,6 +78,112 @@ fn holder(home: &Path, id: &str) -> String {
         .filter(|record| record["node"].as_str() == Some(id))
         .and_then(|record| record["name"].as_str().filter(|name| !name.is_empty()).map(str::to_string))
         .unwrap_or_else(|| id.to_string())
+}
+
+/// A primary that does not present the certificate this computer remembers (FRONTDOOR OP24): the
+/// client stops and asks once whether to trust the new one. It carries the certificate that was
+/// presented, so a yes trusts that one and no other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaced {
+    /// The name (or address) the primary was reached at.
+    pub host: String,
+    /// The id it gives now.
+    pub node_id: String,
+    /// The name it gives now.
+    pub node_name: String,
+    /// The id this computer expected there, when that is another one.
+    pub former: Option<String>,
+    /// The authority's certificate it presents (PEM).
+    pub presented: String,
+}
+
+impl std::fmt::Display for Replaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was replaced or set up again: its certificate is not the one this computer remembers. \
+             To trust the new one, run ragon login --reset-pin.",
+            self.host
+        )
+    }
+}
+
+impl std::error::Error for Replaced {}
+
+impl Replaced {
+    /// The presented certificate's SHA-256, in lower-case hex: what a question names and its answer repeats.
+    pub fn fingerprint(&self) -> String {
+        fingerprint(&self.presented)
+    }
+
+    /// Remembers the presented certificate in place of the old one. Returns the pin.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    pub fn trust(&self, codex_home: &Path) -> anyhow::Result<PathBuf> {
+        let record = name_file(codex_home, &self.host);
+        let _names = lock_pins(&record)?;
+        let target = path(codex_home, &self.node_id);
+        let _lock = lock_pins(&target)?;
+        if held_matches(&target, &self.presented)? != Some(true) {
+            write_private(&target, self.presented.as_bytes())?;
+            // The page's certificate went with the old one, as in [`reset`].
+            match std::fs::remove_file(target.with_file_name("web-ca.pem")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        write_private(&record, self.node_id.as_bytes())?;
+        Ok(target)
+    }
+}
+
+/// The SHA-256 of a PEM certificate's bytes, in lower-case hex; of the text when it is no PEM.
+pub fn fingerprint(pem: &str) -> String {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let body: String = pem.lines().map(str::trim).skip_while(|line| !line.starts_with("-----BEGIN")).skip(1).take_while(|line| !line.starts_with("-----END")).collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok().filter(|der| !der.is_empty()).unwrap_or_else(|| canonical(pem).into_bytes());
+    sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Where the id last trusted at `host` is kept. A folder of its own: no node id gives a name that
+/// starts with a dot ([`path`]).
+fn name_file(codex_home: &Path, host: &str) -> PathBuf {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let safe: String = host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
+    codex_home.join("nodes").join(".names").join(format!("{safe}.id"))
+}
+
+/// The id last trusted at `host`, if any.
+pub fn trusted_at(codex_home: &Path, host: &str) -> Option<String> {
+    std::fs::read_to_string(name_file(codex_home, host)).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty())
+}
+
+/// [`check_or_pin`] for a primary reached at `host`, a name or an address without its port.
+///
+/// First contact is remembered silently. It is a change when the id holds another certificate, or
+/// when the id is new here and `host` was last another id's with another certificate. A
+/// certificate this computer already holds for the id is never a change, so a computer that moves
+/// between two clusters of the same name asks at most once.
+///
+/// # Errors
+/// The store cannot be read or written.
+pub fn meet(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> anyhow::Result<Outcome> {
+    let record = name_file(codex_home, host);
+    let _names = lock_pins(&record)?;
+    let former = trusted_at(codex_home, host).filter(|former| former != node_id);
+    if held_matches(&path(codex_home, node_id), presented)?.is_none()
+        && let Some(former) = &former
+        && held_matches(&path(codex_home, former), presented)? == Some(false)
+    {
+        return Ok(Outcome::Changed);
+    }
+    let outcome = check_or_pin(codex_home, node_id, presented)?;
+    if outcome != Outcome::Changed && trusted_at(codex_home, host).as_deref() != Some(node_id) {
+        write_private(&record, node_id.as_bytes())?;
+    }
+    Ok(outcome)
 }
 
 /// Checks both certificates against the held pins under one lock and, when `store` is set, writes
@@ -217,6 +330,76 @@ pub fn import_into_trust_store(pem: &Path, node_id: &str) {
     for command in trust_commands(std::env::consts::OS, &home, pem, &name) {
         let Some((program, args)) = command.split_first() else { continue };
         let _ = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output();
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    const OLD: &str = "-----BEGIN CERTIFICATE-----\nT0xE\n-----END CERTIFICATE-----\n";
+    const NEW: &str = "-----BEGIN CERTIFICATE-----\nTkVX\n-----END CERTIFICATE-----\n";
+
+    fn replaced(host: &str, id: &str, former: Option<&str>) -> Replaced {
+        Replaced { host: host.into(), node_id: id.into(), node_name: "box".into(), former: former.map(str::to_string), presented: NEW.into() }
+    }
+
+    #[test]
+    fn a_fresh_primary_under_the_old_name_is_a_change_until_it_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert!(matches!(meet(home, "ragon.local", "old", OLD).unwrap(), Outcome::Pinned(_)));
+        assert!(matches!(meet(home, "RAGON.local.", "old", OLD).unwrap(), Outcome::Known(_)));
+        assert_eq!(meet(home, "ragon.local", "new", NEW).unwrap(), Outcome::Changed);
+        // Asked again, not remembered by the asking.
+        assert_eq!(meet(home, "ragon.local", "new", NEW).unwrap(), Outcome::Changed);
+        assert!(!path(home, "new").exists());
+        assert_eq!(trusted_at(home, "ragon.local").as_deref(), Some("old"));
+        replaced("ragon.local", "new", Some("old")).trust(home).unwrap();
+        assert!(matches!(meet(home, "ragon.local", "new", NEW).unwrap(), Outcome::Known(_)));
+        // Two clusters of one name, both trusted: no question on the way back either.
+        assert!(matches!(meet(home, "ragon.local", "old", OLD).unwrap(), Outcome::Known(_)));
+        assert!(matches!(meet(home, "ragon.local", "new", NEW).unwrap(), Outcome::Known(_)));
+    }
+
+    #[test]
+    fn the_same_id_with_another_authority_is_a_change_at_any_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        meet(home, "ragon.local", "id", OLD).unwrap();
+        let web = path(home, "id").with_file_name("web-ca.pem");
+        std::fs::write(&web, OLD).unwrap();
+        assert_eq!(meet(home, "ragon.local", "id", NEW).unwrap(), Outcome::Changed);
+        assert_eq!(meet(home, "192.0.2.7", "id", NEW).unwrap(), Outcome::Changed);
+        assert!(web.exists());
+        let pin = replaced("ragon.local", "id", None).trust(home).unwrap();
+        assert_eq!(std::fs::read_to_string(pin).unwrap(), NEW);
+        assert!(!web.exists());
+    }
+
+    #[test]
+    fn a_moved_or_restored_primary_is_not_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        meet(home, "ragon.local", "id", OLD).unwrap();
+        // Another address, another cluster name, and the authority restored on another box.
+        assert!(matches!(meet(home, "192.0.2.7", "id", OLD).unwrap(), Outcome::Known(_)));
+        assert!(matches!(meet(home, "office.local", "id", OLD).unwrap(), Outcome::Known(_)));
+        assert!(matches!(meet(home, "ragon.local", "restored", OLD).unwrap(), Outcome::Pinned(_)));
+        // Another cluster at a name never met is a first contact.
+        assert!(matches!(meet(home, "other.local", "third", NEW).unwrap(), Outcome::Pinned(_)));
+        // A pin the user dropped is met again as at first.
+        assert!(reset(home, "third"));
+        assert!(matches!(meet(home, "other.local", "fourth", OLD).unwrap(), Outcome::Pinned(_)));
+    }
+
+    #[test]
+    fn a_fingerprint_is_the_certificates_and_not_its_line_endings() {
+        // sha256 of the bytes "OLD".
+        let want: String = sha2::Digest::finalize(sha2::Digest::chain_update(<sha2::Sha256 as sha2::Digest>::new(), b"OLD")).iter().map(|b: &u8| format!("{b:02x}")).collect();
+        assert_eq!(fingerprint(OLD), want);
+        assert_eq!(fingerprint(&OLD.replace('\n', "\r\n")), want);
+        assert_ne!(fingerprint(NEW), want);
     }
 }
 

@@ -31,7 +31,7 @@
 .menu-row .pin-space[aria-pressed="true"] { opacity: 1; color: var(--accent-text); }
 .menu .menu-key { margin-left: auto; padding-left: 16px; color: var(--faint); font-size: 13px; }
 .menu > button, .menu .menu-anchor > button { display: flex; align-items: center; gap: 8px; width: 100%; }
-.menu .menu-anchor > button { border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; border-radius: 15px; font-weight: 400; transition: none; }
+.menu .menu-anchor > button { border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; border-radius: 15px; font-size: 13px; font-weight: 400; transition: none; }
 .menu .menu-anchor > button:hover:not(:disabled) { background: var(--hover); }
 .menu .menu-anchor { display: block; }
 .menu .check { display: inline-flex; flex: none; width: 16px; }
@@ -42,7 +42,7 @@
 .sidebar-header { display: flex; align-items: center; gap: 2px; margin: 2px 2px 8px; }
 .sidebar-header .spacer { flex: 1; }
 .mode-switch .menu { top: calc(100% + 8px); inset-inline: 0 auto; }
-.mode-button { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; min-width: 84px; height: 32px; padding: 0 6px; border-radius: var(--radius-sm); font-weight: 600; font-size: 18px; }
+.mode-button { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; min-width: 84px; height: 32px; padding: 0 6px; border-radius: var(--radius-sm); font-weight: 600; font-size: 18px; line-height: 1; color: color-mix(in srgb, var(--text) 85%, transparent); }
 .mode-button:hover { background: var(--hover); }
 .tip-button { position: relative; color: var(--muted); }
 .section-head > .icon { width: 24px; height: 24px; margin-top: 12px; padding: 0; justify-content: center; border-radius: 50%; }

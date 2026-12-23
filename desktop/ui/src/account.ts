@@ -24,6 +24,8 @@ export interface AccountState {
   role: string | null;
   apiKey: boolean;
   error: string | null;
+  /** Another authority at the remembered name (ragon-rs/src/auth/pin.rs); absent from an older launcher. */
+  replaced?: { name: string; certificate: string } | null;
 }
 
 /** What the window shows of the account. */
@@ -39,10 +41,13 @@ export type AccountView =
   | { kind: "signIn" }
   /** The node could not be asked (a changed certificate, say): its words, Try again or Not now. */
   | { kind: "unreachable"; error: string }
+  /** The primary was replaced: one question, whether to trust the new one. */
+  | { kind: "replaced"; name: string; certificate: string }
   | { kind: "signedIn"; user: string; role: string | null };
 
 export function accountView(state: AccountState | null): AccountView {
   if (!state) return { kind: "none" };
+  if (state.replaced) return { kind: "replaced", ...state.replaced };
   if (state.signedIn && state.user) return { kind: "signedIn", user: state.user, role: state.role };
   if (state.reachable && state.accounts) {
     if (state.apiKey) return { kind: "none" };
@@ -58,7 +63,7 @@ export function accountView(state: AccountState | null): AccountView {
 export const isGate = (view: AccountView) => view.kind !== "none" && view.kind !== "signedIn";
 
 /** The face that cannot be put away: the agent answers nobody until someone signs in. */
-export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable";
+export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable" || view.kind === "replaced";
 
 /** The English table, for a launcher too old to send its own and for a key it lacks. */
 export const ENGLISH: Record<string, string> = {
@@ -89,6 +94,8 @@ export const ENGLISH: Record<string, string> = {
   NotNowAction: "Not now",
   PasswordChangeRequired: "Choose a new password to sign in.",
   PasswordMismatch: "The passwords do not match.",
+  ReplacedAsk: "{0} was replaced or set up again: its certificate is not the one this computer remembers. Trust the new one?",
+  ReplacedTitle: "{0} was replaced",
   RetryAction: "Try again",
   SignInAction: "Sign in",
   DeviceHint: "Sign in from another device with a one-time code",
@@ -99,6 +106,7 @@ export const ENGLISH: Record<string, string> = {
   SignedInAs: "Signed in as {0} ({1})",
   SignedInOnly: "Signed in to {0}",
   SigningIn: "Signing in…",
+  TrustAction: "Trust the new one",
   WrongCredentials: "Wrong username or password.",
 };
 

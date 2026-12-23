@@ -900,6 +900,31 @@ jobs:
           # bubblewrap is the sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
           sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Install Chromium for the release tests
+        id: chromium
+        working-directory: desktop/electron
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          browser="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+          browser="$(realpath -e "$browser")"
+          test -x "$browser"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow just this
+          # Chromium binary to create them so it can start its own sandbox.
+          userns=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -f "$userns" && "$(< "$userns")" == 1 ]]; then
+            sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile ragon-release-chromium "$browser" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
+          "$browser" --version
+          echo "executable=$browser" >> "$GITHUB_OUTPUT"
       # Every ragon-rs member's tests (the web server first: 1,000+ tests, the whole web UI's backend), among
       # them the messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
@@ -907,6 +932,9 @@ jobs:
       # export the build above left, with its profile, so nothing is compiled twice. Their
       # stand-ins for signal-cli, `ragon web`, the Bot API and the homeserver run on loopback.
       - name: Test every ragon-rs crate
+        env:
+          RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
+          RAGON_REQUIRE_CHROME: "1"
         run: |
           # The node reads the images people send a bridge with Tesseract (ragon-rs/web/src/ocr.rs).
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
@@ -917,6 +945,13 @@ jobs:
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
             -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+      # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
+      # `cargo test` above built the example; a missing one fails the tests, it skips none.
+      - name: Test the cluster certificates against the Rust node
+        run: |
+          python -m pip install pytest
+          RAGON_CLUSTER_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node" \
+            python -m pytest -q -rs tests/test_cluster_certificates.py
       # Tracker #992: without Tesseract this test returns ok having read nothing; the release gate turns
       # that into a failure, and a filter that matches no test fails on the count.
       - name: Messenger images are read with the real Tesseract
@@ -1001,6 +1036,13 @@ jobs:
           pip install -e ".[dev]" pytest
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest tests/test_loop_guard_binary.py -q -rs
+      # `exec-server --remote` at `/airgapped on`: no request reaches a registry outside the own network.
+      - name: Remote executor at airgapped on against the built ragon
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          python -m pytest tests/test_exec_server_airgap_binary.py -q -rs
       # Workspace-write sandbox enforcement on Linux (#288): writes outside the workspace and reads
       # of protected paths are refused by the built ragon, and danger-full-access fails the check.
       - name: Workspace-write sandbox against the built ragon
@@ -1057,21 +1099,19 @@ jobs:
       # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
       # asked for here with --ignored; a missing browser or module fails it, never skips it), and the
       # public internet front over a staging certificate (ragon-rs/web/tests/public_browser.rs).
-      - name: Install the browser for the web page tests
-        working-directory: desktop/electron
-        run: |
-          npm ci
-          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright" npx playwright install --with-deps chromium
+      # ragon-rs/web/tests/public_deny_cli.rs runs `ragon-admin web public deny|allow` of this
+      # checkout against the front that reads the list (RAGON_SOURCE_ROOT).
       - name: Test the web pages in a real browser
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
+          RAGON_SOURCE_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
           RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser --test admin_emergency -- --ignored --nocapture
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser --test admin_emergency --test public_deny_cli -- --ignored --nocapture
       # The compaction audit on rollouts the built `ragon` writes (tracker #49): its `compacted`
       # record and its `ragon ledger` hook.
       - name: Test the compaction audit against the built ragon
@@ -1104,7 +1144,7 @@ jobs:
           RAGON_CONFORM_HERMETIC_PRIMARY: "1"
         run: |
           sudo apt-get install -y --no-install-recommends openssl strace
-          pip install -e ".[dev]" pytest
+          pip install -e ".[dev]" pytest pexpect pyte
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
           test -x "$RAGON_CONFORM_RAGON"
@@ -1122,6 +1162,8 @@ jobs:
           # A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),
           # against the same ragon: under the release gate a missing binary fails instead of skipping.
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
+          # `/usage` typed in the terminal UI shows what a stand-in model server counted.
+          RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_slash_commands.py -k usage_shows_the_tokens -q -rs
       - name: Test web sign-in in all browser engines
         timeout-minutes: 20
         run: |

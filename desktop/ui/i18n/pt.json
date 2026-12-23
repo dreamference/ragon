@@ -984,8 +984,8 @@
   "admin.storage.storageText.kinds.logs": "Logs",
   "admin.storage.storageText.kinds.indexes": "Índices",
   "admin.storage.storageText.cleanLabels.caches": "Limpar caches",
-  "admin.storage.storageText.cleanLabels.rotated logs": "Limpar logs rotacionados",
-  "admin.storage.storageText.cleanLabels.unused images": "Remover imagens não usadas",
+  "admin.storage.storageText.cleanLabels.rotatedLogs": "Limpar logs rotacionados",
+  "admin.storage.storageText.cleanLabels.unusedImages": "Remover imagens não usadas",
   "admin.storage.storageText.usageTitle": "Uso do disco por tipo",
   "admin.storage.storageText.total": "Em uso",
   "admin.storage.storageText.free": "Livre",
@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "Nó aprovado. Recibo de auditoria {receipt}.",
   "admin.nodes.pairingText.stale": "Esta solicitação expirou ou já foi aprovada.",
   "admin.nodes.pairingText.denied": "Sua sessão de administrador não pôde aprovar esta solicitação.",
+  "admin.nodes.pairingText.unread": "Não foi possível ler as solicitações de pareamento. Atualize as solicitações para tentar novamente.",
   "admin.nodes.pairingText.failed": "Não foi possível atualizar a solicitação de pareamento. Atualize as solicitações para ver o status."
 }

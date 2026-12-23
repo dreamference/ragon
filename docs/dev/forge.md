@@ -24,7 +24,7 @@ Every node runs Forgejo (pinned `codeberg.org/forgejo/forgejo:15.0.11-rootless` 
 
 ## The Code view
 
-In a browser on `ragon web` (phones and the Telegram Mini App included) the sidebar's view switch shows **Code** beside Ask and Work when `GET /api/forge` says `available` (the owner password file exists) and `control` (this device may sign in); it opens `/forge/` in the same tab, signed in (`forgeAvailable` in `desktop/ui/src/bridge.ts`). The app's window shows none yet: it signs in to nothing and does not load `ragon web` (desktop.md), so how the app reaches the forge waits for the owner's choice.
+In a browser on `ragon web` (phones and the Telegram Mini App included) the sidebar's view switch shows **Code** beside Ask and Work when `GET /api/forge` says `available` (the owner password file exists) and `control` (this device may sign in); it opens `/forge/` in the same tab, signed in as the node's `owner` (`forgeAvailable` in `desktop/ui/src/bridge.ts`). A browser signed in with a Ragon account can use its own Forgejo account instead: `/forge/user/login` always shows the forge's own sign-in page, and the session from there is used until it ends. The app's window shows none yet: it signs in to nothing and does not load `ragon web` (desktop.md), so how the app reaches the forge waits for the owner's choice.
 
 ## The phone account
 

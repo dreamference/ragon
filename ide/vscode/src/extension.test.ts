@@ -46,6 +46,7 @@ const SIGNED_OUT = {
   role: null,
   apiKey: false,
   error: null,
+  replaced: null,
 };
 
 const SIGNED_IN_ADA = {

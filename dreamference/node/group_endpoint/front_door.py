@@ -30,6 +30,7 @@ from dreamference.node.group_endpoint.forward_result import (
     CLIENT_GONE,
     FINISHED,
     REFUSED,
+    UNFINISHED,
     ForwardResult,
 )
 from dreamference.node.group_endpoint.node_state import UNCHECKED
@@ -39,6 +40,7 @@ from dreamference.node.group_endpoint.own_reader import Ask
 from dreamference.node.group_endpoint.placement import DEFAULT_USER_SESSIONS, Placement
 from dreamference.node.group_endpoint.placement_step import PlacementStep
 from dreamference.node.group_endpoint.report_reader import ReportReader
+from dreamference.node.group_endpoint.routing_log import RoutingLog
 from dreamference.node.group_endpoint.waited_out import WaitedOut
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -92,6 +94,7 @@ class FrontDoor:
         # and whether a node has failed it already.
         self._turns: dict[int, tuple[Turn, float, DoorRequest, bool]] = {}
         self._waited_out = WaitedOut()
+        self._routing = RoutingLog(state_dir)
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -116,8 +119,35 @@ class FrontDoor:
             task.cancel()
         if self._timer is not None:
             self._timer.cancel()
+        self._routing.close()
 
     async def run(
+        self,
+        asked: DoorRequest,
+        client: ForwardClient,
+        gone: asyncio.Future[None],
+        tap: dict[str, Any] | None = None,
+    ) -> ForwardResult:
+        """Answer one request and write its line in the routing log.
+
+        Args:
+            asked: The request.
+            client: Where the answer goes.
+            gone: Done when the client has left.
+            tap: The gate's usage tap, which `client` fills, for the line's tokens.
+
+        Returns:
+            How it ended. The client has had its answer or its error.
+        """
+        began = time.monotonic()
+        result = ForwardResult("", UNFINISHED)
+        try:
+            result = await self._run(asked, client, gone)
+        finally:
+            self._routing.add(asked, result, time.monotonic() - began, tap)
+        return result
+
+    async def _run(
         self, asked: DoorRequest, client: ForwardClient, gone: asyncio.Future[None]
     ) -> ForwardResult:
         """Answer one request: wait for its turn, forward it, and retry it once if its node fails.
@@ -144,11 +174,11 @@ class FrontDoor:
             waited_out=before is not None,
         )
         turn = self._expect(request_id, asked, before or 0.0)
-        told = 0
+        told = retries = 0
         waited = 0.0
 
         async def another(node: ForwardNode, kind: str) -> Found:
-            nonlocal told
+            nonlocal told, retries
             told += 1
             self._failed(node.node_id, kind)
             again = self._expect(request_id, asked, waited, retry=True)
@@ -156,7 +186,9 @@ class FrontDoor:
             if request_id in step.expired:  # no wait is left: the client gets the node's answer
                 again.set_result(None)
             self._pool_step(step)
-            return await again
+            found = await again
+            retries += isinstance(found, ForwardNode)
+            return found
 
         try:
             self._act(step)
@@ -169,6 +201,7 @@ class FrontDoor:
             if not isinstance(found, ForwardNode):  # None is for a retry only
                 return await self._refuse(client, found or GroupEndpointError.unreachable())
             result = await self._forwarder.run(asked.forward, found, client, gone, another)
+            result.retries = retries
             for node_id, kind in result.failures[told:]:
                 self._failed(node_id, kind)
             if result.outcome == FINISHED and result.status < FIRST_ERROR:
@@ -185,7 +218,7 @@ class FrontDoor:
             await client.error(error)
         except ConnectionResetError:
             return ForwardResult("", CLIENT_GONE, client.status)
-        return ForwardResult("", REFUSED, client.status)
+        return ForwardResult("", REFUSED, client.status, code=error.body["error"]["code"])
 
     def _saved(self) -> dict[str, Any] | None:
         """Admin's settings, once the cap on a user's sessions in them is taken over."""
@@ -306,9 +339,15 @@ class FrontDoor:
         for node_id in before.keys() - listed.keys():
             self._states.remove(node_id)
         for node_id, node in listed.items():
+            was = before.get(node_id)
+            verdict = (node.tested, node.problem, node.passed)
+            known = was is not None and (was.tested, was.problem, was.passed) == verdict
+            judged = node.tested or bool(node.problem)
+            if was is not None and not known and not judged:  # removed and paired again
+                self._states.remove(node_id)
             self._states.add(node_id, node.host, node.port, tested=node.tested)
-            if node_id in before and node.tested and not before[node_id].tested:
-                self._states.tested(node_id)
+            if judged and not known:
+                self._states.tested(node_id, node.problem, node.passed)
 
     async def _reading(self) -> None:
         while True:

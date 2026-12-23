@@ -272,7 +272,10 @@ async fn guild_registration_and_dispatch_follow_the_channel_allow_list() {
     command["type"] = json!(3);
     command["data"] = json!({"custom_id":"a:ab12:0"});
     events.handle("INTERACTION_CREATE", &command).await;
-    assert!(rx.try_recv().is_err(), "a group's turns ask nobody, so an approval button does nothing");
+    assert_eq!(rx.try_recv().unwrap(), Inbound::GroupAnswer { chat: chat.clone(), sender: "42".into(), approval: "ab12".into(), choice: 0 });
+    command["data"] = json!({"custom_id":"done:ab12"});
+    events.handle("INTERACTION_CREATE", &command).await;
+    assert!(rx.try_recv().is_err());
     command["data"] = json!({"custom_id":"stop"});
     events.handle("INTERACTION_CREATE", &command).await;
     assert!(matches!(rx.try_recv(), Ok(Inbound::GroupStop { sender, .. }) if sender == "42"));
@@ -311,7 +314,7 @@ fn agent() -> (AgentHandle, Requests) {
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     let result = match method.as_str() {
                         "thread/start" => json!({ "thread": { "id": "work" } }),
                         "turn/start" => json!({ "turn": { "id": "turn", "status": "inProgress", "items": [] } }),
@@ -375,4 +378,11 @@ async fn a_server_channel_reaches_the_agent_for_named_members_only() {
     events.handle("INTERACTION_CREATE", &stop("43")).await;
     hub.on_inbound(rx.try_recv().unwrap()).await;
     assert_eq!(count("turn/interrupt"), 1);
+    let mut press = stop("43");
+    press["data"]["custom_id"] = json!("a:0123abcd:1");
+    events.handle("INTERACTION_CREATE", &press).await;
+    assert_eq!(rx.try_recv().unwrap(), Inbound::GroupAnswer { chat: chat.clone(), sender: "43".into(), approval: "0123abcd".into(), choice: 1 });
+    press["data"]["custom_id"] = json!("done:0123abcd");
+    events.handle("INTERACTION_CREATE", &press).await;
+    assert!(rx.try_recv().is_err());
 }

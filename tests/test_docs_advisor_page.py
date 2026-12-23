@@ -33,8 +33,8 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     assert "ProcessAdvisorEngine(" in engine
     assert "`ragon-glm53-pair`, and releases do not include it yet" in page
     assert "advise::register(&codex_home" in launcher
-    assert 'var("RAGON_ADVISOR_LEVEL")' in ask and "0 if failures >= 3" in gate
-    assert "session_advisor(&env, &recorded, " in launcher  # the recorded setup decides
+    assert 'value("RAGON_ADVISOR_LEVEL", "level")' in launcher and "0 if failures >= 3" in gate
+    assert "session_advisor(&env, &recorded)" in launcher  # the recorded setup decides
     assert 'git_diff(cwd, "HEAD")' in ask and 'let mut args = vec!["diff"];' in ask
     assert "ragon_safegit::command(cwd, &args)" in ask
 
@@ -42,6 +42,7 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     assert "ragon-admin advisor setup --half" not in page
     assert "do not ask the advisor on their own" not in page
     assert "## When a session asks on its own" in page
+    assert "[advisor]\nlevel = " in page and "from the next session on" in page
     assert "The same command has failed three times" in page
     assert all(f"| `{level}` |" in page for level in ("auto", "verdict", "off"))
     assert "`RAGON_ADVISOR_LEVEL` to `off`" in page

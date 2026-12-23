@@ -122,32 +122,30 @@ mod bound_record {
         ragon_advise::resolve::remember(&codex.path().join("advisor"), "advisor-box");
         let config = codex.path().join("config.toml");
         std::fs::write(&config, "model = \"m\"\n").unwrap();
-        let start = |airgap: bool| {
+        let start = || {
             export_setup_env_for(Some("exec"));
-            register(codex.path(), false, airgap);
+            register(codex.path(), false);
             std::fs::read_to_string(&config).unwrap()
         };
 
-        let none = start(true);
+        let none = start();
         assert!(!none.contains("advise --hook"), "nothing is set up on this box: {none}");
 
         install_loopback(state.path(), "http://127.0.0.1:8730");
-        for airgap in [true, false] {
-            let on = start(airgap);
-            assert!(on.contains("advise --hook PostToolUse") && on.contains("advise --hook Stop"), "{on}");
-            assert!(on.contains("Advisor on this box is reviewing"), "{on}");
-            assert!(std::env::var_os("RAGON_ADVISOR_NODE").is_none(), "this box is not a node name");
-        }
+        let on = start();
+        assert!(on.contains("advise --hook PostToolUse") && on.contains("advise --hook Stop"), "{on}");
+        assert!(on.contains("Advisor on this box is reviewing"), "{on}");
+        assert!(std::env::var_os("RAGON_ADVISOR_NODE").is_none(), "this box is not a node name");
 
         // Half 1 only listens for the link; its sessions have nobody to ask.
         install_loopback(state.path(), "");
-        let half_1 = start(true);
+        let half_1 = start();
         assert!(!half_1.contains("advise --hook") && half_1.contains("model = \"m\""), "{half_1}");
 
         install_loopback(state.path(), "http://127.0.0.1:8730");
-        assert!(start(true).contains("advise --hook Stop"));
+        assert!(start().contains("advise --hook Stop"));
         std::fs::remove_file(state.path().join("state.json")).unwrap();
-        let removed = start(true);
+        let removed = start();
         assert!(!removed.contains("advise --hook"), "the hooks of an earlier session go: {removed}");
     }
 

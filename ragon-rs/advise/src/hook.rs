@@ -446,6 +446,16 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     if env.deadline.is_none() {
         env.url.as_ref()?;
     }
+    answer(event, input, env, None, ledger)
+}
+
+/// [`run_hook`] for a caller that has to search the network for the node: `find` puts its address in
+/// the environment, and runs only once this event asks for a consult, not on every tool call.
+pub fn run_hook_finding(event: Event, input: &str, env: &Env, find: &dyn Fn(&mut Env), ledger: &dyn Fn(&str, &Path) -> String) -> Option<String> {
+    answer(event, input, env, Some(find), ledger)
+}
+
+fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>, ledger: &dyn Fn(&str, &Path) -> String) -> Option<String> {
     if env.level == Level::Off || (env.level == Level::Verdict && event == Event::PostToolUse) {
         return None;
     }
@@ -517,6 +527,11 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
         }
     };
 
+    let mut found = env.clone();
+    if let Some(find) = find {
+        find(&mut found);
+    }
+    let env = &found;
     let current_diff = diff();
     let (result, millis) = consult_packet(env, &items, &question, || packet::build(&Inputs {
         items: &items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,

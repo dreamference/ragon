@@ -11,6 +11,9 @@
 //! Run in the Codex export with:
 //! `RAGON_VERSION=0.9.1 cargo test --release -p ragon-launcher --features standin-release --test update_standin_release`
 
+#[allow(unused_extern_crates)]
+extern crate ragon_test_home_macros;
+
 #[cfg(not(target_os = "linux"))]
 fn main() {
     println!("update_standin_release: Linux-only client update test (0 filtered out)");

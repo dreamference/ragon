@@ -37,6 +37,14 @@ describe("shared RFC 5545 RRULE vectors (§6.1)", () => {
     });
   }
 
+  it("counts a BYDAY ordinal of a yearly rule over the whole year, as the runner does", () => {
+    const from = Date.parse("2026-01-01T00:00:00Z");
+    const next = (rrule: string) =>
+      previewRrule({ rrule, timezone: "UTC", createdAtMs: from, afterMs: from, limit: 2 }).occurrencesUtc;
+    expect(next("FREQ=YEARLY;BYDAY=20MO;BYHOUR=9;BYMINUTE=0")).toEqual(["2026-05-18T09:00:00Z", "2027-05-17T09:00:00Z"]);
+    expect(next("FREQ=YEARLY;BYDAY=-1FR;BYHOUR=9;BYMINUTE=0")).toEqual(["2026-12-25T09:00:00Z", "2027-12-31T09:00:00Z"]);
+  });
+
   it("builds form presets that round-trip cleanly through parseRrule and describeRrule", () => {
     const daily = buildPresetRrule({ preset: "daily", hour: 9, minute: 0 });
     expect(daily).toBe("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0");

@@ -105,9 +105,82 @@ def test_an_update_changes_one_record_and_keeps_the_rest():
         "web": "3000",
         "search": "8888",
         "state": "loading",
+        "cluster": "ragon",
     }
     assert NodeServiceFile.update(state="ready") is True
     assert NodeServiceFile.read()["state"] == "ready" and NodeServiceFile.read()["port"] == "8010"
+
+
+def _place():
+    records = NodeServiceFile.read()
+    return records.get("role"), records.get("cluster")
+
+
+def test_the_advert_says_what_the_machine_is_in_its_cluster_as_soon_as_that_changes(tmp_path):
+    from dreamference.node.cluster_name import ClusterName
+
+    NodeServiceFile.service_path.write_text(
+        # As 0.9.11 wrote it: neither record.
+        NodeServiceFile.render(8000, NODE_ID, "0.9.11", "ready", main=True),
+        encoding="utf-8",
+    )
+    assert _place() == (None, None)
+    NodeServiceFile.update(version="0.9.12")
+    assert _place() == (None, "ragon")  # a primary with no nodes
+    ClusterName.set("office")
+    assert _place() == (None, "office")
+    NodeSettings.set_self_primary()
+    assert _place() == (None, "office") and NodeServiceFile.read()["auth"] == "primary"
+    NodeSettings.set_pinned_primary("0f0e0d0c-1111-4222-8333-444455556666")
+    assert _place() == ("node", None) and "auth" not in NodeServiceFile.read()
+    for state in ("stopped", "loading", "ready"):
+        NodeServiceFile.update(state=state)
+        assert _place() == ("node", None)
+    # Out of the cluster with no model running it waits to be paired; serving, it works alone.
+    NodeServiceFile.update(state="stopped")
+    NodeSettings.write_value("primary", None)
+    assert _place() == ("unpaired", None)
+    NodeServiceFile.update(state="ready")
+    assert _place() == (None, "office")
+    NodeServiceFile.update(state="stopped")
+    assert _place() == (None, "office")
+
+
+def test_a_role_change_that_cannot_be_advertised_is_kept_and_said(monkeypatch, capsys):
+    path = NodeServiceFile.service_path
+    path.write_text(NodeServiceFile.render(8000, NODE_ID, "1", "ready"), encoding="utf-8")
+    monkeypatch.setattr(NodeServiceFile, "write", classmethod(lambda cls, text: False))
+    NodeSettings.set_self_primary()
+    assert NodeSettings.auth_primary() and "ragon-admin node enable" in capsys.readouterr().err
+
+
+def test_a_fresh_box_is_unpaired_until_its_model_starts_and_pairing_still_finds_it(
+    machine, monkeypatch
+):
+    monkeypatch.setattr(NodeAdvertiser, "model_answers", classmethod(lambda cls, port: False))
+    NodeServiceFile.service_path.write_text("", encoding="utf-8")
+    assert NodeAdvertiser.enable() is True
+    assert _place() == ("unpaired", None)
+    assert NodeAdvertiser.enable() is True  # once more, as an update does
+    assert _place() == ("unpaired", None)
+    # What the admin's side browses with leaves no machine out.
+    records = NodeServiceFile.read()
+    text = " ".join(f'"{key}={value}"' for key, value in records.items() if key != "port")
+    line = f"=;eth0;IPv4;box;_ragon-node._tcp;local;box.local;192.0.2.4;8000;{text}"
+    assert [entry["node"] for entry in NodeBrowser.parse(line)] == [records["node"]]
+    NodeServiceFile.update(state="loading")
+    assert _place() == (None, "ragon")
+    NodeServiceFile.update(state="stopped")
+    assert _place() == (None, "ragon")
+    assert NodeAdvertiser.enable() is True
+    assert _place() == (None, "ragon")
+
+
+def test_a_machine_is_called_by_its_clusters_name_and_its_own():
+    assert NodeBrowser.title({"name": "spark-1", "cluster": "office"}) == "office (spark-1)"
+    assert NodeBrowser.title({"name": "Ragon", "cluster": "ragon"}) == "Ragon"
+    for cluster in ("", "a b", "\x1b[31m"):
+        assert NodeBrowser.title({"name": "spark-1", "cluster": cluster}) == "spark-1"
 
 
 def test_an_update_that_does_not_name_the_state_or_main_keeps_them():
@@ -161,7 +234,8 @@ def test_a_service_file_that_cannot_be_written_is_a_failure(monkeypatch):
 
 def test_an_update_that_changes_nothing_needs_no_write(monkeypatch):
     path = NodeServiceFile.service_path
-    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready"), encoding="utf-8")
+    text = NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready", cluster="ragon")
+    path.write_text(text, encoding="utf-8")
     original = Path.write_text
 
     def refuse(self, *args, **kwargs):
@@ -4090,6 +4164,10 @@ def test_the_txt_keys_are_the_shared_vector():
     keys = re.findall(r"<txt-record>([a-z]+)=", node_block)
     assert keys == vector["keys"]
     assert {k: records[k] for k in keys} == vector["values"]
+    member = NodeServiceFile.render(8000, NODE_ID, "1", role="node").splitlines()
+    ((key, value),) = vector["member"].items()
+    last = [line for line in member if "<txt-record>" in line][-1]
+    assert last.strip() == f"<txt-record>{key}={value}</txt-record>"
     forge_block = NodeServiceFile.service_block(text, "_ragon-forge._tcp")
     assert re.findall(r"<txt-record>([a-z]+)=", forge_block or "") == vector["forge"]["keys"]
 

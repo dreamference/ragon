@@ -14,7 +14,7 @@ import time
 import pytest
 
 from dreamference.node.group_endpoint import front_door, node_state, own_model
-from dreamference.node.group_endpoint.door_nodes import NODES_FILE
+from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.door_request import DoorRequest
 from dreamference.node.group_endpoint.forward_client import ForwardClient
 from dreamference.node.group_endpoint.forward_node import ForwardNode
@@ -131,7 +131,10 @@ class Cluster:
             node.server.close()
 
     def write(self, *listed, tested=True):
-        rows = {n.node_id: {"host": "127.0.0.1", "port": n.port, "tested": tested} for n in listed}
+        served = {"version": "1", "build": "b"}
+        (self.folder / SERVED_FILE).write_text(json.dumps(served), encoding="utf-8")
+        passed = {"tested": tested, **served, "primary": "b"}
+        rows = {n.node_id: {"host": "127.0.0.1", "port": n.port, **passed} for n in listed}
         text = json.dumps({"version": 1, "nodes": rows})
         (self.folder / NODES_FILE).write_text(text, encoding="utf-8")
 
@@ -354,6 +357,7 @@ def test_a_request_that_waited_too_long_hears_that_all_are_busy(cluster, monkeyp
 
     async def scenario():
         async with cluster(listed=1) as made:
+            (made.folder / "runtime").mkdir()
             made.own_up = False
             await soon(made.ready(NODE))
             async with made.running(made.a), made.running(made.a), Browser() as browser:
@@ -363,6 +367,11 @@ def test_a_request_that_waited_too_long_hears_that_all_are_busy(cluster, monkeyp
                 assert "retry-after: 0" in head
                 assert (await work).outcome == "refused"
                 assert len(made.a.requests) == 2
+                made.door.close()  # writes what waits
+                lines = (made.folder / "runtime" / "routing.jsonl").read_text("utf-8")
+                row = json.loads(lines.splitlines()[0])
+                assert (row["outcome"], row["error"]) == ("refused", "server_overloaded")
+                assert row["node"] is None and row["duration_s"] >= 0.3
 
     run(scenario())
 

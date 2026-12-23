@@ -984,8 +984,8 @@
   "admin.storage.storageText.kinds.logs": "لاگز",
   "admin.storage.storageText.kinds.indexes": "انڈیکسز",
   "admin.storage.storageText.cleanLabels.caches": "کیش صاف کریں",
-  "admin.storage.storageText.cleanLabels.rotated logs": "روتیٹڈ لاگز صاف کریں",
-  "admin.storage.storageText.cleanLabels.unused images": "غیر مستعمل امیجز ہٹائیں",
+  "admin.storage.storageText.cleanLabels.rotatedLogs": "روتیٹڈ لاگز صاف کریں",
+  "admin.storage.storageText.cleanLabels.unusedImages": "غیر مستعمل امیجز ہٹائیں",
   "admin.storage.storageText.usageTitle": "قسم کے لحاظ سے ڈسک کا استعمال",
   "admin.storage.storageText.total": "استعمال میں",
   "admin.storage.storageText.free": "خالی",
@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "نوڈ منظور ہو گیا۔ آڈٹ رسید {receipt}۔",
   "admin.nodes.pairingText.stale": "اس درخواست کی میعاد ختم ہو گئی یا یہ پہلے ہی منظور ہو چکی ہے۔",
   "admin.nodes.pairingText.denied": "آپ کا ایڈمن سیشن یہ درخواست منظور نہیں کر سکا۔",
+  "admin.nodes.pairingText.unread": "جوڑنے کی درخواستیں پڑھی نہیں جا سکیں۔ دوبارہ کوشش کرنے کے لیے درخواستیں تازہ کریں۔",
   "admin.nodes.pairingText.failed": "جوڑنے کی درخواست اپ ڈیٹ نہیں ہو سکی۔ حالت دیکھنے کے لیے درخواستیں تازہ کریں۔"
 }

@@ -231,7 +231,7 @@ fn the_linux_user_unit_restarts_on_failure_and_quotes_what_systemd_would_expand(
     let unit = systemd_user_unit(&spec).unwrap();
     assert_eq!(
         unit,
-        "[Unit]\nDescription=Ragon automations scheduler\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=/home/u/.local/bin/ragon-automations-serve\nEnvironment=CODEX_HOME=/home/u/.ragon\nEnvironment=HOME=/home/u\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=Ragon automations scheduler\nAfter=network.target\n\n[Service]\nSyslogIdentifier=ragon-automations\nEnvironmentFile=-%h/.config/dreamference/log.env\nLogExtraFields=RAGON_COMPONENT=automations\nLogRateLimitIntervalSec=30s\nLogRateLimitBurst=20000\nLimitCORE=0\nType=simple\nExecStart=/home/u/.local/bin/ragon-automations-serve\nEnvironment=CODEX_HOME=/home/u/.ragon\nEnvironment=HOME=/home/u\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
     );
     assert_eq!(SYSTEMD_UNIT_NAME, "ragon-automations.service");
 

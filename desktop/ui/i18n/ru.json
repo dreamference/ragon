@@ -984,8 +984,8 @@
   "admin.storage.storageText.kinds.logs": "Журналы",
   "admin.storage.storageText.kinds.indexes": "Индексы",
   "admin.storage.storageText.cleanLabels.caches": "Очистить кэши",
-  "admin.storage.storageText.cleanLabels.rotated logs": "Очистить ротированные журналы",
-  "admin.storage.storageText.cleanLabels.unused images": "Удалить неиспользуемые образы",
+  "admin.storage.storageText.cleanLabels.rotatedLogs": "Очистить ротированные журналы",
+  "admin.storage.storageText.cleanLabels.unusedImages": "Удалить неиспользуемые образы",
   "admin.storage.storageText.usageTitle": "Занято на диске по типу",
   "admin.storage.storageText.total": "Занято",
   "admin.storage.storageText.free": "Свободно",
@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "Узел одобрен. Квитанция аудита {receipt}.",
   "admin.nodes.pairingText.stale": "Срок действия запроса истёк или он уже одобрен.",
   "admin.nodes.pairingText.denied": "Ваш сеанс администратора не смог одобрить этот запрос.",
+  "admin.nodes.pairingText.unread": "Не удалось прочитать запросы на привязку. Обновите запросы, чтобы повторить попытку.",
   "admin.nodes.pairingText.failed": "Не удалось обновить запрос на привязку. Обновите запросы, чтобы проверить его состояние."
 }
