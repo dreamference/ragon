@@ -584,7 +584,10 @@ mod tests {
         set_test_secret_acl(&secret);
         assert!(HooksConfig::load(home.path()).is_some(), "private ACL permits startup");
 
-        for (grant, right) in [("*S-1-5-32-545:(R)", "read"), ("*S-1-5-32-545:(W)", "write")] {
+        for (grant, right) in [
+            ("*S-1-5-32-545:(R)", "read"),
+            ("*S-1-5-32-545:(W)", "write"),
+        ] {
             let status = std::process::Command::new("icacls.exe")
                 .arg(&secret)
                 .args(["/grant:r", grant, "/Q"])
