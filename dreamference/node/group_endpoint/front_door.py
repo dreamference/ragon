@@ -42,6 +42,7 @@ from dreamference.node.group_endpoint.placement_step import PlacementStep
 from dreamference.node.group_endpoint.pool_state import PoolState
 from dreamference.node.group_endpoint.report_reader import ReportReader
 from dreamference.node.group_endpoint.routing_log import RoutingLog
+from dreamference.node.group_endpoint.session_key import session_group
 from dreamference.node.group_endpoint.waited_out import WaitedOut
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -224,9 +225,18 @@ class FrontDoor:
                 self._states.request_answered(result.node_id)
             return result
         finally:
-            self._states.follow_settings()  # before its seat goes to a request that waits
             self._turns.pop(request_id, None)
-            self._act(self._placement.end(request_id))
+            self.over(request_id)
+
+    def runs_already(self, user: str, headers: list[tuple[bytes, bytes]]) -> int:
+        """Count a request the own engine got while none were placed here, until `over`."""
+        named = {name.decode("latin-1"): value.decode("latin-1") for name, value in headers}
+        return self._placement.runs_already(user, session_group(named, user), self._primary)
+
+    def over(self, request_id: int) -> None:
+        """A request has ended: its seat goes to one that waits."""
+        self._states.follow_settings()  # first: a cap or a drain may have been saved meanwhile
+        self._act(self._placement.end(request_id))
 
     @staticmethod
     async def _refuse(client: ForwardClient, error: GroupEndpointError) -> ForwardResult:

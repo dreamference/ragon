@@ -113,13 +113,16 @@ class FleetNodes:
             listed = DoorNodeList.rows()
         except (OSError, ValueError) as error:
             return cls._refused(str(error))
-        live = PoolState(settings.gate_dir).fresh() or {"primary": "", "nodes": {}}
+        told = PoolState(settings.gate_dir)
+        live = told.fresh() or {"primary": "", "nodes": {}}
+        failed = told.errors()  # also of a gate that has stopped: they stay the last ones
         judged = read_door_nodes(settings.gate_dir) or {}
-        rows = [cls._own_row(live, saved["nodes"])]
+        rows = [cls._own_row(live, saved["nodes"], failed)]
         for record in NodePairing.paired():
             node = str(record["node"])
             seen = live["nodes"].get(node)
             row = cls._row(node, str(record["name"]), seen, saved["nodes"].get(node, {}))
+            row["lastError"] = cls._failure(failed.get(node))
             cls._add_verdict(row, listed.get(node, {}), judged.get(node), seen is None)
             rows.append(row)
         rows += cls._removed_rows({row["id"] for row in rows})
@@ -159,24 +162,38 @@ class FleetNodes:
         return rows
 
     @classmethod
-    def _own_row(cls, live: Mapping[str, Any], saved: Mapping[str, Any]) -> Row:
+    def _own_row(
+        cls,
+        live: Mapping[str, Any],
+        saved: Mapping[str, Any],
+        failed: Mapping[str, tuple[str, float]],
+    ) -> Row:
         from dreamference import __version__
         from dreamference.vllm_server.model_gate import ModelGate
 
         own = NodeIdentity.read() or str(live["primary"])
         name = str(ModelGate.node_info().get("name") or own)
         row = cls._row(own, name, live["nodes"].get(live["primary"]), saved.get(own, {}))
-        return {**row, "primary": True, "drained": False, "version": __version__}
+        failure = cls._failure(failed.get(own) or failed.get(live["primary"]))
+        return {
+            **row,
+            "primary": True,
+            "drained": False,
+            "version": __version__,
+            "lastError": failure,
+        }
+
+    @classmethod
+    def _failure(cls, last: tuple[str, float] | None) -> dict[str, str] | None:
+        """What the page shows of the last failure that the gate wrote."""
+        if last is None:
+            return None
+        return {"when": cls._when(last[1]), "text": REASONS.get(last[0], last[0])}
 
     @classmethod
     def _row(cls, node: str, name: str, seen: Row | None, saved: Mapping[str, Any]) -> Row:
         found = seen or {"state": UNKNOWN, "reason": ""}
         reason = str(found["reason"])
-        error = found.get("error")
-        failure = None
-        if error:
-            word = str(error["reason"])
-            failure = {"when": cls._when(error["time"]), "text": REASONS.get(word, word)}
         return {
             "id": node,
             "name": name,
@@ -189,7 +206,7 @@ class FleetNodes:
             "sessions": found.get("sessions"),
             "seats": found.get("seats"),
             "cap": saved.get("cap"),
-            "lastError": failure,
+            "lastError": None,
             "secretsLeft": False,
         }
 
@@ -207,9 +224,14 @@ class FleetNodes:
         waits = row["state"] == node_state.TESTING and listed.get("waiting")
         if detail and (held_for_it or waits):
             row["detail"] = detail
-        if problem and row["lastError"] is None and listed.get("tested_at"):
-            text = detail or REASONS.get(problem, problem)
-            row["lastError"] = {"when": cls._when(listed["tested_at"]), "text": text}
+        if problem and listed.get("tested_at"):
+            found = {
+                "when": cls._when(listed["tested_at"]),
+                "text": detail or REASONS.get(problem, problem),
+            }
+            last = row["lastError"]
+            if last is None or last["when"] <= found["when"]:  # UTC times, so they sort as text
+                row["lastError"] = found
 
     @staticmethod
     def _when(seconds: float) -> str:

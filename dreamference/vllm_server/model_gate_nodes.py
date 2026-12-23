@@ -30,6 +30,8 @@ NODES_FILE: Final[str] = "frontdoor-nodes.json"
 PACKAGE_DIR: Final[str] = "frontdoor"
 FRONT_DOOR: Final[str] = "dreamference.node.group_endpoint.front_door"
 POST: Final[str] = "POST"
+# `PATHS` of `forward_request.py`, which is loaded only when requests are placed.
+MODEL_PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", "/v1/completions")
 # `STATE_CLOSED` of `model_gate_service.py`, and what its `respond_backend` answers.
 CLOSED: Final[str] = "closed"
 BACKEND_PATHS: Final[str] = "/backend-api/"
@@ -64,6 +66,11 @@ class ModelGateNodes:
         self.state_dir = Path(gate.state_dir)
         self.front: Any = None
         self.problem = ""
+        # The requests the own engine got while none were placed: the task that carries each, with
+        # its headers, the account's subject, the client's address, and its number once counted.
+        self.direct: dict[
+            asyncio.Task[Any], tuple[list[tuple[bytes, bytes]], str | None, str, int | None]
+        ] = {}
 
     def close(self) -> None:
         """Stops the checks of the nodes."""
@@ -107,7 +114,43 @@ class ModelGateNodes:
                 return False
         if not self.front.active:
             self.front.follow()
+            if self.front.active:
+                self.count_direct()
         return bool(self.front.active)
+
+    def goes_direct(
+        self, request: tuple[str, str, list[tuple[bytes, bytes]]], subject: str | None, address: str
+    ) -> None:
+        """Remember a model request of this task that the own engine gets, until the task ends.
+
+        Only while none are placed: placing may begin before it ends, and then it has a seat. What
+        goes this way later cannot be placed and takes no counted seat.
+
+        Args:
+            request: Its method, path and headers.
+            subject: The account's subject, None without a credential.
+            address: The client's address.
+        """
+        method, path, headers = request
+        if method == POST and path in MODEL_PATHS and not self.active():
+            task = asyncio.current_task()
+            if task is not None and task not in self.direct:
+                self.direct[task] = (headers, subject, address, None)
+                task.add_done_callback(self.direct_over)
+
+    def direct_over(self, task: asyncio.Task[Any]) -> None:
+        """A task that `goes_direct` remembered has ended: its seat is free."""
+        *_, number = self.direct.pop(task)
+        if number is not None:
+            self.front.over(number)
+
+    def count_direct(self) -> None:
+        """Give each remembered request its seat, as requests are placed from now on."""
+        for task, (headers, subject, address, number) in self.direct.items():
+            if number is None:
+                user = subject or self.module("door_request").anonymous(address)
+                number = self.front.runs_already(user, headers)
+                self.direct[task] = (headers, subject, address, number)
 
     def capped(self) -> bool:
         """Whether Admin saved a cap."""
@@ -193,7 +236,10 @@ class ModelGateNodes:
         method, path, headers = request
         user, subject, address = caller
         head, body, adapter = forward
-        if body is None or adapter is not None or not self.takes(method, path, ("", len(body))):
+        if adapter is not None:
+            return None
+        if body is None or not self.takes(method, path, ("", len(body))):
+            self.goes_direct(request, subject, address)
             return None
         asked = self.asked(path, head, body, (subject, address))
         if asked is None:

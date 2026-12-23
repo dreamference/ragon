@@ -697,6 +697,45 @@ def test_the_caps_that_admin_saves_count_on_a_primary_without_nodes(tmp_path, pr
     machine.close()
 
 
+@pytest.mark.parametrize("cap", ["own model", "user"])
+@pytest.mark.parametrize("path", [RESPONSES, "/v1/chat/completions"])
+def test_a_request_that_runs_when_the_first_cap_is_saved_counts(tmp_path, primary, cap, path):  # noqa: F811
+    """It went to the engine before anything was scheduled, and its seat is taken all the same."""
+    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+    settings, engine = GateSettings(machine.folder), machine.engine
+    talk = (
+        {"input": "hi"} if path == RESPONSES else {"messages": [{"role": "user", "content": "hi"}]}
+    )
+    body = {"model": "m", **talk, "stream": True}
+
+    def whole(link):
+        return b"".join(iter(lambda: link.recv(65536), b""))
+
+    for left in (False, True):  # the first request ends, or its client leaves
+        engine.free.clear()
+        with machine.send(body, "session-id: g1", path=path) as one:
+            machine.until(lambda: engine.running == 1)
+            if cap == "user":
+                settings.set_user_cap(1)
+            else:
+                settings.set_node_cap(PRIMARY, 1)
+            two = machine.send(body, "session-id: g2", path=path)
+            time.sleep(0.5)
+            assert engine.running == 1, "the only seat is taken"
+            if left:
+                one.close()
+                machine.until(lambda: (engine.left, engine.running) == (1, 1))
+            engine.free.set()
+            assert left or b"Hello" in whole(one)
+            assert whole(two).startswith(b"HTTP/1.1 200 ")
+            two.close()
+        machine.until(lambda: engine.running == 0)
+        settings.set_user_cap(None)
+        settings.set_node_cap(PRIMARY, None)
+        assert machine.turn("s3") == "m", "the caps are gone again, and nothing is left over"
+    machine.close()
+
+
 def test_nothing_of_the_front_door_is_loaded_without_nodes(tmp_path):
     gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
     made = ModelGateNodes(gate, None, tmp_path)
@@ -922,6 +961,26 @@ def test_a_messages_session_keeps_its_node_and_one_without_a_name_has_none(messa
     seen += b"".join(first.engine.bodies + second.engine.bodies).decode()
     seen += (front.folder / "runtime" / "routing.jsonl").read_text() + front.log
     assert "RAWNAME" not in seen and front.key not in seen
+
+
+def test_a_claude_request_that_runs_when_the_first_cap_is_saved_counts(messages):
+    front, *_ = messages
+    front.stop()
+    (front.folder / NODES_FILE).write_text('{"version": 1, "nodes": {}}', encoding="utf-8")
+    front.start()
+    engine = front.engine
+    engine.free.clear()
+    body, sent = ask(front, "x-claude-code-session-id: one", stream=True)
+    with front.send(body, *sent, path=MESSAGES) as one:
+        front.until(lambda: engine.running == 1)
+        GateSettings(front.folder).set_user_cap(1)
+        with front.send(body, *sent[:2], "x-claude-code-session-id: two", path=MESSAGES) as two:
+            time.sleep(0.5)
+            assert engine.running == 1, "the user's only session runs"
+            engine.free.set()
+            for link in (one, two):
+                assert b"message_stop" in b"".join(iter(lambda each=link: each.recv(65536), b""))
+    assert answered_by(front) == "m"
 
 
 def test_what_a_key_uses_on_the_nodes_is_counted(messages):

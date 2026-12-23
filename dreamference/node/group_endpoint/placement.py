@@ -426,6 +426,18 @@ class Placement:
                 request.user, request.session, node_id, self._gives, self._running_sessions()
             )
 
+    def runs_already(self, user: str, group: str | None, node_id: str) -> int:
+        """Count a request that a node ran before requests were placed here, until its `end`.
+
+        It takes its seat and counts for its user's cap; its history is not known.
+        """
+        self._arrivals += 1
+        request = PlacementRequest(self._arrivals, user, None, INTERACTIVE, 0, group=group)
+        self._running[request.request_id] = (request, node_id)
+        self._running_on[node_id] += 1
+        self._sessions.setdefault(user, Counter())[_session_slot(request)] += 1
+        return request.request_id
+
     def _release(self, request_id: int) -> tuple[PlacementRequest, str]:
         """Free the seat of a running request."""
         request, node_id = self._running.pop(request_id)

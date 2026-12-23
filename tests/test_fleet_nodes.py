@@ -137,6 +137,32 @@ def test_a_node_of_another_version_is_held_out_and_the_row_says_so(primary: Prim
         assert row["lastError"] == {"when": "2025-12-23T08:53:20Z", "text": sentence}
 
 
+@pytest.mark.parametrize(("stalled", "newest"), [(-60, "version"), (60, "stalled")])
+def test_the_last_error_is_the_newest_one(primary: Primary, stalled: int, newest: str) -> None:
+    """A request can fail before or after the self-test finds a problem."""
+    sentence = "The node runs 0.9.11, the primary runs 0.9.12."
+    row = {**PASSED, "tested": False, "version": "0.9.11", "problem": "version"}
+    primary.list_nodes(gamma={**row, "detail": sentence})
+    tested_at = 1_766_480_000
+    failed = {"reason": "stalled", "time": tested_at + stalled}
+    primary.tell(gamma={"state": "held-out", "reason": "version", "error": failed})
+    shown = primary.show()["gamma"]["lastError"]["text"]
+    assert shown == {"version": sentence, "stalled": REASONS["stalled"]}[newest]
+
+
+def test_the_last_errors_stay_when_the_gate_stops(primary: Primary) -> None:
+    failed = {"error": {"reason": "stalled", "time": 1_766_480_400.5}}
+    for age in (0, 60):
+        primary.tell(age=age, own=failed, beta=failed)
+        rows = primary.show()
+        for name in ("own", "beta"):
+            assert rows[name]["state"] == ("unknown" if age else "ready")
+            assert rows[name]["lastError"] == {
+                "when": "2025-12-23T09:00:00Z",
+                "text": REASONS["stalled"],
+            }
+
+
 def test_a_gate_that_says_nothing_leaves_the_state_unknown(primary: Primary) -> None:
     waits = {"tested": False, "waiting": "busy", "detail": "The node is busy."}
     primary.list_nodes(gamma=waits)
