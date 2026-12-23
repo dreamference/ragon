@@ -152,6 +152,16 @@ Some of the launcher's tests are `#[ignore]` because they need a real machine: t
 
 A new ignored test of the join's proofs is added to the list there; `tests/test_box_proofs.py` fails until it is.
 
+## Tests that need a real machine
+
+Some of the launcher's tests are `#[ignore]` because they need a real machine: the remote join's eight service proofs (Windows, an administrator, no NetBird installed), LAN discovery (a node's advert and multicast) and the memory guard's host readings (macOS with Metal). `scripts/qa/box_proofs.py` holds their names and runs them one at a time in the Codex export with `cargo test --release -p ragon-launcher --lib -- --ignored --exact <name>`. A name counts only when its own line says `ok` and one test passed: cargo exits 0 for a name that is gone, compiled out or no longer ignored, so the exit code alone proves nothing. A skipped, missing or red name fails the run.
+
+- `box_proofs.py windows`: the `box-proofs` job of `windows-qa.yml`, always on GitHub's runner. It installs, breaks and removes a real NetBird service, so it stops before touching anything on a machine that already has one; then it advertises a node itself and runs LAN discovery against it.
+- `box_proofs.py lan`: LAN discovery alone, on any system (needs the `zeroconf` package).
+- `macos_qa.sh --box-proofs <codex-rs folder>`: the host readings, run by `mac_nightly_launcher.sh` on the project Mac after the launcher's tests. The daily run on the old Mac still compiles nothing.
+
+A new ignored test of the join's proofs is added to the list there; `tests/test_box_proofs.py` fails until it is.
+
 ## A failing test for an open bug
 
 A failing test for a bug is written first, by a different job than the fix, and lands on the release line at once, marked expected-to-fail with the bug number. It fails for the reported reason, not any error. Add one line `<issue number> <repo path>::<test name>` to `tests/known_bugs.txt` (the name is the function, `Class::function` in a Python class, or the TypeScript title); the fix removes the mark and the line together. The mark forms:
