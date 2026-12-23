@@ -39,13 +39,12 @@ def test_a_tiers_cap_is_what_was_measured_or_else_what_its_recipe_runs(tier):
     if found:
         assert found["tier"] == tier and found["build"]
         assert all(len(level["runs"]) >= 3 for level in found["levels"])
-    if found.get("floor_tok_s") is None:  # a record without a floor names no cap
-        assert SEAT_CAPS[tier] == min(QWEN38_RAGON_SESSIONS, QWEN38_RAGON_BATCH)
-        return
-    assert found["seats"] == SEAT_CAPS[tier]
-    measurement = measure_seats.SeatMeasurement("", found["floor_tok_s"], 3, 0)
-    measurement.levels = found["levels"]
-    assert measurement.cap() == (found["seats"], found["limited_by"])
+        measurement = measure_seats.SeatMeasurement("", found["floor_tok_s"], 3, 0)
+        measurement.levels, measurement.at_once = found["levels"], found["engine_sessions"]
+        assert measurement.cap() == (found["seats"], found["limited_by"])
+    # A record without a floor names no cap, nor does one whose floor no number of sessions holds.
+    recipe = min(QWEN38_RAGON_SESSIONS, QWEN38_RAGON_BATCH)
+    assert SEAT_CAPS[tier] == (found.get("seats") or recipe)
 
 
 def test_every_record_has_a_row():
@@ -168,7 +167,7 @@ def test_without_a_floor_the_whole_curve_is_written_and_no_cap(engine, tmp_path,
         None,
         None,
     ]
-    assert record["not_measured"] == [8, 12]
+    assert (record["engine_sessions"], record["not_measured"]) == (6, [8, 12])
     assert (record["build"], record["model"], record["prompt_tokens"]) == ("abc", "m", 900)
     levels = record["levels"]
     assert [(level["sessions"], len(level["runs"])) for level in levels] == [
@@ -221,15 +220,43 @@ def test_a_speed_just_under_the_floor_is_under_it(engine, monkeypatch):
     assert record["levels"][1]["tok_s"] < 20, "the record says so too"
 
 
-def test_an_engine_that_is_never_too_slow_is_the_limit(engine, capsys):
-    assert measure(engine, "--floor", "100", "--runs", "1") == 0
-    assert f"{Engine.BATCH} sessions (limited by the engine)" in capsys.readouterr().out
+@pytest.mark.parametrize(
+    ("at_once", "said"),
+    [(6, "6 sessions (limited by the engine)"), (7, "6 sessions (highest measured)")],
+)
+def test_the_engine_is_the_limit_only_when_it_runs_no_more(
+    engine, monkeypatch, capsys, at_once, said
+):
+    monkeypatch.setattr(engine, "BATCH", at_once, raising=False)
+    assert measure(engine, "--floor", "100") == 0
+    assert said in capsys.readouterr().out
+
+
+def test_a_floor_that_no_number_holds_keeps_the_curve(engine, tmp_path, capsys):
+    assert measure(engine, "--floor", "9000", "--build", "abc", "--out", str(tmp_path)) == 0
+    assert "no number of sessions holds the floor of 9000.0 tok/s" in capsys.readouterr().out
+    record = json.loads((tmp_path / "gb10.json").read_text())
+    assert (record["seats"], record["limited_by"], record["floor_tok_s"]) == (None, "floor", 9000)
+    assert [level["sessions"] for level in record["levels"]] == [1, 2, 4, 6]
+
+
+def test_a_cap_needs_three_runs_also_without_a_record(engine, capsys):
+    with pytest.raises(SystemExit):
+        measure(engine, "--floor", "100", "--runs", "2")
+    assert "a cap needs 3 --runs or more" in capsys.readouterr().err
+    assert measure(engine, "--runs", "1") == 0, "a curve alone may be a quick look"
+
+
+@pytest.mark.parametrize("floor", ["nan", "inf", "0", "-5"])
+def test_a_floor_is_a_positive_finite_number(engine, capsys, floor):
+    with pytest.raises(SystemExit):
+        measure(engine, f"--floor={floor}")
+    assert "--floor must be a number above 0" in capsys.readouterr().err
+    assert engine.asked == []
 
 
 def test_a_measurement_that_means_nothing_writes_no_record(engine, tmp_path, capsys):
     out = ["--build", "abc", "--out", str(tmp_path / "records")]
-    assert measure(engine, "--floor", "9000", *out) == 1
-    assert "one session alone is under the floor" in capsys.readouterr().err
     engine.busy = 1
     assert measure(engine, "--floor", "800", *out) == 1
     assert "somebody else" in capsys.readouterr().err
