@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_service import UNIT, AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import GROUPS_FILE
@@ -443,6 +444,20 @@ def test_the_service_waits_while_the_accounts_are_not_back(service):
     place.rmdir()
     assert ClusterArchive.recover() is True
     assert service.exists() and AccountsStore.default_path().exists()
+
+
+def test_no_new_accounts_are_made_while_the_old_ones_are_aside(service, capsys):
+    """Neither by the service while the join runs, nor by a command after the join was killed."""
+    _primary()
+    path = AccountsStore.default_path()
+    with ClusterArchive.lock(), ClusterArchive.aside("join") as kept:
+        assert AccountsService.main([]) == 1
+        assert "changes its cluster" in capsys.readouterr().err
+        with pytest.raises(AccountsError, match=kept.name):
+            AccountsStore()
+        assert _cli("user", "add", "eve") == 1
+        assert not path.parent.exists()
+    assert [user["username"] for user in ClusterArchive.users_in(path.parent)] == ["ada"]
 
 
 def test_a_service_that_does_not_start_is_tried_again_by_the_next_command(monkeypatch, service):

@@ -28,7 +28,8 @@ question. It then shows a code, and an admin of the other cluster approves the r
 Until the approval nothing changes here. After it, the accounts, groups, users' folders and the
 service key of this machine are moved into the archive, and the machine follows its new primary. If
 the last step fails, or the machine is switched off in the middle of it, everything is put back: at
-once, or when you run the command again. Run it again after such a stop: until then nobody can sign in.
+once, or when the machine starts again. If the command alone was stopped, run it again: until then
+nobody can sign in.
 
 People who had an account on this machine need one on the new primary; accounts are not moved over.
 Your own sessions and projects stay where they are, and so do the home folders of further accounts in

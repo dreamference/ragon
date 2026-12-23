@@ -7,7 +7,9 @@ and their folders; the signing keys stay in the archive.
 
 A move that did not end in a membership is put back, also after the command was killed: the
 manifest is written first and says `open` until then. A note beside the archives says that the
-accounts service was stopped for the move, so that it starts again after a kill too.
+accounts service was stopped for the move, so that it starts again after a kill too. When the
+machine restarts in the middle, the service itself settles the move before it opens the accounts,
+and `AccountsStore` makes no new ones while a move is open.
 """
 
 import contextlib
@@ -275,8 +277,7 @@ class ClusterArchive:
 
         AccountsMigrate.follow_role()
         note = cls.folder() / STOPPED_NOTE
-        waits = any(cls.manifest(folder).get("state") == OPEN for folder in cls.archives())
-        if note.exists() and not waits and AccountsService.resume():
+        if note.exists() and cls.open_archive() is None and AccountsService.resume():
             note.unlink()
 
     @classmethod
@@ -301,6 +302,46 @@ class ClusterArchive:
         Raises:
             ClusterArchiveError: When it cannot be put back.
         """
+        settled, back = cls._settle_open()
+        if settled or (cls.folder() / STOPPED_NOTE).exists():
+            cls._serve_again()
+        return back
+
+    @classmethod
+    def before_service(cls) -> None:
+        """Settles an interrupted move before the accounts service looks at the accounts.
+
+        The service is enabled: after a reboot in the middle of a move it starts before anybody
+        runs the command again.
+
+        Raises:
+            ClusterArchiveError: When a command moves the accounts now, or left them in a state
+                that cannot be put back.
+        """
+        if not cls.folder().is_dir():
+            return
+        with (cls.folder() / ".lock").open("a+b") as handle:
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                if cls.open_archive() is not None:
+                    raise ClusterArchiveError("this machine changes its cluster now") from None
+                return
+            cls._settle_open()
+            (cls.folder() / STOPPED_NOTE).unlink(missing_ok=True)
+
+    @classmethod
+    def open_archive(cls) -> Path | None:
+        """Returns the archive of a move that has not ended; None when there is none."""
+        for folder in cls.archives():
+            # Without a manifest nothing was moved into it yet.
+            if (folder / MANIFEST).exists() and cls.manifest(folder).get("state") == OPEN:
+                return folder
+        return None
+
+    @classmethod
+    def _settle_open(cls) -> tuple[bool, bool]:
+        """Closes the archives of stopped moves or puts them back: whether any was, and put back."""
         back = settled = False
         for folder in cls.archives():
             if not (folder / MANIFEST).exists():  # Stopped before anything was moved.
@@ -317,9 +358,7 @@ class ClusterArchive:
                 continue
             cls._put_back(folder)
             back = True
-        if settled or (cls.folder() / STOPPED_NOTE).exists():
-            cls._serve_again()
-        return back
+        return settled, back
 
     @classmethod
     @contextlib.contextmanager

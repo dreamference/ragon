@@ -430,7 +430,7 @@ class AccountsService:
             argv: The arguments; defaults to the command line.
 
         Returns:
-            int: The exit status.
+            int: The exit status; 1 when its accounts are not in their place (systemd tries again).
         """
         parser = argparse.ArgumentParser(prog="dreamference.accounts.accounts_service")
         parser.add_argument("--port", type=int, default=ACCOUNTS_PORT, help="The port to listen on")
@@ -441,9 +441,16 @@ class AccountsService:
         )
         parser.add_argument("--primary-url", default=None, help="the pinned primary's gate")
         args = parser.parse_args(argv)
+        from dreamference.node.cluster_archive import ClusterArchive
+        from dreamference.node.cluster_archive_error import ClusterArchiveError
         from dreamference.node.node_settings import NodeSettings
 
         if args.store is None:
+            try:
+                ClusterArchive.before_service()
+            except (ClusterArchiveError, OSError) as error:
+                cls.log(f"the accounts service does not start: {error}")
+                return 1
             cls.undo_cut_off_update()
         # The pin decides, not only the flag: a unit written before `node primary` must not
         # answer sign-ins from a local store a secondary never keeps (§7).

@@ -17,9 +17,13 @@ from pathlib import Path
 import pytest
 from argon2 import PasswordHasher
 
+from dreamference.accounts.accounts_enterprise_recheck_runner import (
+    AccountsEnterpriseRecheckRunner,
+)
 from dreamference.accounts.accounts_migrate import AccountsMigrate
+from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
-from dreamference.node.cluster_archive import ClusterArchive
+from dreamference.node.cluster_archive import STOPPED_NOTE, ClusterArchive
 from dreamference.node.cluster_join import ClusterJoin
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.cluster_role import ClusterRole
@@ -75,8 +79,11 @@ def _run_until(step, home, command):
         os._exit(1)
 
 
-def _each_kill(tmp_path, command, check):
-    """Kills the command before each of its changes, runs it again and checks the machine."""
+def _each_kill(tmp_path, command, check, between=lambda: None):
+    """Kills the command before each of its changes, runs it again and checks the machine.
+
+    `between` is what happens on the machine before the command runs again.
+    """
     home = Path.home()
     start = tmp_path / "start"
     shutil.copytree(home, start, symlinks=True)
@@ -84,6 +91,7 @@ def _each_kill(tmp_path, command, check):
         killed = _run_until(step, str(home), command)
         try:
             if killed:
+                between()
                 assert command() == 0
             check()
         except BaseException as error:
@@ -96,6 +104,10 @@ def _each_kill(tmp_path, command, check):
     pytest.fail("the command never ended")
 
 
+def _people(store):
+    return [user for user in store.list_users() if not user["service"]]
+
+
 def _nothing_left_over():
     kept = [path for path in ClusterArchive.folder().iterdir() if path.name != ".lock"]
     assert kept == ClusterArchive.archives(), "a note or a half-made archive is left"
@@ -103,15 +115,8 @@ def _nothing_left_over():
         assert not list(folder.glob(".manifest-*"))
 
 
-def test_a_join_killed_anywhere_ends_as_a_node_with_its_accounts_archived(
-    terminal,  # noqa: F811
-    service,  # noqa: F811
-    tmp_path,
-    monkeypatch,
-):
-    folder = _primary()
-    data = folder.parents[1]
-    accounts, users = _tree(data / "accounts"), _tree(data / "users")
+def _join_finishes(monkeypatch):
+    """Lets a join run to its end without another machine: approved, and this one follows it."""
 
     def finish(cls, call, record, *, quiet=False):
         assert not NodeSettings.auth_primary()
@@ -125,6 +130,18 @@ def test_a_join_killed_anywhere_ends_as_a_node_with_its_accounts_archived(
         SecondaryPairing, "run", classmethod(lambda cls, **_: cls._finish(None, REQUEST))
     )
 
+
+def test_a_join_killed_anywhere_ends_as_a_node_with_its_accounts_archived(
+    terminal,  # noqa: F811
+    service,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    folder = _primary()
+    data = folder.parents[1]
+    accounts, users = _tree(data / "accounts"), _tree(data / "users")
+    _join_finishes(monkeypatch)
+
     def check():
         assert NodeSettings.pinned_primary() == NEW_PRIMARY and not NodeSettings.auth_primary()
         assert service.exists(), "nobody can sign in: the accounts service is stopped"
@@ -137,6 +154,61 @@ def test_a_join_killed_anywhere_ends_as_a_node_with_its_accounts_archived(
         _nothing_left_over()
 
     assert _each_kill(tmp_path, lambda: ClusterJoin.join(yes=True), check) > 10
+
+
+class _Served:
+    """The accounts service's HTTP server, which ends at once."""
+
+    server_address = ("127.0.0.1", 0)
+
+    def serve_forever(self):
+        pass
+
+    def server_close(self):
+        pass
+
+
+def test_a_join_cut_by_a_reboot_anywhere_keeps_its_users(
+    terminal,  # noqa: F811
+    service,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """The enabled accounts service starts at boot, before anybody runs the join again."""
+    monkeypatch.setattr(
+        AccountsStore, "_hasher", PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+    )
+    users = _tree(_primary().parent)
+    _join_finishes(monkeypatch)
+    served = []
+
+    def server(cls, oauth, port):
+        people = getattr(oauth, "store", None)
+        served.append(people and [one["username"] for one in _people(people)])
+        return _Served()
+
+    monkeypatch.setattr(AccountsService, "server", classmethod(server))
+    # The new primary is on no network here.
+    monkeypatch.setattr(AccountsService, "build_secondary", classmethod(lambda cls, url: url))
+    monkeypatch.setattr(AccountsEnterpriseRecheckRunner, "start", lambda self: None)
+
+    def boot():
+        service.write_text("")  # systemd starts the enabled unit, whatever was stopped before
+        assert AccountsService.main([]) == 0
+        assert not (ClusterArchive.folder() / STOPPED_NOTE).exists(), "it runs again"
+        # Its own users until the machine follows the new primary, then nobody of its own.
+        assert served[-1] == (None if NodeSettings.pinned_primary() else ["ada"])
+        assert (NodeSettings.pinned_primary() == NEW_PRIMARY) != NodeSettings.auth_primary()
+
+    def check():
+        assert NodeSettings.pinned_primary() == NEW_PRIMARY and service.exists()
+        (kept,) = ClusterArchive.archives()
+        assert [one["username"] for one in ClusterArchive.users_in(kept / "accounts")] == ["ada"]
+        assert _tree(kept / "users") == users
+        assert not AccountsStore.default_path().parent.exists()
+        _nothing_left_over()
+
+    assert _each_kill(tmp_path, lambda: ClusterJoin.join(yes=True), check, boot) > 10
 
 
 def test_become_primary_killed_anywhere_ends_as_a_whole_primary(
@@ -166,7 +238,7 @@ def test_become_primary_killed_anywhere_ends_as_a_whole_primary(
         assert NodeServe.authorized_keys().read_text() == OWN_LINE + "\n"
         store = AccountsStore()
         with closing(store.db):
-            assert [user for user in store.list_users() if not user["service"]] == []
+            assert _people(store) == []
         (kept,) = ClusterArchive.archives()
         assert [one["username"] for one in ClusterArchive.users_in(kept / "accounts")] == ["former"]
         _nothing_left_over()
