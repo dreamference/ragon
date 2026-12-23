@@ -29,6 +29,8 @@ CODEX = {
 }
 # Documented but not in the launcher yet: `ragon ide install` (ticket in the rel11 cli-docs-parity report).
 KNOWN_GAPS = {"ide"}
+# Documented flags only Codex's sources define; a checkout without them (the release's test job) cannot look them up.
+CODEX_FLAGS = {("mcp", "bearer-token-env-var")}
 
 
 def _launcher_subcommands() -> set[str]:
@@ -102,20 +104,19 @@ def test_every_flag_a_doc_gives_a_ragon_command_is_defined_in_the_sources() -> N
     commands.md: any docs page, any `ragon <command> ... --flag` line.
     """
     source = _launcher_source()
-    # Codex defines the flags of its own commands; without its sources they cannot be looked up.
-    unknowable = set() if (ROOT / "codex" / "codex-rs").is_dir() else CODEX
+    unknowable = set() if (ROOT / "codex" / "codex-rs").is_dir() else CODEX_FLAGS
     line = re.compile(r"(?<![\w-])ragon ([a-z][a-z-]*)(?: [a-z][a-z-]*)*([^`\n]*)")
     checked, missing = 0, []
     for page, number, match in _doc_command_matches(line):
-        if match.group(1) in unknowable:
-            continue
         rest = re.split(r"[`|;]|&&", match.group(2))[0]
         flags = re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)", rest)
         checked += len(flags)
         missing += [
             f"{page.relative_to(ROOT)}:{number}: ragon {match.group(1)} --{flag}"
             for flag in flags
-            if flag not in {"help", "version"} and not re.search(rf'"{flag}"|--{flag}\b', source)
+            if flag not in {"help", "version"}
+            and (match.group(1), flag) not in unknowable
+            and not re.search(rf'"{flag}"|--{flag}\b', source)
         ]
     assert checked > 50
     assert not missing, missing
