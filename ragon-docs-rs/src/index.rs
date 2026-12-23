@@ -2219,6 +2219,9 @@ mod tests {
         assert!(!night_shift_active(dir.path()));
         host::flock(&file, false).unwrap();
         assert!(night_shift_active(dir.path()));
+        // Unlocked, not only dropped: a child that a parallel test has just forked shares the open
+        // file until it execs, and would keep the lock for that moment.
+        file.unlock().unwrap();
         drop(file);
         assert!(!night_shift_active(dir.path()));
     }

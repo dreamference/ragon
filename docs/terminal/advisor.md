@@ -1,0 +1,36 @@
+# Advisor (preview)
+
+!!! warning "This release cannot set the advisor up yet"
+    `ragon-admin advisor setup` stops with "The Advisor engine is not part of this build yet." and changes nothing. There are no setup steps to follow until a later release includes the engine.
+
+The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. It is a preview, and nothing about your sessions changes while no advisor exists.
+
+## What it will need
+
+- Two DGX Spark-class nodes on the same network, [paired with each other](../nodes/connect.md).
+- Disk space on each node for its half of the model.
+- A fast network link between the two nodes.
+
+While an advisor is loaded, it may use nearly all of each node's memory, and those two nodes serve the advisor only.
+
+## Ask for advice
+
+With no advisor node, `ragon advise` has nobody to ask. When there is one, you ask one question about the project in the current folder:
+
+```bash
+ragon advise "Why does this test still fail?"
+```
+
+To see which advisor node is found and at what level, run `ragon advise --status`. Sessions in this release do not ask the advisor on their own: a consultation happens when you ask for it.
+
+## What a consultation sends
+
+A consultation you ask for sends your question and the folder's uncommitted changes (`git diff HEAD`, cut short when it is very long) to the advisor node. The changes are the file contents as they stand in your diff, so anything secret in them is sent too. Commit, stash or remove what the advisor should not see before you ask.
+
+The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached, you get the reason and no advice.
+
+## Limits
+
+The advisor reads text only; it does not read images. It answers one request at a time, so a request can wait behind another. It does not replace your own review: read the changes and run the tests before you keep them.
+
+The administrator commands are listed in the [administration reference](../reference/admin.md#ragon-admin-advisor).

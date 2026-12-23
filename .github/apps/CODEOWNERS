@@ -15,6 +15,8 @@
 # Docs & Specs
 /docs/                                          @dreamference/docs
 /docs/terminal/github-actions-review.md        @dreamference/docs
+/docs/get-started/first-task.md                 @dreamference/docs
+/docs/terminal/advisor.md                       @dreamference/docs
 /docs/apps/ask.md                               @dreamference/docs
 /docs/apps/desktop/review.md                    @dreamference/docs
 /docs/apps/desktop/desk.md                      @dreamference/docs
@@ -143,6 +145,8 @@
 /contracts/ragon-rs-automations/v1/browser-denial-result.json @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
+/ragon-rs/tests/no_codex_signin.rs                @dreamference/agent
+/scripts/qa/post_build_no_codex_signin.sh          @dreamference/agent
 /ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent
 /ragon-rs/desk/src/undo/workspace.rs              @dreamference/agent
 /contracts/ragon-rs-automations/                 @dreamference/agent
@@ -154,6 +158,7 @@
 /tests/test_desk_env.py                          @dreamference/quality
 /tests/test_desk_check_real_tools.py              @dreamference/quality
 /tests/test_automation_run_one_real_app_server.py   @dreamference/quality
+/tests/test_ragon_night_slash.py                @dreamference/quality
 /tests/test_automation_run_one_real_app_server_gate.py   @dreamference/quality
 /tests/test_ragon_old_outputs_built.py   @dreamference/quality
 /tests/test_desk_limits_0911.py                       @dreamference/quality
@@ -190,6 +195,8 @@
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release
 /tests/windows/node-proof.ps1                    @dreamference/quality
+/.github/workflows/windows-node-proof.yml       @dreamference/quality
+/tests/test_windows_node_proof_workflow.py      @dreamference/quality
 /setup.py                                       @dreamference/release
 /pyproject.toml                                 @dreamference/release
 /Dockerfile                                     @dreamference/release
@@ -221,6 +228,8 @@
 /tests/test_draft_release_notes.py              @dreamference/release
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
+/scripts/publish_homebrew.sh                    @dreamference/release
+/tests/test_homebrew_release.py                  @dreamference/release
 /scripts/scoop_manifest.py                       @dreamference/release
 /tests/test_scoop_manifest.py                    @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
@@ -728,7 +737,10 @@
 /SECURITY.md                                    @dreamference/security
 /dreamference/audit/                            @dreamference/security
 /ragon-rs/log/                                    @dreamference/agent
+/ragon-rs/log/tests/telemetry_vectors.rs          @dreamference/agent
+/tests/test_telemetry_vectors.py                @dreamference/quality
 /ragon-rs/vectors/logging/                      @dreamference/security @dreamference/agent
+/ragon-rs/vectors/logging/telemetry-v1.json       @dreamference/docs @dreamference/security @dreamference/agent
 /ragon-rs/airgapped/                             @dreamference/security
 /ragon-web-rs/src/airgapped.rs                   @dreamference/security
 /ragon-rs/src/remote_node_peer.rs                @dreamference/nodes @dreamference/security
