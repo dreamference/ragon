@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -72,7 +73,10 @@ def model(monkeypatch):
 
     server = models.ModelServer(MODEL, reply=reply)
     monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", server.url)
-    yield {"url": server.url, "turns": turns}
+    # The app-server's socket is in the runtime folder: this user's own would answer for the test.
+    with tempfile.TemporaryDirectory(prefix="rg-") as runtime:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
+        yield {"url": server.url, "turns": turns}
     server.close()
 
 
@@ -81,6 +85,10 @@ def project(model, stack, tmp_path, monkeypatch) -> Path:  # noqa: F811
     """A project folder on the node with one thread, made by an earlier session."""
     folder = tmp_path / "project"
     folder.mkdir()
+    # Asked for the air-gap level, the page's server runs the installed `ragon`; none reads as on.
+    installed = tmp_path / "home" / ".local" / "share" / "dreamference" / "ragon" / "bin" / "ragon"
+    installed.parent.mkdir(parents=True)
+    installed.symlink_to(RAGON)
     monkeypatch.setattr(models, "RAGON_BIN", RAGON)
     agent = models.AppServer(tmp_path / "home", folder, model["url"])
     try:
@@ -104,7 +112,7 @@ def _drive(stack, case: str) -> dict:  # noqa: F811
     done = subprocess.run([NODE, str(DRIVER)], env=env, capture_output=True, text=True, timeout=240)
     assert done.returncode == 0, done.stderr[-1500:]
     seen = json.loads(done.stdout.strip().splitlines()[-1])
-    assert "error" not in seen, seen
+    assert "error" not in seen, json.dumps(seen, indent=1)
     return seen
 
 
@@ -120,10 +128,10 @@ def test_a_shell_command_runs_on_the_node_and_is_refused_when_airgapped(project,
 
 def test_plan_mode_reaches_the_model_and_ends_when_turned_off(project, model, stack) -> None:  # noqa: F811
     seen = _drive(stack, "plan")
+    told = [turn for turn in model["turns"] if turn[0].startswith("task")]
+    assert told == [("task one", "plan"), ("task two", "plan"), ("task three", "default")]
     assert "Steps for task one" in seen["plan"]
     assert "Steps for task two" in seen["planAfterReload"]
     assert seen["shownAfterReload"] == "true"
     assert "Done: task three" in seen["ordinary"]
     assert seen["plans"] == 2
-    told = [turn for turn in model["turns"] if turn[0].startswith("task")]
-    assert told == [("task one", "plan"), ("task two", "plan"), ("task three", "default")]
