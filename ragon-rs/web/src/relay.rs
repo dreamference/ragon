@@ -1564,6 +1564,137 @@ mod tests {
         assert!(!runner_gets(9, "u4"));
     }
 
+    /// A tab connected to the app-server, as [`Tab::start`] leaves it, with what its page and the
+    /// app-server receive.
+    fn connected_tab(server: &Arc<Server>) -> (Tab, mpsc::UnboundedReceiver<Value>, mpsc::UnboundedReceiver<UpstreamMessage>) {
+        let (out, page) = mpsc::unbounded_channel();
+        let (upstream_tx, upstream) = mpsc::unbounded_channel();
+        let id = server.new_tab_id();
+        let tab = Tab {
+            id,
+            server: server.clone(),
+            out,
+            upstream_tx: Some(upstream_tx),
+            upstream_writer: None,
+            timer_task: None,
+            reader: Some(tokio::spawn(std::future::pending())),
+            shared: Arc::new(Shared::for_tab(id)),
+            bridge: false,
+            answers: false,
+            watch: false,
+        };
+        (tab, page, upstream)
+    }
+
+    /// A request is kept for five seconds while a heartbeat's run does not say whose turn it is. A tab that
+    /// is gone by then must leave the turn to the runner, or nobody answers the request.
+    #[tokio::test]
+    async fn a_tab_that_closed_leaves_the_heartbeats_runner_its_turn() {
+        use ragon_automations_sched::ragon_automations::{
+            AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord, RunState,
+        };
+        let server = phone_test_server("hb-closed");
+        std::fs::create_dir_all(&server.config.codex_home).unwrap();
+        std::fs::write(server.config.codex_home.join("config.toml"), "[features]\nchat_heartbeats = true\n").unwrap();
+        let store = AutomationStore::new(&server.config.codex_home);
+        // Every case has its own chat, whose heartbeat runs and does not say yet which turn is its own.
+        let chat = |n: u32| {
+            let (id, thread) = (format!("hb-{n}"), format!("{n}{n}{n}{n}{n}{n}{n}{n}-3333-4333-8333-333333333333"));
+            let file = AutomationFile::new(
+                AutomationCreate {
+                    id: Some(id.clone()),
+                    kind: AutomationKind::Heartbeat,
+                    name: id.clone(),
+                    prompt: "Check.".to_string(),
+                    status: AutomationStatus::Active,
+                    rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+                    cwds: Vec::new(),
+                    model: None,
+                    reasoning_effort: None,
+                    target_thread_id: Some(thread.clone()),
+                    destination: Some("thread".to_string()),
+                    extra: Default::default(),
+                },
+                1_796_000_000_000,
+            )
+            .unwrap();
+            store.create(&file, None).unwrap();
+            let mut run = RunRecord::starting("run-1", &id, 1_796_000_000_000, 1_796_000_000_000, None);
+            (run.state, run.thread_id) = (RunState::Running, Some(thread.clone()));
+            store.save_run(&run).unwrap();
+            (id, thread)
+        };
+        let ask = |tab: &Tab, thread: &str| {
+            let call = json!({"id": 40, "method": "item/tool/call", "params": {
+                "threadId": thread, "turnId": "t1", "callId": "c", "namespace": "codex_app",
+                "tool": "automation_update", "arguments": {"mode": "delete", "id": "other"}}});
+            receive(&server, &tab.shared, &tab.out, tab.id, &call.to_string(), tab.upstream_tx.as_ref().unwrap());
+        };
+        let asked = |page: &mut mpsc::UnboundedReceiver<Value>| {
+            std::iter::from_fn(|| page.try_recv().ok()).filter(|m| m.to_string().contains("item/tool/call")).count()
+        };
+        // Whether the live runner may answer in the turn, asked as the runner asks.
+        let runner_gets = |id: &str| store.claim_turn(&mut store.load_run(id, "run-1").unwrap(), "t1").unwrap();
+        let limit = || tokio::time::sleep(OWNER_WAIT + Duration::from_millis(600));
+
+        let closed = async {
+            let (id, thread) = chat(1);
+            let (mut tab, mut page, _upstream) = connected_tab(&server);
+            ask(&tab, &thread);
+            tab.close(false).await;
+            limit().await;
+            assert_eq!((asked(&mut page), runner_gets(&id)), (0, true), "the only tab closed: the runner answers");
+        };
+        let gone = async {
+            let (id, thread) = chat(2);
+            let (tab, page, _upstream) = connected_tab(&server);
+            ask(&tab, &thread);
+            drop(page);
+            limit().await;
+            assert!(runner_gets(&id), "the page is gone, its tab not closed yet: the runner answers");
+        };
+        let other = async {
+            let (id, thread) = chat(3);
+            let (mut first, mut first_page, _up) = connected_tab(&server);
+            let (second, mut second_page, _upstream) = connected_tab(&server);
+            ask(&first, &thread);
+            ask(&second, &thread);
+            first.close(false).await;
+            limit().await;
+            assert_eq!((asked(&mut first_page), asked(&mut second_page), runner_gets(&id)), (0, 1, false), "the tab still open answers");
+        };
+        // Closed as soon as the claim can be read: by then the page has the request.
+        let claimed = async {
+            let (id, thread) = chat(4);
+            let (mut tab, mut page, _upstream) = connected_tab(&server);
+            ask(&tab, &thread);
+            tokio::time::timeout(OWNER_WAIT * 2, async {
+                while store.load_run(&id, "run-1").unwrap().person_turns.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            tab.close(false).await;
+            limit().await;
+            assert_eq!((asked(&mut page), runner_gets(&id)), (1, false), "claimed for the tab: the tab was asked");
+        };
+        // All four are looked at, also when one fails.
+        let mut failed = Vec::new();
+        let cases: [(&str, std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>>); 4] =
+            [("closed", Box::pin(closed)), ("gone", Box::pin(gone)), ("other", Box::pin(other)), ("claimed", Box::pin(claimed))];
+        for (name, result) in futures::future::join_all(cases.map(|(name, case)| async move {
+            (name, futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(case)).await)
+        }))
+        .await
+        {
+            if result.is_err() {
+                failed.push(name);
+            }
+        }
+        assert!(failed.is_empty(), "failed: {failed:?}");
+    }
+
     #[test]
     fn the_ask_root_is_named_as_a_thread_names_its_cwd() {
         let plain = |path: &str| plain_path(path.to_string());
