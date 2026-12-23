@@ -48,6 +48,7 @@ TEXT: Final[dict[str, str]] = {
     "cap_cleared": "{name} has its measured cap again.",
     "user_cap_set": "A user runs at most {cap} sessions at once.",
     "user_cap_cleared": "A user runs at most {cap} sessions at once, the default.",
+    "no_user_cap": "The sessions of a user have no cap while the cluster has no nodes.",
     "nodes": "{count} node(s)",
     "no_state": "The primary's model server does not report the state of the nodes now.",
 }
@@ -125,11 +126,22 @@ class FleetNodes:
         return {
             "summary": TEXT["nodes"].format(count=len(rows)),
             "fields": {
-                "userCap": saved["user_cap"] or DEFAULT_USER_SESSIONS,
+                "userCap": cls._user_cap(saved["user_cap"], saved, listed),
                 "userCapDefault": DEFAULT_USER_SESSIONS,
                 "nodes": rows,
             },
         }
+
+    @staticmethod
+    def _user_cap(
+        own: int | None, saved: Mapping[str, Any], listed: Mapping[str, Row]
+    ) -> int | None:
+        """The cap on a user's sessions that counts now; None while the gate schedules nothing.
+
+        That is a primary without nodes on which Admin saved no cap (`ModelGateNodes.capped`).
+        """
+        schedules = listed or any(row.get("cap") for row in saved["nodes"].values())
+        return own or (DEFAULT_USER_SESSIONS if schedules else None)
 
     @classmethod
     def _removed_rows(cls, paired: set[str]) -> list[Row]:
@@ -258,6 +270,10 @@ class FleetNodes:
         if not AdminAccounts().owns_primary():
             return cls._refused(TEXT["primary_only"], code="ownership")
         cap = inputs.get("cap")
-        shown = DEFAULT_USER_SESSIONS if cap is None else cap
-        summary = TEXT["user_cap_cleared" if cap is None else "user_cap_set"].format(cap=shown)
+        try:
+            shown = cls._user_cap(cap, GateSettings().read(), DoorNodeList.rows())
+        except (OSError, ValueError) as error:
+            return cls._refused(str(error))
+        word = "user_cap_set" if cap else "user_cap_cleared" if shown else "no_user_cap"
+        summary = TEXT[word].format(cap=shown)
         return cls._save(lambda to: to.set_user_cap(cap), summary, userCap=shown)
