@@ -423,6 +423,48 @@ class ReleaseQueueAuditTests(unittest.TestCase):
                 self.assertEqual(got.returncode, code, f"{name}: {got.stderr}")
                 self.assertEqual("restored a removed" in got.stderr, bool(code), got.stderr)
 
+    def test_known_bug_check_tells_two_fixes_with_the_same_title_apart(self):
+        """Another change by the same author in the same second is another fix (#1513)."""
+        (self.repo / "tests").mkdir()
+        code = self.repo / "sample.py"
+        row, keep = "7 tests/sample.py::test_old\n", "8 tests/sample.py::test_keep\n"
+        more = "9 tests/sample.py::test_more\n"
+        first_code = "if ready:\n    start()\n    stop()\n"
+        self.env["GIT_AUTHOR_DATE"] = "2026-01-02T03:04:05Z"
+
+        def fix(text):
+            code.write_text(text, encoding="utf-8")
+            self.git("add", "sample.py")
+            return self.commit_register(keep, "Fix the marked test")
+
+        code.write_text("if ready:\n    start()\n", encoding="utf-8")
+        self.git("add", "sample.py")
+        base = self.commit_register(row + keep, "Register the marked tests")
+        cases = (
+            ("other-code", "if ready:\n    begin()\n"),
+            ("other-indent", "if ready:\n    start()\nstop()\n"),
+        )
+        for case, other_code in cases:
+            with self.subTest(case):
+                self.branch_with(f"{case}-line", base)
+                first = fix(first_code)
+                self.commit_register(row + keep, "Mark the test again")
+                self.branch_with(f"{case}-other", base)
+                fix(other_code)
+                self.git("switch", f"{case}-line")
+                self.git("merge", "--no-commit", "-s", "ours", f"{case}-other")
+                released = self.commit_register(keep, "Merge the other fix")
+
+                self.branch_with(f"{case}-stale", base, first)
+                stale = self.commit_register(row + keep + more, "Mark the test for a second fault")
+                self.git("switch", "-c", f"{case}-replayed", stale)
+                self.git("rebase", "--onto", released, base)
+                self.assertIn(row, self.git("show", "HEAD:tests/known_bugs.txt"))
+                for sides in ((released, stale), (stale, released)):
+                    got = self.check_known_bugs(base, *sides, "HEAD")
+                    self.assertEqual(got.returncode, 1, got.stderr)
+                    self.assertIn("restored a removed known-bug entry", got.stderr)
+
     def test_known_bug_check_refuses_an_unreadable_result(self):
         result = self.check_known_bugs(self.base, self.base, self.base, "f" * 40)
 
