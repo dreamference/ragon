@@ -1,20 +1,20 @@
 # Test coverage: what is measured, where it is kept, the ratchet and the gates
 
-**Status:** Specified for 0.9.12. Implementation is tracked in [#63](https://github.com/dreamference/ragon-tracker/issues/63), including [#227](https://github.com/dreamference/ragon-tracker/issues/227) for Rust. The owner's rulings of 2026-12-20 are stated below and the prose follows them; every other choice is listed in §11 with its default, which stands unless the owner asks.
+**Status:** Coverage is warn-only throughout 0.9.12. Blocking starts in 0.9.13 under §6.6 and §10. Implementation is tracked in [#63](https://github.com/dreamference/ragon-tracker/issues/63), including [#227](https://github.com/dreamference/ragon-tracker/issues/227) for Rust. The owner's rulings of 2026-12-20 and 2026-12-22 are stated below; every other choice is listed in §11 with its default, which stands unless the owner asks.
 **Goal:** from 0.9.12, every component of the product has its test coverage measured, stored with its history, held by a ratchet and reported, in a form that cannot call a test that never fails "coverage".
 **Scope:** every component in §2: the Python package, the Rust crates, the desktop app, the website builder, the installers, the patches to Codex, and the engine (its own repository, which sends its numbers in the format of §5). The registry excludes the `codex/` and `ragon-engine/` gitlinks and `scratch/` (§2.5). The patches count in this repository (§3.3). The engine reports from its own checkout.
 
 ---
 
-## Owner rulings (2026-12-20)
+## Owner rulings (2026-12-20, updated 2026-12-22)
 
 These answers are the owner's. The rest of the spec follows them.
 
 - **Two numbers per component (Q1 and the main number).** Each component has a line and branch coverage number and a can-it-fail (mutation) score. Floors are set from the measured baseline, per kind of component, and raised each release. 90 % stays the long-term aim for security and product code; it is reached by raising floors, not by a gate in 0.9.12. A component under its floor gets one tracker issue.
 - **Where history lives (Q2).** In a new private repository, `dreamference/coverage-history`, written by the quality team's bot. The coordinator creates it when the first measuring job is ready and tells the owner.
 - **Cost (Q3).** A pull request gets at most 5 minutes added, and only for the code it changes. The full measurement runs every night on the build hosts.
-- **Can-it-fail blocks (Q6).** For security code (class S) it blocks after the warn-only weeks. For product code (class P) it warns until 1.0 and blocks from 1.0. For tooling (class T) it never blocks.
-- **When blocking starts (Q7).** A pull request that lowers a component's number is blocked from 0.9.12, after two warn-only weeks while the baseline is measured. An exception needs a written reason and a tracker issue.
+- **Can-it-fail blocks (Q6).** For security code (class S) it blocks from phase 3 (0.9.13). For product code (class P) it warns until 1.0 and blocks from 1.0. For tooling (class T) it never blocks.
+- **When blocking starts (Q7).** Coverage only warns in 0.9.12 and blocks nothing ([2026-12-22 ruling](https://github.com/dreamference/ragon-tracker/issues/227#issuecomment-7958885993)). A pull request that lowers a component's number is blocked from 0.9.13, once phase 3 starts. An exception needs a written reason and a tracker issue.
 - **Who approves exceptions (Q9).** The release lead approves an exception for a single drop, with a tracker issue and an expiry. Only the owner lowers a floor.
 
 ---
@@ -45,7 +45,7 @@ Code coverage finds what nobody tests. Mutation finds tests that cannot fail. Be
 
 ## 2. The components
 
-Taken from `next/0.9.11` at `da271c2d3` (2026-12-20), a reference inventory. Team lists the applicable owners from `.github/apps/CODEOWNERS` (`scripts/as_team.py owners`). File-specific rules apply within a component. C1 verifies the registry against the tree where it ships. Size is lines of source; tests are test functions (`def test_` for Python, `#[test]`/`#[tokio::test]` for Rust, test files for TypeScript). "In a workflow" says whether a GitHub workflow runs the tests today (`release-build.yml` on `next/0.9.11` runs every crate but `ragon-code-rs`, §2.2; before 0.9.11 the release path tested six).
+This reference inventory starts with the 2026-12-20 snapshot of `next/0.9.11` and includes the watchdog and update rollback crates from `next/0.9.12`. Team lists the applicable owners from `.github/apps/CODEOWNERS` (`scripts/as_team.py owners`). File-specific rules apply within a component. C1 verifies the registry against the tree where it ships. Size is lines of source; tests are test functions (`def test_` for Python, `#[test]`/`#[tokio::test]` for Rust, test files for TypeScript). "In a workflow" says whether a GitHub workflow runs the tests today (`release-build.yml` on `next/0.9.11` runs every crate but `ragon-code-rs`, §2.2; before 0.9.11 the release path tested six).
 
 The registry of components is a file in the tree, `tests/coverage/components.toml` (§5.1), written by the first build job from this table; each tracked path must map to a component or to an explicit exclusion with a reason. The registry test fails on an unclassified path.
 
@@ -110,6 +110,8 @@ Test commands: the launcher and the crates built into `ragon` run in the export 
 | `ragon-rs/node-package` | release | 2,059 | 50 | P |
 | `ragon-rs/model-transfer` | nodes | 1,874 | 32 | P |
 | `ragon-rs/masking` | agent | 1,811 | 35 | S |
+| `ragon-rs/watchdog` (`ragon-primary-watchdog`) | nodes | 5,802 | 78 | P |
+| `ragon-rs/update-rollback` (`ragon-update-rollback`) | release | 2,420 | 52 | S |
 | `ragon-rs/apps` | agent | 1,682 | 36 | P |
 | `ragon-rs/tools` | agent | 896 | 21 | P |
 | `ragon-rs/loop-guard` | agent | 791 | 21 | P |
@@ -348,7 +350,7 @@ A percentage falls when covered code is deleted and rises when uncovered code is
 - **R4, no new silencing.** The count of coverage pragmas per file and of `skip` markers per test file does not rise without an exception (§6.5).
 - **A new file starts measured**: it has no base, so R1 does not apply and the whole file is new code under R2 and R3. A new component (a new crate or package) needs its registry entry in the same change, or the registry test fails.
 
-Report component totals alongside the per-file findings. After the warn period, R1 also blocks a drop in comparable component line or branch coverage. Compare the same platform, measurement mode and component scope. For a changed-code run, only carry forward evidence for unchanged inputs verified under §6.4. R3 also checks for a mutation-score drop on comparable samples using the same scope and operator set. Apply the class-specific enforcement in §6.3. Insufficient evidence is inconclusive and cannot pass a blocking check.
+Report component totals alongside the per-file findings. From phase 3, R1 also blocks a drop in comparable component line or branch coverage. Compare the same platform, measurement mode and component scope. For a changed-code run, only carry forward evidence for unchanged inputs verified under §6.4. R3 also checks for a mutation-score drop on comparable samples using the same scope and operator set. Apply the class-specific enforcement in §6.3. Insufficient evidence is inconclusive and cannot pass a blocking check.
 
 ### 6.2 Floors per class, from the baseline
 
@@ -385,7 +387,7 @@ Resolve a base run separately per component and platform. Prefer the run for the
 
 If no eligible run exists, measure the needed base inputs within the shared §7 budget. If the check cannot finish, record it as inconclusive. Before enforcement this warns. For a blocking check, keep the change pending until a scheduled build-host run supplies the missing evidence, or use a written exception under §6.5. A scheduled run has its own budget and does not extend the synchronous check. A new component has no R1 base and follows the new-code rules.
 
-A `land` run is one run, not three, so R1 reads it against the newest baseline's unstable set (§3.6): a line listed unstable there is never a loss. A loss on any other line is checked once more by re-running only the tests that covered it at the base (from the per-test contexts); a line the re-run covers is added to the unstable set, not reported as a loss. A confirmed loss blocks after the warn period. If the budget expires before confirmation, handle it as inconclusive.
+A `land` run is one run, not three, so R1 reads it against the newest baseline's unstable set (§3.6): a line listed unstable there is never a loss. A loss on any other line is checked once more by re-running only the tests that covered it at the base (from the per-test contexts); a line the re-run covers is added to the unstable set, not reported as a loss. A confirmed loss blocks from phase 3. If the budget expires before confirmation, handle it as inconclusive.
 
 ### 6.5 Exceptions
 
@@ -406,16 +408,18 @@ The check refuses an exception lacking a written `reason`, tracker `issue`, appr
 
 ### 6.6 Release gates
 
-**0.9.12** (the first release with tracking, when ready):
+**0.9.12 — warn only.** Run the coverage checks and publish their findings. Coverage failures, missing coverage evidence and inconclusive results cannot block a pull request, landing or release in 0.9.12. The separate release requirement for real tests of core user paths still applies.
+
+**0.9.13 — blocking coverage.** Once phase 3 begins (§10):
 
 1. A `release` run of the release commit exists in the history repository, with every component of the registry measured (or marked "not measured" with a reason in the registry: today `install.ps1` and the engine's device code).
-2. Once enforcement is on, no unresolved R1 or R2 failure or class S R3 failure on the release branch, except under an unexpired exception.
-3. Every behaviour of §4.1 has a row and at least one test named for each platform it ships on; the behaviours proven only by `mocked` tests or not at all are listed in the release check's output (a list, not a gate, in 0.9.12).
+2. No unresolved R1 or R2 failure or class S R3 failure on the release branch, except under an unexpired exception.
+3. Every behaviour of §4.1 has a row and at least one test named for each platform it ships on. The release check lists behaviours proven only by `mocked` tests or without any proof.
 4. Every env-gated suite the release check arms ran and did not skip (§3.5).
 
 **1.0**:
 
-1. All of 0.9.12's.
+1. All of the 0.9.13 criteria.
 2. Every class S and P component at or above its floor, or under an owner-approved exception.
 3. Every behaviour of §4.1 **proven** (§4.1) on every platform it ships on.
 4. The mutation score of every class S component at or above its mutation floor.
@@ -479,16 +483,16 @@ When a nightly run finds a class S or P component under its floor, or a behaviou
 
 ## 10. Roll-out
 
-Each implementation job has its own tracker slice and owning team. The phases describe readiness and do not move a release train.
+Each implementation job has its own tracker slice and owning team. The phases describe readiness for coverage enforcement.
 
 | Phase | When | What | Jobs |
 |---|---|---|---|
 | **0, build and qualify** | before warn mode | the registry, the run file, the table command, the history repository, the measurement tooling and the mutation trial | **C1** registry and its test (`tests/coverage/components.toml`, a component's team taken from CODEOWNERS; quality). **C2** Python measurement: `[tool.coverage]`, pins in the `dev` extra, `scripts/coverage.py run --lang py` writing the run file (quality). **C3** Rust measurement with `cargo-llvm-cov` on the build hosts, the export crates and the own-lockfile crates (agent). **C4** TypeScript: `@vitest/coverage-v8` in both packages (desktop). **C5** the history repository, the table command and the digest line (quality). **C6** mutation trial: `mutmut` on `dreamference/config`, `cargo-mutants` on `ragon-airgapped`, StrykerJS on one `desktop/ui` directory; minutes per mutant into §7 (quality). **C7** the behaviour list with tests and kinds from the audit's rows and the release check (release). |
 | **1, shadow** | until warn mode is ready | record land, nightly and weekly runs to verify collection | **C9** the land queue's coverage step behind a switch, off (coordinator tooling). |
-| **2, warn** | at least two weeks while the baseline is measured | coverage ratchets warn only; take three runs on the same baseline commit and publish the floors and nightly gaps | **C8** floors proposal from the baseline, for the owner (quality). **C10** issue filing (§8.3) (quality). **C11** platform runs: Windows (Pester suite for `install.ps1` first), Mac, AMD Linux (release). **C12** the Codex patch rows (agent). **C13** the engine's CMake coverage preset and its run file, in the engine repository (engine). |
-| **3, block** | 0.9.12 at the earliest, after warn mode and baseline approval | §6.3's block column and §6.6's release criteria | **C14** switch to blocking, after the owner has set the floors (quality) |
+| **2, warn** | throughout 0.9.12, with at least two weeks to measure the baseline | coverage ratchets warn only; take three runs on the same baseline commit and publish the floors and nightly gaps | **C8** floors proposal from the baseline, for the owner (quality). **C10** issue filing (§8.3) (quality). **C11** platform runs: Windows (Pester suite for `install.ps1` first), Mac, AMD Linux (release). **C12** the Codex patch rows (agent). **C13** the engine's CMake coverage preset and its run file, in the engine repository (engine). |
+| **3, block** | from 0.9.13, after warn mode and owner approval of the measured floors | §6.3's block column and §6.6's release criteria | **C14** switch to blocking, after the owner has set the floors (quality) |
 
-Enforcement can start once at least two warn-only weeks have elapsed and the owner has approved the measured floors. Candidates run the applicable checks every 12 hours from day one. The 0.9.12 train keeps its date. If the coverage policy is still unready, enforcement stays off and rides the next train with its evidence, following the fixed two-week train ruling.
+Keep the [#231](https://github.com/dreamference/ragon-tracker/issues/231) blocking switch off throughout 0.9.12, even if the baseline is ready before release. Candidates run the applicable checks every 12 hours from day one. Under the 2026-12-22 scope ruling, 0.9.12 ships when its agreed scope is ready, with the fixed two-week schedule set aside for this release. Move to blocking in 0.9.13 after at least two warn-only weeks and owner approval of the measured floors.
 
 ---
 
@@ -502,7 +506,7 @@ The owner has ruled on Q1, Q2, Q3, Q6, Q7 and Q9 (see Owner rulings above). For 
 10. **"Safety floors" in the behaviour list.** No spec defines the term. *Default:* read as B6, the settings no configuration may lower (`/airgapped on` never with Full Access, strictest config wins, app messages vetted against `policy.json`); host safety's memory floor is B9.
 11. **Class S membership.** *Default:* the list in §6.2 and §2 (accounts, audit, forge, remote, `ragon-web-server`, `ragon-airgapped`, `ragon-masking`, `ragon-safegit`, `ragon-node-locator`, `ragon-remote-node`, release signature and update, host safety files).
 12. **The engine's numbers.** *Default:* the engine's weekly coverage runs on a GPU machine in a lane window and pushes its run file to the history repository; its device code counts by behaviour and seeded faults only; the engine has no blocking ratchet in 0.9.12, and R1 for its host code from 0.9.13.
-13. **What the release gates require.** *Default:* §6.6 as written: for 0.9.12 a measured release run, no unresolved R1/R2 or class S R3 failure after enforcement, except under a current exception, every behaviour mapped to a test per platform (the unproven ones listed, not gating), no armed suite skipped; for 1.0 floors met, every behaviour proven per platform, class S mutation floor, patch lines at the new-code floor.
+13. **What the release gates require.** *Default:* §6.6 as written: publish coverage findings in 0.9.12, apply the blocking coverage criteria from 0.9.13, and require the stronger floors and behaviour proof in 1.0.
 14. **Budgets.** *Default:* the limits of §3.2 and §7: up to 60 mutants within the shared five-minute check, 300 mutants per component a night, 2 hours of build-host time a night, 4 hours per build host a week, QA machines' slot plus 30 minutes; tuned after job C6 within the five-minute limit.
 15. **The reference platform.** *Default:* Rust and TypeScript reference runs on an arm64 build host (Spark); the Python reference run on the x86 build host; platform runs for AMD Linux, Mac and Windows count only their platform files.
 16. **Retention.** *Default:* a pull request's runs 14 days as run artefacts; `land` runs kept whole for 90 days, then one a day; nightly, weekly and release runs kept for good.
