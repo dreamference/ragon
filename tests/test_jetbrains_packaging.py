@@ -6,11 +6,13 @@ with a fake sender and its request is read back.
 
 import importlib.util
 import io
+import os
 import re
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -140,13 +142,15 @@ def test_the_checked_in_plugin_version_is_a_release_version_and_a_mismatch_is_re
         ("0.9.11-rc.1", "rc"),
         ("1.0.0-beta2", "beta2"),
         ("0.9.11-EAP", "eap"),
+        ("0.9.11.1", ""),
+        ("0.9.11.1-rc.2", "rc"),
     ],
 )
 def test_the_channel_comes_from_the_prerelease_tail(text, channel):
     assert jp.parse_version(text)[1] == channel
 
 
-@pytest.mark.parametrize("text", ["0.9", "latest", "0.9.11.1", ""])
+@pytest.mark.parametrize("text", ["0.9", "latest", "0.9.11.1.2", "0.9.11.", "0.9.11.x", ""])
 def test_a_non_release_version_is_refused(text):
     with pytest.raises(jp.PackagingError):
         jp.parse_version(text)
@@ -246,9 +250,10 @@ def test_the_smoke_test_runs_on_linux_macos_and_windows():
 
 def test_only_the_real_upload_enters_the_release_environment_and_the_dry_run_has_no_secret():
     jobs = workflow()["jobs"]
-    assert (
-        jobs["publish"]["environment"] == "release"
-        and jobs["publish"]["if"] == "${{ inputs.upload }}"
+    assert jobs["publish"]["environment"] == "release"
+    assert jobs["publish"]["if"] == (
+        "${{ !cancelled() && inputs.upload && needs.build.result == 'success' "
+        "&& needs.smoke.result == 'success' }}"
     )
     assert "environment" not in jobs["publish-dry-run"]
     assert "--upload" not in WORKFLOW.read_text().split("publish-dry-run:")[1].split("publish:")[0]
@@ -321,3 +326,245 @@ def test_upload_requires_verification_of_the_same_signed_artifact():
     assert "-out release-input/plugin-signed.zip" in script
     assert 'verify -in release-input/plugin-signed.zip -cert "$keydir/chain.pem"' in script
     assert "publish release-input/plugin-signed.zip" in upload["run"]
+
+
+# ---- the release's upload, from release.yml's own call to the last job ----
+
+RELEASE = ROOT / ".github/workflows/release.yml"
+SECRETS = ("JETBRAINS_MARKETPLACE_TOKEN", *SIGNING_INPUTS)
+CONFIGURED = dict.fromkeys(SECRETS, "fixture")
+SKIP_NOTICE = "::notice::Skipping JetBrains Marketplace upload because JETBRAINS_MARKETPLACE_TOKEN is missing."
+UPLOAD_JOBS = {"marketplace-token", "build", "smoke", "publish"}
+TOKEN = re.compile(
+    r"\s*(?:(?P<text>'[^']*')|(?P<op>&&|\|\||==|!=|[!(),])|(?P<name>[A-Za-z_][\w.-]*))"
+)
+PYTHON_OPS = {"&&": " and ", "||": " or ", "!": " not "}
+
+
+def expression(source: Any, names: dict, status: dict | None = None) -> Any:
+    """The value of a workflow expression: the operators and functions these two files use."""
+    if not isinstance(source, str) or not source.startswith("${{"):
+        return source
+    text = source.removeprefix("${{").removesuffix("}}").strip()
+    calls = {"contains": lambda where, what: what in where, **(status or {})}
+    values: list[Any] = []
+    out, at = "", 0
+    while at < len(text):
+        m = TOKEN.match(text, at)
+        assert m, f"unsupported expression: {text[at:]!r}"
+        at = m.end()
+        if m["op"]:
+            out += PYTHON_OPS.get(m["op"], m["op"])
+        elif m["name"] and text[at : at + 1] == "(":
+            out += f"calls[{m['name']!r}]"
+        else:
+            values.append(m["text"][1:-1] if m["text"] else names.get(m["name"]))
+            out += f"values[{len(values) - 1}]"
+    return eval(out, {"__builtins__": {}}, {"calls": calls, "values": values})
+
+
+def job_runs(condition: Any, names: dict, ancestors: list[str]) -> bool:
+    """GitHub's rule: without a status function an `if` also needs success of every ancestor."""
+    status = {
+        "success": lambda: all(result == "success" for result in ancestors),
+        "failure": lambda: "failure" in ancestors,
+        "cancelled": lambda: "cancelled" in ancestors,
+        "always": lambda: True,
+    }
+    wanted = bool(expression(condition, names, status))
+    if re.search(r"\b(success|failure|cancelled|always)\(\)", str(condition)):
+        return wanted
+    return wanted and status["success"]()
+
+
+def run_token_step(job: dict, names: dict, tmp: Path) -> tuple[dict, str]:
+    """Run the token job's one step with bash; returns the job's outputs and what it logged."""
+    (step,) = job["steps"]
+    output = tmp / "github-output"
+    output.write_text("")
+    env = {key: expression(value, names) or "" for key, value in step["env"].items()}
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), **env},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    written = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    steps = {f"steps.{step['id']}.outputs.{key}": value for key, value in written.items()}
+    return {key: expression(value, steps) for key, value in job["outputs"].items()}, result.stdout
+
+
+def run_plugin_workflow(
+    inputs: dict, secrets: dict, tmp: Path, fail: str = ""
+) -> tuple[dict[str, str], str]:
+    """Walk jetbrains-plugin.yml's jobs; returns each job's result and the token step's log."""
+    names = {f"inputs.{key}": value for key, value in inputs.items()}
+    names |= {f"secrets.{key}": value for key, value in secrets.items()}
+    results: dict[str, str] = {}
+    before: dict[str, set[str]] = {}
+    log = ""
+    for name, job in workflow()["jobs"].items():
+        needs = [job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", [])
+        before[name] = set(needs).union(*(before[need] for need in needs))
+        if not job_runs(job.get("if", True), names, [results[a] for a in before[name]]):
+            results[name] = "skipped"
+        else:
+            results[name] = "failure" if name == fail else "success"
+            if name == "marketplace-token":
+                outputs, log = run_token_step(job, names, tmp)
+                names |= {f"needs.{name}.outputs.{key}": value for key, value in outputs.items()}
+        names[f"needs.{name}.result"] = results[name]
+    return results, log
+
+
+def run_release(
+    tmp: Path, environment: dict, *, released: str = "success", **chosen: Any
+) -> tuple[dict[str, str] | None, str]:
+    """Dispatch release.yml: None when it does not call the plugin workflow, else its results."""
+    release = yaml.safe_load(RELEASE.read_text())
+    dispatch = release[True]["workflow_dispatch"]["inputs"]
+    inputs = {key: value.get("default") for key, value in dispatch.items()} | chosen
+    names = {f"inputs.{key}": value for key, value in inputs.items()}
+    names["needs.release.result"] = released
+    job = release["jobs"]["jetbrains-marketplace"]
+    assert job["needs"] == ["release"]
+    # A job before `release` may be skipped (the Mac clients) without stopping the upload.
+    if not job_runs(job["if"], names, [released, "skipped"]):
+        return None, ""
+    call = workflow()["on"]["workflow_call"]
+    given = {key: expression(value, names) for key, value in job["with"].items()}
+    called = {key: value.get("default") for key, value in call["inputs"].items()} | given
+    # The called job reads an environment secret only when the caller passes its name.
+    passed = job.get("secrets", {})
+    assert set(passed) <= set(call["secrets"])
+    assert all(value == f"${{{{ secrets.{key} }}}}" for key, value in passed.items())
+    secrets = {key: environment.get(key, "") for key in passed}
+    return run_plugin_workflow(called, secrets, tmp)
+
+
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.12.1"])
+def test_a_stable_release_uploads_the_plugin_when_the_token_is_set(tmp_path, version):
+    results, log = run_release(tmp_path, CONFIGURED, version=version)
+    assert {name for name, result in results.items() if result == "success"} == UPLOAD_JOBS
+    assert results["publish-dry-run"] == "skipped"
+    assert SKIP_NOTICE not in log
+
+
+@pytest.mark.parametrize("token", [None, "", " \n\t"])
+def test_a_release_without_the_token_says_so_and_skips_the_upload(tmp_path, token):
+    environment = {**CONFIGURED, "JETBRAINS_MARKETPLACE_TOKEN": token or ""}
+    if token is None:
+        del environment["JETBRAINS_MARKETPLACE_TOKEN"]
+    results, log = run_release(tmp_path, environment, version="0.9.12")
+    assert results.pop("marketplace-token") == "success"
+    assert set(results.values()) == {"skipped"}
+    assert SKIP_NOTICE in log.splitlines()
+
+
+def test_the_release_passes_every_secret_the_upload_reads():
+    passed = yaml.safe_load(RELEASE.read_text())["jobs"]["jetbrains-marketplace"]["secrets"]
+    read = set(re.findall(r"secrets\.(\w+)", WORKFLOW.read_text()))
+    assert set(passed) == read == set(SECRETS) == set(workflow()["on"]["workflow_call"]["secrets"])
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [
+        {"version": "0.9.12", "draft": True},
+        {"version": "0.9.12-rc.1", "prerelease": True},
+        {"version": "0.9.12-rc.1"},
+        {"version": "0.9.12", "released": "failure"},
+        {"version": "0.9.12", "released": "skipped"},
+    ],
+)
+def test_only_a_published_stable_release_calls_the_upload(tmp_path, chosen):
+    assert run_release(tmp_path, CONFIGURED, **chosen) == (None, "")
+
+
+def test_a_dry_run_by_hand_builds_smokes_and_prints_without_the_token_check(tmp_path):
+    results, _ = run_plugin_workflow({"version": "0.9.12", "upload": False}, {}, tmp_path)
+    ran = {name for name, result in results.items() if result == "success"}
+    assert ran == {"build", "smoke", "publish-dry-run"}
+
+
+@pytest.mark.parametrize("fail", ["build", "smoke"])
+@pytest.mark.parametrize("upload", [True, False])
+def test_a_failed_build_or_smoke_test_publishes_nothing(tmp_path, fail, upload):
+    inputs = {"version": "0.9.12", "upload": upload}
+    results, _ = run_plugin_workflow(inputs, CONFIGURED, tmp_path, fail)
+    assert results[fail] == "failure"
+    assert results["publish"] == results["publish-dry-run"] == "skipped"
+
+
+def workflow_step(path: Path, job: str, text: str) -> str:
+    steps = yaml.safe_load(path.read_text())["jobs"][job]["steps"]
+    (script,) = [step["run"] for step in steps if text in step.get("run", "")]
+    return script
+
+
+def bash(script: str, version: str, cwd: Path) -> subprocess.CompletedProcess:
+    env = {
+        "PATH": os.environ["PATH"],
+        "VERSION": version,
+        "TAG": f"v{version}",
+        "PRERELEASE": str("-" in version).lower(),
+    }
+    return subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", script],
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "accepted"),
+    [
+        ("0.9.12", True),
+        ("0.9.12.1", True),
+        ("0.9.12-rc.1", True),
+        ("0.9.12.1-rc.2", True),
+        ("0.9", False),
+        ("0.9.12.", False),
+        ("0.9.12.1.2", False),
+        ("0.9.12.x", False),
+        ("latest", False),
+    ],
+)
+def test_the_release_and_the_plugin_accept_the_same_versions(tmp_path, version, accepted):
+    release = bash(workflow_step(RELEASE, "validate", "refs/tags/$TAG"), version, tmp_path)
+    plugin = bash(workflow_step(WORKFLOW, "build", "must be a release version"), version, tmp_path)
+    try:
+        packaging = jp.parse_version(version)[0] == version
+    except jp.PackagingError:
+        packaging = False
+    assert (release.returncode == 0, plugin.returncode == 0, packaging) == (accepted,) * 3
+
+
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.12.1"])
+def test_the_workflow_steps_carry_the_release_version_to_the_marketplace(tmp_path, version):
+    built = tmp_path / "ide/jetbrains/plugin/build/distributions"
+    built.mkdir(parents=True)
+    make_zip(built / "plugin.zip", version=version)
+    (tmp_path / "scripts").mkdir()
+    script = (ROOT / "scripts/jetbrains_package.py").read_text()
+    (tmp_path / "scripts/jetbrains_package.py").write_text(script)
+    gradle = workflow_step(WORKFLOW, "build", ":plugin:buildPlugin")
+    assert gradle.endswith('-PpluginVersion="$VERSION"')
+    for job, command in (("build", "package"), ("smoke", "smoke"), ("publish-dry-run", "publish")):
+        step = workflow_step(WORKFLOW, job, f"jetbrains_package.py {command}")
+        result = bash(step, version, tmp_path)
+        assert result.returncode == 0, result.stderr
+    sent = []
+    plan = jp.publish(
+        tmp_path / f"dist/ragon-jetbrains-{version}.zip",
+        version,
+        upload=True,
+        environ=CONFIGURED,
+        send=lambda request: sent.append(request) or 200,
+    )
+    assert (plan["version"], plan["channel"], plan["uploaded"]) == (version, "default", True)
+    assert len(sent) == 1 and b'name="channel"' not in sent[0].data
