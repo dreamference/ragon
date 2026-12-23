@@ -129,6 +129,9 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/v1/operations": { method: "GET", path: "v1/operations" },
   "admin/v1/operationLog": { method: "GET", path: "v1/operationLog" },
   "admin/v1/cancel": { method: "POST", path: "v1/cancel" },
+  // Built by `sendOnV1` with the node in the path; the paths here are never dialled.
+  "admin/v1/pairingRequests": { method: "GET", path: "v1/pairing-requests" },
+  "admin/v1/approvePairing": { method: "POST", path: "v1/pairing-requests" },
   "admin/jobs": { method: "GET", path: "jobs" },
   "admin/job": { method: "GET", path: "job" },
   "admin/cancel": { method: "POST", path: "cancel" },

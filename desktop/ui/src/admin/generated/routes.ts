@@ -297,6 +297,8 @@ export const ADMIN_ROUTES = {
   "regularKeys": {"method": "GET", "path": "/nodes/{nodeId}/regular-keys", "binding": "resource"},
   "forgeAdminLink": {"method": "GET", "path": "/nodes/{nodeId}/forge/admin-link", "binding": "resource"},
   "feedback": {"method": "GET", "path": "/nodes/{nodeId}/feedback", "binding": "resource"},
+  "pairingRequests": {"method": "GET", "path": "/nodes/{nodeId}/pairing-requests", "binding": "resource"},
+  "approvePairing": {"method": "POST", "path": "/nodes/{nodeId}/pairing-requests/{id}:approve", "binding": "resource"},
   "operations": {"method": "GET", "path": "/nodes/{nodeId}/operations", "binding": "resource"},
   "getOperation": {"method": "GET", "path": "/nodes/{nodeId}/operations/{id}", "binding": "resource", "answers": "operation"},
   "cancelOperation": {"method": "POST", "path": "/nodes/{nodeId}/operations/{id}:cancel", "binding": "resource", "answers": "operation"},

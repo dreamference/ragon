@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Sessões na memória",
   "admin.shell.en.serverActiveRequests": "Pedidos ativos",
   "admin.power.powerText.onTheNode": "O servidor web não pode reiniciar nem desligar uma máquina. Digite o comando em um terminal em {node}; espere antes os trabalhos em andamento terminarem.",
-  "admin.placement.placementText.admin.placement.setAside": "As regras de nós guardadas por uma versão anterior foram postas de lado e não são aplicadas."
+  "admin.placement.placementText.admin.placement.setAside": "As regras de nós guardadas por uma versão anterior foram postas de lado e não são aplicadas.",
+  "admin.nodes.pairingText.title": "Solicitações de pareamento de nós",
+  "admin.nodes.pairingText.check": "Antes de aprovar, confira se o código é igual ao do nó secundário.",
+  "admin.nodes.pairingText.none": "Nenhuma solicitação pendente.",
+  "admin.nodes.pairingText.approve": "Aprovar",
+  "admin.nodes.pairingText.approveNode": "Aprovar {node}",
+  "admin.nodes.pairingText.refresh": "Atualizar solicitações",
+  "admin.nodes.pairingText.approved": "Nó aprovado. Recibo de auditoria {receipt}.",
+  "admin.nodes.pairingText.stale": "Esta solicitação expirou ou já foi aprovada.",
+  "admin.nodes.pairingText.denied": "Sua sessão de administrador não pôde aprovar esta solicitação.",
+  "admin.nodes.pairingText.failed": "Não foi possível atualizar a solicitação de pareamento. Atualize as solicitações para ver o status."
 }

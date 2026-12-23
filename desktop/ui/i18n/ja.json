@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "メモリ内のセッション",
   "admin.shell.en.serverActiveRequests": "処理中のリクエスト",
   "admin.power.powerText.onTheNode": "Web サーバーはマシンの再起動や電源オフを実行できません。{node} のターミナルでコマンドを入力してください。先に実行中のジョブの完了を待ってください。",
-  "admin.placement.placementText.admin.placement.setAside": "以前のバージョンで保存されたノードのルールは退避され、適用されていません。"
+  "admin.placement.placementText.admin.placement.setAside": "以前のバージョンで保存されたノードのルールは退避され、適用されていません。",
+  "admin.nodes.pairingText.title": "ノードのペアリング要求",
+  "admin.nodes.pairingText.check": "承認する前に、コードがセカンダリに表示されたコードと一致することを確認してください。",
+  "admin.nodes.pairingText.none": "保留中の要求はありません。",
+  "admin.nodes.pairingText.approve": "承認",
+  "admin.nodes.pairingText.approveNode": "{node} を承認",
+  "admin.nodes.pairingText.refresh": "要求を更新",
+  "admin.nodes.pairingText.approved": "ノードを承認しました。監査レシート {receipt}。",
+  "admin.nodes.pairingText.stale": "この要求は期限切れか、すでに承認されています。",
+  "admin.nodes.pairingText.denied": "お使いの管理セッションではこの要求を承認できませんでした。",
+  "admin.nodes.pairingText.failed": "ペアリング要求を更新できませんでした。要求を更新して状態を確認してください。"
 }

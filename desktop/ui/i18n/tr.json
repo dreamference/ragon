@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Bellekteki oturumlar",
   "admin.shell.en.serverActiveRequests": "Etkin istekler",
   "admin.power.powerText.onTheNode": "Web sunucusu bir makineyi yeniden başlatamaz veya kapatamaz. Komutu {node} üzerindeki bir terminale yazın; önce çalışan işlerin bitmesini bekleyin.",
-  "admin.placement.placementText.admin.placement.setAside": "Eski bir sürümün kaydettiği düğüm kuralları kenara ayrıldı ve uygulanmıyor."
+  "admin.placement.placementText.admin.placement.setAside": "Eski bir sürümün kaydettiği düğüm kuralları kenara ayrıldı ve uygulanmıyor.",
+  "admin.nodes.pairingText.title": "Düğüm eşleştirme istekleri",
+  "admin.nodes.pairingText.check": "Onaylamadan önce kodun ikincil düğümdeki kodla aynı olduğunu kontrol edin.",
+  "admin.nodes.pairingText.none": "Bekleyen istek yok.",
+  "admin.nodes.pairingText.approve": "Onayla",
+  "admin.nodes.pairingText.approveNode": "{node} düğümünü onayla",
+  "admin.nodes.pairingText.refresh": "İstekleri yenile",
+  "admin.nodes.pairingText.approved": "Düğüm onaylandı. Denetim makbuzu {receipt}.",
+  "admin.nodes.pairingText.stale": "Bu isteğin süresi doldu veya istek zaten onaylandı.",
+  "admin.nodes.pairingText.denied": "Yönetici oturumunuz bu isteği onaylayamadı.",
+  "admin.nodes.pairingText.failed": "Eşleştirme isteği güncellenemedi. Durumunu görmek için istekleri yenileyin."
 }
