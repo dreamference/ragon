@@ -1509,6 +1509,19 @@ class RemoteAccess:
 
     # -- remove -----------------------------------------------------------------------------------
 
+    @staticmethod
+    def _public_route_stays() -> bool:
+        """Whether the public page still has its route on the box, which `remove` would cut off."""
+        from dreamference.remote.remote_public_record import RemotePublicRecord
+
+        if RemotePublicRecord.read() is None:
+            return False
+        print(
+            "❌ The public page uses the same box and tunnel key: run "
+            "`ragon-admin web public remove` first."
+        )
+        return True
+
     @classmethod
     def remove(cls, purge: bool = False, yes: bool = False) -> int:
         """Removes the box's units and files and the tunnel.
@@ -1530,7 +1543,7 @@ class RemoteAccess:
         what = "the box's relay and haproxy, the tunnel" + (
             ", the control plane, the node's CA and every enrolment" if purge else ""
         )
-        if not yes and not cls._confirm(f"Remove {what}?"):
+        if cls._public_route_stays() or (not yes and not cls._confirm(f"Remove {what}?")):
             print("Nothing changed.")
             return 1
         # The hooks name first: its exposure closes before the box's units go.

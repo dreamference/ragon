@@ -1217,7 +1217,7 @@ class DreamferenceCLIController:
 
     @classmethod
     def _web_public(cls, args: argparse.Namespace) -> int:
-        """`ragon-admin web public status|renew` (PUBLIC_WEB PW-53).
+        """`ragon-admin web public …` (PUBLIC_WEB PW-53).
 
         Args:
             args (argparse.Namespace): The parsed arguments.
@@ -1225,18 +1225,25 @@ class DreamferenceCLIController:
         Returns:
             int: The exit code; 2 without a subcommand.
         """
+        from dreamference.remote.remote_public_setup import RemotePublicSetup
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
 
-        admin = PublicWebAdmin()
-        command = getattr(args, "public_command", None)
-        bars = {"deny": admin.deny, "allow": admin.allow}
-        if command in bars:
-            return bars[command](args.user)
-        actions = {"status": admin.status, "renew": admin.renew, "schedule-renewal": admin.schedule}
-        if command not in actions:
-            print("usage: ragon-admin web public {status,renew,schedule-renewal,deny,allow}")
+        actions = {
+            "setup": lambda: RemotePublicSetup.setup(
+                args.name, args.box, args.ssh, box_log=not args.no_box_log, yes=args.yes
+            ),
+            "remove": lambda: RemotePublicSetup.remove(yes=args.yes, box_gone=args.box_gone),
+            "status": lambda: PublicWebAdmin().status(),
+            "renew": lambda: PublicWebAdmin().renew(),
+            "schedule-renewal": lambda: PublicWebAdmin().schedule(),
+            "deny": lambda: PublicWebAdmin().deny(args.user),
+            "allow": lambda: PublicWebAdmin().allow(args.user),
+        }
+        action = actions.get(getattr(args, "public_command", None) or "")
+        if action is None:
+            print(f"usage: ragon-admin web public {{{','.join(actions)}}}")
             return 2
-        return actions[command]()
+        return action()
 
     @classmethod
     def _remote_certificate(cls, args: argparse.Namespace) -> int:
@@ -3449,6 +3456,29 @@ class DreamferenceCLIController:
             help="The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
         )
         web_public_subparsers = web_public_parser.add_subparsers(dest="public_command")
+        setup_public = web_public_subparsers.add_parser(
+            "setup", help="Set up the relay box's half of the page over your own SSH"
+        )
+        setup_public.add_argument("--name", required=True, help="The page's public name")
+        setup_public.add_argument(
+            "--box", default=None, help="The box's DNS name (the one of `remote setup` by default)"
+        )
+        setup_public.add_argument(
+            "--ssh", default=None, help="The SSH destination that logs in on the box"
+        )
+        setup_public.add_argument(
+            "--no-box-log", action="store_true", help="Keep no connection log on the box"
+        )
+        setup_public.add_argument("--yes", action="store_true", help="Do not ask before starting")
+        remove_public = web_public_subparsers.add_parser(
+            "remove", help="Take the page's route off the relay box"
+        )
+        remove_public.add_argument("--yes", action="store_true", help="Do not ask before starting")
+        remove_public.add_argument(
+            "--box-gone",
+            action="store_true",
+            help="The box no longer exists: forget its route here",
+        )
         web_public_subparsers.add_parser(
             "schedule-renewal", help="Arm the renewal timer for the running public page"
         )

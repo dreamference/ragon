@@ -1805,6 +1805,27 @@ Launch Web Canvas UI interactive pair-programming pane.
 
 The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10).
 
+#### `ragon-admin web public setup`
+
+Set up the relay box's half of the page over your own SSH.
+
+| Option | Description |
+|---|---|
+| `--name` | The page's public name. |
+| `--box` | The box's DNS name (the one of `remote setup` by default) |
+| `--ssh` | The SSH destination that logs in on the box. |
+| `--no-box-log` | Keep no connection log on the box. |
+| `--yes` | Do not ask before starting. |
+
+#### `ragon-admin web public remove`
+
+Take the page's route off the relay box.
+
+| Option | Description |
+|---|---|
+| `--yes` | Do not ask before starting. |
+| `--box-gone` | The box no longer exists: forget its route here. |
+
 #### `ragon-admin web public schedule-renewal`
 
 Arm the renewal timer for the running public page.

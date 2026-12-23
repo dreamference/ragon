@@ -25,7 +25,20 @@ restore() {
 }
 
 if [ ! -d "$state/original" ] && grep -Fq "ragon-public-route" "$cfg" 2>/dev/null; then exit 1; fi
-if [ -d "$state/original" ]; then
+if [ -f "$state/original/fresh" ] && [ -f "$manifest" ]; then
+    # Remote access was set up on this box after the public route: haproxy, the tunnel account and
+    # port 443 are its own now. The node sends its configuration right after this.
+    if [ -f "$state/package" ]; then
+        sed -i 's/^haproxy=present$/haproxy=installed/' "$manifest"
+        rm "$state/package"
+    fi
+    sed -i "\|AuthorizedKeysFile $keys|d" "$drop"
+    sshd -t
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd
+    rm -f "$keys" "$state/ufw-443" "$state/firewalld-443"
+    rm -f "$state/original/new_user"
+    if grep -Fq "ragon-public-route" "$cfg.ragon-orig" 2>/dev/null; then rm "$cfg.ragon-orig"; fi
+elif [ -d "$state/original" ]; then
     restore cfg "$cfg"
     if [ -f "$state/original/active" ]; then
         haproxy -c -q -f "$cfg"
@@ -38,6 +51,8 @@ if [ -d "$state/original" ]; then
     sshd -t
     systemctl reload ssh 2>/dev/null || systemctl reload sshd
     restore keys "$keys"
+fi
+if [ -d "$state/original" ]; then
     for port in 80 443; do
         if [ -f "$state/ufw-$port" ]; then
             rules=$(LC_ALL=C ufw show added)
