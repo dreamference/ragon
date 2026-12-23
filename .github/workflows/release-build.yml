@@ -113,7 +113,7 @@ on:
         type: boolean
         default: false
       sign:
-        description: "Sign and notarise the macOS builds with the Developer ID when the release environment has the Apple secrets"
+        description: "Sign the macOS and Windows builds (macOS also notarised) when the release environment has their secrets"
         type: boolean
         default: false
     outputs:
@@ -1385,6 +1385,7 @@ jobs:
     if: ${{ inputs.build_windows && !failure() && !cancelled() }}
     uses: ./.github/workflows/windows.yml
     with:
+      sign: ${{ inputs.sign }}
       version: ${{ inputs.version }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}
