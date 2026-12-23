@@ -22,6 +22,7 @@ from pathlib import Path
 from threading import Thread
 
 import pytest
+import yaml
 
 from dreamference.remote import (
     RemoteAccess,
@@ -765,3 +766,13 @@ def test_pebble_certificate_issue_and_renew_serve_the_verified_chain(
     assert renewed is not None and renewed != issued, "Pebble must issue a new leaf"
     served = _verified_leaf(pebble_lego, pebble_tls_listener, dns_name)
     assert RemotePublicCertificate.fingerprint(served) == renewed, "TLS must serve the renewed leaf"
+
+
+def test_ci_runs_the_pebble_script():
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/public-certificate-pebble.yml"
+    )
+    job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["pebble"]
+    commands = [step.get("run") for step in job["steps"]]
+    assert "bash scripts/remote_acceptance/public-certificate-pebble.sh python" in commands
+    assert "if" not in job and "continue-on-error" not in workflow.read_text(encoding="utf-8")
