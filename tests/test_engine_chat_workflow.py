@@ -719,7 +719,12 @@ ODD: dict[str, tuple[str, str, str, str | None]] = {
         "",
         "pytest processes that no contract registers",
     ),
-    "two workers": ("def test_last():\n    pass\n", "-n 2", "", None),
+    "two workers": (
+        "def test_last():\n    pass\n",
+        "-n 2",
+        "",
+        "2 pytest processes that no contract registers",
+    ),
     "a subtest": (
         "def test_last(subtests):\n    with subtests.test('part'):\n        pass\n",
         "",

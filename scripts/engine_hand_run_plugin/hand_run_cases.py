@@ -23,15 +23,14 @@ def where(item: pytest.Item) -> list[str]:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item):
-    """Give each report its case's file; the report takes it along from an xdist worker."""
+    """Give each report its case's file."""
     made = yield
     made.get_result().hand_run_case = where(item)
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Start this process's file. An xdist worker has none: its controller gets every report."""
-    if not hasattr(config, "workerinput"):
-        config.pluginmanager.register(Cases(Path(os.environ["HAND_RUN_CASES"])))
+    """Start this process's file. An xdist worker gets one too, which no contract's command accounts for."""
+    config.pluginmanager.register(Cases(Path(os.environ["HAND_RUN_CASES"])))
 
 
 class Cases:
