@@ -1742,7 +1742,11 @@ impl Request {
         }
         while let Some(arg) = rest.next() {
             match arg.as_str() {
-                "--code" => code = rest.next().and_then(|value| enrol_server::parse_pairing_code(value)),
+                "--code" => {
+                    code = rest
+                        .next()
+                        .and_then(|value| enrol_server::parse_pairing_code(value))
+                }
                 "--node" => node = rest.next().cloned(),
                 other => match other.strip_prefix("--code=") {
                     Some(value) => code = enrol_server::parse_pairing_code(value),
@@ -2794,10 +2798,20 @@ mod tests {
         let args = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
         let pin = "A".repeat(43);
         assert_eq!(
-            Request::from_args(&args(&format!("join --code=1234-5678.{pin} --node fixture"))),
-            Request::Join { code: format!("12345678.{pin}"), node: Some("fixture".into()) }
+            Request::from_args(&args(&format!(
+                "join --code=1234-5678.{pin} --node fixture"
+            ))),
+            Request::Join {
+                code: format!("12345678.{pin}"),
+                node: Some("fixture".into())
+            }
         );
-        for bad in ["join", "join --code 12345678", "join --code 12345678.bad", "leave --code 12345678"] {
+        for bad in [
+            "join",
+            "join --code 12345678",
+            "join --code 12345678.bad",
+            "leave --code 12345678",
+        ] {
             assert_eq!(Request::from_args(&args(bad)), Request::Usage, "{bad}");
         }
     }
@@ -3397,8 +3411,15 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["join", "--code", "12345678", "--bogus"])), Request::Usage);
         let pin = "A".repeat(43);
         assert_eq!(
-            Request::from_args(&args(&["join", &format!("--code=1234-5678.{pin}"), "--node"])),
-            Request::Join { code: format!("12345678.{pin}"), node: None },
+            Request::from_args(&args(&[
+                "join",
+                &format!("--code=1234-5678.{pin}"),
+                "--node"
+            ])),
+            Request::Join {
+                code: format!("12345678.{pin}"),
+                node: None
+            },
             "a --node with no value leaves the node unnamed"
         );
     }
