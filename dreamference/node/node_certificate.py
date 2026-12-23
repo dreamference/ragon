@@ -76,7 +76,11 @@ class NodeCertificate:
         if not cls.is_primary():
             return ""
         from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+        from dreamference.node.old_way_nodes import OldWayNodes
 
+        # The renewal gives a certificate to every node that has none, so first of all the ones
+        # that an older release paired are set aside.
+        OldWayNodes.mark()
         if ClusterCertificateTimer.install():
             return ""
         sys.stderr.write(f"⚠️  {NO_TIMER}\n")
@@ -359,10 +363,14 @@ class NodeCertificate:
             current = NodeCertificateReceiver.list_number(latest)
         except FAILURES as error:
             return [f"primary: {error}"]
+        from dreamference.node.old_way_nodes import OldWayNodes
+
         alerts = []
         for record in NodePairing.paired():
             if not NodePairing.is_member(str(record["node"])):
                 continue  # removed since this run began, or its removal was cut off
+            if OldWayNodes.waits(record):
+                continue
             before = cls._noted(str(record["node"]))
             problem = cls.ensure(record)
             end, number = before["not_after"], before["list_number"]
@@ -378,7 +386,15 @@ class NodeCertificate:
     @classmethod
     def nodes(cls) -> list[NodeCertificateRecord]:
         """Returns the last known state of each paired node's certificate, asking no node."""
-        return [cls._noted(str(record["node"])) for record in NodePairing.paired()]
+        from dreamference.node.old_way_nodes import WAITS, OldWayNodes
+
+        found = []
+        for record in NodePairing.paired():
+            row = cls._noted(str(record["node"]))
+            if OldWayNodes.waits(record):
+                row["problem"] = WAITS.format(name=record["name"])
+            found.append(row)
+        return found
 
     @classmethod
     def _noted(cls, node_id: str) -> NodeCertificateRecord:

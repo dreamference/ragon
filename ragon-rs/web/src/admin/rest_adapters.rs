@@ -249,6 +249,7 @@ pub(super) fn project_success_body(
             "mem_available": int_or_null(fields.get("mem_available")),
             "mem_total": int_or_null(fields.get("mem_total")),
             "runner": str_or_null(fields.get("runner")),
+            "follows": str_or_null(fields.get("follows")),
         }),
         "PeerNightStatus" => json!({
             "status": fields.get("status").and_then(Value::as_str).unwrap_or(""),

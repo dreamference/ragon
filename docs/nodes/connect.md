@@ -66,6 +66,7 @@ you are sitting at manages the others, with `ragon-admin`:
 | `ragon-admin node start <node>` / `stop <node>` | Start or stop its model server |
 | `ragon-admin node run <node> -- <command>` | Run a command there, in the current repository at its last commit. Its changes come back as a branch, `job/<id>` |
 | `ragon-admin node jobs`, `logs <job>`, `cancel <job>`, `fetch <job>` | Follow, stop and collect jobs |
+| `ragon-admin node upgrade <node>` | Take a node that was paired before 0.9.12 into the cluster. Until then it works as before; from then on it accepts only this primary |
 | `ragon-admin node remove <node>` | Remove the node: its certificate stops working at once, its running answers move to other nodes, and the cluster's keys and certificates on it are deleted. Its projects, sessions and models stay. It asks first; `--yes` skips the question. A node that is off is removed too, and deletes them when it is back |
 | `ragon-admin node remove <node> --local-only` | Undo the pairing with a node that is gone or was reinstalled, on this primary only |
 
