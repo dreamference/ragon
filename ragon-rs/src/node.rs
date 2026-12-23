@@ -6,6 +6,7 @@
 //! 1. `DREAMFERENCE_VLLM_HOST`, then `vllm_host` in a configuration file: "I know where it is";
 //! 2. `RAGON_NODE=<name>`: one node, for one command;
 //! 3. this machine is a node (it has `~/.config/dreamference/node-id`): loopback, and no browse;
+//!    but when it follows a primary, that primary, found by its id ([`own_primary`]);
 //! 3a. the remembered node's overlay name (`ragon-<id>.<domain>`, REMOTE_ACCESS §5), when
 //!    NetBird's client says it is connected to management and the name resolves: no browse, and
 //!    it works off the LAN. The name carries the id, so it can only be that node. A node that
@@ -28,7 +29,10 @@
 //!
 //! Only primaries are listed (specs/DREAMFERENCE_FRONTDOOR.md R11): what a browse finds goes through
 //! [`primaries`] before it is shown or chosen from, and a primary is shown by its cluster's name.
-//! A machine that is looked for, by its id, a name or an address, is found whatever it is.
+//! A machine that is looked for, by its id, a name or an address, is found whatever it is, and when
+//! it is a node of a cluster, that cluster's primary is used in its place ([`led`]): no client sends
+//! a node anything (FRONTDOOR §1, R47). A machine that is itself a node does the same (tier 3): only
+//! a machine that follows no primary uses its own model server.
 //!
 //! A node other than the remembered one is never adopted silently: prompts and source code go to
 //! whichever node is chosen. `ragon node list|use|forget` is the same logic from a shell.
@@ -114,21 +118,28 @@ fn after_answer(wanted: Option<&Node>, found: &[Advert]) -> Listen {
             return any_serving();
         }
         // A host name, an address or an id is one machine's. A cluster's name may be another's too.
-        return if found.iter().any(|seen| matches(seen, &wanted.name)) {
-            Listen::Stop
+        return if let Some(seen) = found.iter().find(|seen| matches(seen, &wanted.name)) {
+            if seen.follows.is_some() { until_its_primary(seen, found) } else { Listen::Stop }
         } else if found.iter().any(|seen| names_cluster(seen, &wanted.name)) {
             Listen::Settle
         } else {
             Listen::Deadline
         };
     }
-    let mut same_id = found.iter().filter(|seen| seen.node.node == wanted.node).peekable();
-    if same_id.peek().is_none() {
-        Listen::Deadline
-    } else if same_id.any(|seen| seen.addresses.contains(&wanted.address)) {
-        Listen::Stop
-    } else {
-        Listen::Settle
+    let same_id = || found.iter().filter(|seen| seen.node.node == wanted.node);
+    match same_id().find(|seen| seen.addresses.contains(&wanted.address)).or_else(|| same_id().next()) {
+        None => Listen::Deadline,
+        Some(seen) if seen.follows.is_some() => until_its_primary(seen, found),
+        Some(seen) if seen.addresses.contains(&wanted.address) => Listen::Stop,
+        Some(_) => Listen::Settle,
+    }
+}
+
+/// How long to listen once the wanted machine turned out to be a node: until its primary answers.
+fn until_its_primary(node: &Advert, found: &[Advert]) -> Listen {
+    match led(found, node) {
+        Err(_) => Listen::Deadline,
+        Ok(_) => Listen::Settle,
     }
 }
 
@@ -145,10 +156,129 @@ pub fn primaries(adverts: &[Advert]) -> Vec<Advert> {
     adverts.iter().filter(|advert| !advert.behind).cloned().collect()
 }
 
-/// What `ragon node list` shows: the primaries, and the machine this client already uses even when
-/// that is a node, so that it is not reported as silent.
-fn listed(adverts: &[Advert], in_use: Option<&Node>) -> Vec<Advert> {
-    adverts.iter().filter(|advert| !advert.behind || in_use.is_some_and(|used| is_used(used, &advert.node))).cloned().collect()
+/// The step from a machine to the one a client uses in its place: `None` for a machine that serves
+/// clients itself, the primary for a node of its cluster. It is decided from the adverts alone,
+/// before anything is asked of either machine.
+///
+/// # Errors
+/// The node's primary did not answer, or cannot be told: the text says so. There is no fallback to
+/// the node, nor to another machine (FRONTDOOR R47).
+fn led(found: &[Advert], advert: &Advert) -> Result<Option<Advert>, String> {
+    let Some(id) = &advert.follows else { return Ok(None) };
+    let node = label(&advert.node);
+    if id.is_empty() {
+        return Err(format!(
+            "{node} is a node of a cluster and does not say which primary it follows. Name the primary: ragon node use <name>"
+        ));
+    }
+    match the_primary(found, id, None)? {
+        Some(primary) => Ok(Some(primary.clone())),
+        None => Err(format!(
+            "{node} is a node of a cluster, and the cluster's primary ({}) does not answer on this network.\n{ONLY_THE_PRIMARY}",
+            locator::short_node_id(id)
+        )),
+    }
+}
+
+/// What a client says when a cluster's primary is silent.
+const ONLY_THE_PRIMARY: &str = "Ragon works through the primary only, never through a node. Start the primary, then try again.";
+
+/// The primary with this id among `found`. Of several that claim it, only the one at `address`,
+/// where it is remembered, is taken.
+fn the_primary<'a>(found: &'a [Advert], id: &str, address: Option<&str>) -> Result<Option<&'a Advert>, String> {
+    let claim: Vec<&Advert> = found.iter().filter(|advert| !advert.behind && advert.node.node == id).collect();
+    if claim.len() < 2 {
+        return Ok(claim.first().copied());
+    }
+    if let Some(known) = claim.iter().find(|advert| address.is_some_and(|address| advert.addresses.iter().any(|a| a == address))) {
+        return Ok(Some(known));
+    }
+    let claim: Vec<Advert> = claim.into_iter().cloned().collect();
+    Err(format!(
+        "{} machines say they are the primary {}:{}\nName the right one by its address: ragon node use <address>",
+        claim.len(),
+        locator::short_node_id(id),
+        listing(&claim, None)
+    ))
+}
+
+/// Uses `advert`, or its primary when it is a node; the note then says that this client moved.
+fn arrive(found: &[Advert], advert: Advert, remember: bool, note: Option<String>) -> Resolution {
+    match led(found, &advert) {
+        Err(message) => Resolution::Refused(message),
+        Ok(None) => checked(advert, remember, note),
+        Ok(Some(primary)) => {
+            let note = moved_note(&advert, &primary);
+            checked(primary, remember, Some(note))
+        }
+    }
+}
+
+/// Why the last address of `silent` is not tried: it now belongs to a node of a cluster.
+fn now_a_nodes(found: &[Advert], silent: &Node) -> Option<String> {
+    let node = found.iter().find(|advert| advert.follows.is_some() && advert.addresses.contains(&silent.address))?;
+    Some(format!(
+        "{} did not answer a browse of this network, and its last address, {}, is now that of {}, a node of a cluster.\n{ONLY_THE_PRIMARY}",
+        label(silent),
+        silent.address,
+        label(&node.node)
+    ))
+}
+
+fn moved_note(node: &Advert, primary: &Advert) -> String {
+    format!("{} is a node of a cluster: using the cluster's primary, {}.", label(&node.node), title(primary))
+}
+
+/// The tier of a machine that is a node itself: its cluster's primary (id `id`), where a browse
+/// finds it, else where it was last. Never this machine's own model server.
+fn own_primary(id: &str, inputs: &Inputs, browser: &dyn Browser) -> Resolution {
+    let known = inputs.remembered.as_ref().filter(|node| node.node == id);
+    let wanted = known.cloned().unwrap_or_else(|| Node { node: id.to_string(), ..Node::default() });
+    let found = browser.browse(Some(&wanted));
+    match the_primary(&found, id, known.map(|node| node.address.as_str())) {
+        Err(message) => Resolution::Refused(message),
+        Ok(Some(primary)) => {
+            let note = known.is_none().then(|| format!("This machine is a node of a cluster: using the cluster's primary, {}.", title(primary)));
+            checked(primary.clone(), true, note)
+        }
+        Ok(None) => match known.filter(|node| !node.address.is_empty() && !node.overlay_only()) {
+            Some(node) if now_a_nodes(&found, node).is_some() => Resolution::Refused(now_a_nodes(&found, node).unwrap_or_default()),
+            Some(node) => Resolution::LastAddress {
+                node: node.clone(),
+                note: Some(format!(
+                    "This machine is a node of a cluster, and the cluster's primary, {}, did not answer a browse of this network; trying its last address, {}.",
+                    label(node),
+                    node.address
+                )),
+            },
+            None => Resolution::Refused(format!(
+                "This machine is a node of a cluster, and the cluster's primary ({}) does not answer on this network.\n{ONLY_THE_PRIMARY}",
+                locator::short_node_id(id)
+            )),
+        },
+    }
+}
+
+/// `inputs` as a list of `every` machine on the network shows them: a client that remembers a node,
+/// or runs on one, uses the cluster's primary, so that is the machine in use. Nothing is written;
+/// the next session remembers it.
+fn followed(mut inputs: Inputs, every: &[Advert]) -> Inputs {
+    let id = match (&inputs.primary, &inputs.remembered) {
+        (Some(id), _) => id.clone(),
+        (None, Some(remembered)) => {
+            let Some(id) = every.iter().find(|advert| is_used(remembered, &advert.node)).and_then(|advert| advert.follows.clone()) else {
+                return inputs;
+            };
+            id
+        }
+        (None, None) => return inputs,
+    };
+    let known = inputs.remembered.take().filter(|node| node.node == id);
+    let seen = the_primary(every, &id, known.as_ref().map(|node| node.address.as_str())).ok().flatten();
+    inputs.remembered = seen.map(|advert| advert.node.clone()).or(known).or_else(|| {
+        Some(Node { name: format!("primary {}", locator::short_node_id(&id)), node: id, ..Node::default() })
+    });
+    inputs
 }
 
 /// The node a name stands for while a browse looks for it: no id, so [`after_answer`] matches the name.
@@ -187,6 +317,9 @@ pub struct Advert {
     pub cluster: String,
     /// Whether the machine says it is no primary (`role=node`, `role=unpaired`): see [`primaries`].
     pub behind: bool,
+    /// On a node of a cluster (`role=node`), the id of the primary it follows (`primary`), empty
+    /// when it does not say; `None` on every other machine. See [`led`].
+    pub follows: Option<String>,
 }
 
 /// Something that can browse the local network for nodes. The real one is [`MdnsBrowser`]; the
@@ -206,6 +339,8 @@ pub struct Inputs {
     /// `RAGON_NODE`.
     pub pinned: Option<String>,
     pub is_node: bool,
+    /// The id of the primary this machine follows, when it is a node of a cluster.
+    pub primary: Option<String>,
     pub remembered: Option<Node>,
     /// Whether the remembered node's overlay name answers: NetBird's client is connected and the
     /// name resolves. Checked only when the node has one.
@@ -214,6 +349,13 @@ pub struct Inputs {
     /// remembered node has its own overlay name, like `overlay`; it says why the overlay was silent.
     pub netbird_connected: bool,
     pub network_error: Option<String>,
+}
+
+impl Inputs {
+    /// Whether this machine works with its own model server: a node that follows no primary.
+    pub fn serves_itself(&self) -> bool {
+        self.is_node && self.primary.is_none()
+    }
 }
 
 /// Where the tiers ended.
@@ -236,6 +378,8 @@ pub enum Resolution {
     Least { adverts: Vec<Advert> },
     /// No node answered and none is remembered.
     NoneFound,
+    /// Nothing is remembered and only nodes of a cluster answered, not its primary; the text says so.
+    NoPrimary(String),
     /// A node was named that cannot be used; the text says why.
     Refused(String),
 }
@@ -248,7 +392,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
     if let Some(name) = inputs.pinned.as_deref().filter(|name| !name.trim().is_empty()) {
         let found = browser.browse(Some(&named(name)));
         return match the_one(&found, name) {
-            Ok(Some(advert)) => checked(advert.clone(), false, None),
+            Ok(Some(advert)) => arrive(&found, advert.clone(), false, None),
             Ok(None) => Resolution::Refused(format!(
                 "{PIN_ENV}={name}: no such node on this network.{}",
                 listing(&primaries(&found), None)
@@ -256,7 +400,10 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
             Err(message) => Resolution::Refused(format!("{PIN_ENV}={message}")),
         };
     }
-    if inputs.is_node {
+    if let Some(id) = &inputs.primary {
+        return own_primary(id, inputs, browser);
+    }
+    if inputs.serves_itself() {
         return Resolution::Host(crate::DEFAULT_VLLM_HOST.to_string());
     }
     if let Some(remembered) = inputs.remembered.as_ref().filter(|node| inputs.overlay && inputs.network_error.is_none() && node.overlay_name_is_its_own()) {
@@ -298,7 +445,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
             let note = (advert.node.address != remembered.address).then(|| {
                 format!("Node {} is now at {}.", label(&advert.node), advert.node.address)
             });
-            return checked(advert, true, note);
+            return arrive(&found, advert, true, note);
         }
         // Nothing answered, or only nodes whose model server is stopped: nothing to choose
         // between, so the remembered node's last address is tried, as when the browse is silent.
@@ -313,6 +460,9 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
                     remembered.remote,
                     inputs.network_error.as_deref().unwrap_or_else(|| overlay_silence(inputs.netbird_connected))
                 ));
+            }
+            if let Some(message) = now_a_nodes(&found, remembered) {
+                return Resolution::Refused(message);
             }
             let enrolled = if remembered.overlay_name_is_its_own() {
                 format!(
@@ -335,7 +485,11 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
         }
         return Resolution::Choose { adverts: found, gone: Some(label(remembered).to_string()) };
     }
-    let found = primaries(&browser.browse(None));
+    let every = browser.browse(None);
+    let found = primaries(&every);
+    if let (true, Some(node)) = (found.is_empty(), every.iter().find(|advert| advert.follows.is_some())) {
+        return Resolution::NoPrimary(led(&every, node).err().unwrap_or_else(none_found_message));
+    }
     let chosen = match found.as_slice() {
         [] => return Resolution::NoneFound,
         [only] => only,
@@ -378,7 +532,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
 /// address never browsed.
 pub fn browse_missed(resolution: &Resolution) -> bool {
     match resolution {
-        Resolution::NoneFound => true,
+        Resolution::NoneFound | Resolution::NoPrimary(_) => true,
         Resolution::LastAddress { note, .. } => note.is_some(),
         Resolution::Refused(message) => message.starts_with(&format!("{PIN_ENV}=")),
         _ => false,
@@ -539,7 +693,7 @@ pub fn state_verdict(node: &Node, state: &str, answers: bool) -> Result<Option<S
 /// Whether [`Resolution::Host`] means this node's own port rather than a host somebody configured:
 /// only the node id says so, and it may be a leftover on a machine that serves nothing.
 fn on_own_port(inputs: &Inputs) -> bool {
-    inputs.is_node && inputs.configured.as_deref().is_none_or(|host| host.trim().is_empty())
+    inputs.serves_itself() && inputs.configured.as_deref().is_none_or(|host| host.trim().is_empty())
 }
 
 /// What a machine with a node id and nothing on its port is told.
@@ -592,16 +746,17 @@ async fn port_listens(client: &reqwest::Client, host: &str) -> bool {
 pub fn inputs() -> Inputs {
     let configured = crate::configured_vllm_host();
     let is_node = locator::is_node();
+    let primary = locator::own_primary();
     let remembered = locator::remembered();
     // Asked only when it can decide something: no configured host, not a node, an overlay name.
     // NetBird is asked first so that, with the overlay down, the name is never sent to the
     // system's DNS servers.
-    let enrolled = configured.is_none() && !is_node && remembered.as_ref().is_some_and(Node::overlay_name_is_its_own);
+    let enrolled = configured.is_none() && !is_node && primary.is_none() && remembered.as_ref().is_some_and(Node::overlay_name_is_its_own);
     let status = enrolled.then(locator::netbird_status).flatten();
     let network_error = status.as_deref().and_then(|status| check_network(remembered.as_ref(), status).err());
     let netbird_connected = network_error.is_none() && status.as_deref().is_some_and(locator::management_connected);
     let overlay = netbird_connected && remembered.as_ref().is_some_and(|node| resolves(&node.remote));
-    Inputs { configured, pinned: std::env::var(PIN_ENV).ok(), is_node, remembered, overlay, netbird_connected, network_error }
+    Inputs { configured, pinned: std::env::var(PIN_ENV).ok(), is_node, primary, remembered, overlay, netbird_connected, network_error }
 }
 
 /// Whether `name` resolves; asked only while NetBird's client is connected.
@@ -645,13 +800,16 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
             return Ok(host);
         }
         Resolution::Refused(message) => bail!("{}", with_hint(message, wifi_hint(missed))),
-        Resolution::NoneFound => {
+        resolution @ (Resolution::NoneFound | Resolution::NoPrimary(_)) => {
             // A machine with a model server on loopback that has not written its node id yet
             // (installed before the split): keep working, as before.
             if answers(crate::DEFAULT_VLLM_HOST).await {
                 return Ok(crate::DEFAULT_VLLM_HOST.to_string());
             }
-            let message = with_hint(none_found_message(), overlay_hint(None, &listed_peers()));
+            let message = match resolution {
+                Resolution::NoPrimary(message) => message,
+                _ => with_hint(none_found_message(), overlay_hint(None, &listed_peers())),
+            };
             bail!("{}", with_hint(message, wifi_hint(missed)));
         }
         Resolution::Choose { adverts, gone } => {
@@ -1091,8 +1249,9 @@ pub async fn run_cli(args: &[String]) -> i32 {
             0
         }
         Request::List | Request::ListJson => {
-            let inputs = inputs();
-            let adverts = listed(&MdnsBrowser.browse(None), used_here(&inputs));
+            let every = MdnsBrowser.browse(None);
+            let inputs = followed(inputs(), &every);
+            let adverts = primaries(&every);
             let mut models = Vec::new();
             for advert in &adverts {
                 models.push(served(&advert.node.model_url()).await);
@@ -1160,7 +1319,9 @@ pub async fn run_cli(args: &[String]) -> i32 {
             if !reachable {
                 println!("Its model server does not answer right now; ragon will wait for it.");
             }
-            if locator::is_node() {
+            if locator::own_primary().is_some() {
+                println!("Note: this machine is a node of a cluster, so ragon uses the cluster's primary; set {PIN_ENV} to use another for one command.");
+            } else if locator::is_node() {
                 println!("Note: this machine is a node, so ragon uses its own model server; set {PIN_ENV} to use another for one command.");
             }
             0
@@ -1456,7 +1617,13 @@ fn pick_destination_with(path: &Path, name: &str, browser: &dyn Browser) -> anyh
         }
     }
     let adverts = browser.browse(Some(&named(name)));
-    let advisor = the_one(&adverts, name).ok().flatten().is_some_and(|advert| advert.advisor);
+    let named = the_one(&adverts, name).ok().flatten();
+    let advisor = named.is_some_and(|advert| advert.advisor && advert.follows.is_none());
+    if let Some(node) = named
+        && let Ok(Some(primary)) = led(&adverts, node)
+    {
+        eprintln!("{}", moved_note(node, &primary));
+    }
     pick(&adverts, name)
         .map(|node| (node, advisor))
         .map_err(|message| anyhow::anyhow!(with_hint(message, wifi_hint(adverts.is_empty()))))
@@ -1464,10 +1631,11 @@ fn pick_destination_with(path: &Path, name: &str, browser: &dyn Browser) -> anyh
 
 /// The node `name` names among those that answered; or, when none does and `name` is an address
 /// (`host` or `host:port`), a node at that address with nothing else known about it, so that a
-/// network without multicast still works.
+/// network without multicast still works. A node of a cluster stands for the cluster's primary.
 pub fn pick(adverts: &[Advert], name: &str) -> Result<Node, String> {
     if let Some(advert) = the_one(adverts, name)? {
-        return match checked(advert.clone(), true, None) {
+        return match arrive(adverts, advert.clone(), true, None) {
+            Resolution::Found { advert, .. } => Ok(advert.node),
             Resolution::Refused(message) => Err(message),
             _ => Ok(advert.node.clone()),
         };
@@ -1529,9 +1697,10 @@ fn is_used(used: &Node, node: &Node) -> bool {
     (!used.node.is_empty() && used.node == node.node) || (used.node.is_empty() && used.address == node.address)
 }
 
-/// The remembered node, when it is the one this machine uses: no host is configured and it is no node.
+/// The remembered node, when it is the one this machine uses: no host is configured and it does not
+/// work with its own model server.
 fn used_here(inputs: &Inputs) -> Option<&Node> {
-    inputs.remembered.as_ref().filter(|_| inputs.configured.is_none() && !inputs.is_node)
+    inputs.remembered.as_ref().filter(|_| inputs.configured.is_none() && !inputs.serves_itself())
 }
 
 /// The cluster's name, when it leads to this primary and no other of `adverts`: two clusters may
@@ -1547,8 +1716,8 @@ fn choice_of(node: &Node) -> Option<&str> {
     [node.name.as_str(), node.node.as_str()].into_iter().find(|text| !text.is_empty())
 }
 
-/// `ragon node list --json`, for the desktop app's node page: the machines `adverts` holds
-/// ([`listed`]), by their cluster's name where that names one, else by their own, with
+/// `ragon node list --json`, for the desktop app's node page: the primaries
+/// `adverts` holds, by their cluster's name where that names one, else by their own, with
 /// what each serves and which one this machine uses. No address, URL or configured host is in it,
 /// so the page shows and sends names only.
 pub fn list_json(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::ServedModel>], hint: Option<&str>) -> serde_json::Value {
@@ -1589,12 +1758,14 @@ pub fn list_json(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::Se
     })
 }
 
-/// The lines `ragon node list` prints: the machines `adverts` holds ([`listed`]), with what each
+/// The lines `ragon node list` prints: the primaries `adverts` holds, with what each
 /// serves, which one this machine uses, and the URL to paste into another tool.
 pub fn list_lines(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::ServedModel>]) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(host) = &inputs.configured {
         lines.push(format!("This machine is configured to use {host} (DREAMFERENCE_VLLM_HOST or vllm_host)."));
+    } else if inputs.primary.is_some() {
+        lines.push("This machine is a node of a cluster: ragon uses the cluster's primary.".to_string());
     } else if inputs.is_node {
         lines.push(format!("This machine is a node: ragon uses its own model server, {}.", crate::DEFAULT_VLLM_HOST));
     }
@@ -1627,6 +1798,8 @@ pub fn list_lines(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::S
         let seen = adverts.iter().any(|advert| is_used(used, &advert.node));
         if !seen && inputs.overlay && used.overlay_name_is_its_own() {
             lines.push(format!("* {}  {}/v1  over the overlay (remote access)", label(used), used.via_overlay().model_url()));
+        } else if !seen && used.address.is_empty() {
+            lines.push(format!("* {}  did not answer this browse", label(used)));
         } else if !seen {
             lines.push(format!(
                 "* {}  {}/v1  remembered, did not answer this browse",
@@ -1772,6 +1945,9 @@ pub fn browse_name_by_id(node_id: &str, timeout: Duration) -> Option<String> {
 /// The `role` value that is no reason to leave a machine out; a primary sends no `role` at all.
 const ROLE_PRIMARY: &str = "primary";
 
+/// The `role` of a machine that follows a primary.
+const ROLE_NODE: &str = "node";
+
 /// A cluster's name as an advert gives it: the first part of a host name, as `ClusterName.LABEL`
 /// (dreamference/node/cluster_name.py) has it. Anything else on the network's word is no name.
 fn clean_cluster(raw: &str) -> Option<String> {
@@ -1819,6 +1995,7 @@ pub fn advert_from(fullname: &str, port: u16, addresses: &[IpAddr], records: &[(
         advisor: record("advisor").is_some_and(|value| value != "0"),
         cluster: record("cluster").and_then(clean_cluster).unwrap_or_default(),
         behind: record("role").is_some_and(|role| role != ROLE_PRIMARY),
+        follows: (record("role") == Some(ROLE_NODE)).then(|| record("primary").unwrap_or_default().to_string()),
     })
 }
 
@@ -1988,6 +2165,7 @@ mod tests {
             advisor: false,
             cluster: String::new(),
             behind: false,
+            follows: None,
         }
     }
 
@@ -2540,7 +2718,7 @@ mod tests {
         };
         vec![
             seen("spark-1", "11111111-aaaa", 1, &[("auth", "primary"), ("cluster", "office")]),
-            seen("spark-2", "22222222-bbbb", 2, &[("role", "node")]),
+            seen("spark-2", "22222222-bbbb", 2, &[("role", "node"), ("primary", "11111111-aaaa")]),
             seen("spark-3", "33333333-cccc", 3, &[("cluster", "lab")]),
             seen("spark-4", "44444444-dddd", 4, &[("role", "unpaired")]),
         ]
@@ -2548,7 +2726,7 @@ mod tests {
 
     #[test]
     fn a_browse_lists_only_the_primaries_by_their_clusters_names() {
-        let found = listed(&two_clusters(), None);
+        let found = primaries(&two_clusters());
         let lines = list_lines(&Inputs::default(), &found, &[None, None]);
         assert_eq!(lines.iter().filter(|line| line.contains("http://")).count(), 2, "{lines:?}");
         assert!(lines[0].starts_with("  office (spark-1)  http://192.168.50.1:8000/v1"), "{lines:?}");
@@ -2577,8 +2755,11 @@ mod tests {
             ("spark-1", "11111111-aaaa"),
             ("192.168.50.3", "33333333-cccc"),
             ("lab", "33333333-cccc"),
-            // A node or an unpaired box is not listed, and still found by who types its name.
-            ("spark-2", "22222222-bbbb"),
+            // A node stands for its cluster's primary, however it is named.
+            ("spark-2", "11111111-aaaa"),
+            ("192.168.50.2", "11111111-aaaa"),
+            ("22222222-bbbb", "11111111-aaaa"),
+            // An unpaired box is not listed, and still found by who types its name.
             ("192.168.50.4", "44444444-dddd"),
             ("44444444", "44444444-dddd"),
         ] {
@@ -2592,7 +2773,7 @@ mod tests {
         // 0.9.11 advertises neither `cluster` nor `role`.
         let old = spark1();
         assert_eq!((old.cluster.as_str(), old.behind), ("", false));
-        assert_eq!(listed(&[old.clone()], None), [old.clone()]);
+        assert_eq!(primaries(&[old.clone()]), [old.clone()]);
         assert!(list_lines(&Inputs::default(), &[old.clone()], &[None])[0].starts_with("  spark-1  http"));
         assert_eq!(list_json(&Inputs::default(), &[old], &[None], None)["nodes"][0]["name"], "spark-1");
     }
@@ -2612,16 +2793,116 @@ mod tests {
         assert_eq!(list_json(&Inputs::default(), &primaries(&every), &[None, None], None)["nodes"][1]["choice"], "spark-3");
     }
 
+    /// The id of the machine the tiers end at; fails on any other end.
+    fn used(resolution: Resolution) -> String {
+        match resolution {
+            Resolution::Found { advert, .. } => advert.node.node,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn refusal(resolution: Resolution) -> String {
+        match resolution {
+            Resolution::Refused(message) | Resolution::NoPrimary(message) => message,
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
-    fn a_remembered_node_is_still_used_and_shown_after_it_joins_a_cluster() {
+    fn a_machine_that_is_a_node_uses_its_primary_and_never_its_own_model() {
+        let every = two_clusters();
+        let on_node = Inputs { is_node: true, primary: Some("11111111-aaaa".into()), ..Inputs::default() };
+        let browser = Fixed::new(every.clone());
+        match resolve(&on_node, &browser) {
+            Resolution::Found { advert, remember, note } => {
+                assert_eq!((advert.node.node.as_str(), remember), ("11111111-aaaa", true));
+                assert!(note.unwrap().contains("office (spark-1)"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(*browser.asked.borrow(), [Some("11111111-aaaa".to_string())]);
+        // Another cluster's node it once remembered does not count, nor does another primary.
+        let elsewhere = Inputs { remembered: Some(every[2].node.clone()), ..on_node.clone() };
+        assert_eq!(used(resolve(&elsewhere, &Fixed::new(every.clone()))), "11111111-aaaa");
+        let text = refusal(resolve(&elsewhere, &Fixed::new(every[1..].to_vec())));
+        assert!(text.contains("(11111111)") && text.contains(ONLY_THE_PRIMARY), "{text}");
+        // Remembered and silent: its last address, unless that is a node's now.
+        let known = Inputs { remembered: Some(every[0].node.clone()), ..on_node.clone() };
+        assert!(matches!(resolve(&known, &Fixed::new(every[1..].to_vec())), Resolution::LastAddress { ref node, .. } if node.address == "192.168.50.1"));
+        let mut taken = every[1].clone();
+        taken.addresses = vec!["192.168.50.1".into()];
+        assert!(refusal(resolve(&known, &Fixed::new(vec![taken]))).contains(ONLY_THE_PRIMARY));
+        // Two machines that claim the primary's id are a question, not a guess.
+        let mut twin = every[0].clone();
+        twin.addresses = vec!["192.168.50.9".into()];
+        let text = refusal(resolve(&on_node, &Fixed::new(vec![every[0].clone(), twin])));
+        assert!(text.contains("2 machines say"), "{text}");
+        assert!(!on_own_port(&on_node) && !on_node.serves_itself());
+        // A configured host still wins (unattended callers name it).
+        let configured = Inputs { configured: Some("http://10.0.0.1:8000".into()), ..on_node };
+        let silent = Fixed::new(Vec::new());
+        assert_eq!(resolve(&configured, &silent), Resolution::Host("http://10.0.0.1:8000".into()));
+        assert!(silent.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_client_moves_to_the_primary_of_the_node_it_remembers() {
         let every = two_clusters();
         let inputs = Inputs { remembered: Some(every[1].node.clone()), ..Inputs::default() };
-        assert!(matches!(resolve(&inputs, &Fixed::new(every.clone())), Resolution::Found { ref advert, .. } if advert.node.node == "22222222-bbbb"));
-        let found = listed(&every, used_here(&inputs));
-        assert_eq!(found.iter().map(|advert| advert.node.name.as_str()).collect::<Vec<_>>(), ["spark-1", "spark-2", "spark-3"]);
-        // It is never taken for a client that remembers nothing.
-        assert_eq!(resolve(&Inputs::default(), &Fixed::new(vec![every[1].clone(), every[3].clone()])), Resolution::NoneFound);
-        assert!(matches!(resolve(&Inputs::default(), &Fixed::new(every[..2].to_vec())), Resolution::Found { ref advert, .. } if advert.node.node == "11111111-aaaa"));
+        match resolve(&inputs, &Fixed::new(every.clone())) {
+            Resolution::Found { advert, remember, note } => {
+                assert_eq!((advert.node.node.as_str(), remember), ("11111111-aaaa", true));
+                assert_eq!(note.unwrap(), "spark-2 is a node of a cluster: using the cluster's primary, office (spark-1).");
+            }
+            other => panic!("{other:?}"),
+        }
+        // `ragon node list` shows the primaries only, and the one that is used among them.
+        let list = |every: &[Advert]| {
+            let found = primaries(every);
+            let models = vec![None; found.len()];
+            let inputs = followed(inputs.clone(), every);
+            (list_lines(&inputs, &found, &models).join("\n"), list_json(&inputs, &found, &models, None))
+        };
+        let (lines, json) = list(&every);
+        assert!(lines.starts_with("* office (spark-1)") && !lines.contains("spark-2"), "{lines}");
+        assert_eq!((&json["nodes"][0]["inUse"], &json["rememberedAway"]), (&true.into(), &serde_json::Value::Null));
+        // Its primary is silent: said so, and nothing is sent to the node or to another primary.
+        let text = refusal(resolve(&inputs, &Fixed::new(every[1..].to_vec())));
+        assert!(text.contains("spark-2 is a node") && text.contains(ONLY_THE_PRIMARY), "{text}");
+        let (lines, json) = list(&every[1..]);
+        assert!(lines.contains("* primary 11111111  did not answer") && !lines.contains("spark-2") && !lines.contains("192.168.50.2"), "{lines}");
+        assert_eq!(json["rememberedAway"]["name"], "primary 11111111");
+        // The same for a name typed for one command, and for `ragon node use`.
+        let pinned = Inputs { pinned: Some("spark-2".into()), ..Inputs::default() };
+        assert_eq!(used(resolve(&pinned, &Fixed::new(every.clone()))), "11111111-aaaa");
+        assert!(refusal(resolve(&pinned, &Fixed::new(every[1..].to_vec()))).contains(ONLY_THE_PRIMARY));
+        assert!(pick(&every[1..], "spark-2").unwrap_err().contains(ONLY_THE_PRIMARY));
+        // A node that does not say whom it follows is not used either.
+        let mut mute = every.clone();
+        mute[1].follows = Some(String::new());
+        assert!(refusal(resolve(&inputs, &Fixed::new(mute))).contains("does not say which primary"));
+        // The remembered machine is away and a node has its address now.
+        let gone = Inputs { remembered: Some(Node { address: "192.168.50.2".into(), ..spark1().node }), ..Inputs::default() };
+        assert!(refusal(resolve(&gone, &Fixed::new(vec![Advert { follows: Some("99999999".into()), ..every[1].clone() }]))).contains("192.168.50.2"));
+    }
+
+    #[test]
+    fn a_client_that_remembers_nothing_never_takes_a_node() {
+        let every = two_clusters();
+        let text = refusal(resolve(&Inputs::default(), &Fixed::new(vec![every[1].clone(), every[3].clone()])));
+        assert!(text.contains("spark-2 is a node") && text.contains(ONLY_THE_PRIMARY), "{text}");
+        assert_eq!(resolve(&Inputs::default(), &Fixed::new(vec![every[3].clone()])), Resolution::NoneFound);
+        assert_eq!(used(resolve(&Inputs::default(), &Fixed::new(every[..2].to_vec()))), "11111111-aaaa");
+    }
+
+    #[test]
+    fn the_browse_for_a_node_goes_on_until_its_primary_answers() {
+        let every = two_clusters();
+        for wanted in [every[1].node.clone(), named("spark-2")] {
+            assert_eq!(after_answer(Some(&wanted), &every[1..]), Listen::Deadline);
+            assert_eq!(after_answer(Some(&wanted), &every), Listen::Settle);
+        }
+        assert_eq!(after_answer(Some(&every[0].node), &every[..1]), Listen::Stop);
     }
 
     #[test]

@@ -384,6 +384,32 @@ pub fn is_node_at(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|text| !text.trim().is_empty())
 }
 
+/// The id of the primary this machine follows, when it is a node of a cluster. Every client on it
+/// then uses that primary and not this machine's own services (specs/DREAMFERENCE_FRONTDOOR.md §1).
+pub fn own_primary() -> Option<String> {
+    own_primary_at(&home_dir()?)
+}
+
+/// [`own_primary`] for the account whose home is `home`. A node without Python (macOS, Windows)
+/// keeps its primary only with the key it pinned at pairing.
+pub fn own_primary_at(home: &Path) -> Option<String> {
+    match node_role(home) {
+        NodeRole::Secondary { primary_id } => Some(primary_id),
+        NodeRole::Single if cfg!(any(windows, target_os = "macos")) => pinned_primary(home),
+        NodeRole::Single | NodeRole::Primary => None,
+    }
+}
+
+/// The primary's id in the key pinned at pairing (`ragon-rs/remote-node/src/primary_pin.rs`): the
+/// file's first line. `None` for a pin from before the id was kept.
+pub fn pinned_primary(home: &Path) -> Option<String> {
+    let path = home.join(".config").join("dreamference").join("primary-jwt.pub.pem");
+    let text = std::fs::read_to_string(path).ok()?;
+    let id = text.lines().next()?.strip_prefix("Primary-Node: ")?.trim();
+    let usable = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    usable.then(|| id.to_string())
+}
+
 /// The remembered node, if this client has one.
 pub fn remembered() -> Option<Node> {
     remembered_at(&node_file()?)
@@ -395,15 +421,30 @@ pub fn remembered_at(path: &Path) -> Option<Node> {
 }
 
 /// What a program that is not the launcher should use for a service that defaults to loopback:
-/// `None` on a node, or on a client that remembers no node (loopback, as before the split), and
+/// `None` on a node that follows no primary, or on a client that remembers no node (loopback, as
+/// before the split), its cluster's primary on any other node once `ragon` has remembered it, and
 /// the session's node ([`SESSION_ENV`]) or else the remembered node otherwise: at its LAN address,
 /// or at its overlay name when the LAN address does not accept a connection, the node has one and
 /// the overlay is up.
 pub fn remote_node() -> Option<Node> {
     let pin = std::env::var(PIN_ENV).ok();
     let session = std::env::var(SESSION_ENV).ok();
-    remote_node_in_session(pin.as_deref(), is_node(), session.as_deref(), remembered())
+    let (is_node, remembered) = as_client(is_node(), own_primary().as_deref(), remembered());
+    remote_node_in_session(pin.as_deref(), is_node, session.as_deref(), remembered)
         .map(|node| reachable(node, lan_answers, overlay_up))
+}
+
+/// Whether this machine uses its own services, and the node it remembers, given the primary it
+/// follows: with one it is a client of that primary, and nothing else it remembers counts.
+pub fn as_client(
+    is_node: bool,
+    primary: Option<&str>,
+    remembered: Option<Node>,
+) -> (bool, Option<Node>) {
+    match primary {
+        None => (is_node, remembered),
+        Some(id) => (false, remembered.filter(|node| node.node == id)),
+    }
 }
 
 /// [`remote_node_pinned`] with the session's node given as [`SESSION_ENV`]'s text: it stands in
@@ -1729,6 +1770,14 @@ mod tests {
     }
 
     #[test]
+    fn a_node_that_follows_a_primary_is_a_client_of_that_primary_only() {
+        let id = node().node;
+        assert_eq!(as_client(true, None, Some(node())), (true, Some(node())));
+        assert_eq!(as_client(true, Some(&id), Some(node())), (false, Some(node())));
+        assert_eq!(as_client(true, Some("another"), Some(node())), (false, None));
+    }
+
+    #[test]
     fn the_sessions_node_stands_in_for_the_remembered_one_below_a_pin_and_never_on_a_node() {
         let picked = Node {
             node: "2222bbbb".to_string(),
@@ -2065,6 +2114,20 @@ mod tests {
         assert_eq!(parse_node_role(&too_deep), None);
         std::fs::write(&file, &too_deep).unwrap();
         assert_eq!(node_role(&home), NodeRole::Single);
+
+        // A node without Python keeps its primary only with the key it pinned.
+        let key = home.join(".config/dreamference/primary-jwt.pub.pem");
+        std::fs::write(&file, "{\"advertise\": true}\n").unwrap();
+        std::fs::write(&key, format!("Primary-Node: {pin}\n-----BEGIN PUBLIC KEY-----\n")).unwrap();
+        assert_eq!(pinned_primary(&home).as_deref(), Some(pin));
+        let without_python = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(own_primary_at(&home).as_deref(), without_python.then_some(pin));
+        for other in ["-----BEGIN PUBLIC KEY-----\n", "Primary-Node: \n", "Primary-Node: a/b\n", ""] {
+            std::fs::write(&key, other).unwrap();
+            assert_eq!(own_primary_at(&home), None, "{other}");
+        }
+        std::fs::write(&file, format!("{{\"primary\": \"{pin}\"}}\n")).unwrap();
+        assert_eq!(own_primary_at(&home).as_deref(), Some(pin));
 
         // Replacing the file with a directory forces an unreadable io::Error even when run as root.
         std::fs::remove_file(&file).unwrap();
