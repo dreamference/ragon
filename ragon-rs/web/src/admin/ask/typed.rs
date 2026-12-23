@@ -1040,6 +1040,14 @@ mod tests {
             (group, "A group is a set of people. Groups: two.", vec!["node.group.set"]),
             (group, "A group is a set of people. You have no groups.", vec!["node.group.set"]),
             (group, "A group is a set of people. There aren't any.", vec!["node.group.set"]),
+            (group, "There's one group.", vec!["node.group.set"]),
+            (group, "There is just one group.", vec!["node.group.set"]),
+            (group, "Only one exists.", vec!["node.group.set"]),
+            (group, "You've one group.", vec!["node.group.set"]),
+            (group, "There's no group yet.", vec!["node.group.set"]),
+            (group, "You don't have any groups.", vec!["node.group.set"]),
+            (group, "No groups have been made.", vec!["node.group.set"]),
+            (group, "There are plenty of groups.", vec!["node.group.set"]),
             (group, "A group is a set of people. The forge is running.", vec!["node.group.set"]),
             (group, "A group is a set of people. Bravo has one.", vec!["node.group.set"]),
             (group, "A group is a set of people. They are kept for seven days.", vec!["node.group.set"]),
@@ -1049,14 +1057,21 @@ mod tests {
             (group, "A group is a set of people.", vec!["backups"]),
             (group, "A group is a set of people.", vec!["fact.dashboard.served-model@node-a"]),
         ];
+        let mut accepted = Vec::new();
         for (words, answer, cite) in cases {
             let reply = json!({ "kind": "answer", "answer": answer, "cite": cite });
             let model = Script::new(&[reply.clone(), reply]);
-            assert_failed(&ask(&model, &question("accounts", words)), "accounts");
+            let got = ask(&model, &question("accounts", words));
+            if got.0.body["summary"] == answer {
+                accepted.push(answer);
+                continue;
+            }
+            assert_failed(&got, "accounts");
             let sent = model.sent.lock().unwrap();
             assert_eq!(sent.len(), 2, "{answer}");
             assert!(sent[1].0.last().unwrap()["content"].as_str().unwrap().contains(Broken::Evidence.rule()), "{answer} {cite:?}");
         }
+        assert!(accepted.is_empty(), "Statements accepted without a read fact: {accepted:?}");
     }
 
     #[test]
