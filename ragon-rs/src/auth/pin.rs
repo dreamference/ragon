@@ -454,50 +454,78 @@ fn import_certificate(pem: &str, _node_id: &str) -> anyhow::Result<()> {
 #[cfg(not(windows))]
 fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
     let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
-    import_by_command(std::env::consts::OS, &home, pem, node_id, &mut |program, args, certificate| {
-        use std::process::Stdio;
-        let status = std::process::Command::new(program)
-            .args(args)
-            .stdin(certificate)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .with_context(|| format!("{} did not start", program.display()))?;
-        anyhow::ensure!(status.success(), "{} ended with {status}", program.display());
-        Ok(())
+    import_by_command(std::env::consts::OS, &home, pem, node_id, &mut |program, args| {
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        run_with_input(command, pem, std::io::pipe()?, cfg!(target_os = "macos"))
     })
 }
 
-/// The largest certificate a command is given: less than a pipe holds on Linux and macOS (64 KiB),
-/// so that it can be written whole before anyone reads. A CA is under 4 KiB.
+/// Runs `command` to its end with `input` as its standard input, through `pipe`.
+///
+/// `first`: the input is whole in the pipe, and the pipe closed, before the command starts. macOS's
+/// command needs that: it asks once, when it opens its input, how much there is. One that does not
+/// fit starts nothing. Otherwise the command starts first and reads while this writes, so a pipe of
+/// any size will do: Linux gives an account that holds many of them a small one.
+#[cfg(not(windows))]
+fn run_with_input(
+    command: std::process::Command,
+    input: &str,
+    (reader, mut writer): (std::io::PipeReader, std::io::PipeWriter),
+    first: bool,
+) -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::process::Stdio;
+    let program = command.get_program().to_os_string();
+    if first {
+        // SAFETY: the descriptor is open while `writer` lives; only the flags of this end change.
+        let set = unsafe {
+            let flags = libc::fcntl(writer.as_raw_fd(), libc::F_GETFL);
+            flags != -1 && libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) != -1
+        };
+        anyhow::ensure!(set, "the pipe to {} cannot be set up: {}", program.display(), std::io::Error::last_os_error());
+        writer.write_all(input.as_bytes()).with_context(|| format!("the pipe to {} does not hold it", program.display()))?;
+    }
+    // By value: a reader kept here would let the write below wait for a command that has ended.
+    let start = |mut command: std::process::Command| command.stdin(reader).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let (mut child, written) = if first {
+        drop(writer);
+        (start(command), Ok(()))
+    } else {
+        let child = start(command);
+        let written = if child.is_ok() { writer.write_all(input.as_bytes()) } else { Ok(()) };
+        drop(writer);
+        (child, written)
+    };
+    let status = child.as_mut().map_err(|why| anyhow::anyhow!("{} did not start: {why}", program.display()))?.wait()?;
+    anyhow::ensure!(status.success(), "{} ended with {status}", program.display());
+    written.with_context(|| format!("{} did not read it whole", program.display()))
+}
+
+/// The largest certificate a command is given: less than a pipe holds on macOS (64 KiB), where it
+/// is written whole before anyone reads. A CA is under 4 KiB.
 #[cfg(not(windows))]
 const MAX_COMMAND_INPUT: usize = 16 << 10;
 
 /// [`import_certificate`] by the commands of `os`, each given to `run`, which returns when it has
-/// ended. Each reads `pem` as its standard input, from a pipe: no file and no name that another
-/// account, a changed pin or a changed temporary folder could lead elsewhere.
+/// ended. Each reads `pem` as its standard input, from a pipe ([`run_with_input`]): no file and no
+/// name that another account, a changed pin or a changed temporary folder could lead elsewhere.
 #[cfg(not(windows))]
 fn import_by_command(
     os: &str,
     home: &Path,
     pem: &str,
     node_id: &str,
-    run: &mut dyn FnMut(&std::ffi::OsStr, &[OsString], std::io::PipeReader) -> anyhow::Result<()>,
+    run: &mut dyn FnMut(&std::ffi::OsStr, &[OsString]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    use std::io::Write;
     anyhow::ensure!(is_certificate(pem), NOT_A_CERTIFICATE);
     anyhow::ensure!(pem.len() <= MAX_COMMAND_INPUT, "it is larger than {} KiB", MAX_COMMAND_INPUT >> 10);
     let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let copied = if os == "linux" { write_private(&user_certificate_copy(home, &name), pem.as_bytes()) } else { Ok(()) };
     for command in trust_commands(os, home, &name) {
         if let Some((program, args)) = command.split_first() {
-            // All of it is in the pipe, and the pipe is closed, before the command starts: macOS's
-            // asks once, when it opens its input, how much there is. The write does not wait for a
-            // reader ([`MAX_COMMAND_INPUT`]).
-            let (certificate, mut all) = std::io::pipe()?;
-            all.write_all(pem.as_bytes())?;
-            drop(all);
-            run(program, args, certificate)?;
+            run(program, args)?;
         }
     }
     copied
@@ -689,26 +717,86 @@ mod bundle_tests {
 
     const CHECKED: &str = "-----BEGIN CERTIFICATE-----\nQ0hFQ0tFRA==\n-----END CERTIFICATE-----\n";
 
-    /// Every command finds the certificate it was given, whole, when it starts: also the largest.
+    /// Every system's command is run once for the certificate, and its failure is the import's.
     #[cfg(not(windows))]
     #[test]
-    fn an_import_reads_the_checked_certificate_on_every_system() {
-        let largest = format!("{CHECKED}{}", "\n".repeat(MAX_COMMAND_INPUT - CHECKED.len()));
-        for (os, pem) in [("linux", CHECKED), ("macos", CHECKED), ("linux", &largest), ("macos", &largest)] {
+    fn an_import_runs_the_command_of_the_system() {
+        for (os, program, last) in [("linux", "certutil", "ragon-id"), ("macos", "security", "/dev/stdin")] {
             let home = tempfile::tempdir().unwrap();
-            let mut read = Vec::new();
-            import_by_command(os, home.path(), pem, "id", &mut |_, args, certificate| {
-                assert_eq!(args.last().unwrap(), if os == "macos" { "/dev/stdin" } else { "ragon-id" });
-                read.push(std::io::read_to_string(certificate)?);
+            let mut ran = Vec::new();
+            import_by_command(os, home.path(), CHECKED, "id", &mut |program, args| {
+                ran.push((program.to_os_string(), args.last().unwrap().clone()));
                 Ok(())
             })
             .unwrap();
-            assert_eq!(read, [pem], "{os}");
+            assert_eq!(ran, [(program.into(), last.into())], "{os}");
             let copy = std::fs::read_to_string(user_certificate_copy(home.path(), "id")).ok();
-            assert_eq!(copy.as_deref(), (os == "linux").then_some(pem), "{os}");
-            let error = import_by_command(os, home.path(), pem, "id", &mut |_, _, _| anyhow::bail!("refused")).unwrap_err();
+            assert_eq!(copy.as_deref(), (os == "linux").then_some(CHECKED), "{os}");
+            let error = import_by_command(os, home.path(), CHECKED, "id", &mut |_, _| anyhow::bail!("refused")).unwrap_err();
             assert_eq!(error.to_string(), "refused", "{os}");
         }
+    }
+
+    /// A shell command that finds `file` as its first argument.
+    #[cfg(not(windows))]
+    fn shell(script: &str, file: &Path) -> std::process::Command {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", script, "sh"]).arg(file);
+        command
+    }
+
+    /// The command gets every byte, also when it reads late, whether the pipe is filled first or not.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_command_reads_its_whole_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = dir.path().join("read");
+        let largest = "0123456789abcde\n".repeat(MAX_COMMAND_INPUT / 16);
+        for (input, first) in [(CHECKED, true), (CHECKED, false), (&largest, true), (&largest, false)] {
+            run_with_input(shell("sleep 0.2; cat > \"$1\"", &read), input, std::io::pipe().unwrap(), first).unwrap();
+            assert!(std::fs::read_to_string(&read).unwrap() == input, "{} {first}", input.len());
+        }
+        let error = run_with_input(shell("cat > \"$1\"; exit 3", &read), CHECKED, std::io::pipe().unwrap(), false).unwrap_err();
+        assert_eq!(error.to_string(), "sh ended with exit status: 3");
+        let missing = || std::process::Command::new("no-such-ragon-tool");
+        for first in [true, false] {
+            let error = run_with_input(missing(), CHECKED, std::io::pipe().unwrap(), first).unwrap_err();
+            assert!(error.to_string().starts_with("no-such-ragon-tool did not start"), "{error}");
+        }
+    }
+
+    /// An account that holds many pipes gets small ones: a command that is running reads the input
+    /// through one, one that ends without reading is a failure and no wait, and one that needs its
+    /// input beforehand is not started.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_small_pipe_never_holds_an_import() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let read = dir.path().join("read");
+        let small = || {
+            let pipe = std::io::pipe().unwrap();
+            // SAFETY: the descriptor is open; the call takes a number and returns the new size.
+            let size = unsafe { libc::fcntl(pipe.1.as_raw_fd(), libc::F_SETPIPE_SZ, 1) };
+            (pipe, usize::try_from(size).unwrap())
+        };
+        let input = "0123456789abcde\n".repeat(small().1 / 16 * 13 / 4);
+        let (done, ended) = std::sync::mpsc::channel();
+        let file = read.clone();
+        let sent = input.clone();
+        std::thread::spawn(move || {
+            let run = |script: &str, first: bool| run_with_input(shell(script, &file), &sent, small().0, first).map_err(|why| why.to_string());
+            done.send(run("cat > \"$1\"", true)).unwrap();
+            done.send(if file.exists() { Err("it started".into()) } else { Ok(()) }).unwrap();
+            done.send(run("sleep 0.2; cat > \"$1\"", false)).unwrap();
+            done.send(run("exit 0", false)).unwrap();
+        });
+        let next = || ended.recv_timeout(std::time::Duration::from_secs(20)).expect("the import hangs");
+        assert_eq!(next(), Err("the pipe to sh does not hold it".into()));
+        assert_eq!(next(), Ok(()));
+        assert_eq!(next(), Ok(()));
+        assert!(std::fs::read_to_string(&read).unwrap() == input);
+        assert_eq!(next(), Err("sh did not read it whole".into()));
     }
 
     /// What is not one whole certificate, or more than a pipe holds, reaches no command and no file.
@@ -719,14 +807,14 @@ mod bundle_tests {
         let cut = CHECKED.replace("-----END CERTIFICATE-----\n", "");
         let large = format!("{CHECKED}{}", "\n".repeat(MAX_COMMAND_INPUT + 1 - CHECKED.len()));
         for (pem, why) in [(cut, NOT_A_CERTIFICATE), (large, "it is larger than 16 KiB")] {
-            let error = import_by_command("linux", home.path(), &pem, "id", &mut |_, _, _| panic!("a command ran")).unwrap_err();
+            let error = import_by_command("linux", home.path(), &pem, "id", &mut |_, _| panic!("a command ran")).unwrap_err();
             assert_eq!(error.to_string(), why);
         }
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
-    /// The trust store waits for a window nobody answers: the start goes on, the command still
-    /// finds the certificate when the answer comes, and a no is said then, once.
+    /// The trust store waits for a window nobody answers: the start goes on, the command still runs
+    /// to its end when the answer comes, and a no is said then, once.
     #[cfg(not(windows))]
     #[test]
     fn a_trust_store_question_nobody_answers_does_not_hold_the_start() {
@@ -737,9 +825,9 @@ mod bundle_tests {
         let (say, said) = std::sync::mpsc::channel();
         let started = std::time::Instant::now();
         let work = move || {
-            import_by_command("macos", &root, CHECKED, "id", &mut |_, _, certificate| {
+            import_by_command("macos", &root, CHECKED, "id", &mut |_, _| {
                 answered.recv().unwrap();
-                tell.send(std::io::read_to_string(certificate).unwrap()).unwrap();
+                tell.send(()).unwrap();
                 anyhow::bail!("the user said no")
             })
         };
@@ -747,7 +835,7 @@ mod bundle_tests {
         assert!(!in_time && started.elapsed() < std::time::Duration::from_secs(10));
         assert!(said.try_recv().is_err());
         answer.send(()).unwrap();
-        assert_eq!(told.recv().as_deref(), Ok(CHECKED));
+        assert_eq!(told.recv(), Ok(()));
         assert_eq!(said.recv().as_deref(), Ok("the user said no"));
         // The thread ends without another word.
         assert!(said.recv().is_err());
