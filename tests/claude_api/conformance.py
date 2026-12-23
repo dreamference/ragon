@@ -105,7 +105,7 @@ class Rule:
         )
         assert self.expect and not unfit, f"{self}: {unfit} is no verdict for {self.target}"
         assert bool(self.today) == bool(self.why), f"{self}: a gap needs `today` and `why`"
-        assert re.fullmatch(r"\d*|table|no issue", self.why), f"{self}: whose gap is it?"
+        assert re.fullmatch(r"\d*", self.why), f"{self}: whose gap is it?"
         assert self.today not in self.expect, f"{self}: this is no gap"
         assert "refused" not in (*self.expect, self.today) or self.says, f"{self}: says what?"
 
