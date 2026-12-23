@@ -36,6 +36,12 @@ const REFUSED: &str = "The primary refused the pairing request.";
 const CANCELLED: &str = "Pairing request cancelled.";
 const NOT_CANCELLED: &str = "Stopped waiting. The primary did not confirm cancellation.";
 const UNREADABLE: &str = "Could not read the pairing request. Any pending request will expire on the primary.";
+/// The answer with `joining` when this is to be the first machine after all, as on Linux
+/// (dreamference/node/secondary_pairing.py), and the words of contracts/install-question.json.
+const FIRST_MACHINE: i32 = 4;
+const FOUND: &str = "Primaries on this network:";
+const NONE_FOUND: &str = "No primary was found on this network. A first machine is listed once its first account is made.";
+const OFFER_FIRST: &str = "Make this the first machine instead? [Y/n] ";
 const RUN_AGAIN: &str = "run `ragon node request` again to finish it.";
 const STOPPED: i32 = 130;
 
@@ -233,16 +239,23 @@ pub struct Flow<'a> {
     console: Console<'a>,
     poll: Duration,
     pending_ttl: Duration,
+    joining: bool,
 }
 
 impl<'a> Flow<'a> {
     pub fn new(node: &'a dyn ThisNode, console: Console<'a>) -> Flow<'a> {
-        Flow { node, console, poll: POLL, pending_ttl: PENDING_TTL }
+        Flow { node, console, poll: POLL, pending_ttl: PENDING_TTL, joining: false }
     }
 
     /// The same flow with other waits (tests).
     pub fn waiting(self, poll: Duration, pending_ttl: Duration) -> Flow<'a> {
         Flow { poll, pending_ttl, ..self }
+    }
+
+    /// The installer was answered "Add to my cluster": with no primary found this offers to make the
+    /// machine a first one instead (4), and 0 is a member only.
+    pub fn joining(self) -> Flow<'a> {
+        Flow { joining: true, ..self }
     }
 
     /// Runs the request: 0 once this node is a member or the person skipped it, 1 when it failed,
@@ -298,11 +311,20 @@ impl<'a> Flow<'a> {
                 return Err(Ending::Exit(0));
             }
         }
+        let primaries = if self.joining { Some(self.node.primaries()) } else { None };
+        if primaries.as_ref().is_some_and(Vec::is_empty) {
+            self.console.say(NONE_FOUND);
+            let answer = self.console.ask(OFFER_FIRST).ok_or(Ending::Stopped)?;
+            if ["", "y", "yes"].contains(&answer.to_lowercase().as_str()) {
+                return Err(Ending::Exit(FIRST_MACHINE));
+            }
+        }
         let Some(host_key) = self.node.host_key() else {
             let missing = self.node.no_ssh_server();
             return Err(Ending::Exit(self.console.said(&missing, 1)));
         };
-        let (address, port, expected) = self.choose()?;
+        let primaries = primaries.unwrap_or_else(|| self.node.primaries());
+        let (address, port, expected) = self.choose(&primaries)?;
         let link = PrimaryLink::connect(&address, port, expected.as_deref(), None, &|id| self.node.pinned_ca(id), &self.console.stop)?;
         let (public_key, _) = self.node.key().ok_or(Ending::Failed)?;
         let record = Record {
@@ -322,8 +344,10 @@ impl<'a> Flow<'a> {
         Ok((link, record))
     }
 
-    fn choose(&mut self) -> Result<(String, u16, Option<String>), Ending> {
-        let primaries = self.node.primaries();
+    fn choose(&mut self, primaries: &[Primary]) -> Result<(String, u16, Option<String>), Ending> {
+        if self.joining && !primaries.is_empty() {
+            self.console.say(FOUND);
+        }
         for (index, primary) in primaries.iter().enumerate() {
             // Service names are network data: they may not steer the terminal.
             self.console.say(&format!("  {}. {} ({})", index + 1, printable(&primary.title), printable(&primary.address)));
@@ -334,7 +358,7 @@ impl<'a> Flow<'a> {
                 .ask("Choose a primary by number or enter its domain, address or overlay name (Enter to cancel): ")
                 .ok_or(Ending::Stopped)?;
             if choice.is_empty() {
-                return Err(Ending::Exit(0));
+                return Err(Ending::Exit(i32::from(self.joining)));
             }
             if choice.len() <= 6 && choice.bytes().all(|b| b.is_ascii_digit()) {
                 let picked = choice.parse::<usize>().ok().and_then(|number| primaries.get(number.checked_sub(1)?));

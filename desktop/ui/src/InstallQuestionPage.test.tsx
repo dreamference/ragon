@@ -1,0 +1,171 @@
+// @vitest-environment happy-dom
+// The installer's question at the app's first start (FRONTDOOR R2, OP25): in the real App before the
+// welcome page, and its states on their own.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import contract from "../../../contracts/install-question.json";
+import type { InstallKind, NodeEntry, NodeList } from "./bridge";
+import { InstallQuestionPage } from "./InstallQuestionPage";
+import { INSTALL_WORDS as WORDS } from "./installWords";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const COMMAND = "ragon-admin node add 33333333-cccc --user someone";
+const QUESTION = { ask: true, self: "33333333-cccc", command: COMMAND };
+const entry = (name: string, id: string): NodeEntry =>
+  ({ name, id, choice: name, inUse: false, model: null, contextTokens: null, state: "ready", version: "0.9.12", coding: true });
+const listOf = (...nodes: NodeEntry[]): NodeList => ({ thisMachine: "node", nodes, rememberedAway: null, hint: null });
+const SELF = entry("desk-mac", "33333333-cccc");
+const OFFICE = entry("office", "11111111-aaaa");
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  delete window.electronBridge;
+});
+
+const button = (label: string) => [...host.querySelectorAll("button")].find((each) => each.textContent?.startsWith(label));
+const click = (label: string) => act(async () => button(label)!.click());
+
+it("uses the words of every installer", () => {
+  expect(contract).toMatchObject(WORDS);
+});
+
+describe("the page", () => {
+  const save = vi.fn(async (_kind: InstallKind) => undefined);
+  const done = vi.fn();
+  const show = async (list: () => Promise<NodeList>) => {
+    save.mockClear();
+    done.mockClear();
+    await act(async () => root.render(<InstallQuestionPage question={QUESTION} list={list} save={save} onDone={done} />));
+  };
+
+  it("asks the one question with two answers, and says these machines cannot have others yet", async () => {
+    const list = vi.fn(async () => listOf());
+    await show(list);
+    expect(host.textContent).toContain(WORDS.question);
+    expect(host.querySelectorAll("button")).toHaveLength(2);
+    expect(host.textContent).toContain(WORDS.alone_note);
+    // No browse before somebody asks for one: the egress audit counts it.
+    expect(list).not.toHaveBeenCalled();
+    await click(WORDS.first);
+    expect(save.mock.calls).toEqual([["first"]]);
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it("lists the primaries without this machine, and names the command to run on the chosen one", async () => {
+    await show(async () => listOf(SELF, OFFICE));
+    await click(WORDS.join);
+    expect([...host.querySelectorAll('[role="radio"]')].map((each) => each.textContent)).toEqual(["office"]);
+    expect(host.textContent).not.toContain(COMMAND);
+    await click("office");
+    expect(host.textContent).toContain("run this on office");
+    expect(host.querySelector("pre")?.textContent).toBe(COMMAND);
+    expect(host.textContent).not.toMatch(/paired/i);
+    await click("Continue");
+    expect(save.mock.calls).toEqual([["join"]]);
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it("offers to be a first machine when none is found, also when only this one answers", async () => {
+    await show(async () => listOf(SELF));
+    await click(WORDS.join);
+    expect(host.textContent).toContain(WORDS.none_found);
+    expect(button("Continue")).toBeUndefined();
+    await click(WORDS.first);
+    expect(save.mock.calls).toEqual([["first"]]);
+  });
+
+  it("says why a search failed and can look again", async () => {
+    const list = vi.fn<() => Promise<NodeList>>().mockRejectedValueOnce(new Error("no network")).mockResolvedValueOnce(listOf(OFFICE));
+    await show(list);
+    await click(WORDS.join);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("no network");
+    await click("Look again");
+    expect(button("office")).toBeDefined();
+  });
+
+  it("acts once on a double click", async () => {
+    let finish = () => undefined as void;
+    await show(async () => listOf());
+    save.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finish = () => resolve(undefined); }));
+    await act(async () => { button(WORDS.first)!.click(); button(WORDS.first)!.click(); });
+    await act(async () => finish());
+    expect(save).toHaveBeenCalledOnce();
+    expect(done).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the app's first start", () => {
+  const sent: { type: string; kind?: string }[] = [];
+  const start = async (question: unknown, prefs = {}) => {
+    sent.length = 0;
+    window.electronBridge = {
+      sendMessageFromView: async (message: { type: string; kind?: string; message?: { id?: number; method?: string } }) => {
+        sent.push(message);
+        if (message.type === "node/install-question") {
+          if (question instanceof Error) throw question;
+          return question;
+        }
+        if (message.type === "work/start") return { served_model: "test-model", started: true };
+        if (message.type === "work/target") return { cwd: null, thread: null };
+        if (message.type === "work/airgapped") return { level: "off", source: "the test" };
+        if (message.type === "prefs/read") return prefs;
+        if (message.type === "work/send" && message.message?.method && message.message.id !== undefined) {
+          const list = /\/(?:list|readDirectory)$/.test(message.message.method);
+          queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+            data: { channel: "work://message", payload: { id: message.message!.id, result: list ? { data: [], entries: [], nextCursor: null } : { config: {}, requirements: null } } },
+          })));
+        }
+        return null;
+      },
+    } as unknown as typeof window.electronBridge;
+    const { App } = await import("./App");
+    await act(async () => root.render(<App />));
+  };
+  // Reading the whole app takes longer than a wait below may. It decides once, as it is read, whether
+  // it runs in the desktop app.
+  beforeAll(async () => {
+    window.ragonWindowType = "electron";
+    await import("./App");
+  }, 60_000);
+  afterAll(() => { delete window.ragonWindowType; });
+  const dialog = (name: string) => host.querySelector(`[role="dialog"][aria-label="${name}"]`);
+
+  it("asks a new node before the welcome page, saves the answer and goes on to it", async () => {
+    await start(QUESTION);
+    await vi.waitFor(() => expect(dialog(WORDS.question)).not.toBeNull());
+    expect(dialog("Welcome to Ragon")).toBeNull();
+    await click(WORDS.first);
+    await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
+    expect(dialog(WORDS.question)).toBeNull();
+    expect(sent).toContainEqual({ type: "node/install-kind", kind: "first" });
+    expect(sent.some((message) => message.type === "node/list")).toBe(false);
+  });
+
+  it("goes straight to the welcome page on a client, and when the question cannot be read", async () => {
+    await start({ ask: false, self: null, command: null });
+    await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
+    expect(dialog(WORDS.question)).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    await start(new Error("unknown message"));
+    await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
+  });
+
+  it("asks nobody who has started the app before", async () => {
+    await start(QUESTION, { welcomed: true });
+    await vi.waitFor(() => expect(host.querySelector(".composer textarea")).not.toBeNull());
+    expect(dialog(WORDS.question)).toBeNull();
+    expect(sent.some((message) => message.type === "node/install-question")).toBe(false);
+  });
+});

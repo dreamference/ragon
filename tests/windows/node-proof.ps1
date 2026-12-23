@@ -1069,6 +1069,8 @@ exit 0
                 }.GetNewClosure()
 
                 $NodeHooks = @{
+                    # Nobody to ask: no question, no SSH change, no pairing.
+                    SshControl = @{ CanAsk = { $false }; Tell = { param($Text) Write-Host $Text }; Paired = { $false } }
                     Acl = {
                         param($P)
                         @{

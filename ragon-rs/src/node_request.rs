@@ -1,4 +1,4 @@
-//! `ragon node request [--installer]` on a node without Python (macOS, Windows): this machine asks a
+//! `ragon node request [--installer | --join]` on a node without Python (macOS, Windows): this machine asks a
 //! primary to pair with it, behind `[features] node_pairing_v2`. The steps are
 //! ragon_remote_node::pairing_request's; here is what they need of this machine. A Linux node has
 //! `ragon-admin node request`.
@@ -30,6 +30,8 @@ const WINDOWS_ACCOUNT: &str = "RagonJob";
 pub struct Options {
     /// Ask first, and pass by a machine that cannot ask for a pairing.
     installer: bool,
+    /// The installer's answer was "Add to my cluster" (`Flow::joining`).
+    join: bool,
     /// The Windows installer read the switch in the settings of the person it runs for; the job
     /// account this then runs as has none.
     switched_on: bool,
@@ -41,6 +43,7 @@ impl Options {
         for flag in flags {
             match flag.as_str() {
                 "--installer" => options.installer = true,
+                "--join" => options.join = true,
                 "--switched-on" => options.switched_on = true,
                 _ => return None,
             }
@@ -67,7 +70,8 @@ pub fn run(flags: &[String]) -> Option<i32> {
     let stop = Arc::new(AtomicBool::new(false));
     let machine = Machine { home, account, stop: stop.clone() };
     let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout());
-    Some(Flow::new(&machine, Console { input: &mut input, out: &mut out, stop }).run(options.installer))
+    let flow = Flow::new(&machine, Console { input: &mut input, out: &mut out, stop });
+    Some(if options.join { flow.joining() } else { flow }.run(options.installer))
 }
 
 /// Why this account cannot ask on Windows, where a primary may log in as the job account only.
@@ -240,7 +244,8 @@ mod tests {
     fn the_switch_is_the_persons_or_the_installers_word() {
         let parse = |flags: &[&str]| Options::parse(&flags.iter().map(|flag| flag.to_string()).collect::<Vec<_>>());
         assert_eq!(parse(&[]), Some(Options::default()));
-        assert_eq!(parse(&["--installer", "--switched-on"]), Some(Options { installer: true, switched_on: true }));
+        assert_eq!(parse(&["--installer", "--switched-on"]), Some(Options { installer: true, switched_on: true, join: false }));
+        assert_eq!(parse(&["--join", "--switched-on"]), Some(Options { installer: false, switched_on: true, join: true }));
         assert_eq!(parse(&["--yes"]), None);
         assert_eq!(run(&["--yes".to_string()]), None, "an unknown word is Usage");
     }

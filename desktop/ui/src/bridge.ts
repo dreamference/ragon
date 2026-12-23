@@ -687,10 +687,16 @@ export interface NodeList {
   hint: string | null;
 }
 
+export type InstallKind = "first" | "join";
+/** Whether the first start of a Mac or Windows node asks the installer's question (nodes.ts). */
+export interface InstallQuestion { ask: boolean; self: string | null; command: string | null }
+
 /** Settings › Node: `ragon node list --json` and `ragon node use <name>`, in the main process. */
 export const nodes = {
   list: () => send<NodeList>({ type: "node/list" }),
   use: (choice: string) => send<string>({ type: "node/use", choice }),
+  installQuestion: () => send<InstallQuestion>({ type: "node/install-question" }),
+  saveInstallKind: (kind: InstallKind) => send<null>({ type: "node/install-kind", kind }),
 };
 
 export const remoteAwakeAvailable = () => send<boolean>({ type: "connections/awake-available" });
