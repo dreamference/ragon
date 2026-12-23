@@ -15,6 +15,7 @@ from test_model_gate_session_ws import body, status
 
 from dreamference.admin.jobs import SECRET_PLACEHOLDER, AdminJobs
 from dreamference.admin.runner import AdminRunner
+from dreamference.node.agent_runs.primary_runs import PrimaryRuns
 from dreamference.remote import cloud_job_consumer as cjc
 from dreamference.remote.cloud_job_consumer import (
     REPORTS_DIR,
@@ -96,6 +97,10 @@ def reset_seams():
 
 def install_fake_units(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start_rc: int = 0):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # What this machine has free and what its Night Shift does must not decide a test.
+    monkeypatch.setattr(PrimaryRuns, "available", staticmethod(lambda: 1 << 50))
+    monkeypatch.setattr(PrimaryRuns, "others", staticmethod(list))
+    monkeypatch.setattr(PrimaryRuns, "limit", staticmethod(lambda: 0))
     monkeypatch.setattr(AdminJobs, "install_unit", classmethod(lambda cls, _bin: True))
     started_units: list[str] = []
 

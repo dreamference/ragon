@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -83,6 +84,8 @@ USER_LIMIT: Final[int] = 16 << 20
 CONFIG_LIMIT: Final[int] = 64 << 10
 CREATE_LIMIT: Final[int] = 1 << 20
 JOB_LIMIT_S: Final[float] = 3600.0
+# How long a task may wait for its place among the primary's agent runs before it ends as an error.
+WAIT_LIMIT_S: Final[float] = 86400.0
 STATUS_STEP_S: Final[float] = 5.0
 LIST_MAX: Final[int] = 100
 LIST_DEFAULT: Final[int] = 20
@@ -130,8 +133,10 @@ LINUX_ONLY: Final[str] = (
 LINUX_ONLY_BODY: Final[dict[str, Any]] = {
     "error": {"message": LINUX_ONLY, "code": "cloud_needs_linux"}
 }
-SPOOL_MAX: Final[int] = 16
+SPOOL_MAX: Final[int] = 256
 SEEN: Final[str] = ".seen"
+START_LIMIT: Final[int] = 64
+NO_PLACE: Final[str] = "The primary had no room to start this task within a day."
 SEEN_MAX: Final[int] = 4096
 CREATE_BODY_LIMIT: Final[int] = 256 * 1024
 JOB_BODY_LIMIT: Final[int] = 256 * 1024
@@ -883,17 +888,24 @@ class CloudTasks:
         return False
 
     def expire(self, state: dict[str, Any]) -> None:
-        """End every unpaused task that has run past its limit as an error (saved on change)."""
+        """End every unpaused task that has run past its limit as an error (saved on change).
+
+        The time a job waits for its place on this machine is not its running time.
+        """
         now = self.clock()
         changed = False
-        for task in state["tasks"].values():
+        for identifier, task in state["tasks"].items():
             if task["status"] not in (PENDING, RUNNING) or task.get("paused_at") is not None:
                 continue
-            elapsed = now - float(task["created_at"]) - float(task.get("paused_s", 0.0))
-            if elapsed >= JOB_LIMIT_S:
+            waits = task["status"] == RUNNING and self._waits(identifier)
+            begun = float(task["created_at"])
+            if task["status"] == RUNNING and not waits:
+                begun = max(begun, self._start_of(identifier))
+            elapsed = now - begun - float(task.get("paused_s", 0.0))
+            if elapsed >= (WAIT_LIMIT_S if waits else JOB_LIMIT_S):
                 task.update(
                     status=FAILED,
-                    error="The node job did not finish in time.",
+                    error=NO_PLACE if waits else "The node job did not finish in time.",
                     updated_at=now,
                     secret=None,
                 )
@@ -904,6 +916,34 @@ class CloudTasks:
             # expiry; the next write that works keeps it.
             with contextlib.suppress(OSError, ValueError):
                 self.save(state)
+
+    def _waits(self, identifier: str) -> bool:
+        """Whether the task's job is still in this machine's spool: its runner has not started it."""
+        return (self.state_dir / SPOOL_DIR / (identifier + ".json")).exists()
+
+    def _start_of(self, identifier: str) -> float:
+        """When this machine's runner started the task's job; 0 when it did not say."""
+        try:
+            raw = self.read_file(self.state_dir / SPOOL_DIR / (identifier + SEEN), START_LIMIT)
+            begun = float(raw)
+        except (OSError, ValueError):
+            return 0.0
+        return begun if math.isfinite(begun) else 0.0
+
+    @staticmethod
+    def note_start(directory: int, identifier: str, now: float) -> None:
+        """Write into the task's marker when its job started; the runner calls it.
+
+        Args:
+            directory: The open spool folder.
+            identifier: The task id.
+            now: Wall-clock seconds.
+        """
+        flags = os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW
+        with contextlib.suppress(OSError):
+            descriptor = os.open(identifier + SEEN, flags, 0o600, dir_fd=directory)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(repr(now))
 
     async def dispatch(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
         """Place each pending attempt independently, returning whether any was taken."""
