@@ -159,12 +159,12 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
             and not seed
             and "memories.generate_memories did not become false" in run.stderr
         ):
-            # The known bug only when the real app-server answered the write with okOverridden (the
-            # driver watches the page's socket for it; the UI itself shows nothing) AND the write
+            # The known bug only when the real app-server answered this key's own write with okOverridden
+            # (the driver pairs answer and request by id; the UI itself shows nothing) AND the write
             # reached disk; a missing write or any other outcome is a real failure.
             written = tomllib.loads((codex_home / "config.toml").read_text())
             reached_disk = written.get("memories", {}).get("generate_memories") is False
-            if "app-server answered okOverridden: true" in run.stderr and reached_disk:
+            if "app-server answered this key's write: okOverridden" in run.stderr and reached_disk:
                 raise KnownSessionOverrideError(run.stderr[-600:])
         assert run.returncode == 0, run.stderr[-2000:]
         seen = json.loads(run.stdout.strip().splitlines()[-1])
