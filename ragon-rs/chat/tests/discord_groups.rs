@@ -311,7 +311,7 @@ fn agent() -> (AgentHandle, Requests) {
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     let result = match method.as_str() {
                         "thread/start" => json!({ "thread": { "id": "work" } }),
                         "turn/start" => json!({ "turn": { "id": "turn", "status": "inProgress", "items": [] } }),

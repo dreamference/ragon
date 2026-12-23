@@ -76,7 +76,7 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     agent_log.requests.lock().unwrap().push((method.clone(), params.clone()));
                     let _ = reply.send(script(&method, &params));
                 }
@@ -1195,7 +1195,7 @@ async fn the_first_report_is_pushed_when_there_was_none_at_the_first_look() {
         let script = default_script();
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     let _ = reply.send(script(&method, &params));
                 }
                 AgentCommand::Web { path, reply, .. } => {
@@ -1735,7 +1735,7 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
         let script = default_script();
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     let _ = reply.send(script(&method, &params));
                 }
                 AgentCommand::Web { path, reply, .. } => {

@@ -2,13 +2,14 @@
 //!
 //! Each turn the service takes in gets a trace of its own and two spans of it: the root, from the
 //! moment it was sent or accepted to the end of the turn, and its child, from here to the app-server's
-//! answer. The service names the child as the parent in what it passes on. It hands over the
+//! answer. The service names the child as the parent in what it passes on. A turn that came with the
+//! trace of a trusted service keeps it: then only the child is made. It hands over the
 //! JSON-RPC messages it relays anyway; from them only IDs, statuses and sizes are read.
 //!
 //! With telemetry off there is no [`TurnTraces`]: no ID, no thread and no field on a message.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,15 +25,18 @@ type Ending = (Outcome, Option<ErrorKind>);
 /// One component's way to the writer, open while telemetry is on and shared by its connections.
 pub struct Channel {
     component: &'static str,
+    config: Option<PathBuf>,
     /// The writer's folder in tests; else [`super::default_dir`].
     dir: OnceLock<PathBuf>,
     producer: Mutex<Option<Arc<Producer>>>,
 }
 
 impl Channel {
-    pub fn new(component: &'static str) -> Channel {
+    /// `config` is the `config.toml` with the switch ([`super::default_config`]).
+    pub fn new(component: &'static str, config: Option<PathBuf>) -> Channel {
         Channel {
             component,
+            config,
             dir: OnceLock::new(),
             producer: Mutex::new(None),
         }
@@ -43,15 +47,14 @@ impl Channel {
         let _ = self.dir.set(dir);
     }
 
-    /// What follows one connection's turns, if the `config.toml` at `config` has telemetry on now.
-    /// `root` and `child` are this component's operations.
-    pub fn turns(
-        &self,
-        config: &Path,
-        root: &'static str,
-        child: &'static str,
-    ) -> Option<TurnTraces> {
-        let on = super::enabled_in(config);
+    pub fn component(&self) -> &'static str {
+        self.component
+    }
+
+    /// What follows one connection's turns, if telemetry is on now. `root` and `child` are this
+    /// component's operations.
+    pub fn turns(&self, root: &str, child: &str) -> Option<TurnTraces> {
+        let on = self.config.as_deref().is_some_and(super::enabled_in);
         let mut producer = self.producer.lock().unwrap_or_else(|p| p.into_inner());
         if !on {
             *producer = None;
@@ -66,6 +69,7 @@ impl Channel {
         Some(TurnTraces {
             root: Operation::registered(self.component, root)?,
             child: Operation::registered(self.component, child)?,
+            sizes: true,
             producer: producer.clone()?,
             open: VecDeque::new(),
             ended: HashMap::new(),
@@ -74,7 +78,9 @@ impl Channel {
 }
 
 struct Turn {
-    root: TraceContext,
+    /// The span before the child: the root made here, or one of the service the turn came from.
+    parent: TraceContext,
+    inherited: bool,
     child: TraceContext,
     /// How long it was on its way or held before it came here.
     before: Duration,
@@ -93,6 +99,8 @@ struct Turn {
 pub struct TurnTraces {
     root: Operation,
     child: Operation,
+    /// Whether the root says how large the turn's input was.
+    sizes: bool,
     producer: Arc<Producer>,
     open: VecDeque<Turn>,
     /// Turns that ended before the answer that names them came, while a request waits.
@@ -105,21 +113,29 @@ fn text(value: Option<&Value>) -> Option<String> {
 
 impl TurnTraces {
     /// A message about to be passed on. A turn's request gets a trace; the span to name in it as the
-    /// parent is returned. `before`: how long ago the turn was sent or accepted.
-    pub fn begin(&mut self, message: &Value, before: Duration) -> Option<TraceContext> {
+    /// parent is returned. `before`: how long ago the turn was sent or accepted. `parent`: the trace
+    /// it came with, only from a service this one authenticated for the same account.
+    pub fn begin(
+        &mut self,
+        message: &Value,
+        before: Duration,
+        parent: Option<TraceContext>,
+    ) -> Option<TraceContext> {
         if message.get("method").and_then(Value::as_str) != Some("turn/start") {
             return None;
         }
         let request = message.get("id")?.to_string();
-        let root = TraceContext::root().ok()?;
-        let child = root.child().ok()?;
+        let inherited = parent.is_some();
+        let parent = parent.or_else(|| TraceContext::root().ok())?;
+        let child = parent.child().ok()?;
         let input = message
             .pointer("/params/input")
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or_default();
         self.open.push_back(Turn {
-            root,
+            parent,
+            inherited,
             child,
             before,
             ts: SystemTime::now().duration_since(UNIX_EPOCH).ok()?,
@@ -138,6 +154,20 @@ impl TurnTraces {
             self.open.pop_front();
         }
         Some(child)
+    }
+
+    /// Records nothing about the turns' input (a messenger's).
+    pub fn without_sizes(mut self) -> TurnTraces {
+        self.sizes = false;
+        self
+    }
+
+    /// Any message of the app-server, for a service that does not sort them itself.
+    pub fn message(&mut self, message: &Value) {
+        match message.get("method").and_then(Value::as_str) {
+            Some(method) => self.notification(method, message.get("params")),
+            None => self.response(message),
+        }
     }
 
     /// An answer of the app-server.
@@ -171,6 +201,11 @@ impl TurnTraces {
             (Outcome::Disconnected, Some(ErrorKind::Unavailable)),
             None,
         );
+    }
+
+    /// The next service refused the request.
+    pub fn refused(&mut self, id: &Value) {
+        self.answered(id, (Outcome::Refused, None), None);
     }
 
     /// A notification of the app-server: `turn/completed` ends a turn.
@@ -245,10 +280,18 @@ impl TurnTraces {
     }
 
     fn record_root(&self, turn: &Turn, how: Ending) {
+        if turn.inherited {
+            return;
+        }
         let ts = turn.ts.saturating_sub(turn.before).as_nanos() as u64;
         let elapsed = (turn.before + turn.at.elapsed()).as_nanos() as u64;
-        let span = Record::span(self.root, &turn.root, None, ts, elapsed, how.0);
-        self.record(span.bytes(turn.bytes).count(turn.count), how.1);
+        let span = Record::span(self.root, &turn.parent, None, ts, elapsed, how.0);
+        let span = if self.sizes {
+            span.bytes(turn.bytes).count(turn.count)
+        } else {
+            span
+        };
+        self.record(span, how.1);
     }
 
     fn record_child(&self, turn: &Turn, how: Ending) {
@@ -257,7 +300,7 @@ impl TurnTraces {
         let span = Record::span(
             self.child,
             &turn.child,
-            Some(&turn.root),
+            Some(&turn.parent),
             ts,
             elapsed,
             how.0,
@@ -270,5 +313,12 @@ impl TurnTraces {
             Some(kind) => span.error_kind(kind),
             None => span,
         });
+    }
+}
+
+/// A connection that goes away takes its open turns with it.
+impl Drop for TurnTraces {
+    fn drop(&mut self) {
+        self.disconnected();
     }
 }
