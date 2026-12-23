@@ -62,4 +62,22 @@ describe("the window's preferences", () => {
     fs.mkdirSync(file);
     expect(prefs.read().shellApprovalDeny).toBe(false);
   });
+
+  it("keep every readable setting of a file that is not UTF-8, across the next save", () => {
+    const folder = scratch();
+    const prefs = new Prefs(folder);
+    const file = path.join(folder, "prefs.json");
+    // One Latin-1 byte in the quoted editor path, as another program might leave it.
+    const latin1 = (rest: string) => fs.writeFileSync(file, Buffer.from(`{"editor":"/caf\u00e9/editor","followUp":"queue"${rest}}`, "latin1"));
+    latin1("");
+    expect(prefs.read()).toMatchObject({ followUp: "queue", shellApprovalDeny: false });
+    prefs.write({ enterBehaviour: "multiline" });
+    expect(new Prefs(folder).read()).toMatchObject({ followUp: "queue", enterBehaviour: "multiline", shellApprovalDeny: false });
+    // A Deny the person switched on is one of those settings; a wrong value for it is not.
+    latin1(',"shellApprovalDeny":true');
+    prefs.write({ enterBehaviour: "multiline" });
+    expect(prefs.read()).toMatchObject({ followUp: "queue", shellApprovalDeny: true });
+    latin1(',"shellApprovalDeny":"yes"');
+    expect(prefs.read()).toMatchObject({ followUp: "queue", shellApprovalDeny: false });
+  });
 });
