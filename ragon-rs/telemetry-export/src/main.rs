@@ -1,11 +1,13 @@
 //! `ragon-telemetry-export run`: records on standard input, to the collector in the settings.
 //! `enable` takes the settings as JSON on standard input, `disable` removes them, `status` shows
-//! where export stands. The admin actions run these three; nobody has to start `run` by hand.
+//! where export stands, and `ended` returns once no export runs any more. The admin actions run these
+//! four; nobody has to start `run` by hand.
 
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ragon_telemetry_export::export::{GATHER, Generation, WATCH, now_ns};
 use ragon_telemetry_export::net::System;
@@ -31,6 +33,9 @@ const ENVIRONMENT: [&str; 12] = [
     "TMPDIR",
 ];
 
+/// How long `ended` waits. An export looks at the policy ten times a second.
+const ENDED: Duration = Duration::from_secs(5);
+
 fn main() -> ExitCode {
     let extra: Vec<_> = std::env::vars_os()
         .map(|(name, _)| name)
@@ -50,7 +55,8 @@ fn main() -> ExitCode {
         (Some("enable"), None) => enable(&files),
         (Some("disable"), None) => disable(&files.dir),
         (Some("status"), None) => status(&files),
-        _ => Err("usage: ragon-telemetry-export <run|enable|disable|status>".into()),
+        (Some("ended"), None) => ended(&files.dir),
+        _ => Err("usage: ragon-telemetry-export <run|enable|disable|status|ended>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -99,6 +105,23 @@ fn status(files: &Files) -> Result<(), String> {
     Ok(())
 }
 
+/// Waits until the export that ran has ended, sockets and queue included. One that starts later reads
+/// the policy again while it holds the lock, so it sees what was written before this was asked.
+fn ended(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let running = settings::running(dir).map_err(|e| e.to_string())?;
+    let end = Instant::now() + ENDED;
+    while running.try_lock().is_err() {
+        if Instant::now() > end {
+            return Err("the export has not ended".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 /// Waits for the permission, then exports until it ends. Leaving is what closes the rest: a lookup
 /// that hangs, a connection that is being made.
 fn run(files: Files) -> Result<(), String> {
@@ -109,11 +132,18 @@ fn run(files: Files) -> Result<(), String> {
     let (line, lines) = std::sync::mpsc::sync_channel::<Arc<Generation>>(1);
     std::thread::spawn(move || read(&lines));
     let mut said = String::new();
+    let running = settings::running(&files.dir).map_err(|e| e.to_string())?;
     let (settings, stamp) = loop {
-        match files.read() {
+        // Asked again under the lock: see `ended`.
+        let permission = files.read().and_then(|_| {
+            running.lock().map_err(|e| Closed::Off(e.to_string()))?;
+            files.read()
+        });
+        match permission {
             Ok(permission) => break permission,
             Err(Closed::Off(why)) => return Err(why),
             Err(held) => {
+                let _ = running.unlock();
                 let held = format!("held: {held}");
                 if said != held {
                     note(&files.dir, &held, None);

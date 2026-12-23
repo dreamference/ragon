@@ -2616,6 +2616,40 @@
         "cuts": false,
         "wave": 3
       },
+      "telemetry.export.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "telemetry.export.set": {
+        "inputs": {
+          "collector": "text",
+          "token": "secret",
+          "authority": "upload:pem:65536?",
+          "ownCollector": "bool"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "noKey": true
+      },
+      "telemetry.export.off": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "noKey": true
+      },
       "airgap.status": {
         "inputs": {},
         "risk": "read",

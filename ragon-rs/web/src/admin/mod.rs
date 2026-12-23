@@ -40,6 +40,7 @@ mod discovery;
 mod rest;
 pub mod runtime;
 mod seams;
+mod telemetry_export;
 mod text;
 mod traces;
 pub mod warm_worker;

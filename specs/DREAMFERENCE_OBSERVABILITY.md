@@ -52,6 +52,12 @@ with unknown fields or invalid types. The local writer may project the approved 
 into the existing readable format; its OpenTelemetry library stays behind the typed writer.
 The feature switch is `[features] telemetry`, off by default. O-B0 exercises both
 states: off creates no telemetry socket or file, and on exercises the local writer.
+Export (O6, O7) has a switch of its own, `[features] telemetry_export`, also off by default. It needs
+`telemetry` on, a collector set with the admin action `telemetry.export.set`, and the air gap off.
+`ragon-telemetry-export` is the only program that connects; the supervisor starts it with an empty
+environment. This first version sends over HTTPS only, also on the home LAN, and it runs where the
+supervisor in Rust runs the writer: on a Mac or a Windows node. The gauges of the node monitor stay on
+the machine.
 
 | Field | Type and scope |
 |---|---|

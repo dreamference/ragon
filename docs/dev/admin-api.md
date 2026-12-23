@@ -194,6 +194,9 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `monitor.status` | read | yes | none |
 | `monitor.history` | read | yes | `window`: `duration`; `item`: `pick:monitor.items?` |
 | `audit.egress` | read | yes | `surface`: `tui|app|web|compat|docs|sync`; `prompt`: `text?` |
+| `telemetry.export.status` | read | yes | none |
+| `telemetry.export.set` | danger | no | `collector`: `text`; `token`: `secret`; `authority`: `upload:pem:65536?`; `ownCollector`: `bool` |
+| `telemetry.export.off` | change | no (`noKey`) | none |
 | `airgap.status` | read | yes | none |
 | `airgap.set` | change | no (`noKey`) | `level`: `off|on` |
 | `searxng.start` | change | yes | none |

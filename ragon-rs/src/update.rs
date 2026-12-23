@@ -438,7 +438,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 9] {
+pub fn optional_asset_names(target: &str) -> [String; 10] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 

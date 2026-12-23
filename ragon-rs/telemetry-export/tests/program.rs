@@ -244,6 +244,34 @@ fn air_gap_on_ends_the_run_and_the_next_one_waits_without_a_socket() {
     run.leaves();
 }
 
+/// What the air gap waits for before it says that it is on.
+#[test]
+fn ended_returns_only_when_no_export_runs() {
+    let home = Home::new();
+    let ended = || home.command("ended").output().unwrap();
+    assert!(ended().status.success(), "there never was an export");
+    assert!(home.enable("https://otel.example.org").status.success());
+    assert!(ended().status.success(), "no export was started");
+
+    let mut run = Running::of(&mut home.command("run"));
+    assert_eq!(run.says(), "ready");
+    assert_eq!(error(&ended()), "the export has not ended");
+
+    home.policy("ragon_airgapped = \"on\"\n");
+    assert!(ended().status.success());
+    // Said before the process leaves, so it is there at once.
+    assert_eq!(
+        home.status()["last"]["state"],
+        "ended: the machine is air-gapped"
+    );
+    run.leaves();
+
+    // One that waits for the air gap to end counts as none.
+    let held = Running::of(&mut home.command("run"));
+    assert_eq!(held.says(), "held: the machine is air-gapped");
+    assert!(ended().status.success());
+}
+
 #[test]
 fn proxies_and_sdk_variables_change_nothing() {
     let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();

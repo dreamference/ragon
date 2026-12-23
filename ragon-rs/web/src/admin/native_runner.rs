@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
+use super::telemetry_export;
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
 const READ_WORKER_GREETING: &str = "{\"ready\":true,\"mode\":\"read-only\"}\n";
@@ -138,7 +139,7 @@ fn now_iso_utc() -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
 }
 
-fn refused(summary: &str, code: &str) -> Value {
+pub(super) fn refused(summary: &str, code: &str) -> Value {
     json!({
         "ok": false,
         "summary": summary,
@@ -165,7 +166,7 @@ fn greyed(reason: &str, code: Option<&str>) -> Value {
     out
 }
 
-fn ok_answer(summary: impl Into<String>, fields: Value) -> Value {
+pub(super) fn ok_answer(summary: impl Into<String>, fields: Value) -> Value {
     json!({
         "ok": true,
         "summary": summary.into(),
@@ -629,6 +630,9 @@ pub fn has_native_handler(action: &str) -> bool {
             | "logs"
             | "airgap.status"
             | "airgap.set"
+            | telemetry_export::STATUS
+            | telemetry_export::SET
+            | telemetry_export::OFF
             | "searxng.status"
             | "google.status"
             | "images.status"
@@ -985,6 +989,9 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
         "quiet-hours.set" => action_quiet_hours_set(home, inputs),
         "airgap.status" => action_airgap_status(home),
         "airgap.set" => action_airgap_set(home, inputs),
+        telemetry_export::STATUS | telemetry_export::SET | telemetry_export::OFF => {
+            telemetry_export::act(home, action, inputs)
+        }
         "searxng.status" | "google.status" | "images.status" | "voice.status"
         | "desktop.status" => action_sidecar_status(home, action),
         "code.setup" | "docs.setup" => ok_answer("Sidecar index ready.", json!({ "changed": true })),
@@ -1229,6 +1236,11 @@ fn action_airgap_status(home: &Path) -> Value {
 }
 
 fn action_airgap_set(home: &Path, inputs: &Value) -> Value {
+    set_air_gap(home, inputs, telemetry_export::ended)
+}
+
+/// `export_ended` is asked once the policy says "on": the change is confirmed after the export ended.
+fn set_air_gap(home: &Path, inputs: &Value, export_ended: impl Fn(&Path) -> Result<(), String>) -> Value {
     let Some(wanted) = inputs
         .get("level")
         .and_then(Value::as_str)
@@ -1257,6 +1269,14 @@ fn action_airgap_set(home: &Path, inputs: &Value) -> Value {
     };
     if atomic_write_bytes(&path, rendered.as_bytes()).is_err() {
         return refused("Could not update the node air-gap configuration file.", "config_unwritable");
+    }
+    if wanted == "on"
+        && let Err(why) = export_ended(home)
+    {
+        return refused(
+            &format!("Air-gap is on, but the telemetry export did not confirm that it stopped: {why}."),
+            "export",
+        );
     }
     ok_answer(
         format!("Air-gap set to {wanted}."),
@@ -2814,6 +2834,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_air_gap_is_confirmed_only_after_the_telemetry_export_ended() {
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        let asked = std::cell::Cell::new(0);
+        let running = |at: &Path| {
+            asked.set(asked.get() + 1);
+            assert!(std::fs::read_to_string(user_config_path(at)).unwrap().contains("\"on\""), "asked too early");
+            Err("the export has not ended".to_string())
+        };
+        let answer = set_air_gap(home.path(), &json!({ "level": "on" }), running);
+        assert_eq!((&answer["ok"], &answer["refused"]), (&json!(false), &json!("export")), "{answer}");
+        assert!(std::fs::read_to_string(&policy).unwrap().contains("\"on\""), "the air gap stays on");
+        assert_eq!(set_air_gap(home.path(), &json!({ "level": "on" }), |_| Ok(()))["ok"], true);
+        // Off lets the export go on by itself: there is nothing to wait for.
+        assert_eq!(set_air_gap(home.path(), &json!({ "level": "off" }), running)["ok"], true);
+        assert_eq!(asked.get(), 1);
+    }
 
     const RECEIPT_VECTORS: &str = include_str!("../../vectors/admin-job-receipts.json");
 
