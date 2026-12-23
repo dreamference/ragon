@@ -1077,6 +1077,8 @@
 /tests/test_admin_backups.py                      @dreamference/security @dreamference/web
 /tests/test_admin_x15_results_3.py                @dreamference/security @dreamference/web
 /dreamference/admin/cluster_index_actions.py      @dreamference/security @dreamference/web
+/dreamference/admin/fleet_nodes.py                @dreamference/security @dreamference/web
+/tests/test_fleet_nodes.py                        @dreamference/security @dreamference/web
 /tests/test_admin_x14_4.py                        @dreamference/security @dreamference/web
 /dreamference/admin/accounts.py                   @dreamference/nodes @dreamference/security @dreamference/web
 /dreamference/admin/enterprise.py                 @dreamference/nodes @dreamference/security @dreamference/web
