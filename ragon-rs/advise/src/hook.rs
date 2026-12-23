@@ -13,7 +13,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const TIME_LIMIT: Duration = Duration::from_secs(90);
 const NO_ANSWER: &str = "The advisor did not answer. Continuing without advice.";
@@ -63,8 +63,11 @@ pub struct Env {
     /// How long to wait behind another consult before skipping.
     pub queue_wait: Duration,
     pub probe_timeout: Duration,
-    /// The launcher creates this file when the user presses the skip key.
+    /// Created or written again when the user presses the skip key. Only a write after the hook
+    /// started is a skip of this consult.
     pub skip_file: PathBuf,
+    /// The skip file's time as the hook started (`Some(None)`: there was none); `None`: not looked yet.
+    skip_before: Option<Option<SystemTime>>,
     pub cap_chars: usize,
     pub short_context: bool,
     effort_rule: bool,
@@ -85,6 +88,7 @@ impl Env {
             queue_wait: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
+            skip_before: None,
             cap_chars: packet::DEFAULT_CAP_CHARS,
             short_context: false,
             effort_rule: false,
@@ -130,7 +134,33 @@ impl Env {
         if let Some(path) = var("RAGON_ADVISOR_SKIP_FILE") {
             env.skip_file = PathBuf::from(path);
         }
+        env.note_old_skip();
         env
+    }
+
+    fn skip_time(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.skip_file).and_then(|meta| meta.modified()).ok()
+    }
+
+    /// Remembers a skip file left from before this hook. It is not removed here: the hook runs after
+    /// every tool call, and the file may be the skip of another hook that is waiting now.
+    fn note_old_skip(&mut self) {
+        if self.skip_before.is_none() {
+            self.skip_before = Some(self.skip_time());
+        }
+    }
+
+    /// Whether the user pressed the skip key since the hook started. Compares the file's time with
+    /// its own earlier one, never with the clock, which can run ahead of file times.
+    fn skip_pressed(&self) -> bool {
+        self.skip_time().is_some_and(|time| self.skip_before != Some(Some(time)))
+    }
+
+    /// Clears the skip file, and says whether it was a skip of this consult.
+    fn take_skip(&self) -> bool {
+        let pressed = self.skip_pressed();
+        let _ = std::fs::remove_file(&self.skip_file);
+        pressed
     }
 
     /// Account for discovery and setup in the same budget as the network call.
@@ -172,6 +202,10 @@ fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
     Ended { outcome, reason: reason.into(), user_skipped: false, too_long: false }
 }
 
+fn skipped_by_user() -> Ended {
+    Ended { user_skipped: true, ..ended("skipped", "skipped by the user") }
+}
+
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
 fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'static str) -> Result<Answer, Ended> {
     let mut user_text = user.ok_or_else(|| Ended { too_long: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
@@ -186,6 +220,10 @@ fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'stat
     endpoint.ca_pem = env.ca_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
     if let Err(why) = client::check(&endpoint) {
         return Err(ended("skipped", why));
+    }
+    // Git, the node search and the ledger may have taken seconds: a skip pressed meanwhile counts.
+    if env.take_skip() {
+        return Err(skipped_by_user());
     }
     let probe_model = |endpoint: &Endpoint, timeout| match client::probe(endpoint, timeout) {
         Probe::Ready(model) => Ok(model),
@@ -202,7 +240,6 @@ fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'stat
             .ok_or_else(|| ended("timeout", "advisor wait limit reached")),
         None => Ok(None),
     };
-    let _ = std::fs::remove_file(&env.skip_file);
     let (tx, rx) = mpsc::channel();
     let queue_wait = env.queue_wait;
     let short_context = env.short_context;
@@ -267,9 +304,9 @@ fn wait_for_answer(
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ended("error", "consult worker ended without an answer")),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if env.skip_file.exists() {
-            let _ = std::fs::remove_file(&env.skip_file);
-            return Err(Ended { user_skipped: true, ..ended("skipped", "skipped by the user") });
+        if env.skip_pressed() {
+            env.take_skip();
+            return Err(skipped_by_user());
         }
         if now() >= deadline {
             return Err(timeout());
@@ -430,6 +467,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     if env.level == Level::Off || (env.level == Level::Verdict && event == Event::PostToolUse) {
         return None;
     }
+    let mut found = env.clone();
+    found.note_old_skip();
     let data: Value = serde_json::from_str(input).ok()?;
     let session = data["session_id"].as_str().unwrap_or("session").to_string();
     let cwd = PathBuf::from(data["cwd"].as_str().unwrap_or("."));
@@ -498,7 +537,6 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         }
     };
 
-    let mut found = env.clone();
     if let Some(find) = find {
         find(&mut found);
     }
@@ -559,6 +597,9 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
 /// `ragon advise "<question>"`: one manual consult about the current directory; returns the advice
 /// text or the reason there is none.
 pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
+    let mut env = env.clone();
+    env.note_old_skip();
+    let env = &env;
     let store = Store::new(&env.home);
     let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
         items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD").text, question, cap_chars: env.cap_chars,
