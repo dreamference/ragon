@@ -84,7 +84,8 @@ def test_the_workflow_never_runs_on_a_pull_request_and_only_on_rel11_branches() 
     assert set(flow["jobs"]) == {"select", "sidecars", "sidecars-unrun"}
     selector = flow["jobs"]["select"]
     assert selector["uses"] == "./.github/workflows/amd-linux-platform.yml"
-    assert selector["with"] == {"selector_only": True}
+    # A push can replace a waiting run, so its own files do not decide (test_workflow_concurrency.py).
+    assert selector["with"] == {"selector_only": True, "full": True}
     assert flow["jobs"]["sidecars"]["needs"] == "select"
     # The extra runs after a failed sidecar job, but not when the selector skips the run or it is cancelled.
     unrun = flow["jobs"]["sidecars-unrun"]
