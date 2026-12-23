@@ -88,6 +88,16 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
     }
     if (login) await expectSignedInAs(app.page, login.user);
     await app.page.getByRole("button", { name: "Admin", exact: true }).click();
+    // Admin's grant is kept in memory only: after a restart or a CLI sign-in the page asks for the password once.
+    if (mode === "restart" || mode === "cli") {
+      const password = app.page.locator('[data-admin-control="admin-password"]');
+      const submit = app.page.locator('[data-admin-control="admin-password-submit"]');
+      await password.fill(`${login!.password}-wrong`);
+      await submit.click();
+      await expect(app.page.locator('[data-admin-control="admin-password-error"]')).toHaveText("The password was not accepted.");
+      await password.fill(login!.password);
+      await submit.click();
+    }
     await expect(app.page.locator('[data-admin-control="target-node"]')).toHaveValue(nodeId, { timeout: 30_000 });
   } finally {
     await closeDriven(app);

@@ -12,8 +12,14 @@ const WEB_PORT = "3100";
 const RAGON_CLAIM = "https://ragon.dev/auth";
 const ROLE_CLAIM = "https://api.openai.com/auth";
 
+/** What the password asked for on the Admin page came to: the page says which, never the server's words. */
+export type AdminSignInResult = { ok: true } | { ok: false; reason: "password" | "unreachable" } | { ok: false; reason: "limited"; seconds: number };
+
+export type AdminWants = "password" | "company" | null;
+
 interface Claims {
   aud?: string;
+  exp?: number;
   sub?: string;
   preferred_username?: string;
   [RAGON_CLAIM]?: { org?: string; sid?: number };
@@ -130,11 +136,71 @@ export class AdminSession {
     const primary = readPrimary(home, this.localHome, gate, nodeId);
     if (!primary || primary.user !== result.username) return result;
 
+    await this.webGrant(primary, home, password, generation);
+    return result;
+  }
+
+  /**
+   * What Admin lacks when the app holds an administrator's sign-in on a pinned primary but no grant:
+   * the password, not typed in this run (a restart, or a sign-in in the terminal), or nothing the
+   * person could type ("company"). Null when it lacks something else.
+   */
+  async wants(): Promise<AdminWants> {
+    if (await this.target()) return null;
+    const primary = this.signedInPrimary();
+    if (!primary) return null;
+    return (await this.companyOnly(primary)) ? "company" : "password";
+  }
+
+  /** Whether the account has a company link and no password: the node says so (launcher `company_only`). Any failure is no. */
+  private async companyOnly(primary: Primary): Promise<boolean> {
+    try {
+      const auth = JSON.parse(fs.readFileSync(path.join(this.home() ?? "", "auth.json"), "utf8"));
+      const url = new URL("/ragon/v1/users/me/sign-in-methods", primary.gate);
+      // The gate answers TLS on the same port where the launcher may use loopback HTTP.
+      url.protocol = "https:";
+      const reply = await this.transport({
+        url: url.href, method: "GET", ca: primary.ca, body: null,
+        headers: { Authorization: `Bearer ${auth.entries[primary.nodeId].tokens.access_token}`, Accept: "application/json" },
+      });
+      if (reply.status !== 200) return false;
+      const methods = JSON.parse(reply.body);
+      return methods?.password === false && typeof methods.company === "object" && methods.company !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Admin's own grant for the account that is signed in already; the ordinary sign-in stays as it is. */
+  async adminSignIn(password: string): Promise<AdminSignInResult> {
+    const generation = ++this.generation;
+    const home = this.home();
+    const primary = this.signedInPrimary();
+    if (!home || !primary) return { ok: false, reason: "unreachable" };
+    return this.webGrant(primary, home, password, generation);
+  }
+
+  /** The primary and the administrator the launcher's own files name now. */
+  private signedInPrimary(): Primary | null {
+    const home = this.home();
+    const gate = issuerGate(configuredGate(home) ?? undefined);
+    if (!home || !gate) return null;
+    try {
+      const { active } = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
+      if (typeof active !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(active)) return null;
+      return readPrimary(home, this.localHome, gate, active);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The web password grant, over the primary's pin. It is kept in memory only, and not when a later call or sign-out overtook it. */
+  private async webGrant(primary: Primary, home: string, password: string, generation: number): Promise<AdminSignInResult> {
     try {
       // The app-server already handled account creation. This is the existing web password grant.
       // `/api/auth/login` is not an Admin route: `ragon web` accepts only the node's own http(s)
       // origin there (auth.rs `origin_ok`), so the sign-in names the node's origin, not `app://-`.
-      const body = JSON.stringify({ username, password });
+      const body = JSON.stringify({ username: primary.user, password });
       const reply = await this.transport({
         url: new URL("/api/auth/login", primary.url).href,
         method: "POST",
@@ -142,18 +208,23 @@ export class AdminSession {
         headers: { Origin: new URL(primary.url).origin, "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
         body,
       });
+      // The accounts service answers the last wrong password it counts with 400 and the wait, and 429 from then on.
+      const wait = reply.headers?.["retry-after"];
+      if (reply.status === 429 || (reply.status !== 200 && wait !== undefined)) return { ok: false, reason: "limited", seconds: Number(wait) || 60 };
+      if ([400, 401, 403].includes(reply.status)) return { ok: false, reason: "password" };
       if (reply.status !== 200 || generation !== this.generation || home !== this.home() ||
-          !samePrimary(primary, this.readPrimary(primary))) return result;
+          !samePrimary(primary, this.readPrimary(primary))) return { ok: false, reason: "unreachable" };
       const token = JSON.parse(reply.body)?.access_token;
       const grant = claims(token);
       if (grant?.aud === "ragon-web" && grant.sub === primary.subject &&
           grant[RAGON_CLAIM]?.org === primary.nodeId && grant[ROLE_CLAIM]?.chatgpt_plan_type === "admin") {
         this.current = { primary, target: { url: primary.url, nodeId: primary.nodeId, token } };
+        return { ok: true };
       }
     } catch {
       // Leave Admin disconnected if the pinned web grant is unavailable.
     }
-    return result;
+    return { ok: false, reason: "unreachable" };
   }
 
   private readPrimary(primary: Primary): Primary | null {
@@ -163,6 +234,9 @@ export class AdminSession {
   }
 
   async target(): Promise<AdminTarget | null> {
+    const ends = this.current && claims(this.current.target.token)?.exp;
+    // A grant that ran out opens nothing: Admin asks for the password again.
+    if (typeof ends === "number" && ends * 1000 <= Date.now()) this.current = null;
     if (this.current && !samePrimary(this.current.primary, this.readPrimary(this.current.primary))) this.clear();
     return this.current?.target ?? null;
   }

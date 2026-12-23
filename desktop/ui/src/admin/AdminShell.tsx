@@ -10,6 +10,7 @@ import { Icon, type IconName } from "../icons";
 import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { CheckStatus } from "./CheckStatus";
 import { areaMenu, areas, catalogueText, checkText, en, unavailableArea, type Area } from "./english";
+import type { AdminSignInAnswer, AdminWants } from "../account";
 import type { AdminTransport, IdleLockState, NodeInfo, Session } from "./transport";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
 import { AuditPage } from "./pages/audit/AuditPage";
@@ -18,6 +19,7 @@ import { DashboardPage } from "./pages/dashboard/DashboardPage";
 import { DeveloperPage, DeveloperSettings, TypedActionCard } from "./pages/developer/DeveloperPage";
 import { nodeSourceCapability } from "./pages/developer/developer";
 import { AccountsPage } from "./pages/accounts/AccountsPage";
+import { accountsText } from "./pages/accounts/english";
 import { SigninSection } from "./pages/signin/SigninPage";
 import { BackupsPage } from "./pages/backups/BackupsPage";
 import { EnergyPage } from "./pages/energy/EnergyPage";
@@ -143,6 +145,35 @@ export function AdminConnection({ failed, retry, lastSuccess }: { failed: boolea
   return <section><h1>{failed ? en.connectionHeading : en.admin}</h1>
     <CheckStatus id="primary-connection" failure={checkText.primaryFailed} pending={en.connecting}
       check={{ phase: failed ? "failed" : "pending", lastSuccess }} retry={retry} /></section>;
+}
+
+/** Admin's own sign-in in the desktop app: its grant is kept in memory only, so a restart asks for the password once. */
+export function AdminPassword({ signIn, done }: { signIn(password: string): Promise<AdminSignInAnswer>; done(): void }) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return <section><h1>{en.admin}</h1>
+    {error && <p role="alert" data-admin-control="admin-password-error">{error}</p>}
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (busy) return;
+      setBusy(true);
+      setError("");
+      void signIn(password).catch((): AdminSignInAnswer => ({ ok: false, reason: "unreachable" })).then(answer => {
+        setBusy(false);
+        setPassword("");
+        if (answer.ok) done();
+        else setError(answer.reason === "password" ? en.idleUnlockFailed : answer.reason === "limited" ? accountsText.lockedFor(Math.ceil(answer.seconds / 60)) : checkText.primaryFailed);
+      });
+    }}>
+      <label>{en.accountPassword}
+        <input data-admin-control="admin-password" type="password" autoComplete="current-password" autoFocus
+          disabled={busy} value={password} onChange={event => setPassword(event.target.value)} />
+      </label>
+      <button className="primary" data-admin-control="admin-password-submit" disabled={busy}>
+        {busy ? en.idleUnlocking : en.idleUnlockAction}
+      </button>
+    </form></section>;
 }
 
 export function AdminPage({
@@ -503,10 +534,17 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   </div>;
 }
 /** Admin before its transport is in: already in Admin's language and direction, as the shell will be. */
-export function AdminConnecting({ failed, modes, lastSuccess, retry }: { failed: boolean; modes: ReactNode; lastSuccess?: number; retry?: () => void }) {
+export function AdminConnecting({ failed, modes, lastSuccess, retry, wants, signIn }: {
+  failed: boolean; modes: ReactNode; lastSuccess?: number; retry?: () => void;
+  /** What the desktop app's Admin lacks to open, when a person can say it or should know it. */
+  wants?: AdminWants;
+  signIn?(password: string): Promise<AdminSignInAnswer>;
+}) {
   useLayoutEffect(() => applyAdminDocument(adminLocale()), []);
   const { lang, dir } = adminLocaleAttributes(adminLocale());
-  return <main className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}><aside>{modes}</aside><AdminConnection failed={failed} lastSuccess={lastSuccess} retry={retry} /></main>;
+  return <main className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}><aside>{modes}</aside>{wants === "company" ? <section><h1>{en.admin}</h1><p data-admin-state="company-account">{en.companyAccount}</p></section>
+    : wants === "password" && signIn ? <AdminPassword signIn={signIn} done={() => retry?.()} />
+    : <AdminConnection failed={failed} lastSuccess={lastSuccess} retry={retry} />}</main>;
 }
 
 export function AdminShell(props: Omit<Parameters<typeof AdminLayout>[0], "phone">) {

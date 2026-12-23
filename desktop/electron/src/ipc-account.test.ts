@@ -21,14 +21,16 @@ function setup() {
   const opened: string[] = [];
   const signIn = vi.fn(async () => ({ ok: true as const, username: "ada", role: "user", mustChangePassword: false }));
   const clear = vi.fn();
+  const wants = vi.fn(async () => "password" as const);
+  const adminSignIn = vi.fn(async () => ({ ok: true as const }));
   const ipc: AccountIpc = {
     server,
     ragon: () => null,
     locale: () => "en-US",
-    session: { signIn, clear },
+    session: { signIn, wants, adminSignIn, clear },
     companyLogin: new CompanyLogin(async (url) => void opened.push(url)),
   };
-  return { calls, opened, signIn, clear, ipc };
+  return { calls, opened, signIn, adminSignIn, clear, ipc };
 }
 
 describe("the account router", () => {
@@ -50,6 +52,16 @@ describe("the account router", () => {
     await expect(accountMessage({ type: "account/signOut" }, ipc)).resolves.toEqual({ ok: true, message: null });
     expect(clear).toHaveBeenCalledTimes(1);
     expect(calls.map((c) => c.method)).toEqual(["account/login/start", "account/login/cancel", "account/logout"]);
+  });
+
+  it("asks Admin's session about the password and hands it that password alone", async () => {
+    const { calls, adminSignIn, ipc } = setup();
+    await expect(accountMessage({ type: "account/adminState" }, ipc)).resolves.toEqual({ wants: "password" });
+    await expect(accountMessage({ type: "account/adminSignIn", password: "pw" }, ipc)).resolves.toEqual({ ok: true });
+    expect(adminSignIn).toHaveBeenCalledWith("pw");
+    await expect(accountMessage({ type: "account/adminSignIn", username: "ada", password: "pw" }, ipc)).rejects.toThrow();
+    expect(adminSignIn).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
   });
 
   it("passes a sign-in's fields on only after the shared policy has vetted them", async () => {

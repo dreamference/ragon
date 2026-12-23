@@ -172,6 +172,26 @@
       "accept": false
     },
     {
+      "name": "whether Admin wants the password is asked with nothing else",
+      "message": {"type": "account/adminState"},
+      "accept": true
+    },
+    {
+      "name": "Admin's grant for the account signed in takes its password alone",
+      "message": {"type": "account/adminSignIn", "password": "sentinel-admin-password"},
+      "accept": true
+    },
+    {
+      "name": "Admin's grant cannot name another account",
+      "message": {"type": "account/adminSignIn", "username": "other", "password": "sentinel-admin-password"},
+      "accept": false
+    },
+    {
+      "name": "Admin's grant without a password is refused",
+      "message": {"type": "account/adminSignIn"},
+      "accept": false
+    },
+    {
       "name": "a device session without an account is refused",
       "message": {"type": "account/deviceSession"},
       "accept": false
