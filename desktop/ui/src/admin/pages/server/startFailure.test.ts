@@ -136,6 +136,28 @@ describe("R3 start-failure recovery", () => {
     expect(show("memory", { ...start, accepts: olderPrimary })).toBe("");
   });
 
+  it("shows a failure without the platform's smallest context, and no context retry", () => {
+    const transport = mockPrimary();
+    const node = transport.nodes[0];
+    const start = { ...transport.catalogue(node.id).find(action => action.id === "server.start")!, accepts: thisPrimary };
+    const show = (failure: string, failed_settings: Record<string, unknown> = {}) => {
+      const logs = serverLogsOf({ events: ["die"], failure, failed_port: 8000, failed_context: 65_536, failed_settings });
+      expect(logs.events).toEqual(["die"]);
+      return render(h(StartRecovery, {
+        ...currentFailure({ phase: "complete", value: logs }), start, node, session: admin, transport, openJob: () => {},
+      }));
+    };
+    const port = show("port");
+    expect(port).toContain("the port is busy");
+    expect(port).toContain("Start on port 8001");
+    const memory = show("memory");
+    expect(memory).toContain("the host is short of memory");
+    expect(memory).toContain("Start without the drafter");
+    expect(memory).not.toContain("smaller context");
+    // Without a drafter to leave out there is no retry at all; the cause is still named.
+    expect(show("memory", { noDraft: true })).toBe('<p role="status">The last start failed: the host is short of memory.</p>');
+  });
+
   it("shows each retry as the whole command to type, with its effect and no button, while the web server refuses a start", () => {
     const transport = mockPrimary();
     const node = transport.nodes[0];

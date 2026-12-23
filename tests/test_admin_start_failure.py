@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlparse
 
 import pytest
 
@@ -986,3 +987,58 @@ def test_server_logs_name_the_platforms_smallest_context(
     monkeypatch.setattr(gpu_platform, "current_platform", lambda: name)
     failed_start("out of memory")
     assert _logs()["min_context"] == minimum
+
+
+def _server_logs(monkeypatch):
+    """The whole `server.logs` answer of a node whose server container has just died."""
+    monkeypatch.setattr(
+        start_failure, "docker_events", lambda argv, **kw: "dreamference-vllm-9123 die 1\n"
+    )
+    return AdminRunner.run(
+        {"action": "server.logs", "inputs": {"lines": 10}}, platform="linux", airgapped=False
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "cause"),
+    [("bind: address already in use", "port"), ("CUDA out of memory", "memory")],
+)
+def test_a_platform_that_cannot_be_read_keeps_the_events_and_the_cause(
+    failed_start, monkeypatch, text, cause
+):
+    from dreamference.hardware import gpu_platform
+
+    monkeypatch.setenv(gpu_platform.PLATFORM_ENV, "misspelled")
+    failed_start(text, inputs={"port": 8001, "noDraft": True}, context=65_536)
+    answer = _server_logs(monkeypatch)
+    assert answer["ok"] is True
+    # Everything but `min_context`, without which the page offers no smaller context.
+    assert answer["fields"] == {
+        "events": ["die"],
+        "failure": cause,
+        "failed_port": 8001,
+        "failed_context": 65_536,
+        "failed_settings": {"noDraft": True},
+    }
+
+
+def test_a_configured_port_that_cannot_be_read_keeps_the_cause(failed_start, monkeypatch):
+    from dreamference.node.node_advertiser import NodeAdvertiser
+
+    monkeypatch.setattr(
+        NodeAdvertiser, "model_port", lambda: urlparse("http://127.0.0.1:99999").port
+    )
+    failed_start("bind: address already in use", inputs={"port": 8001})
+    answer = _server_logs(monkeypatch)
+    assert answer["ok"] is True
+    assert answer["summary"] == "Server events unavailable"
+    assert "events" not in answer["fields"]
+    assert (answer["fields"]["failure"], answer["fields"]["failed_port"]) == ("port", 8001)
+
+
+def test_a_record_without_readable_inputs_keeps_the_events(failed_start, monkeypatch):
+    record = failed_start("bind: address already in use")
+    AdminJobs.write({**record, "inputs": None})
+    answer = _server_logs(monkeypatch)
+    assert answer["ok"] is True
+    assert answer["fields"] == {"events": ["die"]}
