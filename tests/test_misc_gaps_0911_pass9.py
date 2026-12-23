@@ -15,7 +15,7 @@ import pytest
 from dreamference.config import log_file_sink
 from dreamference.config.log_file_sink import LogFileSink
 from dreamference.mcp_server import mcp_server
-from dreamference.swe_bench import SweBenchRunStore
+from dreamference.swe_bench import SweBenchRunStore, swe_bench_scratch
 from dreamference.swe_bench.swe_bench_scratch import SweBenchScratch
 from tests.test_swe_bench import bench as swe_bench_machine  # noqa: F401
 from tests.test_swe_bench import run
@@ -64,12 +64,9 @@ def test_windows_listing_skips_junctions_and_a_symlinked_directory(tmp_path, mon
         return _Entries(list(real_scandir(path)))
 
     class _Entry:
-        def __init__(self, entry, junction):
-            self._entry, self._junction = entry, junction
-            self.name = entry.name
-
-        def is_junction(self):
-            return self._junction
+        def __init__(self, entry):
+            self._entry = entry
+            self.name, self.path = entry.name, entry.path
 
         def is_dir(self):
             return self._entry.is_dir()
@@ -79,7 +76,7 @@ def test_windows_listing_skips_junctions_and_a_symlinked_directory(tmp_path, mon
 
     class _Entries:
         def __init__(self, entries):
-            self._entries = [_Entry(e, e.name == "jn") for e in entries]
+            self._entries = [_Entry(e) for e in entries]
 
         def __enter__(self):
             return iter(self._entries)
@@ -88,6 +85,7 @@ def test_windows_listing_skips_junctions_and_a_symlinked_directory(tmp_path, mon
             return False
 
     monkeypatch.setattr(os, "scandir", fake_scandir)
+    monkeypatch.setattr(swe_bench_scratch, "is_junction", lambda path: Path(path).name == "jn")
     found = _windows_listing(monkeypatch, tmp_path, "d", "*.py", True)
     assert found == ["d/real/in.py"]
 
@@ -100,6 +98,8 @@ def test_windows_listing_treats_a_dangling_link_as_a_file(tmp_path, monkeypatch)
 
 def test_is_entry_directory_falls_back_to_the_link_state_when_is_dir_fails():
     class Broken:
+        path = "gone"
+
         def __init__(self, link):
             self.link = link
 
@@ -108,9 +108,6 @@ def test_is_entry_directory_falls_back_to_the_link_state_when_is_dir_fails():
 
         def is_symlink(self):
             return self.link
-
-        def is_junction(self):
-            return False
 
     assert SweBenchScratch._is_entry_directory(Broken(False)) is True
     assert SweBenchScratch._is_entry_directory(Broken(True)) is False
