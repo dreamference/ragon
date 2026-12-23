@@ -27,6 +27,7 @@ A node needs 64 GB of memory or more. Smaller machines, including 32 GiB ones, a
 You can also name a node with `RAGON_NODE=<host>` or `ragon node use <name>`, and `ragon node list` shows what it found.
 
 - **[One address for all your machines](one-address.md)**: how several machines work as one, and which address to use.
+- **[Manage a cluster](manage-cluster.md)**: the state of each node, why a node gets no requests, drain, and limits on sessions.
 - **[Connect from another computer](connect.md)**: a laptop, a second node, or a node set up from far away.
 - **[Air gap](air-gap.md)**: keep the agent off the internet, and check what reaches the network.
 - **[Accounts](accounts.md)**: every node asks you to sign in; one node, the primary, keeps the accounts and serves the web UI.
