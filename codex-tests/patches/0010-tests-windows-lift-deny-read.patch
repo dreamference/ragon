@@ -1,0 +1,60 @@
+diff --git a/codex-rs/windows-sandbox-rs/src/acl_tests.rs b/codex-rs/windows-sandbox-rs/src/acl_tests.rs
+--- a/codex-rs/windows-sandbox-rs/src/acl_tests.rs
++++ b/codex-rs/windows-sandbox-rs/src/acl_tests.rs
+@@ -18,2 +18,4 @@ use windows_sys::Win32::Security::UNPROTECTED_DACL_SECURITY_INFORMATION;
+ use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
++use windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA;
++use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_DATA;
+ use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+@@ -65,2 +67,51 @@ fn existing_deny_ace_is_visible_without_write_dac() {
+ 
++#[test]
++fn revoking_lifts_a_read_denial_and_keeps_a_write_denial() {
++    let parent = tempfile::tempdir().expect("parent directory");
++    let file = parent.path().join("secret.txt");
++    std::fs::write(&file, "secret").expect("file");
++    let sid = LocalSid::from_string("S-1-5-21-10-20-30-40").expect("test SID");
++    let other = LocalSid::from_string("S-1-5-21-10-20-30-41").expect("other SID");
++    // Reads and writes also share two rights; these two tell them apart.
++    let denied = |path: &std::path::Path, sid: &LocalSid| unsafe {
++        let (dacl, descriptor) = super::fetch_dacl_handle(path).expect("permissions");
++        let has = |mask| {
++            super::dacl_has_deny_mask(dacl, super::DenyAceScope::EffectiveForSid(sid.as_ptr()), mask)
++        };
++        let answer = (has(FILE_READ_DATA), has(FILE_WRITE_DATA));
++        LocalFree(descriptor as HLOCAL);
++        answer
++    };
++
++    unsafe {
++        super::add_deny_read_ace(parent.path(), sid.as_ptr()).expect("deny reads");
++        super::add_deny_read_ace(parent.path(), other.as_ptr()).expect("deny another SID");
++        assert_eq!(denied(&file, &sid), (true, false), "the file inherits it");
++        super::revoke_ace(parent.path(), sid.as_ptr()).expect("lift");
++        assert_eq!(denied(parent.path(), &sid), (false, false));
++        assert_eq!(denied(&file, &sid), (false, false));
++        assert_eq!(denied(parent.path(), &other), (true, false));
++
++        // One entry that denies both.
++        let mut descriptor = std::ptr::null_mut();
++        let both = "D:(D;OICI;FRFW;;;S-1-5-21-10-20-30-40)(A;OICI;FA;;;WD)";
++        assert_ne!(
++            ConvertStringSecurityDescriptorToSecurityDescriptorW(
++                crate::winutil::to_wide(both).as_ptr(),
++                SDDL_REVISION_1,
++                &mut descriptor,
++                std::ptr::null_mut(),
++            ),
++            0,
++        );
++        let path = crate::winutil::to_wide(parent.path());
++        let set = SetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, descriptor);
++        LocalFree(descriptor as HLOCAL);
++        assert_ne!(set, 0, "set one entry for reads and writes");
++        assert_eq!(denied(parent.path(), &sid), (true, true));
++        super::revoke_ace(parent.path(), sid.as_ptr()).expect("lift the read denial");
++        assert_eq!(denied(parent.path(), &sid), (false, true));
++    }
++}
++
+ #[test]
