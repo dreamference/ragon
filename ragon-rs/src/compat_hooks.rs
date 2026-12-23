@@ -1401,6 +1401,41 @@ mod tests {
         assert_eq!(outcome.block_reason.as_deref(), Some(if cfg!(windows) { "no" } else { "from the shell" }));
     }
 
+    /// A stand-in for Windows PowerShell 5.1 in the part that matters here: it begins in its own
+    /// folder when the name of the one it was started in has brackets, and it knows
+    /// `Set-Location -LiteralPath '<path>'`, a doubled quote in the path being one quote.
+    #[cfg(unix)]
+    const POWERSHELL_5: &str = r#"#!/bin/bash
+case "$PWD" in *[][]*) cd "$(dirname "$0")";; esac
+Set-Location() { [ "$1" = -LiteralPath ] && cd "$2"; }
+two="''" one="'\\''"
+eval "${3//$two/$one}"
+"#;
+
+    /// A user's own deny hook that names a file relatively refuses the call in any folder,
+    /// brackets in its name included (ragon-tracker#1356).
+    #[test]
+    fn a_users_deny_hook_finds_its_file_in_a_folder_with_brackets() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let (shell, line) = {
+            use std::os::unix::fs::PermissionsExt;
+            let shell = root.path().join("powershell.exe");
+            std::fs::write(&shell, POWERSHELL_5).unwrap();
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (shell.display().to_string(), "grep permissionDecision answer")
+        };
+        #[cfg(windows)]
+        let (shell, line) = ("powershell.exe".to_string(), "findstr permissionDecision answer");
+        for name in ["b plain", "b [x]", "b's ü & [x]", "[ab]", "it''s [1]"] {
+            let folder = root.path().join(name);
+            refusing_program(&folder);
+            let outcome = run_hook(line.to_string(), (&shell, &["-NoProfile", "-Command"]), &folder);
+            assert!(outcome.should_block, "{name}: {outcome:?}");
+            assert_eq!(outcome.block_reason.as_deref(), Some("no"), "{name}");
+        }
+    }
+
     #[test]
     fn commands_are_quoted_as_one_shell_word() {
         assert_eq!(shell_word("/opt/ragon"), "/opt/ragon");
