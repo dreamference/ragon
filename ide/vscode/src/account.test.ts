@@ -63,7 +63,7 @@ function gate(options: { answer?: (call: Call) => unknown; status?: unknown; rag
 
 const signInMessage = (mode: string, password: string = SENTINEL) => ({ type: "account/signIn", mode, username: " ann ", password });
 // Messages in policy.json's `desktopAccount` that belong only to Electron (host-inventory.json `"ide": "none"`).
-const ELECTRON_ONLY = new Set(["account/companyStart", "account/companyCancel"]);
+const ELECTRON_ONLY = new Set(["account/adminState", "account/adminSignIn", "account/companyStart", "account/companyCancel"]);
 
 describe("the panel's account messages (vectors/account.json)", () => {
   it("answers every accepted case and refuses every other before anything runs, naming no value it carried", async () => {
