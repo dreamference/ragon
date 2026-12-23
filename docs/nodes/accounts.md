@@ -172,13 +172,16 @@ ragon login --reset-pin
 
 The installers and the pairing step also add
 the authority to your own trust store, so a browser shows no warning. For other tools,
-`ragon-admin node user key` prints the lines to run on the computer that uses the key:
+`ragon-admin node user key` prints the lines to run on the computer that uses the key. They hold
+the SHA-256 of your primary's authority, and your tools trust the file only if it matches. If the
+check says `FAILED`, another machine answered at that name: do not use the key there.
 
 ```bash
-curl -fsSk https://ragon.local/ragon/v1/ca.pem -o ragon-ca.pem
-export SSL_CERT_FILE="$PWD/ragon-ca.pem"
-export REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem"
-export NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"
+curl -fsSk https://ragon.local/ragon/v1/ca.pem -o ragon-ca.pem &&
+  echo '<SHA-256 from the printed lines>  ragon-ca.pem' |
+  $(command -v sha256sum || echo shasum) -c - &&
+  export SSL_CERT_FILE="$PWD/ragon-ca.pem" REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem" \
+    NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"
 ```
 
 ## The primary and the secondaries

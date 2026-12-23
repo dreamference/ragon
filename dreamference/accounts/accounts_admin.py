@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import getpass
+import hashlib
 import json
 import os
 import secrets
@@ -585,11 +586,25 @@ class AccountsAdmin:
             f'model_provider = "ragon"\n[model_providers.ragon]\nname = "Ragon"\n'
             f'base_url = "{node}/v1"\nwire_api = "responses"\nenv_key = "OPENAI_API_KEY"\n\n'
             f"export OPENAI_BASE_URL={node}/v1\nexport OPENAI_API_KEY={key}\n\n"
-            "# On the computer that uses the key, so that it trusts this address:\n"
-            f"curl -fsSk {node}{CA_PATH} -o ragon-ca.pem\n"
-            'export SSL_CERT_FILE="$PWD/ragon-ca.pem"\n'
-            'export REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem"\n'
-            'export NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"'
+            + cls._trust_lines(node + CA_PATH, ClusterDoorSetup.client_authority(node))
+        )
+
+    @classmethod
+    def _trust_lines(cls, url: str, authority: bytes | None) -> str:
+        """Returns the lines that make another computer trust this machine's authority, no other's.
+
+        `curl -k` takes whatever answers at the name, so the file's SHA-256 is checked before any
+        tool is told to trust it.
+        """
+        if authority is None:
+            return "⚠️  This machine has no certificate authority yet, so other computers cannot trust it."
+        return (
+            "# On the computer that uses the key, so that it trusts this primary and no other:\n"
+            f"curl -fsSk {url} -o ragon-ca.pem &&\n"
+            f"  echo '{hashlib.sha256(authority).hexdigest()}  ragon-ca.pem' |\n"
+            "  $(command -v sha256sum || echo shasum) -c - &&\n"
+            '  export SSL_CERT_FILE="$PWD/ragon-ca.pem" REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem" \\\n'
+            '    NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"'
         )
 
     @classmethod

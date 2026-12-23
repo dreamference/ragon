@@ -34,6 +34,7 @@ from dreamference.node.kept_model_gate import KeptModelGate
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate import LOCAL_ONLY_SETTING, ModelGate
 from dreamference.vllm_server.model_gate_service import CA_PATH, INFO_PATH
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 try:  # POSIX only: the door is a Linux service, so on Windows its account lookups fail there, not at import
     import pwd
@@ -509,6 +510,20 @@ class ClusterDoorSetup:
             lost = cls.taken() or cls.name_problem()
             return (None, lost) if lost else (f"https://{ClusterName.host()}", None)
         return f"https://{socket.gethostname()}{DOMAIN}:{DEFAULT_MODEL_PORT}", None
+
+    @classmethod
+    def client_authority(cls, address: str) -> bytes | None:
+        """Returns the authority other computers trust at `client_address`, as `CA_PATH` serves it.
+
+        It is read from this machine's own files, so a client can tell it from the authority of
+        another machine that answers at the same name. None when this machine has none.
+        """
+        try:
+            if address == f"https://{ClusterName.host()}":
+                return ClusterTls.authority_pem().encode()
+            return (ModelGateTls.directory() / CA_CERT).read_bytes()
+        except (ClusterTlsError, OSError):
+            return None
 
     @staticmethod
     def _say(text: str) -> None:

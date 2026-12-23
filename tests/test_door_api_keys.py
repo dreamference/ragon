@@ -5,11 +5,14 @@ the gate is a stand-in.
 """
 
 import argparse
+import hashlib
 import itertools
 import json
 import re
+import shutil
 import socket
 import socketserver
+import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -20,9 +23,10 @@ from dreamference.accounts import AccountsAdmin, AccountsService, AccountsStore
 from dreamference.node.cluster_door_setup import SOCKET_UNIT, ClusterDoorSetup
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.cluster_name_publisher import TAKEN, WAITING, ClusterNamePublisher
-from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate_auth import AUTH_FILE, CACHE_TTL_S
+from dreamference.vllm_server.model_gate_service import CA_PATH
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 from tests.test_cluster_certificates import authority, primary, pytestmark  # noqa: F401
 from tests.test_cluster_door import HOST, door, network  # noqa: F401
 
@@ -168,12 +172,56 @@ def test_a_key_reaches_its_users_own_sessions_and_no_others(door, store, app_ser
     assert attach(door) == 401 and len(app_server) == 2
 
 
-def test_the_printed_lines_make_another_computer_trust_the_address(door, store, listening, capsys):  # noqa: F811
+@pytest.mark.parametrize("checker", ["sha256sum", "shasum"])
+def test_the_printed_lines_trust_this_primary_and_no_other(
+    door,  # noqa: F811
+    store,
+    listening,
+    capsys,
+    tmp_path,
+    checker,
+):
+    """The lines run as printed; only the download is a stand-in, for the name leads nowhere here."""
     assert admin(store, "key", "ann") == 0
+    lines = capsys.readouterr().out.partition("so that it trusts")[2].partition("\n")[2]
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / checker).symlink_to(shutil.which(checker) or pytest.skip(f"no {checker} here"))
+    curl = tools / "curl"
+    curl.write_text(
+        f'#!/bin/bash\necho "$2" > {tmp_path}/asked; echo "$(< {tmp_path}/ca)" > "$4"\n'
+    )
+    curl.chmod(0o755)
+
+    def trusted(served):
+        (tmp_path / "ca").write_bytes(served)
+        shell = f"{lines}\necho trusts=$SSL_CERT_FILE,$REQUESTS_CA_BUNDLE,$NODE_EXTRA_CA_CERTS"
+        done = subprocess.run(
+            ["/bin/bash", "-c", shell],
+            cwd=tmp_path,
+            env={"PATH": str(tools)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.partition("trusts=")[2].strip()
+
+    status, served = door.ask(CA_PATH)
+    assert status == 200 and trusted(served) == ",".join([f"{tmp_path}/ragon-ca.pem"] * 3)
+    assert (tmp_path / "asked").read_text().strip() == f"https://{HOST}{CA_PATH}"
+    assert trusted(served.replace(b"M", b"N", 1)) == ",,", "another primary's authority"
+
+
+def test_a_machine_without_a_door_names_its_model_ports_authority(store, listening, capsys):
+    listening[SOCKET_UNIT] = "inactive"
+    assert admin(store, "key", "ann", "--name", "one") == 0
     out = capsys.readouterr().out
-    path = re.search(rf"^curl -fsSk https://{HOST}(/\S+) -o ragon-ca\.pem$", out, re.MULTILINE)
-    assert path and door.ask(path[1]) == (200, ClusterTls.authority_pem().encode())
-    assert out.count('="$PWD/ragon-ca.pem"') == 3
+    assert "no certificate authority yet" in out and "curl" not in out
+    folder = ModelGateTls.directory()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / CA_CERT).write_bytes(b"its own")
+    assert admin(store, "key", "ann", "--name", "two") == 0
+    assert hashlib.sha256(b"its own").hexdigest() in capsys.readouterr().out
 
 
 def test_the_address_follows_the_clusters_name_and_the_door(listening, monkeypatch):
