@@ -1407,6 +1407,8 @@
 /desktop/ui/src/AppEditor.test.tsx               @dreamference/desktop
 /ragon-rs/web/examples/sidecar_conformance.rs     @dreamference/web
 /tests/sidecar_conformance_live.py               @dreamference/quality
+/tests/forge_sidecar_live.py                     @dreamference/quality
+/tests/test_forge_sidecar_live.py                @dreamference/quality
 /tests/sidecar_conformance_controls.py           @dreamference/quality
 /desktop/ui/src/admin/pages/nodes/pairing/       @dreamference/desktop
 /desktop/ui/src/BrowserFirstRunCard.tsx          @dreamference/desktop
