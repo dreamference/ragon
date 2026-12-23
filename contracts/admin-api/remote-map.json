@@ -163,7 +163,6 @@
    "node.jobs": [
     "job-list"
    ],
-   "node.join-code": "no-cli",
    "node.list": [
     "info"
    ],

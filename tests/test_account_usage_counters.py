@@ -178,6 +178,26 @@ def test_csv_counts_only(store, counters):
         UsageCounters.to_csv([], by="text")
 
 
+def test_routed_tokens_join_the_stores_by_user_id(store, counters):
+    ids = {name: store.user_by_name(name)["user_id"] for name in ("alice", "bob")}
+    service = store.ensure_service_account("0f8e1c52-aaaa-bbbb-cccc-123456789abc")["user_id"]
+    tokens(store, "alice", "2026-11-20", "web", 7, 3)
+    routed = {
+        ("2026-11-20", ids["alice"]): 5,
+        ("2026-11-21", ids["bob"]): 4,
+        ("2026-11-21", service): 100,
+        ("2026-11-21", "gone"): 100,
+    }
+
+    def shown(by):
+        rows = counters.report("2026-11-20", "2026-11-21", by, {"alice": "g"}, routed)
+        return [(row[by], row["tokens"]) for row in rows]
+
+    assert shown("user") == [("alice", 15), ("bob", 4)]
+    assert shown("day") == [("2026-11-20", 15), ("2026-11-21", 4)]
+    assert shown("group") == [("", 4), ("g", 15)]
+
+
 @pytest.mark.parametrize(
     "snapshot",
     [

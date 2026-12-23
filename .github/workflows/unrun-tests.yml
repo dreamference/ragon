@@ -74,6 +74,11 @@ jobs:
         run: |
           pip install pexpect pyte
           RAGON_STAND_IN_BIN="$RAGON_BIN" python -m pytest tests/test_ragon_session_with_stand_in.py -q -rs
+      # A continued chat is in the thread list before it has a message of its own, also after a restart.
+      - name: A forked chat stays in the list (built ragon)
+        id: fork-list
+        continue-on-error: true
+        run: RAGON_RELEASE_GATE=1 RAGON_STAND_IN_BIN="$RAGON_BIN" python -m pytest tests/test_fork_in_thread_list_built.py -q -rs
       # b-file-05, the copy-paste commands in the docs parse on the built launcher.
       - name: b-file-05 docs commands run on the built ragon
         id: b-file-05
@@ -97,6 +102,11 @@ jobs:
         run: |
           pip install pexpect pyte
           RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_night_slash.py -q -rs
+      # Trackers #878, #879 and #895: the client's own `cloud diff` and `cloud apply` take the chosen one of two attempts, or the first.
+      - name: Cloud attempts through the built client (trackers 878, 879, 895)
+        id: cloud-attempts
+        continue-on-error: true
+        run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_cloud_attempts.py -q -rs
       # b-desk-03, tracker #45: desk check renders real office files with LibreOffice.
       - name: b-desk-03 desk check with real tools (tracker 45)
         id: b-desk-03

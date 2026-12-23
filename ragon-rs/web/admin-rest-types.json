@@ -1963,6 +1963,368 @@
         "tokensPerDay"
       ]
     },
+    "Traces": {
+      "type": "object",
+      "properties": {
+        "traces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/TraceSummary"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "charts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/components/schemas/InstrumentChart"
+          }
+        },
+        "nodeCharts": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/components/schemas/InstrumentChart"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/TraceErrorCount"
+          }
+        },
+        "written": {
+          "type": "integer"
+        },
+        "dropped": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        }
+      },
+      "required": [
+        "traces",
+        "total",
+        "charts",
+        "nodeCharts",
+        "errors",
+        "written",
+        "dropped"
+      ]
+    },
+    "TraceSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "start_ms": {
+          "type": "integer"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TraceRoot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spans": {
+          "type": "integer"
+        },
+        "errors": {
+          "type": "integer"
+        },
+        "retries": {
+          "type": "integer"
+        },
+        "first_word_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "start_ms",
+        "root",
+        "spans",
+        "errors",
+        "retries",
+        "first_word_ns"
+      ]
+    },
+    "TraceRoot": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "duration_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "operation",
+        "duration_ns",
+        "outcome",
+        "error_kind"
+      ]
+    },
+    "InstrumentChart": {
+      "type": "object",
+      "properties": {
+        "unit": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "gauge",
+            "counter",
+            "histogram"
+          ]
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      },
+      "required": [
+        "unit",
+        "kind",
+        "points"
+      ]
+    },
+    "TraceErrorCount": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "error_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "component",
+        "outcome",
+        "error_kind",
+        "count"
+      ]
+    },
+    "Trace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "start_ms": {
+          "type": "integer"
+        },
+        "spans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/TraceSpan"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "first_word_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "engine_first_token_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "queue_wait_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "start_ms",
+        "spans",
+        "total",
+        "first_word_ns",
+        "engine_first_token_ns",
+        "queue_wait_ns"
+      ]
+    },
+    "TraceSpan": {
+      "type": "object",
+      "properties": {
+        "depth": {
+          "type": "integer"
+        },
+        "span_id": {
+          "type": "string"
+        },
+        "missing": {
+          "type": "boolean"
+        },
+        "component": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "offset_ns": {
+          "type": "integer"
+        },
+        "duration_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempt": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "depth",
+        "span_id"
+      ]
+    },
     "RemovedAccount": {
       "type": "object",
       "properties": {

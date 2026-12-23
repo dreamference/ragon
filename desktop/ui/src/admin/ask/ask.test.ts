@@ -384,6 +384,16 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
     expect(resolveTarget(transport, { area: "accounts" }, primary)).toEqual({ area: "accounts", node: primary, place: "Accounts" });
   });
 
+  it("has no Traces place while telemetry is off on the primary", () => {
+    const at = (area: "traces", control?: string) => (from: typeof transport) => resolveTarget(from, { area, ...(control && { control }) }, primary, () => "Refresh");
+    const on = { ...transport, telemetry: () => true } as typeof transport;
+    for (const target of [at("traces"), at("traces", "traces.refresh")]) {
+      expect(target(transport)).toBeNull();
+      expect(target({ ...transport, telemetry: () => false } as typeof transport)).toBeNull();
+      expect(target(on)).toMatchObject({ area: "traces" });
+    }
+  });
+
   it("has no Developer place on a node without the source checkout (r7 row 62)", () => {
     const bare = { ...transport, sourceCapability: () => ({ hasSource: false, codex: false, desktop: false }) } as typeof transport;
     expect(resolveTarget(bare, { area: "settings", control: "settings.developer" }, primary, () => "Developer")).toBeNull();

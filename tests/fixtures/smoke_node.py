@@ -7,8 +7,10 @@ the same small repository. `settings` is what the front reads from its `node.jso
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 import threading
+from contextlib import closing
 
 from recorded_engine import RecordedEngine, chunks, completion
 
@@ -16,6 +18,8 @@ from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.vllm_server.model_gate_service import ModelGateService
 
 TIMEOUT_S = 60
+USER = "t-alice"
+PASSWORD = "correct horse battery staple"
 TASK = "calc.py has a bug: test_calc.py fails. Fix calc.py, then run python3 test_calc.py."
 DONE = "Fixed calc.py; the test passes."
 BROKEN = "def add(a, b):\n    return a - b\n"
@@ -39,8 +43,9 @@ class Node:
         (state / "node.json").write_text(json.dumps(settings))
         (state / "auth.json").write_text(json.dumps({"enforce": True}))
         store = AccountsStore(folder / "a" / "accounts.db", primary_name="b", audit_sink=[].append)
-        store.create_user("t-alice", "correct horse battery staple")
-        self.key = store.mint_key("t-alice")
+        store.create_user(USER, PASSWORD)
+        self.key = store.mint_key(USER)
+        self.database = folder / "a" / "accounts.db"
         self.accounts = AccountsService.server(AccountsService.build(store), port=0)
         threading.Thread(target=self.accounts.serve_forever, daemon=True).start()
         self.loop = asyncio.new_event_loop()
@@ -89,6 +94,16 @@ class Node:
             return [{**message, "content": [text]}]
         item = {"id": f"i{len(results)}", "call_id": f"call_{len(results)}", "name": step[0]}
         return [{**item, "type": "function_call", "arguments": json.dumps(step[1])}]
+
+    def key_names(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            return [name for (name,) in db.execute("SELECT key_name FROM keys")]
+
+    def revoke_keys(self):
+        """Revokes every key; the gate forgets what it knew of them."""
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE keys SET revoked = 1 WHERE revoked IS NULL")
+        self.service.auth.cache.clear()
 
     def stop(self):
         self.loop.call_soon_threadsafe(self.service.server.close)

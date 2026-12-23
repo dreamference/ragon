@@ -65,6 +65,8 @@ export interface AutomationView {
 export interface AutomationListResponse {
   machine: string;
   automations: AutomationView[];
+  /** Why nothing on this computer runs them (the desktop app off Linux). */
+  not_run_here?: string;
 }
 
 export interface AutomationRun {

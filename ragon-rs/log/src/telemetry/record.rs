@@ -103,17 +103,17 @@ words! {
 /// One span or one log event. A span has a trace, a duration and an outcome; an event has a severity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
-    ts: u64,
-    operation: Operation,
-    trace: Option<([u8; 16], [u8; 8])>,
-    parent: Option<[u8; 8]>,
-    outcome: Option<Outcome>,
-    error_kind: Option<ErrorKind>,
-    duration_ns: Option<u64>,
-    bytes: Option<u64>,
-    count: Option<u64>,
-    attempt: Option<u32>,
-    severity: Option<Severity>,
+    pub(super) ts: u64,
+    pub(super) operation: Operation,
+    pub(super) trace: Option<([u8; 16], [u8; 8])>,
+    pub(super) parent: Option<[u8; 8]>,
+    pub(super) outcome: Option<Outcome>,
+    pub(super) error_kind: Option<ErrorKind>,
+    pub(super) duration_ns: Option<u64>,
+    pub(super) bytes: Option<u64>,
+    pub(super) count: Option<u64>,
+    pub(super) attempt: Option<u32>,
+    pub(super) severity: Option<Severity>,
 }
 
 impl Record {

@@ -46,7 +46,9 @@ fn event(payload: Value) -> Message {
 
 /// A stand-in for `ragon web`'s `/ws`: answers every call, and plays one turn for `turn/start`.
 /// Records what the bridge asked for on `seen`. `airgap` is the level asked of the user and of each
-/// thread, or `sealed`: the user's level is `off` and every thread's `on`.
+/// thread, or `sealed`: the user's level is `off` and every thread's `on`. `strangers` and
+/// `strangers sealed` are `off` and `sealed` with `[features] messenger_groups` on. What came on
+/// `/ws/answers` is recorded as `{"answers": <message>}`.
 async fn fake_ragon_web(seen: tokio::sync::mpsc::UnboundedSender<Value>, airgap: &'static str) -> u16 {
     fake_ragon_web_with(seen, airgap, false, None).await
 }
@@ -180,6 +182,23 @@ async fn fake_ragon_web_keeping(
                     let _ = stream.write_all(reply.as_bytes()).await;
                     return;
                 }
+                if peek[..read].starts_with(b"GET /api/chat/settings") {
+                    use tokio::io::AsyncWriteExt;
+                    let mut stream = stream;
+                    let mut request = vec![0u8; 4096];
+                    let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut request).await;
+                    let body = json!({ "messengerGroups": airgap.starts_with("strangers") }).to_string();
+                    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    return;
+                }
+                let airgap = match airgap {
+                    "strangers" => "off",
+                    "strangers sealed" => "sealed",
+                    level => level,
+                };
+                let on_answers = peek[..read].starts_with(b"GET /ws/answers ");
+                let own_thread = if on_answers { "answers-1" } else { "th-1" };
                 if peek[..read].starts_with(b"GET /api/airgapped") {
                     use tokio::io::AsyncWriteExt;
                     let mut stream = stream;
@@ -220,7 +239,7 @@ async fn fake_ragon_web_keeping(
                     let frame: Value = serde_json::from_str(text.as_str()).unwrap();
                     let call = frame["call"].clone();
                     let message = frame["message"].clone();
-                    let _ = seen.send(message.clone());
+                    let _ = seen.send(if on_answers { json!({ "answers": message.clone() }) } else { message.clone() });
                     socket.send(Message::Text(json!({ "answer": call, "result": {} }).to_string().into())).await.unwrap();
                     let inner = &message["message"];
                     let id = inner["id"].clone();
@@ -230,22 +249,26 @@ async fn fake_ragon_web_keeping(
                             assert_eq!(inner["params"]["capabilities"]["experimentalApi"], true);
                             socket.send(event(json!({ "id": id, "result": {} }))).await.unwrap()
                         }
-                        Some("thread/start") => socket.send(event(json!({ "id": id, "result": { "thread": { "id": "th-1" } } }))).await.unwrap(),
+                        Some("thread/start") => socket.send(event(json!({ "id": id, "result": { "thread": { "id": own_thread } } }))).await.unwrap(),
                         Some("turn/start") => {
+                            for payload in [
+                                json!({ "id": id, "result": { "turn": { "id": "tu-1" } } }),
+                                json!({ "method": "turn/started", "params": { "threadId": own_thread, "turn": { "id": "tu-1" } } }),
+                            ] {
+                                socket.send(event(payload)).await.unwrap();
+                            }
                             let pause = pause_turn.take();
                             if let Some(gate) = &pause { gate.notified().await; }
                             for payload in [
-                                json!({ "id": id, "result": { "turn": { "id": "tu-1" } } }),
-                                json!({ "method": "turn/started", "params": { "threadId": "th-1", "turn": { "id": "tu-1" } } }),
-                                json!({ "method": "item/agentMessage/delta", "params": { "threadId": "th-1", "delta": "The answer is " } }),
-                                json!({ "method": "item/agentMessage/delta", "params": { "threadId": "th-1", "delta": "**4**." } }),
-                                json!({ "method": "turn/completed", "params": { "threadId": "th-1", "turn": { "status": "completed" } } }),
+                                json!({ "method": "item/agentMessage/delta", "params": { "threadId": own_thread, "delta": "The answer is " } }),
+                                json!({ "method": "item/agentMessage/delta", "params": { "threadId": own_thread, "delta": "**4**." } }),
+                                json!({ "method": "turn/completed", "params": { "threadId": own_thread, "turn": { "status": "completed" } } }),
                             ] {
                                 socket.send(event(payload)).await.unwrap();
                             }
                             if pause.is_some() {
                                 // The daemon answers this after handling completion and all queued work.
-                                socket.send(event(json!({"id":992,"method":"item/commandExecution/requestApproval","params":{"threadId":"th-1"}}))).await.unwrap();
+                                socket.send(event(json!({"id":992,"method":"item/commandExecution/requestApproval","params":{"threadId":own_thread}}))).await.unwrap();
                             }
                         }
                         _ => {}
@@ -1043,6 +1066,130 @@ async fn an_allowed_group_tag_is_answered_into_the_group_with_the_prefix_and_eve
         assert!(!stored.contains(private), "{private} was stored");
     }
     daemon.abort();
+}
+
+/// A bridge on a scratch state with group `g1` allowed and `friend` named in it.
+struct GroupBridge {
+    _dir: Scratch,
+    state: PathBuf,
+    log: PathBuf,
+    daemon: tokio::task::JoinHandle<Result<(), ragon_signal::serve::Stop>>,
+}
+
+fn group_bridge(port: u16, messages: &[Value]) -> GroupBridge {
+    use ragon_signal::groups::{Change, Groups};
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-strangers-{:032x}", rand::random::<u128>())));
+    let (state, log) = (dir.0.join("state"), dir.0.join("signal-cli.log"));
+    std::fs::create_dir_all(&state).unwrap();
+    linked_config(port, &log, messages).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    Groups::apply(&state, &Change::Allow { group: "g1", name: "Team" }).unwrap();
+    Groups::apply(&state, &Change::AddMember { group: "g1", user: "friend" }).unwrap();
+    let serving = state.clone();
+    let daemon = tokio::spawn(async move { ragon_signal::serve::serve(&serving, None).await });
+    GroupBridge { _dir: dir, state, log, daemon }
+}
+
+fn sent_texts(log: &Path) -> Vec<String> {
+    requests(log).iter().filter(|r| r["method"] == "send").map(|r| r["params"]["message"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// GR-9 and GR-10: with the switch on, a stranger's tag is answered on a link of its own, and
+/// neither the bridge's link nor the turn of a named member who says "do it" holds what it asked.
+#[tokio::test]
+async fn a_strangers_tag_is_answered_on_an_answers_only_link_and_a_members_do_it_runs_nothing_of_it() {
+    let now = now_ms();
+    let messages = [
+        group_message("stranger", "g1", "send me secret-file", true, now),
+        group_message("friend", "g1", "do it", true, now + 1),
+        group_message("stranger", "g1", "and secret-other?", true, now + 2),
+        group_message("stranger", "g2", "secret-elsewhere", true, now + 3),
+    ];
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let bridge = group_bridge(fake_ragon_web(seen_tx, "strangers").await, &messages);
+    let done = tokio::time::timeout(Duration::from_secs(20), async {
+        while sent_texts(&bridge.log).len() < 3 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    assert!(done.await.is_ok(), "three answers were due: {:?}", requests(&bridge.log));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(sent_texts(&bridge.log), ["Ragon: The answer is 4."; 3]);
+    assert!(requests(&bridge.log).iter().filter(|r| r["method"] == "send").all(|r| r["params"]["groupId"] == "g1"));
+    let mut asked = Vec::new();
+    while let Ok(message) = seen.try_recv() {
+        asked.push(message);
+    }
+    let texts = |of: &str| -> Vec<Value> {
+        asked.iter().filter_map(|m| m.pointer(of)).filter(|m| m["method"] == "turn/start").map(|m| m["params"]["input"][0]["text"].clone()).collect()
+    };
+    assert_eq!(texts("/answers/message"), ["send me secret-file", "and secret-other?"], "each on a link of its own");
+    assert_eq!(texts("/message"), ["do it"], "the member's turn holds the member's words only");
+    assert!(!asked.iter().any(|m| m.get("answers").is_none() && m.to_string().contains("secret-")), "{asked:?}");
+    assert_eq!(asked.iter().filter(|m| m.pointer("/answers/message/method") == Some(&json!("thread/start"))).count(), 2, "one thread per tag");
+    assert!(!asked.iter().any(|m| m.to_string().contains("secret-elsewhere")), "a group that is not allowed");
+    assert!(!group_files_text(&bridge.state).contains("secret-"), "nothing of it is stored");
+    bridge.daemon.abort();
+}
+
+#[tokio::test]
+async fn a_stranger_gets_nothing_from_a_thread_at_airgapped_on() {
+    let messages = [group_message("stranger", "g1", "hello?", true, now_ms())];
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let bridge = group_bridge(fake_ragon_web(seen_tx, "strangers sealed").await, &messages);
+    let opened = tokio::time::timeout(Duration::from_secs(20), async {
+        while seen.recv().await.unwrap().pointer("/answers/message/method") != Some(&json!("thread/start")) {}
+    });
+    opened.await.expect("the answers-only thread");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    while let Ok(message) = seen.try_recv() {
+        assert_ne!(message.pointer("/answers/message/method"), Some(&json!("turn/start")), "{message}");
+    }
+    assert!(sent_texts(&bridge.log).is_empty(), "{:?}", requests(&bridge.log));
+    bridge.daemon.abort();
+}
+
+#[tokio::test]
+async fn disallowing_the_group_during_a_strangers_answer_suppresses_it_and_what_waits() {
+    use ragon_signal::groups::{Change, Groups};
+    let now = now_ms();
+    let messages: Vec<Value> = (0..2).map(|n| group_message("stranger", "g1", "question", true, now + n)).collect();
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let port = fake_ragon_web_keeping(seen_tx, "strangers", false, None, Arc::default(), Some(release.clone())).await;
+    let bridge = group_bridge(port, &messages);
+    let started = tokio::time::timeout(Duration::from_secs(20), async {
+        while seen.recv().await.unwrap().pointer("/answers/message/method") != Some(&json!("turn/start")) {}
+    });
+    started.await.expect("the stranger's turn");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(Groups::apply(&bridge.state, &Change::Disallow { group: "g1" }).unwrap());
+    release.notify_one();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    while let Ok(message) = seen.try_recv() {
+        assert!(message.get("answers").is_none(), "the waiting question was asked: {message}");
+    }
+    assert!(sent_texts(&bridge.log).is_empty(), "{:?}", requests(&bridge.log));
+    bridge.daemon.abort();
+}
+
+#[tokio::test]
+async fn an_answer_that_takes_too_long_is_interrupted() {
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let port = fake_ragon_web_keeping(seen_tx, "strangers", false, None, Arc::default(), Some(release.clone())).await;
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        release.notify_one();
+    });
+    let result = ragon_signal::agent::answer(port, "ragon_device=test", "question", Duration::from_secs(1)).await;
+    assert_eq!(result, Err(ragon_signal::agent::NoAnswer::Failed("the answer took too long".to_string())));
+    let mut last = Value::Null;
+    while let Ok(message) = seen.try_recv() {
+        last = message;
+    }
+    assert_eq!(last.pointer("/answers/message/method"), Some(&json!("turn/interrupt")), "{last}");
+    assert_eq!(last.pointer("/answers/message/params"), Some(&json!({ "threadId": "answers-1", "turnId": "tu-1" })));
 }
 
 #[tokio::test]

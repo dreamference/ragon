@@ -65,6 +65,7 @@ async function submitPassword(page) {
       await page.locator("#signed-in").waitFor();
       if (action === "pair") {
         await page.selectOption("#pair-kind", env.KIND);
+        if (env.KIND === "signal") await page.fill("#pair-password", env.PASSWORD);
         await page.click("#pair-phone");
         await page.waitForFunction(() => /[A-Z0-9]{4,}\s*$/.test(document.querySelector("#pairing-code").textContent));
         out.shown = (await page.locator("#pairing-code").textContent()).trim();

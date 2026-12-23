@@ -132,7 +132,12 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
-    Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
+    # The throwaway Forgejo: private repositories, then a backup restored elsewhere and compared (#150).
+    Suite(
+        "forge-private",
+        ("tests/test_forge_private.py", "tests/test_forge_backup.py"),
+        sets={"RAGON_FORGE_CONTAINER_TESTS": "1"},
+    ),
     Suite(
         "forge-signin-browser",
         ("tests/test_forge_signin_browser.py",),
@@ -161,6 +166,12 @@ SUITES: tuple[Suite, ...] = (
     Suite(
         "mcp-flat-tools",
         ("tests/test_ragon_mcp_flat_tools.py",),
+        needs=("RAGON_E2E_RAGON",),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
+        "cloud-attempts",
+        ("tests/test_cloud_attempt_picker_tui.py",),
         needs=("RAGON_E2E_RAGON",),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),

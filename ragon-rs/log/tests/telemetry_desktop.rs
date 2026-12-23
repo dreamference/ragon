@@ -14,3 +14,16 @@ fn the_desktops_spans_are_read_whole() {
         assert_eq!(serde_json::from_str::<Value>(&record.to_json()).unwrap(), span);
     }
 }
+
+#[test]
+fn the_desktops_first_word_is_read_whole() {
+    let words: Vec<Value> =
+        serde_json::from_str(include_str!("../../vectors/logging/desktop-first-word.json"))
+            .unwrap();
+    assert_eq!(words.len(), 1);
+    let record = Record::from_json(words[0].to_string().as_bytes()).expect("a valid record");
+    assert_eq!(
+        serde_json::from_str::<Value>(&record.to_json()).unwrap(),
+        words[0]
+    );
+}

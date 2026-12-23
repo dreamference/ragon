@@ -83,7 +83,7 @@ describe("C12a first-run wizard: steps (RQ-33.1)", () => {
     expect(page(at("bridge"))).toContain("Do this later in Messengers.");
   });
 
-  it("role: primary by default, and the secondary choice explains the join code", () => {
+  it("role: primary by default, and a secondary choice is offered", () => {
     const html = page(at("role"));
     expect(html).toContain("data-admin-control=\"first-run.role.primary\"");
     expect(html).toContain("is the primary now");

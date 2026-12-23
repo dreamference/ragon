@@ -151,6 +151,14 @@ pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
     )
     .with_context(|| format!("opening {}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    // `open_rw` sets the version once every table is there: before that, a first run is still
+    // making the database, and there is no index to read yet.
+    if matches!(
+        conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)),
+        Ok(0)
+    ) {
+        return Ok(None);
+    }
     Ok(Some(conn))
 }
 
@@ -711,6 +719,23 @@ mod tests {
             1,
             "search rows follow"
         );
+    }
+
+    #[test]
+    fn a_database_still_being_made_reads_as_no_index_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.db");
+        std::fs::write(&path, "").unwrap();
+        assert!(open_ro(&path).unwrap().is_none());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE documents(id INTEGER)")
+            .unwrap();
+        assert!(open_ro(&path).unwrap().is_none());
+        drop(conn);
+        std::fs::remove_file(&path).unwrap();
+        drop(open_rw(&path).unwrap());
+        let ready = open_ro(&path).unwrap().unwrap();
+        assert_eq!(counts(&ready).unwrap().documents, 0);
     }
 
     #[test]

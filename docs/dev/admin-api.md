@@ -26,7 +26,7 @@ The accounts service enforces its expiry, and `ragon web` (`admin/keys.rs`) enfo
 - Minting (`admin.key.mint`) is a `danger` action: it needs step-up and, over the overlay, the second step.
 - The set holds only actions marked key-eligible below: never a `noKey` action, never one that can
   resolve to danger (a `danger` class, a `when` rule or an `inherit`), so never the pair codes,
-  `node.user.invite`, `node.user.key`, `node.join-code`, `remote.code`, `backup.destination` or `fleet.run`.
+  `node.user.invite`, `node.user.key`, `remote.code`, `backup.destination` or `fleet.run`.
 - A key lives at most 90 days (`expires`, a duration up to `90d`).
 - A call whose resolved risk is danger is refused for a key even for an action in its set; a `risky`
   call is refused over the overlay (a key has no password for step-up); on the LAN and at the node it runs.
@@ -69,7 +69,6 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `peer.job-list` | read | yes | none |
 | `node.enable` | risky | yes | `noWeb`: `bool`; `noForge`: `bool` |
 | `node.disable` | danger | no (danger) | none |
-| `node.join-code` | danger | no (`noKey`) | `ttl`: `duration:1h`; `model`: `pick:model.list?` |
 | `node.add` | change | yes | none |
 | `node.remove` | danger | no (danger) | `name`: `pick:node.list`; `wipe`: `bool` |
 | `node.reboot` | danger | no (danger) | `name`: `pick:node.list`; `force`: `bool` |
@@ -296,6 +295,8 @@ whether the call needs one; a no is open to an unsigned caller.
 | `GET /nodes/{nodeId}/choices/{list}` | `choices` | yes | the values a `pick:` field offers (the list name is in the path) |
 | `GET /nodes/{nodeId}/removed-accounts` | `removedAccounts` | yes | accounts removed and still restorable |
 | `GET /nodes/{nodeId}/fleet-limits` | `fleetLimits` | yes | the per-node limits of the fleet |
+| `GET /nodes/{nodeId}/traces` | `localTraces` | yes | the traces, measurements and errors of the last `days` (1 to 14) on the primary; 404 while telemetry is off |
+| `GET /nodes/{nodeId}/traces/{id}` | `localTrace` | yes | one trace with its missing steps; 404 while telemetry is off |
 | `GET /nodes/{nodeId}/backups` | `listBackups` | yes | the backups a restore can pick from |
 | `GET /nodes/{nodeId}/regular-keys` | `regularKeys` | yes | the model keys of the node, without their secrets |
 | `GET /nodes/{nodeId}/forge/admin-link` | `forgeAdminLink` | yes | a one-time link into the forge admin |

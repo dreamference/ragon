@@ -24,6 +24,8 @@ use anyhow::{Context, bail};
 /// The install prefix `install.sh` uses (`RAGON_MAC_PREFIX` there too).
 pub const DEFAULT_PREFIX: &str = "/usr/local/lib/ragon";
 const ENGINE_PREFIX: &str = "engine-";
+/// Who owns an installed node's files (`install.sh`'s `chown -R root:wheel`).
+const OWNER: &str = "root:wheel";
 
 /// An installed Mac node.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +33,9 @@ pub struct MacNode {
     pub prefix: PathBuf,
     /// The engine version the `engine` link names, e.g. `0.9.10`.
     pub version: String,
+    /// The `user:group` a new engine folder is given: `root:wheel`, which only root can set. A test
+    /// names its own user here.
+    pub owner: String,
 }
 
 impl MacNode {
@@ -70,7 +75,7 @@ pub fn node_at(prefix: &Path) -> Option<MacNode> {
         return None;
     }
     let version = version_of_link(&std::fs::read_link(prefix.join("engine")).ok()?)?;
-    Some(MacNode { prefix: prefix.to_path_buf(), version })
+    Some(MacNode { prefix: prefix.to_path_buf(), version, owner: OWNER.to_string() })
 }
 
 /// The installed Mac node, if this machine has one: `RAGON_MAC_PREFIX` (a test's prefix) or, on
@@ -322,9 +327,9 @@ impl MacHost for CommandHost<'_> {
     }
 }
 
-/// Unpacks a `.tar.gz` into `dest` with the system `tar`, after checking its listing, as root-owned
-/// files (`install.sh`'s `chown -R root:wheel`).
-pub fn extract_engine(tarball: &Path, dest: &Path) -> anyhow::Result<()> {
+/// Unpacks a `.tar.gz` into `dest` with the system `tar`, after checking its listing, and on a Mac
+/// gives the files to `owner` (`user:group`).
+pub fn extract_engine(tarball: &Path, dest: &Path, owner: &str) -> anyhow::Result<()> {
     let listing = std::process::Command::new("tar").arg("-tzf").arg(tarball).output().context("could not run tar")?;
     if !listing.status.success() {
         bail!("{} is not a readable tar.gz", tarball.display());
@@ -338,9 +343,9 @@ pub fn extract_engine(tarball: &Path, dest: &Path) -> anyhow::Result<()> {
         bail!("could not unpack {}", tarball.display());
     }
     if cfg!(target_os = "macos") {
-        let status = std::process::Command::new("/usr/sbin/chown").arg("-R").arg("root:wheel").arg(dest).status().context("could not run chown")?;
+        let status = std::process::Command::new("/usr/sbin/chown").arg("-R").arg(owner).arg(dest).status().context("could not run chown")?;
         if !status.success() {
-            bail!("could not make {} root-owned", dest.display());
+            bail!("could not give {} to {owner}", dest.display());
         }
     }
     Ok(())
@@ -389,7 +394,7 @@ where
         std::fs::write(&tar_path, &tarball).with_context(|| {
             format!("could not write under {}: run `sudo ragon update` (the node's files are root-owned)", node.prefix.display())
         })?;
-        extract_engine(&tar_path, &staged_engine)?;
+        extract_engine(&tar_path, &staged_engine, &node.owner)?;
         std::fs::write(&staged_ragon, ragon)?;
         #[cfg(unix)]
         {
@@ -426,6 +431,14 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    /// Who the tests give a new engine folder to: the user they run as, since giving files to root
+    /// needs root. Run as root (gate row G18), they keep the product's own owner.
+    fn owner_for_tests() -> String {
+        let id = |flag| String::from_utf8(std::process::Command::new("id").arg(flag).output().unwrap().stdout).unwrap().trim().to_string();
+        let user = id("-u");
+        if user == "0" { OWNER.to_string() } else { format!("{user}:{}", id("-g")) }
+    }
+
     /// A node at 0.9.10 with a staged 0.9.11 (`ragon` "new", engine folder holding `ragon-serve`).
     fn node(name: &str) -> (tempfile::TempDir, MacNode) {
         let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
@@ -436,6 +449,7 @@ mod tests {
         std::fs::write(prefix.join("engine-0.9.10/ragon-serve"), "old").unwrap();
         symlink("engine-0.9.10", &prefix.join("engine")).unwrap();
         let node = node_at(&prefix).unwrap();
+        assert_eq!(node.owner, "root:wheel", "an installed node's engine belongs to root");
         stage(&node, "0.9.11");
         (dir, node)
     }
@@ -676,6 +690,7 @@ mod tests {
     }
 
     fn run_update(node: &MacNode, new_ragon: Vec<u8>) -> anyhow::Result<()> {
+        let node = &MacNode { owner: owner_for_tests(), ..node.clone() };
         let work = tempfile::tempdir().unwrap();
         let (bytes, sums) = release(work.path());
         let name = engine_asset("v0.9.11");

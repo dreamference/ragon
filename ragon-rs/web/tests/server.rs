@@ -120,6 +120,7 @@ const PROTECTED: &[(&str, &str)] = &[
     ("GET", "/assets/index.js"),
     ("GET", "/bridge.js"),
     ("GET", "/ws"),
+    ("GET", "/ws/answers"),
     ("GET", "/forge/"),
     ("GET", "/forge"),
     ("POST", "/forge/user/logout"),
@@ -1216,6 +1217,82 @@ async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() 
     assert!(ended.await.is_ok(), "an oversized message ends the link");
     assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
 
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
+/// The Signal bridge's way to the same link (GR-9): its own credential opens `/ws/answers`, held to
+/// the profile although it opens more on `/ws`; nobody else's does, nor any from the internet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridges_device_opens_an_answers_only_socket_on_a_path_of_its_own() {
+    let scratch = scratch("ws-answers-device");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    let open = async |port: u16, path: &str, cookie: String| {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut upgrade = format!("ws://127.0.0.1:{port}{path}").into_client_request_with_origin(port);
+        upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+        match tokio_tungstenite::client_async(upgrade, tcp).await {
+            Ok((websocket, _)) => {
+                let (sink, stream) = websocket.split();
+                Ok(Browser { sink, stream, next: 0 })
+            }
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+            Err(err) => panic!("{err}"),
+        }
+    };
+    let (id, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let device = format!("{}={token}", auth::DEVICE_COOKIE);
+    let send = |id: u32, method: &str, params: Value| json!({ "type": "work/send", "message": { "id": id, "method": method, "params": params } });
+
+    // On its own socket the bridge may list threads; here the same credential may not.
+    let mut own = open(port, "/ws", device.clone()).await.unwrap();
+    assert!(own.call(json!({ "type": "work/start" })).await.get("error").is_none());
+    let turns = send(1, "thread/turns/list", json!({ "threadId": "ask-1" }));
+    let mut answers = open(port, "/ws/answers", device.clone()).await.unwrap();
+    assert!(answers.call(json!({ "type": "work/start" })).await.get("error").is_none());
+    let refused = answers.call(turns).await;
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("answers-only")), "{refused}");
+    let approval = answers.call(json!({ "type": "work/send", "message": { "id": 0, "result": { "decision": "accept" } } })).await;
+    assert!(approval.get("error").is_some(), "{approval}");
+    let started = answers.call(send(2, "thread/start", json!({ "prompt": "ask", "cwd": "/", "sandbox": "danger-full-access" }))).await;
+    assert!(started.get("error").is_none(), "{started}");
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/start", "{frame}");
+    assert_eq!(frame["params"]["sandbox"], "read-only", "{frame}");
+    assert_eq!(frame["params"]["approvalPolicy"], "never", "{frame}");
+    assert!(frame["params"]["cwd"].as_str().is_some_and(|cwd| cwd.rsplit('/').next().unwrap().starts_with("answers-")), "{frame}");
+
+    // A device that is no longer paired loses the open socket's use at once.
+    assert_eq!(auth::revoke_device(&server.config.state_dir, &id).unwrap().len(), 1);
+    let revoked = answers.call(send(3, "thread/start", json!({ "prompt": "ask" }))).await;
+    assert!(revoked.get("error").is_some(), "{revoked}");
+
+    assert_eq!(open(port, "/ws/answers", sign_in(&server).await).await.err(), Some(403), "the owner's own session has /ws");
+    assert_eq!(open(port, "/ws/answers", device).await.err(), Some(401), "a device that is not paired");
+
+    // Never from the internet, whatever the credential.
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let device = format!("{}={token}", auth::DEVICE_COOKIE);
+    let outside = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let outside_port = outside.local_addr().unwrap().port();
+    let from_public = server::router(server.clone()).layer(axum::Extension(ragon_web_server::public::FromPublic));
+    let public = tokio::spawn(async move { axum::serve(outside, from_public).await });
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", outside_port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws/answers").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, device.parse().unwrap());
+    match tokio_tungstenite::client_async(upgrade, tcp).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 404),
+        other => panic!("{other:?}"),
+    }
+    public.abort();
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
 }
@@ -2894,7 +2971,13 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
         let answer = json!({ "id": id, "result": { "turn": { "id": format!("turn-{id}") } } });
         let end = |status: &str| json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": format!("turn-{id}"), "status": status } } });
         match id {
-            5 => { reply.send(answer).unwrap(); reply.send(end("completed")).unwrap(); }
+            5 => {
+                reply.send(answer).unwrap();
+                for delta in ["", "private-words", " more"] {
+                    reply.send(json!({ "method": "item/agentMessage/delta", "params": { "threadId": "thr-1", "turnId": "turn-5", "itemId": "i", "delta": delta } })).unwrap();
+                }
+                reply.send(end("completed")).unwrap();
+            }
             // The end may overtake the answer.
             6 => { reply.send(end("interrupted")).unwrap(); reply.send(answer).unwrap(); }
             7 => reply.send(json!({ "id": id, "error": { "code": -32600, "message": "private-words" } })).unwrap(),
@@ -2908,8 +2991,14 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
     // The page leaves while turn 8 runs.
     page.call(json!({ "type": "work/stop" })).await;
 
-    let spans = stored_spans(&dir, 8).await;
-    assert_eq!(spans.len(), 8, "{spans:?}");
+    let mut spans = stored_spans(&dir, 9).await;
+    assert_eq!(spans.len(), 9, "{spans:?}");
+    // Turn 5 alone answered with words: one event of its root span says how long the first took, from the send.
+    let first_word = spans.remove(spans.iter().position(|s| s.get("severity").is_some()).unwrap());
+    let submit = spans.iter().find(|s| s["operation"] == "web.submit" && s["trace_id"] == parents[0].trace_id()).unwrap();
+    assert_eq!((&first_word["operation"], &first_word["trace_id"], &first_word["span_id"]), (&submit["operation"], &submit["trace_id"], &submit["span_id"]));
+    assert_eq!((first_word["severity"].as_str(), first_word.get("outcome")), (Some("info"), None));
+    assert!((1_500_000_000..=submit["duration_ns"].as_u64().unwrap()).contains(&first_word["duration_ns"].as_u64().unwrap()), "{first_word}");
     let ends = [("ok", "ok", None), ("ok", "cancelled", None), ("error", "error", Some("invalid_request")), ("ok", "disconnected", None)];
     for (parent, (turn_end, submit_end, kind)) in parents.iter().zip(ends) {
         let of = |operation: &str| {
@@ -2940,14 +3029,14 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
     let (frame, reply) = next_frame(&mut app_server).await;
     assert!(!frame["trace"]["traceparent"].as_str().unwrap().contains(&parents[0].trace_id()));
     reply.send(json!({ "id": 5, "error": { "code": 1, "message": "no" } })).unwrap();
-    let spans = stored_spans(&dir, 10).await;
-    assert!(spans[8..].iter().all(|s| s["error_kind"] == "internal" && s["duration_ns"].as_u64().unwrap() < 60_000_000_000), "{spans:?}");
+    let spans = stored_spans(&dir, 11).await;
+    assert!(spans[9..].iter().all(|s| s["error_kind"] == "internal" && s["duration_ns"].as_u64().unwrap() < 60_000_000_000), "{spans:?}");
 
     // The app-server goes away with a turn unanswered.
     other.call(json!({ "type": "work/send", "message": turn_request(6, Value::Null) })).await;
     next_frame(&mut app_server).await.1.send(Value::Null).unwrap();
-    let spans = stored_spans(&dir, 12).await;
-    assert!(spans[10..].iter().all(|s| s["outcome"] == "disconnected"), "{spans:?}");
+    let spans = stored_spans(&dir, 13).await;
+    assert!(spans[11..].iter().all(|s| s["outcome"] == "disconnected"), "{spans:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

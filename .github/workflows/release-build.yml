@@ -365,7 +365,8 @@ jobs:
           mkdir -p desktop/electron/resources
           gunzip -c "dist/ragon-$target.gz" > desktop/electron/resources/ragon
           gunzip -c "dist/codex-code-mode-host-$target.gz" > desktop/electron/resources/codex-code-mode-host
-          chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host
+          gunzip -c "dist/ragon-docs-$target.gz" > "$RUNNER_TEMP/ragon-docs"
+          chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host "$RUNNER_TEMP/ragon-docs"
           # Stage the test companions from this build outside the resources that the app ships.
           mkdir -p "$RUNNER_TEMP/companions"
           gunzip -c "dist/ragon-automations-$target.gz" > "$RUNNER_TEMP/companions/ragon-automations"
@@ -431,10 +432,13 @@ jobs:
           # preload or Work's page.
           npm run test:bundles
       # The account and local-index calls against the ragon this build bundles, not a stand-in script
-      # (fake-tests audit rows 102, 104): a field renamed in `ragon login status --json` fails here.
+      # (fake-tests audit rows 102, 104, 106; tracker #23): a field renamed in `ragon login status --json`
+      # or `ragon docs status|locate --json` fails here.
       - name: Desktop calls against the bundled ragon
         working-directory: desktop/electron
-        run: RAGON_REAL_BIN="$PWD/resources/ragon" npx vitest run src/real-ragon.test.ts
+        run: |
+          test -x "$RUNNER_TEMP/ragon-docs"
+          RAGON_REAL_BIN="$PWD/resources/ragon" RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts src/docs.test.ts
       # First account and sign-out (audit row 104) against the shipped accounts service and model gate, so
       # this job needs this checkout's Python. The test skips without RAGON_REAL_GATE_PYTHON.
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -489,6 +493,7 @@ jobs:
           # The look and theme specs skip without RAGON_LOOK_DIR (they save pictures there): give them one.
           export RAGON_LOOK_DIR="$RUNNER_TEMP/look"
           mkdir -p "$RAGON_LOOK_DIR"
+          export RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs"
           # debug-port.e2e.ts skips without a Chrome: hand it the one Playwright just installed.
           export RAGON_E2E_CHROME="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           # night-shift-real.e2e.ts skips without both, and the guard below refuses that skip.
@@ -1029,6 +1034,17 @@ jobs:
             CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
               ~/.cargo/bin/cargo test --release --manifest-path "$src/$crate/Cargo.toml"
           done
+      # A test written for an open bug is marked `#[ignore = "bug #N"]` (tests/known_bugs.txt). Each is
+      # run here and must still fail: a pass means the bug is fixed and the mark has to go.
+      - name: Known bugs still fail (ragon-rs)
+        env:
+          RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
+        run: |
+          export RAGON_TEST_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          export RAGON_ADMIN_PYTHON="$(command -v python)" RAGON_ADMIN_REPO="$GITHUB_WORKSPACE"
+          PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            python scripts/known_bugs_rust.py --standalone-target-dir "$HOME/.cache/dreamference/ragon-codex/target-standalone"
       - name: Test Night Shift CLI against the Rust automation store
         run: |
           src="$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon"

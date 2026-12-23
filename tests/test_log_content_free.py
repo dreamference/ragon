@@ -30,6 +30,7 @@ from dreamference.config.log_stream_sink import LogStreamSink
 from dreamference.config.log_writer import LogWriter
 from dreamference.config.setup_logging import ragon_log, setup_logging, state_logs_dir
 from dreamference.hardware.support_bundle import SupportBundle
+from dreamference.hardware.support_bundle_error import SupportBundleError
 
 REPO = Path(__file__).resolve().parent.parent
 VECTORS = REPO / "ragon-rs" / "vectors" / "logging"
@@ -298,10 +299,12 @@ def _node(home: Path, on: bool) -> Path:
     return state
 
 
-def _bundle(home: Path) -> bytes:
+def _bundle(home: Path, records=()) -> bytes:
     destination = home / "out" / "bundle.tar.gz"
     destination.parent.mkdir()
-    SupportBundle.build_for_job(destination, expected_node="node-alpha", home=home)
+    SupportBundle.build_for_job(
+        destination, expected_node="node-alpha", home=home, content_records=records
+    )
     return destination.read_bytes()
 
 
@@ -326,6 +329,129 @@ def test_a_support_bundle_holds_no_content(tmp_path):
     assert gate[0].endswith("request failed error=ValueError error_bytes=42")
     assert gate[3].endswith("gate WARN log lines left out reason=content count=3")
     assert "logs/state/app-server.log" in _members(data)
+
+
+RECORDS = ("1798000000000-00000001", "1798000000001-00000002")
+
+
+def _debug_records(home: Path) -> None:
+    """Two records of `ragon content-debug`, in the Ragon home and in one inside the state folder."""
+    lines = [{"ts_ms": 1, "kind": "input", "content": text} for text in SENTINELS.values()]
+    lines.append({"ts_ms": 2, "kind": "answer", "content": "password=hunter2secret"})
+    for root in (home / ".ragon", home / ".local" / "state" / "dreamference" / "night"):
+        store = root / "content-debug"
+        store.mkdir(parents=True)
+        (store / "on").touch()
+        for name in RECORDS:
+            (store / f"{name}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+@pytest.mark.usefixtures("_quiet_probes")
+@pytest.mark.parametrize("on", [True, False])
+def test_a_bundle_has_no_debug_record_unless_the_user_names_it(tmp_path, on):
+    _node(tmp_path, on=on)
+    _debug_records(tmp_path)
+    data = _bundle(tmp_path)
+    names = _members(data)
+    assert not any("debug" in name or "1798" in name or "sqlite" in name for name in names)
+    assert not on or not _leaks(data)
+
+    (tmp_path / "out" / "bundle.tar.gz").unlink()
+    (tmp_path / "out").rmdir()
+    data = _bundle(tmp_path, records=RECORDS[:1])
+    members = _members(data)
+    assert set(members) - set(names) == {f"debug-records/{RECORDS[0]}.jsonl"}
+    assert _leaks(data) == set(WORDS)
+    assert "hunter2secret" not in members[f"debug-records/{RECORDS[0]}.jsonl"]
+
+
+@pytest.mark.usefixtures("_quiet_probes")
+def test_a_long_debug_record_keeps_its_end(tmp_path):
+    _node(tmp_path, on=True)
+    _debug_records(tmp_path)
+    path = tmp_path / ".ragon" / "content-debug" / f"{RECORDS[0]}.jsonl"
+    path.write_text("".join(json.dumps({"n": n, "content": "x" * 1000}) + "\n" for n in range(400)))
+    kept = _members(_bundle(tmp_path, records=RECORDS))[f"debug-records/{RECORDS[0]}.jsonl"]
+    numbers = [json.loads(line)["n"] for line in kept.splitlines()]
+    assert len(kept) <= 256 * 1024
+    assert numbers == list(range(400 - len(numbers), 400)) and len(numbers) > 200
+
+
+@pytest.mark.usefixtures("_quiet_probes")
+@pytest.mark.parametrize(
+    "name",
+    [
+        "on",
+        "../../elsewhere",
+        "HOME/elsewhere",
+        "1798000000000-00000009",
+        "",
+        "1798000000002-00000003",
+    ],
+)
+def test_a_record_that_is_none_writes_no_bundle(tmp_path, name):
+    _node(tmp_path, on=True)
+    _debug_records(tmp_path)
+    secret = tmp_path / "elsewhere.jsonl"
+    secret.write_text("the marigold plan\n")
+    (tmp_path / ".ragon" / "content-debug" / "1798000000002-00000003.jsonl").symlink_to(secret)
+    with pytest.raises(SupportBundleError):
+        _bundle(tmp_path, records=(RECORDS[0], name.replace("HOME", str(tmp_path))))
+    assert not list((tmp_path / "out").iterdir())
+
+
+@pytest.mark.usefixtures("_quiet_probes")
+def test_ragon_admin_diag_adds_only_the_records_named_to_it(tmp_path, monkeypatch, capsys):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    _node(tmp_path, on=True)
+    _debug_records(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    diag = tmp_path / ".local" / "state" / "dreamference" / "diag"
+
+    def run(*arguments):
+        monkeypatch.setattr(sys, "argv", ["ragon-admin", "diag", *arguments])
+        with pytest.raises(SystemExit) as end:
+            DreamferenceCLIController.run_cli()
+        return end.value.code, capsys.readouterr().out
+
+    code, said = run()
+    (plain,) = diag.iterdir()
+    assert code == 0 and "Nothing was sent" in said and "the text of the records" not in said
+    assert not _leaks(plain.read_bytes())
+    assert plain.stat().st_mode & 0o777 == 0o600
+
+    out = tmp_path / "mine.tar.gz"
+    code, said = run("--out", str(out), "--content-record", RECORDS[1])
+    assert code == 0 and "the text of the records" in said
+    assert f"debug-records/{RECORDS[1]}.jsonl" in _members(out.read_bytes())
+    # An earlier file is not replaced, and a wrong name writes nothing.
+    before = out.read_bytes()
+    assert run("--out", str(out))[0] == 1 and out.read_bytes() == before
+    other = tmp_path / "other.tar.gz"
+    assert run("--out", str(other), "--content-record", "1")[0] == 1 and not other.exists()
+
+
+def test_the_log_page_shows_no_text_of_an_old_codex_store(tmp_path, monkeypatch):
+    """An upgraded node keeps the rows an older version wrote; the page names servers and states."""
+    from dreamference.admin.local_reads import AdminLocalReads
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    everything = " ".join(SENTINELS.values())
+    with sqlite3.connect(tmp_path / "logs_2.sqlite") as db:
+        db.execute("CREATE TABLE logs (feedback_log_body TEXT)")
+        for body in (
+            f'Submission sub=Turn {{ text: "{everything}" }}',
+            f"serve{{server_name=files cwd={everything}}}: Service initialized as client {everything}",
+            "serve{server_name=notes}: MCP server startup failed error=[23 bytes]",
+        ):
+            db.execute("INSERT INTO logs VALUES (?)", (body,))
+    db.close()
+    lines = [row["text"] for row in AdminLocalReads._read_mcp_log_lines(50, [])]
+    assert lines[0] == "files: Service initialized as client"
+    assert len(lines) == 2 and lines[1].startswith("notes: ")
+    assert not _leaks("\n".join(lines).encode())
 
 
 @pytest.mark.usefixtures("_quiet_probes")

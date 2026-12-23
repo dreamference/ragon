@@ -1,0 +1,61 @@
+diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
+--- a/codex-rs/cloud-tasks/src/lib.rs
++++ b/codex-rs/cloud-tasks/src/lib.rs
+@@ -322,15 +322,14 @@ async fn collect_attempt_diffs(
+     let text =
+         codex_cloud_tasks_client::CloudBackend::get_task_text(backend, task_id.clone()).await?;
+     let mut attempts = Vec::new();
+-    if let Some(diff) =
+-        codex_cloud_tasks_client::CloudBackend::get_task_diff(backend, task_id.clone()).await?
+-    {
+-        attempts.push(AttemptDiffData {
+-            placement: text.attempt_placement,
+-            created_at: None,
+-            diff,
+-        });
+-    }
++    // An attempt without a patch keeps its place, so `--attempt N` always means the Nth attempt.
++    attempts.push(AttemptDiffData {
++        placement: text.attempt_placement,
++        created_at: None,
++        diff: codex_cloud_tasks_client::CloudBackend::get_task_diff(backend, task_id.clone())
++            .await?
++            .unwrap_or_default(),
++    });
+     if let Some(turn_id) = text.turn_id {
+         let siblings = codex_cloud_tasks_client::CloudBackend::list_sibling_attempts(
+             backend,
+@@ -339,17 +338,15 @@ async fn collect_attempt_diffs(
+         )
+         .await?;
+         for sibling in siblings {
+-            if let Some(diff) = sibling.diff {
+-                attempts.push(AttemptDiffData {
+-                    placement: sibling.attempt_placement,
+-                    created_at: sibling.created_at,
+-                    diff,
+-                });
+-            }
++            attempts.push(AttemptDiffData {
++                placement: sibling.attempt_placement,
++                created_at: sibling.created_at,
++                diff: sibling.diff.unwrap_or_default(),
++            });
+         }
+     }
+     attempts.sort_by(cmp_attempt);
+-    if attempts.is_empty() {
++    if attempts.iter().all(|attempt| attempt.diff.is_empty()) {
+         anyhow::bail!(
+             "No diff available for task {}; it may still be running.",
+             task_id.0
+@@ -375,6 +372,9 @@ fn select_attempt(
+             attempts.len()
+         );
+     }
++    if attempts[idx].diff.is_empty() {
++        anyhow::bail!("Attempt {desired} has no diff; it may still be running.");
++    }
+     Ok(&attempts[idx])
+ }
+ 
