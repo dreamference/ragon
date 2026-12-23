@@ -298,3 +298,4 @@ def test_a_pinned_node_with_a_stray_store_is_not_its_own_primary(monkeypatch):
     NodeSettings.set_pinned_primary("6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f")
     info = ModelGate.node_info()
     assert info["primary_id"] is None and info["issuer"] is None
+    assert info["follows"] == "6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f"

@@ -831,8 +831,9 @@ class ModelGate:
 
         Returns:
             dict[str, Any]: `node_id`, `name`, `primary_id`, `primary_name` and `issuer`, and
+            `follows` (the id of the primary a node of a cluster is paired with, else None),
             `secondary` (a primary is pinned), which the gate's credential check reads, and
-            `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of them.
+            `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of the last three.
         """
         from dreamference import __version__
         from dreamference.accounts.accounts_service import AccountsService
@@ -852,6 +853,7 @@ class ModelGate:
             "primary_name": name if primary else None,
             "issuer": AccountsService.issuer(name) if primary else None,
             "accounts": NodeSettings.accounts_enabled(),
+            "follows": NodeSettings.pinned_primary(),
             "secondary": NodeSettings.pinned_primary() is not None,
             **({"claude_api": True} if NodeSettings.claude_api() else {}),
             **({"openai_api_gaps": True} if NodeSettings.openai_api_gaps() else {}),

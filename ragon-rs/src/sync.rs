@@ -26,7 +26,7 @@ fn node_host(resolution: Resolution) -> Result<String, String> {
         Resolution::LastAddress { node, .. } | Resolution::Overlay { node } => Ok(ragon_node_locator::url_host(&node.address)),
         Resolution::Choose { .. } | Resolution::Least { .. } => Err("several nodes answer on this network: choose one with `ragon node use <name>`".to_string()),
         Resolution::NoneFound => Err(node::none_found_message()),
-        Resolution::Refused(message) => Err(message),
+        Resolution::NoPrimary(message) | Resolution::Refused(message) => Err(message),
     }
 }
 
@@ -51,7 +51,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
         codex_home,
         home,
         ragon,
-        is_node: node::inputs().is_node,
+        is_node: node::inputs().serves_itself(),
         resolve_node: Arc::new(resolve_node),
     };
     ragon_sync::run_cli(args, environment).await

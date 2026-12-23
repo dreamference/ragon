@@ -3259,11 +3259,19 @@ def _function_body(source: str, signature: str) -> str:
 def test_a_session_over_the_overlay_is_never_plain_http_to_a_pinned_node() -> None:
     """A relaying peer passes no proof, so the session never goes around the proof and the binding.
 
-    A node at its overlay name goes through ``overlay_session`` (proof, then TLS under the pin);
-    any other goes through ``secured`` like a LAN node. Neither uses the model URL as it is.
+    A node at its overlay name goes through ``overlay_primary_session`` (proof, then TLS under the
+    pin, for the node and for the primary it follows); any other goes through ``secured`` like a
+    LAN node. Neither uses the model URL as it is.
     """
-    body = _function_body(_NODE_RS.read_text(encoding="utf-8"), "pub async fn resolve_host(")
-    assert "overlay_session(&crate::auth::system_resolver" in body
+    source = _NODE_RS.read_text(encoding="utf-8")
+    assert "resolve_host_with(&inputs()" in _function_body(source, "pub async fn resolve_host(")
+    body = _function_body(source, "async fn resolve_host_with<B: Browser>(")
+    assert "overlay_primary_session(&crate::auth::system_resolver" in body
+    session = _function_body(source, "pub async fn overlay_primary_session(")
+    assert session.count("overlay_proven(resolver, home, ") == 2 and "model_url()" not in session
+    assert "crate::auth::prove_overlay(resolver" in _function_body(
+        source, "async fn overlay_proven("
+    )
     assert "secured(node.model_url(), &node).await?" in body
     assert "let host = node.model_url()" not in body
 
