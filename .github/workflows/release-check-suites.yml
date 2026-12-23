@@ -1,4 +1,5 @@
 # The env-gated conformance suites, switched on, on a real node: remote sessions (RAGON_CONFORM_RAGON),
+# remote reachability (RAGON_REMOTE_REACHABILITY_BIN_DIR),
 # the four sidecars and `ragon web` (RAGON_SIDECAR_LIVE), Keycloak and the private forge (their
 # container switches), the desktop parity run (RAGON_T9_BINARY) and the Windows installer's
 # makensis build (RAGON_TEST_MAKENSIS). Plain pytest passes when every real-program test is skipped;
@@ -104,6 +105,24 @@ jobs:
       # not on the node.
       - name: Terminal emulator for the node-slash suite
         run: python3 -m pip install --quiet --target "$RUNNER_TEMP/terminal-deps" pexpect==4.9.0 pyte==0.8.2
+      - name: Extract pinned NetBird executables for the reachability suite
+        shell: bash
+        env:
+          NETBIRD_CLIENT_IMAGE: netbirdio/netbird:0.80.0@sha256:4976692ea44bb93871743d0b742b4a8f97f6425bfc458ca2d78e28fdb8bdf4ad
+          NETBIRD_SERVER_IMAGE: netbirdio/netbird-server:0.80.0@sha256:05b3d8d6d056e5062a2965d4d6e5d6d83f09f2bf9133947a8e5972e0e0e7a261
+        run: |
+          set -euo pipefail
+          bin_dir="$(mktemp -d "$RUNNER_TEMP/netbird-bin.XXXXXXXX")"
+          copy_binary() (
+            container="$(docker create "$1")"
+            trap 'docker rm "$container" >/dev/null' EXIT
+            docker cp "$container:$2" "$bin_dir/"
+          )
+          copy_binary "$NETBIRD_CLIENT_IMAGE" /usr/local/bin/netbird
+          copy_binary "$NETBIRD_SERVER_IMAGE" /go/bin/netbird-server
+          test -x "$bin_dir/netbird"
+          test -x "$bin_dir/netbird-server"
+          echo "RAGON_REMOTE_REACHABILITY_BIN_DIR=$bin_dir" >> "$GITHUB_ENV"
       - name: Env-gated suites, switched on
         env:
           PYTHONPATH: ${{ runner.temp }}/terminal-deps
