@@ -1537,13 +1537,41 @@ fn a_primary_reached_over_https_gets_no_plain_http_after_its_ca_is_lost() {
         assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{}", pin.display());
         assert!(seen.lock().unwrap().is_empty(), "{}", pin.display());
 
-        // A record that cannot be read must not read as "never used HTTPS".
-        let record = h.env.codex_home.join("web/primary-https");
-        std::fs::remove_file(&record).unwrap();
-        std::fs::create_dir(&record).unwrap();
+        // A damaged record must not read as "never used HTTPS": emptied, then not readable at all.
+        let records = h.env.codex_home.join("web/https-primaries");
+        let files: Vec<_> = std::fs::read_dir(&records).unwrap().map(|file| file.unwrap().path()).collect();
+        assert_eq!(files.len(), 1);
+        std::fs::write(&files[0], "").unwrap();
+        assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{}", pin.display());
+        std::fs::remove_dir_all(&records).unwrap();
+        std::fs::write(&records, "").unwrap();
         assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{}", pin.display());
         assert!(seen.lock().unwrap().is_empty(), "{}", pin.display());
     }
+}
+
+#[test]
+fn the_older_list_of_https_primaries_still_counts_and_a_damaged_one_too() {
+    let h = Harness::new();
+    let list = h.env.codex_home.join("web/primary-https");
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let seen = plain_primary(listener);
+    let mut cli = fixture_cli(&h);
+    cli.args(["list", "--json"])
+        .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
+        .env("RAGON_AUTOMATIONS_API_URL", format!("http://{addr}"));
+    let cut = &addr[..addr.len() - 1];
+    for damaged in [format!("{addr}\n"), addr.clone(), format!("{addr}192.0.2.7:1\n"), cut.into(), String::new()] {
+        std::fs::write(&list, &damaged).unwrap();
+        assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{damaged:?}");
+        assert!(seen.lock().unwrap().is_empty(), "{damaged:?}");
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), damaged, "the list is never written");
+    }
+    // A whole list without this primary leaves its plain HTTP alone.
+    std::fs::write(&list, "192.0.2.7:1\n").unwrap();
+    assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "plain-job");
 }
 
 #[test]

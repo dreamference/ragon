@@ -10,7 +10,7 @@
 //! HTTPS trusts only pinned CAs: `<codex_home>/web/primary-ca.pem`, else the CAs pinned when this
 //! computer joined a node (`<codex_home>/nodes/<id>/{ca,web-ca}.pem`). A configured
 //! `http://` LAN primary is moved to HTTPS on the same port when `primary-ca.pem` is there, or
-//! when its certificate verifies against a join pin; `web/primary-https` then remembers it, so it
+//! when its certificate verifies against a join pin; a file in `web/https-primaries` then remembers it, so it
 //! is never spoken to in plaintext again. A LAN primary this computer holds no matching CA for
 //! keeps the plain HTTP it was set up with, and a warning says so.
 
@@ -67,8 +67,10 @@ impl Credential {
 
 type Tls = (Arc<rustls::ClientConfig>, ServerName<'static>);
 
-/// Primaries configured with plain HTTP that were reached over HTTPS, one per line.
-const HTTPS_RECORD: &str = "web/primary-https";
+/// One file for each primary that is configured with plain HTTP and was reached over HTTPS.
+const HTTPS_PRIMARIES: &str = "web/https-primaries";
+/// Where they were kept before, one in a line. Still read, never written.
+const HTTPS_LIST: &str = "web/primary-https";
 
 pub struct ApiClient {
     tls: Option<Tls>,
@@ -369,7 +371,7 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
         }
         return Ok(Some((tls_config(&joined)?, name)));
     }
-    let upgraded = https_record(codex_home)?.lines().any(|line| line == endpoint.authority);
+    let upgraded = https_remembered(codex_home, &endpoint.authority);
     if !joined.is_empty() {
         let config = tls_config(&joined)?;
         if answers_tls(&config, &name, addr) {
@@ -378,7 +380,7 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
         }
     }
     if upgraded {
-        return Err("this primary was reached over HTTPS before and does not verify now; refusing plain HTTP".into());
+        return Err("this primary was reached over HTTPS before, or the record of that in web/https-primaries cannot be read, and it does not verify now; refusing plain HTTP".into());
     }
     eprintln!(
         "warning: the connection to the primary is not encrypted; put its CA in web/primary-ca.pem to use HTTPS"
@@ -386,36 +388,39 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
     Ok(None)
 }
 
-/// The remembered primaries. A record that cannot be read is an error, never an empty one.
-fn https_record(codex_home: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(codex_home.join(HTTPS_RECORD)) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("could not read whether the primary uses HTTPS: {err}"))
-        }
-        record => Ok(record.unwrap_or_default()),
-    }
+/// The file of one primary. An address has characters that a Windows file name cannot have.
+fn https_file(codex_home: &Path, authority: &str) -> std::path::PathBuf {
+    let digest = Sha256::digest(authority.as_bytes());
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    codex_home.join(HTTPS_PRIMARIES).join(name)
+}
+
+/// Whether `authority` was reached over verified HTTPS before. What cannot be read or is damaged counts as
+/// a yes: a wrong yes refuses plain HTTP, a wrong no sends the cookie over it.
+fn https_remembered(codex_home: &Path, authority: &str) -> bool {
+    let absent = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    // Windows says "not found" of the file as well when the folder is not a folder.
+    let folder = match std::fs::symlink_metadata(codex_home.join(HTTPS_PRIMARIES)) {
+        Ok(found) => found.is_dir(),
+        Err(err) => absent(&err),
+    };
+    let listed = match std::fs::read_to_string(codex_home.join(HTTPS_LIST)) {
+        // Every line was written with its end, and a list cut off there got the next address in the same line.
+        Ok(list) => !list.ends_with('\n') || list.contains(authority),
+        Err(err) => !absent(&err),
+    };
+    !folder || listed || !std::fs::symlink_metadata(https_file(codex_home, authority)).is_err_and(|err| absent(&err))
 }
 
 /// Write down that `authority` was reached over verified HTTPS, so that it is never sent plain HTTP again.
-/// One writer at a time: two that read the same list would each drop the other's primary.
+/// Commands that run at the same time write files of their own and need no lock.
 fn remember_https(codex_home: &Path, authority: &str) -> Result<(), String> {
-    let known = |record: &str| record.lines().any(|line| line == authority);
-    if known(&https_record(codex_home)?) {
+    let file = https_file(codex_home, authority);
+    if file.is_file() {
         return Ok(());
     }
-    let failed = |err: std::io::Error| format!("could not remember that the primary uses HTTPS: {err}");
-    create_private_dir(&codex_home.join("web")).map_err(failed)?;
-    let lock = std::fs::File::options()
-        .create(true)
-        .append(true)
-        .open(codex_home.join(format!("{HTTPS_RECORD}.lock")))
-        .map_err(failed)?;
-    lock.lock().map_err(failed)?;
-    let remembered = https_record(codex_home)?;
-    if known(&remembered) {
-        return Ok(());
-    }
-    write_private_file(&codex_home.join(HTTPS_RECORD), format!("{remembered}{authority}\n").as_bytes()).map_err(failed)
+    write_private_file(&file, format!("{authority}\n").as_bytes())
+        .map_err(|err| format!("could not remember that the primary uses HTTPS: {err}"))
 }
 
 /// Whether `addr` completes a TLS handshake that verifies; nothing but the handshake is sent.
