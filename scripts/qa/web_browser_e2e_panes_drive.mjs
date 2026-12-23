@@ -170,15 +170,16 @@ async function run() {
   const rowMenu = keyRow.locator("details.admin-row-menu");
   await rowMenu.locator("summary").click();
   await rowMenu.locator("button.danger-button").click();
-  await Promise.all([
+  const revoke = needPassword => Promise.all([
     page.waitForResponse(
-      r =>
-        r.request().method() === "POST" &&
-        (r.url().includes("/admin-keys:revoke") || r.url().endsWith("/api/admin/run")),
+      r => r.request().method() === "POST" && r.url().endsWith("/admin-keys:revoke"),
       { timeout: T },
     ),
-    confirmDialog(false),
+    confirmDialog(needPassword),
   ]);
+  let [revoked] = await revoke(false);
+  if (revoked.status() === 428) [revoked] = await revoke(true);
+  if (!revoked.ok()) throw new Error(`The Keys pane could not revoke the key (HTTP ${revoked.status()}).`);
   await page.locator('.admin-keys > p[role="status"]').waitFor({ state: "visible", timeout: T });
 
   const stillListed = await page.evaluate(() =>
