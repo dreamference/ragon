@@ -1,0 +1,50 @@
+diff --git a/codex-rs/hooks/src/engine/command_runner.rs b/codex-rs/hooks/src/engine/command_runner.rs
+--- a/codex-rs/hooks/src/engine/command_runner.rs
++++ b/codex-rs/hooks/src/engine/command_runner.rs
+@@ -385,9 +385,8 @@
+ }
+ 
+-fn build_command(
++fn shell_command(
+     shell: &CommandShell,
+     command_line: &str,
+     environment: &[(OsString, OsString)],
+-    env: &HashMap<String, String>,
+ ) -> Command {
+     let mut command = if shell.program.is_empty() {
+@@ -412,4 +411,23 @@
+     #[cfg(not(windows))]
+     command.arg(command_line);
++    command
++}
++
++fn build_command(
++    shell: &CommandShell,
++    command_line: &str,
++    environment: &[(OsString, OsString)],
++    env: &HashMap<String, String>,
++) -> Command {
++    // Ragon: the launcher's own hooks start without a shell.
++    let direct = crate::RAGON_DIRECT.get().and_then(|find| find(command_line));
++    let mut command = match direct {
++        Some((program, args)) => {
++            let mut command = Command::new(program);
++            command.args(args);
++            command
++        }
++        None => shell_command(shell, command_line, environment),
++    };
+ 
+     #[cfg(unix)]
+diff --git a/codex-rs/hooks/src/lib.rs b/codex-rs/hooks/src/lib.rs
+--- a/codex-rs/hooks/src/lib.rs
++++ b/codex-rs/hooks/src/lib.rs
+@@ -20,4 +20,8 @@
+ pub use engine::dispatcher::hook_handler_type_label;
+ pub use events::common::SubagentHookContext;
++type RagonDirect = fn(&str) -> Option<(String, Vec<String>)>;
++/// Ragon: program and arguments of a line that is the launcher's own hook, or None.
++pub static RAGON_DIRECT: std::sync::OnceLock<RagonDirect> = std::sync::OnceLock::new();
++
+ /// Hook event names as they appear in hooks JSON and config files.
+ pub const HOOK_EVENT_NAMES: [&str; 12] = [

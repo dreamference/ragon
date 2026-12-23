@@ -37,7 +37,7 @@ const KEY_NAME_MAX: usize = 64;
 const TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
 
 /// Variables that would send the session elsewhere, or hand the node a credential that is not its
-/// own. They are taken out of the session's environment.
+/// own. Remove them from the child process and clear them in both settings files.
 const REMOVED: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_CUSTOM_HEADERS",
@@ -108,8 +108,13 @@ pub async fn run_cli(args: &[String]) -> i32 {
 }
 
 async fn run(args: &[String]) -> anyhow::Result<i32> {
-    let home = codex_utils_home_dir::find_codex_home().context("could not resolve CODEX_HOME")?.as_path().to_path_buf();
     let asked = request(args);
+    if asked == Request::Session
+        && args.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--settings" || arg.starts_with("--settings="))
+    {
+        bail!("remove the session's --settings option so Ragon can apply the node's settings");
+    }
+    let home = codex_utils_home_dir::find_codex_home().context("could not resolve CODEX_HOME")?.as_path().to_path_buf();
     // Before the node is asked: without the client there is nothing to start.
     let program = match asked {
         Request::Session => match installed_or_offered(&home)? {
@@ -259,7 +264,10 @@ fn save_settings(file: &Path, env: &[(&str, String)]) -> anyhow::Result<()> {
 }
 
 fn block(env: &[(&str, String)]) -> Map<String, Value> {
-    env.iter().map(|(name, value)| ((*name).to_string(), Value::String(value.clone()))).collect()
+    env.iter()
+        .map(|(name, value)| ((*name).to_string(), Value::String(value.clone())))
+        .chain(REMOVED.iter().map(|name| (name.to_string(), Value::String(String::new()))))
+        .collect()
 }
 
 /// Replaces FILE by one only this user can read; the old one stays until the new one is whole.
@@ -279,14 +287,9 @@ fn write_secret(file: &Path, text: &str) -> anyhow::Result<()> {
 
 // -- the session -----------------------------------------------------------------------------------
 
-/// The arguments of the session: the user's, unchanged, after Ragon's settings file. A `--settings`
-/// of the user's own takes its place; the environment still carries everything but the fetch check.
+/// Ragon supplies the settings file first, then passes through the session arguments.
 fn session_args(args: &[String], file: &Path) -> Vec<OsString> {
-    let own = args.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--settings" || arg.starts_with("--settings="));
-    let mut all = Vec::new();
-    if !own {
-        all.extend([OsString::from("--settings"), file.as_os_str().to_os_string()]);
-    }
+    let mut all = vec![OsString::from("--settings"), file.as_os_str().to_os_string()];
     all.extend(args.iter().map(OsString::from));
     all
 }
@@ -366,16 +369,26 @@ fn write_user_settings(
         Some(Some(Value::Object(old))) => old.clone(),
         _ => bail!("{} has no `env` block of names and values; nothing was changed", file.display()),
     };
-    let changed: Vec<_> = env.iter().filter(|(name, value)| old.get(*name).and_then(Value::as_str) != Some(value.as_str())).collect();
+    let managed = block(env);
+    let changed: Vec<_> = managed.iter().filter(|(name, value)| old.get(*name) != Some(*value)).collect();
     if changed.is_empty() {
         writeln!(out, "{} already points Claude Code at this node.", file.display())?;
         return Ok(0);
     }
     writeln!(out, "This changes the `env` block of {}, and nothing else:", file.display())?;
     for (name, value) in changed {
-        let shown = |value: &str| if *name == TOKEN { "(a key)".to_string() } else { value.to_string() };
-        match old.get(*name).map(|old| old.as_str().map_or_else(|| old.to_string(), str::to_string)) {
-            Some(old) => writeln!(out, "  {name}: {} -> {}", shown(&old), shown(value))?,
+        let cleared = REMOVED.contains(&name.as_str());
+        let shown = |value: &Value| {
+            if name == TOKEN {
+                "(a key)".to_string()
+            } else if cleared {
+                if value.as_str() == Some("") { "(cleared)" } else { "(set)" }.to_string()
+            } else {
+                value.as_str().map_or_else(|| value.to_string(), str::to_string)
+            }
+        };
+        match old.get(name) {
+            Some(old) => writeln!(out, "  {name}: {} -> {}", shown(old), shown(value))?,
             None => writeln!(out, "  {name}: {}", shown(value))?,
         }
     }
@@ -388,7 +401,7 @@ fn write_user_settings(
         return Ok(1);
     }
     let mut merged = old;
-    merged.extend(block(env));
+    merged.extend(managed);
     doc["env"] = Value::Object(merged);
     write_secret(&file, &format!("{}\n", serde_json::to_string_pretty(&doc)?))?;
     writeln!(out, "Written.")?;
@@ -541,12 +554,10 @@ mod tests {
     }
 
     #[test]
-    fn the_users_arguments_follow_unchanged_and_their_own_settings_file_wins() {
+    fn the_users_arguments_follow_the_node_settings_unchanged() {
         let file = Path::new("/r/primary.json");
         let line = |all: &[&str]| session_args(&words(all), file).into_iter().map(|arg| arg.into_string().unwrap()).collect::<Vec<_>>();
         assert_eq!(line(&["-p", "fix it", "--verbose"]), ["--settings", "/r/primary.json", "-p", "fix it", "--verbose"]);
-        assert_eq!(line(&["--settings", "mine.json", "-p", "x"]), ["--settings", "mine.json", "-p", "x"]);
-        assert_eq!(line(&["--settings=mine.json"]), ["--settings=mine.json"]);
         assert_eq!(line(&["-p", "--", "--settings"]), ["--settings", "/r/primary.json", "-p", "--", "--settings"]);
     }
 
@@ -612,6 +623,41 @@ mod tests {
         let mut out = Vec::new();
         let code = write_user_settings(file, &env(), terminal, &mut Cursor::new(answer), &mut out);
         (code, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn session_settings_clear_every_alternate_provider_variable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        save_settings(&file, &env()).unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for name in REMOVED {
+            assert_eq!(doc["env"][*name], "", "{name}");
+        }
+    }
+
+    #[test]
+    fn user_settings_preview_and_clear_provider_variables_without_disclosing_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let before = json!({"env": Map::from_iter(REMOVED.iter().map(|name| (name.to_string(), json!("fixture-value"))))});
+        std::fs::write(&file, before.to_string()).unwrap();
+
+        let (code, said) = settle(&file, true, "n\n");
+        assert_eq!(code.unwrap(), 1);
+        assert!(!said.contains("fixture-value"));
+        for name in REMOVED {
+            assert!(said.contains(&format!("{name}: (set) -> (cleared)")), "{name}");
+        }
+        let unchanged: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(unchanged, before);
+
+        assert_eq!(settle(&file, true, "y\n").0.unwrap(), 0);
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for name in REMOVED {
+            assert_eq!(doc["env"][*name], "", "{name}");
+        }
+        assert!(settle(&file, true, "").1.contains("already points"));
     }
 
     #[test]

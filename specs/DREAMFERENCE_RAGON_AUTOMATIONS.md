@@ -301,7 +301,7 @@ A copied upstream folder without a sidecar runs with the defaults on the machine
    - A non-Git project always runs locally (upstream's rule).
    - A project missing from disk: the run is skipped with the reason "project not found".
 3. **Process limits.**
-   - Linux: the runner starts in `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 -p CPUQuota=400% -p TasksMax=4096 -p RuntimeMaxSec=<max_minutes>`, Night Shift's values (`night_shift_task_run.py:919-923`) plus node jobs' task limit (`node_job.py:65, 405-413`).
+   - Linux: the runner starts in `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 -p CPUQuota=400% -p TasksMax=4096 -p RuntimeMaxSec=<max_minutes + 30 min of waiting + 2 min>`, Night Shift's values (`night_shift_task_run.py:919-923`) plus node jobs' task limit (`node_job.py:65, 405-413`).
    - Mac and Windows: the node specs' job limits once built.
 4. **The protocol** (stdio to `ragon app-server`):
    - `initialize`.
@@ -322,7 +322,7 @@ A copied upstream folder without a sidecar runs with the defaults on the machine
    - No writable root is added, not even for `memory.md` (Q14).
    - Rules (the `rules/` allow-list) apply as upstream says: they are the way to let a named command out.
    - The run record stores the resolved sandbox and approval policy, so the inbox shows what the run had.
-6. **Environment.** `CODEX_HOME` is exported (row 43), as are `DREAMFERENCE_VLLM_HOST` (AGENTS.md: unattended callers set it) and `RAGON_AUTOMATION_ID`.
+6. **Environment.** `CODEX_HOME` is exported (row 43), as are `DREAMFERENCE_VLLM_HOST` (AGENTS.md: unattended callers set it; on a client with nothing configured, the address of its session's primary or the one it remembers), `RAGON_AUTOMATION_ID` and `DREAMFERENCE_RAGON_CLASS=background` (at a primary with nodes people's requests go first).
 7. **The record.** The run record gets the final message, the thread id, the diff stat of the worktree, the state (`done`, `failed`, `timed_out`, `skipped`) and `findings`. Nothing is committed, pushed or merged (Night Shift's rule, NIGHT_SHIFT:229). Changes stay in the worktree until the user applies them.
 8. **Findings.** A run has findings if its worktree or project has changes, or if its final message is not empty after trimming and does not end with the line `NO_FINDINGS`. `automation_info` tells the model this convention ("if there is nothing to report, end with NO_FINDINGS"). Upstream's rule is unverified (row 11); this one is stated and tested.
 
@@ -431,7 +431,7 @@ The last row keeps Night Shift's rule that a day the month lacks is its last day
 |---|---|---|
 | Active automations per machine | 50 standalone + 20 heartbeats | `[automations] max_active` |
 | Runs at once per machine | 1 `cron` or `heartbeat` run (GB10 node), plus the `night` kind's own slot | `[automations] max_parallel` (1-2) |
-| Run time | 30 min | sidecar `max_minutes`, 1-90 (Night Shift's `task_timeout`) |
+| Run time | 30 min | sidecar `max_minutes`, 1-90 (Night Shift's `task_timeout`). The time a run waits for the model, up to 30 min in all, does not count: at a primary with nodes its calls may wait that long for a seat (DREAMFERENCE_FRONTDOOR.md OP10) |
 | Memory, CPU, tasks | `MemoryMax=8G`, `MemorySwapMax=0`, `CPUQuota=400%`, `TasksMax=4096` | `[automations] task_memory` |
 | Heartbeat interval | at least 5 min (Q5) | `[automations] heartbeat_floor_minutes` |
 | Projects per automation | 10 | — |
@@ -548,7 +548,7 @@ These run on the node, with a real app-server and a tiny model or a scripted one
 - with the Q14 default, the run's sandbox has no extra writable root and a `memory.md` write under `read-only` fails and is recorded;
 - `CODEX_HOME` and `DREAMFERENCE_VLLM_HOST` are set in the run's shell;
 - the memory cap stops a run that allocates 9 GiB;
-- `RuntimeMaxSec` stops a run at `max_minutes`;
+- a run that waits for a seat longer than `max_minutes` is not ended; one that works longer is; `RuntimeMaxSec` stops what the runner did not;
 - at `/airgapped on`, no notification leaves and the egress audit shows nothing.
 
 ## 7. Not in v1

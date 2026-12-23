@@ -33,12 +33,17 @@ from typing import Any, Final
 NODES_FILE: Final[str] = "frontdoor-nodes.json"
 PACKAGE_DIR: Final[str] = "frontdoor"
 FRONT_DOOR: Final[str] = "dreamference.node.group_endpoint.front_door"
+GET: Final[str] = "GET"
 POST: Final[str] = "POST"
 # `PATHS` of `forward_request.py`, which is loaded only when requests are placed.
 MODEL_PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", "/v1/completions")
 # `STATE_CLOSED` of `model_gate_service.py`, and what its `respond_backend` answers.
 CLOSED: Final[str] = "closed"
 BACKEND_PATHS: Final[str] = "/backend-api/"
+OK: Final[int] = 200
+NOT_FOUND: Final[int] = 404
+# Where a client asks for the place of its waiting request (R28).
+QUEUE_PATH: Final[str] = "/ragon/v1/queue"
 CHUNKED: Final[str] = "chunked"
 # What the gate reads whole (`BODY_LIMIT` of `model_gate_service.py`).
 BODY_LIMIT: Final[int] = 64 << 20
@@ -329,6 +334,45 @@ class ModelGateNodes:
             if not end.ended:
                 gone.set_result(None)
             await asyncio.gather(run, return_exceptions=True)
+
+    async def answer_queue(
+        self,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        caller: tuple[str, bytes],
+    ) -> bool:
+        """Tells a client the place in the queue of its own waiting request, and nothing else (R29).
+
+        The client names the request by the session headers it sent with it. The credential is
+        checked as for a model request, so the caller is the same user. Without nodes there is no
+        queue, and the client stops asking at the 404.
+
+        Args:
+            writer: The client's writer.
+            request: Method, path and headers.
+            caller: The client's address and the raw head.
+
+        Returns:
+            bool: True when the request was for the queue and was answered here.
+        """
+        method, path, headers = request
+        if method != GET or path.split("?", 1)[0] != QUEUE_PATH:
+            return False
+        address, head = caller
+        checked = await self.gate.auth.check(head, POST, "/v1/responses", headers)
+        refused = checked.get("body")
+        if refused is not None:
+            await self.gate.respond(writer, checked["status"], "Unauthorized", refused)
+        elif not self.active():
+            error = {"message": "This primary has no queue.", "code": "no_queue"}
+            await self.gate.respond(writer, NOT_FOUND, "Not Found", {"error": error})
+        else:
+            user = checked.get("sub") or self.module("door_request").anonymous(address)
+            named = {name.decode("latin-1"): value.decode("latin-1") for name, value in headers}
+            session = self.module("session_key").named_session_key(named, {}, user)
+            place = self.front.position(user, session)
+            await self.gate.respond(writer, OK, "OK", {"position": place})
+        return True
 
     def asked(self, path: str, head: bytes, body: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401
         """The request in the FrontDoor's terms; None when no node could answer it."""

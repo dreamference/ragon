@@ -512,6 +512,10 @@ fn with_hooks_in(
     bare: bool,
     windows: bool,
 ) -> Vec<std::ffi::OsString> {
+    if windows {
+        // The launcher's own hook lines start their program without PowerShell (patch 0060).
+        let _ = codex_hooks::RAGON_DIRECT.set(crate::compaction::direct_windows_hook);
+    }
     let mut plan = plan;
     // Desk work hooks (`ragon desk snapshot` pre-write undo capture and `ragon desk look-hook`
     // rendered-page reminder) run in every non-bare session mode.
@@ -1250,6 +1254,109 @@ mod tests {
         assert_eq!(session_flags_source(true), r"C:\<session-flags>\config.toml");
     }
 
+    /// A folder with a program that refuses the tool call when it runs there with these arguments.
+    fn refusing_program(folder: &Path) -> std::path::PathBuf {
+        std::fs::create_dir(folder).unwrap();
+        let answer = r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}"#;
+        std::fs::write(folder.join("answer"), format!("{answer}\n")).unwrap();
+        // grep and findstr both print the lines of a file that hold a word.
+        if cfg!(windows) {
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+            std::fs::copy(system.join("findstr.exe"), folder.join("find it.exe")).unwrap();
+            folder.join("find it.exe")
+        } else {
+            let grep = ["/usr/bin/grep", "/bin/grep"].into_iter().find(|path| Path::new(path).exists()).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(grep, folder.join("find it")).unwrap();
+            folder.join("find it")
+        }
+    }
+
+    /// Runs one trusted `PreToolUse` hook through Codex's own runner, with Windows hook settings.
+    fn run_hook(command: String, shell: (&str, &[&str]), folder: &Path) -> codex_hooks::PreToolUseOutcome {
+        use codex_config::{ConfigLayerEntry, ConfigLayerSource, ConfigLayerStack};
+
+        struct NoMcp;
+        impl codex_hooks::HookMcpExecutor for NoMcp {
+            fn execute(&self, _: codex_hooks::HookMcpCall) -> futures::future::BoxFuture<'_, anyhow::Result<String>> {
+                Box::pin(async { anyhow::bail!("no MCP server") })
+            }
+        }
+
+        let handler = Handler { command, timeout: 30, status_message: None };
+        let group = Group { event: "PreToolUse".into(), matcher: None, handlers: vec![handler], trusted: true, context_limit: None };
+        let plan = Plan { groups: vec![group], ..Plan::default() };
+        let args = with_hooks_in(vec!["ragon".into()], plan, folder, true, true);
+        let hooks = args.iter().filter_map(|arg| arg.to_str()).find(|arg| arg.starts_with("hooks=")).unwrap();
+        let layer = ConfigLayerEntry::new(ConfigLayerSource::SessionFlags, toml::from_str(hooks).unwrap());
+        let config = codex_hooks::HooksConfig {
+            feature_enabled: true,
+            config_layer_stack: Some(ConfigLayerStack::new(vec![layer], Default::default(), Default::default()).unwrap()),
+            shell_program: Some(shell.0.to_string()),
+            shell_args: shell.1.iter().map(ToString::to_string).collect(),
+            ..Default::default()
+        };
+        let thread = codex_protocol::ThreadId::new();
+        let (hooks, _results) = codex_hooks::Hooks::new(config, thread, std::sync::Arc::new(NoMcp)).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let outcome = runtime.block_on(hooks.run_pre_tool_use(codex_hooks::PreToolUseRequest {
+            session_id: thread,
+            turn_id: "1".into(),
+            subagent: None,
+            cwd: folder.to_path_buf().try_into().unwrap(),
+            transcript_path: None,
+            model: "m".into(),
+            permission_mode: "default".into(),
+            tool_name: "Bash".into(),
+            matcher_aliases: Vec::new(),
+            tool_use_id: "1".into(),
+            tool_input: json!({"command": "ls"}),
+        }));
+        assert_eq!(outcome.hook_events.len(), 1);
+        outcome
+    }
+
+    /// Codex's own hook runner starts a hook line of ours itself, in a session whose shell cannot
+    /// start; the hook's refusal blocks the call. A line that is not ours still needs the shell.
+    #[test]
+    fn codex_starts_our_windows_hook_lines_without_a_shell() {
+        let root = tempfile::tempdir().unwrap();
+        // Windows PowerShell starts a program elsewhere when its folder has brackets in the name.
+        let folder = root.path().join("Hook's [x] folder");
+        let ours = crate::compaction::windows_hook_command(&refusing_program(&folder), "permissionDecision answer");
+        let no_shell = root.path().join("no-such-shell").display().to_string();
+        for (command, blocks) in [(ours.clone(), true), (format!("{ours} "), false)] {
+            let outcome = run_hook(command, (&no_shell, &[]), &folder);
+            assert_eq!(outcome.should_block, blocks, "{outcome:?}");
+            assert_eq!(outcome.block_reason.as_deref(), blocks.then_some("no"));
+        }
+    }
+
+    /// A trusted hook made of our line with a logging command in front is the user's own: the
+    /// shell writes the log, and the hook ends with the shell's exit status.
+    #[test]
+    fn a_logging_command_before_our_windows_line_keeps_its_shell() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("folder");
+        let ours = crate::compaction::windows_hook_command(&refusing_program(&folder), "permissionDecision answer");
+        let log = root.path().join("log");
+        let outcome = if cfg!(windows) {
+            let command = format!("Add-Content -LiteralPath '{}' -Value run; {ours}", log.display());
+            run_hook(command, ("powershell.exe", &["-NoProfile", "-Command"]), &folder)
+        } else {
+            // The POSIX shell drops the backslashes of PowerShell's path. The program of that name
+            // refuses with exit status 2.
+            let path = ours.split(' ').next().unwrap();
+            let powershell = root.path().join(path.replace('\\', ""));
+            std::fs::write(&powershell, "echo 'from the shell' >&2\nexit 2\n").unwrap();
+            let command = format!("echo run >> '{}'; . '{}'/{ours}", log.display(), root.path().display());
+            run_hook(command, ("/bin/sh", &["-c"]), &folder)
+        };
+        assert_eq!(std::fs::read_to_string(&log).unwrap_or_default().trim(), "run", "{outcome:?}");
+        assert!(outcome.should_block, "{outcome:?}");
+        assert_eq!(outcome.block_reason.as_deref(), Some(if cfg!(windows) { "no" } else { "from the shell" }));
+    }
+
     #[test]
     fn commands_are_quoted_as_one_shell_word() {
         assert_eq!(shell_word("/opt/ragon"), "/opt/ragon");
@@ -1270,5 +1377,26 @@ mod tests {
         assert_eq!(from_hex_word("6"), None);
         assert_eq!(from_hex_word("zz"), None);
         assert_eq!(from_hex_word(""), Some(String::new()));
+    }
+}
+
+#[cfg(test)]
+mod known_bug_1323 {
+    use super::*;
+
+    /// Every Windows hook runs `powershell -NoProfile -Command`, so each event waits for a new
+    /// PowerShell to start. The command the launcher writes for the Windows snapshot hook must not
+    /// go through PowerShell, and a path with spaces must stay quoted in it.
+    #[test]
+    #[ignore = "bug #1323"]
+    fn a_windows_hook_command_does_not_start_powershell() {
+        let exe = Path::new(r"C:\Program Files\Ragon\ragon.exe");
+        let group = snapshot_group(exe, true);
+        let command = &group.handlers[0].command;
+        assert!(!command.to_ascii_lowercase().contains("powershell"), "the hook starts PowerShell: {command}");
+        assert!(
+            command.contains(r#""C:\Program Files\Ragon\ragon.exe""#) || command.contains(r"'C:\Program Files\Ragon\ragon.exe'"),
+            "the path with spaces is not quoted: {command}"
+        );
     }
 }

@@ -465,6 +465,12 @@ mod tests {
             let mut guard = PublicOnly::within(domains.clone());
             guard.internet = Some(Arc::new(net));
             let page = fetch_public(&format!("{start}{last}"), 100, &guard);
+            if cfg!(not(unix)) {
+                // Its own networks are not read there, so no address is known to be public (#1345).
+                assert_eq!(guard.refused(), Some(Refused::NotPublic), "{page:?}");
+                assert!(page.is_err() && seen.lock().unwrap().is_empty());
+                continue;
+            }
             assert_eq!(guard.refused(), refused, "{domains:?} {last}: {page:?}");
             let mut asked = vec![format!("docs.example /to/{last}")];
             if refused.is_none() {

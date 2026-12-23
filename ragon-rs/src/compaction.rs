@@ -22,8 +22,11 @@
 //!    that is not enough. The rule is `ragon_masking::dropping`, which Codex's core calls through
 //!    patch `0026`; [`prepare_drop`] hands it the limit the session uses.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -451,11 +454,27 @@ const WINDOWS_HOOK_DECODE: &str =
 const WINDOWS_HOOK_GUARD_COMMENT: &str = "<# ragon compat guard #> ";
 const WINDOWS_HOOK_SUFFIX: &str = r#"'))))" ; exit $LASTEXITCODE"#;
 
+type Invocation = (String, Vec<String>);
+
+/// Every line [`windows_hook_command`] made in this process, with its program and arguments.
+static WINDOWS_HOOK_LINES: Mutex<BTreeMap<String, Invocation>> = Mutex::new(BTreeMap::new());
+
 /// Run Ragon directly in the inner shell so it inherits the hook's streams. Arguments are
 /// fixed words or hex supplied by the caller.
 pub(crate) fn windows_hook_command(exe: &Path, args: &str) -> String {
     let program = powershell_literal(&exe.to_string_lossy());
-    windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{program} {args}{WINDOWS_HOOK_EXIT}"), false)
+    let line = windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{program} {args}{WINDOWS_HOOK_EXIT}"), false);
+    let invocation = (exe.to_string_lossy().into_owned(), args.split_whitespace().map(str::to_string).collect());
+    WINDOWS_HOOK_LINES.lock().unwrap_or_else(PoisonError::into_inner).insert(line.clone(), invocation);
+    line
+}
+
+/// The program and arguments of a hook line this launcher itself writes, for Codex's hook runner
+/// (patch 0060): a start without a shell takes the program's own time, and PowerShell needs up to
+/// two seconds. The whole text has to be equal; any other line, the permission guard's script and
+/// an edited copy of ours included, is None and keeps its shell.
+pub(crate) fn direct_windows_hook(command: &str) -> Option<Invocation> {
+    WINDOWS_HOOK_LINES.lock().unwrap_or_else(PoisonError::into_inner).get(command).cloned()
 }
 
 /// One command line for Windows PowerShell, pwsh and cmd. Encode the script before either parser
@@ -1129,6 +1148,30 @@ mod tests {
                 let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
                 assert_eq!(answer, crate::compat_permissions::guard_failed_answer(), "{shell}");
             }
+        }
+    }
+
+    #[test]
+    fn the_runner_gets_program_and_arguments_of_our_own_windows_lines_only() {
+        for exe in [r"C:\Ragon's bin\ragon.exe", r"C:\Users\Jane Doe (x86)\‘a’‚‛''\ragon.exe", r"\\server\share\ragon.exe"] {
+            for args in ["ledger", "desk look-hook", "compat hook-shim --hex 6c73"] {
+                let words: Vec<String> = args.split(' ').map(str::to_string).collect();
+                assert_eq!(direct_windows_hook(&windows_hook_command(Path::new(exe), args)), Some((exe.to_string(), words)));
+            }
+        }
+        let exe = Path::new(r"C:\bin\ragon.exe");
+        let ours = windows_hook_command(exe, "ledger");
+        for other in [
+            // The guard's script prints the refusal itself.
+            crate::compat_permissions::guard_command_for(exe, &[], true),
+            "powershell.exe -NoProfile -Command ls".to_string(),
+            format!("Add-Content log run; {ours}"),
+            format!("{ours} "),
+            ours.replace("-NoProfile", "-noprofile"),
+            // A line of the same form that this launcher does not write.
+            windows_hook_script_command(r"$ErrorActionPreference='Stop'; & 'C:\old\ragon.exe' ledger; exit $LASTEXITCODE", false),
+        ] {
+            assert_eq!(direct_windows_hook(&other), None, "{other}");
         }
     }
 

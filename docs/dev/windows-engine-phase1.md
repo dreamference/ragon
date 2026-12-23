@@ -4,7 +4,7 @@ The engine port to the AMD box (Strix Halo, Radeon 8060S, gfx1151, 128 GB unifie
 
 ## The constraints (owner, 2026-11-10)
 
-- **Native Windows engine**: HIP on Windows, no WSL2 for the engine. WSL2 only for the sidecars (this replaces WN2's "native per sidecar" in the Windows spec).
+- **Native Windows engine**: HIP on Windows, no WSL2 for the engine. The sidecars are native Windows programs too (owner ruling, 2026-12-15).
 - **The 1.0 gate**: at least **40 tokens/s single stream, exact** (greedy identical to the reference below). The study's own W1 target, 50 tokens/s on agentlong greedy, stays the aim.
 - **QA**: the coordinator over SSH, plus the Windows QA timer on the box.
 - **One backend interface** for CUDA, HIP and Metal (`ragon-engine` branch `eng/backend-interface`, spec `specs/DREAMFERENCE_RAGON_ENGINE_BACKEND.md`). This port is the interface's defining second implementation (its §7, the HIP row); Metal comes after it and must fit the same seam.
