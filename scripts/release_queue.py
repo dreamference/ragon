@@ -133,11 +133,38 @@ def known_bug_entries(revision: str) -> set[str]:
     }
 
 
+def fix_name(commit: str) -> str:
+    """Name a fix so that only its copies share the name: author, date, title and patch id.
+
+    The patch id is of the whole commit, whitespace included. The register is read without the
+    rows around the change, which differ where another row was added. A commit without a patch id
+    is named by itself, so it is a copy of nothing.
+    """
+    diff = ("diff-tree", "--no-commit-id", "-p", "--binary", "--full-index")
+    plain = ("--no-ext-diff", "--no-textconv")
+    parts = (
+        ("-U3", commit, "--", ".", f":(exclude){KNOWN_BUGS}"),
+        ("-U0", commit, "--", KNOWN_BUGS),
+    )
+    patch = b"".join(
+        subprocess.run(
+            ["git", "--no-replace-objects", *diff, *plain, *part], capture_output=True, check=True
+        ).stdout
+        for part in parts
+    )
+    # Not `--stable` alone: it takes two changes that differ in indentation only for one.
+    found = subprocess.run(
+        ["git", "patch-id", "--verbatim"], input=patch, capture_output=True, check=True
+    ).stdout.split()
+    title = git("show", "-s", "--format=%ae %at %s", commit).strip()
+    return f"{title} {found[0].decode() if found else commit}"
+
+
 def known_bug_history(base: str, side: str, entry: str) -> tuple[bool | None, Counter[str]]:
     """What one side did to the entry: its newest edit (True: added) and how often each fix is in it.
 
     Merge commits are left out: a union there revives an entry that nobody asked for. A fix is
-    named by its author, date and title, which a cherry-pick keeps. It counts again only when it
+    named by its author, date, title and change, which a cherry-pick keeps. It counts again only when it
     follows an added entry on the same path of commits: copies on parallel paths, or twice in a
     row, are one fix that came in on two ways.
     """
@@ -161,8 +188,7 @@ def known_bug_history(base: str, side: str, entry: str) -> tuple[bool | None, Co
             if added:
                 marked |= counts
         if not newest:
-            name = git("show", "-s", "--format=%ae %at %s", commit).strip()
-            known |= marked + Counter([name])
+            known |= marked + Counter([fix_name(commit)])
         paths[commit] = (newest, known)
         fixes |= known
     return newest, fixes
