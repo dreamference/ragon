@@ -938,6 +938,10 @@
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/UnifiedDiffTest.kt @dreamference/desktop
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/WorkspaceFilesTest.kt @dreamference/desktop
 /ide/jetbrains/plugin/src/main/kotlin/ai/dreamference/ragon/ide/plugin/IdeSupport.kt @dreamference/desktop
+/ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/Messages.kt @dreamference/desktop
+/ide/jetbrains/core/src/main/resources/ai/dreamference/ragon/ide/i18n/ @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/MessagesTest.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/PanelLanguageTest.kt @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
 /dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
 /tests/test_admin_ticket.py                    @dreamference/nodes @dreamference/security

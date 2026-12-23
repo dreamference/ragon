@@ -2,6 +2,7 @@ package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.ApprovalCoordinator
 import ai.dreamference.ragon.ide.BufferState
+import ai.dreamference.ragon.ide.Messages as M
 import ai.dreamference.ragon.ide.UndoApplier
 import ai.dreamference.ragon.ide.UndoOutcome
 import ai.dreamference.ragon.ide.UndoStep
@@ -45,39 +46,39 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
     private fun preflight(lfs: LocalFileSystem, s: UndoStep): String? {
         val current = lfs.refreshAndFindFileByPath(s.currentPath)
         if (s.current == null) {
-            if (current != null) return "the file appeared since"
+            if (current != null) return M.text("undoAppeared")
         } else {
-            if (current == null) return "the file is gone"
-            val doc = FileDocumentManager.getInstance().getDocument(current) ?: return "cannot read the file"
-            if (norm(doc.text) != norm(s.current)) return "the file changed since"
-            if (FileDocumentManager.getInstance().isDocumentUnsaved(doc)) return "has unsaved edits"
+            if (current == null) return M.text("undoGone")
+            val doc = FileDocumentManager.getInstance().getDocument(current) ?: return M.text("undoUnreadable")
+            if (norm(doc.text) != norm(s.current)) return M.text("undoChanged")
+            if (FileDocumentManager.getInstance().isDocumentUnsaved(doc)) return M.text("undoUnsavedEdits")
         }
-        if (s.currentPath != s.beforePath && lfs.refreshAndFindFileByPath(s.beforePath) != null) return "the original name is taken"
+        if (s.currentPath != s.beforePath && lfs.refreshAndFindFileByPath(s.beforePath) != null) return M.text("undoNameTaken")
         return null
     }
 
     override fun apply(steps: List<UndoStep>): List<UndoOutcome> {
         val outcomes = ArrayList<UndoOutcome>()
-        WriteCommandAction.runWriteCommandAction(project, "Undo Ragon turn's changes", "ragon.undo", Runnable {
+        WriteCommandAction.runWriteCommandAction(project, M.text("undoCommand"), "ragon.undo", Runnable {
             val lfs = LocalFileSystem.getInstance()
             for (s in steps) {
                 try {
-                    val root = project.basePath ?: error("no project folder")
+                    val root = project.basePath ?: error(M.text("undoOutsideProject"))
                     for (path in listOf(s.currentPath, s.beforePath)) {
-                        val resolved = ai.dreamference.ragon.ide.WorkspaceFiles.resolve(path, listOf(root)) ?: error("outside the project")
-                        if (ai.dreamference.ragon.ide.WorkspaceFiles.hasSymlinkSegment(root, resolved.fsPath)) error("path is a symbolic link")
+                        val resolved = ai.dreamference.ragon.ide.WorkspaceFiles.resolve(path, listOf(root)) ?: error(M.text("undoOutsideProject"))
+                        if (ai.dreamference.ragon.ide.WorkspaceFiles.hasSymlinkSegment(root, resolved.fsPath)) error(M.text("undoSymbolicLink"))
                     }
                     val refusal = preflight(lfs, s)
                     if (refusal != null) { outcomes.add(UndoOutcome(s.displayPath, false, refusal)); continue }
                     val current = lfs.refreshAndFindFileByPath(s.currentPath)
                     val before = s.before
                     if (before == null) {
-                        (current ?: error("the file is gone")).delete(this)
+                        (current ?: error(M.text("undoGone"))).delete(this)
                         outcomes.add(UndoOutcome(s.displayPath, true))
                         continue
                     }
                     val target = File(s.beforePath)
-                    val directory = lfs.refreshAndFindFileByPath(target.parent) ?: error("the destination folder is gone")
+                    val directory = lfs.refreshAndFindFileByPath(target.parent) ?: error(M.text("undoFolderGone"))
                     val oldParent = current?.parent
                     val oldName = current?.name
                     var created: com.intellij.openapi.vfs.VirtualFile? = null
@@ -85,7 +86,7 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
                     var originalText: String? = null
                     outcomes.add(ai.dreamference.ragon.ide.restoreUndoText(s.displayPath, before, document = {
                         // createChildData can return an existing child. The check and creation share this write action.
-                        if (current == null && directory.findChild(target.name) != null) error("the file appeared since")
+                        if (current == null && directory.findChild(target.name) != null) error(M.text("undoAppeared"))
                         val file = current ?: directory.createChildData(this, target.name).also { created = it }
                         val doc = FileDocumentManager.getInstance().getDocument(file)
                         if (doc == null || !doc.isWritable || !file.isWritable) null else {
@@ -95,7 +96,7 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
                         }
                     }, relocate = {
                         if (current != null && s.currentPath != s.beforePath) {
-                            if (directory.findChild(target.name) != null) error("the original name is taken")
+                            if (directory.findChild(target.name) != null) error(M.text("undoNameTaken"))
                             if (current.parent != directory) current.move(this, directory)
                             if (current.name != target.name) current.rename(this, target.name)
                         }
@@ -110,12 +111,12 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
                         }
                     }))
                 } catch (e: Exception) {
-                    outcomes.add(UndoOutcome(s.displayPath, false, e.message ?: "could not be written"))
+                    outcomes.add(UndoOutcome(s.displayPath, false, e.message ?: M.text("undoNotRestored")))
                 }
             }
         })
         // The command itself never ran (no outcome at all): every step is reported as not done.
-        return if (outcomes.size == steps.size) outcomes else steps.map { UndoOutcome(it.displayPath, false, "not applied") }
+        return if (outcomes.size == steps.size) outcomes else steps.map { UndoOutcome(it.displayPath, false, M.text("undoNotApplied")) }
     }
 }
 
@@ -145,8 +146,8 @@ object DiffOpener {
                 f.displayPath,
                 factory.create(project, f.left, type),
                 factory.create(project, f.right, type),
-                if (waiting) "Now" else "Before",
-                if (waiting) "Proposed" else "Now",
+                M.text(if (waiting) "diffNow" else "diffBefore"),
+                M.text(if (waiting) "diffProposed" else "diffNow"),
             )
             if (waiting) {
                 fun approvalAction(label: String, decision: String) = object : AnAction(label) {
@@ -160,7 +161,7 @@ object DiffOpener {
                 }
                 request.putUserData(
                     DiffUserDataKeys.CONTEXT_ACTIONS,
-                    listOf(approvalAction("Accept", "accept"), approvalAction("Decline", "decline")),
+                    listOf(approvalAction(M.text("accept"), "accept"), approvalAction(M.text("decline"), "decline")),
                 )
             }
             DiffManager.getInstance().showDiff(project, request)
@@ -169,7 +170,7 @@ object DiffOpener {
         for ((path, patch) in raw) {
             DiffManager.getInstance().showDiff(
                 project,
-                SimpleDiffRequest("$path (raw patch)", factory.create(project, "", text), factory.create(project, patch, text), "", "Patch"),
+                SimpleDiffRequest(path, factory.create(project, "", text), factory.create(project, patch, text), "", M.text("rawPatch")),
             )
         }
         return files.isNotEmpty() || raw.isNotEmpty()
