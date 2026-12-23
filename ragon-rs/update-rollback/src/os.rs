@@ -103,6 +103,120 @@ mod unix {
         fs::set_permissions(path, Permissions::from_mode(0o644))
     }
 
+    /// The flag of the file system that closes a file.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Fence {
+        flag: u32,
+        /// A closed file cannot be renamed or removed, so its folder needs no rule.
+        pub parents: bool,
+    }
+
+    /// `SF_IMMUTABLE`: not even root writes, and only root takes it away.
+    pub(crate) const FENCE: Fence = Fence {
+        flag: 0x2_0000,
+        parents: false,
+    };
+    /// `UF_IMMUTABLE` does the same for the owner, who may set it without being root.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) const TEST_FENCE: Fence = Fence {
+        flag: 0x2,
+        parents: false,
+    };
+
+    #[cfg(target_os = "macos")]
+    fn open_itself(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_SYMLINK | libc::O_NONBLOCK)
+            .open(path)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_fenced(path: &Path, fence: Fence, _whole: bool) -> io::Result<bool> {
+        use std::os::macos::fs::MetadataExt;
+        Ok(fs::symlink_metadata(path)?.st_flags() & fence.flag != 0)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn fence(path: &Path, fence: Fence, _whole: bool, on: bool) -> io::Result<()> {
+        use std::os::macos::fs::MetadataExt;
+        let file = open_itself(path)?;
+        let now = file.metadata()?.st_flags();
+        let wanted = if on {
+            now | fence.flag
+        } else {
+            now & !fence.flag
+        };
+        // SAFETY: the descriptor is open for as long as `file` lives.
+        if wanted != now && unsafe { libc::fchflags(file.as_raw_fd(), wanted) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Only the file systems of a Mac's own disks keep the flag, and only while they can be written.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn can_fence(path: &Path) -> io::Result<bool> {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: a zeroed `statfs` is valid, and the call fills it.
+        let mut data: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` ends with a zero and both live through the call.
+        if unsafe { libc::statfs(path.as_ptr(), &raw mut data) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the kernel ends the name with a zero.
+        let kind = unsafe { std::ffi::CStr::from_ptr(data.f_fstypename.as_ptr()) };
+        let own = data.f_flags & libc::MNT_LOCAL as u32 != 0
+            && data.f_flags & libc::MNT_RDONLY as u32 == 0;
+        Ok(own && matches!(kind.to_bytes(), b"apfs" | b"hfs"))
+    }
+
+    /// Returns when everything written to the volume of `path` survives loss of power.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sync_volume(path: &Path) -> io::Result<()> {
+        unsafe extern "C" {
+            fn sync_volume_np(path: *const libc::c_char, flags: libc::c_int) -> libc::c_int;
+        }
+        const FULLSYNC: libc::c_int = 1;
+        const WAIT: libc::c_int = 2;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: `path` ends with a zero and lives through the call.
+        if unsafe { sync_volume_np(path.as_ptr(), FULLSYNC | WAIT) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Linux has a flag too; its set-up is not written yet (#216).
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) use elsewhere::*;
+    #[cfg(not(target_os = "macos"))]
+    mod elsewhere {
+        use super::*;
+
+        fn none<T>() -> io::Result<T> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        pub(crate) fn is_fenced(_: &Path, fence: Fence, _: bool) -> io::Result<bool> {
+            let _ = fence.flag;
+            none()
+        }
+        pub(crate) fn fence(_: &Path, _: Fence, _: bool, _: bool) -> io::Result<()> {
+            none()
+        }
+        pub(crate) fn can_fence(_: &Path) -> io::Result<bool> {
+            Ok(false)
+        }
+        pub(crate) fn sync_volume(_: &Path) -> io::Result<()> {
+            none()
+        }
+    }
+
+    pub(crate) fn is_administrator() -> bool {
+        // SAFETY: it has no arguments and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+
     /// Only `account`, root without one, may open the lock of its service; `anybody` opens it to all.
     pub(crate) fn lock_belongs_to(
         path: &Path,
@@ -229,9 +343,11 @@ mod windows {
         OWNER_SECURITY_INFORMATION, SetFileSecurityW,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_OPEN_REPARSE_POINT, GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW,
+        GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING,
         MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
+    use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
     const RIGHTS: u32 =
         OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
@@ -325,6 +441,11 @@ mod windows {
     }
 
     pub(crate) fn set_access(path: &Path, access: &str) -> io::Result<()> {
+        set_rights(path, access, RIGHTS)
+    }
+
+    /// Only the parts that `parts` names are changed, and nothing below a folder.
+    fn set_rights(path: &Path, access: &str, parts: u32) -> io::Result<()> {
         let (path, access) = (wide(path.as_os_str()), wide(access.as_ref()));
         let mut descriptor = null_mut();
         // SAFETY: `access` ends with a zero; the call allocates `descriptor`.
@@ -337,11 +458,148 @@ mod windows {
             )
         })?;
         // SAFETY: `descriptor` was allocated above and is freed once.
-        let set = unsafe { SetFileSecurityW(path.as_ptr(), RIGHTS, descriptor) };
+        let set = unsafe { SetFileSecurityW(path.as_ptr(), parts, descriptor) };
         let result = done(set);
         // SAFETY: as above.
         unsafe { LocalFree(descriptor) };
         result
+    }
+
+    /// The rights that a closed file or folder denies to everybody.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Fence {
+        /// Write, append, attributes, delete, and delete what is inside.
+        whole: u32,
+        /// Delete, and delete what is inside: for the folder above an old path, and for the lock file,
+        /// which nobody could make again in its closed folder.
+        stays: u32,
+        pub parents: bool,
+    }
+
+    pub(crate) const FENCE: Fence = Fence {
+        whole: 0x1_0156,
+        stays: 0x1_0040,
+        parents: true,
+    };
+    #[cfg(test)]
+    pub(crate) const TEST_FENCE: Fence = FENCE;
+
+    impl Fence {
+        fn mask(self, whole: bool) -> u32 {
+            if whole { self.whole } else { self.stays }
+        }
+    }
+
+    pub(crate) fn is_fenced(path: &Path, fence: Fence, whole: bool) -> io::Result<bool> {
+        let access = access(path, &fs::symlink_metadata(path)?)?;
+        Ok(sddl::is_denied(&access, fence.mask(whole)))
+    }
+
+    pub(crate) fn fence(path: &Path, fence: Fence, whole: bool, on: bool) -> io::Result<()> {
+        let access = access(path, &fs::symlink_metadata(path)?)?;
+        let mask = fence.mask(whole);
+        let wanted = if on {
+            sddl::denied(&access, mask)
+        } else {
+            sddl::allowed_again(&access, mask)
+        };
+        wanted?.map_or(Ok(()), |wanted| {
+            set_rights(path, &wanted, DACL_SECURITY_INFORMATION)
+        })
+    }
+
+    /// Turns the right to restore files on or off for the calling thread alone. An administrator's console
+    /// has it off, a session over ssh has it on; with it Windows lets a rename pass every access list.
+    #[cfg(test)]
+    pub(crate) fn restore_right(on: bool) {
+        use windows_sys::Win32::Security::{
+            AdjustTokenPrivileges, ImpersonateSelf, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+            SE_PRIVILEGE_ENABLED, SecurityImpersonation, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+        // SAFETY: no pointers. Once only: each call copies the rights of the process again.
+        unsafe { done(ImpersonateSelf(SecurityImpersonation)).unwrap() };
+        for name in ["SeRestorePrivilege", "SeBackupPrivilege"] {
+            let name = wide(name.as_ref());
+            let mut wanted = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: windows_sys::Win32::Foundation::LUID {
+                        LowPart: 0,
+                        HighPart: 0,
+                    },
+                    Attributes: if on { SE_PRIVILEGE_ENABLED } else { 0 },
+                }],
+            };
+            let mut token = 0;
+            // SAFETY: the names end with a zero and every place lives through its call; the token is closed.
+            unsafe {
+                done(LookupPrivilegeValueW(
+                    std::ptr::null(),
+                    name.as_ptr(),
+                    &raw mut wanted.Privileges[0].Luid,
+                ))
+                .unwrap();
+                done(OpenThreadToken(
+                    GetCurrentThread(),
+                    TOKEN_ADJUST_PRIVILEGES,
+                    1,
+                    &raw mut token,
+                ))
+                .unwrap();
+                let set =
+                    AdjustTokenPrivileges(token, 0, &raw const wanted, 0, null_mut(), null_mut());
+                windows_sys::Win32::Foundation::CloseHandle(token);
+                done(set).unwrap();
+            }
+        }
+    }
+
+    /// A disk of this machine, whose file system has access lists.
+    pub(crate) fn can_fence(path: &Path) -> io::Result<bool> {
+        let path = wide(path.as_os_str());
+        let mut root = [0u16; 261];
+        let mut flags = 0;
+        // SAFETY: `path` ends with a zero, and the buffer has the length that is given.
+        done(unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), 261) })?;
+        // SAFETY: `root` ends with a zero; the call fills `flags` and accepts no place for the rest.
+        done(unsafe {
+            GetVolumeInformationW(
+                root.as_ptr(),
+                null_mut(),
+                0,
+                null_mut(),
+                null_mut(),
+                &raw mut flags,
+                null_mut(),
+                0,
+            )
+        })?;
+        // SAFETY: `root` ends with a zero.
+        let fixed = unsafe { GetDriveTypeW(root.as_ptr()) } == 3;
+        Ok(fixed && flags & FILE_PERSISTENT_ACLS != 0 && flags & FILE_READ_ONLY_VOLUME == 0)
+    }
+
+    const FILE_PERSISTENT_ACLS: u32 = 0x8;
+    const FILE_READ_ONLY_VOLUME: u32 = 0x8_0000;
+
+    /// Flushes the journal of the volume, which holds the access lists. Needs an administrator.
+    pub(crate) fn sync_volume(path: &Path) -> io::Result<()> {
+        let path = wide(path.as_os_str());
+        let (mut root, mut name) = ([0u16; 261], [0u16; 64]);
+        // SAFETY: `path` ends with a zero, and the buffer has the length that is given.
+        done(unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), 261) })?;
+        // SAFETY: as above, for `root`.
+        done(unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), 64) })?;
+        // Without its last backslash the name is the volume, not its first folder.
+        let end = name.iter().position(|unit| *unit == 0).unwrap_or(1);
+        let volume = std::ffi::OsString::from_wide(&name[..end.saturating_sub(1)]);
+        OpenOptions::new().write(true).open(volume)?.sync_all()
+    }
+
+    pub(crate) fn is_administrator() -> bool {
+        // SAFETY: it has no arguments and cannot fail.
+        unsafe { IsUserAnAdmin() != 0 }
     }
 
     /// A new file has the rights of its folder.

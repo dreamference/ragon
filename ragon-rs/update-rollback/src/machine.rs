@@ -6,7 +6,7 @@
 
 #[cfg(unix)]
 use crate::entries::Entries;
-use crate::{Folders, Host, Installed, Launch, Layout, Result, files, os};
+use crate::{Folders, Host, Installed, Launch, Layout, Result, fence, files, os};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 /// What the set-up needs on a real machine and this version does not have (§7 of the spec). The last
 /// part is here because an update stops on a machine that is set up.
 pub const MISSING: &str = if cfg!(windows) {
-    "guarded service entries, the fence for the old programs, the boot job and an update through the record"
+    "guarded service entries, the boot job and an update through the record"
 } else {
-    "a guarded start of the desktop app, the fence for the old programs, the boot job and an update through the record"
+    "a guarded start of the desktop app, the boot job and an update through the record"
 };
 /// Why a rollback goes no further than its checks.
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
@@ -174,11 +174,17 @@ impl Host for Machine<'_> {
     }
     /// Refuses as long as one part is missing, so no record is written that could not be undone.
     fn can_set_up(&self) -> Result<()> {
+        // First what no machine can do, then what this one cannot.
+        if !MISSING.is_empty() {
+            return Err(format!(
+                "This version cannot set update rollback up yet: it lacks {MISSING}. Nothing was changed."
+            ));
+        }
         #[cfg(unix)]
         self.with_entries(|entries| entries.check())?;
-        Err(format!(
-            "This version cannot set update rollback up yet: it lacks {MISSING}. Nothing was changed."
-        ))
+        fence::check(&self.place.layout(self.folders)).map_err(|why| {
+            format!("Update rollback cannot be set up here: {why}. Nothing was changed.")
+        })
     }
     fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
         // Whoever can write here decides what runs at boot with every right.
@@ -214,11 +220,11 @@ impl Host for Machine<'_> {
     fn guard_starts(&mut self, _on: bool) -> Result<()> {
         unknown()
     }
-    fn fence(&mut self, _layout: &Layout, _on: bool) -> Result<()> {
-        unknown()
+    fn fence(&mut self, layout: &Layout, on: bool) -> Result<()> {
+        fence::set(layout, os::FENCE, on)
     }
-    fn fenced(&self, _layout: &Layout) -> Result<()> {
-        unknown()
+    fn fenced(&self, layout: &Layout) -> Result<()> {
+        fence::verify(layout, os::FENCE)
     }
     fn now(&self) -> Option<u64> {
         None

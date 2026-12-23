@@ -412,6 +412,10 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("❌ Not uninstalled: {reason}.");
         return 1;
     }
+    if let Some(reason) = crate::update_rollback::blocks_uninstall() {
+        eprintln!("❌ Not uninstalled: {reason}.");
+        return 1;
+    }
     let codex_home = ragon_node_locator::codex_home();
     platform::run(&options, &exe, &bin, codex_home.as_deref())
 }
