@@ -432,9 +432,15 @@ pub fn remembered_at(path: &Path) -> Option<Node> {
 /// or at its overlay name when the LAN address does not accept a connection, the node has one and
 /// the overlay is up.
 pub fn remote_node() -> Option<Node> {
+    remote_node_beside(remembered())
+}
+
+/// [`remote_node`] for a program that keeps its own Ragon home: `remembered` is the node noted
+/// there ([`remembered_at`]).
+pub fn remote_node_beside(remembered: Option<Node>) -> Option<Node> {
     let pin = std::env::var(PIN_ENV).ok();
     let session = std::env::var(SESSION_ENV).ok();
-    let (is_node, remembered) = as_client(is_node(), own_primary().as_deref(), remembered());
+    let (is_node, remembered) = as_client(is_node(), own_primary().as_deref(), remembered);
     let known = session_node_from(session.as_deref()).or_else(|| remembered.clone());
     let node = remote_node_in_session(pin.as_deref(), is_node, session.as_deref(), remembered)?;
     let node = if pin.is_some_and(|pin| !pin.trim().is_empty()) {
