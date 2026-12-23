@@ -411,7 +411,9 @@ def test_a_48_gb_mac_on_an_old_macos_hears_of_the_little_room_too(tmp_path):
 
 
 def test_48_gb_that_is_not_a_mac_stays_a_client(tmp_path):
-    got = _variant("amd-gfx1151-linux-64", tmp_path, meminfo=f"MemTotal:       {48 * 1048576} kB\n")
+    got = _variant(
+        "amd-gfx1151-linux-64", tmp_path, vram="0\n", meminfo=f"MemTotal: {48 * 1048576} kB\n"
+    )
     assert got["json"]["facts"]["memory_gb"] == 48
     assert got["json"]["reason_key"] == "fc.client_memory"
     assert "This Mac" not in got["text"]
