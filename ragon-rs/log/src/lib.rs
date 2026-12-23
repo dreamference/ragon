@@ -4,6 +4,7 @@
 //! `dreamference/config/log_line_formatter.py` and `log_redactor.py`; both read `ragon-rs/vectors/`.
 
 mod content;
+pub mod content_debug;
 mod format;
 mod level;
 mod redact;
