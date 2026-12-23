@@ -43,7 +43,7 @@ impl Cache {
     }
 }
 
-async fn run(program: &Path, args: &[&str]) -> Result<Value, String> {
+pub(crate) async fn run(program: &Path, args: &[&str]) -> Result<Value, String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
