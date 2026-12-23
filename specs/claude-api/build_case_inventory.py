@@ -1,5 +1,6 @@
 """Extract case identifiers from the two public API references."""
 
+import hashlib
 import json
 import re
 import sys
@@ -13,9 +14,23 @@ PARTLY = "partly"
 UNSUPPORTED = "not supported"
 ALLOWED = {WORKS, PARTLY, UNSUPPORTED}
 CLAUDE_API = "https://platform.claude.com/docs/en/api/"
+CLAUDE_DOCS = "https://platform.claude.com/docs/en/"
+OPENAI_DOCS = "https://developers.openai.com/api/docs/guides/"
+OPENAI_COMMIT = "bcebb19ea6f419e0aa129b54b0ee1079017536e7"
+SOURCES = {
+    "claude-errors.md": CLAUDE_DOCS + "api/errors.md",
+    "claude-full.txt": "https://platform.claude.com/llms-full.txt",
+    "claude-limits.md": CLAUDE_DOCS + "api/rate-limits.md",
+    "claude-shared.md": CLAUDE_DOCS + "api/$shared.md",
+    "claude-stream.md": CLAUDE_DOCS + "build-with-claude/streaming.md",
+    "openai-errors.md": OPENAI_DOCS + "error-codes.md",
+    "openai-limits.md": OPENAI_DOCS + "rate-limits.md",
+    "openai.yaml": f"https://raw.githubusercontent.com/openai/openai-openapi/{OPENAI_COMMIT}/openapi.yaml",
+}
 CLAUDE_ROUTE = re.compile(r"^\*\*(GET|POST|DELETE|PATCH|PUT|HEAD|OPTIONS)\*\* `(/[^ `]+)`$")
 BULLET = re.compile(r"^( *)[-*] `([^\x60]+)`(?: \(HTTP status (\d{3})\))?\s*$")
 NAME = re.compile(r'^"?([\w.$@/-]+)"?:\s+(.+)$')
+ALIAS = re.compile(r'^ *- `([A-Z]\w+) = ("[^"]+"(?: or "[^"]+")*)`\s*$')
 OBJECT = re.compile(r"^([\w.]+) object$")
 TYPE = re.compile(r"\b[A-Z][A-Za-z0-9]+\b")
 HEADING = re.compile(r"^#+ (.+)$")
@@ -282,8 +297,21 @@ def claude_field(label, status):
     return None
 
 
-def claude_types(fields):
-    """Index the page's written-out types.
+def claude_aliases(source):
+    """Index the types a resource page defines as a list of values.
+
+    An operation page can name such a type without its values.
+    """
+    aliases = {}
+    for line in source.splitlines():
+        if alias := ALIAS.fullmatch(line):
+            values = re.findall(r'"([^"]+)"', alias[2])
+            aliases.setdefault(alias[1], [Field(f"={value}") for value in values])
+    return aliases
+
+
+def claude_types(fields, aliases):
+    """Index the page's written-out types, after the types defined as a list of values.
 
     The reference writes out a type once per page. Later fields of the same type
     carry its name with no nested bullets.
@@ -295,7 +323,7 @@ def claude_types(fields):
         if field.children and len(field.types) == 1:
             types.setdefault(field.types[0], field.children)
         pending.extend(reversed(field.children))
-    return types
+    return aliases | types
 
 
 def claude_paths(field, types, prefix="", active=()):
@@ -314,8 +342,8 @@ def claude_paths(field, types, prefix="", active=()):
         yield from claude_paths(child, types, path, (*active, *field.types))
 
 
-def claude_page_rows(fields, rows, betas):
-    types = claude_types(fields)
+def claude_page_rows(fields, rows, betas, aliases):
+    types = claude_types(fields, aliases)
     for top in fields:
         for path, name in claude_paths(top, types):
             if path.startswith("anthropic-beta.="):
@@ -332,6 +360,7 @@ def claude_page_rows(fields, rows, betas):
 def claude_rows(source):
     rows = {}
     betas = set()
+    aliases = claude_aliases(source)
     page = ""
     route = ""
     kind = ""
@@ -340,7 +369,7 @@ def claude_rows(source):
     fields = []
     for line in source.splitlines():
         if line.startswith("url: "):
-            claude_page_rows(fields, rows, betas)
+            claude_page_rows(fields, rows, betas, aliases)
             fields = []
             page = line.removeprefix("url: ").split("?")[0]
             route = kind = ""
@@ -403,7 +432,7 @@ def claude_rows(source):
         field = Field(named[0], kind, route, named[1])
         (stack[-1][1].children if stack else fields).append(field)
         stack.append((depth, field))
-    claude_page_rows(fields, rows, betas)
+    claude_page_rows(fields, rows, betas, aliases)
     for beta in betas:
         rows["claude", "beta", "anthropic-beta", beta] = claude_beta_state(beta)
     return rows
@@ -833,6 +862,15 @@ def write_table(rows, folder):
             file.write("\t".join((*key, ",".join(map(str, sorted(ids))))) + "\n")
 
 
+def write_sources(source, folder):
+    """Record which snapshots the tables come from."""
+    with (folder / "sources.tsv").open("w") as file:
+        file.write("source\turl\tbytes\tsha256\n")
+        for name, url in SOURCES.items():
+            data = (source / name).read_bytes()
+            file.write(f"{name}\t{url}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\n")
+
+
 def main():
     folder = Path(sys.argv[1])
     output = Path(sys.argv[2])
@@ -843,6 +881,7 @@ def main():
     supplement(rows, folder)
     capture_rows(rows, Path(sys.argv[3]))
     write_table(rows, output)
+    write_sources(folder, output)
 
 
 if __name__ == "__main__":

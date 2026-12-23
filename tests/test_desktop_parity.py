@@ -11,7 +11,9 @@ table against keymap.json, §2.3's slash commands against composer.ts, and the p
 """
 
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -26,12 +28,14 @@ INVENTORY = Path(UI_DIR) / "src" / "protocol-inventory.json"
 KINDS = ("ClientRequest", "ServerRequest", "ServerNotification", "ClientNotification")
 
 # How many methods of each kind the pinned Codex (rust-v0.158.0) has: §1.4 states these numbers.
-COUNTS = {
+UPSTREAM_COUNTS = {
     "ClientRequest": 170,
     "ServerRequest": 11,
     "ServerNotification": 85,
     "ClientNotification": 1,
 }
+
+PATCHED_METHODS = {"ClientRequest": {"account/ragon/signIn"}}
 
 # Methods §2's Phase 2 rows ship through that ragon-rs/web/policy.json does not allow yet, with the
 # §4.2 item that adds them. Adding one to the policy needs its Rust conformance run (cargo), so it
@@ -75,27 +79,71 @@ def test_the_inventory_lists_every_method_of_the_committed_types_once():
         listed = [name for group in inventory[kind].values() for name in group]
         assert len(listed) == len(set(listed)), kind
         assert set(listed) == methods_in(PROTOCOL_DIR / f"{kind}.ts"), kind
-        assert len(listed) == COUNTS[kind], kind
+        patched = PATCHED_METHODS.get(kind, set())
+        assert patched <= set(listed), kind
+        assert len(set(listed) - patched) == UPSTREAM_COUNTS[kind], kind
 
 
 def test_the_spec_states_the_inventory_counts():
     text = SPEC.read_text(encoding="utf-8")
     assert (
-        f"{COUNTS['ClientRequest']} client requests, {COUNTS['ServerRequest']} server requests, "
-        f"{COUNTS['ServerNotification']} server notifications, {COUNTS['ClientNotification']} client notification"
+        f"{UPSTREAM_COUNTS['ClientRequest']} client requests, {UPSTREAM_COUNTS['ServerRequest']} server requests, "
+        f"{UPSTREAM_COUNTS['ServerNotification']} server notifications, "
+        f"{UPSTREAM_COUNTS['ClientNotification']} client notification"
     ) in text
 
 
-# The pinned Codex's experimental export, which `generate-ts --experimental` writes and the committed
-# types come from. The submodule's `schema/typescript/` is the stable surface (107 client requests,
-# no experimental methods), so it is never the inventory's reference.
+# The experimental snapshot embedded in the branded binary includes the patched methods.
 @pytest.mark.skipif(
-    not DesktopProtocolTypes.has_source(), reason="needs the Codex submodule and zstd"
+    not DesktopProtocolTypes.has_source(), reason="needs the protocol snapshot and zstd"
 )
-def test_the_inventory_is_the_pinned_codexs():
+def test_the_inventory_matches_the_experimental_snapshot():
     exports = DesktopProtocolTypes.exports()
     for kind in KINDS:
         assert methods_in(exports[f"{kind}.ts"]) == methods_in(PROTOCOL_DIR / f"{kind}.ts"), kind
+
+
+@pytest.mark.installed_binary
+def test_the_inventory_and_protocol_types_match_the_built_ragon(tmp_path: Path) -> None:
+    """Compares the committed types and inventory methods against `ragon app-server generate-ts`."""
+    binary = (
+        os.environ.get("RAGON_BIN")
+        or os.environ.get("RAGON_T9_BINARY")
+        or os.environ.get("RAGON_E2E_RAGON")
+        or ""
+    )
+    if not binary or not Path(binary).is_file() or not os.access(binary, os.X_OK):
+        message = "needs RAGON_BIN (a built ragon binary)"
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail(f"RAGON_RELEASE_GATE=1 but {message}")
+        pytest.skip(message)
+
+    drift = subprocess.run(
+        ["bash", str(REPO / "scripts" / "ci" / "desktop_protocol_drift.sh"), binary],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert drift.returncode == 0, f"{drift.stdout}\n{drift.stderr}"
+
+    generated = tmp_path / "generated"
+    codex_home = tmp_path / "home" / ".ragon"
+    generated.mkdir()
+    codex_home.mkdir(parents=True)
+    subprocess.run(
+        [binary, "app-server", "generate-ts", "--experimental", "--out", str(generated)],
+        env={
+            **os.environ,
+            "HOME": str(codex_home.parent),
+            "CODEX_HOME": str(codex_home),
+            "DREAMFERENCE_VLLM_HOST": "http://127.0.0.1:9",
+            "RAGON_UPSTREAM_TESTS": "1",
+        },
+        capture_output=True,
+        check=True,
+    )
+    for kind in KINDS:
+        assert methods_in(generated / f"{kind}.ts") == methods_in(PROTOCOL_DIR / f"{kind}.ts"), kind
 
 
 def expand(token: str) -> list[str]:

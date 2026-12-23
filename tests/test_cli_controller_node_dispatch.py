@@ -171,6 +171,74 @@ def test_node_push_help_describes_bootstrap_options(pairing_switch_config, capsy
     assert all(flag in help_text for flag in ("--user", "--ssh-port", "--identity"))
 
 
+LEGACY_PAIRING = [
+    (("node", "add", "peer", "--ssh-port", "2222"), "node request"),
+    (("node", "provision", "peer", "--dry-run"), "node push"),
+    (("remote", "code"), "node request"),
+    (("remote", "code", "--bundle-file", "line.txt", "--join", "--name", "box"), "node request"),
+]
+
+
+@pytest.fixture
+def legacy_pairing(pairing_switch_config, monkeypatch):
+    """Runs a command with the switch at a setting; the work behind the three commands is recorded."""
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_provisioner import NodeProvisioner
+    from dreamference.remote.remote_access import RemoteAccess
+
+    work = MagicMock()
+    work.add.return_value = True
+    work.provision.return_value.run.return_value = 3
+    work.code.return_value = 4
+    work.bundle_file.return_value = 5
+    work.setup.return_value = 6
+    monkeypatch.setattr(NodePairing, "add", work.add)
+    monkeypatch.setattr(NodeProvisioner, "__new__", lambda _cls, *args: work.provision(*args))
+    for name in ("code", "bundle_file", "setup"):
+        monkeypatch.setattr(RemoteAccess, name, getattr(work, name))
+
+    def run(setting, *argv):
+        work.reset_mock()
+        text = "" if setting is None else f"[features]\nnode_pairing_v2 = {setting}\n"
+        pairing_switch_config.write_text(text)
+        return _go(pairing_switch_config.parent, *argv), list(work.mock_calls)
+
+    return run
+
+
+@pytest.mark.parametrize(("argv", "replacement"), LEGACY_PAIRING)
+def test_a_legacy_pairing_command_still_works_and_names_its_replacement(
+    legacy_pairing, capsys, argv, replacement
+):
+    code, calls = legacy_pairing(None, *argv)
+    before = capsys.readouterr()
+    assert calls and "0.9.13" not in before.out + before.err
+    assert legacy_pairing("false", *argv) == (code, calls)
+    assert capsys.readouterr() == before
+    # On: the same work, exit code and output, and one more line on stderr.
+    assert legacy_pairing("true", *argv) == (code, calls)
+    after = capsys.readouterr()
+    assert after.out == before.out
+    notice = after.err.removeprefix(before.err)
+    assert notice.count("\n") == 1 and "0.9.13" in notice
+    assert f"ragon-admin {replacement}" in notice
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("remote", "setup", "node.example.org"),
+        ("remote", "code", "--bundle-file", "phone.json", "--ttl", "2h"),
+    ],
+)
+def test_the_overlay_network_itself_is_not_deprecated(legacy_pairing, capsys, argv):
+    off = legacy_pairing("false", *argv)
+    before = capsys.readouterr()
+    assert off[1]
+    assert legacy_pairing("true", *argv) == off
+    assert capsys.readouterr() == before
+
+
 @pytest.mark.parametrize(
     ("setting", "enabled"), [(None, False), ("true", True), ("false", False), ('"true"', False)]
 )

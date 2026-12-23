@@ -450,6 +450,7 @@ def _refuse_real_docker(monkeypatch, request):
                 and not _throwaway_night_systemd(request, argv, kwargs.get("env"))
                 and not _throwaway_sshd(request, argv)
                 and not _throwaway_remote(request, argv)
+                and not _throwaway_update_container(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -544,6 +545,51 @@ def _refuse_real_dockerd_socket(monkeypatch):
 # name its own container, network or image pin, never the node's forge (`ragon-forge`).
 FORGE_CONTAINER_MARK: str = "forge_container"
 THROWAWAY_FORGE_PREFIX: str = "ragon-forge-test-"
+
+
+UPDATE_CONTAINER_MARK: str = "update_container"
+
+
+UPDATE_CONTAINER_TESTS: frozenset[str] = frozenset(
+    {
+        "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration",
+        "test_the_same_scenario_notices_a_build_that_skips_the_night_migration",
+    }
+)
+
+
+def _throwaway_update_container(request, argv) -> bool:
+    """The one `docker run --rm` of the `ragon update` scenario (tests/test_release_install.py).
+
+    Only the two scenario tests, and only this exact argument list: no network, no privileges, no
+    published port, read-only mounts of the fixture folder and the binary under test, and the image
+    and binary the opt-in variables name. Anything else keeps the offline guard.
+    """
+    if not request.node.get_closest_marker(UPDATE_CONTAINER_MARK):
+        return False
+    if getattr(request.node, "originalname", None) not in UPDATE_CONTAINER_TESTS:
+        return False
+    if not isinstance(argv, (list, tuple)):
+        return False
+    words = [str(w) for w in argv]
+    binaries = {
+        os.environ.get("RAGON_E2E_UPDATE_BIN"),
+        os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION"),
+    } - {None, ""}
+    image = os.environ.get("RAGON_E2E_NODE_IMAGE")
+    if len(words) != 17 or not image or Path(words[0]).name != "docker":
+        return False
+    fixture, binary = words[11], words[13]
+    return (
+        words[1:7] == ["run", "--rm", "--pull=never", "--network", "none", "--platform"]
+        and words[7] in ("linux/amd64", "linux/arm64")
+        and words[8:11] == ["--add-host", "api.github.com:127.0.0.1", "-v"]
+        and fixture.endswith("/fixture:/fixture:ro")
+        and words[12] == "-v"
+        and binary.endswith(":/ragon-under-test:ro")
+        and binary[: -len(":/ragon-under-test:ro")] in binaries
+        and words[14:] == [image, "sh", "/fixture/scenario.sh"]
+    )
 
 
 def _throwaway_forge(request, argv) -> bool:
@@ -2468,13 +2514,18 @@ LINUX_ONLY_TESTS = {
         ("test_wrong_ids_fail_non_zero_and_the_reference_passes",),
     ),
     "test_amd_linux_release_check.py": (
-        "the AMD Linux release check is a Linux CI script (bash 4, GNU tools)",
+        "the half of the AMD Linux release check that runs on the box needs flock and GNU stat",
         (
+            "test_a_broken_install_server_start_or_model_list_fails_the_check",
+            "test_a_ctest_run_of_fewer_than_25_tests_fails_though_ctest_exits_zero",
             "test_ctest_failure_fails",
+            "test_default_image_is_the_registry_pinned_digest",
             "test_host_device_gid_is_passed_once_to_docker",
             "test_local_image_requires_no_pull_and_must_exist",
             "test_missing_gpu_device_fails_the_quick_check",
+            "test_no_install_smoke_requested_fails_unless_explicitly_skipped",
             "test_passes_and_prints_one_line",
+            "test_server_stop_runs_only_after_this_smoke_started_one",
             "test_wrong_id_fails_non_zero",
         ),
     ),
@@ -2717,6 +2768,7 @@ LINUX_ONLY_TESTS = {
             "test_a_linux_and_mac_pre_release_is_signed_without_any_windows_file",
             "test_a_pre_release_without_a_linux_or_mac_asset_is_stopped",
             "test_a_release_with_windows_keeps_and_signs_its_powershell_scripts",
+            "test_a_weekly_release_without_a_desktop_deb_is_stopped",
             "test_any_other_windows_file_stops_the_pre_release_before_it_is_published",
         ),
     ),

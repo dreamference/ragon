@@ -1,0 +1,3 @@
+# authlib: the OpenHands SDK imports it and does not declare it.
+authlib==1.10.0
+openhands==1.16.0

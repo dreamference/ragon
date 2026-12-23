@@ -90,5 +90,5 @@ benchmark run, and stops for a model load.
 Alongside read-only indexing with `ragon-docs`, Ragon includes offline **Desk work** (`ragon desk`) for creating and editing Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF files inside a workspace folder:
 
 - **Visual verification (`ragon desk check`)**: renders generated or edited pages offline so the agent inspects layout, page breaks and tables before finishing.
-- **Snapshot undo (`ragon desk undo`)**: keeps automatic workspace snapshots before mutations so changes to binary office files can be rolled back cleanly.
+- **Snapshot undo (`ragon desk undo`)**: keeps automatic workspace snapshots before mutations so changes to binary office files can be rolled back cleanly. It does not work on Windows yet.
 - **Plain-language Work view**: opening a folder without a git repository in the [desktop app](../apps/desktop/use.md) presents files and previews directly without git or terminal clutter.

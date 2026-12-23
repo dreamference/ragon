@@ -348,3 +348,45 @@ def test_every_sidecar_macho_is_signed_before_packing(tmp_path, monkeypatch):
     calls.clear()
     met.sign_sidecars(stage)
     assert calls == [["codesign", "--force", "--sign", "-", str(lib / "etree.so")]]
+
+
+def _cli(*args):
+    """The script as the release workflow starts it: its own process and command line."""
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True
+    )
+
+
+@pytest.mark.parametrize("command", [(), ("build",), ("pack",), ("verify",)])
+def test_the_command_line_starts(command):
+    # `--sidecars` was registered twice: argparse refused it and every command stopped.
+    done = _cli(*command, "--help")
+    assert done.returncode == 0, done.stderr
+    assert ("--sidecars" in done.stdout) == (command in {("build",), ("pack",)})
+
+
+@pytest.mark.parametrize("command", [("build", "--engine-src", "e"), ("pack", "--serve", "s")])
+def test_build_and_pack_refuse_to_run_without_the_sidecars(command):
+    done = _cli(*command, "--version", "0.9.12", "--out", "o")
+    assert done.returncode == 2
+    assert "the following arguments are required: --sidecars" in done.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in serve is a shell script")
+def test_verify_runs_on_a_tarball_from_the_command_line(tmp_path):
+    # No Mach-O member, so otool and codesign are not needed; the serve prints what dyld would.
+    stage = _stage(tmp_path)
+    (stage / "bin" / "ragon-serve").write_text(
+        "#!/bin/sh\n"
+        'root=$(cd "$(dirname "$0")/.." && pwd)\n'
+        'echo "dyld[1]: <0> $root/lib/libpcre2-8.0.dylib" >&2\n'
+    )
+    tarball = tmp_path / met.asset_name("0.9.12")
+    met.pack(stage, tarball)
+    sums = tarball.with_name(tarball.name + ".sha256")
+    sums.write_text(met.sums_line(tarball))
+    done = _cli("verify", tarball)
+    assert done.returncode == 0, done.stderr
+    assert f"verified {tarball.name}" in done.stdout
+    sums.write_text("0" * 64 + f"  {tarball.name}\n")
+    assert _cli("verify", tarball).returncode != 0

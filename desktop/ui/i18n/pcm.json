@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {# file} other {# file dem}}",
   "app.projectText.tooLarge": "{name} pass {limit} MB, so we no add am.",
   "app.projectText.tooMany": "You fit add only {max} file at once.",
-  "app.projectText.notAdded": "Di project don ready, but we no fit add {count, plural, one {# file} other {# file dem}}."
+  "app.projectText.notAdded": "Di project don ready, but we no fit add {count, plural, one {# file} other {# file dem}}.",
+  "admin.shell.en.serverResidentSessions": "Session wey dey memory",
+  "admin.shell.en.serverActiveRequests": "Request wey dey run now"
 }

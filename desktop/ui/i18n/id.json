@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, other {# file}}",
   "app.projectText.tooLarge": "{name} lebih besar dari {limit} MB dan tidak ditambahkan.",
   "app.projectText.tooMany": "Paling banyak {max} file dapat ditambahkan sekaligus.",
-  "app.projectText.notAdded": "Proyek sudah dibuat, tetapi {count, plural, other {# file}} tidak ditambahkan."
+  "app.projectText.notAdded": "Proyek sudah dibuat, tetapi {count, plural, other {# file}} tidak ditambahkan.",
+  "admin.shell.en.serverResidentSessions": "Sesi dalam memori",
+  "admin.shell.en.serverActiveRequests": "Permintaan aktif"
 }

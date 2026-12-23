@@ -9,7 +9,9 @@
 //!   within `AIRGAP_CHECK` of the level turning on (PW-55);
 //! - with restart permission and a tunnel credential, loopback HTTP answers live HTTP-01 challenges;
 //! - TLS binds when the first recorded name has a usable pair for the selected authority. The
-//!   listener selects certificates by SNI and refreshes the served names and renewed pairs.
+//!   listener selects certificates by SNI and refreshes the served names and renewed pairs;
+//! - the tunnel credential is read again with every refresh, so setting the route up again needs no
+//!   restart; an unreadable or unusable one is said on stderr and the present one stays.
 //!
 //! The TLS side serves the `Front` it is given: at startup the internet sign-in (`public_front`), so
 //! a visitor reaches the sign-in page, its script and style and `POST /auth/login`, and nothing of the
@@ -25,7 +27,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::public::{self, PublicConfig, PublicListener};
+use crate::public::{self, PublicConfig, PublicListener, RouteSecret};
 use crate::public_cert::{self, PlainListener};
 use crate::public_names::LiveNames;
 use crate::public_restart::RestartPermit;
@@ -187,6 +189,13 @@ pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
     home.join(STORE).join(if staging { "staging" } else { "production" }).join(name)
 }
 
+/// The credential the box's route sends with every connection (`remote_public_route.write_route_secret`).
+fn read_credential(home: &Path) -> Result<Vec<u8>, String> {
+    let path = home.join(".config/dreamference/remote/public/route-secret");
+    let (secret, _) = public_cert::read_input(&path, true, 65).map_err(|e| format!("cannot read tunnel credential: {e}"))?;
+    Ok(secret.strip_suffix(b"\n").unwrap_or(&secret).to_vec())
+}
+
 /// The authenticated HTTP responder and its certificate-dependent TLS listener.
 #[derive(Debug)]
 pub struct Running {
@@ -299,26 +308,23 @@ pub async fn start_on(
     let Front { router: front, signin } = front;
     let names = LiveNames::open(home.join(STORE), &settings.name, settings.staging, front);
     let tls = public_cert::reloadable_tls_config(names.clone()).map_err(|error| error.to_string())?;
-    let secret_path = home.join(".config/dreamference/remote/public/route-secret");
-    let (secret, _) = public_cert::read_input(&secret_path, true, 65).map_err(|e| format!("cannot read tunnel credential: {e}"))?;
-    let secret = secret.strip_suffix(b"\n").unwrap_or(&secret);
-    if !public::valid_secret(secret) { return Err("invalid tunnel credential".into()); }
+    let secret = RouteSecret::new(read_credential(home)?).map_err(|e| e.to_string())?;
     permit.spend()?;
     if !tls_addr.ip().is_loopback() { return Err("public TLS requires a loopback address".into()); }
     let bound_tls = Arc::new(std::sync::OnceLock::new());
     let bound = bound_tls.clone();
-    let tag = secret.to_vec();
+    let tag = secret.clone();
     let bind_tls = move || -> std::io::Result<PublicListener> {
         let socket = public::bind_loopback(tls_addr)?;
         let addr = socket.local_addr()?;
-        let listener = PublicListener::new(socket, tls.clone(), tag.clone())?;
+        let listener = PublicListener::with_credential(socket, tls.clone(), tag.clone(), Arc::new(public::is_route_source))?;
         let _ = bound.set(addr);
         Ok(listener)
     };
     let initial = if names.can_serve_tls() { Some(bind_tls().map_err(|e| e.to_string())?) } else { None };
     let http_listener = public::bind_loopback(http_addr).map_err(|error| format!("cannot listen on {http_addr}: {error}"))?;
     let http_addr = http_listener.local_addr().map_err(|e| e.to_string())?;
-    let http_listener = PlainListener::new(http_listener, secret.to_vec()).map_err(|error| error.to_string())?;
+    let http_listener = PlainListener::with_credential(http_listener, secret.clone(), Arc::new(public::is_route_source)).map_err(|error| error.to_string())?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let stop_signal = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|stopped| *stopped).await;
@@ -327,9 +333,10 @@ pub async fn start_on(
     let http_router = names.router(false);
     let tls_router = names.router(true);
     {
-        let names = names.clone();
+        let (names, home) = (names.clone(), home.to_path_buf());
         let mut stopped = stopped.clone();
         tasks.push(tokio::spawn(async move {
+            let mut said = None;
             loop {
                 let stopping = tokio::select! {
                     _ = stopped.wait_for(|s| *s) => true,
@@ -339,6 +346,13 @@ pub async fn start_on(
                     return;
                 }
                 names.refresh();
+                let kept = read_credential(&home).and_then(|new| secret.replace(new).map_err(|e| e.to_string())).err();
+                if kept != said {
+                    if let Some(error) = &kept {
+                        eprintln!("the public page keeps its present tunnel credential: {error}");
+                    }
+                    said = kept;
+                }
                 if let Some(signin) = &signin {
                     signin.sweep().await;
                 }

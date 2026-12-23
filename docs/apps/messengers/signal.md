@@ -20,9 +20,19 @@ For Signal. Signal, the Signal logo, and all related names, designs, and slogans
 
 ## What linking shares
 
-Signal links the bridge as a device on your own account. The linked device receives the account's incoming messages. For the Note to Self setup, Ragon answers that chat and discards other messages. Keep the keys on the node protected and remove the linked device in Signal when you stop using it.
+Signal links the bridge as a device on your own account. The linked device receives the account's incoming messages. Ragon answers Note to Self and any [group you allow](#signal-groups), and discards other messages. Keep the keys on the node protected and remove the linked device in Signal when you stop using it.
 
 Ragon's replies appear in Note to Self. Keep the chat open if you want to follow a reply from your own linked device. At `/airgapped on`, the bridge pauses.
+
+## Signal groups {#signal-groups}
+
+Groups are off until you allow one. `ragon signal group allow GROUP-ID` shows these three points and asks you to type `yes`:
+
+- The bridge sees every message of every Signal group you are in, not only the allowed ones and not only the tagged ones. Signal gives a linked device the whole account; there is no per-group or mention-only filter on the account's side. The bridge drops a message of a group that is not allowed, or that does not tag you, without storing or forwarding it, but it has read it.
+- The bot speaks as you. Its answers appear in the group under your own name and number, marked only by the "Ragon:" prefix; other members cannot tell a reply you typed from one the model wrote except by that prefix.
+- A mention of you is the tag. Members who mention you for a human reason also reach the bot in an allowed group; the answers-only profile still applies to everyone but you and the members you named.
+
+`ragon signal group list` shows the allowed groups and `ragon signal group disallow GROUP-ID` stops answers in one.
 
 ## Check or remove the bridge
 

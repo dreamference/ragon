@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, other {# 個のファイル}}",
   "app.projectText.tooLarge": "{name} は {limit} MB を超えるため追加されませんでした。",
   "app.projectText.tooMany": "一度に追加できるファイルは最大 {max} 個です。",
-  "app.projectText.notAdded": "プロジェクトは作成されましたが、{count, plural, other {# 個のファイル}}を追加できませんでした。"
+  "app.projectText.notAdded": "プロジェクトは作成されましたが、{count, plural, other {# 個のファイル}}を追加できませんでした。",
+  "admin.shell.en.serverResidentSessions": "メモリ内のセッション",
+  "admin.shell.en.serverActiveRequests": "処理中のリクエスト"
 }

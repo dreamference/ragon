@@ -98,7 +98,7 @@ if [ "$mode" = local ]; then
   ids="$(tr -d '\r\n ' < "$expect")"
   ssh_cmd="${AMD_LINUX_SSH:-ssh}"
   q() { printf '%q ' "$@"; }
-  args="$(q --remote "${local_only[@]}" --workdir "$workdir" --image "$image" --test-dir "$testdir" --ctest-exclude "$exclude" \
+  args="$(q --remote ${local_only[@]+"${local_only[@]}"} --workdir "$workdir" --image "$image" --test-dir "$testdir" --ctest-exclude "$exclude" \
     --bare "$bare" --rocm "$rocm" --install-from "$install_from" --expect-model "$expect_model" --engine-url "$engine_url" $([ "$skip_install" = 1 ] && echo --skip-install-smoke) --gpu-lock "$lock" --lock-wait "$lock_wait" --expect-ids "$ids")"
   # The script itself is the remote program: no file is copied to the box.
   $ssh_cmd "$host" "bash -s -- $args" < "$self"
