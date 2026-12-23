@@ -54,6 +54,12 @@ MINIMA = "qwen3.8-27b-minima-nvfp4-dflash2"
 COMMIT = "2" * 40
 
 
+@pytest.fixture(autouse=True)
+def _docker_is_present(monkeypatch):
+    """The launch line is asserted, never run: a build host without docker gives the same answer."""
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+
+
 def install(name="rust", base_revision=None, files=None):
     """An installed adapter whose files exist in the test's hub cache."""
     snapshot = f"models--dreamference--ragon-{name}/snapshots/{COMMIT}"
@@ -88,12 +94,6 @@ def verified(monkeypatch):
         "dreamference.hardware.adapter_installer.AdapterInstaller.verify",
         classmethod(lambda cls, entry, base: None),
     )
-
-
-@pytest.fixture(autouse=True)
-def docker_is_there(monkeypatch):
-    """These tests read the launch line and start nothing, so they pass on a host without Docker."""
-    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
 
 
 def memory_cap(cmd):
