@@ -970,6 +970,7 @@ async fn browser_ask_chat_streams_stops_and_survives_reopen_on_an_installed_buil
 /// The Keys pane mints a scoped Admin API key with password step-up, verified in the server's
 /// `KeyStore` (in memory and persisted on disk), at the accounts service, and against `/api/admin/v1`;
 /// revoking it from the Keys pane removes it from server state and refuses subsequent requests.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Chromium and playwright: run by the release check with --ignored"]
 async fn the_accounts_and_keys_panes_create_an_account_and_a_key_and_revoking_the_key_refuses_it() {
