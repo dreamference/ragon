@@ -297,7 +297,7 @@ def test_a_restore_on_the_same_machine_keeps_its_keys_and_its_nodes(first, nodes
     known = first.home / ".ssh/ragon-node_ed25519"
     lost = first.home / ".config/dreamference/service-key"
     lost.write_text("the service key")
-    assert key.is_file()
+    key.write_text("the signing key")
     name, _ = back_up(first)
     key.write_text("a key made after the backup")
     coming.write_text("the next key, made after the backup")
@@ -317,7 +317,7 @@ def test_the_documented_steps_on_a_fresh_machine(first, second):
     """Both files copied into the new machine's own backup folder, then Admin's own actions."""
     name, _ = back_up(first)
     second.use()
-    act = {name: call for name, call in second.backups.handlers().items()}
+    act = second.backups.handlers()
     assert act["backup.status"]({})["fields"]["backups"] == []
     folder = second.backups.own_folder
     shutil.copytree(first.share / "nas", folder)
@@ -327,8 +327,8 @@ def test_the_documented_steps_on_a_fresh_machine(first, second):
     assert offered["file"] == name and offered["needsPassphrase"]
     done = act["backup.restore"]({"backup": name, "passphrase": PASS})
     assert done["fields"]["restored"][-1] == "authority", done
-    assert act["backup.now"]({})["ok"]
-    assert "Not in this backup" not in act["backup.status"]({})["summary"]
+    done = second.backups.run()
+    assert done["ok"] and "Not in this backup" not in done["summary"], done
 
 
 def test_a_session_that_starts_during_the_restore_is_kept(tmp_path, monkeypatch):
