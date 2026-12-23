@@ -261,13 +261,13 @@ PRODUCERS = {
         "build-clients.yml",
         "ragon-client-${{ matrix.target }}",
         "scripts/package_ragon.sh",
-        "names+=(ragon-rescue)",
+        "names=(ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-rescue)",
     ),
     "ragon-rescue-x86_64-apple-darwin.gz": (
         "build-clients.yml",
         "ragon-client-${{ matrix.target }}",
         "scripts/package_ragon.sh",
-        "names+=(ragon-rescue)",
+        "names=(ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-rescue)",
     ),
     "ragon-rescue-${machine}-unknown-linux-gnu.gz": (
         "release-build.yml",
