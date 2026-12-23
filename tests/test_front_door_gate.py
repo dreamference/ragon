@@ -22,6 +22,8 @@ from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.admin.runner import AdminRunner
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
+from dreamference.node.group_endpoint.door_request import DoorRequest
+from dreamference.node.group_endpoint.placement_request import INTERACTIVE
 from dreamference.node.group_endpoint.session_key import session_key
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_pairing import NodePairing
@@ -936,6 +938,58 @@ def test_a_node_learns_a_scope_and_a_session_and_no_user(tmp_path):
     nobody = asked([], None, "192.0.2.1")
     assert scope_of(nobody) is None
     assert nobody.session != asked([], None, "192.0.2.2").session
+
+
+MARKS = {
+    "header": (["X-Ragon-Class: background"], {}),
+    "turn": (['x-codex-turn-metadata: {"ragon_class": "background"}'], {}),
+    "body": ([], {"client_metadata": {"x-codex-turn-metadata": '{"ragon_class": "background"}'}}),
+}
+
+
+@pytest.mark.parametrize("mark", MARKS)
+def test_work_nobody_waits_for_goes_after_what_a_person_asked_later(machines, mark):
+    # ragon-tracker #1111: an automation's and a benchmark's requests are of the background class.
+    front, a, b = machines
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 20, "nodes": {}}')
+    headers, fields = MARKS[mark]
+    body = {"model": "m", "input": "hi", "stream": True}
+    engines = (a.engine, b.engine, front.engine)
+    for engine in engines:
+        engine.free.clear()
+
+    def running():
+        return sum(engine.running for engine in engines)
+
+    with contextlib.ExitStack() as links:
+        first, *_ = [links.enter_context(front.send(body)) for _ in range(6)]
+        front.until(lambda: running() == 6)
+        marked = links.enter_context(front.send({**body, **fields, "input": "auto"}, *headers))
+        time.sleep(0.3)
+        links.enter_context(front.send({**body, "input": "typed"}))
+        time.sleep(0.3)
+
+        def asked():
+            return [json.loads(each)["input"] for engine in engines for each in engine.bodies]
+
+        assert len(asked()) == 6, "no seat is free: both wait"
+        first.close()  # its client leaves, and one seat is free
+        front.until(lambda: len(asked()) == 7)
+        assert "typed" in asked() and "auto" not in asked()
+        for engine in engines:
+            engine.free.set()
+        answer = b"".join(iter(lambda: marked.recv(65536), b""))
+        assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer
+    told = "".join("".join(node.engine.heads) for node in (a, b)).lower()
+    assert "ragon-class" not in told and "ragon_class" not in told, "a node is told no class"
+    assert not any(b"ragon_class" in each for node in (a, b) for each in node.engine.bodies)
+
+
+@pytest.mark.parametrize("class_", ["", "interactive", "urgent"])
+def test_only_background_steps_back(class_):
+    head = [(b"x-ragon-class", class_.encode()), (b"x-codex-turn-metadata", b"{no json")]
+    made = DoorRequest.build(RESPONSES, head, b'{"input": "hi", "client_metadata": 1}', "u", None)
+    assert made.klass == INTERACTIVE
 
 
 def routed(front):

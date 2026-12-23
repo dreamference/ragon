@@ -11,7 +11,7 @@ resume keep it; a fork gets a new one.
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Final
 
 from dreamference.node.group_endpoint.conversation_start import ConversationStart
@@ -151,6 +151,31 @@ def conversation_start(body: Mapping[str, object], user: str) -> ConversationSta
     return None if start is None else ConversationStart(_digest(user, f"start:{start}"), answered)
 
 
+def turn_metadata(
+    headers: Mapping[str, str], body: Mapping[str, object]
+) -> Iterator[dict[str, object]]:
+    """What a client says about its turn: in a header, in the body's `client_metadata`, or in both.
+
+    What cannot be read is left out.
+
+    Args:
+        headers: Request headers, names in lower case.
+        body: The parsed JSON body.
+    """
+    metadata = body.get("client_metadata")
+    texts = (
+        headers.get(TURN_METADATA),
+        metadata.get(TURN_METADATA) if isinstance(metadata, Mapping) else None,
+    )
+    for text in texts:
+        try:
+            turn = json.loads(text) if isinstance(text, str) else None
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(turn, dict):
+            yield turn
+
+
 def parent_session_key(
     headers: Mapping[str, str], body: Mapping[str, object], user: str
 ) -> str | None:
@@ -168,17 +193,8 @@ def parent_session_key(
         What `named_session_key` gives for the parent's requests, or None for a session that is no
         fork or whose metadata cannot be read.
     """
-    metadata = body.get("client_metadata")
-    texts = (
-        headers.get(TURN_METADATA),
-        metadata.get(TURN_METADATA) if isinstance(metadata, Mapping) else None,
-    )
-    for text in texts:
-        try:
-            turn = json.loads(text) if isinstance(text, str) else None
-        except (ValueError, RecursionError):
-            continue
-        parent = turn.get(FORKED_FROM) if isinstance(turn, dict) else None
+    for turn in turn_metadata(headers, body):
+        parent = turn.get(FORKED_FROM)
         if isinstance(parent, str) and parent.strip():
             return _digest(user, "thread-id:" + parent.strip())
     return None
