@@ -10,6 +10,9 @@ from the environment of the real node it runs on), runs the suite, and fails whe
   * pytest fails, or runs no test, or
   * any test of the group was skipped (a `skip` in the junit file).
 
+One exception, for the release NAMED_NOT_RUN names and no other: its live searches at public engines may
+stay off. They are printed by name as NOT RUN; every other skip and every failure still fails the suite.
+
     release_check_suites.py [--only NAME ...] [--list]
 
 Candidate: RAGON_CANDIDATE_VERSION names the release under test; the binaries RAGON_CONFORM_RAGON,
@@ -56,6 +59,15 @@ class Suite:
 
 
 LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
+
+# 0.9.11: a public engine that refuses stops the live searches after the first one, by their own rule
+# (stop at the first refusal, no retry). (release, suite) -> (the switch that may be off, its skip message).
+NAMED_NOT_RUN = {
+    ("0.9.11", "sidecars"): (
+        "RAGON_SIDECAR_LIVE_SEARCH_OK",
+        "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1",
+    ),
+}
 
 SUITES: tuple[Suite, ...] = (
     Suite(
@@ -134,6 +146,16 @@ def junit_counts(path: Path, allowed: tuple[str, ...] = ()) -> tuple[int, int, i
     return tests, skipped, bad
 
 
+def skipped_with(path: Path, text: str) -> list[str]:
+    """The names of the tests a pytest junit file lists as skipped with a message containing `text`."""
+    return [
+        case.get("name", "")
+        for case in ET.parse(path).getroot().iter("testcase")
+        for skip in case.findall("skipped")
+        if text in skip.get("message", "") + (skip.text or "")
+    ]
+
+
 def verdict(suite: Suite, missing: list[str], counts: tuple[int, int, int] | None, rc: int | None) -> str | None:
     """None when the suite passed; else the reason it did not."""
     if missing:
@@ -181,7 +203,10 @@ def identity_error(suite: Suite, environ: dict[str, str]) -> str | None:
 
 def run(suite: Suite, environ: dict[str, str]) -> str | None:
     """Run one suite; return the failure reason or None."""
-    missing = unarmed(suite, environ)
+    switch, text = NAMED_NOT_RUN.get(
+        (environ.get("RAGON_CANDIDATE_VERSION", ""), suite.name), ("", "")
+    )
+    missing = [name for name in unarmed(suite, environ) if name != switch]
     if missing:
         return verdict(suite, missing, None, None)
     wrong = identity_error(suite, environ)
@@ -196,7 +221,15 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
         proc = subprocess.run(cmd, cwd=ROOT, env={**environ, **suite.sets}, check=False)
         if not report.is_file():
             return f"pytest wrote no report (exit {proc.returncode})"
-        return verdict(suite, [], junit_counts(report, suite.allowed_skips), proc.returncode)
+        allowed = suite.allowed_skips
+        if switch and unarmed(suite, environ):
+            allowed += (text,)
+            names = skipped_with(report, text)
+            print(
+                f"::warning::RELEASE_CHECK_SUITE {suite.name}: NOT RUN, {len(names)} live searches: {', '.join(names)}",
+                flush=True,
+            )
+        return verdict(suite, [], junit_counts(report, allowed), proc.returncode)
 
 
 def main(argv: list[str]) -> int:
