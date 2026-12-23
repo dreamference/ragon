@@ -363,6 +363,7 @@
 /docs/dev/browser-extension.md                    @dreamference/agent
 /scripts/build_firefox_extension.py               @dreamference/agent
 /tests/test_firefox_extension.py                  @dreamference/agent
+/tests/test_firefox_extension_idle.py             @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/src/approval_review.rs                @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
@@ -639,7 +640,10 @@
 /dreamference/node/pairing_proof.py             @dreamference/nodes
 /tests/test_pairing_requests.py                 @dreamference/nodes
 /dreamference/node/secondary_pairing.py          @dreamference/nodes
+/dreamference/node/secondary_pairing_record.py   @dreamference/nodes
+/dreamference/node/primary_link.py               @dreamference/nodes
 /tests/test_secondary_pairing.py                @dreamference/nodes
+/tests/test_e2e_node_request.py                 @dreamference/nodes
 /dreamference/node/cluster_authority_error.py    @dreamference/nodes
 /dreamference/node/node_certificate_record.py    @dreamference/nodes
 /dreamference/node/cluster_tls.py                @dreamference/nodes
@@ -959,6 +963,7 @@
 /.github/workflows/rel11-windows-sidecars.yml   @dreamference/release @dreamference/quality
 /scripts/windows/ci-runner/                      @dreamference/release @dreamference/security
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
+/scripts/ci/node_update_container.py             @dreamference/release
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /tests/test_linux_node_update.py                @dreamference/release
 /tests/test_release_build_bridge_approval_gate.py       @dreamference/quality
@@ -1106,6 +1111,7 @@
 /dreamference/remote/remote_public_route_record.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_setup.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_setup.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_box_log.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_admin.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_accounts.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_enable.py @dreamference/nodes @dreamference/security
@@ -1201,7 +1207,9 @@
 /desktop/electron/e2e/real-app-init.e2e.ts       @dreamference/desktop
 /desktop/electron/e2e/real-app-delete.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-side-chat.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-steer-access.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-queue-goal.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-pull-requests.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/admin-primary.py           @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
@@ -1254,6 +1262,7 @@
 /tests/test_cloud_store_write_failure.py @dreamference/models @dreamference/nodes
 /tests/test_remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_timer.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_box_log.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_switch.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_enable.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_launchd.py @dreamference/nodes @dreamference/security

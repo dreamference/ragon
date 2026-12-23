@@ -1032,6 +1032,9 @@ function vetAnswersOnly(object: JsonObject, prompts: PromptSource, policy: Polic
   throw new Error("an answers-only link answers no request of the server: it approves nothing");
 }
 
+// Also reserved by the launcher and the Web policy.
+export const HEARTBEAT_CLIENT_ID_PREFIX = "ragon-heartbeat:";
+
 /**
  * Checks a message the page wants to send, removes or sets what only the policy decides, and
  * returns the message to forward. `pending` holds the ids (as JSON) of server requests not yet
@@ -1057,6 +1060,10 @@ export function vetOutgoing(message: unknown, pending: Set<string>, prompts: Pro
     if (prompts.isBridge() && !policy.bridgeAllowedRequests.has(method)) throw new Error(`a phone bridge does not send ${method}`);
     if (policy.airgappedRefusedRequests.has(method) && prompts.airgappedOn(threadIdOf(object))) {
       throw new Error(policy.airgappedRefusalReasons.get(method) ?? `airgapped is on: ${method} fetches a plugin or a marketplace with git outside the sandbox. Run ragon airgapped default off to install one.`);
+    }
+    if (isObject(object.params) && typeof object.params.clientUserMessageId === "string"
+      && object.params.clientUserMessageId.startsWith(HEARTBEAT_CLIENT_ID_PREFIX)) {
+      throw new Error("this message ID is reserved for scheduled heartbeats");
     }
     const namesPrompt = isObject(object.params) && policy.promptField in object.params;
     if (namesPrompt && !policy.promptOpeners.has(method)) {

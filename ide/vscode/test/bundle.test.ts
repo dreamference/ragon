@@ -901,6 +901,7 @@ test.skipIf(!liveVsix && !vsixRequired())(
     const packed = new Map(zipEntries(readFileSync(vsix)).map((entry) => [entry.name, entry.text]));
     expect(panelProblems((name) => packed.get(`extension/media/${name}`))).toEqual([]);
   },
+  60_000, // unpacks and reads the whole package: over 5 seconds on a busy machine
 );
 
 const packagedRelease = process.env.RAGON_PACKAGED_RELEASE;
