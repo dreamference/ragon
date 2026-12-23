@@ -630,7 +630,7 @@ test("10 settings: Profile, General, Appearance, Personalization, Archived chats
     const settings = page.getByRole("region", { name: "Settings" });
     const go = (name: string) => settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name, exact: true }).click();
     await go("Profile");
-    await expect(settings.locator(".info-rows")).toContainText("48,210");
+    await expect(settings.locator(".stat-strip")).toContainText("48,210");
     await shoot("10-settings-profile.png");
     await go("Notifications");
     await settings.getByRole("combobox", { name: "Turn completion notifications" }).selectOption("never");
