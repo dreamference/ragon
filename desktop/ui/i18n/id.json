@@ -1961,5 +1961,19 @@
   "admin.nodes.pairingText.stale": "Permintaan ini kedaluwarsa atau sudah disetujui.",
   "admin.nodes.pairingText.denied": "Sesi admin Anda tidak dapat menyetujui permintaan ini.",
   "admin.nodes.pairingText.unread": "Permintaan pemasangan tidak dapat dibaca. Segarkan permintaan untuk mencoba lagi.",
-  "admin.nodes.pairingText.failed": "Permintaan pemasangan tidak dapat diperbarui. Segarkan permintaan untuk memeriksa statusnya."
+  "admin.nodes.pairingText.failed": "Permintaan pemasangan tidak dapat diperbarui. Segarkan permintaan untuk memeriksa statusnya.",
+  "admin.nodes.authorityText.title": "Sertifikat node utama",
+  "admin.nodes.authorityText.intro": "Alat lain memercayai node utama setelah diberi sertifikatnya.",
+  "admin.nodes.authorityText.address": "Alamat API model",
+  "admin.nodes.authorityText.fingerprint": "Sidik jari SHA-256 otoritas",
+  "admin.nodes.authorityText.download": "Unduh sertifikat",
+  "admin.nodes.authorityText.run": "Simpan {file}, lalu jalankan baris untuk alat Anda di folder tempat berkas itu berada.",
+  "admin.nodes.authorityText.replace": "Node utama tidak melaporkan nama jaringannya. Ganti {word} dengan nama itu sebelum menjalankan baris.",
+  "admin.nodes.authorityText.python": "Setelah baris Python, shell tersebut hanya memercayai sertifikat ini.",
+  "admin.nodes.authorityText.copyLine": "Salin baris untuk {tool}",
+  "admin.nodes.authorityText.copied": "Baris untuk {tool} disalin ke papan klip.",
+  "admin.nodes.authorityText.loading": "Membaca sertifikat…",
+  "admin.nodes.authorityText.none": "Node utama belum memiliki sertifikat.",
+  "admin.nodes.authorityText.failed": "Sertifikat tidak dapat dibaca.",
+  "admin.nodes.authorityText.retry": "Coba lagi"
 }
