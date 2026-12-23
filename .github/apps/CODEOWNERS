@@ -1225,6 +1225,8 @@
 /dreamference/remote/remote_public_web_accounts.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_enable.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_first_notice.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_name.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_web_name.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_launchd.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_settings.py @dreamference/nodes @dreamference/security
