@@ -352,3 +352,45 @@ def test_usage_period_returns_only_primary_counts(primary_env: PrimaryAccountsEn
     assert answer["fields"]["rows"] == [
         {"key": day, "devices": 0, "sessions": 0, "tokens": 15, "keys": 0}
     ]
+
+
+def test_usage_period_returns_per_account_totals(primary_env: PrimaryAccountsEnv) -> None:
+    """The Admin usage action totals both accounts within the inclusive period."""
+    admin_id = primary_env.admin["id"]
+    member_id = primary_env.ana_id
+    store = primary_env.open_store()
+    try:
+        member = store.user_by_id(member_id)
+        assert member is not None
+        store.db.executemany(
+            "INSERT INTO usage (day, user_id, client_kind, requests, input_tokens, output_tokens)"
+            " VALUES (?, ?, ?, 1, ?, ?)",
+            [
+                ("2026-12-14", admin_id, "web", 100, 50),
+                ("2026-12-15", admin_id, "web", 11, 7),
+                ("2026-12-15", admin_id, "cli", 3, 2),
+                ("2026-12-16", admin_id, "web", 13, 5),
+                ("2026-12-15", member_id, "web", 23, 3),
+                ("2026-12-16", member_id, "cli", 31, 11),
+                ("2026-12-17", member_id, "web", 200, 70),
+            ],
+        )
+        store.db.commit()
+    finally:
+        store.db.close()
+
+    answer = primary_env.run(
+        "node.user.usage", {"from": "2026-12-15", "to": "2026-12-16", "by": "user"}
+    )
+
+    assert answer["ok"] is True
+    assert answer["fields"]["rows"] == [
+        {"key": member["username"], "devices": 0, "sessions": 0, "tokens": 68, "keys": 0},
+        {
+            "key": primary_env.admin["username"],
+            "devices": 0,
+            "sessions": 0,
+            "tokens": 41,
+            "keys": 0,
+        },
+    ]

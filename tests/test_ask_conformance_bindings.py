@@ -3,10 +3,10 @@
 import json
 from pathlib import Path
 
-from ask_conformance import BINDINGS_PATH, CASES_PATH, load_cases
+from ask_conformance import CASES_PATH, control_bindings, load_cases
 
 LIVE = Path(__file__).resolve().parent.parent / "ragon-rs" / "web" / "admin-reference.json"
-BOUND = json.loads(BINDINGS_PATH.read_text(encoding="utf-8"))
+BOUND = control_bindings()
 
 
 def reference():
@@ -31,23 +31,24 @@ def test_every_name_a_case_uses_is_bound_and_no_binding_is_left_over():
     assert used == set(BOUND)
 
 
-# The box lands on a control. This one names none in this reference: the Models page has no control
-# (row 33 cannot pass until it registers one). The Keys page registers its own control now.
-NO_CONTROL = {"models.model-name": "actions"}
-
-
-def test_every_binding_is_one_control_of_the_reference_but_the_two_it_lacks():
+def test_every_binding_names_its_control_or_the_disabled_models_action():
     ids = reference()
     for name, bound in BOUND.items():
-        kind = NO_CONTROL.get(name, "controls")
-        assert ids[kind].count(bound) == 1, f"{name}: {bound} is not one of the {kind}"
-        if name in NO_CONTROL:
-            assert bound not in ids["controls"], f"{name} has a control now: bind to it"
+        if name == "models.model-name":
+            field = "main-model.set.modelName"
+            if field not in ids["controls"]:
+                assert bound == "main-model.set"
+                assert ids["actions"].count(bound) == 1
+                assert bound not in ids["controls"]
+                continue
+            assert bound == field
+        assert ids["controls"].count(bound) == 1, f"{name}: {bound} is not one of the controls"
     assert len(set(BOUND.values())) == len(BOUND)
 
 
 def test_the_loaded_cases_carry_reference_ids():
     named = {case["id"]: case["expect"] for case in load_cases()}
+    assert named["33"]["target"] == BOUND["models.model-name"]
     assert named["17"]["target"] == "node.user.invite.role"
     assert named["05"]["evidence"] == ["fact.dashboard.memory"]
 

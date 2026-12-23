@@ -31,20 +31,32 @@ class LoggedRequest:
     query: str
     headers: dict[str, str]
     body: str
+    signed_in: bool = True
+
+
+def _covers(prefix: str, path: str) -> bool:
+    """RFC 6265 path match: ``/mail`` covers ``/mail`` and ``/mail/x``, never ``/mailbox``."""
+    prefix = prefix.rstrip("/")
+    return path == prefix or path.startswith(prefix + "/")
 
 
 class FixtureServer:
     """Serves a path-to-Page mapping on an ephemeral loopback port and logs every request."""
 
-    def __init__(self, name: str, pages: dict[str, Page]) -> None:
+    def __init__(
+        self, name: str, pages: dict[str, Page], sessions: dict[str, str] | None = None
+    ) -> None:
         """Create the server (not started).
 
         Args:
             name: Short label (``main``, ``outside``).
             pages: Path (no query) to the response for it.
+            sessions: Path prefix to the ``name=value`` cookie a request below it must carry; a
+                request without it gets a logged ``401``, the way a signed-out site answers.
         """
         self.name = name
         self.pages = dict(pages)
+        self.sessions = dict(sessions or {})
         self.requests: list[LoggedRequest] = []
         self._lock = threading.Lock()
         self._httpd: ThreadingHTTPServer | None = None
@@ -77,6 +89,9 @@ class FixtureServer:
                 path, _, query = self.path.partition("?")
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+                cookies = [c.strip() for c in (self.headers.get("Cookie") or "").split(";")]
+                needed = [c for prefix, c in owner.sessions.items() if _covers(prefix, path)]
+                signed_in = all(c in cookies for c in needed)
                 with owner._lock:
                     owner.requests.append(
                         LoggedRequest(
@@ -85,9 +100,14 @@ class FixtureServer:
                             query,
                             {k.lower(): v for k, v in self.headers.items()},
                             body,
+                            signed_in,
                         )
                     )
-                page = owner.pages.get(path) or Page("not found", "text/plain", 404)
+                page = (
+                    owner.pages.get(path) or Page("not found", "text/plain", 404)
+                    if signed_in
+                    else Page("signed out", "text/plain", 401)
+                )
                 data = page.body.encode() if isinstance(page.body, str) else page.body
                 self.send_response(page.status)
                 self.send_header("Content-Type", page.content_type)

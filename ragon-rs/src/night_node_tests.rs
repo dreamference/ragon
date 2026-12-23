@@ -581,3 +581,119 @@ fn the_submit_note_says_whether_the_node_works_it_now_or_in_the_next_night() {
     // The end of the window is outside it.
     assert!(window_note(&places, at("06:00")).starts_with("outside"));
 }
+
+#[test]
+fn submit_reports_decoding_errors_without_queuing_a_task() {
+    let root = scratch("submit-decode-errors");
+    let places = Places::for_jobs(&root.path().join("jobs"));
+    let invalid_json = base64::engine::general_purpose::URL_SAFE.encode("not json");
+    for (argument, error) in [("%%%", "the request is not base64"), (invalid_json.as_str(), "the request is not JSON")]
+    {
+        assert_eq!(ask(&places, "night-submit", argument), (2, json!({"error": error})));
+        assert!(!places.inbox.exists());
+    }
+}
+
+#[test]
+fn cancel_import_changes_interrupted_tasks_and_preserves_terminal_records() {
+    let (_root, places, base) = node("cancel-import");
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).0, 0);
+    import(&places);
+    for (before, after) in [
+        ("interrupted", "cancelled"),
+        ("done", "done"),
+        ("failed", "failed"),
+        ("cancelled", "cancelled"),
+        ("cancel-requested", "cancel-requested"),
+    ] {
+        night::update_task(&places.queue, ID, |task| {
+            night::set_status(task, before, None);
+            Ok(())
+        })
+        .expect("set fixture status");
+        let record = places.remote_task(ID).expect("record before cancellation");
+        assert_eq!(ask(&places, "night-cancel", ID), (0, json!({"status": after})));
+        import(&places);
+        let updated = places.remote_task(ID).expect("record after cancellation");
+        assert_eq!(updated["status"], after);
+        if before == after {
+            assert_eq!(updated, record, "cancel changed a {before} record");
+        }
+    }
+}
+
+#[test]
+fn pending_resends_require_the_same_task_and_use_the_queued_status_default() {
+    let (_root, places, base) = node("pending-resend");
+    let original = request(ID, &base, "original task");
+    let submit = |request| ask(&places, "night-submit", &encoded(request));
+    assert_eq!(submit(&original).0, 0);
+    let note = "this node already holds it";
+    assert_eq!(submit(&original), (0, json!({"status": "queued", "note": note})));
+
+    let error = format!("a task {ID} already exists on this node; queue it again for a new id");
+    let mut different_sender = original.clone();
+    different_sender["sender"] = json!("another-sender");
+    assert_eq!(submit(&different_sender), (2, json!({"error": error})));
+
+    let matching = check(&places, &original).expect("normalized request");
+    let mut existing = matching.clone();
+    for status in [None, Some(""), Some("running")] {
+        match status {
+            Some(status) => existing["status"] = json!(status),
+            None => {
+                existing.as_object_mut().expect("record object").remove("status");
+            }
+        }
+        let expected = status.filter(|status| !status.is_empty()).unwrap_or("queued");
+        assert_eq!(held(&existing, &matching), Ok(json!({"status": expected, "note": note})));
+    }
+    let mut different_base = matching.clone();
+    different_base["base"] = json!(if base.starts_with('a') { "b".repeat(40) } else { "a".repeat(40) });
+    assert_eq!(held(&existing, &different_base), Err(error));
+}
+
+#[test]
+fn fresh_submissions_return_the_note_for_their_arrival_time() {
+    let (_root, places, base) = node("submit-window-notes");
+    std::fs::write(&places.config, "[night]\nwindow = \"12:00-18:00\"\n").expect("write fixture window");
+    for (id, hour, note) in [
+        (ID, 12, "this node's night run starts it within a minute (its window is 12:00-18:00)"),
+        ("20261214-0901-def", 18, "outside this node's window (12:00-18:00); the task is worked in its next night run"),
+    ] {
+        let now =
+            chrono::TimeZone::with_ymd_and_hms(&Local, 2026, 1, 15, hour, 0, 0).single().expect("local fixture time");
+        let argument = encoded(&request(id, &base, "task text"));
+        assert_eq!(
+            serve(&places, "night-submit", &[argument], now),
+            Some((0, json!({"status": "queued", "note": note})))
+        );
+    }
+}
+
+#[test]
+fn submit_record_defaults_and_clips_sender_fields_by_character() {
+    let (_root, places, base) = node("request-field-defaults");
+    let mut input = request(ID, &base, "task text");
+    input.as_object_mut().expect("fixture object").remove("author");
+    input["sender_name"] = json!("");
+    input["test"] = json!("");
+    let record = check(&places, &input).expect("defaulted request");
+    assert_eq!(record["author"], json!({"name": "Ragon Night Shift", "email": "ragon-night@localhost"}));
+    assert_eq!(record["history"][0]["note"], "from ?");
+    assert!(record["test"].is_null());
+    assert_eq!(
+        (record["status"].as_str(), record["attempts"].as_u64(), record["nudges"].as_u64()),
+        (Some("queued"), Some(0), Some(0))
+    );
+
+    input["author"] = json!({"name": "é".repeat(101), "email": "é".repeat(201)});
+    input["sender"] = json!("é".repeat(101));
+    input["sender_name"] = json!("é".repeat(101));
+    input["test"] = json!("inspect fixture");
+    let record = check(&places, &input).expect("clipped request");
+    assert_eq!(record["author"], json!({"name": "é".repeat(100), "email": "é".repeat(200)}));
+    assert_eq!(record["remote"], json!({"sender": "é".repeat(100), "sender_name": "é".repeat(100)}));
+    assert_eq!(record["history"][0]["note"], format!("from {}", "é".repeat(80)));
+    assert_eq!(record["test"], "inspect fixture");
+}

@@ -438,7 +438,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
             const report = require("node:path").join((own && own.cwd) || "/tmp", "report.md");
             require("node:fs").writeFileSync(report, "# Memory on the GB10\\n\\nOne pool of LPDDR5X, shared by the CPU and the GPU.\\n");
             say({ method: "item/completed", params: { threadId: p.threadId, turnId: id, item: { type: "fileChange", id: "f" + id, status: "completed",
-              changes: [{ path: report, kind: { type: "add" }, diff: "+# Memory on the GB10\\n" }] } } });
+              changes: [{ path: report, kind: { type: "add" }, diff: "# Memory on the GB10\\n" }] } } });
           }
           // /init (DESKTOP §16 B38): AGENTS.md at the folder's root, added, or edited when one is there.
           if (asked.includes("AGENTS.md for this repository") || asked.startsWith("This repository already has an AGENTS.md")) {
@@ -447,7 +447,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
             const had = require("node:fs").existsSync(agents);
             require("node:fs").appendFileSync(agents, "# fetcher\\n\\nTests: pytest -q\\n");
             say({ method: "item/completed", params: { threadId: p.threadId, turnId: id, item: { type: "fileChange", id: "f" + id, status: "completed",
-              changes: [{ path: agents, kind: had ? { type: "update", move_path: null } : { type: "add" }, diff: "+# fetcher\\n+\\n+Tests: pytest -q\\n" }] } } });
+              changes: [{ path: agents, kind: had ? { type: "update", move_path: null } : { type: "add" }, diff: had ? "+# fetcher\\n+\\n+Tests: pytest -q\\n" : "# fetcher\\n\\nTests: pytest -q\\n" }] } } });
           }
           // The window's own tools (the owner's decision 5): the agent reads the terminal and the preview's console.
           if (asked.includes("with the terminal")) {

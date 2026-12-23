@@ -3,10 +3,11 @@
 // temporary chat; New Window has its own key).
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ BrowserWindow: class {}, Menu: {}, Notification: class {}, Tray: class {}, app: { isPackaged: true }, nativeImage: {}, powerSaveBlocker: {}, shell: {} }));
+const popup = vi.hoisted(() => vi.fn());
+vi.mock("electron", () => ({ BrowserWindow: class {}, Menu: { getApplicationMenu: () => ({ items: [{ label: "File", submenu: { popup } }] }) }, Notification: class {}, Tray: class {}, app: { isPackaged: true }, nativeImage: {}, powerSaveBlocker: {}, shell: {} }));
 
 import KEYMAP from "../../ui/src/keymap.json";
-import { menuAccelerator, menuTemplate } from "./shell";
+import { menuAccelerator, menuTemplate, showAppMenu } from "./shell";
 
 const template = menuTemplate({ openAsk: () => {}, openWork: () => {}, newWindow: () => {}, command: () => {}, showLogs: () => {} }, KEYMAP.actions, "linux", true);
 const menu = (label: string) => (template.find((item) => item.label === label)?.submenu ?? []) as Electron.MenuItemConstructorOptions[];
@@ -26,6 +27,13 @@ describe("the application menu", () => {
       "Toggle Sidebar", "Toggle Bottom Panel", "Open Terminal", "Toggle navigation panel", "Switch between Chat and tabs", "Find",
       "Previous Chat", "Next Chat", "Back", "Forward", "Zoom In", "Zoom Out", "Actual Size", "Toggle Full Screen",
     ]);
+  });
+
+  it("opens a menu under its name in the page's title row, at the window's zoom (tracker #972)", () => {
+    const window = { webContents: { getZoomFactor: () => 1.25 } } as unknown as Electron.BrowserWindow;
+    expect(showAppMenu(window, { name: "File", x: 100, y: 32 })).toBe(true);
+    expect(popup).toHaveBeenCalledWith({ window, x: 125, y: 40 });
+    expect(showAppMenu(window, { name: "Nothing", x: 0, y: 0 })).toBe(false);
   });
 
   it("lists Help's entries", () => {

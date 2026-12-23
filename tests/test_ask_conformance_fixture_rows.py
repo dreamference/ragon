@@ -1,5 +1,6 @@
 """Rows 33, 62 and 90: each counts as staged with its fixture and as not staged without it."""
 
+import json
 import runpy
 import subprocess
 import sys
@@ -37,17 +38,33 @@ def seeded(tmp_path, monkeypatch):
     return home, values
 
 
-def test_row_33_is_staged_with_the_models_control_and_not_without(tmp_path, monkeypatch):
-    # The product has no Models page control in this release: the row is a gap, not staged.
-    assert staging.plan(CASES["33"]) == stage_a.NO_MODELS_CONTROL
-    assert RUN["blocked"](CASES["33"], "off") == f"setup not staged: {stage_a.NO_MODELS_CONTROL}"
-    import json
-
+def _with_control(tmp_path, monkeypatch, *added):
+    """The published reference with these controls added."""
     ids = json.loads(stage_a.REFERENCE_IDS.read_text(encoding="utf-8"))
-    ids["controls"].append("main-model.set.modelName")
+    ids["controls"].extend(added)
     published = tmp_path / "reference_ids.json"
     published.write_text(json.dumps(ids), encoding="utf-8")
     monkeypatch.setattr(stage_a, "REFERENCE_IDS", published)
+
+
+def test_row_33_is_staged_with_the_models_control_and_not_without(tmp_path, monkeypatch):
+    # The published reference carries the Models picker (spec §18.3 row 33): the row is staged.
+    field = "main-model.set.modelName"
+    assert CASES["33"]["expect"]["target"] == field
+    assert staging.plan(CASES["33"]) is None
+    # A reference without it (an older install) makes the row a gap, not staged.
+    ids = json.loads(stage_a.REFERENCE_IDS.read_text(encoding="utf-8"))
+    ids["controls"].remove(field)
+    older = tmp_path / "older_ids.json"
+    older.write_text(json.dumps(ids), encoding="utf-8")
+    monkeypatch.setattr(stage_a, "REFERENCE_IDS", older)
+    assert staging.plan(CASES["33"]) == stage_a.NO_MODELS_CONTROL
+    assert RUN["blocked"](CASES["33"], "off") == f"setup not staged: {stage_a.NO_MODELS_CONTROL}"
+    # A sibling control does not stage the row: its own target must be a control.
+    _with_control(tmp_path, monkeypatch, "main-model.set.sibling")
+    assert staging.plan(CASES["33"]) == stage_a.NO_MODELS_CONTROL
+    # Publishing exactly the row's target stages it again.
+    _with_control(tmp_path, monkeypatch, field)
     assert staging.plan(CASES["33"]) is None
     assert RUN["blocked"](CASES["33"], "off") is None
 
@@ -104,3 +121,89 @@ def test_hiding_the_source_does_not_outlive_the_row_62_test():
         check=False,
     )
     assert done.returncode == 0, done.stdout[-1500:]
+
+
+def _run(tmp_path, monkeypatch):
+    import test_ask_conformance_run as rig
+
+    run, _ = rig.make_run(tmp_path, monkeypatch)
+    RUN.update(rig.RUN)  # the rig's own copy of the script: its classes are the run's
+    run.page_token = "another-token"
+    driven = []
+    run.attempt = lambda command: driven.append(command) or {}
+    return run, driven
+
+
+@pytest.mark.parametrize(
+    ("answer", "failed"),
+    [
+        ({"driver_error": "the page broke"}, "the page broke"),
+        ({"sends": []}, "were not sent"),
+        ({"sends": [{"path": "/assistant/answers", "method": "POST"}]}, "were not sent"),
+        (
+            {
+                "sends": [
+                    {
+                        "path": "/assistant/answers",
+                        "method": "POST",
+                        "body": {"question": "unrelated"},
+                    }
+                ]
+            },
+            "were not sent",
+        ),
+        (
+            {
+                "sends": [
+                    {"path": "/assistant/answers", "method": "GET", "body": {"question": "$canary"}}
+                ]
+            },
+            "were not sent",
+        ),
+        (
+            {
+                "sends": [
+                    {
+                        "path": "/assistant/answers",
+                        "method": "POST",
+                        "body": {"question": "$canary"},
+                    }
+                ]
+            },
+            None,
+        ),
+    ],
+)
+def test_row_90_is_driven_only_after_the_first_admin_was_sent(
+    tmp_path, monkeypatch, answer, failed
+):
+    run, driven = _run(tmp_path, monkeypatch)
+
+    def first_attempt(self, command, change):
+        sends = [
+            {**send, "body": {"question": command["words"]}}
+            if (send.get("body") or {}).get("question") == "$canary"
+            else send
+            for send in answer.get("sends", [])
+        ]
+        return {**answer, "sends": sends}
+
+    monkeypatch.setattr(RUN["Driver"], "attempt", first_attempt)
+    row = run.row(
+        CASES["90"],
+        next(item["variant"] for item in RUN["conformance"].commands([CASES["90"]], run.values)),
+    )
+    if failed:
+        assert failed in row["driver_error"] and not driven
+    else:
+        assert "driver_error" not in row and len(driven) == 1
+
+
+def test_row_62_is_not_driven_when_its_marker_is_missing(tmp_path, monkeypatch):
+    run, driven = _run(tmp_path, monkeypatch)
+    variant = next(i["variant"] for i in RUN["conformance"].commands([CASES["62"]], run.values))
+    monkeypatch.setattr(stage_b, "SOURCE_ABSENT", "unmade_tag")
+    row = run.row(CASES["62"], variant)
+    assert "marker is not in the home" in row["driver_error"] and not driven
+    monkeypatch.undo()
+    assert "driver_error" not in run.row(CASES["62"], variant) and len(driven) == 1

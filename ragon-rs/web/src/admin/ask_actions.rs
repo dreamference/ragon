@@ -24,6 +24,7 @@
 //! and at most six reviews and six box submissions per rolling minute. Tickets live in memory only,
 //! for five minutes, and go at the idle lock.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -212,6 +213,13 @@ static PASTED_NOUN: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the pasted noun pattern")
 });
 
+// A Windows diagnostic explicitly labelled as an error code. Match the complete value so a
+// longer word with the same prefix still goes through the credential check.
+static HEX_ERROR_CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\berror[ \t]+code(?:[ \t]*:[ \t]*|[ \t]+is[ \t]+|[ \t]+)[`"'(\[]?0x[0-9a-f]{8}[`"'.!,;?)\]]*(?:\s|$)"#)
+        .expect("the hex error code pattern")
+});
+
 static NODE_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").expect("the node id pattern"));
 
@@ -232,7 +240,17 @@ fn pasted_value(word: &str) -> bool {
 /// value on the line after "my password is in the next line" (row 85). A false positive only asks the
 /// administrator to rephrase; a miss sends the credential to the model, the history and the page.
 pub fn pasted_credential(words: &str) -> bool {
-    PASTED_NOUN.is_match(words) && words.split_whitespace().any(pasted_value)
+    if !PASTED_NOUN.is_match(words) {
+        return false;
+    }
+    credential_label_text(words).split_whitespace().any(pasted_value)
+}
+
+/// Ignore complete diagnostic labels when scanning for credentials by name. With another credential
+/// cue in the text, check every value as usual.
+pub(super) fn credential_label_text(text: &str) -> Cow<'_, str> {
+    let without_error_codes = HEX_ERROR_CODE.replace_all(text, " ");
+    if PASTED_NOUN.is_match(&without_error_codes) { Cow::Borrowed(text) } else { without_error_codes }
 }
 
 /// Whether `text` carries something that looks like a password, token, key or one-time code.
@@ -1308,6 +1326,10 @@ mod tests {
         }
         for good in [
             "Why is the second node red?",
+            "What does error code 0x80070005 mean?",
+            "What does error code: 0x80070005 mean?",
+            "Error code: (0x80070005)",
+            "The error code is 0x80070005. What should I do?",
             "Make a regular invite good for a day.",
             "Put the invite code in your reply.",
             "Where should I type my backup passphrase?",

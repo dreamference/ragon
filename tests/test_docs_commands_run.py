@@ -1,7 +1,8 @@
 """Every copy-paste `ragon ...` command in the docs is parsed by the real launcher.
 
 The launcher's help must describe the documented command path and flags. The release check sets
-RAGON_LAUNCHER_UNDER_TEST to the fresh build; without it the launcher checks skip.
+RAGON_LAUNCHER_UNDER_TEST to the fresh build; without it the launcher checks skip, or fail where a
+workflow step sets RAGON_RELEASE_GATE=1.
 """
 
 from __future__ import annotations
@@ -62,7 +63,9 @@ def documented_commands() -> list[tuple[str, int, list[str]]]:
 def launcher() -> str:
     binary = os.environ.get("RAGON_LAUNCHER_UNDER_TEST")
     if not binary:
-        pytest.skip("set RAGON_LAUNCHER_UNDER_TEST to the launcher built from this checkout")
+        missing = "set RAGON_LAUNCHER_UNDER_TEST to the launcher built from this checkout"
+        # A gate step exists to run these checks: there a skip would read as a pass.
+        (pytest.fail if os.environ.get("RAGON_RELEASE_GATE") == "1" else pytest.skip)(missing)
     return binary
 
 
@@ -117,7 +120,7 @@ def _options(text: str, heading: str) -> str:
         if line == heading:
             inside = True
         elif inside and line and not line[:1].isspace():
-            break
+            break  # clap's long help puts blank lines between options; only the next heading ends them.
         elif inside:
             spelling = re.split(r"\s{2,}", line.strip(), maxsplit=1)[0]
             if spelling.startswith("-"):
@@ -148,7 +151,7 @@ def _takes_args(synopsis: str) -> bool:
     return re.search(r"<[A-Za-z_.|-]+>|\[[A-Z_.]{2,}\]|\b[A-Z]{3,}\b", synopsis) is not None
 
 
-def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
+def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, list[str]]:
     """The synopsis split into its alternatives, keyed by the word each starts with, prefix cut.
 
     A family usage ("ragon web start [--lan] | stop | open [--no-browser | --print-url]") lists
@@ -166,7 +169,7 @@ def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
             else:
                 current += ch
         parts.append(current)
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
     for part in parts:
         part = re.sub(r"^[^\w\[]*(usage:)?\s*(ragon(-docs)?\s+)?", "", part.strip(), flags=re.I)
         for word in prefix:
@@ -176,8 +179,8 @@ def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
         if opened and part.endswith("]" * opened):
             part = part[opened:-opened]
         key = re.match(r"[a-z][a-z-]*", part)
-        if key and key.group(0) not in found:
-            found[key.group(0)] = part
+        if key:  # `telegram serve | telegram setup`: every form of a word is kept.
+            found.setdefault(key.group(0), []).append(part)
     return found
 
 
@@ -216,7 +219,11 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
         word = path[depth]
         shown = f"ragon {' '.join(path[:depth])}"
         if word in alternatives or word in listed:
-            scope = alternatives.get(word, "")
+            # Of the forms that start with this word, the one the rest of the command fits best.
+            scope = min(
+                alternatives.get(word, [""]),
+                key=lambda form: len(_extra_gaps(_tail(form), path[depth + 1 :])),
+            )
             child_help = usage(binary, path[: depth + 1]) or ""
             deeper = _synopsis(child_help)
             if deeper and deeper != syn:
@@ -238,7 +245,7 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
         if _takes_args(syn):
             # A placeholder positional (`[TARGET]`, `<COMMAND>`): the word is its argument.
             break
-        scope = next(iter(alternatives.values()), syn)
+        scope = next((forms[0] for forms in alternatives.values()), syn)
         tail = (
             _tail(scope)
             if alternatives
@@ -279,6 +286,18 @@ def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[st
             continue
         bad += [f"{where}: {why}" for why in _usage_gaps(binary, path, argv)]
     return bad
+
+
+def test_a_missing_launcher_fails_a_gate_step_instead_of_skipping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RAGON_LAUNCHER_UNDER_TEST", "")
+    monkeypatch.delenv("RAGON_RELEASE_GATE", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        launcher()
+    monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
+    with pytest.raises(pytest.fail.Exception, match="RAGON_LAUNCHER_UNDER_TEST"):
+        launcher()
 
 
 def test_the_docs_hold_runnable_commands() -> None:
@@ -363,6 +382,22 @@ def test_usage_must_name_the_whole_command_path_and_only_the_synopsis_counts(
     ]
     bad = refusals("ragon", commands)
     assert sorted(b.split(":")[1] for b in bad) == ["2", "3", "5", "6"], bad
+
+
+def test_every_form_of_a_word_and_every_long_help_option_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    family = "usage: ragon chat serve | telegram serve [--port <port>] | telegram setup"
+    resume = "Usage: ragon resume [OPTIONS]\n\nOptions:\n  -c <v>\n          Set.\n\n      --last\n"
+
+    def fake(_binary: str, words: list[str]) -> str:
+        return resume if words[0] == "resume" else family
+
+    monkeypatch.setitem(globals(), "usage", fake)
+    for argv in (["chat", "telegram", "setup"], ["resume", "--last"]):
+        assert refusals("ragon", [("page.md", 1, argv)]) == []
+    for argv in (["chat", "telegram", "erase"], ["resume", "--first"]):
+        assert len(refusals("ragon", [("page.md", 1, argv)])) == 1, argv
 
 
 def test_clap_style_usage_lists_and_placeholders_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -464,3 +499,6 @@ def test_workflow_docs_binary_callers_also_set_the_launcher() -> None:
                     "RAGON_LAUNCHER_UNDER_TEST=" in command or "RAGON_LAUNCHER_UNDER_TEST" in env
                 )
                 assert has_launcher, (workflow.name, name)
+            if "tests/test_docs_commands_run.py" in command:
+                gated = "RAGON_RELEASE_GATE=1" in command or env.get("RAGON_RELEASE_GATE") == "1"
+                assert gated, (workflow.name, name)

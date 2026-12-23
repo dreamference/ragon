@@ -31,7 +31,7 @@ test("the title bar leaves the window controls the room the overlay says they ta
     const measured = await page.evaluate(() => {
       const overlay = (navigator as unknown as { windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect(): DOMRect } }).windowControlsOverlay;
       const area = overlay?.getTitlebarAreaRect();
-      const bar = document.querySelector(".thread-pane .bar");
+      const bar = document.querySelector(".title-row");
       return {
         visible: overlay?.visible ?? false,
         right: area ? window.innerWidth - area.x - area.width : null,

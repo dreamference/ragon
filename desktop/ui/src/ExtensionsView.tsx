@@ -28,6 +28,8 @@ import { RULE_LABELS, ruleEdits, toolRules, type ToolRule } from "./mcptools";
 import { bundleRemoval } from "./mcpbundleform";
 import { configured, removable, serverEnabled, serverForm, serverValue, signInLabel, startupLabel, type McpServerForm, type Startup } from "./mcpservers";
 import { McpServerAdd } from "./McpServerAdd";
+import { PageSide, PageSideEntry } from "./PageSide";
+import { installedPlugins } from "./plugins";
 import { friendlyName, oneLine, splitSkills } from "./skillcards";
 import { PluginsTab } from "./PluginsTab";
 import type { HooksListEntry } from "./protocol/v2/HooksListEntry";
@@ -88,7 +90,7 @@ export function hookEnabledEdit(key: string, enabled: boolean): ConfigBatchWrite
   return { edits: [{ keyPath: "hooks.state", value: { [key]: { enabled } }, mergeStrategy: "upsert" }], filePath: null, expectedVersion: null, reloadUserConfig: true };
 }
 
-export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean }) {
+export function ExtensionsView(props: { /** The app's place for this page's own sidebar (PageSide.tsx). */ sidebar?: HTMLElement | null; client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean }) {
   const { client, cwd, notice } = props;
   const [skills, setSkills] = useState<SkillMetadata[] | null>(null);
   const [servers, setServers] = useState<McpServer[] | null>(null);
@@ -401,8 +403,18 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
   );
   // Hooks and Import live in Settings now (owner answer 8): the same panes, without the dialog around them.
   if (props.embedded) return <div className="extensions-embedded">{content}</div>;
+  const plugins = installedPlugins(marketplaces ?? []);
+  const ownSkills = splitSkills(skills ?? []).installed;
   return (
     <>
+      <PageSide host={props.sidebar} title="Customize">
+        <button className={`nav-row${inPlugins ? " selected" : ""}`} aria-current={inPlugins ? "page" : undefined} onClick={() => props.setTab("plugins")}><Icon name="plug" />Plugins</button>
+        <button className={`nav-row${props.tab === "skills" ? " selected" : ""}`} aria-current={props.tab === "skills" ? "page" : undefined} onClick={() => props.setTab("skills")}><Icon name="terminal" />Skills</button>
+        <h3 className="section-label">Installed</h3>
+        {marketplaces !== null && skills !== null && plugins.length + ownSkills.length === 0 ? <p className="empty no-projects">Nothing is installed</p> : null}
+        {plugins.map(({ plugin }) => <PageSideEntry key={plugin.id} icon="plug" name={plugin.name} onClick={() => props.setTab("plugins")} />)}
+        {ownSkills.map((skill) => <PageSideEntry key={skill.path} icon="terminal" name={friendlyName(skill.name)} onClick={() => props.setTab("skills")} />)}
+      </PageSide>
       <section className="page extensions-page" aria-label="Skills and tools">
         <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
         <header className="page-title"><h2>{props.tab === "skills" ? "Skills" : "Plugins"}</h2><p>{props.tab === "skills" ? "Give Ragon the know-how for a kind of task." : "Add what Ragon can reach: plugins, servers and apps."}</p></header>

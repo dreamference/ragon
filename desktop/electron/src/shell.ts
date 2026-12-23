@@ -121,6 +121,18 @@ export function installMenu(actions: ShellActions): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(actions)));
 }
 
+/**
+ * Opens one menu of the application menu under its name in the page's title row (desktop/ui/src/TitleRow.tsx).
+ * The place comes in the page's pixels, which the window's zoom scales. False when there is no such menu.
+ */
+export function showAppMenu(window: BrowserWindow, request: { name: string; x: number; y: number }): boolean {
+  const submenu = Menu.getApplicationMenu()?.items.find((item) => item.label === request.name)?.submenu;
+  if (!submenu) return false;
+  const zoom = window.webContents.getZoomFactor();
+  submenu.popup({ window, x: Math.round(request.x * zoom), y: Math.round(request.y * zoom) });
+  return true;
+}
+
 /** The context menu the page asks for: edit items on an editable field, copy on a selection. */
 export function showContextMenu(window: BrowserWindow, request: { x: number; y: number; editable: boolean; selection: string }): void {
   const items: Electron.MenuItemConstructorOptions[] = request.editable

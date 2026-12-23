@@ -1,5 +1,6 @@
 // Drives the shipped Account page (/account) in a real browser. Usage: node accounts_page_driver.js <action>
 // Env: BASE, STATE (storage-state file), USER, PASSWORD, NEW_PASSWORD, KEY_NAME, MACHINE (revoke-session).
+// KIND and CHAT select the phone pairing and unlink target.
 // Prints one JSON object on the last line.
 const { chromium } = require("playwright");
 const env = process.env;
@@ -66,6 +67,25 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
       const answer = await deleted;
       out.signoutStatus = answer.status();
       await page.waitForFunction(() => localStorage.getItem("ragon.session") === null, null, { timeout: 8000 });
+    } else if (action === "pair") {
+      await page.selectOption("#pair-kind", env.KIND);
+      const [answer] = await Promise.all([
+        page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/account/bindings"), { timeout: 8000 }),
+        page.click("#pair-phone"),
+      ]);
+      if (!answer.ok()) throw new Error("create pairing answered " + answer.status());
+      await page.waitForFunction(() => /\b[A-Z2-9]{6}$/.test(document.querySelector("#pairing-code").textContent.trim()), null, { timeout: 8000 });
+      out.code = (await text(page, "#pairing-code")).trim().slice(-6);
+    } else if (action === "unlink") {
+      const row = page.locator("#bindings tr")
+        .filter({ has: page.getByRole("cell", { name: env.KIND, exact: true }) })
+        .filter({ has: page.getByRole("cell", { name: env.CHAT, exact: true }) });
+      const [answer] = await Promise.all([
+        page.waitForResponse((r) => r.request().method() === "DELETE" && /\/account\/bindings\/[^/]+$/.test(new URL(r.url()).pathname), { timeout: 8000 }),
+        row.getByRole("button").click(),
+      ]);
+      if (!answer.ok()) throw new Error("unlink answered " + answer.status());
+      await row.waitFor({ state: "detached", timeout: 8000 });
     } else if (action === "change-password") {
       await page.fill("#pw-current", env.PASSWORD);
       await page.fill("#pw-new", env.NEW_PASSWORD);

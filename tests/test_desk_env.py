@@ -317,6 +317,51 @@ def test_soffice_missing_exit_and_message(desk):
     )
 
 
+@pytest.mark.parametrize(
+    ("platform", "layout"),
+    [
+        ("darwin", "desk/office/LibreOffice.app/Contents/MacOS/soffice"),
+        ("win32", "desk/office/program/soffice.exe"),
+        ("win32", "LocalAppData/Programs/LibreOffice/program/soffice.exe"),
+    ],
+)
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        "[features]\ndesk_office = false\n",
+        '[features]\ndesk_office = "true"\n',
+        "[features]\ndesk_office = true\n[",
+        "[features]\ndesk_office = true\n",
+    ],
+)
+def test_soffice_discovers_opt_in_layouts(desk, monkeypatch, platform, layout, config):
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    namespace = runpy.run_path(str(desk.root / "bin" / "desk_tool.py"))
+    office_command = namespace["office_command"]
+    monkeypatch.setitem(office_command.__globals__, "WINDOWS", platform == "win32")
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("HOME", desk.env["HOME"])
+    monkeypatch.setenv("PATH", str(desk.native))
+    monkeypatch.setenv("LOCALAPPDATA", str(desk.root.parent / "LocalAppData"))
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    is_file = Path.is_file
+    monkeypatch.setattr(
+        Path, "is_file", lambda path: not path.is_relative_to("/Applications") and is_file(path)
+    )
+
+    if config is not None:
+        (desk.root.parent / "config.toml").write_text(config, encoding="utf-8")
+    program = desk.root.parent / layout
+    program.mkdir(parents=True)
+    assert office_command() is None
+    program.rmdir()
+    _executable(program, "")
+    expected = program if config == "[features]\ndesk_office = true\n" else None
+    assert office_command() == expected
+
+
 def test_soffice_uses_private_profile_and_forwards_status(desk):
     desk.host_tool(
         "soffice",
@@ -1279,3 +1324,19 @@ def test_desk_check_spreadsheet_rejects_adjacent_operands_and_accepts_references
     assert [line for line in result.stdout.splitlines() if "invalid formula syntax" in line] == [
         f"- Sheet!E{row} has invalid formula syntax." for row in (1, 2, 3)
     ]
+
+
+@pytest.mark.parametrize(("absolute", "found"), [(True, True), (False, False)])
+def test_a_relative_windows_install_folder_is_never_used(tmp_path, monkeypatch, absolute, found):
+    office_command = runpy.run_path(str(BIN / "desk_tool.py"))["office_command"]
+    monkeypatch.setitem(office_command.__globals__, "WINDOWS", True)
+    monkeypatch.setitem(office_command.__globals__, "ROOT", tmp_path / "desk")
+    monkeypatch.setitem(office_command.__globals__, "native_command", lambda *_: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+    soffice = tmp_path / "local/LibreOffice/program/soffice.exe"
+    _executable(soffice, "")
+    monkeypatch.chdir(tmp_path)
+    for folder in ("ProgramFiles", "ProgramFiles(x86)"):
+        monkeypatch.delenv(folder, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local") if absolute else "local")
+    assert office_command() == (soffice if found else None)
