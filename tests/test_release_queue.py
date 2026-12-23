@@ -294,6 +294,7 @@ class ReleaseQueueAuditTests(unittest.TestCase):
             with self.subTest(name):
                 got = self.check_known_bugs(base, target, incoming, "HEAD")
                 self.assertEqual(got.returncode, code, got.stderr)
+                self.assertEqual("restored a removed" in got.stderr, bool(code), got.stderr)
 
         # The newest edit counts: a renewed row that was fixed again is stale when a merge revives it.
         self.git("switch", "-c", "fixed-again", renewed)
@@ -302,6 +303,7 @@ class ReleaseQueueAuditTests(unittest.TestCase):
         revived = commit(row + keep, "Merge a branch and revive the row")
         got = self.check_known_bugs(base, released, revived, "HEAD")
         self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertIn("restored a removed known-bug entry", got.stderr)
 
     def test_known_bug_check_refuses_an_unreadable_result(self):
         result = self.check_known_bugs(self.base, self.base, self.base, "f" * 40)
