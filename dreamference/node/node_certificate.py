@@ -1,0 +1,323 @@
+"""The primary's half of the certificates: issue at pairing, renew before the end (FRONTDOOR R35, R39).
+
+One function, `NodeCertificate.ensure`, gives a paired node its certificate and later renews it.
+Pairing calls it, and so does the daily timer (cluster_certificate_timer.py) for every paired
+node. It works over the pairing's SSH key, never over the link itself, so a certificate that has
+run out can still be replaced.
+
+A node that cannot get one stays paired: the reason is shown at pairing and by `ragon-admin node
+certificates`, and the timer tries again.
+"""
+
+import json
+import sys
+import time
+from collections.abc import Sequence
+from typing import Any, Final
+
+from cryptography import x509
+
+from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
+from dreamference.node.cluster_tls import (
+    DAY_S,
+    PRIMARY_FILE,
+    RENEW_DAYS,
+    ClusterTls,
+    ClusterTlsError,
+)
+from dreamference.node.node_certificate_receiver import (
+    INSTALL_OPERATION,
+    PURPOSE,
+    READ_OPERATION,
+    NodeCertificateReceiver,
+)
+from dreamference.node.node_certificate_record import NodeCertificateRecord
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NODE_ID, NodePairing
+from dreamference.node.node_settings import NodeSettings
+
+# The name clients find the primary by until the door gives its own (FRONTDOOR R9, #1106).
+DEFAULT_NAMES: Final[tuple[str, ...]] = ("ragon.local",)
+NODES_DIR: Final[str] = "nodes"
+TOKEN_S: Final[int] = 600
+# A renewal that still fails this close to the end is an alert, not only a line in a list.
+ALERT_DAYS: Final[int] = 30
+TOO_OLD: Final[str] = "it did not answer the certificate request (offline, or an older release)"
+FAILURES: Final = (ClusterAuthorityError, ClusterTlsError, OSError, ValueError)
+
+
+class NodeCertificate:
+    """Issues, renews and lists the certificates of the paired nodes and of the primary."""
+
+    @staticmethod
+    def is_primary() -> bool:
+        """Tells whether this machine is a primary; only a primary has an authority."""
+        return NodeSettings.auth_primary() and not NodeSettings.pinned_primary()
+
+    @classmethod
+    def after_pairing(cls, record: dict[str, Any]) -> None:
+        """Gives a node that was just paired its certificate, and says so when it could not."""
+        if not cls.is_primary():
+            return
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
+        problem = cls.ensure(record)
+        if problem:
+            sys.stdout.write(
+                f"⚠️  {record['name']} is paired but has no cluster certificate: {problem}\n"
+                "   It is tried again every day; now: ragon-admin node certificates --renew\n"
+            )
+        else:
+            sys.stdout.write(f"🔒 {record['name']} has its cluster certificate.\n")
+        if not ClusterCertificateTimer.install():
+            sys.stdout.write("⚠️  The daily renewal of the certificates could not be started.\n")
+
+    @classmethod
+    def ensure(cls, record: dict[str, Any]) -> str:
+        """Gives a paired node a certificate when it has none that fits, and the current trust.
+
+        Args:
+            record: The node's pairing record.
+
+        Returns:
+            str: Empty when the node now holds both, else why it does not.
+        """
+        node_id = str(record["node"])
+        not_after: float | None = None
+        try:
+            held = cls._read(record)
+            trust = ClusterAuthority.ensure()
+            certificate = held["certificate"]
+            fresh = "" if cls._fits(certificate, trust, node_id) else held["request"]
+            if fresh:
+                certificate = ClusterAuthority.sign_node(node_id, fresh)
+            if fresh or held["trust"] != trust:
+                cls._send(record, certificate if fresh else "", trust)
+            not_after = cls._end(certificate)
+            problem = ""
+        except FAILURES as error:
+            problem = str(error) or type(error).__name__
+        cls._note(node_id, not_after, problem)
+        return problem
+
+    @classmethod
+    def answer_request(cls, node_id: str, request: object) -> dict[str, str]:
+        """Signs the request that came with a pairing the node itself asked for.
+
+        Args:
+            node_id: The node whose pairing was just confirmed.
+            request: Its certificate request; an older node sends none.
+
+        Returns:
+            dict[str, str]: `certificate` and `trust`, or nothing when it could not be signed.
+        """
+        if not isinstance(request, str) or not cls.is_primary():
+            return {}
+        try:
+            trust = ClusterAuthority.ensure()
+            certificate = ClusterAuthority.sign_node(node_id, request)
+            cls._note(node_id, cls._end(certificate), "")
+        except FAILURES as error:
+            cls._note(node_id, None, str(error))
+            return {}
+        return {"certificate": certificate, "trust": trust}
+
+    @staticmethod
+    def _read(record: dict[str, Any]) -> dict[str, str]:
+        answer = NodePairing.run(record, READ_OPERATION)
+        try:
+            held = json.loads(answer.stdout) if answer.returncode == 0 else None
+        except (TypeError, ValueError):
+            held = None
+        if not isinstance(held, dict) or not all(
+            isinstance(held.get(name), str) for name in ("request", "certificate", "trust")
+        ):
+            raise ClusterTlsError(TOO_OLD)
+        return held
+
+    @staticmethod
+    def _end(certificate: str) -> float:
+        leaf = x509.load_pem_x509_certificate(certificate.encode("ascii"))
+        return leaf.not_valid_after_utc.timestamp()
+
+    @classmethod
+    def _fits(cls, certificate: str, trust: str, node_id: str) -> bool:
+        try:
+            leaf = NodeCertificateReceiver.check(certificate, trust, node_id)
+        except ClusterTlsError:
+            return False
+        return leaf.not_valid_after_utc.timestamp() - time.time() > RENEW_DAYS * DAY_S
+
+    @classmethod
+    def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        signer = NodeAdminRuntime.signer()
+        token = signer.sign(
+            {
+                "iss": signer.issuer,
+                "purpose": PURPOSE,
+                "primary": NodeIdentity.read(),
+                "node": record["node"],
+                "digest": NodeCertificateReceiver.digest(certificate, trust),
+                "exp": int(time.time()) + TOKEN_S,
+            }
+        )
+        body = json.dumps({"token": token, "certificate": certificate, "trust": trust})
+        answer = NodePairing.run(record, INSTALL_OPERATION, input_text=body + "\n")
+        if answer.returncode != 0:
+            raise ClusterTlsError((answer.stderr or "").strip()[-300:] or TOO_OLD)
+
+    @classmethod
+    def ensure_primary(cls, names: Sequence[str] | None = None) -> None:
+        """Gives the primary its certificate when it has none that fits.
+
+        Args:
+            names: The DNS names clients use at the door; None keeps those it has.
+
+        Raises:
+            ClusterAuthorityError: When the authority could not sign.
+            ClusterTlsError: When the certificate could not be read.
+            OSError: When it could not be written.
+        """
+        cls._sign_primary(names, ClusterAuthority.ensure(), replace=False)
+
+    @classmethod
+    def _sign_primary(cls, names: Sequence[str] | None, trust: str, *, replace: bool) -> None:
+        path = ClusterTls.directory() / PRIMARY_FILE
+        authority, revoked = NodeCertificateReceiver.parse_trust(trust)
+        held: list[str] = []
+        good = False
+        if path.is_file():
+            try:
+                leaf = x509.load_pem_x509_certificate(path.read_bytes())
+                alternatives = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+                held = alternatives.value.get_values_for_type(x509.DNSName)
+                good = (
+                    leaf.issuer == authority.subject
+                    and revoked.get_revoked_certificate_by_serial_number(leaf.serial_number) is None
+                    and leaf.not_valid_after_utc.timestamp() - time.time() > RENEW_DAYS * DAY_S
+                )
+            except (ValueError, x509.ExtensionNotFound):
+                good = False
+        wanted = list(names) if names else held or list(DEFAULT_NAMES)
+        if good and not replace and wanted == held:
+            return
+        key = NodeCertificateReceiver.new_key()
+        signed = ClusterAuthority.sign_primary(wanted, NodeCertificateReceiver.request_for(key))
+        ClusterTls.write(path, key + signed.encode("ascii"))
+
+    @classmethod
+    def replace_primary(cls) -> list[str]:
+        """Revokes the primary's certificate, makes a new one and tells every node.
+
+        For a copied key. A node refuses the old certificate as soon as it has the new list; one
+        that is offline gets it from the daily timer. The new certificate works at once with all.
+
+        Returns:
+            list[str]: What went wrong, as `renew_all`.
+        """
+        cls._sign_primary(None, ClusterAuthority.revoke_primary(), replace=True)
+        return cls.renew_all()
+
+    @classmethod
+    def renew_all(cls) -> list[str]:
+        """Renews what is due, on the primary and on every paired node.
+
+        Returns:
+            list[str]: What needs a person: the authority or the primary's certificate failed, or
+            a node's certificate ends within `ALERT_DAYS` and could not be renewed.
+        """
+        try:
+            cls.ensure_primary()
+        except FAILURES as error:
+            return [f"primary: {error}"]
+        alerts = []
+        for record in NodePairing.paired():
+            before = cls._noted(str(record["node"]))
+            problem = cls.ensure(record)
+            end = before["not_after"]
+            if problem and end is not None and end - time.time() < ALERT_DAYS * DAY_S:
+                alerts.append(f"{record['name']}: {problem}")
+        return alerts
+
+    @classmethod
+    def nodes(cls) -> list[NodeCertificateRecord]:
+        """Returns the last known state of each paired node's certificate, asking no node."""
+        return [cls._noted(str(record["node"])) for record in NodePairing.paired()]
+
+    @classmethod
+    def _noted(cls, node_id: str) -> NodeCertificateRecord:
+        empty: NodeCertificateRecord = {
+            "node": node_id,
+            "not_after": None,
+            "problem": "none issued yet",
+        }
+        try:
+            found = json.loads((ClusterTls.directory() / NODES_DIR / f"{node_id}.json").read_text())
+            end = found["not_after"]
+            return {
+                "node": node_id,
+                "not_after": None if end is None else float(end),
+                "problem": str(found["problem"]),
+            }
+        except (OSError, ValueError, KeyError, TypeError):
+            return empty
+
+    @classmethod
+    def _note(cls, node_id: str, not_after: float | None, problem: str) -> None:
+        if not NODE_ID.fullmatch(node_id):
+            return
+        # A failed renewal does not end the certificate the node still holds.
+        end = not_after if not_after is not None else cls._noted(node_id)["not_after"]
+        row: NodeCertificateRecord = {"node": node_id, "not_after": end, "problem": problem}
+        path = ClusterTls.directory() / NODES_DIR / f"{node_id}.json"
+        try:
+            ClusterTls.write(path, (json.dumps(row) + "\n").encode())
+        except OSError as error:
+            sys.stderr.write(f"Could not note the certificate of {node_id}: {error}\n")
+
+    @classmethod
+    def lines(cls) -> list[str]:
+        """Returns `ragon-admin node certificates`: this machine's certificates, then the nodes'."""
+        out = []
+        for row in ClusterTls.status():
+            left = "" if row["days_left"] is None else f", {row['days_left']} days left"
+            out.append(f"{row['role']}: {row['state']}{left}")
+        for node in cls.nodes():
+            end = node["not_after"]
+            state = (
+                "no certificate"
+                if end is None
+                else "expired"
+                if end <= time.time()
+                else f"{int((end - time.time()) // DAY_S)} days left"
+            )
+            out.append(
+                f"node {node['node']}: {state}" + (f" ({node['problem']})" * bool(node["problem"]))
+            )
+        return out
+
+    @classmethod
+    def run(cls, *, renew: bool, replace_primary: bool) -> int:
+        """Carries out `ragon-admin node certificates`.
+
+        Returns:
+            int: 0, or 1 when something needs a person (the timer's alert unit then says so).
+        """
+        problems: list[str] = []
+        if (renew or replace_primary) and not cls.is_primary():
+            problems = ["only a primary issues certificates"]
+        elif renew or replace_primary:
+            from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
+            try:
+                problems = cls.replace_primary() if replace_primary else cls.renew_all()
+            except FAILURES as error:
+                problems = [f"primary: {error}"]
+            if not ClusterCertificateTimer.install():
+                problems.append("the daily renewal timer could not be started")
+        sys.stdout.write("\n".join(cls.lines()) + "\n")
+        for problem in problems:
+            sys.stderr.write(f"❌ {problem}\n")
+        return int(bool(problems))

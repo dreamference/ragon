@@ -67,6 +67,15 @@ A job (`node run <node> -- <command>`) is a systemd user unit with a mandatory m
 
 Root files travel base64-encoded on sudo's command line (they hold no secret) into a `mktemp` file, never a fixed name under `/tmp`. Every step reads first and changes nothing when it is done; `--dry-run` only reads (sudo included) and prints `would:` lines.
 
+## The cluster's certificates
+
+The primary has a certificate authority; pairing gives each node a certificate from it (`FRONTDOOR` R35, R37, R39). The node port does not use them yet (ragon-tracker #1118 switches it).
+
+- **Authority:** `/var/lib/ragon-node-root/cluster-ca/`, root only. Only the root helper opens it (`ragon-node-root cluster-ca ...`, `vllm_server/host_root_helper.py`); the services ask it through `sudo -n` (`node/cluster_authority.py`). Back up the whole folder: without `index.txt` a lost authority forgets what it revoked, and the helper refuses to go on.
+- **Links:** `node/cluster_tls.py` makes the two TLS contexts from `~/.local/share/dreamference/cluster-tls/`. The node port refuses no certificate, another authority's, a revoked one and another node's.
+- **End of a certificate:** 825 days. A daily timer (`ragon-cluster-certificates.timer`) renews from 60 days before; under 30 days a failed run alerts. An ended certificate stops that link, never quietly: `ragon-admin node certificates` names it, and `--renew` replaces it over the pairing's SSH, which does not need the old one.
+- **No root helper on the primary:** pairing still completes and says so. Run `sudo ragon-admin host root-helper install`, then `ragon-admin node certificates --renew`. An upgraded primary needs both once.
+
 ## Updating a node: `ragon update` is not the whole update
 
 `ragon update` (`ragon-rs/src/update.rs`) replaces the **binaries** only: `ragon`, `codex-code-mode-host`, `ragon-search`, `ragon-fetch`, `ragon-code` and, on Linux, `ragon-docs` and `ragon-signal`. It does not touch the Python wheel (`ragon-admin`) and does not restart the model gate. A rollout that ran only `ragon update` therefore reads a new `ragon --version` beside a stale `ragon-admin` and a gate still running the old file.

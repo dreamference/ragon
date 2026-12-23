@@ -1202,6 +1202,15 @@ Set up new DGX Sparks from this one: install Ragon, the root half, the model, pa
 
 (Run with sudo) the root steps of a node install, for the user who ran sudo, and nothing else.
 
+#### `ragon-admin node certificates`
+
+Show the cluster's certificates and how long they last.
+
+| Option | Description |
+|---|---|
+| `--renew` | (On the primary) issue or renew what is due. |
+| `--replace-primary` | (On the primary) revoke its certificate and make a new one, for a copied key. |
+
 #### `ragon-admin node job-exec`
 
 (Run inside a job's systemd unit) carry out one job.

@@ -840,7 +840,15 @@ class NodePairing:
                 f"⚠️  Lingering is off for {record['user']} on {record['name']}: a job would stop when its "
                 f"sender disconnects. On that node: loginctl enable-linger"
             )
+        cls._certify(record)
         return True
+
+    @staticmethod
+    def _certify(record: dict[str, Any]) -> None:
+        """Gives the node its cluster certificate over the new pairing (FRONTDOOR R39)."""
+        from dreamference.node.node_certificate import NodeCertificate
+
+        NodeCertificate.after_pairing(record)
 
     @classmethod
     def add_by_login(cls, address: str, user: str | None = None, ssh_port: int = 22) -> bool:
@@ -1110,6 +1118,7 @@ class NodePairing:
         if not paired:
             return None
         print(f"✅ Paired with {record['name']}.")
+        cls._certify(record)
         return record
 
     @classmethod

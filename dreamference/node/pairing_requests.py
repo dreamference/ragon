@@ -16,7 +16,12 @@ from typing import TYPE_CHECKING, Any, Final
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_public_key
 
-from dreamference.node.join_transport import PAIRING_APPROVED, PAIRING_COMPLETED, comparison_code
+from dreamference.node.join_transport import (
+    CERTIFICATE_REQUEST,
+    PAIRING_APPROVED,
+    PAIRING_COMPLETED,
+    comparison_code,
+)
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID, PAIRING_REQUEST, NodePairing
 from dreamference.node.node_settings import NODE_PAIRING_V2, ROLE_PRIMARY, NodeSettings
@@ -362,10 +367,14 @@ class PairingRequests:
         record[PAIRING_HOST_KEY] = host_key
 
         status = self._complete_verified_request(fields, row, record, host_key)
-        return status, {
-            "status": PAIRING_COMPLETED,
-            "id": row["id"],
-        } if status == HTTPStatus.OK else {}
+        if status != HTTPStatus.OK:
+            return status, {}
+        from dreamference.node.node_certificate import NodeCertificate
+
+        # Signed only now that membership is confirmed. Without one the node is still paired, and
+        # the primary's daily renewal gives it one.
+        signed = NodeCertificate.answer_request(row["node_id"], fields.get(CERTIFICATE_REQUEST))
+        return status, {"status": PAIRING_COMPLETED, "id": row["id"], **signed}
 
     def _complete_verified_request(
         self, fields: Mapping[str, object], row: sqlite3.Row, record: dict[str, Any], host_key: str

@@ -9,6 +9,7 @@ from typing import NamedTuple
 from unittest.mock import Mock
 
 import pytest
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
@@ -32,6 +33,8 @@ from dreamference.node.join_transport import (
 )
 from dreamference.node.node_admin_hop import NodeAdminHop
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
+from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import KEY_RESTRICTIONS, PAIRING_PROBE_PREFIX, NodePairing
 from dreamference.node.node_serve import NodeServe
@@ -722,6 +725,41 @@ def _complete_fixture_pair(pair: CompletionFixture, adapter: PairingCompletion) 
         host_key=pair.fields["host_key"],
         ssh_user=pair.fields["ssh_user"],
     )
+
+
+def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
+    completion_pair, monkeypatch
+):
+    pair = completion_pair
+    _approve(pair)
+    reachable, signed, installed = [False, True], [], []
+
+    def sign(node_id, request):
+        signed.append((node_id, request, NodePairing.record_path(node_id).is_file()))
+        return {"certificate": "a certificate", "trust": "a trust"}
+
+    def post(path, fields):
+        with _node_home(monkeypatch, pair.primary_home):
+            return _request(pair.service, path, dict(fields))
+
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: reachable.pop(0))
+    monkeypatch.setattr(NodeCertificate, "answer_request", sign)
+    monkeypatch.setattr(NodeCertificateReceiver, "install", lambda *sent: installed.append(sent))
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/opt/ragon/bin/ragon-admin")
+    with _node_home(monkeypatch, pair.secondary_home):
+        adapter = PairingCompletion(pair.primary_id, post)
+        assert not _complete_fixture_pair(pair, adapter)
+        assert signed == [] and installed == []
+        assert adapter.resume()
+        [(node_id, request, was_a_member)] = signed
+        assert node_id == pair.secondary_id and was_a_member
+        # Each request is signed anew, so the key is compared: it is the node's pending one.
+        sent, pending = (
+            x509.load_pem_x509_csr(text.encode()).public_key()
+            for text in (request, NodeCertificateReceiver.request())
+        )
+        assert sent == pending
+    assert installed == [("a certificate", "a trust")]
 
 
 @pytest.mark.parametrize("refusal", ["bad-request", "expired-during-probe", "expired-on-resume"])
