@@ -5401,6 +5401,11 @@ async fn citation_policy_needs_a_fact_for_what_the_node_has_even_with_a_referenc
         ("Is the audit log trimmed?", "The audit log is kept for seven days.", json!(["audit"])),
         ("Is the forge running?", "The forge is running.", json!(["forge"])),
         ("What is a group?", "A group is a set of people. There are 3 groups.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. There are thirteen groups.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. You have seventy-one of them.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. Dozens exist.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. You have no groups.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. There aren't any groups.", json!(["node.group.set"])),
         ("What is a group, and how many are there?", "A set of people; you have a couple.", json!(["node.group.set"])),
         ("What is a group?", "A group is a set of people who share the same limits.", json!([])),
     ].into_iter().enumerate() {

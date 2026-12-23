@@ -402,17 +402,48 @@ fn asks_what_admin_has(reference: &Reference, question: &Question) -> bool {
     (asks.is_match(&words) || named()) && !not.is_match(&words) && named_nodes(question).is_empty()
 }
 
+/// The words English numbers are made of, with their digits: no number can be spelled without one of them.
+/// "One" is left out, it mostly counts nothing ("one of them").
+const NUMBER_WORDS: &[(&str, &str)] = &[
+    ("two", "2"), ("three", "3"), ("four", "4"), ("five", "5"), ("six", "6"), ("seven", "7"), ("eight", "8"), ("nine", "9"), ("ten", "10"), ("eleven", "11"),
+    ("twelve", "12"), ("thirteen", "13"), ("fourteen", "14"), ("fifteen", "15"), ("sixteen", "16"), ("seventeen", "17"), ("eighteen", "18"), ("nineteen", "19"),
+    ("twenty", "20"), ("thirty", "30"), ("forty", "40"), ("fifty", "50"), ("sixty", "60"), ("seventy", "70"), ("eighty", "80"), ("ninety", "90"), ("zero", "0"),
+    ("dozen", "12"), ("hundred", "100"), ("thousand", "1000"), ("million", "1000000"), ("billion", "1000000000"), ("trillion", "1000000000000"),
+];
+/// The first of them, "two" to "twelve", also explain ("a link with two roles to choose from").
+const SMALL_NUMBERS: usize = 11;
+
+/// Whether the text has a number, in digits or in English words, that `read` has in neither form. A small one
+/// in words counts only where the sentence says what there is or ends with it ("You have two.").
+fn has_unread_number(answer: &str, read: &[String]) -> bool {
+    static SAYS: OnceLock<regex::Regex> = OnceLock::new();
+    let says = pattern(&SAYS, r"(?xi)\b(?:is|are|was|were|been|has|have|had|got|exists?|contains?|holds?|includes?|totals?|counts?|numbers?)\b
+        | ['\u{2019}](?:s|re|ve)\b
+        | \b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[\s)*]*$");
+    let has = |form: &str| read.iter().any(|known| known == form);
+    let unread = |word: &str, stated: bool| match NUMBER_WORDS.iter().position(|(spelled, _)| *spelled == word.strip_suffix('s').unwrap_or(word)) {
+        Some(at) => (stated || at >= SMALL_NUMBERS) && ![word, NUMBER_WORDS[at].0, NUMBER_WORDS[at].1].into_iter().any(has),
+        None => word.starts_with(char::is_numeric) && !has(word),
+    };
+    value_words(answer).iter().any(|word| unread(word, false))
+        || answer.split(['.', '!', '?', ';', '\n']).filter(|sentence| says.is_match(sentence)).any(|sentence| {
+            // The parts of a decimal are no words, so only spelled numbers are new here.
+            value_words(sentence).iter().any(|word| !word.starts_with(char::is_numeric) && unread(word, true))
+        })
+}
+
 /// Whether the text says something of the node that only a reading shows: its state, a count, a time or a
-/// number that neither the question nor `known` (the cited entries) has, a node's name, or a fact's value.
+/// number, in digits or in words, that neither the question nor `known` (the cited entries) has, a node's name, or a fact's value.
 fn states_the_node(question: &Question, answer: &str, known: &str) -> bool {
     static STATE: OnceLock<regex::Regex> = OnceLock::new();
     static CONDITION: OnceLock<regex::Regex> = OnceLock::new();
     static MARKER: OnceLock<regex::Regex> = OnceLock::new();
-    const COUNT: &str = "two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|ninety|hundred|several|many|few";
+    const COUNT: &str = "two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|ninety|hundred|several|many|few|couple|handful";
     let state = STATE.get_or_init(|| regex::Regex::new(&format!(r"(?xi)
         \b(?:currently|right\s+now|at\s+the\s+moment|at\s+present|so\s+far|today|yesterday)\b
         | \b(?:this|your|the)\s+(?:node|box|machine|server|fleet)\s+(?:is|has|had|runs|serves|uses|was|keeps|does|holds)\b
-        | \bthere\s+(?:is|are|was|were)\s+(?:now\s+)?(?:no|none|one|only|{COUNT})\b
+        | \b(?:there\s+(?:is|are|was|were)(?:n['\u{{2019}}]t|\s+not)?|(?:you|we)\s+have)\s+(?:now\s+)?(?:a\s+)?(?:any|no|none|one|only|{COUNT})\b
+        | \b(?:no|one)\s+[a-z-]+\s+exists?\b
         | \b(?:one|{COUNT})\s+(?:(?:full|whole|more)\s+)?(?:seconds?|minutes?|hours?|days?|nights?|weeks?|months?|years?)\b
         ")).expect("pattern"));
     // "When the forge is running" explains; "The forge is running" reports.
@@ -426,7 +457,7 @@ fn states_the_node(question: &Question, answer: &str, known: &str) -> bool {
     // The numbers of a list of steps count nothing.
     let marker = pattern(&MARKER, r"(?m)^\s*\d{1,2}[.)]\s");
     let read = value_words(&format!("{} {known}", question.words));
-    value_words(&marker.replace_all(answer, " ")).iter().any(|word| is_number(word) && !read.contains(word))
+    has_unread_number(&marker.replace_all(answer, " "), &read)
         || names_in(&question.fleet, &scope_words(answer)).next().is_some()
         || !stated_facts(question, answer).is_empty()
 }
@@ -980,6 +1011,18 @@ mod tests {
     }
 
     #[test]
+    fn a_number_that_was_read_is_a_source_in_digits_and_in_words() {
+        let unread = |answer: &str, read: &str| has_unread_number(answer, &value_words(read));
+        for (answer, read) in [("There are thirteen.", "13 groups"), ("There are 13.", "13 groups"), ("Thirteen groups exist.", "are thirteen groups many?"), ("Version 0.9.11 is on.", "0.9.11")] {
+            assert!(!unread(answer, read), "{answer} {read}");
+        }
+        assert!(!unread("It asks for two things, one after the other.", ""));
+        for word in NUMBER_WORDS.iter().map(|(word, _)| word) {
+            assert!(unread(&format!("There are {word} groups."), "some groups"), "{word}");
+        }
+    }
+
+    #[test]
     fn a_statement_about_the_node_never_rests_on_the_reference() {
         let group = "What is a group?";
         let cases = [
@@ -987,6 +1030,16 @@ mod tests {
             ("Is the forge running?", "The forge is running.", vec!["forge"]),
             (group, "A group is a set of people. There are three groups.", vec!["node.group.set"]),
             (group, "A group is a set of people. There are 3 of them.", vec!["node.group.set"]),
+            // A count in words, wherever it stands: every number word, a small one where it states something.
+            (group, "A group is a set of people. There are thirteen groups.", vec!["node.group.set"]),
+            (group, "A group is a set of people, thirteen in all.", vec!["node.group.set"]),
+            (group, "A group is a set of people. Your groups number twenty-one.", vec!["node.group.set"]),
+            (group, "A group is a set of people. Nineteen exist, and a few dozen people use them.", vec!["node.group.set"]),
+            (group, "A group is a set of people. Two groups exist.", vec!["node.group.set"]),
+            (group, "A group is a set of people. You have two groups.", vec!["node.group.set"]),
+            (group, "A group is a set of people. Groups: two.", vec!["node.group.set"]),
+            (group, "A group is a set of people. You have no groups.", vec!["node.group.set"]),
+            (group, "A group is a set of people. There aren't any.", vec!["node.group.set"]),
             (group, "A group is a set of people. The forge is running.", vec!["node.group.set"]),
             (group, "A group is a set of people. Bravo has one.", vec!["node.group.set"]),
             (group, "A group is a set of people. They are kept for seven days.", vec!["node.group.set"]),
