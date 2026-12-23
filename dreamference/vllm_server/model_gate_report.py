@@ -1,4 +1,6 @@
-"""The node's report to its primary, on a port of its own (specs/DREAMFERENCE_FRONTDOOR.md R35, R66, R67).
+"""The node's port for its primary: its report, and the requests the primary forwards.
+
+Specification: specs/DREAMFERENCE_FRONTDOOR.md R35, R66, R67.
 
 The port speaks mutual TLS only and accepts the primary's certificate only (`ClusterTls`). It opens
 when the node has a certificate, so when it is paired, and closes when the certificate is gone; a
@@ -18,6 +20,12 @@ know the report's path.
 
 An engine that does not tell its load is `unhealthy`, with `sessions_busy` and `queue` null: a busy
 engine that is slow to answer must not look idle.
+
+`POST` on a model path runs a request on this node's engine and streams the answer. The primary has
+checked its user and applied the gate's rules, so only two are left for this node: a benchmark run
+that holds it refuses the request, which the primary then sends elsewhere, and the model is the one
+that is served here. The primary cannot know its name, and which node answers is the primary's
+choice, so any other name is replaced.
 
 A history is named by the key the primary sent with the request (`prompt_cache_key`), and by
 nothing else. A key that is not of the primary's form came from a client of this node and is left out.
@@ -44,6 +52,7 @@ except ImportError:
     cluster_tls = importlib.import_module("cluster_tls")
     load = importlib.import_module("load")
 
+POST: Final[str] = "POST"
 REPORT_PATH: Final[str] = "/ragon/v1/load"
 SEEN_HEADER: Final[bytes] = b"ragon-histories-seen"
 # What this node serves, written by `ModelGate.write_served` when the model server starts.
@@ -64,10 +73,17 @@ SEATS: Final[tuple[str, ...]] = ("ragon:sessions", "ragon:batch")
 # The primary waits 2 s for a check (OP41), so an engine that hangs is reported before that.
 ENGINE_S: Final[float] = 1.5
 REQUEST_S: Final[float] = 10.0
+# A long prompt with images over a slow network; the primary sends it without a pause.
+BODY_S: Final[float] = 60.0
+MODEL_PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", "/v1/completions")
+BODY_LIMIT: Final[int] = 64 << 20
+RETRY_S: Final[int] = 5
 FOLLOW_S: Final[float] = 5.0
 HEAD_LIMIT: Final[int] = 16 * 1024
 HTTP_OK: Final[int] = 200
 HTTP_NOT_FOUND: Final[int] = 404
+HTTP_TOO_LARGE: Final[int] = 413
+HTTP_UNAVAILABLE: Final[int] = 503
 NO_ANSWER: Final[int] = 0
 TOO_SLOW: Final[int] = -1
 
@@ -142,19 +158,78 @@ class ModelGateReport:
         """Answers one request of the primary."""
         try:
             async with asyncio.timeout(REQUEST_S):
-                request = self.gate.parse_head(await reader.readuntil(b"\r\n\r\n"))
+                head = await reader.readuntil(b"\r\n\r\n")
+            request = self.gate.parse_head(head)
+            if request is not None and request[0] == POST and request[1] in MODEL_PATHS:
+                await self.run_model(reader, writer, head, self.gate.framing(request[2]))
+                return
+            async with asyncio.timeout(REQUEST_S):
                 if request is None or request[:2] != ("GET", REPORT_PATH):
                     error = {"error": {"message": "Not found.", "code": "not_found"}}
                     await self.gate.respond(writer, HTTP_NOT_FOUND, "Not Found", error)
                     return
                 seen = dict(request[2]).get(SEEN_HEADER, b"").decode("latin-1")
                 await self.gate.respond(writer, HTTP_OK, "OK", await self.report(seen))
-        except (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+        except (OSError, ValueError, TimeoutError, EOFError, asyncio.LimitOverrunError):
             pass  # the caller left, or said nothing: it asks again
         finally:
             writer.close()
             with contextlib.suppress(OSError):
                 await writer.wait_closed()
+
+    async def run_model(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        head: bytes,
+        framing: tuple[str, int],
+    ) -> None:
+        """Runs a request that the primary forwards, until its end or until the primary leaves.
+
+        Args:
+            reader: The primary's stream.
+            writer: The primary's writer.
+            head: The request line and headers.
+            framing: `ModelGateService.framing`'s answer.
+        """
+        gate = self.gate
+        async with asyncio.timeout(BODY_S):
+            body = await gate.adapters.read_body(reader, framing, BODY_LIMIT)
+        state = gate.state(str(self.state_dir))
+        if state["state"] == CLOSED:
+            retry = [("Retry-After", str(RETRY_S))]
+            await gate.respond(writer, HTTP_UNAVAILABLE, "Held", gate.refusal(state), retry)
+            return
+        if body is None:
+            error = {"error": {"message": "The request is too large.", "code": "request_too_large"}}
+            await gate.respond(writer, HTTP_TOO_LARGE, "Too Large", error)
+            return
+        body = await self.for_this_model(body)
+        key = gate.adapters.key() if gate.adapters.listing() is not None else None
+        try:
+            async with asyncio.timeout(REQUEST_S):
+                answer, engine = await asyncio.open_connection(*gate.upstream)
+        except (TimeoutError, OSError):
+            await gate.respond_bad_gateway(writer, POST)
+            return
+        engine.write(gate.rewrite_head(head, key, len(body)) + body)
+        # A primary that leaves closes its connection. So the engine stops too: its client left.
+        tasks = [
+            asyncio.ensure_future(gate.watch_client(reader)),
+            asyncio.ensure_future(gate.pipe_response(answer, writer)),
+        ]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            await gate.close_connection(tasks, (engine,))
+
+    async def for_this_model(self, body: bytes) -> bytes:
+        """The request with the name of the model that this node serves."""
+        served = await self.gate.served_ids()
+        record = json.loads(body)
+        if not served or not isinstance(record, dict) or record.get("model") in served:
+            return body
+        return json.dumps({**record, "model": served[0]}).encode()
 
     async def report(self, seen: str) -> dict[str, Any]:
         """The answer: this node's load and the histories dropped since `seen`."""

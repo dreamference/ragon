@@ -231,6 +231,27 @@ class Placement:
         """Return the place of a request in the queue (R28), 1 for the next; None if not waiting."""
         return self._queue.position(request_id, max(self._now, self._clock()))
 
+    def largest(self) -> int | None:
+        """Return the longest request in tokens that any Ready node accepts, None without a node."""
+        return max((longest for _, longest in self._pool.values()), default=None)
+
+    def has_node(self, request_id: int) -> bool:
+        """Whether a Ready node could run this waiting request, now or once it has a seat."""
+        request = self._queue.get(request_id)
+        return request is not None and any(self._fits(node, request) for node in self._pool)
+
+    def waiting(self) -> tuple[int, ...]:
+        """Return the ids of the waiting requests, oldest first."""
+        return tuple(sorted(request.request_id for request in self._queue))
+
+    def measured(self, request_id: int, length: int) -> PlacementStep:
+        """A waiting request counts as `length` tokens long from now on; else nothing changes."""
+        request = self._queue.get(request_id)
+        if request is None or request.length == length:
+            return PlacementStep()
+        request.length = length
+        return self._run(self._read_clock())
+
     def _read_clock(self) -> float:
         self._now = max(self._now, self._clock())
         return self._now
