@@ -468,7 +468,7 @@ mod linux {
         /// Creates an isolated Linux client installation at `v0.9.1`:
         /// - `<home>/.local/share/dreamference/ragon/bin/ragon` (this compiled stand-in binary)
         /// - `<home>/.local/share/dreamference/ragon/desktop-app` + `<home>/app/Ragon` at `v0.9.1`
-        /// - isolated `PATH` holding only `dpkg-deb` (no host `ragon-admin`, `gh`, or `pgrep`).
+        /// - isolated `PATH` holding only `dpkg-deb` and its `tar` (no host `ragon-admin`, `gh`, or `pgrep`).
         fn v1() -> Self {
             let temp = tempfile::tempdir().expect("tempdir");
             let home = temp.path().join("home");
@@ -482,9 +482,12 @@ mod linux {
             std::fs::create_dir_all(&tool_path).expect("create tool_path");
             std::fs::create_dir_all(&app_dir).expect("create app_dir");
 
-            // Expose only dpkg-deb on the child PATH so host ragon-admin, gh and pgrep are unreachable.
-            std::os::unix::fs::symlink("/usr/bin/dpkg-deb", tool_path.join("dpkg-deb"))
-                .expect("symlink dpkg-deb");
+            // Expose only dpkg-deb and the tar it runs on the child PATH, so host ragon-admin, gh
+            // and pgrep are unreachable.
+            for tool in ["dpkg-deb", "tar"] {
+                std::os::unix::fs::symlink(Path::new("/usr/bin").join(tool), tool_path.join(tool))
+                    .expect("link the package tools");
+            }
 
             let self_exe = std::env::current_exe().expect("current_exe");
             let ragon_dst = bin_dir.join("ragon");
