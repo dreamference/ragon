@@ -9,12 +9,12 @@
 .palette-option:hover { background: var(--hover); }
 .palette-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-option kbd { color: var(--faint); font: inherit; font-size: 12px; }
-.first-steps { display: flex; flex-direction: column; margin: 8px 2px 0; padding: 12px; border-radius: 20px; background: var(--raised); box-shadow: var(--shadow-card); }
-.first-steps header { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
-.first-steps header strong { flex: 1; color: var(--text); font-size: 14px; font-weight: 500; }
+.first-steps { display: flex; flex-direction: column; margin: 8px -4px 0; padding: 12px; border-radius: 20px; background: var(--raised); box-shadow: var(--shadow-card); }
+.first-steps header { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.first-steps header strong { flex: 1; color: var(--text); font-size: 13px; font-weight: 500; }
 .first-steps header .icon { width: 20px; height: 20px; padding: 0; justify-content: center; border-radius: 50%; }
 .first-steps > .meter { margin: 8px 0 4px; }
-.first-step { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 4px; border: none; background: none; text-align: left; }
+.first-step { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 4px; border: none; background: none; font-size: 13px; text-align: left; }
 .first-step:disabled { opacity: 1; color: var(--faint); }
 .first-step-mark { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 16px; height: 16px; border: 1px solid var(--faint); border-radius: 50%; }
 .meter { display: block; width: 100%; height: 6px; overflow: hidden; border-radius: 3px; background: var(--hover); }

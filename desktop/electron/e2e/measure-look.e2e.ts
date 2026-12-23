@@ -57,6 +57,7 @@ const STATES: Record<string, Step[]> = {
   "work-new-project": [...WORK, ["click", "Add new project"]],
   "work-permissions-menu": [...WORK, ["click", "Change permissions"]],
   "work-thread-done": TASK,
+  "work-status-menu": [...TASK, ["click", "Status"]],
   "work-thread-running": [...WORK, ["click", "Log every retry at debug level"], ["wait", 1200]],
   "work-review": [...TASK, ["click", "Review"], ["wait", 900]],
   "work-view-changes": [...TASK, ["click", "View changes"], ["wait", 900]],
