@@ -106,7 +106,7 @@ def set_cloud_enabled(enabled: bool, state_dir: Path | None = None) -> tuple[int
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE)
         with os.fdopen(fd, "wb") as handle:
-            handle.write(json.dumps({"enabled": bool(enabled)}).encode())
+            handle.write(json.dumps({"enabled": bool(enabled), "host": sys.platform}).encode())
         if target.is_symlink():
             return 1, {"ok": False, "error": "Refusing symlinked cloud.json."}
         temp.replace(target)

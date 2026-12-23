@@ -180,11 +180,11 @@ export function ScheduledView(props: {
             </label>
             {repeat === "once" ? (
               <>
-                <label className="schedule-row"><span>On a node</span>
-                  <input value={node} placeholder="optional" aria-label="Node" title="Hand the task to another node, by the name ragon node list shows; it works it once" onChange={(event) => setNode(event.target.value)} />
+                <label className="schedule-row"><span>Primary</span>
+                  <input value={node} placeholder="optional" aria-label="Primary" title="On a computer with no Night Shift of its own: the primary that runs the task, by the name ragon node list shows; it works it once" onChange={(event) => setNode(event.target.value)} />
                 </label>
                 <label className="schedule-row"><span>Attempts</span>
-                  <select value={bestOf ?? ""} aria-label="Attempts" disabled={!!node.trim()} title={node.trim() ? "A node works a task sent to it once" : "How many attempts Night Shift makes; it keeps the best"} onChange={(event) => setBestOf(event.target.value ? Number(event.target.value) : null)}>
+                  <select value={bestOf ?? ""} aria-label="Attempts" disabled={!!node.trim()} title={node.trim() ? "The primary works a task sent to it once" : "How many attempts Night Shift makes; it keeps the best"} onChange={(event) => setBestOf(event.target.value ? Number(event.target.value) : null)}>
                     <option value="">As set</option>
                     {BEST_OF.map((count) => <option key={count} value={count}>{count === 1 ? "1 attempt" : `Best of ${count}`}</option>)}
                   </select>

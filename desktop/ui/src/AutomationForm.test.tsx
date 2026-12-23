@@ -98,7 +98,7 @@ describe("an automation that is there", () => {
     const patch = vi.spyOn(bridge.automations, "patch").mockResolvedValue({ automation: editing });
     show({ editing });
     expect(field("RRULE").value).toBe("FREQ=DAILY;BYHOUR=5");
-    expect(field("Owning machine").disabled).toBe(true);
+    expect(box.querySelector('[aria-label="Owning machine"]')).toBeNull();
     expect(box.textContent).not.toContain("keeps its model");
     type("Model", "");
     expect(box.textContent).toContain("keeps its model");
