@@ -50,6 +50,18 @@ impl Front {
     pub fn signin(service: Arc<crate::public_signin::Service>, app: axum::Router) -> Self {
         Self { router: crate::public_signin::router(service.clone(), app), signin: Some(service) }
     }
+
+    /// The same front, closed while `server`'s machine is paired with a primary or waits for one:
+    /// the sign-in itself answers in front of the server's own check (primary_only.rs).
+    pub fn while_primary(self, server: Arc<crate::server::Server>) -> Self {
+        let check = axum::middleware::from_fn_with_state(server, crate::primary_only::before_public);
+        Self { router: self.router.layer(check), ..self }
+    }
+
+    /// What it serves.
+    pub fn router(&self) -> axum::Router {
+        self.router.clone()
+    }
 }
 
 impl std::fmt::Debug for Front {
