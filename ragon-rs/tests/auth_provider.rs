@@ -73,9 +73,9 @@ fn the_trust_store_commands_stay_in_the_users_own_store() {
     assert_eq!((nss.as_str(), keychain.as_str()), ("sql:/home/u/.pki/nssdb", "/home/u/Library/Keychains/login.keychain-db"));
     let linux = pin::trust_commands("linux", home, pem, "n1");
     assert_eq!(linux[0][0], "certutil");
-    assert!(linux[0].contains(&nss));
+    assert!(linux[0].contains(&nss.into()));
     let mac = pin::trust_commands("macos", home, pem, "n1");
-    assert!(mac[0].contains(&keychain));
+    assert!(mac[0].contains(&keychain.into()));
     let win = pin::trust_commands("windows", home, pem, "n1");
     assert_eq!(&win[0][..4], ["certutil", "-user", "-addstore", "Root"]);
     assert!(pin::trust_commands("plan9", home, pem, "n1").is_empty());

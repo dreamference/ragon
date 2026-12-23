@@ -11,6 +11,7 @@
 //! it would be a first contact. What is pinned is the authority, so a certificate the same
 //! authority renews is no change.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -350,34 +351,29 @@ pub fn restrict_to_current_user(file: &Path) {
 }
 
 /// The commands that add a CA file to the user's own trust store on `os` (`linux`, `macos`,
-/// `windows`), each as a program and arguments. Nothing is system-wide.
-pub fn trust_commands(os: &str, home: &Path, pem: &Path, name: &str) -> Vec<Vec<String>> {
-    let pem_text = pem.to_string_lossy().into_owned();
-    match os {
-        "linux" => vec![vec![
-            "certutil".into(),
-            "-d".into(),
-            format!("sql:{}", home.join(".pki").join("nssdb").display()),
-            "-A".into(),
-            "-t".into(),
-            "C,,".into(),
-            "-n".into(),
-            format!("ragon-{name}"),
-            "-i".into(),
-            pem_text,
-        ]],
-        "macos" => vec![vec![
-            "security".into(),
-            "add-trusted-cert".into(),
-            "-r".into(),
-            "trustRoot".into(),
-            "-k".into(),
-            home.join("Library").join("Keychains").join("login.keychain-db").to_string_lossy().into_owned(),
-            pem_text,
-        ]],
-        "windows" => vec![vec!["certutil".into(), "-user".into(), "-addstore".into(), "Root".into(), pem_text]],
-        _ => Vec::new(),
-    }
+/// `windows`), each as a program and arguments. Nothing is system-wide. Paths stay as the system
+/// gives them: one that is not Unicode still names its file.
+pub fn trust_commands(os: &str, home: &Path, pem: &Path, name: &str) -> Vec<Vec<OsString>> {
+    let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+    let mut command = match os {
+        "linux" => {
+            let mut store = OsString::from("sql:");
+            store.push(home.join(".pki").join("nssdb"));
+            let mut command = words(&["certutil", "-d"]);
+            command.push(store);
+            command.extend(words(&["-A", "-t", "C,,", "-n", &format!("ragon-{name}"), "-i"]));
+            command
+        }
+        "macos" => {
+            let mut command = words(&["security", "add-trusted-cert", "-r", "trustRoot", "-k"]);
+            command.push(home.join("Library").join("Keychains").join("login.keychain-db").into());
+            command
+        }
+        "windows" => words(&["certutil", "-user", "-addstore", "Root"]),
+        _ => return Vec::new(),
+    };
+    command.push(pem.into());
+    vec![command]
 }
 
 /// Where the user's certificate directory keeps the copy the desktop app reads (Linux).
@@ -389,25 +385,31 @@ pub fn user_certificate_copy(home: &Path, name: &str) -> PathBuf {
 /// trust store, best effort: a missing tool or a refusal only means a browser warns, so nothing here
 /// stops a start. It takes the certificate and not the pin's path: a pin that is reset or replaced
 /// meanwhile never decides what is trusted.
-pub fn import_into_trust_store(pem: &str, node_id: &str) {
+pub fn import_into_trust_store(codex_home: &Path, pem: &str, node_id: &str) {
     let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else { return };
-    let _ = import_certificate(std::env::consts::OS, &home, pem, node_id, &mut |program, args| {
+    let _ = import_certificate(std::env::consts::OS, &home, codex_home, pem, node_id, &mut |program, args| {
         let _ = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output();
     });
 }
 
-/// [`import_into_trust_store`] on `os`, each command given to `run`. The commands read a private
-/// file that holds `pem` and is gone afterwards.
-fn import_certificate(os: &str, home: &Path, pem: &str, node_id: &str, run: &mut dyn FnMut(&str, &[String])) -> std::io::Result<()> {
-    use std::io::Write;
+/// [`import_into_trust_store`] on `os`, each command given to `run`. The commands read a file that
+/// holds `pem`, only this account can open and is gone afterwards. It is in Ragon's own home: the
+/// system's folder for temporary files may be shared with other accounts.
+fn import_certificate(
+    os: &str,
+    home: &Path,
+    codex_home: &Path,
+    pem: &str,
+    node_id: &str,
+    run: &mut dyn FnMut(&OsStr, &[OsString]),
+) -> std::io::Result<()> {
     let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     if os == "linux" {
         let _ = write_private(&user_certificate_copy(home, &name), pem.as_bytes());
     }
-    let mut file = tempfile::Builder::new().prefix("ragon-ca-").suffix(".pem").tempfile()?;
-    file.write_all(pem.as_bytes())?;
-    // Closed before a command opens it: Windows tools refuse a file that is still open for writing.
-    let file = file.into_temp_path();
+    let folder = tempfile::Builder::new().prefix(".trust-").tempdir_in(codex_home)?;
+    let file = folder.path().join("authority.pem");
+    ragon_supervisor::private_file::write(&file, pem.as_bytes())?;
     for command in trust_commands(os, home, &file, &name) {
         if let Some((program, args)) = command.split_first() {
             run(program, args);
@@ -515,6 +517,23 @@ mod bundle_tests {
         assert!(!reset(root, "id"));
     }
 
+    /// The access list Windows reports for the file: this account owns it, nobody else is named.
+    #[cfg(windows)]
+    fn assert_only_the_owner(file: &Path) {
+        let script = "$a = Get-Acl -LiteralPath $env:RAGON_TEST_FILE; $s = [Security.Principal.SecurityIdentifier]; \
+            $a.AreAccessRulesProtected; $a.GetOwner($s).Value; \
+            $a.GetAccessRules($true, $true, $s) | ForEach-Object { \"$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights)\" }";
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("RAGON_TEST_FILE", file)
+            .output()
+            .unwrap();
+        let sid = ragon_supervisor::windows_service::current_user_sid().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = said.lines().map(str::trim).collect();
+        assert_eq!(lines, ["True", sid.as_str(), format!("{sid} Allow FullControl").as_str()], "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     /// Every system's command reads the certificate it was given, whole, from a file of its own that
     /// is not the pin and does not stay behind.
     #[test]
@@ -524,7 +543,7 @@ mod bundle_tests {
             let pin = path(home.path(), "id");
             check_or_pin(home.path(), "id", "checked").unwrap();
             let mut read = Vec::new();
-            import_certificate(os, home.path(), "checked", "id", &mut |_, args| {
+            import_certificate(os, home.path(), home.path(), "checked", "id", &mut |_, args| {
                 std::fs::write(&pin, "another").unwrap();
                 let file = PathBuf::from(args.last().unwrap());
                 #[cfg(unix)]
@@ -532,12 +551,14 @@ mod bundle_tests {
                     use std::os::unix::fs::PermissionsExt;
                     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
                 }
+                #[cfg(windows)]
+                assert_only_the_owner(&file);
                 read.push((std::fs::read_to_string(&file).unwrap(), file));
             })
             .unwrap();
             let [(given, file)] = read.as_slice() else { panic!("{os}: {read:?}") };
             assert_eq!(given, "checked", "{os}");
-            assert!(*file != pin && !file.exists(), "{os}");
+            assert!(*file != pin && file.starts_with(home.path()) && !file.parent().unwrap().exists(), "{os}");
             let copy = std::fs::read_to_string(user_certificate_copy(home.path(), "id")).ok();
             assert_eq!(copy.as_deref(), (os == "linux").then_some("checked"), "{os}");
         }

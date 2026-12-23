@@ -1,5 +1,5 @@
 //! What the system's own trust command receives when a primary's certificate is imported.
-//! Alone in its program: it sets `HOME` and `PATH`.
+//! Alone in its program: it sets `HOME`, `PATH` and `TMPDIR`.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[cfg(test)]
@@ -9,6 +9,8 @@ extern crate ragon_test_home_macros;
 #[path = "../test_home.rs"]
 mod launcher_test_home;
 
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 
 use ragon_launcher::auth::{pin, trust_replaced};
@@ -17,10 +19,15 @@ use ragon_launcher::auth::{pin, trust_replaced};
 /// still gets the certificate the user said yes to.
 #[test]
 fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let tools = dir.path().join("tools");
-    let received = dir.path().join("received");
+    let outer = tempfile::tempdir().unwrap();
+    // Linux takes any bytes in a folder's name; the commands must get exactly these.
+    #[cfg(target_os = "linux")]
+    let dir = outer.path().join(std::ffi::OsStr::from_bytes(b"not-\xff-unicode"));
+    #[cfg(not(target_os = "linux"))]
+    let dir = outer.path().join("plain");
+    let home = dir.join("home");
+    let tools = outer.path().join("tools");
+    let received = outer.path().join("received");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tools).unwrap();
     let codex_home = home.join(".ragon");
@@ -30,10 +37,13 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
     unsafe {
         std::env::set_var("HOME", &home);
         std::env::set_var("PATH", path);
+        std::env::set_var("TMPDIR", &dir);
+        std::env::set_var("HELD", &held);
+        std::env::set_var("RECEIVED", &received);
     }
-    for (meanwhile, body) in [("printf another >", "FIRST"), ("rm -f", "SECOND")] {
+    for (meanwhile, body) in [("printf another > \"$HELD\"", "FIRST"), ("rm \"$HELD\"", "SECOND")] {
         let tool = tools.join(if cfg!(target_os = "linux") { "certutil" } else { "security" });
-        let script = format!("#!/bin/sh\n{meanwhile} '{}'\nfor file; do :; done\ncat \"$file\" > '{}'\n", held.display(), received.display());
+        let script = format!("#!/bin/sh\n{meanwhile}\nfor file; do :; done\ncat \"$file\" > \"$RECEIVED\"\n");
         std::fs::write(&tool, script).unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let presented = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
