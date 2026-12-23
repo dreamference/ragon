@@ -11,8 +11,9 @@ from typing import Final
 
 from dreamference.node.group_endpoint.door_request import DoorRequest
 
-# Between two repetitions a client lets some seconds pass at most.
-KEPT_S: Final[float] = 30.0
+# The terminal's 30 attempts take about 25 s. The time runs from the end of the wait and repetitions
+# do not renew it: a client that goes on repeating then waits in the queue, with a fair turn.
+KEPT_S: Final[float] = 60.0
 
 
 class WaitedOut:
@@ -25,15 +26,12 @@ class WaitedOut:
             clock: Seconds source that never goes back.
         """
         self._clock = clock
-        # The oldest first: an entry that is written again goes to the end.
         self._ended: dict[bytes, tuple[float, float]] = {}
 
     def add(self, request: DoorRequest, waited_s: float) -> None:
-        """The wait of this request has ended."""
+        """The wait of this request has ended, or that of its repetition, which changes nothing."""
         self._forget()
-        key = self._key(request)
-        self._ended.pop(key, None)
-        self._ended[key] = (self._clock() + KEPT_S, waited_s)
+        self._ended.setdefault(self._key(request), (self._clock() + KEPT_S, waited_s))
 
     def waited(self, request: DoorRequest) -> float | None:
         """Return how long the same request of the same user has waited, None if it has not."""

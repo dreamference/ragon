@@ -20,14 +20,13 @@ def test_only_the_same_request_of_the_same_user_has_waited():
     assert [ended.waited(other) for other in others] == [None] * 3
 
 
-def test_it_is_forgotten_some_seconds_after_the_last_repetition():
+def test_a_client_that_goes_on_repeating_waits_again_after_a_while():
     now = [0.0]
     ended = WaitedOut(lambda: now[0])
     ended.add(asked(), 120.0)
     now[0] = KEPT_S - 1
     ended.add(asked(), 120.0)
-    now[0] = KEPT_S + 1
     assert ended.waited(asked()) == 120.0
-    now[0] = 2 * KEPT_S
+    now[0] = KEPT_S
     assert ended.waited(asked()) is None
     assert not ended._ended

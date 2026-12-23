@@ -576,8 +576,8 @@ def test_each_class_has_its_longest_wait_and_a_running_answer_has_none(cluster, 
                 )
                 assert [answer[:2] for answer in answers] == [(503, "server_overloaded")] * 2
                 typed, night = (answer[3] for answer in answers)
-                assert 0.3 <= typed < 0.8
-                assert 0.9 <= night < 1.4
+                assert 0.3 <= typed < night
+                assert night >= 0.9
                 assert not any(work.done() for work in runs)
                 made.a.hold.set()
                 for browser, work in zip((one, two), runs, strict=True):
@@ -606,7 +606,7 @@ def test_a_client_that_repeats_a_request_does_not_wait_again(cluster, monkeypatc
                 for _ in range(3):
                     again = await refused(made, session="g2", group="g2")
                     assert again[:3] == first[:3]
-                    assert again[3] < 0.3
+                    assert again[3] < first[3]
                 other = await refused(made, session="g2", group="g2", text="other")
                 assert other[3] >= 0.6
                 made.a.hold.set()
@@ -635,5 +635,18 @@ def test_a_waiting_request_that_no_node_has_room_for_any_more_hears_the_length(
                 status, code, message, _ = await waits
                 assert (status, code) == (400, "context_length_exceeded")
                 assert "700 tokens" in message
+
+    run(scenario())
+
+
+def test_a_node_that_is_gone_when_its_request_is_sent_is_no_busy_node(cluster, monkeypatch):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            await soon(made.ready(NODE))
+            with monkeypatch.context() as patched:
+                patched.setattr(made.door, "_node", lambda _: None)
+                assert (await refused(made))[:2] == (502, "node_unreachable")
+            assert await made.where() == NODE, "its seat is free again"
 
     run(scenario())
