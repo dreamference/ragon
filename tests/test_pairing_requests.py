@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -43,6 +44,7 @@ from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import KEY_RESTRICTIONS, PAIRING_PROBE_PREFIX, NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
+from dreamference.node.node_remove import NodeRemove
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import ROLE_SINGLE, NodeSettings
 from dreamference.node.pairing_completion import PairingCompletion
@@ -478,7 +480,7 @@ def test_an_approval_whose_audit_line_was_lost_is_recorded_after_the_restart(
         lines = [line for line in audit if "event=node_pairing_approved " in line]
         assert lines == [
             "user=fixture-admin event=node_pairing_approved client=node-pairing"
-            f" result=request:{secondary['id']},node:node-1,time:{approved_at}"
+            f" result=request:{secondary['id']},node:node-1,time:{approved_at},repeat:possible"
         ]
         again.pairing.pending()
         AccountsService.build(reopened)
@@ -503,6 +505,46 @@ def test_a_refused_audit_line_is_told_and_sent_again_while_the_service_runs(
     assert [line.partition("request:")[2].partition(",")[0] for line in lines] == [
         request["id"] for request in requests
     ]
+
+
+def test_a_stop_after_the_journal_took_a_line_repeats_that_line_alone_and_marks_it(
+    service: AccountsOauth, audit: list[str], monkeypatch
+) -> None:
+    _switch(True)
+    admin = _signin(service, "fixture-admin")
+    first, second = (
+        _request(service, PAIRING_REQUESTS_PATH, _fields(index, _key()))[1]["id"]
+        for index in (1, 2)
+    )
+    with monkeypatch.context() as broken:
+        broken.setattr(service.store, "audit_sink", lambda _line: False)
+        for request_id in (first, second):
+            assert _request(service, PAIRING_APPROVE_PATH, {"id": request_id}, admin)[0] == 200
+
+    def approvals() -> list[tuple[str, bool]]:
+        lines = [line for line in audit if "event=node_pairing_approved " in line]
+        return [
+            (line.partition("request:")[2][:32], line.endswith(",repeat:possible"))
+            for line in lines
+        ]
+
+    def drain(stop_after: str) -> None:
+        def take_then_stop(line: str) -> None:
+            audit.append(line)
+            if f"request:{stop_after}," in line:
+                raise KeyboardInterrupt
+
+        store = AccountsStore(service.store.path, primary_name="fixture", audit_sink=take_then_stop)
+        with closing(store.db):
+            PairingRequests(store).record_approvals()
+
+    with pytest.raises(KeyboardInterrupt):
+        drain(second)
+    assert approvals() == [(first, True), (second, False)]
+    drain("none")
+    drain("none")
+    # The first line was confirmed on its own, so only the uncertain one goes out again.
+    assert approvals() == [(first, True), (second, False), (second, True)]
 
 
 @pytest.mark.parametrize(
@@ -828,10 +870,8 @@ def test_completion_retries_with_one_locked_pairing(
     _assert_primary_membership(pair, clock, audit)
 
 
-def _committed_pair(pair, monkeypatch, *, recorded_only=False):
-    """The primary has the member; the secondary never got the answer."""
-    _approve(pair)
-    monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: True)
+def _commit_record_only(pair, monkeypatch):
+    """The primary publishes the member and stops before it notes that the approval is used."""
     save_peer = NodePairing.save_approved_peer
 
     def stop_after_the_record(record):
@@ -839,12 +879,19 @@ def _committed_pair(pair, monkeypatch, *, recorded_only=False):
         raise OSError("the primary stopped after publishing the record")
 
     with monkeypatch.context() as stopped:
-        if recorded_only:
-            stopped.setattr(NodePairing, "save_approved_peer", stop_after_the_record)
-            with pytest.raises(OSError, match="primary stopped"):
-                pair.service.pairing.complete(pair.fields)
-        else:
-            assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 200
+        stopped.setattr(NodePairing, "save_approved_peer", stop_after_the_record)
+        with pytest.raises(OSError, match="primary stopped"):
+            pair.service.pairing.complete(pair.fields)
+
+
+def _committed_pair(pair, monkeypatch, *, recorded_only=False):
+    """The primary has the member; the secondary never got the answer."""
+    _approve(pair)
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: True)
+    if recorded_only:
+        _commit_record_only(pair, monkeypatch)
+    else:
+        assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 200
     assert NodePairing.record_path(pair.secondary_id).is_file()
 
 
@@ -942,6 +989,51 @@ def test_a_fresh_request_of_another_machine_cannot_take_over_a_member(
     assert _request(fresh.service, PAIRING_COMPLETE_PATH, fresh.fields)[0] == 409
     assert NodePairing.record_path(pair.secondary_id).read_text() == member
     assert _used_at(fresh) is None
+
+
+def _remove_member(pair):
+    result = NodeRemove.remove(pair.secondary_id, pair.service.store, local_only=True)
+    assert result["removed"], result
+    assert NodePairing.paired() == []
+
+
+def test_a_removed_node_cannot_come_back_with_the_approval_it_had(completion_pair, monkeypatch):
+    pair = completion_pair
+    _committed_pair(pair, monkeypatch, recorded_only=True)
+    assert _used_at(pair) is None, "the primary stopped before it noted the use"
+    _remove_member(pair)
+    for endpoint in (PAIRING_PREPARE_PATH, PAIRING_COMPLETE_PATH):
+        assert _request(pair.service, endpoint, pair.fields)[0] == 404
+    receipt = {"receipt": pair.fields["receipt"]}
+    assert _request(pair.service, PAIRING_STATUS_PATH, receipt)[0] == 404
+    assert NodePairing.paired() == []
+
+
+def test_a_removal_keeps_a_later_approval_of_the_same_machine(completion_pair, monkeypatch, clock):
+    pair = completion_pair
+    _committed_pair(pair, monkeypatch, recorded_only=True)
+    clock[0] += GRANT_TTL_S
+    fresh = _ask_again(pair, monkeypatch, clock)
+    _remove_member(pair)
+    assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 404
+    assert _request(fresh.service, PAIRING_COMPLETE_PATH, fresh.fields)[0] == 200
+    [record] = NodePairing.paired()
+    assert record["pairing_request"] == fresh.fields["id"]
+
+
+def test_a_removal_that_cannot_end_the_approval_keeps_the_node_and_says_so(
+    completion_pair, monkeypatch
+):
+    pair = completion_pair
+    _committed_pair(pair, monkeypatch, recorded_only=True)
+
+    def locked(_self, _request_id):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(PairingRequests, "end_approval", locked)
+    result = NodeRemove.remove(pair.secondary_id, pair.service.store, local_only=True)
+    assert not result["removed"] and result["failed"] == ["pairing-approval"]
+    assert [record["node"] for record in NodePairing.paired()] == [pair.secondary_id]
 
 
 def _complete_fixture_pair(pair: CompletionFixture, adapter: PairingCompletion) -> bool:
