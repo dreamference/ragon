@@ -1351,7 +1351,13 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
     let revoked = browser.call(turn(3)).await;
     assert!(revoked["error"].as_str().is_some_and(|e| e.contains("revoked")), "{revoked}");
     assert!(tokio::time::timeout(Duration::from_millis(500), app_server.recv()).await.is_err());
-    let closed = tokio::time::timeout(Duration::from_secs(10), browser.stream.next()).await.unwrap();
+    let mut closed = tokio::time::timeout(Duration::from_secs(10), browser.stream.next()).await.unwrap();
+    // The end of the tab's link to the app-server may be told before the close, and nothing else.
+    if let Some(Ok(Message::Text(text))) = &closed
+        && serde_json::from_str::<Value>(text.as_str()).unwrap() == json!({ "event": { "channel": "work://exit", "payload": null } })
+    {
+        closed = tokio::time::timeout(Duration::from_secs(10), browser.stream.next()).await.unwrap();
+    }
     assert!(!matches!(closed, Some(Ok(Message::Text(_)))), "{closed:?}");
 
     let _ = stop.send(());
