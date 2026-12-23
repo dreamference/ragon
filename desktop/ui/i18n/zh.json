@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "在全部 {count} 个节点上各自启动备份并写入各自的目标位置。仅在需要立即备份所有节点时使用。",
   "admin.backups.backupsText.restoreTarget": "恢复到",
   "admin.backups.backupsText.restoreConsequence": "用所选备份中的内容替换 {node} 上的账户和设置。自该备份以来在 {node} 上所做的更改将会丢失。",
+  "admin.backups.backupsText.restorePrimary": "主节点的备份会使一台新机器成为主节点。这会吊销旧主节点的证书：各节点将不再接受旧机器。",
   "admin.backups.backupsText.restoreFiles": "备份文件（{count}）",
   "admin.backups.backupsText.needsPassphrase": "需要口令",
   "admin.backups.backupsText.restoreChooseUtc": "选择备份（UTC 时间）",

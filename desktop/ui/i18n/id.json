@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "Memulai pencadangan pada masing-masing dari {count} node, ke tujuannya sendiri. Gunakan hanya saat setiap node perlu dicadangkan sekarang.",
   "admin.backups.backupsText.restoreTarget": "Ke dalam",
   "admin.backups.backupsText.restoreConsequence": "Mengganti akun dan pengaturan di {node} dengan yang ada di cadangan terpilih. Perubahan yang dibuat di {node} sejak cadangan tersebut akan hilang.",
+  "admin.backups.backupsText.restorePrimary": "Cadangan node primer menjadikan mesin baru sebagai primer. Tindakan ini mencabut sertifikat primer lama: node lain tidak lagi menerima mesin lama.",
   "admin.backups.backupsText.restoreFiles": "Berkas cadangan ({count})",
   "admin.backups.backupsText.needsPassphrase": "perlu frasa sandi",
   "admin.backups.backupsText.restoreChooseUtc": "Pilih cadangan (waktu dalam UTC)",

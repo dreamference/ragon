@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "Bắt đầu sao lưu trên từng nút trong {count} nút tới đích riêng của mỗi nút. Chỉ dùng khi cần sao lưu mọi nút ngay lập tức.",
   "admin.backups.backupsText.restoreTarget": "Vào",
   "admin.backups.backupsText.restoreConsequence": "Thay thế tài khoản và cài đặt trên {node} bằng dữ liệu trong bản sao lưu đã chọn. Các thay đổi trên {node} kể từ bản sao lưu đó sẽ bị mất.",
+  "admin.backups.backupsText.restorePrimary": "Bản sao lưu của nút chính biến một máy mới thành nút chính. Việc này thu hồi chứng chỉ của nút chính cũ: các nút không còn chấp nhận máy cũ.",
   "admin.backups.backupsText.restoreFiles": "Tệp sao lưu ({count})",
   "admin.backups.backupsText.needsPassphrase": "cần cụm mật khẩu",
   "admin.backups.backupsText.restoreChooseUtc": "Chọn bản sao lưu (giờ UTC)",

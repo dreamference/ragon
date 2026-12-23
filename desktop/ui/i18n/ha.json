@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "Yana fara ajiyar madadi a kowane daga cikin nodes {count}, kowanne zuwa wurinsa. Yi amfani da shi kawai idan kowane node yana buƙatar ajiyar madadi yanzu.",
   "admin.backups.backupsText.restoreTarget": "Zuwa cikin",
   "admin.backups.backupsText.restoreConsequence": "Yana maye gurbin asusoshi da saituna a kan {node} da na cikin ajiyar madadin da aka zaɓa. Canje-canjen da aka yi a kan {node} bayan wannan ajiyar za su ɓace.",
+  "admin.backups.backupsText.restorePrimary": "Ajiyar babban node tana mai da sabuwar na'ura babban node. Wannan yana soke takardar shaidar tsohon babban node: nodes ba za su ƙara karɓar tsohuwar na'urar ba.",
   "admin.backups.backupsText.restoreFiles": "Fayilolin ajiyar madadi ({count})",
   "admin.backups.backupsText.needsPassphrase": "yana buƙatar kalmar buɗewa",
   "admin.backups.backupsText.restoreChooseUtc": "Zaɓi ajiyar madadi (lokuta a UTC)",

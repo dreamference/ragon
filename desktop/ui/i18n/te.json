@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "మొత్తం {count} నోడ్‌లలో ప్రతిదానిపై దాని స్వంత గమ్యస్థానానికి బ్యాకప్ ప్రారంభిస్తుంది. ప్రతి నోడ్‌ను ఇప్పుడే బ్యాకప్ చేయాల్సినప్పుడు మాత్రమే ఉపయోగించండి.",
   "admin.backups.backupsText.restoreTarget": "లక్ష్య నోడ్",
   "admin.backups.backupsText.restoreConsequence": "{node} లోని ఖాతాలు మరియు సెట్టింగ్‌లను ఎంచుకున్న బ్యాకప్‌తో భర్తీ చేస్తుంది. ఆ బ్యాకప్ తర్వాత {node} లో చేసిన మార్పులు పోతాయి.",
+  "admin.backups.backupsText.restorePrimary": "ప్రైమరీ నోడ్ బ్యాకప్ కొత్త మెషీన్‌ను ప్రైమరీగా చేస్తుంది. దీని వల్ల పాత ప్రైమరీ సర్టిఫికెట్ రద్దవుతుంది: నోడ్‌లు పాత మెషీన్‌ను ఇకపై అంగీకరించవు.",
   "admin.backups.backupsText.restoreFiles": "బ్యాకప్ ఫైళ్లు ({count})",
   "admin.backups.backupsText.needsPassphrase": "పాస్‌ఫ్రేజ్ అవసరం",
   "admin.backups.backupsText.restoreChooseUtc": "బ్యాకప్ ఎంచుకోండి (సమయాలు UTC లో)",

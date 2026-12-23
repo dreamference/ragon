@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "{count} düğümün her birinde kendi hedefine yedekleme başlatır. Yalnızca tüm düğümlerin şimdi yedeklenmesi gerektiğinde kullanın.",
   "admin.backups.backupsText.restoreTarget": "Hedef",
   "admin.backups.backupsText.restoreConsequence": "{node} üzerindeki hesapları ve ayarları seçilen yedektekilerle değiştirir. Bu yedekten sonra {node} üzerinde yapılan değişiklikler kaybolur.",
+  "admin.backups.backupsText.restorePrimary": "Bir birincil düğümün yedeği, yeni bir makineyi birincil yapar. Bu işlem eski birincilin sertifikasını iptal eder: düğümler eski makineyi artık kabul etmez.",
   "admin.backups.backupsText.restoreFiles": "Yedek dosyaları ({count})",
   "admin.backups.backupsText.needsPassphrase": "parola tümcesi gerekli",
   "admin.backups.backupsText.restoreChooseUtc": "Bir yedek seçin (saatler UTC)",

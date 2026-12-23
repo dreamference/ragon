@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "Startet auf jedem der {count} Knoten eine Sicherung an sein eigenes Ziel. Nur verwenden, wenn jeder Knoten sofort gesichert werden soll.",
   "admin.backups.backupsText.restoreTarget": "Nach",
   "admin.backups.backupsText.restoreConsequence": "Ersetzt die Konten und Einstellungen auf {node} durch die aus der gewählten Sicherung. Änderungen auf {node} seit dieser Sicherung gehen verloren.",
+  "admin.backups.backupsText.restorePrimary": "Das Backup eines Primärknotens macht einen neuen Rechner zum Primärknoten. Dabei wird das Zertifikat des alten Primärknotens widerrufen: Die Knoten akzeptieren den alten Rechner nicht mehr.",
   "admin.backups.backupsText.restoreFiles": "Sicherungsdateien ({count})",
   "admin.backups.backupsText.needsPassphrase": "Passphrase erforderlich",
   "admin.backups.backupsText.restoreChooseUtc": "Sicherung wählen (Zeiten in UTC)",
