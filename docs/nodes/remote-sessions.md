@@ -61,6 +61,16 @@ ragon --remote <primary address> --watch <host id>
 
 A watch is read-only: the administrator sees the account's threads and progress but cannot change anything. Each watch writes an audit line on the primary.
 
+### What the `remote_sessions` switch covers
+
+`[features] remote_sessions` is off by default. It turns on:
+
+- in the desktop app: controlling a paired computer, connections over SSH and the list of [cloud tasks](remote.md#cloud-tasks-on-your-nodes); on macOS and Windows also `ragon app` fetching the app's installer when it is not installed;
+- on the primary: the registry of computers that run commands for a session, the settings an operator gives an account for its remote sessions, uncommitted changes in a cloud task, and [voice in shared remote sessions](remote.md#running-sessions-from-another-computer);
+- on a computer that runs such commands: `ragon exec-server` with `--remote-transport direct`, which refuses to start while the switch is off.
+
+Attaching to a session on a node is **not** part of it: `ragon --remote`, `--watch` and the web UI work the same with the switch off.
+
 ## Using the phone page
 
 Open the primary's [web page](../apps/web.md#open-it-from-a-phone-or-another-computer) in your phone's browser
