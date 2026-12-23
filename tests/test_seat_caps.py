@@ -3,6 +3,7 @@
 import http.server
 import importlib.util
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -26,7 +27,7 @@ ANSWERS = {
     "essay": "The printing press changed how people read. " * 60,
     "red-black": "```python\nclass Tree:\n    def insert(self):\n        pass\n```\n"
     + "# done\n" * 200,
-    "JSON": json.dumps([{"id": n, "name": "Ann", "age": 30} for n in range(25)]),
+    "JSON": json.dumps([{"id": n, "name": "Ann", "age": 30} for n in range(75)]),
 }
 
 
@@ -68,13 +69,13 @@ def test_a_machine_finds_its_own_row(monkeypatch, platform, vram, ram, tier):
 class Engine:
     """An engine whose sessions slow down together: the fourth is one too many."""
 
-    SPEEDS = MappingProxyType({1: 4000, 2: 3600, 3: 3200})
-    SLOW = 800
+    SPEEDS = MappingProxyType({1: 2000, 2: 1800, 3: 1600})
+    SLOW = 400
     BATCH = 5
 
     def __init__(self):
         self.lock, self.writing, self.asked, self.busy = threading.Lock(), 0, [], 0
-        self.answers, self.speeds = dict(ANSWERS), dict(self.SPEEDS)
+        self.answers, self.speeds, self.miscount = dict(ANSWERS), dict(self.SPEEDS), 0
         engine = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -87,6 +88,10 @@ class Engine:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/v1/completions":
+                    count = engine.miscount + len(body["prompt"].split())
+                    self.reply(json.dumps({"usage": {"prompt_tokens": count}}))
+                    return
                 self.send_response(200)
                 self.end_headers()
                 engine.write(body["messages"], self.wfile)
@@ -115,13 +120,13 @@ class Engine:
             self.writing += 1
             self.asked.append(messages)
         text = next(text for word, text in self.answers.items() if word in messages[-1]["content"])
-        size = len(text) // 20 + 1
-        for at in range(0, len(text), size):
-            time.sleep(40 / self.speeds.get(self.writing, self.SLOW))
-            line({"choices": [{"delta": {"content": text[at : at + size]}}]})
+        words = re.findall(r"\S+\s*", text)  # a word is a token here
+        for at in range(0, len(words), 20):
+            time.sleep(20 / self.speeds.get(self.writing, self.SLOW))
+            line({"choices": [{"delta": {"content": "".join(words[at : at + 20])}}]})
         with self.lock:
             self.writing -= 1
-        line({"choices": [], "usage": {"completion_tokens": 800, "prompt_tokens": 900}})
+        line({"choices": [], "usage": {"completion_tokens": len(words), "prompt_tokens": 900}})
         out.write(b"data: [DONE]\n\n")
 
 
@@ -139,10 +144,10 @@ def measure(engine, *more):
 
 
 def test_the_sessions_go_up_until_the_slowest_is_under_the_floor(engine, tmp_path, capsys):
-    assert measure(engine, "1700", "--build", "abc", "--out", str(tmp_path)) == 0
+    assert measure(engine, "800", "--build", "abc", "--out", str(tmp_path)) == 0
     assert "gb10: 3 sessions (limited by the floor)" in capsys.readouterr().out
     record = json.loads((tmp_path / "gb10.json").read_text())
-    assert (record["tier"], record["seats"], record["floor_tok_s"]) == ("gb10", 3, 1700)
+    assert (record["tier"], record["seats"], record["floor_tok_s"]) == ("gb10", 3, 800)
     assert (record["build"], record["model"], record["prompt_tokens"]) == ("abc", "m", 900)
     levels = record["levels"]
     assert [(level["sessions"], len(level["runs"])) for level in levels] == [
@@ -151,9 +156,29 @@ def test_the_sessions_go_up_until_the_slowest_is_under_the_floor(engine, tmp_pat
         (3, 3),
         (4, 3),
     ]
-    assert levels[2]["tok_s"] >= 1700 > levels[3]["tok_s"]
+    assert levels[2]["tok_s"] >= 800 > levels[3]["tok_s"]
     histories = [messages[0]["content"] for messages in engine.asked]
     assert (len(histories), len(set(histories))) == (3 * (1 + 2 + 3 + 4), 4)
+
+
+def test_a_session_is_as_fast_as_its_tokens_not_its_letters(engine):
+    """400 of 800 tokens in 20 s are 20 a second, also when they hold most of the letters."""
+    session = measure_seats.Session(engine.host, "m", 0, 100)
+    session.pieces, session.tokens = [(10.0, "a " * 400), (20.0, "bbbbb " * 400)], 800
+    assert session.speed(10.0, 30.0) == 20
+    engine.miscount = 100
+    with pytest.raises(measure_seats.MeasureError, match="800 tokens is counted as 900"):
+        session.speed(10.0, 30.0)
+
+
+def test_a_speed_just_under_the_floor_is_under_it(engine, monkeypatch):
+    speeds = {1: 20.0, 2: 19.996}
+    monkeypatch.setattr(
+        measure_seats.SeatMeasurement, "once", lambda _self, _model, count: (speeds[count], 900)
+    )
+    record = measure_seats.SeatMeasurement(engine.host, 20, 3, 100).run()
+    assert (record["seats"], record["limited_by"]) == (1, "floor")
+    assert record["levels"][1]["tok_s"] < 20, "the record says so too"
 
 
 def test_an_engine_that_is_never_too_slow_is_the_limit(engine, capsys):
@@ -166,12 +191,12 @@ def test_a_measurement_that_means_nothing_writes_no_record(engine, tmp_path, cap
     assert measure(engine, "9000", *out) == 1
     assert "one session alone is under the floor" in capsys.readouterr().err
     engine.busy = 1
-    assert measure(engine, "1700", *out) == 1
+    assert measure(engine, "800", *out) == 1
     assert "somebody else" in capsys.readouterr().err
     engine.busy, engine.answers["essay"] = 0, "la " * 500
-    assert measure(engine, "1700", *out) == 1
+    assert measure(engine, "800", *out) == 1
     assert "a wrong prose answer" in capsys.readouterr().err
     for too_little in (["--runs", "2", *out], ["--out", str(tmp_path / "records")]):
         with pytest.raises(SystemExit):
-            measure(engine, "1700", *too_little)
+            measure(engine, "800", *too_little)
     assert not (tmp_path / "records").exists()

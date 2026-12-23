@@ -3,7 +3,8 @@
 specs/DREAMFERENCE_FRONTDOOR.md §2.4.1 and M4. The number of parallel sessions goes up by one until the
 slowest session falls below the floor. The cap is the last number that did not. Each session has
 a history of its own, which the engine holds before the clock starts, and all of them then write an
-answer at the same time. Only the time in which every session writes counts. The answers are the ones
+answer at the same time. Only the time in which every session writes counts, and the engine itself
+counts the tokens of that time. The answers are the ones
 of `scripts/decode_speed.py` and are checked as there: a wrong answer ends the measurement.
 
 Run it on the machine itself, against the engine's own port, with no other work on the machine:
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import statistics
 import sys
@@ -49,6 +51,12 @@ BUSY: Final[tuple[str, ...]] = ("sglang:num_running_reqs", "sglang:num_queue_req
 # At most `batch` sessions write at once; more than that wait, and would measure the wait.
 ROOM: Final[tuple[str, ...]] = ("ragon:sessions", "ragon:batch")
 ANSWER_S: Final[float] = 1800.0
+# A text can be cut into tokens in more than one way, so its count may differ a little from the answer's.
+COUNT_SLACK: Final[float] = 0.02
+COUNT_SLACK_TOKENS: Final[int] = 2
+# The engine's gauges can still name a request that has just ended.
+IDLE_LOOKS: Final[int] = 5
+IDLE_LOOK_S: Final[float] = 0.3
 
 
 class MeasureError(Exception):
@@ -79,7 +87,7 @@ class Session:
         lines += [SENTENCE.format(number=n) for n in range(history // SENTENCE_TOKENS)]
         lines.append("Reply with the word yes.")
         self.messages = [{"role": "user", "content": "".join(lines)}]
-        self.pieces: list[tuple[float, int]] = []
+        self.pieces: list[tuple[float, str]] = []
         self.tokens = self.prompt_tokens = 0
 
     def warm(self) -> None:
@@ -113,33 +121,50 @@ class Session:
             "stream_options": {"include_usage": True},
             "chat_template_kwargs": {"enable_thinking": False},
         }
-        request = urllib.request.Request(
-            f"{self.host}/v1/chat/completions",
-            data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"},
-        )
-        self.pieces, text, usage = [], [], {}
-        with urllib.request.urlopen(request, timeout=ANSWER_S) as response:
+        self.pieces, usage = [], {}
+        with self.post("/v1/chat/completions", body) as response:
             for raw in response:
                 chunk, piece = decode_speed._sse_line(raw)
                 usage = (chunk or {}).get("usage") or usage
                 if piece:
-                    self.pieces.append((time.monotonic(), len(piece)))
-                    text.append(piece)
+                    self.pieces.append((time.monotonic(), piece))
         self.tokens = int(usage.get("completion_tokens") or 0)
         self.prompt_tokens = int(usage.get("prompt_tokens") or 0)
         if not self.pieces or not self.tokens:
             raise MeasureError("an answer came without text, or without its number of tokens")
-        return "".join(text)
+        return self.written()
+
+    def post(self, path: str, body: dict[str, Any]) -> Any:  # noqa: ANN401 - urlopen's own type
+        """Sends a request to the engine and returns the open answer."""
+        data, headers = json.dumps(body).encode(), {"Content-Type": "application/json"}
+        request = urllib.request.Request(f"{self.host}{path}", data=data, headers=headers)
+        return urllib.request.urlopen(request, timeout=ANSWER_S)
+
+    def written(self, until: float = math.inf) -> str:
+        """Returns the part of the answer that had come at a moment."""
+        return "".join(piece for at, piece in self.pieces if at <= until)
+
+    def count(self, text: str) -> int:
+        """Returns the tokens of a text as the engine counts them, which it says of a prompt."""
+        if not text:
+            return 0
+        body = {"model": self.model, "prompt": text, "max_tokens": 1, "temperature": 0}
+        with self.post("/v1/completions", body) as response:
+            return int(json.loads(response.read())["usage"]["prompt_tokens"])
 
     def speed(self, start: float, end: float) -> float:
         """Returns the tokens per second between two moments.
 
-        The engine tells the tokens of the whole answer only, so the letters share them out.
+        A stream names the tokens of the whole answer only, so the engine counts the text of the
+        interval afterwards, when nothing is timed.
+
+        Raises:
+            MeasureError: The engine counts the whole text otherwise than when it wrote it.
         """
-        letters = sum(size for _, size in self.pieces)
-        within = sum(size for at, size in self.pieces if start < at <= end)
-        return self.tokens * within / letters / (end - start)
+        whole = self.count(self.written())
+        if abs(whole - self.tokens) > max(COUNT_SLACK_TOKENS, COUNT_SLACK * self.tokens):
+            raise MeasureError(f"an answer of {self.tokens} tokens is counted as {whole}")
+        return (self.count(self.written(end)) - self.count(self.written(start))) / (end - start)
 
 
 class SeatMeasurement:
@@ -182,10 +207,12 @@ class SeatMeasurement:
         Raises:
             MeasureError: Somebody else uses the engine.
         """
-        gauges = self.gauges()
-        if any(gauges[name] for name in BUSY):
-            raise MeasureError("the engine works for somebody else; measure on an idle machine")
-        return int(min(gauges[name] for name in ROOM))
+        for _ in range(IDLE_LOOKS):
+            gauges = self.gauges()
+            if not any(gauges[name] for name in BUSY):
+                return int(min(gauges[name] for name in ROOM))
+            time.sleep(IDLE_LOOK_S)
+        raise MeasureError("the engine works for somebody else; measure on an idle machine")
 
     def once(self, model: str, count: int) -> tuple[float, int]:
         """Measures `count` sessions once.
@@ -230,12 +257,12 @@ class SeatMeasurement:
             speeds = []
             for _ in range(self.runs):
                 speed, prompt = self.once(model, count)
-                speeds.append(round(speed, 2))
+                speeds.append(speed)
             middle = statistics.median(speeds)
             spread = round((max(speeds) - min(speeds)) / middle * 100, 1) if middle else 0.0
             level = {"sessions": count, "tok_s": middle, "spread_pct": spread, "runs": speeds}
             self.levels.append(level)
-            say(f"{count:3} sessions: slowest {middle:7.2f} tok/s, spread {spread} %")
+            say(f"{count:3} sessions: slowest {middle:7.3f} tok/s, spread {spread} %")
             if middle < self.floor:
                 break
             seats = count
