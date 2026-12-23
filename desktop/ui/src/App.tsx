@@ -103,7 +103,7 @@ import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
-import { blocks, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
+import { blocks, isResult, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
 import { PositionRail } from "./PositionRail";
 import { deskFeatures, fileChangePaths, plainApproval } from "./desk-approvals";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
@@ -4541,15 +4541,17 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     ];
   };
   const idOf = (block: Block) => (block.kind === "steps" ? block.id : block.item.id);
-  const under = all.filter((block) => work.has(idOf(block))).flatMap(drawn);
-  const row = !worked ? null : under.length ? (
+  const under = all.filter((block) => work.has(idOf(block)));
+  // Folded, the files and pictures the turn made stay in view; with nothing else to fold the row is a line.
+  const made = under.filter(isResult).flatMap(drawn);
+  const row = !worked ? null : under.some((block) => !isResult(block) && drawn(block).some(Boolean)) ? (
     <button key="worked" type="button" className="worked-for" aria-expanded={workOpen} onClick={() => setChoice(!workOpen)}>
       <span>{worked}</span><Icon name={workOpen ? "chevronDown" : "chevronRight"} size={14} />
     </button>
   ) : <div key="worked" className="worked-for">{worked}</div>;
   const shown = all.flatMap((block) => {
     if (work.has(idOf(block))) return [];
-    return lastReply && idOf(block) === lastReply.id ? [row, ...(workOpen ? under : []), ...drawn(block)] : drawn(block);
+    return lastReply && idOf(block) === lastReply.id ? [row, ...(workOpen ? under.flatMap(drawn) : made), ...drawn(block)] : drawn(block);
   });
   return (
     <section className={`turn turn-${turn.status}`}>
