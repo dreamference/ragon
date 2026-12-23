@@ -90,7 +90,7 @@ def request_class(headers: Mapping[str, str], record: Mapping[str, Any]) -> str:
         headers.get(TURN_METADATA),
         metadata.get(TURN_METADATA) if isinstance(metadata, dict) else None,
     )
-    named = [headers.get(CLASS_HEADER, "").strip().lower()]
+    named: list[Any] = [headers.get(CLASS_HEADER, "").strip().lower()]
     for text in turns:
         try:
             turn = json.loads(text) if isinstance(text, str) else None
