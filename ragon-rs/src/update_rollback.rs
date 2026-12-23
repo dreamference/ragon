@@ -162,8 +162,13 @@ fn set_up(
 }
 
 /// The package manager that installed the client in this folder.
-fn package_manager(_client: &Path) -> Option<&'static str> {
-    None
+fn package_manager(client: &Path) -> Option<&'static str> {
+    if client.join(crate::update::HOMEBREW_MARKER).is_file() {
+        return Some("Homebrew");
+    }
+    // Scoop writes both beside the programs of every app it installs.
+    let scoop = ["install.json", "manifest.json"].iter().all(|name| client.join(name).is_file());
+    scoop.then_some("Scoop")
 }
 
 pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here>, io: &mut cli::Io) -> i32 {
