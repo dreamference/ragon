@@ -375,6 +375,7 @@ const scenarios = {
       const { body } = await grant(dan.name, dan.password, machine);
       return { refresh: body.refresh_token, id: body.access_token && await own(body.access_token) };
     };
+    const deletes = tail => page.waitForResponse(r => r.request().method() === "DELETE" && new URL(r.url()).pathname.endsWith(tail));
     // The node serves dan for this row: only the served account's browser opens the pages of the UI.
     await probe("serve:dan");
     const context = await browser.newContext({ baseURL: cfg.url });
@@ -408,8 +409,12 @@ const scenarios = {
     // Revoke all, through the page's confirmation.
     const browserRefresh = await stored(page, "ragon.account.refresh");
     await page.click("#revoke-all");
+    const all = deletes("/account/sessions");
     await page.click("#revoke-all-confirm");
-    await page.waitForSelector("#signin:not([hidden])");
+    const allStatus = (await all).status();
+    check("67 Revoke all is accepted", allStatus === 200, allStatus);
+    const signedOut = await page.waitForSelector("#signin:not([hidden])").then(() => true, () => false);
+    check("67 Revoke all signs this browser out", signedOut);
     const aGone = await refreshGrant(aStill.body.refresh_token);
     check("67 Revoke all ended the other session", refused(aGone), outcome(aGone));
     const browserGone = await refreshGrant(browserRefresh);
@@ -423,11 +428,14 @@ const scenarios = {
     const lastRefresh = await stored(page, "ragon.account.refresh");
     const c = await open("box-c");
     check("67 the account has two open sessions before it is deleted", lastRefresh && c.refresh && c.id);
-    const reloaded = page.waitForResponse(r => r.request().method() === "GET" && new URL(r.url()).pathname === "/account");
+    const reloaded = page.waitForResponse(r => r.request().method() === "GET" && new URL(r.url()).pathname === "/account").catch(() => null);
+    const account = deletes("/account");
     await page.fill("#delete-confirm", dan.name);
     await page.click("#delete-form button[type=submit], #delete-form input[type=submit]");
-    // The deletion ends the browser's own cookie too: the page loads again and is refused.
-    const again = (await reloaded).status();
+    const accountStatus = (await account).status();
+    check("67 the deletion of the account is accepted", accountStatus === 200, accountStatus);
+    // It ends the browser's own cookie too: the page loads again and is refused.
+    const again = (await reloaded)?.status();
     check("67 the deleted account's browser no longer opens Account", again === 401, again);
     const dead = await grant(dan.name, dan.password);
     check("67 the deleted account cannot sign in", refused(dead), outcome(dead));
