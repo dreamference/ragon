@@ -36,6 +36,24 @@ ragon automations doctor        # why nothing ran
 
 Tasks fire while `ragon web` is running. Without it, run `ragon automations serve`.
 
+On Linux, `ragon automations enable` keeps that loop running as a user service; `--dry-run` shows
+what it would write and run. It is off until `config.toml` has `automations_wave2 = true` under
+`[features]`.
+
+## Get results on your phone
+
+Results stay in **Scheduled** unless you turn phone messages on for a task. Pair a phone with
+[Telegram, Signal or another messenger](../apps/messengers/overview.md) first, then add this line to
+`~/.ragon/ragon-automations/<id>/ragon.toml`, above any line that starts with `[`:
+
+```toml
+bridge = true
+```
+
+`ragon automations list` shows the id. A message has the task's title, its project, how the run ended
+and the number of changed files, never the answer or file contents. Nothing is sent while
+`/airgapped` is on. Remove the line to stop the messages.
+
 For work that should only happen while you sleep, use [Night Shift](overview.md). If you set up Night
 Shift repeats before and want to see them in Scheduled, run `ragon-admin night migrate`
 (`--undo` reverses it).

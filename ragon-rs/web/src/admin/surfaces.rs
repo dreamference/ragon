@@ -4,7 +4,8 @@
 //! Pre-admit adapters (`access/*` and `account*`) run under their own distinct authorities
 //! (login policy, account bearer token, device owner cookie, one-time launch/pair code, or
 //! monitor-page admission) before `admin::admit`. Post-admit node resource adapters
-//! (`listBackups`, `removedAccounts`, `fleetLimits`, `regularKeys`, `forgeAdminLink`, `feedback`)
+//! (`listBackups`, `removedAccounts`, `fleetLimits`, `regularKeys`, `forgeAdminLink`, `feedback`,
+//! `pairingRequests`, `approvePairing`)
 //! run after `admin::admit` with full scope and target-node verification.
 
 use std::net::SocketAddr;
@@ -66,6 +67,8 @@ const NODE_RESOURCE_OPS: &[&str] = &[
     "regularKeys",
     "forgeAdminLink",
     "feedback",
+    "pairingRequests",
+    "approvePairing",
 ];
 
 pub(super) fn is_pre_admit(id: &str) -> bool {
@@ -1683,6 +1686,7 @@ pub(super) async fn node_resource(
     op: &Operation,
     params: &Parameters<'_>,
     key: Option<&KeyRecord>,
+    body: Body,
 ) -> Response {
     let Some(node) = params.node else {
         return super::not_found();
@@ -2032,6 +2036,85 @@ pub(super) async fn node_resource(
                     job: None,
                 },
             );
+            no_store(answer(StatusCode::OK, paged))
+        }
+        // The primary's accounts service owns the switch, the live check of the admin's session and
+        // the approval's own audit line; a switch that is off answers 404 `unknown_url` here too.
+        "pairingRequests" | "approvePairing" => {
+            if caller.owner || caller.key.is_some() {
+                return refuse(StatusCode::FORBIDDEN, "scope_refused");
+            }
+            if primary.as_deref() != Some(node) {
+                return refuse(StatusCode::FORBIDDEN, "wrong_authority");
+            }
+            let approving = op.id == "approvePairing";
+            let (method, path, sent) = if approving {
+                let Some(id) = params.id.filter(|id| {
+                    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                }) else {
+                    return refuse(StatusCode::BAD_REQUEST, "invalid_request");
+                };
+                if let Err(refused) = parse_json_only(headers, uri, body, &[]).await {
+                    return refused;
+                }
+                (Method::POST, "/ragon/v1/nodes/pairing/approve", json!({ "id": id }))
+            } else {
+                (Method::GET, "/ragon/v1/nodes/pairing/requests", Value::Null)
+            };
+            let content_type = approving.then(|| HeaderValue::from_static("application/json"));
+            let bytes = if approving { Bytes::from(sent.to_string()) } else { Bytes::new() };
+            let auth_hv = headers.get(header::AUTHORIZATION);
+            let answered = call_accounts(server, method, path, auth_hv, content_type, peer, bytes).await;
+            let record = |result: &str| {
+                server.admin.write(
+                    caller,
+                    Record {
+                        node,
+                        action: &op.id,
+                        inputs: if approving { sent.clone() } else { json!({}) },
+                        risk: if approving { "risky" } else { "read" },
+                        step_up: false,
+                        result: result.into(),
+                        job: None,
+                    },
+                );
+            };
+            let upstream = match answered {
+                Ok((_, upstream)) => upstream,
+                Err(refused) => {
+                    record("failed");
+                    return refused;
+                }
+            };
+            if approving {
+                if upstream["status"] != "approved" || upstream["id"] != sent["id"] {
+                    record("failed");
+                    return err(StatusCode::BAD_GATEWAY, "target_unavailable", "The accounts service gave no approval.");
+                }
+                record("ok");
+                return no_store(answer(StatusCode::OK, json!({ "id": sent["id"], "status": "approved" })));
+            }
+            let pending: Option<Vec<Value>> = upstream["requests"].as_array().and_then(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        Some(json!({
+                            "id": row["id"].as_str()?,
+                            "nodeId": row["node_id"].as_str()?,
+                            "code": row["code"].as_str()?,
+                            "expires": row["expires"].as_u64()?,
+                        }))
+                    })
+                    .collect()
+            });
+            let Some(items) = pending else {
+                record("failed");
+                return err(StatusCode::BAD_GATEWAY, "target_unavailable", "The accounts service gave no pairing queue.");
+            };
+            let Some(mut paged) = discovery::paginate(uri, &actor, uri.path(), items, now) else {
+                return refuse(StatusCode::BAD_REQUEST, "invalid_page_token");
+            };
+            paged["overflow"] = json!(upstream["overflow"] == true);
+            record("ok");
             no_store(answer(StatusCode::OK, paged))
         }
         _ => super::not_found(),

@@ -105,6 +105,7 @@ CONTROL_LINES = (
     "regularKeys",
     "forgeAdminLink",
     "feedback",
+    "pairingRequests",
     "operations",
     "getOperation",
     "operationLog",

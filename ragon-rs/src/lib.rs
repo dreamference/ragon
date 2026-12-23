@@ -3827,6 +3827,7 @@ args = ["apps", "serve", "gmail"]
             assert!(status.success());
             return;
         };
+        destination::without_vpn();
         let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
         let pem = std::fs::read_to_string(home.join("ca.pem")).unwrap();
         let pin = auth::pin::path(&home, "fixture");

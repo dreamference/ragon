@@ -160,6 +160,10 @@
 /ragon-rs/tests/airgapped_sandbox_network.rs     @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/automations/examples/night_cli_probe.rs @dreamference/agent
+/ragon-rs/automations-cli/src/enable.rs          @dreamference/agent
+/ragon-rs/automations-cli/tests/enable.rs        @dreamference/agent
+/ragon-rs/automations-sched/src/service.rs       @dreamference/agent
+/ragon-rs/automations-sched/tests/service.rs     @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/tests/no_codex_signin.rs                @dreamference/agent
 /scripts/qa/post_build_no_codex_signin.sh          @dreamference/agent
@@ -282,6 +286,7 @@
 /ragon-rs/src/desk_release.rs                     @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
 /ragon-rs/src/mac_node_update.rs                  @dreamference/release
+/ragon-rs/tests/update_standin_release.rs        @dreamference/release
 /ragon-rs/src/release_signature.rs               @dreamference/release @dreamference/security
 /dreamference/release_signature.py              @dreamference/release @dreamference/security
 
@@ -794,6 +799,7 @@
 /dreamference/remote/remote_certificate_inventory.py @dreamference/security @dreamference/nodes @dreamference/models
 /tests/test_remote_certificate_inventory.py     @dreamference/security @dreamference/nodes @dreamference/models
 /tests/test_remote_reachability_live.py        @dreamference/quality
+/tests/test_remote_reconnect_line.py           @dreamference/quality
 /ragon-rs/src/remote_ca_entry.rs                  @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_enrol.rs                    @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_primary.rs                  @dreamference/nodes @dreamference/security
@@ -1275,3 +1281,4 @@
 /ragon-rs/web/examples/sidecar_conformance.rs     @dreamference/web
 /tests/sidecar_conformance_live.py               @dreamference/quality
 /tests/sidecar_conformance_controls.py           @dreamference/quality
+/desktop/ui/src/admin/pages/nodes/pairing/       @dreamference/desktop

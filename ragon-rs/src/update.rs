@@ -532,6 +532,20 @@ pub fn desktop_app_asset<'a>(names: impl IntoIterator<Item = &'a str>, os: &str,
         .map(str::to_string)
 }
 
+/// The version in the name of a desktop installer that [`desktop_app_asset`] takes for macOS or
+/// Windows: `0.9.10.1` for `Ragon-0.9.10.1-arm64-preview.dmg`.
+pub fn desktop_app_version(name: &str) -> Option<&str> {
+    let name = match name.strip_prefix("Ragon-Setup-") {
+        Some(rest) => rest.strip_suffix(".exe")?,
+        None => {
+            let rest = name.strip_prefix("Ragon-")?.strip_suffix(".dmg")?;
+            rest.strip_suffix("-preview").unwrap_or(rest)
+        }
+    };
+    let version = name.strip_suffix("-arm64").or_else(|| name.strip_suffix("-x64"))?;
+    (!version.is_empty()).then_some(version)
+}
+
 /// Runs a tool and fails with its last line of output when it fails.
 pub(crate) fn run_tool(program: &str, args: &[&OsStr]) -> anyhow::Result<()> {
     let output = std::process::Command::new(program)
@@ -667,7 +681,7 @@ pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
 /// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
 /// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
 /// brought back.
-fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
+pub(crate) fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
     if !(cfg!(target_os = "macos") || cfg!(windows) || cfg!(target_os = "linux")) {
         return None;
     }
@@ -2306,6 +2320,19 @@ mod tests {
     }
 
     #[test]
+    fn the_version_is_read_from_a_desktop_installers_name() {
+        for (name, version) in [
+            ("Ragon-0.9.10.1-arm64-preview.dmg", Some("0.9.10.1")),
+            ("Ragon-0.9.12-x64.dmg", Some("0.9.12")),
+            ("Ragon-Setup-0.9.12-rc.1-arm64.exe", Some("0.9.12-rc.1")),
+            ("Ragon-arm64.dmg", None),
+            ("ragon_0.9.12_arm64.deb", None),
+        ] {
+            assert_eq!(desktop_app_version(name), version, "{name}");
+        }
+    }
+
+    #[test]
     fn the_installers_record_of_the_app_reads_back() {
         let record = AppRecord { path: PathBuf::from("/Applications/Ragon.app"), version: "v0.9.1".into() };
         assert_eq!(parse_app_record(&format_app_record(&record)), Some(record));
@@ -3798,7 +3825,7 @@ mod tests {
             .env("RAGON_RELEASE_REPO", "fixture/ragon")
             .env("GH_TOKEN", "synthetic-release-credential")
             .env_remove("GITHUB_TOKEN")
-            .env_remove("RAGON_STANDIN_RELEASE_API")
+            .env("RAGON_STANDIN_RELEASE_API", format!("{proxy}/"))
             .env_remove("HTTP_PROXY")
             .env_remove("http_proxy")
             .env_remove("https_proxy")
@@ -3826,7 +3853,10 @@ mod tests {
             "update::tests::update_release_ignores_the_installers_release_api",
             || {
                 assert!(std::env::var_os("RAGON_RELEASE_API").is_some());
-                assert_eq!(api_base(), GITHUB_API);
+                // The test build's own address counts only with its feature, which no release has.
+                let standin = std::env::var("RAGON_STANDIN_RELEASE_API").unwrap();
+                let expected = if cfg!(feature = "standin-release") { standin.as_str() } else { GITHUB_API };
+                assert_eq!(api_base(), expected);
             },
         );
     }

@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Sesiones en memoria",
   "admin.shell.en.serverActiveRequests": "Solicitudes activas",
   "admin.power.powerText.onTheNode": "El servidor web no puede reiniciar ni apagar un equipo. Escriba la orden en una terminal de {node}; espere antes a que terminen los trabajos en curso.",
-  "admin.placement.placementText.admin.placement.setAside": "Las reglas de nodos guardadas por una versión anterior se han apartado y no se aplican."
+  "admin.placement.placementText.admin.placement.setAside": "Las reglas de nodos guardadas por una versión anterior se han apartado y no se aplican.",
+  "admin.nodes.pairingText.title": "Solicitudes de emparejamiento de nodos",
+  "admin.nodes.pairingText.check": "Antes de aprobar, compruebe que el código coincide con el del nodo secundario.",
+  "admin.nodes.pairingText.none": "No hay solicitudes pendientes.",
+  "admin.nodes.pairingText.approve": "Aprobar",
+  "admin.nodes.pairingText.approveNode": "Aprobar {node}",
+  "admin.nodes.pairingText.refresh": "Actualizar solicitudes",
+  "admin.nodes.pairingText.approved": "Nodo aprobado. Recibo de auditoría {receipt}.",
+  "admin.nodes.pairingText.stale": "Esta solicitud ha caducado o ya se aprobó.",
+  "admin.nodes.pairingText.denied": "Su sesión de administrador no pudo aprobar esta solicitud.",
+  "admin.nodes.pairingText.failed": "No se pudo actualizar la solicitud de emparejamiento. Actualice las solicitudes para ver su estado."
 }

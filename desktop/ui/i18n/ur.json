@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "میموری میں موجود سیشنز",
   "admin.shell.en.serverActiveRequests": "فعال درخواستیں",
   "admin.power.powerText.onTheNode": "ویب سرور کسی مشین کو ری بوٹ یا بند نہیں کر سکتا۔ {node} کے ٹرمینل میں کمانڈ لکھیں؛ پہلے جاری کاموں کے ختم ہونے کا انتظار کریں۔",
-  "admin.placement.placementText.admin.placement.setAside": "پرانے ورژن کے محفوظ کردہ نوڈ کے اصول الگ رکھ دیے گئے ہیں اور لاگو نہیں ہیں۔"
+  "admin.placement.placementText.admin.placement.setAside": "پرانے ورژن کے محفوظ کردہ نوڈ کے اصول الگ رکھ دیے گئے ہیں اور لاگو نہیں ہیں۔",
+  "admin.nodes.pairingText.title": "نوڈ جوڑنے کی درخواستیں",
+  "admin.nodes.pairingText.check": "منظوری سے پہلے دیکھیں کہ کوڈ سیکنڈری پر دکھائے گئے کوڈ سے ملتا ہے۔",
+  "admin.nodes.pairingText.none": "کوئی زیر التوا درخواست نہیں۔",
+  "admin.nodes.pairingText.approve": "منظور کریں",
+  "admin.nodes.pairingText.approveNode": "{node} کو منظور کریں",
+  "admin.nodes.pairingText.refresh": "درخواستیں تازہ کریں",
+  "admin.nodes.pairingText.approved": "نوڈ منظور ہو گیا۔ آڈٹ رسید {receipt}۔",
+  "admin.nodes.pairingText.stale": "اس درخواست کی میعاد ختم ہو گئی یا یہ پہلے ہی منظور ہو چکی ہے۔",
+  "admin.nodes.pairingText.denied": "آپ کا ایڈمن سیشن یہ درخواست منظور نہیں کر سکا۔",
+  "admin.nodes.pairingText.failed": "جوڑنے کی درخواست اپ ڈیٹ نہیں ہو سکی۔ حالت دیکھنے کے لیے درخواستیں تازہ کریں۔"
 }
