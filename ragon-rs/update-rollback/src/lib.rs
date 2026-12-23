@@ -31,7 +31,8 @@ mod sddl;
 pub use adopt::{Adopt, set_up};
 pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Stage, Update, WATCHDOG_WINDOW_S};
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
-pub use outside::{UpdateLock, before_update, is_set_up};
+pub use os::only_administrators_write;
+pub use outside::{UpdateLock, before_update, ignored, is_set_up};
 pub use platform::{Folders, Installed};
 pub use record::{
     Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,

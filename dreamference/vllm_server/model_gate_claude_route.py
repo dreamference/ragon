@@ -141,6 +141,7 @@ class ClaudeCall:
     session: str = ""  # an opaque name of the client's session, for the cluster's nodes
     for_nodes: bool = False  # let in, held or not, because the cluster has nodes
     adapted: bool = False  # for an adapter, which only the own engine serves
+    keyed: bool = False  # refused without a credential, whatever its path
     stream: Any = None  # the `ModelGateClaudeStream` of a streamed answer
     streaming: bool = False  # its head and first event are sent
 
@@ -210,8 +211,8 @@ class ModelGateClaudeRoute:
             headers.append((claude.SERVED_MODEL_HEADER, call.model))
         return headers + list(self.gate.origin_headers(call.headers))
 
-    async def serve(self, call: ClaudeCall) -> dict[str, Any] | None:
-        """The answer's body; None when the client left before it, or its answer was streamed."""
+    async def enter(self, call: ClaudeCall) -> None:
+        """The rules before any route: the air gap, a held gate, HTTPS and the credential."""
         if barred := await ClaudeAccess.barred(self.gate.auth, call.peer):
             self.gate.log(f"refused {call.method} {call.path} from {call.peer} (air gap)")
             raise ClaudeError(claude.PERMISSION, barred)
@@ -220,6 +221,10 @@ class ModelGateClaudeRoute:
             self.gate.log(f"refused plain {call.method} {call.path} from {call.peer}")
             raise ClaudeError(claude.PERMISSION, claude_access.PLAIN)
         await self.sign_in(call)
+
+    async def serve(self, call: ClaudeCall) -> dict[str, Any] | None:
+        """The answer's body; None when the client left before it, or its answer was streamed."""
+        await self.enter(call)
         call.betas = ClaudeBetas.names(call.headers)
         for name in ClaudeBetas.note(call.betas, call.notes):
             if name not in self.unknown_betas and len(self.unknown_betas) < MOST_UNKNOWN_BETAS:
@@ -284,7 +289,8 @@ class ModelGateClaudeRoute:
             sentence = outcome["body"]["error"]["message"]
             unreachable = sentence == gate_auth.UNREACHABLE_BODY["error"]["message"]
             raise ClaudeError(claude.OVERLOADED if unreachable else claude.AUTHENTICATION, sentence)
-        if call.path.startswith(claude.MESSAGES_PATH) and not outcome.get("credentialed"):
+        keyed = call.keyed or call.path.startswith(claude.MESSAGES_PATH)
+        if keyed and not outcome.get("credentialed"):
             # The grace for older clients (AUTH §5) is the OpenAI routes': nothing older calls this.
             self.gate.log(
                 f"auth refused {call.method} {call.path} (no credential) from {call.peer}"

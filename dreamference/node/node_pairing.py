@@ -814,10 +814,14 @@ class NodePairing:
         """Saves a new pairing. It ends a removal that was still open for the node's last one.
 
         Args:
-            record: The pairing record.
+            record: The pairing record. It says from now on that this release paired the node, so
+                a backup never has to guess it.
             confirmed: The node answered through the new key. Until then an open removal stays,
                 and the record waits.
         """
+        from dreamference.node.old_way_nodes import OLD_WAY
+
+        record[OLD_WAY] = False
         with cls.node_lock(record["node"]):
             removal = cls.removal_path(record["node"])
             if confirmed or not removal.is_file():
@@ -1771,6 +1775,7 @@ class NodePairing:
 
     @classmethod
     def _forget(cls, record: dict[str, Any], ask_node: bool) -> str:
+        from dreamference.node.cluster_tls import DIRECTORY, MAC_SERVICE_DIRECTORY
         from dreamference.node.node_certificate import NodeCertificate
 
         node_id = record["node"]
@@ -1789,7 +1794,9 @@ class NodePairing:
             if not withdrawn:
                 sys.stderr.write(
                     f"⚠️  {record['name']} may still keep its report port open for this machine; to "
-                    "close it, delete ~/.local/share/dreamference/cluster-tls/node.pem there.\n"
+                    f"close it, delete node.pem there, in {DIRECTORY} or, on a Mac whose node runs "
+                    f"as a service, in {MAC_SERVICE_DIRECTORY} or under the --state-dir it was "
+                    "installed with.\n"
                 )
             cls.note_confirmed(record, UNPAIR_CONFIRMED)
 

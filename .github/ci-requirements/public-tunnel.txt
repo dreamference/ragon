@@ -1,0 +1,7 @@
+# The SSH server that stands in for the relay box in tests/windows/public-tunnel-proof.py (windows-qa.yml).
+# Exact versions with the SHA-256 of the pure Python wheel; cryptography, which asyncssh needs too, comes with
+# the builder's own install. To change a version, regenerate its hash.
+asyncssh==2.21.1 \
+    --hash=sha256:f218f9f303c78df6627d0646835e04039a156d15e174ad63c058d62de61e1968
+typing-extensions==4.15.0 \
+    --hash=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548

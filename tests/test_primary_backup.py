@@ -29,6 +29,7 @@ from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_settings import NodeSettings
+from dreamference.node.old_way_nodes import OldWayNodes
 
 # The fixtures and helpers of a cluster in one process per machine.
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
@@ -506,6 +507,88 @@ def test_a_restore_that_stopped_after_the_import_is_finished_by_a_retry(
     again = second.backups.restore(name, PASS, destination="nas")
     assert "authority" not in again["fields"]["restored"]
     assert (ClusterTls.directory() / "primary.pem").read_bytes() == held
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["at-once", "update-before-the-retry"])
+def test_a_restored_primary_knows_which_nodes_still_work_the_old_way(
+    first,
+    second,
+    nodes,  # noqa: F811
+    monkeypatch,
+    stopped,
+):
+    """One node is in the cluster, the other was paired by 0.9.11 and nobody has taken it in."""
+    old = {**nodes[OTHER].record}
+    NodePairing._save(old)
+    (ClusterTls.directory() / "nodes" / f"{OTHER}.json").unlink()
+    held = {node: (nodes[node].folder / "node.pem").read_bytes() for node in (NODE, OTHER)}
+    name, _ = back_up(first)
+    lose(first)
+    second.use()
+    if stopped:
+
+        def killed(*_args, **_named):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(BackupAuthority, "restore", killed)
+            with pytest.raises(KeyboardInterrupt):
+                second.backups.restore(name, PASS, destination="nas")
+        OldWayNodes.mark()  # an update of Ragon, before anybody tries again
+    second.backups.restore(name, PASS, destination="nas")
+    assert OldWayNodes.names() == [old["name"]]
+    now = {node: (nodes[node].folder / "node.pem").read_bytes() for node in (NODE, OTHER)}
+    assert now[NODE] != held[NODE], "a node of the cluster has a certificate of this primary"
+    assert now[OTHER] == held[OTHER], "one that works the old way is left as it is"
+
+
+def test_a_node_that_is_paired_while_a_backup_runs_is_no_old_node_there(
+    first,
+    second,
+    nodes,  # noqa: F811
+    monkeypatch,
+):
+    record = {**nodes[OTHER].record}
+    NodePairing.record_path(OTHER).unlink()
+    mark = OldWayNodes.mark
+
+    def then_paired():
+        mark()
+        NodePairing.publish(record)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(OldWayNodes, "mark", then_paired)
+        name, _ = back_up(first)
+    lose(first)
+    second.use()
+    second.backups.restore(name, PASS, destination="nas")
+    # The certificate's note and the door's list are not in a backup, so only the record can tell.
+    (ClusterTls.directory() / "nodes" / f"{OTHER}.json").unlink(missing_ok=True)
+    OldWayNodes.mark()
+    assert {node["node"] for node in NodePairing.paired()} == {NODE, OTHER}
+    assert OldWayNodes.names() == []
+
+
+def test_a_node_that_is_paired_again_while_it_is_marked_is_no_old_node(
+    first,
+    nodes,  # noqa: F811
+    monkeypatch,
+):
+    new = {**nodes[OTHER].record}
+    old = {key: value for key, value in new.items() if key != "old_way"}
+    NodePairing.record_path(OTHER).write_text(json.dumps(old))
+    (ClusterTls.directory() / "nodes" / f"{OTHER}.json").unlink(missing_ok=True)
+    note = OldWayNodes._note
+
+    def paired_first(node_id, *, waits):
+        if node_id == OTHER:
+            assert waits, "the record of 0.9.11 was read before the new pairing"
+            NodePairing.publish(new)
+        note(node_id, waits=waits)
+
+    monkeypatch.setattr(OldWayNodes, "_note", paired_first)
+    OldWayNodes.mark()
+    assert OldWayNodes.names() == []
 
 
 def test_a_restore_that_is_stopped_again_and_again_loses_nothing(first, second, monkeypatch):

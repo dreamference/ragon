@@ -21,6 +21,7 @@ import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { SkillMetadata } from "./protocol/v2/SkillMetadata";
 import { useDesktopText } from "./i18n/desktop";
 import type { DesktopMessage } from "./i18n/desktopMessages";
+import { FULL_ACCESS_AT_ON, NOT_ALLOWED_HERE } from "./store";
 
 /** An attachment shown above the text: an Ask file still to upload, or a Work image by its path. */
 /** A queued message as its row shows it: the words, other inputs by kind. */
@@ -526,21 +527,24 @@ const PERMISSION_TEXT: Record<string, [DesktopMessage, DesktopMessage]> = {
   ":danger-full-access": ["fullAccess", "fullAccessHint"], ":read-only": ["readOnly", "readOnlyHint"],
 };
 
+const REASON_TEXT: Record<string, DesktopMessage> = { [NOT_ALLOWED_HERE]: "refusedByMachine", [FULL_ACCESS_AT_ON]: "refusedAirgapped" };
+
+/** A permission row's name, line and refusal in the chosen language. */
+export function permissionText(choice: { id: string; label: string; detail: string; reason: string | null }, text: (key: DesktopMessage) => string) {
+  const known = PERMISSION_TEXT[choice.id];
+  const reason = choice.reason && REASON_TEXT[choice.reason] ? text(REASON_TEXT[choice.reason]) : choice.reason;
+  return { label: known ? text(known[0]) : choice.label, reason, detail: reason ?? (known ? text(known[1]) : choice.detail) };
+}
+
 /** The permission picker (APP_UI_MATCH R5): a heading, Learn more at its right end, Codex's three names each with a line. */
 export function PermissionPicker(props: { choices: { id: string; label: string; detail: string; disabled: boolean; reason: string | null; warning?: boolean }[]; value: string; onChange: (id: string) => void; onLearn: () => void }) {
   const [open, setOpen] = useState(false);
   const { text } = useDesktopText();
-  const label = (choice: { id: string; label: string }) => { const known = PERMISSION_TEXT[choice.id]; return known ? text(known[0]) : choice.label; };
-  const detail = (choice: { id: string; detail: string; reason: string | null }) => {
-    if (choice.reason) return choice.reason;
-    const known = PERMISSION_TEXT[choice.id];
-    return known ? text(known[1]) : choice.detail;
-  };
   const current = props.choices.find((choice) => choice.id === props.value) ?? props.choices[0];
   return (
     <span className="picker-anchor permission-anchor">
-      <button className={`chip permission-chip${current?.warning ? " warning" : ""}`} aria-label={`${text("changePermissions")}: ${current ? label(current) : ""}`} title={text("changePermissions")} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon name={PERMISSION_ICONS[current?.id ?? ""] ?? "shield"} size={16} /><span className="chip-label">{current ? label(current) : null}</span><Icon name="chevronDown" size={12} />
+      <button className={`chip permission-chip${current?.warning ? " warning" : ""}`} aria-label={`${text("changePermissions")}: ${current ? permissionText(current, text).label : ""}`} title={text("changePermissions")} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name={PERMISSION_ICONS[current?.id ?? ""] ?? "shield"} size={16} /><span className="chip-label">{current ? permissionText(current, text).label : null}</span><Icon name="chevronDown" size={12} />
       </button>
       {open ? (
         <div className="picker permission-menu" role="menu" aria-label={text("changePermissions")} onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
@@ -549,12 +553,12 @@ export function PermissionPicker(props: { choices: { id: string; label: string; 
             <button className="link-button" role="menuitem" onClick={() => { setOpen(false); props.onLearn(); }}>{text("learnMore")}</button>
           </div>
           {props.choices.map((choice) => (
-            <button key={choice.id} role="menuitemradio" aria-checked={choice.id === props.value} disabled={choice.disabled} title={choice.reason ?? undefined}
+            <button key={choice.id} role="menuitemradio" aria-checked={choice.id === props.value} disabled={choice.disabled} title={permissionText(choice, text).reason ?? undefined}
               className={choice.warning ? "warning" : undefined} onClick={() => { setOpen(false); props.onChange(choice.id); }}>
               <Icon name={PERMISSION_ICONS[choice.id] ?? "shield"} />
               <span className="picker-text">
-                <span className="picker-name">{label(choice)}</span>
-                <span className="picker-detail">{detail(choice)}</span>
+                <span className="picker-name">{permissionText(choice, text).label}</span>
+                <span className="picker-detail">{permissionText(choice, text).detail}</span>
               </span>
               <PickerCheck on={choice.id === props.value} />
             </button>

@@ -99,6 +99,11 @@ jobs:
         id: old-outputs
         continue-on-error: true
         run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_old_outputs_built.py tests/test_ragon_queue_place_built.py -q -rs
+      # Tracker #907: a project's CLAUDE.md, rules, hooks, skills and plugins reach the built ragon.
+      - name: Claude Code takeover on the built ragon (tracker 907)
+        id: claude-takeover
+        continue-on-error: true
+        run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_claude_takeover_binary.py -q -rs
       # c-term, tracker #723: /night typed in the built ragon queues a task a later session lists.
       - name: /night typed in the built ragon (tracker 723)
         id: night-slash

@@ -773,8 +773,11 @@ pub(crate) fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> 
     Some((file, record))
 }
 
+/// The Homebrew formula writes this file beside the programs (scripts/publish_homebrew.sh).
+pub(crate) const HOMEBREW_MARKER: &str = ".ragon-homebrew-managed";
+
 fn ensure_self_update_allowed(install_dir: &Path) -> anyhow::Result<()> {
-    if install_dir.join(".ragon-homebrew-managed").is_file() {
+    if install_dir.join(HOMEBREW_MARKER).is_file() {
         bail!("Update this installation with brew upgrade dreamference/tap/ragon.");
     }
     Ok(())
@@ -796,7 +799,34 @@ pub async fn run() -> anyhow::Result<()> {
     {
         eprintln!("⚠️  Night Shift migration did not complete: {error:#}.");
     }
+    #[cfg(target_os = "linux")]
+    if let Some(admin) = crate::node_command::admin_path()
+        && let Err(error) = run_blocking("the node's upgrade notice failed", move || tell_node_upgrade(&admin)).await
+    {
+        eprintln!("⚠️  {error:#}");
+    }
     Ok(())
+}
+
+/// Has a node's own `ragon-admin` say what the release changed for it and what is left to do
+/// (specs/DREAMFERENCE_FRONTDOOR.md §2.11). This command does not replace that package, and an
+/// older one does not know the word: then the installer is the missing step.
+#[cfg(target_os = "linux")]
+fn tell_node_upgrade(admin: &Path) -> anyhow::Result<()> {
+    let status = std::process::Command::new(admin)
+        .args(["node", "upgrade", "--notice"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("could not start ragon-admin node upgrade")?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(2) => bail!(
+            "This machine is a node, and its node package (ragon-admin) is older than this ragon. \
+             Run the release installer here to update it; until then the node works as before."
+        ),
+        _ => bail!("ragon-admin node upgrade exited with {status}"),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -838,7 +868,7 @@ impl ReleaseSource {
             extra_keys: Vec::new(),
             offer_prerelease: false,
             running: RAGON_VERSION,
-            here: Some(crate::update_rollback::here()?),
+            here: crate::update_rollback::here_for_update()?,
         })
     }
 }
@@ -2914,6 +2944,30 @@ mod tests {
         std::fs::write(dir.join("ragon-admin.fail"), "").unwrap();
         let error = run_night_migration(&admin).unwrap_err();
         assert!(error.to_string().contains("exit status: 1"), "{error:#}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_asks_the_node_package_what_changed_and_names_the_installer_when_it_is_older() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = install_scratch("node-upgrade");
+        let admin = dir.join("ragon-admin");
+        let script = "#!/bin/sh\n[ \"$*\" = \"node upgrade --notice\" ] || exit 99\nexit $(cat \"$0.code\")\n";
+        std::fs::write(&admin, script).unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let code = dir.join("ragon-admin.code");
+
+        std::fs::write(&code, "0").unwrap();
+        tell_node_upgrade(&admin).unwrap();
+        // What argparse of an older package answers to a word it does not know.
+        std::fs::write(&code, "2").unwrap();
+        let error = tell_node_upgrade(&admin).unwrap_err().to_string();
+        assert!(error.contains("Run the release installer here"), "{error}");
+        std::fs::write(&code, "1").unwrap();
+        let error = tell_node_upgrade(&admin).unwrap_err().to_string();
+        assert!(error.contains("exit status: 1"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -711,6 +711,10 @@ def test_night_systemd_lease_binds_exact_run_resources_and_local_dockerd(
         )
         bridge_run = [w if w != "none" else "bridge" for w in valid_run]
         assert not _throwaway_night_systemd(request, bridge_run)
+        net_admin_run = [w if w != "SYS_ADMIN" else "NET_ADMIN" for w in valid_run]
+        assert _throwaway_night_systemd(request, net_admin_run)
+        ptrace_run = [w if w != "SYS_ADMIN" else "SYS_PTRACE" for w in valid_run]
+        assert not _throwaway_night_systemd(request, ptrace_run)
         sibling_mount_run = [
             w if w != f"{owned}/work:/work:rw" else f"{sibling}:/work:rw" for w in valid_run
         ]

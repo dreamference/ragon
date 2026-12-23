@@ -54,6 +54,7 @@ A watch is read-only: the administrator sees the account's threads and progress 
 `[features] remote_sessions` is off by default. It turns on:
 
 - in the terminal: ordinary `ragon` chats share one background server, so one terminal can resume a chat that is open in another. A chat joins only when its terminal has exactly the environment the server was started from, including window and session names such as `WINDOWID`. Otherwise it runs on its own, as without the switch, and says so;
+- for that background server: `ragon app-server daemon update` updates it. It asks your primary, runs `ragon update` if the primary allows updates, and restarts the server from the updated `ragon`. While a chat is at work, the server is not restarted, and the update takes effect when it is next started. On Windows, run it from a terminal without administrator rights;
 - in the desktop app: controlling a paired computer, connections over SSH and the list of [cloud tasks](remote.md#cloud-tasks-on-your-primary); on macOS and Windows also `ragon app` fetching the app's installer when it is not installed;
 - on the primary: the registry of computers that run commands for a session, the settings an operator gives an account for its remote sessions, uncommitted changes in a cloud task, and [voice in shared remote sessions](remote.md#running-sessions-from-another-computer);
 - on a computer that runs such commands: `ragon exec-server` with `--remote-transport direct`, which refuses to start while the switch is off.

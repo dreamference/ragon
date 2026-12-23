@@ -34,6 +34,8 @@ ALGORITHM: Final[str] = "RS256"
 OPENAI_AUTH_CLAIM: Final[str] = "https://api.openai.com/auth"
 RAGON_AUTH_CLAIM: Final[str] = "https://ragon.dev/auth"
 LOOKUP_TIMEOUT_S: Final[float] = 5.0
+UPDATE_LIMIT: Final[int] = 8192
+ANSWER_LIMIT: Final[int] = 512 * 1024
 HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
 # SHA-256's DigestInfo prefix (RFC 8017 §9.2, note 1).
@@ -271,15 +273,13 @@ class ModelGateAuth:
             try:
                 writer.write(request)
                 await writer.drain()
-                if target == UPDATE_PATH:
-                    # The gate needs just the small status response, including its headers.
-                    limit = 8192
-                    try:
-                        await reader.readexactly(limit + 1)
-                    except asyncio.IncompleteReadError as end:
-                        return end.partial
-                    raise OSError("update switch response too large")
-                return await reader.read(-1)
+                # The update switch's answer is a small status, headers included.
+                limit = UPDATE_LIMIT if target == UPDATE_PATH else ANSWER_LIMIT
+                try:
+                    await reader.readexactly(limit + 1)
+                except asyncio.IncompleteReadError as end:
+                    return end.partial
+                raise OSError("accounts service answer too large")
             finally:
                 writer.close()
 
@@ -294,7 +294,7 @@ class ModelGateAuth:
             raise OSError("accounts service answered nothing usable") from error
         try:
             return status, json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     @classmethod

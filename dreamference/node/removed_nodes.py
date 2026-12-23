@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.node.cluster_tls import ClusterTls
+from dreamference.node.cluster_tls import MAC_SERVICE_DIRECTORY, ClusterTls
 from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_certificate import FAILURES, NODE_TIMEOUT_S, NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
@@ -61,7 +61,9 @@ KEY_REFUSED: Final[str] = (
 STILL_CERTIFIED: Final[str] = "it did not delete its certificate"
 CANNOT: Final[str] = (
     "its release cannot delete the cluster's secrets by itself. On it, delete node.pem, node.key and "
-    "trust.pem in ~/.local/share/dreamference/cluster-tls and ~/.config/dreamference/service-key"
+    "trust.pem in ~/.local/share/dreamference/cluster-tls and ~/.config/dreamference/service-key. On a "
+    f"Mac whose node runs as a service, the three files are in {MAC_SERVICE_DIRECTORY}, or under the "
+    "--state-dir it was installed with; delete them there with sudo"
 )
 
 

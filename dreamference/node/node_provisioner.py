@@ -31,6 +31,7 @@ import shutil
 import socket
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -38,15 +39,20 @@ from typing import Any, Final
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT, SEARXNG_PORT
 from dreamference.node.cluster_door_setup import NAME_NEEDED
+from dreamference.node.cluster_tls import ClusterTlsError
 from dreamference.node.fleet_askpass import FleetAskpass
 from dreamference.node.fleet_bundle import SOURCE_THIS, FleetBundle
 from dreamference.node.fleet_hub_fetch import FleetHubFetch
 from dreamference.node.fleet_model_plan import GIB, FleetModelPlan
 from dreamference.node.fleet_probe import FleetProbe
 from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
+from dreamference.node.group_endpoint.forward_node import ForwardNode
+from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
+from dreamference.node.group_endpoint.node_report import READY
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
+from dreamference.node.node_self_test import NodeSelfTest
 from dreamference.release_signature import ReleaseSignature
 
 FLAG_SET: Final[str] = "1"
@@ -781,6 +787,8 @@ class NodeProvisioner:
             with urllib.request.urlopen(f"http://{host}:{port}/v1/models", timeout=5) as response:
                 data = json.load(response).get("data") or []
             model = data[0].get("id") if data else None
+        except urllib.error.HTTPError as error:
+            return self._served_on_link(host, port) if self._primary_only(error) else None
         except (OSError, ValueError, AttributeError, LookupError):
             # The node answers over the network: a list of another shape used to raise out of the
             # whole run.
@@ -797,6 +805,42 @@ class NodeProvisioner:
                 return served
             time.sleep(10)
         return None
+
+    @staticmethod
+    def _primary_only(error: urllib.error.HTTPError) -> bool:
+        """Whether a node refused its public port because it accepts only its primary."""
+        from dreamference.vllm_server.model_gate_service import PRIMARY_ONLY_CODE
+
+        try:
+            return bool(json.load(error)["error"]["code"] == PRIMARY_ONLY_CODE)
+        except (OSError, ValueError, LookupError, TypeError):
+            return False
+
+    def _link_node(self, address: str, port: int) -> ForwardNode:
+        """The node as this primary reaches it once the two are paired (FRONTDOOR R35)."""
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        record = next(
+            row["paired_record"]
+            for host, row in self.results.items()
+            if self.connect.get(host, host) == address
+        )
+        return ForwardNode(str(record["node"]), address, ModelGate.link_port(port), None)
+
+    def _served_on_link(self, host: str, port: int) -> str | None:
+        node = self._link_node(host, port)
+        report = NodeSelfTest().report(node.node_id, node.host, node.port)
+        if report is None or report.state != READY or not report.build:
+            return None
+        return report.build.partition("@")[0]
+
+    def _verify_on_link(self, host: str, port: int) -> str:
+        """A short generation; the node's search is for the node itself, so it is not asked."""
+        try:
+            NodeSelfTest().generation(self._link_node(host, port), None)
+        except (NodeFailedError, ClusterTlsError, OSError, ValueError) as error:
+            return f"failed: {error}"
+        return VERIFY_OK
 
     def _verify(self, host: str, port: int, model_id: str) -> str:
         body = json.dumps(
@@ -819,6 +863,10 @@ class NodeProvisioner:
                 f"http://{host}:{SEARXNG_PORT}/search?q=ragon&format=json", timeout=30
             ) as response:
                 json.load(response)
+        except urllib.error.HTTPError as error:
+            if self._primary_only(error):
+                return self._verify_on_link(host, port)
+            return f"failed: {error}"
         except (OSError, ValueError, AttributeError) as error:
             return f"failed: {error}"
         return "ok"

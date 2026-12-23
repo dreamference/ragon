@@ -184,6 +184,7 @@
  {"action": "node.stop", "cancellable": true, "confirm": false, "risk": "risky", "scope": "operate"},
  {"action": "node.sync-model", "cancellable": true, "confirm": false, "risk": "change", "scope": "operate"},
  {"action": "node.undrain", "cancellable": true, "confirm": false, "risk": "risky", "scope": "operate"},
+ {"action": "node.upgrade", "cancellable": true, "confirm": false, "risk": "change", "scope": "operate"},
  {"action": "node.user.channels", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
  {"action": "node.user.demote", "cancellable": true, "confirm": true, "risk": "danger", "scope": "admin"},
  {"action": "node.user.export", "cancellable": true, "confirm": false, "risk": "risky", "scope": "operate"},

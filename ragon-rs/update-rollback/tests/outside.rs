@@ -2,7 +2,7 @@
 
 mod support;
 
-use ragon_update_rollback::before_update;
+use ragon_update_rollback::{before_update, ignored, only_administrators_write};
 use std::fs;
 use support::{Machine, N1};
 
@@ -92,4 +92,59 @@ fn a_lock_that_this_user_may_not_open_does_not_stop_an_update() {
         return; // root may open everything
     }
     assert!(before_update(&machine.layout).unwrap().is_none());
+}
+
+/// Tracker #1327: what somebody without administrator rights can write counts for nothing.
+#[test]
+fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = Machine::open_at(&root.path().canonicalize().unwrap());
+    let layout = &machine.layout;
+    assert_eq!(ignored(layout, only_administrators_write), None);
+    fs::create_dir_all(&layout.state).unwrap();
+    fs::write(layout.record(), "x").unwrap();
+    let why = ignored(layout, only_administrators_write).unwrap();
+    assert!(why.contains("without administrator rights"), "{why}");
+    assert_eq!(ignored(layout, |_| Ok(())), None);
+    // A user's own record in a folder that was closed later.
+    let why = ignored(layout, |path| {
+        if path.ends_with("record.json") {
+            Err("the record".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(why, Some("the record".into()));
+}
+
+/// The same with the access lists of the real `C:\ProgramData`, where every user may add a folder.
+#[cfg(windows)]
+#[test]
+fn a_new_folder_in_program_data_is_ignored_until_an_administrator_closes_it() {
+    let data = std::env::var_os("ProgramData").unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("ragon-test-")
+        .tempdir_in(data)
+        .unwrap();
+    let machine = Machine::open_at(root.path());
+    let layout = &machine.layout;
+    fs::create_dir_all(&layout.state).unwrap();
+    fs::write(layout.record(), "x").unwrap();
+    assert!(ignored(layout, only_administrators_write).is_some());
+    let icacls = |rights: &[&str]| {
+        std::process::Command::new("icacls")
+            .arg(root.path())
+            .args(rights)
+            .output()
+            .is_ok_and(|done| done.status.success())
+    };
+    // S-1-5-32-544: Administrators. Only an administrator can give a folder to them. What is inside
+    // inherits the new rights.
+    let administrators = "*S-1-5-32-544:(OI)(CI)F";
+    if icacls(&["/setowner", "*S-1-5-32-544", "/T"])
+        && icacls(&["/inheritance:r", "/grant:r", administrators])
+    {
+        assert_eq!(ignored(layout, only_administrators_write), None);
+        assert!(refused(&machine).contains("cannot be read"));
+    }
 }

@@ -17,7 +17,7 @@
 //!   with the mains power settings (src/macos_power.rs) set at install and restored at uninstall.
 //!
 //! The running supervisor writes `status.txt` in the state directory on every tick; the engine's
-//! output goes to `engine.log` there.
+//! output goes to `engine.log` there, or the sizes of its lines while telemetry is on.
 //!
 //! - `run --jobs-dir D` (and `start`/`install` with it) also runs the node's job queue in D as a
 //!   thread of the supervisor (src/job_runner.rs): jobs outlive the SSH session that sent them.
@@ -202,7 +202,19 @@ pub trait NodeHooks {
     fn browser(&self) -> Option<crate::sidecar_run::Browse> {
         None
     }
+    /// Where the engine is to listen, on loopback, in place of its public port (a node that follows
+    /// a primary, FRONTDOOR R36); `None`: where its command line says. Asked at least every
+    /// [`PORTS_RECHECK`]. When the answer changes, the engine is started again at the new place.
+    fn engine_port(&mut self) -> Option<u16> {
+        None
+    }
+    /// Called after each [`NodeHooks::engine_port`], with the engine at the place it named: `moved`
+    /// says that its public port is free, for these hooks to serve.
+    fn follow_ports(&mut self, _moved: bool) {}
 }
+
+/// How often the hooks are asked at least where the engine is to listen.
+pub const PORTS_RECHECK: Duration = Duration::from_secs(5);
 
 /// How often the sidecars' air-gap state is asked again.
 pub const AIRGAP_RECHECK: Duration = Duration::from_secs(30);
@@ -534,6 +546,19 @@ fn engine_launch_args(engine: &[String], windows: bool) -> Vec<String> {
     args
 }
 
+/// The engine's arguments with the address and the port replaced: on loopback, at `port`.
+fn loopback_args(mut args: Vec<String>, port: u16) -> Vec<String> {
+    for (flag, value) in [("--host", "127.0.0.1".to_string()), ("--port", port.to_string())] {
+        let joined = format!("{flag}=");
+        while let Some(at) = args.iter().position(|arg| arg == flag || arg.starts_with(&joined)) {
+            let last = if args[at] == flag { (at + 2).min(args.len()) } else { at + 1 };
+            args.drain(at..last);
+        }
+        args.extend([flag.to_string(), value]);
+    }
+    args
+}
+
 fn supervise_engine(
     opts: &Options,
     stop: &AtomicBool,
@@ -547,8 +572,10 @@ fn supervise_engine(
     let stop_file = opts.state_dir.join(STOP_FILE);
     let _ = std::fs::remove_file(&stop_file);
     let program = PathBuf::from(&opts.engine[0]);
-    let args = engine_launch_args(&opts.engine, cfg!(windows));
-    let engine = match ChildEngine::new(program, args, Some(opts.state_dir.join(ENGINE_LOG))) {
+    let own_args = engine_launch_args(&opts.engine, cfg!(windows));
+    let args_at = |port: Option<u16>| port.map_or_else(|| own_args.clone(), |port| loopback_args(own_args.clone(), port));
+    let mut engine_port = hooks.engine_port();
+    let engine = match ChildEngine::new(program, args_at(engine_port), Some(opts.state_dir.join(ENGINE_LOG))) {
         Ok(engine) => engine,
         Err(e) => {
             eprintln!("server run: {e}");
@@ -644,7 +671,21 @@ fn supervise_engine(
             let _ = req.done.send(swapped);
         }
         telemetry.tick(Instant::now(), &say);
-        let mut wait = sup.tick(Instant::now());
+        let port = hooks.engine_port();
+        if port != engine_port {
+            say(&match port {
+                Some(port) => format!("this node follows a primary now: the engine starts again on this machine alone, at {port}"),
+                None => "this node follows no primary any more: the engine starts again at its public port".to_string(),
+            });
+            sup.stop();
+            // Its public port is given back before the engine takes it again.
+            hooks.follow_ports(port.is_some());
+            sup.engine().inner.set_args(args_at(port));
+            sup.resume();
+            engine_port = port;
+        }
+        hooks.follow_ports(engine_port.is_some());
+        let mut wait = sup.tick(Instant::now()).min(PORTS_RECHECK);
         for (start, id) in crate::sidecar_run::take_requests(&opts.state_dir) {
             let answer = if start { fleet.request_start(&id) } else { fleet.request_stop(&id) };
             if let crate::fleet::Answer::Refused(why) = answer {
@@ -1569,6 +1610,15 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn an_engine_that_moves_keeps_every_other_argument() {
+        let args = |text: &str| text.split(' ').map(String::from).collect::<Vec<_>>();
+        let mac = args("RAGON_METAL_PROJ=fp8 /x/ragon-serve --model m --host 0.0.0.0 --port 8000 --sessions 2");
+        assert_eq!(super::loopback_args(mac, 18000), args("RAGON_METAL_PROJ=fp8 /x/ragon-serve --model m --sessions 2 --host 127.0.0.1 --port 18000"));
+        let joined = args("--host=0.0.0.0 --port=8000 --port 1 --hosts x");
+        assert_eq!(super::loopback_args(joined, 18000), args("--hosts x --host 127.0.0.1 --port 18000"));
     }
 
     #[test]

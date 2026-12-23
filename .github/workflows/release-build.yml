@@ -767,6 +767,8 @@ jobs:
           python -m pip install pytest
           export RAGON_DAEMON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest -q tests/test_codex_daemon_lifecycle.py
+          export RAGON_REQUIRE_CONFORM=1 RAGON_CONFORM_RAGON="$RAGON_DAEMON_TEST_BINARY"
+          python -m pytest -q tests/test_daemon_update.py
       - name: Experimental export matches the patched Rust protocol
         run: |
           sudo apt-get install -y --no-install-recommends zstd
@@ -844,6 +846,18 @@ jobs:
           export RAGON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_TEST_BINARY"
           python -m pytest -q tests/test_node_uninstall.py
+      # Tracker #119: a node really switched on, in a container with systemd and Avahi: another
+      # computer finds it and gets its web page, and neither after `node disable`.
+      - name: Test node enable and disable with Avahi
+        if: runner.os == 'Linux'
+        env:
+          RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS: "1"
+          RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER: "1"
+        run: |
+          sudo apt-get install -y --no-install-recommends avahi-daemon avahi-utils
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_enable_container.py
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       # The built ragon under strace against a loopback stand-in model: `ragon exec` and the
@@ -969,11 +983,13 @@ jobs:
             -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-queue -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
-      - name: Test the cluster certificates against the Rust node
+      # #1118: the same for its report and its two ports.
+      - name: Test the cluster certificates and the ports against the Rust node
         run: |
           python -m pip install pytest
           RAGON_CLUSTER_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node" \
-            python -m pytest -q -rs tests/test_cluster_certificates.py
+            python -m pytest -q -rs tests/test_cluster_certificates.py tests/test_node_report.py \
+            tests/test_node_primary_ports.py
           # Tracker #369: the same node asks the real primary to pair.
           RAGON_PAIRING_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/pairing_request" \
             python -m pytest -q -rs tests/test_secondary_pairing_native.py

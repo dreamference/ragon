@@ -438,6 +438,7 @@ def test_detach_closes_the_report_port_before_the_key_goes(
     said = capsys.readouterr()
     assert said.out == "", "the answer is data for the web layer"
     assert ("may still keep its report port open" in said.err) is removed
+    assert ("in /Library/Application Support/Ragon/node/.local" in said.err) is removed
 
 
 def test_retry_after_confirmed_unpair_finishes_local_cleanup_without_ssh(
@@ -647,7 +648,8 @@ def test_a_reinstalled_machine_pairs_again_after_the_command_the_refusal_names(
     store, monkeypatch, capsys
 ):
     """#1211: the refusal's own command, run as printed, clears the old pin on a default install."""
-    from dreamference.accounts import accounts_store
+    # The first is loaded before the store is replaced: it names the class in its annotations.
+    from dreamference.accounts import accounts_enterprise_admin, accounts_store  # noqa: F401
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
     old, new = (

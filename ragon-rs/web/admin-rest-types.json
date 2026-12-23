@@ -1164,6 +1164,16 @@
               "type": "null"
             }
           ]
+        },
+        "follows": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1176,7 +1186,8 @@
         "model_probe_leaf",
         "mem_available",
         "mem_total",
-        "runner"
+        "runner",
+        "follows"
       ]
     },
     "PeerJob": {

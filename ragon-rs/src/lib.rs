@@ -62,10 +62,12 @@ pub mod compat_mcp;
 pub mod compat_permissions;
 pub mod compat_memory;
 pub mod compat_keys;
+pub mod compat_plugins;
 pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
 pub mod daemon_env;
+mod daemon_update;
 pub mod delegate;
 pub mod desk_path;
 pub mod desk_release;
@@ -100,6 +102,8 @@ pub mod node_advertise_windows;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 pub mod node_job_macos;
 pub mod node_command;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod node_link;
 mod node_model_transfer;
 pub mod node_pairing;
 pub mod node_request;
@@ -448,15 +452,19 @@ pub fn implicit_daemon_allowed() -> bool {
     IMPLICIT_DAEMON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The original argument parse distinguishes user settings from the launcher's injected -c
-/// arguments, even when the user explicitly supplied the same key and value as the launcher.
-fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
-    let enabled = std::fs::read_to_string(home.join("config.toml"))
+/// `[features] remote_sessions` in this computer's `config.toml`.
+fn remote_sessions_on(home: &Path) -> bool {
+    std::fs::read_to_string(home.join("config.toml"))
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
         .and_then(|config| config.get("features")?.get("remote_sessions")?.as_bool())
-        .unwrap_or(false);
-    enabled
+        .unwrap_or(false)
+}
+
+/// The original argument parse distinguishes user settings from the launcher's injected -c
+/// arguments, even when the user explicitly supplied the same key and value as the launcher.
+fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
+    remote_sessions_on(home)
         && command.clone().try_get_matches_from(args).is_ok_and(|matches| {
             matches.subcommand_name().is_none()
                 && [
@@ -615,6 +623,15 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && let Ok(home) = codex_utils_home_dir::find_codex_home()
     {
         println!("Account: {}", auth::commands::doctor_line(home.as_path(), None));
+    }
+    if subcommand.is_some_and(|index| user_args[index] == "doctor")
+        && !user_args.iter().any(|arg| arg == "--json")
+        && compat::resolve().is_ok_and(|mode| compat::takeover_enabled(&mode))
+        && let (Ok(dir), Ok(home)) = (std::env::current_dir(), codex_utils_home_dir::find_codex_home())
+    {
+        for line in compat::takeover_hook_notes(&dir, home.as_path()) {
+            println!("{line}");
+        }
     }
     // A Windows node and a Linux AMD node are told what their firmware needs after a power cut.
     if let Some(index) = subcommand
@@ -865,6 +882,18 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(claude::run_cli(&user_args[index + 1..]).await);
     }
+    // `app-server daemon update` goes through the primary and `ragon update`; the daemon's next
+    // start finishes what an update had to leave (daemon_update.rs).
+    if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+        && let Ok(home) = codex_utils_home_dir::find_codex_home()
+        && remote_sessions_on(home.as_path())
+    {
+        let words = subcommand.map_or(&[][..], |index| &user_args[index..]);
+        if daemon_update::asked(words) {
+            std::process::exit(daemon_update::run_cli(home.as_path()).await);
+        }
+        daemon_update::settle(home.as_path(), words).await;
+    }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
     if let Some(index) = subcommand
@@ -1019,6 +1048,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
     let compat_mode = compat::check_at_start(&with_compat)?;
+    let claude_takeover = compat::takeover(&compat_mode).unwrap_or_else(|why| {
+        notice::say(&format!("⚠️  {why}."));
+        false
+    });
     // At a configured `on`, Full Access contradicts the level: there is no sandbox to enforce it.
     let configured = airgapped::resolve(None);
     if let Some(reason) = airgapped::full_access_conflict(&user_args, configured.level) {
@@ -1197,7 +1230,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let docs_block = docs_index::start_and_prompt_block(docs_index::enabled(config_file()));
     // Skills other agents installed are linked in, and the glossary of their tool names joins the
     // prompt when one is offered (specs/DREAMFERENCE_RAGON_SKILLS.md §3, §5).
-    let glossary = skills::start(&codex_home, interactive, model.max_model_len).to_string();
+    // With `[features].claude_takeover`, the repository is the session's (`-C`), here and for `/name`.
+    let takeover_dir = claude_takeover.then(|| code_index::session_dir(&user_args));
+    let glossary = skills::start(&codex_home, interactive, model.max_model_len, takeover_dir.as_deref()).to_string();
+    if let Some(dir) = takeover_dir {
+        compat_keys::take_over(dir);
+    }
     // Old tool outputs may be moved out of the request to saved copies (mask.rs); the prompt says
     // how to read them back.
     let masking = mask::enabled_now();
@@ -1235,7 +1273,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     };
     // Claude Code's memory files through a `SessionStart` hook, in the mode (compat_memory.rs);
     // outside it, `ragon_claude_md` makes a folder's CLAUDE.md Codex's fallback document.
-    let args = compat_memory::prepare(args, compat_mode.mode, &codex_home);
+    let claude_files = compat_mode.mode == compat::Mode::Claude || claude_takeover;
+    let args = compat_memory::prepare(args, claude_files, &codex_home);
     // In the mode: the memory hook and the settings files' hooks (compat_hooks.rs), and the
     // agents of .claude/agents as Codex roles (compat_agents.rs), for this session only.
     let (args, hook_plan) = if compat_mode.mode == compat::Mode::Claude {
@@ -1263,7 +1302,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             (args, Vec::new())
         };
         extra_rules.extend(compat_permissions::rules_from_env());
-        let hook_plan = compat_hooks::prepare(&codex_home, &dir, &extra_rules);
+        let hook_plan = compat_hooks::prepare(&codex_home, &dir, &extra_rules, None);
         let (args, agents, agent_notes) = compat_agents::prepare(args, &codex_home, &dir);
         // The approved MCP servers of .mcp.json and ~/.claude.json (compat_mcp.rs).
         let (args, mcp_plan) = compat_mcp::prepare(args, &codex_home, &dir, configured.level == airgapped::Level::On);
@@ -1274,6 +1313,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             }
         }
         (args, hook_plan)
+    } else if claude_takeover {
+        let dir = code_index::session_dir(&user_args);
+        let plan = compat_hooks::prepare(&codex_home, &dir, &[], Some(configured.level));
+        if tui {
+            notice::say("Claude project files are enabled. See ragon compat doctor for details.");
+        }
+        (args, plan)
     } else {
         (args, compat_hooks::Plan::default())
     };

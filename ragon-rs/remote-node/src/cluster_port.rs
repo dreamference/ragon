@@ -2,9 +2,7 @@
 //! certificate only (FRONTDOOR R35). The Linux node's is `ClusterTls.node_server_context`
 //! (dreamference/node/cluster_tls.py), with the same rules: TLS 1.3, a certificate for a client
 //! from this authority that is not on its revocation list, and no resumed session, which would
-//! skip that list.
-//!
-//! Nothing listens with it yet: ragon-tracker #1118 puts it on the port.
+//! skip that list. The port itself is [`crate::node_doors`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
