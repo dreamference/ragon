@@ -5,7 +5,9 @@
 // JSON on stdin. `numbers` are the sessions the service gives to the sign-ins in the order they arrive.
 // `steps`: [tab, "submit"], [tab, "signOut"], ["answer", tab, what] with "logins" or "session", ["renew"]
 // (another tab renews the stored sign-in). `fail` is the status, or "offline", of the first sign-outs, one
-// each. `abandoned` is a newer live sign-in that only the jar knows. The cookie rules are the node's own
+// each; "lost" is one the node carried out whose answer never came. `failDrop` is the same for the requests
+// that name overtaken sign-ins. `abandoned` is a newer live sign-in that only the jar knows, `older` device
+// cookies from before, and `attached` a plain session the node holds. The rules are the node's own
 // (ragon-rs/web/src/server.rs, tested by ragon-rs/web/tests/auth_login.rs).
 const vm = require("vm");
 let raw = "";
@@ -27,8 +29,10 @@ process.stdin.on("end", async () => {
     else store["ragon.session"] = JSON.stringify({ access_token: token(n), refresh_token: `rt${n}-1`, at: 1, id: n, device: device || undefined, expires: 9e15 });
     if (device) Object.assign(store, { "ragon.account.token": token(n), "ragon.account.refresh": `rt${n}-1` });
   }
+  for (const n of input.older || []) { alive.add(n); jar.add(n); }
+  if (input.attached) { alive.add(input.attached); node = input.attached; }
   if (input.abandoned) { alive.add(input.abandoned); jar.add(input.abandoned); }
-  const numbers = [...(input.numbers || [])], fail = [...(input.fail || [])], waiting = [];
+  const numbers = [...(input.numbers || [])], fail = [...(input.fail || [])], failDrop = [...(input.failDrop || [])], waiting = [];
   const localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
   // What the node and the service do with a request, and the answer with the cookies it carries.
   const serve = (method, path, headers, body, cookies) => {
@@ -42,16 +46,19 @@ process.stdin.on("end", async () => {
     }
     if (method === "DELETE" && last === "session") {
       const only = headers["Admin-Overtaken-Sessions"]?.split(",").map(Number);
-      if (!only && fail.length) {
-        const how = fail.shift();
-        if (how === "offline") return { offline: true };
-        if (how !== "ok") return { status: how, said: {} };
-      }
+      const how = (only ? failDrop : fail).shift() || "ok";
+      if (how === "offline") return { offline: true };
+      if (how !== "ok" && how !== "lost") return { status: how, said: {} };
+      const newer = bearer ? cookies.filter((n) => n > number(bearer)) : [];
+      const known = !bearer || alive.has(number(bearer));
       const of = bearer ? number(bearer) : Infinity;
       const ending = cookies.filter((n) => (only ? only.includes(n) : n <= of));
       for (const n of ending) alive.delete(n);
-      if (only ? only.includes(node) : node !== null && node <= of) node = null;
-      return ok({ newer: cookies.filter((n) => n > of) }, () => ending.forEach((n) => jar.delete(n)));
+      if (known && (only ? only.includes(node) : node !== null && node <= of)) node = null;
+      if (how === "lost") return { offline: true };
+      const gone = () => ending.forEach((n) => jar.delete(n));
+      if (!only && !known && !ending.includes(of)) return { status: 401, said: { newer }, jarChange: gone };
+      return ok({ newer }, gone);
     }
     if (last === "session") {
       const n = number(bearer);
@@ -61,7 +68,8 @@ process.stdin.on("end", async () => {
     if (last === "account:sign-out") { alive.delete(Number(/^rt(\d+)/.exec(body.token)[1])); return ok({}); }
     if (last === "refresh") {
       const n = Number(/^rt(\d+)/.exec(body.refresh_token)[1]);
-      return alive.has(n) ? ok({ access_token: token(n, 2), refresh_token: `rt${n}-2`, expires_in: 600 }) : { status: 400, said: { error: { code: "invalid_grant" } } };
+      const older = cookies.includes(n) ? cookies.filter((of) => of < n) : [];
+      return alive.has(n) ? ok({ access_token: token(n, 2), refresh_token: `rt${n}-2`, expires_in: 600 }, () => older.forEach((of) => jar.delete(of))) : { status: 400, said: { error: { code: "invalid_grant" } } };
     }
     return { status: 404, said: {} };
   };
@@ -91,7 +99,7 @@ process.stdin.on("end", async () => {
     return { els, left, sandbox };
   };
   const delivered = new Set();
-  const tabs = { a: load("a"), b: load("b") };
+  const tabs = { a: load("a"), b: load("b"), c: load("c") };
   await settle();
   const account = input.page === "account";
   for (const [i, step] of input.steps.entries()) {

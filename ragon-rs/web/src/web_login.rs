@@ -553,6 +553,19 @@ impl Login {
         }
     }
 
+    /// A sign-out by the browser that brought the cookie `had`, whose token cannot be checked any more: it
+    /// ends the session held here when that browser handed it over, up to the sign-in `of` when it names one.
+    pub fn leave(&self, of: Option<u64>, had: Option<&str>) {
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(held) = slot.as_ref().filter(|held| held.given_to(had)) else { return };
+        let sid = session_of(&held.access_token);
+        if of.is_none_or(|of| sid.is_none_or(|sid| sid <= of)) {
+            if let Some(sid) = sid { self.end(sid, None) }
+            self.generations.fetch_add(1, Ordering::Relaxed);
+            *slot = None;
+        }
+    }
+
     /// Remembers that the session `sid` is over: the last 1024 are enough for requests on their way.
     fn end(&self, sid: u64, by: Option<u64>) {
         let mut ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

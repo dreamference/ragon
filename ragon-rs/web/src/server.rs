@@ -731,16 +731,10 @@ impl Server {
         }
     }
 
-    /// The sign-in the Bearer names is over on this node. False: the token is not one of the account
-    /// served, so nothing of it is held here. Err: it could not be checked now, and nothing changed.
-    pub(crate) async fn sign_out(&self, headers: &HeaderMap) -> Result<bool, String> {
+    /// Whether the Bearer is a good token of the account served. Err: it could not be checked now.
+    pub(crate) async fn known_bearer(&self, headers: &HeaderMap) -> Result<bool, String> {
         let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return Ok(false) };
-        let Some(identity) = self.login.check(token).await? else { return Ok(false) };
-        if self.served_account().as_ref() != Some(&identity.user_id) {
-            return Ok(false);
-        }
-        self.login.sign_out(token, auth::cookie(header_str(headers, header::COOKIE), HANDOFF_COOKIE));
-        Ok(true)
+        Ok(self.login.check(token).await?.is_some_and(|identity| self.served_account() == Some(identity.user_id)))
     }
 
     /// Hands a checked session to the app-servers. None when someone signed in or out since `mark`
@@ -2340,27 +2334,44 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, ext
     response
 }
 
-/// Ends account sign-ins of this browser at the accounts service, each by its own cookie, even after its
-/// access token expired: those numbered in `only`, else the one the Bearer names with the older ones of
-/// this browser, else all of them. None: the request brings no such cookie. The answer deletes the cookies
-/// of the ended sign-ins by their own names, so it takes no other sign-in's, whenever it arrives.
-pub(crate) async fn browser_logout(server: &Server, headers: &HeaderMap, only: Option<&[u64]>) -> Option<Response> {
-    let of = bearer_session(headers).unwrap_or(u64::MAX);
-    let ending: Vec<_> = browser_cookies(headers).into_iter()
-        .filter(|(session, _)| only.map_or(*session <= of, |only| only.contains(session))).collect();
-    if ending.is_empty() {
-        return None;
-    }
-    let (mut status, mut ended) = (StatusCode::OK, Vec::new());
-    for (session, cookie) in ending {
-        let over = !browser_cookie_shaped(cookie)
+/// Ends the account sign-ins of this browser that `chosen` picks at the accounts service, each by its own
+/// cookie, even after its access token expired. Returns those that are over, whose cookies the answer
+/// deletes, and whether that is all of them.
+async fn end_browsers(server: &Server, headers: &HeaderMap, chosen: impl Fn(u64) -> bool) -> (Vec<u64>, bool) {
+    let (mut over, mut all) = (Vec::new(), true);
+    for (session, cookie) in browser_cookies(headers).into_iter().filter(|(session, _)| chosen(*session)) {
+        let ended = !browser_cookie_shaped(cookie)
             || matches!(server.login.as_user("DELETE", "/oauth/browser/session", cookie, None).await, Ok((200 | 401, _)));
-        if over { ended.push(session) } else { status = StatusCode::BAD_GATEWAY }
+        if ended { over.push(session) } else { all = false }
     }
-    let mut response = json_response(status, json!({ "ok": status.is_success(), "state": if status.is_success() { "signed_out" } else { "unavailable" }, "newer": newer_browsers(headers) }));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    delete_browser_cookies(&mut response, ended);
-    Some(response)
+    (over, all)
+}
+
+/// A sign-out: ends the browser sign-in the Bearer names with the older ones of this browser (all of them
+/// without a Bearer), and the session the node holds for it. Both are done before the answer, whichever
+/// of them the request brings. Ok(false): nothing was ended. The answer deletes the cookies of `.1`, each
+/// by its own name, so it takes no other sign-in's, whenever it arrives.
+pub(crate) async fn sign_out(server: &Server, headers: &HeaderMap) -> (Result<bool, String>, Vec<u64>) {
+    let of = bearer_session(headers);
+    // First whose token it is: afterwards the service no longer knows it.
+    let known = match server.known_bearer(headers).await {
+        Ok(known) => known,
+        Err(reason) => return (Err(reason), Vec::new()),
+    };
+    let (over, all) = end_browsers(server, headers, |session| of.is_none_or(|of| session <= of)).await;
+    if !all {
+        return (Err("The accounts service could not be reached.".into()), over);
+    }
+    let own = of.map_or(!over.is_empty(), |of| over.contains(&of));
+    let had = auth::cookie(header_str(headers, header::COOKIE), HANDOFF_COOKIE);
+    match crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)) {
+        Some(token) if known => server.login.sign_out(token, had),
+        // The token ran out, and a cookie's number is only what the client says: the hand-over's own
+        // cookie tells what this browser brought.
+        _ if own => server.login.leave(of, had),
+        _ => {}
+    }
+    (Ok(known || own), over)
 }
 
 /// The sign-in pages name here the sign-ins to end that another one of this browser overtook before they
@@ -2380,7 +2391,12 @@ pub(crate) async fn end_overtaken(server: &Server, headers: &HeaderMap) -> Optio
     {
         server.login.discard(session);
     }
-    Some(browser_logout(server, headers, Some(&only)).await.unwrap_or_else(|| json_response(StatusCode::OK, json!({ "ok": true, "state": "signed_out" }))))
+    let (over, all) = end_browsers(server, headers, |session| only.contains(&session)).await;
+    let (status, state) = if all { (StatusCode::OK, "signed_out") } else { (StatusCode::BAD_GATEWAY, "unavailable") };
+    let mut response = json_response(status, json!({ "ok": all, "state": state }));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    delete_browser_cookies(&mut response, over);
+    Some(response)
 }
 
 /// Logout: the app-server's session is forgotten (the page clears its local storage itself).
@@ -2388,12 +2404,14 @@ async fn auth_logout(State(server): State<Arc<Server>>, headers: HeaderMap) -> R
     // Signing out ends the Ask Ragon conversation (and any review) of the credential presented, even
     // one the accounts service no longer knows: only its holder can name that session.
     server.admin.conversations.end_session(&crate::admin::ask::session_of(&headers));
-    if let Some(response) = browser_logout(&server, &headers, None).await { return response; }
-    match server.sign_out(&headers).await {
+    let (signed_out, ended) = sign_out(&server, &headers).await;
+    let mut response = match signed_out {
         Ok(true) => json_response(StatusCode::OK, json!({ "ok": true, "newer": newer_browsers(&headers) })),
-        Ok(false) => json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" })),
+        Ok(false) => json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token", "newer": newer_browsers(&headers) })),
         Err(reason) => forwarded(Err(reason)),
-    }
+    };
+    delete_browser_cookies(&mut response, ended);
+    response
 }
 
 /// Approves a device user code for the signed-in user (AUTH §5.5): the accounts service

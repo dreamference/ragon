@@ -57,21 +57,20 @@
   // What a sign-in replaces is settled when the person sends it: `submitted` then, `replaces` when its
   // answer is to be stored. It replaces the sign-in that was there, also when that one was already being
   // signed out and has gone since. A sign-in stored meanwhile, or a sign-out clicked meanwhile, is the
-  // person's newer word: the answer is not stored then, and `discard` ends it. `leaving` holds the latest
-  // click on a sign-out, of the session or of the Account page's own sign-in (which it does not name).
-  function submitted() {
-    let mark = null;
-    try { mark = JSON.parse(localStorage.getItem(leaving)); } catch { /* none */ }
-    return { ...held(), mark };
+  // person's newer word: the answer is not stored then, and `discard` ends it. `leaving` holds the clicks on
+  // a sign-out, the latest last: of the session, or of the Account page's own sign-in (which it does not
+  // name). Each click is an entry of its own, and one that failed takes back only itself.
+  function clicks() {
+    try { return JSON.parse(localStorage.getItem(leaving)) || []; } catch { return []; }
   }
-  const label = (then, part) => (part === "session" || then.account === then.session ? then[part] : "account");
-  const turn = (then, part) => (then.mark && (then[part] === null || then.mark.of === label(then, part)) ? then.mark.turn : null);
+  const submitted = () => ({ ...held(), clicks: clicks() });
   function replaces(then, parts) {
     const now = submitted();
     return parts.every((part) => {
-      const clicked = turn(now, part);
-      if (now[part] === then[part]) return clicked === null || clicked === turn(then, part);
-      return now[part] === null && clicked !== null && clicked === turn(then, part);
+      const of = part === "session" || then.account === then.session ? then[part] : "account";
+      const mine = now.clicks.filter((click) => then[part] === null || click.of === of);
+      const known = mine.filter((click) => then.clicks.some((before) => before.turn === click.turn));
+      return known.length === mine.length && (now[part] === then[part] || (now[part] === null && known.length > 0));
     });
   }
   // The number the tokens of a sign-in carry through all renewals.
@@ -96,13 +95,14 @@
   }
   // The click on a sign-out of `id`: `run` is what asks for it, and only its success ends the sign-in here.
   async function signOut(id, run) {
-    const mark = JSON.stringify({ of: id === held().session ? id : "account", turn: Math.random() });
-    await exclusive(() => localStorage.setItem(leaving, mark));
+    const click = { of: id === held().session ? id : "account", turn: Math.random() };
+    // The last few are enough: a sign-in on its way is measured against the clicks since it was sent.
+    await exclusive(() => localStorage.setItem(leaving, JSON.stringify([...clicks(), click].slice(-9))));
     try {
       await run();
       await exclusive(() => end([id]));
     } catch (error) {
-      await exclusive(() => { if (localStorage.getItem(leaving) === mark) localStorage.removeItem(leaving); }).catch(() => {});
+      await exclusive(() => localStorage.setItem(leaving, JSON.stringify(clicks().filter(({ turn }) => turn !== click.turn)))).catch(() => {});
       throw error;
     }
   }
@@ -115,8 +115,10 @@
     for (let at = (await latest()) || session; ;) {
       const said = await ask("DELETE", node + "/session", at.access_token);
       // What was newer than this sign-in at the click, while the browser still held this one: grants that
-      // were overtaken, or whose page was closed. They must not keep the browser signed in.
-      if (first && said.ok && said.body.newer?.length && (await latest())) {
+      // were overtaken, or whose page was closed. They must not keep the browser signed in. The node names
+      // them by their cookies, also when it refuses this sign-in: so a try after a failed one, or after a
+      // lost answer, ends what that one left.
+      if (first && (said.ok || said.status === 401) && said.body.newer?.length && (await latest())) {
         if (!(await drop(said.body.newer)).ok) throw new Error();
       }
       first = false;
