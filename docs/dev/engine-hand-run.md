@@ -22,7 +22,7 @@ The check reads the cases from the pinned engine's own `tests/server/tiny_*.py`.
 - the pin has no record, or the record is of another commit or does not match its checksum;
 - a contract or a case is missing, is there twice, or ran from another file;
 - CTest's exit or pytest's exit is not 0, or CTest's totals do not fit the rows;
-- a case was skipped, failed or marked `xfail`, or CTest cut the output;
+- a case was skipped, deselected, failed or marked `xfail`, or CTest cut the output;
 - a contract has no pytest process on record, more than one, or one that did not finish. This also happens when a contract sets `PYTEST_ADDOPTS` itself, switches the plugin off, starts a second pytest, runs its cases in `pytest-xdist` workers, or has the same command as another contract.
 
 It is never skipped, because GitHub shows a skipped job as passed. Subtests that pass are no fault.

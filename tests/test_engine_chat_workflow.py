@@ -685,7 +685,7 @@ ODD: dict[str, tuple[str, str, str, str | None]] = {
         "def test_last():\n    pass\n",
         "-k first",
         "",
-        "no pass of tests/server/tiny_chat.py::test_last",
+        "tests/server/tiny_chat.py::test_last deselected in collection",
     ),
     "an exit in a case": (
         "def test_last():\n    os._exit(0)\n",
@@ -732,6 +732,27 @@ ODD: dict[str, tuple[str, str, str, str | None]] = {
         None,
     ),
 }
+
+
+@needs_ctest
+def test_a_case_that_the_engines_own_conftest_leaves_out_is_missed(tmp_path: Path) -> None:
+    """The listing reads that conftest.py too, so it must not lose the case with the run."""
+    built = Build(tmp_path, CONTRACT)
+    (built.engine / "tests/server/conftest.py").write_text(
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    out = [item for item in items if item.name == 'test_contract']\n"
+        "    config.hook.pytest_deselected(items=out)\n"
+        "    items[:] = [item for item in items if item not in out]\n"
+    )
+    git(built.engine, "add", ".")
+    git(built.engine, "commit", "-qm", "conftest")
+    built.commit = git(built.engine, "rev-parse", "HEAD")
+    (built.build / "commit").write_text(built.commit)
+    problems, gate = "\n".join(built.run()), built.gate()
+    for name in CONTRACTS:
+        error = f"{name}: tests/server/{name}.py::test_contract deselected in collection"
+        assert error in problems and gate and error in gate
+    assert not built.records.exists()
 
 
 @needs_ctest

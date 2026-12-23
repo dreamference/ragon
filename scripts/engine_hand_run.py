@@ -121,7 +121,8 @@ def processes(output: Path, engine: Path) -> list[tuple[list[str], int | None, l
 def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
     """Every contract's cases as pytest node IDs from the engine's root, from its own files at `commit`.
 
-    pytest's default discovery finds them, whatever a configuration file says. Exits when they cannot be read.
+    pytest's default discovery finds them, whatever a configuration file says; a deselected case is one too.
+    Exits when they cannot be read.
     """
     git = ["git", "-C", str(engine)]
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()

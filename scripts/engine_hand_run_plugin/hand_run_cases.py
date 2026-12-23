@@ -46,6 +46,11 @@ class Cases:
         self.file.write(json.dumps(line) + "\n")
         self.file.flush()
 
+    def pytest_deselected(self, items: list[pytest.Item]) -> None:
+        """A case that an option or the engine's own conftest.py leaves out is still one of its cases."""
+        for item in items:
+            self.write([*where(item), "collection", "deselected"])
+
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         """Only a listing names cases here: collected is not run."""
         if session.config.option.collectonly:
