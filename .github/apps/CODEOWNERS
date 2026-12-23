@@ -105,6 +105,7 @@
 /tests/test_desk_tasks.py                       @dreamference/quality
 /tests/test_as_team_private_paths.py            @dreamference/quality
 /tests/test_misc_gaps_0911_pass7.py             @dreamference/quality
+/tests/test_misc_gaps_0911_pass9.py             @dreamference/quality
 /tests/test_accounts_0911_error_paths.py        @dreamference/quality
 /tests/test_admin_ts_routes.py                   @dreamference/quality
 /tests/test_model_gate_compat_edges.py          @dreamference/quality
