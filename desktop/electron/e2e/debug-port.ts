@@ -154,10 +154,11 @@ export function welcomed(home: string): void {
 /** Signed in as `user`: the sign-in face is gone and the sidebar's Account menu names them; the menu is closed again. */
 export async function expectSignedInAs(page: Page, user: string): Promise<void> {
   await expect(page.locator(".account-gate")).toHaveCount(0, { timeout: 60_000 });
-  await page.getByRole("button", { name: "Account", exact: true }).click();
+  const button = page.getByRole("button", { name: "Account", exact: true });
+  await button.click();
   const menu = page.getByRole("menu", { name: "Account", exact: true });
-  await expect(menu.locator(".account-line")).toContainText(user, { timeout: 60_000 });
-  await page.keyboard.press("Escape");
+  await expect(menu.locator(".account-line")).toHaveAttribute("data-account-user", user, { timeout: 60_000 });
+  await button.click();
   await expect(menu).toHaveCount(0);
 }
 

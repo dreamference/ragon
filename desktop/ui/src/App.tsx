@@ -123,7 +123,7 @@ import {
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, type AccountState, type AdminWants } from "./account";
+import { accountView, chipText, isGate, type AccountState, type AdminState } from "./account";
 import { AccountGate } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -289,7 +289,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
   const [connectAttempt, setConnectAttempt] = useState(0);
-  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number; wants?: AdminWants }>();
+  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number; state?: AdminState | null }>();
   const attempted = connectedAdmin?.principal === principal && connectedAdmin?.attempt === connectAttempt;
   const adminTransport = previewTransport ?? (attempted ? connectedAdmin?.transport : undefined);
   // The Ask ports are built once per connection, beside the transport: a new object per render would
@@ -315,15 +315,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, ask: connectAsk(transport), lastSuccess: Date.now() }); })
       .catch(async () => {
         // After a restart or a sign-in in the terminal the app has no Admin grant yet: ask for the password, not for a retry.
-        const wants = HOST === "electron" && adminAccounts === true
-          ? await bridge.account.adminState().then(state => state.wants, () => null) : null;
+        const state = HOST === "electron" && adminAccounts === true
+          ? await bridge.account.adminState().catch(() => null) : null;
         if (active) setConnectedAdmin(previous => ({
-          principal, attempt: connectAttempt, transport: null, wants,
+          principal, attempt: connectAttempt, transport: null, state,
           lastSuccess: previous?.principal === principal ? previous.lastSuccess : undefined,
         }));
       });
     return () => { active = false; };
   }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
+  // The question is about one node, account and session, which the name shown does not tell apart: when
+  // another one is active at the next account read, what was typed goes and Admin asks for that one.
+  const askedBinding = attempted && connectedAdmin?.transport === null ? connectedAdmin.state?.binding : null;
+  useEffect(() => {
+    if (!askedBinding) return;
+    let active = true;
+    void bridge.account.adminState().then(state => {
+      if (active && state.binding !== askedBinding) setConnectAttempt(attempt => attempt + 1);
+    }, () => undefined);
+    return () => { active = false; };
+  }, [account, askedBinding]);
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
@@ -3138,7 +3149,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
       return <AdminConnecting failed={adminTransport === null} modes={modes}
-        wants={adminTransport === null ? connectedAdmin?.wants : null} signIn={bridge.account.adminSignIn}
+        state={adminTransport === null ? connectedAdmin?.state : null} signIn={bridge.account.adminSignIn}
         lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
         retry={() => setConnectAttempt(attempt => attempt + 1)} />;
     }
@@ -3366,6 +3377,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           avatar={POPOUT ? null : (
             <AvatarMenu label="Account" initial={accountFace.kind === "signedIn" ? accountFace.user.slice(0, 1).toUpperCase() || "R" : "R"}
               line={account && accountFace.kind === "signedIn" ? chipText(account, accountFace) : "Not signed in"}
+              user={accountFace.kind === "signedIn" ? accountFace.user : undefined}
               settingsKey={shortcutLabel("settings")} shortcutsKey={shortcutLabel("shortcuts")}
               onSettings={() => setSettingsOpen(true)} onShortcuts={commands.shortcuts} busy={signingOut} shownTheme={shownTheme} onToggleTheme={toggleTheme}
               onWhatsNew={() => window.open(`${DOCS_URL}releases/release-notes/`, "_blank", "noopener")} onGuide={() => window.open(DOCS_URL, "_blank", "noopener")}

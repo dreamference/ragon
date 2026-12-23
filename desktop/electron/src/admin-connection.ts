@@ -1,6 +1,7 @@
 // The desktop's Admin grant lives only in Electron main. The launcher owns the ordinary account
 // and reports the gate and verified node id used for sign-in. Reuse that binding and its pin.
 
+import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "smol-toml";
@@ -12,10 +13,20 @@ const WEB_PORT = "3100";
 const RAGON_CLAIM = "https://ragon.dev/auth";
 const ROLE_CLAIM = "https://api.openai.com/auth";
 
-/** What the password asked for on the Admin page came to: the page says which, never the server's words. */
-export type AdminSignInResult = { ok: true } | { ok: false; reason: "password" | "unreachable" } | { ok: false; reason: "limited"; seconds: number };
+/**
+ * What the password asked for on the Admin page came to: the page says which, never the server's words.
+ * `seconds`: how long the server checks no other password, 0 for not at all.
+ */
+export type AdminSignInResult = { ok: true } | { ok: false; reason: "changed" | "unreachable" } | { ok: false; reason: "password" | "limited"; seconds: number };
 
-export type AdminWants = "password" | "company" | null;
+/** "unknown": the node did not say whether the account has a password, so nothing is asked for. */
+export type AdminWants = "password" | "company" | "unknown" | null;
+
+/**
+ * `binding` stands for the node, account and session the answer is about. The page hands it back
+ * with the password, which goes nowhere else: an opaque value, made anew in each run of the app.
+ */
+export type AdminState = { wants: null; binding: null } | { wants: Exclude<AdminWants, null>; binding: string };
 
 interface Claims {
   aud?: string;
@@ -106,6 +117,7 @@ function samePrimary(left: Primary, right: Primary | null): boolean {
 export class AdminSession {
   private current: { primary: Primary; target: AdminTarget } | null = null;
   private generation = 0;
+  private readonly bindingKey = randomBytes(32);
 
   constructor(
     private readonly home: () => string | null,
@@ -145,15 +157,20 @@ export class AdminSession {
    * the password, not typed in this run (a restart, or a sign-in in the terminal), or nothing the
    * person could type ("company"). Null when it lacks something else.
    */
-  async wants(): Promise<AdminWants> {
-    if (await this.target()) return null;
-    const primary = this.signedInPrimary();
-    if (!primary) return null;
-    return (await this.companyOnly(primary)) ? "company" : "password";
+  async state(): Promise<AdminState> {
+    const primary = (await this.target()) ? null : this.signedInPrimary();
+    if (!primary) return { wants: null, binding: null };
+    return { wants: await this.signInMethod(primary), binding: this.binding(primary) };
   }
 
-  /** Whether the account has a company link and no password: the node says so (launcher `company_only`). Any failure is no. */
-  private async companyOnly(primary: Primary): Promise<boolean> {
+  /** The same value for as long as the node, its pin, the account and its session stay the same. */
+  private binding(primary: Primary): string {
+    const { gate, url, nodeId, ca, user, subject, accountSession } = primary;
+    return createHmac("sha256", this.bindingKey).update(JSON.stringify([gate, url, nodeId, ca, user, subject, accountSession])).digest("hex");
+  }
+
+  /** What the node says the account signs in with. Only its 200 answer says anything. */
+  private async signInMethod(primary: Primary): Promise<"password" | "company" | "unknown"> {
     try {
       const auth = JSON.parse(fs.readFileSync(path.join(this.home() ?? "", "auth.json"), "utf8"));
       const url = new URL("/ragon/v1/users/me/sign-in-methods", primary.gate);
@@ -163,20 +180,26 @@ export class AdminSession {
         url: url.href, method: "GET", ca: primary.ca, body: null,
         headers: { Authorization: `Bearer ${auth.entries[primary.nodeId].tokens.access_token}`, Accept: "application/json" },
       });
-      if (reply.status !== 200) return false;
+      if (reply.status !== 200) return "unknown";
       const methods = JSON.parse(reply.body);
-      return methods?.password === false && typeof methods.company === "object" && methods.company !== null;
+      if (methods?.password === true) return "password";
+      return methods?.password === false && typeof methods.company === "object" && methods.company !== null ? "company" : "unknown";
     } catch {
-      return false;
+      return "unknown";
     }
   }
 
-  /** Admin's own grant for the account that is signed in already; the ordinary sign-in stays as it is. */
-  async adminSignIn(password: string): Promise<AdminSignInResult> {
+  /**
+   * Admin's own grant for the account that is signed in already; the ordinary sign-in stays as it is.
+   * `binding` is the one `state` gave with the question: when another node, account or session is
+   * active by now, the password was typed for that one and is not sent.
+   */
+  async adminSignIn(password: string, binding: string): Promise<AdminSignInResult> {
     const generation = ++this.generation;
     const home = this.home();
     const primary = this.signedInPrimary();
     if (!home || !primary) return { ok: false, reason: "unreachable" };
+    if (this.binding(primary) !== binding) return { ok: false, reason: "changed" };
     return this.webGrant(primary, home, password, generation);
   }
 
@@ -208,10 +231,11 @@ export class AdminSession {
         headers: { Origin: new URL(primary.url).origin, "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
         body,
       });
-      // The accounts service answers the last wrong password it counts with 400 and the wait, and 429 from then on.
-      const wait = reply.headers?.["retry-after"];
-      if (reply.status === 429 || (reply.status !== 200 && wait !== undefined)) return { ok: false, reason: "limited", seconds: Number(wait) || 60 };
-      if ([400, 401, 403].includes(reply.status)) return { ok: false, reason: "password" };
+      // Every wrong password comes back with a wait: 1, 2, 4 ... seconds, 15 minutes at the tenth. Until it is
+      // over the accounts service refuses the right one as well. From a minute on it is a lock to the person.
+      const seconds = Number(reply.headers?.["retry-after"]) || 0;
+      if (reply.status === 429) return { ok: false, reason: "limited", seconds: seconds || 60 };
+      if ([400, 401, 403].includes(reply.status)) return { ok: false, reason: seconds < 60 ? "password" : "limited", seconds };
       if (reply.status !== 200 || generation !== this.generation || home !== this.home() ||
           !samePrimary(primary, this.readPrimary(primary))) return { ok: false, reason: "unreachable" };
       const token = JSON.parse(reply.body)?.access_token;

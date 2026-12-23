@@ -88,6 +88,8 @@ export function AvatarMenu(props: {
   initial: string;
   /** The account line: who is signed in, on which node. */
   line: string;
+  /** The signed-in user's name alone, as the account line's own field. */
+  user?: string;
   settingsKey: string;
   shortcutsKey: string;
   onSettings: () => void;
@@ -113,7 +115,7 @@ export function AvatarMenu(props: {
       </button>
       {open ? (
         <span className="menu avatar-menu" role="menu" aria-label={props.label}>
-          <span className="menu-line account-line" role="presentation">{props.line}</span>
+          <span className="menu-line account-line" role="presentation" data-account-user={props.user}>{props.line}</span>
           <button role="menuitem" onClick={done(props.onSettings)}>Settings<span className="menu-key">{props.settingsKey}</span></button>
           <span className="menu-anchor" role="presentation">
             <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}>Help<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>

@@ -39,9 +39,9 @@ export type FromView =
   | { type: "account/state" }
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
   | { type: "account/signOut" }
-  /** Admin's own grant (admin-connection.ts): what it wants of the person, and the account's password. */
+  /** Admin's own grant (admin-connection.ts): what it wants of the person, and the account's password with the `binding` it was asked under. */
   | { type: "account/adminState" }
-  | { type: "account/adminSignIn"; password: string }
+  | { type: "account/adminSignIn"; password: string; binding: string }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }
   | { type: "account/companyCancel" }

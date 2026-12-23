@@ -147,9 +147,11 @@ export type CompanyStartAnswer =
   | { ok: true; loginId: string; userCode: string; timeoutMs: number }
   | { ok: false; message: string };
 
-/** Admin's own grant: given, or why not (electron admin-connection.ts). */
-export type AdminWants = "password" | "company" | null;
-export type AdminSignInAnswer = { ok: true } | { ok: false; reason: "password" | "unreachable" } | { ok: false; reason: "limited"; seconds: number };
+/** Admin's own grant: given, or why not, and for how many seconds no other password is checked (electron admin-connection.ts). */
+export type AdminWants = "password" | "company" | "unknown" | null;
+/** What Admin lacks, and the opaque value that goes back with the password: it names the node, account and session asked about. */
+export type AdminState = { wants: null; binding: null } | { wants: Exclude<AdminWants, null>; binding: string };
+export type AdminSignInAnswer = { ok: true } | { ok: false; reason: "changed" | "unreachable" } | { ok: false; reason: "password" | "limited"; seconds: number };
 
 export type SignInAnswer =
   | { ok: true; username: string; role: string | null; mustChangePassword: boolean }
