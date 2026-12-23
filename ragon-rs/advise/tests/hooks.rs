@@ -782,6 +782,11 @@ fn three_failures_of_one_command_start_one_search_however_codex_records_them() {
         let (first, second) = (format!("a{n}"), format!("b{n}"));
         polled_nested.extend([Line(cell(&first, test)), Line(cell_output(&first, "session 7")), Line(cell(&second, "poll")), line(finished(&inner, test, 1)), Hook(inner), Line(cell_output(&second, "FAILED"))]);
     }
+    // The same command, once as a call of its own and then inside code mode.
+    let mut mixed = vec![Line(call("c1", test)), line(finished("c1", test, 1)), hook("c1"), Line(output("c1", 1, "FAILED"))];
+    for (id, inner) in [("c2", "exec-2"), ("c3", "exec-3")] {
+        mixed.extend([Line(cell(id, test)), line(finished(inner, test, 1)), hook(inner), Line(cell_output(id, "FAILED"))]);
+    }
     // Two failures, then the third ends after the call of a later command was written.
     let two = |ids: [&str; 2]| ids.map(|id| [Line(call(id, test)), line(finished(id, test, 1)), hook(id), Line(output(id, 1, "FAILED"))]).into_iter().flatten().collect::<Vec<_>>();
     let mut overlapping = two(["c1", "c2"]);
@@ -800,6 +805,7 @@ fn three_failures_of_one_command_start_one_search_however_codex_records_them() {
     for (name, mut steps, expected) in [
         ("direct", direct, "c3"),
         ("nested", nested, "exec-3"),
+        ("direct, then nested", mixed, "exec-3"),
         ("polled", polled, "c3"),
         ("polled in code mode", polled_nested, "exec-3"),
         ("overlapping another command", overlapping, "c3"),

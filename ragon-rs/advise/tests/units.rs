@@ -126,6 +126,15 @@ fn stuck_counts_only_after_the_consult_point_and_a_pass_in_between_resets_it() {
     assert!(matches!(stuck(&failing(3), &State::default()), Some(Consult::Stuck { round: 1, prior: None, .. })));
 }
 
+#[test]
+fn a_command_started_before_the_consult_asks_for_no_second_round_when_it_ends_after_it() {
+    let mut state = State::default();
+    state.commands.insert(ragon_advise::store::slot("make"), CommandState { rounds: 1, at: 3, ..CommandState::default() });
+    let items = failing(4);
+    assert!(matches!(gate::stuck(&items, &[0, 1, 2, 3], &state), Some(Consult::Stuck { round: 2, .. })));
+    assert_eq!(gate::stuck(&items, &[0, 1, 3, 2], &state), None);
+}
+
 fn edited_turn(last: &str) -> Vec<Item> {
     vec![Item::User("do it".into()), Item::Patch { text: "p".into() }, Item::Assistant(last.into())]
 }
