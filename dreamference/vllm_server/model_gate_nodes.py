@@ -76,7 +76,8 @@ class ModelGateNodes:
         """Whether the cluster has nodes; the first time it has, the FrontDoor starts."""
         if self.front is None:
             listed = self.gate.read_json(self.state_dir / NODES_FILE)
-            if listed is None or not listed.get("nodes"):
+            rows = None if listed is None else listed.get("nodes")
+            if not rows or not isinstance(rows, dict):
                 return False
             try:
                 self.front = self.load()

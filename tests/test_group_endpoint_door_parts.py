@@ -12,6 +12,8 @@ from dreamference.node.group_endpoint.door_request import DoorRequest, anonymous
 from dreamference.node.group_endpoint.own_model import OwnModel
 from dreamference.node.group_endpoint.placement import Placement
 from dreamference.node.group_endpoint.request_length import request_length
+from dreamference.vllm_server.model_gate_report import ModelGateReport
+from dreamference.vllm_server.model_gate_service import ModelGateService
 
 NODE = "0b9e6f1c-3f64-4b58-9d3e-000000000001"
 ROW = {"host": "192.0.2.7", "port": 18200, "tested": True}
@@ -164,5 +166,42 @@ def test_the_own_models_requests_end_when_it_is_gone_or_hangs(monkeypatch):
         assert await checks(1, **report()) == (False, False)
         assert before.is_set() and own.lost is not before, "the next requests have a new one"
         assert seen[-1] is False, "also those that are sent as it enters the pool"
+
+    asyncio.run(scenario())
+
+
+def test_the_gates_own_report_shows_an_engine_that_freezes(monkeypatch, tmp_path):
+    """The gate's real report, about an engine that takes a connection and says nothing more."""
+    monkeypatch.setattr(node_state, "HUNG_S", 0.0)
+    frozen = asyncio.Event()
+
+    async def engine(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        if frozen.is_set():
+            await reader.read()  # until the gate gives up
+        else:
+            models = json.dumps({"data": [{"id": "m", "max_model_len": 100}]}).encode()
+            body = models if b" /v1/models " in head else b"ragon:batch 2\n"
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%b" % (len(body), body))
+        writer.close()
+
+    async def scenario():
+        server = await asyncio.start_server(engine, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", port), str(tmp_path))
+        pool = Placement("p")
+        gate_report = ModelGateReport(gate, ("127.0.0.1", 0), tmp_path)
+        own = OwnModel(pool, "p", gate_report.report, lambda _step: None)
+        await own.check()
+        assert pool.largest() == 100
+        frozen.set()
+        for _ in range(2):
+            await own.check()
+        assert pool.largest() is None
+        assert own.hung.is_set() and not own.lost.is_set()
+        frozen.clear()
+        await own.check()
+        assert pool.largest() == 100 and not own.hung.is_set()
+        server.close()
 
     asyncio.run(scenario())
