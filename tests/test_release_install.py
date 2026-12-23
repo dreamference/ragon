@@ -536,6 +536,7 @@ def run_install(
     screen=False,
     piped=False,
     installer=None,
+    output_file=None,
 ):
     """Runs install.sh against a stand-in machine.
 
@@ -611,9 +612,20 @@ def run_install(
             check=False,
             start_new_session=True,
         )
-    result, printed = run_on_terminal(
-        ["bash", str(KEYS["installer"]), *args], terminal_input, env=env, screen=screen
-    )
+    command = ["bash", str(KEYS["installer"]), *args]
+    if output_file is not None:
+        command = [
+            "bash",
+            "-c",
+            'log=$1; shift; exec "$@" > "$log" 2>&1',
+            "bash",
+            str(output_file),
+            *command,
+        ]
+        screen = "tee"  # Give the wrapper a controlling terminal before it redirects output.
+    result, printed = run_on_terminal(command, terminal_input, env=env, screen=screen)
+    if output_file is not None:
+        result.stdout = output_file.read_text(encoding="utf-8")
     if capture_terminal:
         result.stdout += printed
     return result
@@ -1448,14 +1460,23 @@ def test_add_to_my_cluster_requests_pairing_and_serves_nothing(
     assert config.read_text(encoding="utf-8").strip() == "[features]\nnode_pairing_v2 = true"
 
 
-def test_add_to_my_cluster_with_no_primary_becomes_the_first_machine(tmp_path, release_server):
+@pytest.mark.parametrize("stop_after_answer", [False, True], ids=["uninterrupted", "stopped"])
+def test_add_to_my_cluster_with_no_primary_becomes_the_first_machine(
+    tmp_path, release_server, stop_after_answer
+):
     """The installer with the real `node request` and `node features`, and no node on the network."""
     server = release_server(node_release())
     package = Path(__file__).resolve().parents[1]
-    real = f"PYTHONPATH={shlex.quote(str(package))} exec {shlex.quote(sys.executable)} -P -c"
+    real = f"PYTHONPATH={shlex.quote(str(package))} {shlex.quote(sys.executable)} -P -c"
     script = f"""#!/bin/sh
 echo "$*" >> "$HOME/admin.log"
-case "$1 $2" in "node features"|"node request"|"node wait")
+case "$1 $2" in
+"node request")
+    {real} 'from dreamference.cli import main; main()' "$@"
+    code=$?
+    if [ "$code" = 4 ] && [ "${{STOP_AFTER_ANSWER:-0}}" = 1 ]; then kill -TERM 0; fi
+    exit "$code";;
+"node features"|"node wait")
     {real} 'from dreamference.cli import main; main()' "$@";;
 "node id") mkdir -p "$HOME/.config/dreamference"
     echo 5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11 | tee "$HOME/.config/dreamference/node-id";;
@@ -1468,10 +1489,38 @@ esac"""
         tmp_path,
         server,
         gpu="NVIDIA GB10",
-        env_extra={**DOCKER_USER, "FAKE_ADMIN_SCRIPT": script},
+        env_extra={
+            **DOCKER_USER,
+            "FAKE_ADMIN_SCRIPT": script,
+            "STOP_AFTER_ANSWER": str(int(stop_after_answer)),
+        },
         terminal_input="2\ny\n",
         screen=True,
     )
+    if stop_after_answer:
+        assert result.returncode == -signal.SIGTERM, result.stdout + result.stderr
+        assert "node request --installer" in admin_calls(tmp_path)
+        assert "node door --install --yes" not in admin_calls(tmp_path)
+        assert (tmp_path / ".config/dreamference/joins-cluster").exists()
+        (tmp_path / "admin.log").unlink()
+        again = run_install(
+            tmp_path,
+            server,
+            gpu="NVIDIA GB10",
+            env_extra={**DOCKER_USER, "FAKE_ADMIN_SCRIPT": script},
+            terminal_input="\n",
+            screen=True,
+        )
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert WORDS["offer_first"] not in again.stdout + again.stderr
+        assert WORDS["question"] not in again.stdout
+        assert 'Going on with "Add to my cluster"' not in again.stdout
+        calls = admin_calls(tmp_path)
+        assert "node request --installer" not in calls
+        assert "node door --install --yes" in calls and "server start" in calls
+        assert not (tmp_path / ".config/dreamference/joins-cluster").exists()
+        return
+
     assert result.returncode == 0, result.stdout + result.stderr
     # Python writes the prompt of `input` to standard error.
     shown = result.stdout + result.stderr
@@ -1479,7 +1528,7 @@ esac"""
     # `node wait` made it an unpaired node, which refuses to serve; the first machine is none.
     assert "waiting for a primary" not in result.stdout
     role = tmp_path / ".config/dreamference/node-advertise.json"
-    assert "unpaired" not in json.loads(role.read_text(encoding="utf-8"))
+    assert json.loads(role.read_text(encoding="utf-8"))["unpaired"] is False
     calls = admin_calls(tmp_path)
     assert calls[calls.index("node request --installer") + 1 :] == [
         "node door --install --yes",
@@ -1640,6 +1689,27 @@ def test_a_stopped_add_to_my_cluster_without_a_terminal_names_a_command_that_wor
     config = tmp_path / ".config/dreamference/config.toml"
     assert "node_pairing_v2 = true" in config.read_text(encoding="utf-8")
     assert (tmp_path / ".config/dreamference/joins-cluster").exists()
+
+
+def test_new_node_with_terminal_input_and_output_to_a_file_takes_the_default(
+    tmp_path, release_server
+):
+    """A regular output file with terminal input must not hide an interactive question."""
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        "--role",
+        "node",
+        gpu="NVIDIA GB10",
+        env_extra=DOCKER_USER,
+        terminal_input="2\n",
+        output_file=tmp_path / "redirected.log",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert WORDS["question"] not in result.stdout
+    calls = admin_calls(tmp_path)
+    assert "node request --installer" not in calls
+    assert "node door --install --yes" in calls and "server start" in calls
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the question is the Linux installer's")

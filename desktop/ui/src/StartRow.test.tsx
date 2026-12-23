@@ -215,8 +215,8 @@ describe("the start screen in the chosen language", () => {
     const portuguese = every();
     click(host.querySelector(".project-chip"));
     portuguese.push(...every());
-    // Worktree is git's own word.
-    expect(portuguese.filter((text) => english.has(text) && text !== "Worktree")).toEqual([]);
-    for (const text of ["Escolher projeto", "Pesquisar projetos", "Trabalhar em", "Este computador", "Alterar permissões: Pedir aprovação", "Modo de plano", "Primeiros passos", "1 de 2", "Nova aba"]) expect(portuguese).toContain(text);
+    expect(english).toContain("Worktree");
+    expect(portuguese.filter((text) => english.has(text))).toEqual([]);
+    for (const text of ["Escolher projeto", "Pesquisar projetos", "Trabalhar em", "Este computador", "Árvore de trabalho", "Alterar permissões: Pedir aprovação", "Modo de plano", "Primeiros passos", "1 de 2", "Nova aba"]) expect(portuguese).toContain(text);
   });
 });

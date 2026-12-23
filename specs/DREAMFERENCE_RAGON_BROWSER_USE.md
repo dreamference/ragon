@@ -164,6 +164,7 @@ They are absent in unattended runs: `ragon exec`, Night Shift, SWE-bench, the eg
 | requirements `persistent_approval`, `allow_global_persistent_approval` | `false` forbids writing "Always" answers to `sites.toml` |
 | requirements `allow_webmcp`, `disable_auto_review`, `auto_review` | accepted and ignored: no site tools and no automatic reviewer in 0.9.11 |
 | `[features] browser_use` | on or off, as upstream |
+| `[features] browser_attach_windows` | Windows only, a preview: `true` in the user's config lets Ragon attach to the user's own Edge or Chrome. Off by default. The managed requirements go first: `false` there keeps it off, `true` there does not turn it on for a user who has not. It has no effect while `browser_use` is off, and each attach still asks. No command uses it yet |
 
 A requirements value always wins over the user's config, as for every other requirements key.
 

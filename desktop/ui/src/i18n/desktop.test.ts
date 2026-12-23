@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest";
 import { adminLocales } from ".";
 import { desktopLabel, desktopLanguagesEnabled } from "./desktop";
 import { desktopMessages } from "./desktopMessages";
+import { placeholders } from "./placeholders";
+
+const sameWord: Partial<Record<string, string[]>> = {
+  fr: ["questions", "appearance", "message", "documentation", "services"],
+  de: ["status"],
+  es: ["groupGeneral"],
+  id: ["status", "model", "folder"],
+  tr: ["model"],
+};
 
 describe("desktop languages", () => {
   it("needs the boolean desktop_languages switch to leave English", () => {
@@ -21,8 +30,9 @@ describe("desktop languages", () => {
       for (const [key, source] of english) {
         const translated = desktopLabel(key, locale);
         expect(translated, `${locale}:${key}`).toMatch(/\S/);
-        // French shares this word with English. Nigerian Pidgin is English-lexified.
-        if (locale === "pcm" || (locale === "fr" && ["questions", "appearance", "message"].includes(key))) continue;
+        expect(translated.match(placeholders)?.sort(), `${locale}:${key}`).toEqual(source.match(placeholders)?.sort());
+        // These words are the same in both languages. Nigerian Pidgin is English-lexified.
+        if (locale === "pcm" || sameWord[locale]?.includes(key)) continue;
         expect(translated.toLowerCase(), `${locale}:${key}`).not.toBe(source.toLowerCase());
       }
     }
