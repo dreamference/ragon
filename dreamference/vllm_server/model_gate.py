@@ -833,14 +833,16 @@ class ModelGate:
             dict[str, Any]: `node_id`, `name`, `primary_id`, `primary_name`, `issuer`,
             `cluster` (a primary's cluster name, which a node that joins it keeps) and
             `follows` (the id of the primary a node of a cluster is paired with, else None), and
-            `secondary` (a primary is pinned), which the gate's credential check reads, and
-            `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of the last three.
+            `secondary` (a primary is pinned), which the gate's credential check reads,
+            `follows_name` (that primary's name, on a node that accepts only it), and
+            `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of the last four.
         """
         from dreamference import __version__
         from dreamference.accounts.accounts_service import AccountsService
         from dreamference.accounts.accounts_store import AccountsStore
         from dreamference.node.cluster_name import ClusterName
         from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_primary_only import NodePrimaryOnly
         from dreamference.node.node_settings import NodeSettings
 
         node_id = NodeIdentity.read()
@@ -858,6 +860,8 @@ class ModelGate:
             "accounts": NodeSettings.accounts_enabled(),
             "follows": NodeSettings.pinned_primary(),
             "secondary": NodeSettings.pinned_primary() is not None,
+            # What a refused client reads; a browse of the network, so only where it is needed.
+            **({"follows_name": NodeSettings.primary_name()} if NodePrimaryOnly.on() else {}),
             **({"claude_api": True} if NodeSettings.claude_api() else {}),
             **({"openai_api_gaps": True} if NodeSettings.openai_api_gaps() else {}),
         }
