@@ -163,13 +163,16 @@ def test_snapshot_hashes_lists_snap_files_and_skips_the_target_dir(tmp_path):
     assert list(CodexTestRunner.snapshot_hashes(str(tmp_path))) == ["a/x.snap"]
 
 
-def _steps(monkeypatch, *, prepare=True, overlay=True, v8="v8", tools="tools"):
+def _steps(monkeypatch, *, prepare=True, overlay=True, toolchain=True, v8="v8", tools="tools"):
     seen = []
     builder = codex_test_runner.CodexBrandedBuilder
     monkeypatch.setattr(builder, "prepare_source", lambda d: seen.append("prepare") or prepare)
     monkeypatch.setattr(CodexTestRunner, "reset_workspace_version", lambda d: seen.append("reset"))
     monkeypatch.setattr(
         CodexTestRunner, "apply_test_overlay", lambda d: seen.append("overlay") or overlay
+    )
+    monkeypatch.setattr(
+        CodexTestRunner, "install_toolchain", lambda d: seen.append("toolchain") or toolchain
     )
     monkeypatch.setattr(builder, "fetch_rusty_v8", lambda d: seen.append("v8") or v8)
     monkeypatch.setattr(
@@ -181,7 +184,7 @@ def _steps(monkeypatch, *, prepare=True, overlay=True, v8="v8", tools="tools"):
 def test_prepare_test_tree_returns_the_v8_and_tools(monkeypatch):
     seen = _steps(monkeypatch)
     assert CodexTestRunner._prepare_test_tree() == ("v8", "tools")
-    assert seen == ["prepare", "reset", "overlay", "v8", "nextest"]
+    assert seen == ["prepare", "reset", "overlay", "toolchain", "v8", "nextest"]
 
 
 @pytest.mark.parametrize(
@@ -189,8 +192,9 @@ def test_prepare_test_tree_returns_the_v8_and_tools(monkeypatch):
     [
         ({"prepare": False}, ["prepare"]),
         ({"overlay": False}, ["prepare", "reset", "overlay"]),
-        ({"v8": None}, ["prepare", "reset", "overlay", "v8", "nextest"]),
-        ({"tools": None}, ["prepare", "reset", "overlay", "v8", "nextest"]),
+        ({"toolchain": False}, ["prepare", "reset", "overlay", "toolchain"]),
+        ({"v8": None}, ["prepare", "reset", "overlay", "toolchain", "v8", "nextest"]),
+        ({"tools": None}, ["prepare", "reset", "overlay", "toolchain", "v8", "nextest"]),
     ],
 )
 def test_prepare_test_tree_is_none_when_a_step_fails(monkeypatch, kw, stops_after):
