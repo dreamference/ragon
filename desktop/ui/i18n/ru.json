@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "Проект создан, но {count, plural, one {# файл не добавлен} few {# файла не добавлены} many {# файлов не добавлено} other {# файла не добавлено}}.",
   "admin.shell.en.serverResidentSessions": "Сеансы в памяти",
   "admin.shell.en.serverActiveRequests": "Активные запросы",
-  "admin.power.powerText.onTheNode": "Веб-сервер не может перезагрузить или выключить машину. Введите команду в терминале на {node}; сначала дождитесь завершения текущих заданий."
+  "admin.power.powerText.onTheNode": "Веб-сервер не может перезагрузить или выключить машину. Введите команду в терминале на {node}; сначала дождитесь завершения текущих заданий.",
+  "admin.placement.placementText.admin.placement.setAside": "Правила узлов, сохранённые старой версией, отложены и не применяются."
 }
