@@ -1034,6 +1034,14 @@ jobs:
           test -x "$RAGON_MESSENGER_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_round_trip.py 2>&1 | tee "$RUNNER_TEMP/messenger-round-trip.log"
           grep -q '^2 passed in ' "$RUNNER_TEMP/messenger-round-trip.log" || { echo "::error::not both messenger cases passed"; exit 1; }
+      # Tracker #793: a due heartbeat, with no client open, through the built `ragon web`, runner and
+      # app-server into its own chat. A missing binary fails under the release gate.
+      - name: Heartbeat in its chat against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_heartbeat_real_app_server.py 2>&1 | tee "$RUNNER_TEMP/heartbeat.log"
+          grep -q '^1 passed in ' "$RUNNER_TEMP/heartbeat.log" || { echo "::error::the heartbeat test did not run"; exit 1; }
       # Tracker #1230: a phone starts turns and answers approvals on another machine, through the real hub,
       # sync agent and app-server. Without a built ragon the test returns ok having run nothing; the
       # release gate turns that into a failure, and a filter that matches no test fails on the count.
