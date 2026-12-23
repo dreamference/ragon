@@ -751,7 +751,7 @@ The mapping is not exact (§14 Q4): where Claude Code would *allow* without aski
 - **Matchers:** a list of exact names becomes Codex's `|` list (`MultiEdit` → `Edit`), or an anchored expression when a name holds `-`. An expression with look-around or back-references is skipped.
 - **Shim input:** the shim rewrites `apply_patch` into `Write` (`file_path`, `content`) or `Edit` (`file_path`, `old_string`, `new_string`; the first file of a patch), and `spawn_agent` into `Agent`. It sets `CLAUDE_PROJECT_DIR`.
 - **Shim output:** it drops a plain `allow`, an `ask` and a `defer`, so Codex's approval applies, and keeps `allow` with `updatedInput` on `PreToolUse`.
-- **Skipped:** events Codex lacks, non-command handlers, and everything under `disableAllHooks`. `doctor` lists every hook and each skip, and a TUI start says how many were read.
+- **Skipped:** events Codex lacks, non-command handlers, and what `disableAllHooks` switches off: every hook in the managed file; all but the managed ones in the user's file or a trusted repository's; nothing in an untrusted repository's. `doctor` lists every hook and each skip, and a TUI start says how many were read.
 
 Translated at start from every settings file into Codex hook groups in the session folder:
 
