@@ -103,6 +103,9 @@ page, a `!` command typed in the composer runs in your own shell with no sandbox
 `on`; in the terminal, `!` is yours at either level. See
 [Terminal agent](../terminal/overview.md#what-ragon-adds).
 
+With the air gap on, name your node (`ragon node use <name or address>`): if no node is named, the
+client still looks for one on your local network and sends your prompt to a node it finds.
+
 ## Email is untrusted input
 
 An email can contain text written to manipulate an agent that has a shell. When the agent reads mail:
