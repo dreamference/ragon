@@ -1013,7 +1013,8 @@ function Get-NodeId($Paths) {
 
 # The placed ragon's server usage: --advertise (the node that advertises on the LAN also gets its
 # firewall rules from `server install`: Ragon-Node-<service>-TCP for the engine's port and
-# Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353,
+# Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353, and
+# Ragon-Node-<service>-Front and -Link for the ports ragon.exe holds once the node is paired,
 # program-scoped, Private and Domain only) and --jobs-dir (the service runs node jobs from that
 # queue; `ragon update` lists it before it moves the node on) are passed only when it names them.
 function Get-NodeServerUsage($Tools) {
@@ -1340,7 +1341,8 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
         # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
-        & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP")
+        & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP",
+            "Ragon-Node-$NodeServiceName-Front", "Ragon-Node-$NodeServiceName-Link")
         & $Hooks.RevokeCounters $NodeServiceName
     }
     $Removed += "service"

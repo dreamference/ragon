@@ -1131,9 +1131,11 @@ fn install(opts: &Options) -> i32 {
                 let _ = crate::windows_service::uninstall(&opts.name);
                 return 1;
             }
-            println!("firewall: {} (UDP 5353, ragon), {} (TCP {}, ragon web) and {} (TCP {}, the engine), Private and Domain only",
+            println!("firewall: {} (UDP 5353, ragon), {} (TCP {}, ragon web), {} (TCP {}, the engine), {} and {} (TCP {} and {}, ragon once paired), Private and Domain only",
                 crate::firewall::mdns_rule_name(&opts.name), crate::firewall::web_rule_name(&opts.name), crate::firewall::WEB_PORT,
-                crate::firewall::tcp_rule_name(&opts.name), opts.port);
+                crate::firewall::tcp_rule_name(&opts.name), opts.port,
+                crate::firewall::front_rule_name(&opts.name), crate::firewall::link_rule_name(&opts.name), opts.port,
+                crate::firewall::port_beside(opts.port, crate::firewall::LINK_PORT_OFFSET));
         }
         // The sidecars' LAN ports (a descriptor's `bind: lan`), for their own programs, Private and
         // Domain only (Q16). The service account cannot make rules, so they are made here; after a

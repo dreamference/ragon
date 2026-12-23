@@ -1,15 +1,17 @@
 //! The ports of a node without Python that follows a primary (`ragon_remote_node::node_doors`),
 //! as its service starts them: what this node is and serves, and where it says what it opened.
 //!
-//! An installed Mac node's service runs as an account of its own and keeps the node's key,
-//! certificate and pin itself: the paired account asks it over a socket
-//! (`ragon_remote_node::node_account`). Any other service runs as the paired account and finds them
-//! in its home.
+//! The installed service of a Mac or Windows node runs as an account of its own and keeps the
+//! node's key, certificate and pin itself: the paired account asks it over a socket or a pipe
+//! (`ragon_remote_node::node_account`). Any other `server run` is the paired account's and finds
+//! them in its home.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use ragon_remote_node::node_account::{NodeKeeper, SOCKET_NAME, administers};
+use ragon_remote_node::node_account::NodeKeeper;
+#[cfg(unix)]
+use ragon_remote_node::node_account::{SOCKET_NAME, administers};
 use ragon_remote_node::link_report::{Identity, build_of};
 use ragon_remote_node::node_doors::{NodeDoors, Ports};
 use ragon_supervisor::cli::{Options, SUPERVISOR_LOG};
@@ -32,24 +34,35 @@ pub fn identity(home: &Path, engine: &[String]) -> Identity {
     }
 }
 
+/// The node's id: on Windows the machine's, whichever account asks.
 fn id_file(home: &Path) -> PathBuf {
+    if cfg!(windows)
+        && let Some(file) = ragon_node_locator::node_id_file()
+    {
+        return file;
+    }
     home.join(".config").join("dreamference").join("node-id")
 }
 
 /// The folder that stands for the account's home in the paths of the key, the certificate and the
-/// pin. The home of the installed service is root's, and other accounts read the node's id there;
-/// its state folder is its own.
-fn kept_in<'a>(home: &'a Path, state: &'a Path) -> &'a Path {
-    if home == Path::new(NODE_HOME) { state } else { home }
+/// pin. The home of a Mac's installed service is root's, and other accounts read the node's id
+/// there; that of a Windows service is Windows' to make and to move. Its state folder is its own.
+pub fn kept_in<'a>(home: &'a Path, opts: &'a Options) -> &'a Path {
+    if opts.service || home == Path::new(NODE_HOME) { &opts.state_dir } else { home }
 }
 
 /// Takes the pairing's requests from the paired account, when this service has an account of its own.
 pub fn keep_for_paired_account(home: &Path, opts: &Options) {
-    let kept = kept_in(home, &opts.state_dir);
+    let kept = kept_in(home, opts);
     if kept == home {
         return;
     }
-    if let Err(error) = NodeKeeper::new(kept, &id_file(home), administers).open(&opts.state_dir.join(SOCKET_NAME)) {
+    #[cfg(unix)]
+    let opened = NodeKeeper::new(kept, &id_file(home), administers).open(&opts.state_dir.join(SOCKET_NAME));
+    #[cfg(windows)]
+    let opened = ragon_remote_node::node_account::paired_accounts()
+        .and_then(|accounts| NodeKeeper::new(kept, &id_file(home)).open(&opts.name, &accounts));
+    if let Err(error) = opened {
         log_to(&opts.state_dir)(&format!("cluster: this node cannot be paired, its socket did not open: {error}"));
     }
 }
@@ -57,7 +70,7 @@ pub fn keep_for_paired_account(home: &Path, opts: &Options) {
 /// The two ports of the node whose service runs with `opts` and whose account's home is `home`.
 pub fn doors(home: &Path, opts: &Options) -> NodeDoors {
     let say = log_to(&opts.state_dir);
-    NodeDoors::new(kept_in(home, &opts.state_dir), Ports::of(opts.port), identity(home, &opts.engine), Box::new(say))
+    NodeDoors::new(kept_in(home, opts), Ports::of(opts.port), identity(home, &opts.engine), Box::new(say))
 }
 
 fn log_to(state: &Path) -> impl Fn(&str) + Send + use<> {
@@ -72,17 +85,60 @@ fn log_to(state: &Path) -> impl Fn(&str) + Send + use<> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     #[test]
     fn the_installed_service_keeps_the_key_in_its_own_folder() {
         use ragon_supervisor::macos_launchd::{NODE_HOME, STATE_DIR};
         use std::path::Path;
-        let (service, person) = (Path::new(NODE_HOME), Path::new("/Users/ann"));
-        assert_eq!(super::kept_in(service, Path::new(STATE_DIR)), Path::new(STATE_DIR));
-        assert_eq!(super::kept_in(person, Path::new(STATE_DIR)), person);
+        let run = |words: &[&str]| {
+            let words = [&["run", "--state-dir", STATE_DIR], words, &["--", "/x/ragon-serve"]].concat();
+            ragon_supervisor::cli::parse(&words.into_iter().map(String::from).collect::<Vec<_>>()).unwrap()
+        };
+        let (daemon, person) = (Path::new(NODE_HOME), Path::new("/x/home"));
+        assert_eq!(super::kept_in(daemon, &run(&[])), Path::new(STATE_DIR));
+        assert_eq!(super::kept_in(person, &run(&[])), person);
+        // What Windows' service manager starts, whatever profile it gives the account.
+        assert_eq!(super::kept_in(person, &run(&["--service"])), Path::new(STATE_DIR));
         // A longer path is no address of a socket on macOS.
         assert!(Path::new(STATE_DIR).join(super::SOCKET_NAME).as_os_str().len() <= ragon_supervisor::job_socket::MAX_SOCKET_PATH_LEN);
     }
 
+    /// The port decision of a Windows service: the engine keeps its port on the network until the
+    /// service holds a pin and a certificate in its own folder, whatever is in the profile.
+    #[test]
+    fn a_service_moves_its_engine_once_its_own_folder_holds_pin_and_certificate() {
+        use ragon_remote_node::cluster_certificate::{NODE_FILE, TRUST_FILE, directory};
+        use ragon_remote_node::primary_pin;
+        let root = std::env::temp_dir().join(format!("ragon-node-link-pin-{}", std::process::id()));
+        let (profile, state) = (root.join("profile"), root.join("state"));
+        std::fs::create_dir_all(&state).unwrap();
+        let words = ["run", "--service", "--port", "8000", "--state-dir", state.to_str().unwrap(), "--", "/x/ragon-serve"];
+        let opts = ragon_supervisor::cli::parse(&words.map(String::from)).unwrap();
+        let pin = |home: &std::path::Path| {
+            let file = primary_pin::path(home);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "-----BEGIN PUBLIC KEY-----\n").unwrap();
+        };
+        let certificate = |home: &std::path::Path| {
+            let folder = directory(home);
+            std::fs::create_dir_all(&folder).unwrap();
+            for name in [NODE_FILE, TRUST_FILE] {
+                std::fs::write(folder.join(name), "").unwrap();
+            }
+        };
+        let doors = super::doors(&profile, &opts);
+        assert_eq!(doors.engine_port(), None);
+        pin(&profile);
+        certificate(&profile);
+        assert_eq!(doors.engine_port(), None, "the profile is not the service's folder");
+        pin(&state);
+        assert_eq!(doors.engine_port(), None, "the primary could not reach it without a certificate");
+        certificate(&state);
+        assert_eq!(doors.engine_port(), Some(18000));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_paired_account_asks_the_installed_service_and_no_other() {
         use ragon_remote_node::node_account::ServiceNode;

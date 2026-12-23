@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use ragon_remote_node::node_account::NodeFiles;
 use ragon_remote_node::pairing_request::Console;
 use ragon_remote_node::pairing_request::Flow;
 use ragon_remote_node::pairing_request::Primary;
@@ -110,6 +111,10 @@ impl ThisNode for Machine {
 
     fn node_id(&self) -> Option<String> {
         node_pairing::own_node_id()
+    }
+
+    fn files(&self) -> Result<NodeFiles, String> {
+        node_pairing::node_files()
     }
 
     fn primaries(&self) -> Vec<Primary> {

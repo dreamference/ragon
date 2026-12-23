@@ -16,7 +16,7 @@ use std::process::Stdio;
 use base64::Engine;
 use hmac::Mac;
 use ragon_remote_node::cluster_certificate;
-use ragon_remote_node::primary_pin;
+use ragon_remote_node::node_account::NodeFiles;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -695,24 +695,34 @@ fn service_node(daemons: &Path) -> Result<Option<ragon_remote_node::node_account
     Ok(state.map(|state| ragon_remote_node::node_account::ServiceNode::new(&state)))
 }
 
-fn serve_certificate(operation: &str) -> i32 {
+/// The key, certificate and pin of the node this account pairs: with the installed service, when that
+/// has an account of its own, else in this account's home. A service that cannot be looked up is an
+/// error, never the home instead: what is written there is read by nobody.
+pub(crate) fn node_files() -> Result<NodeFiles, String> {
     #[cfg(target_os = "macos")]
-    match service_node(Path::new(ragon_supervisor::macos_launchd::DAEMONS_DIR)) {
-        Ok(None) => {}
-        Ok(Some(service)) => {
-            return service.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr());
-        }
+    let service = service_node(Path::new(ragon_supervisor::macos_launchd::DAEMONS_DIR))?;
+    #[cfg(windows)]
+    let service = {
+        use ragon_supervisor::{cli::DEFAULT_SERVICE_NAME, windows_service::query};
+        let installed = query(DEFAULT_SERVICE_NAME).map_err(|error| error.to_string())?;
+        installed.map(|_| ragon_remote_node::node_account::ServiceNode::new(DEFAULT_SERVICE_NAME))
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let service = None;
+    match service {
+        Some(service) => Ok(NodeFiles::Service(service)),
+        None => home().map(|home| NodeFiles::Own(home, own_node_id())).ok_or_else(|| "no profile directory".into()),
+    }
+}
+
+fn serve_certificate(operation: &str) -> i32 {
+    match node_files() {
+        Ok(files) => files.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr()),
         Err(reason) => {
             eprintln!("{reason}");
-            return 1;
+            1
         }
     }
-    let Some(home) = home() else {
-        eprintln!("no profile directory");
-        return 1;
-    };
-    let node = cluster_certificate::ClusterNode::new(&home, own_node_id());
-    node.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr())
 }
 
 /// `model-receive <key> <bytes>`: the copy on standard input, into the service's models folder
@@ -806,15 +816,7 @@ pub fn run_node_side(args: &[String]) -> i32 {
             // A primary's key says whom this node follows from now on; checked before the key counts.
             let mut refused_key = None;
             let grant = || authorize(&path, &key, &serve_command).inspect_err(|error| refused_key = Some(error.clone()));
-            let local = |grant| primary_pin::keep(&primary_pin::path(&home), &key, own_node_id().as_deref(), grant);
-            #[cfg(target_os = "macos")]
-            let pinned = match service_node(Path::new(ragon_supervisor::macos_launchd::DAEMONS_DIR)) {
-                Ok(Some(service)) => service.keep(&key, grant),
-                Ok(None) => local(grant),
-                Err(reason) => Err(reason),
-            };
-            #[cfg(not(target_os = "macos"))]
-            let pinned = local(grant);
+            let pinned = node_files().and_then(|files| files.keep(&key, grant));
             match (pinned, refused_key) {
                 (Ok(()), _) => {
                     println!("Authorised for Ragon node operations only ({}).", path.display());

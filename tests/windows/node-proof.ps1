@@ -1142,7 +1142,7 @@ if ($args[0] -eq "server" -and $args[1] -eq "install") {
     if ($PortIdx -ge 0) { $State.ServicePort = [int]$args[$PortIdx + 1] }
     if ($DirIdx -ge 0) { $State.ServiceStateDir = $args[$DirIdx + 1] }
     if ($SepIdx -ge 0 -and ($SepIdx + 1) -lt $args.Count) { $State.EnginePath = $args[$SepIdx + 1] }
-    $State.Firewall = @("Ragon-Node-ragon-node-mDNS", "Ragon-Node-ragon-node-Web", "Ragon-Node-ragon-node-TCP")
+    $State.Firewall = @("Ragon-Node-ragon-node-mDNS", "Ragon-Node-ragon-node-Web", "Ragon-Node-ragon-node-TCP", "Ragon-Node-ragon-node-Front", "Ragon-Node-ragon-node-Link")
     [IO.File]::WriteAllText($Path, ($State | ConvertTo-Json -Compress -Depth 5))
     exit 0
 }

@@ -100,7 +100,7 @@ pub mod node_advertise_windows;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 pub mod node_job_macos;
 pub mod node_command;
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(any(target_os = "macos", windows, all(test, unix)))]
 mod node_link;
 mod node_model_transfer;
 pub mod node_pairing;

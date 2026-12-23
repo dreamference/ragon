@@ -22,9 +22,11 @@ use its model too. The web UI
 account's username and password. `ragon-admin node disable` undoes it, and `ragon-admin node status` shows what is
 announced.
 
-A DGX Spark or Linux node that belongs to a cluster is different: its model and its web search
-answer only the node itself and the cluster's primary. Use the primary from your other computers; a
-program that still has the node's address gets an error that names the primary.
+A node that belongs to a cluster is different: its model answers only the node itself and the
+cluster's primary, and so does the web search of a DGX Spark or Linux node. Use the primary from your
+other computers; a program that still has the node's address gets an error that names the primary.
+A Windows node that joined its cluster with an earlier version stays open until you add it again:
+run `ragon-admin node add` on the primary.
 
 `ragon` on that computer finds the node and remembers it:
 
