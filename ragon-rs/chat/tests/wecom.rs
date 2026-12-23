@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -223,16 +225,17 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
 }
 
 async fn rig_with_accounts(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, accounts: bool) -> Rig {
-    rig_core(tag, airgapped, timing, cfg, accounts, None).await
+    rig_core(tag, Arc::new(AtomicBool::new(airgapped)), timing, cfg, accounts, None).await
 }
 
 /// A rig whose chat folder sits in a home with a service key and a primary at `gate`, so the handler's
 /// own pairing path (`<home>/.ragon/chat`, `home_of`) reaches a stand-in accounts service.
 async fn rig_with_primary(tag: &str, gate: &str) -> Rig {
-    rig_core(tag, false, fast(), config(), true, Some(gate)).await
+    rig_core(tag, Arc::default(), fast(), config(), true, Some(gate)).await
 }
 
-async fn rig_core(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, accounts: bool, primary: Option<&str>) -> Rig {
+/// `airgapped` is the user's level as the hub reads it; a test may switch it while the rig runs.
+async fn rig_core(tag: &str, airgapped: Arc<AtomicBool>, timing: Timing, cfg: WecomConfig, accounts: bool, primary: Option<&str>) -> Rig {
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
@@ -284,7 +287,7 @@ async fn rig_core(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, 
     });
     let mut hub_config = HubConfig::new(dir.clone());
     hub_config.draft_interval = Duration::from_millis(10);
-    let mut hub = Hub::new(hub_config, agent, Box::new(move || airgapped));
+    let mut hub = Hub::new(hub_config, agent, Box::new(move || airgapped.load(Ordering::SeqCst)));
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     hub.add_adapter("wecom", out_tx.clone());
     let (hub_in, inbound_rx) = mpsc::unbounded_channel();
@@ -971,6 +974,26 @@ async fn drafts_without_a_free_slot_are_dropped_and_the_final_answer_still_arriv
     rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "final", "phase": "final_answer" } }))).unwrap();
     rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
     until("the final answer", || rig.stand.texts().iter().any(|t| t == "final")).await;
+}
+
+#[tokio::test]
+#[ignore = "bug #1329"]
+async fn a_part_waiting_for_its_slot_is_not_sent_once_the_air_gap_is_on() {
+    let timing = Timing { rate_limit: 1, rate_window: Duration::from_secs(2), ..fast() };
+    let level = Arc::new(AtomicBool::new(false));
+    let rig = rig_core("airgap-slot", level.clone(), timing, config(), false, None).await;
+    rig.deliver(callback("req-1", "m1", OWNER, None, "go"));
+    until("task", || !rig.turn_starts().is_empty()).await;
+    // Three messages' worth, so the parts after the first wait for the throttle.
+    let answer = "word ".repeat(2000);
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "a", "text": answer, "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    let parts = || rig.stand.texts().iter().filter(|t| t.starts_with("word ")).count();
+    until("the first part", || parts() > 0).await;
+    assert_eq!(parts(), 1, "the second part is still waiting for its slot");
+    level.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(parts(), 1, "parts of the answer left after /airgapped on");
 }
 
 // ---------------------------------------------------------------------------------- setup

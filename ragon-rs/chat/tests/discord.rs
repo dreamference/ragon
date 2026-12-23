@@ -2,6 +2,8 @@
 //! Discord.
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::Json;
@@ -17,11 +19,15 @@ use axum::http::Method;
 use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::response::IntoResponse;
+use ragon_chat::agent::AgentCommand;
+use ragon_chat::agent::AgentHandle;
 use ragon_chat::discord::DiscordApi;
 use ragon_chat::discord::Events;
 use ragon_chat::discord::Renderer;
 use ragon_chat::discord_gateway;
 use ragon_chat::discord_gateway::Ended;
+use ragon_chat::hub::Hub;
+use ragon_chat::hub::HubConfig;
 use ragon_chat::hub::Inbound;
 use ragon_chat::hub::Outbound;
 use ragon_chat::repo_notice::AppThreadId;
@@ -993,4 +999,75 @@ async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_bot_dm(
     renderer.render(messages.try_recv().unwrap()).await;
     assert!(messages.try_recv().is_err());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The real hub and the Discord adapter, wired as `ragon chat serve` wires them; the agent is
+/// scripted and `level` is the user's air gap as the hub reads it.
+#[tokio::test]
+#[ignore = "bug #1329"]
+async fn parts_after_a_rate_limit_are_not_sent_once_the_air_gap_is_on() {
+    let answer: Answer = Arc::new(|call, index| {
+        if call != "POST /channels/222/messages" {
+            (StatusCode::OK, json!({}))
+        } else if index == 1 {
+            (StatusCode::TOO_MANY_REQUESTS, json!({ "retry_after": 3.0 }))
+        } else {
+            (StatusCode::OK, json!({ "id": "900" }))
+        }
+    });
+    let (stand, api) = stand_in(answer).await;
+    let dir = scratch("airgap-429");
+    let level = Arc::new(AtomicBool::new(false));
+    let (agent, mut commands) = AgentHandle::channel();
+    let turns = Arc::new(AtomicBool::new(false));
+    let started = turns.clone();
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            match command {
+                AgentCommand::Request { method, reply, .. } => {
+                    let _ = reply.send(Ok(match method.as_str() {
+                        "thread/start" => json!({ "thread": { "id": "th1" } }),
+                        "turn/start" => {
+                            started.store(true, Ordering::SeqCst);
+                            json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })
+                        }
+                        _ => json!({}),
+                    }));
+                }
+                AgentCommand::Web { reply, .. } => {
+                    let _ = reply.send(Ok(json!({ "thread": "th1", "level": "off" })));
+                }
+                _ => {}
+            }
+        }
+    });
+    let read = level.clone();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), agent, Box::new(move || read.load(Ordering::SeqCst)));
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    hub.add_adapter("discord", out_tx);
+    let (hub_in, inbound_rx) = mpsc::unbounded_channel();
+    let (events, events_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events_rx));
+    ragon_chat::discord::start(api, dir.clone(), hub_in.clone(), out_rx, Default::default()).await.unwrap();
+    hub_in.send(Inbound::Text { chat: "discord:222".to_string(), text: "go".to_string() }).unwrap();
+    let wait = async |what: &str, check: &dyn Fn() -> bool| {
+        for _ in 0..400 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never happened: {what}; calls: {:?}", stand.calls());
+    };
+    wait("the task", &|| turns.load(Ordering::SeqCst)).await;
+    // Three messages' worth: the second one is told to wait.
+    let text = "word ".repeat(1000);
+    events.send(json!({ "method": "item/completed", "params": { "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "a", "text": text, "phase": "final_answer" } } })).unwrap();
+    events.send(json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } } })).unwrap();
+    let parts = || stand.bodies("POST /channels/222/messages").iter().filter(|body| body["content"].as_str().is_some_and(|content| content.starts_with("word "))).count();
+    wait("the rate-limited part", &|| parts() >= 2).await;
+    assert_eq!(parts(), 2, "the second part is still waiting out its rate limit");
+    level.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(parts(), 2, "parts of the answer left after /airgapped on");
 }
