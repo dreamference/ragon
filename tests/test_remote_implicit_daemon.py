@@ -17,9 +17,44 @@ from remote_conform import MockModel, Rpc, binary, environment
 fcntl = pytest.importorskip("fcntl")
 pty = pytest.importorskip("pty")
 termios = pytest.importorskip("termios")
+pyte = pytest.importorskip("pyte")
 
 pytestmark = pytest.mark.installed_binary
-REPLY = b"shared daemon fixture reply"
+REPLY = "shared daemon fixture reply"
+ROWS, COLUMNS = 45, 120
+
+
+class Terminal:
+    """The user's side of one TUI: its keyboard, and its screen as a person sees it."""
+
+    def __init__(self, controller):
+        self.controller = controller
+        self.screen = pyte.Screen(COLUMNS, ROWS)
+        self.stream = pyte.ByteStream(self.screen)
+
+    def wait_for(self, expected):
+        # A redraw sends only the cells that changed, so the text need not be in the raw output.
+        deadline = time.monotonic() + 40
+        while not any(expected in line for line in self.screen.display):
+            remaining = max(0, deadline - time.monotonic())
+            if not select.select([self.controller], [], [], remaining)[0]:
+                break
+            try:
+                chunk = os.read(self.controller, 16384)
+            except OSError:
+                break
+            if not chunk:
+                break
+            self.stream.feed(chunk)
+        shown = "\n".join(line.rstrip() for line in self.screen.display)
+        assert expected in shown, shown
+
+    def command(self, text):
+        os.write(self.controller, text.encode())
+        self.wait_for(text)
+        # Codex takes an Enter within 120 ms of fast typing for a line break in a paste.
+        time.sleep(0.5)
+        os.write(self.controller, b"\r")
 
 
 @contextlib.contextmanager
@@ -27,7 +62,7 @@ def tui(path, env, cwd, *args):
     controller, terminal = pty.openpty()
     process = None
     try:
-        fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 120, 0, 0))
+        fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLUMNS, 0, 0))
         process = subprocess.Popen(
             [path, "--no-alt-screen", *args],
             cwd=cwd,
@@ -38,7 +73,7 @@ def tui(path, env, cwd, *args):
         )
         os.close(terminal)
         terminal = None
-        yield controller
+        yield Terminal(controller)
     finally:
         if terminal is not None:
             os.close(terminal)
@@ -50,23 +85,6 @@ def tui(path, env, cwd, *args):
                 process.kill()
                 process.wait(timeout=5)
         os.close(controller)
-
-
-def wait_for_text(controller, expected):
-    output = bytearray()
-    deadline = time.monotonic() + 40
-    while expected not in output:
-        remaining = max(0, deadline - time.monotonic())
-        if not select.select([controller], [], [], remaining)[0]:
-            break
-        try:
-            chunk = os.read(controller, 16384)
-        except OSError:
-            break
-        if not chunk:
-            break
-        output.extend(chunk)
-    assert expected in output, bytes(output[-2400:])
 
 
 async def _loaded_threads(socket_path):
@@ -102,7 +120,7 @@ def installed_session():
     path = binary("ragon")
     # Keep the Unix socket path below the AF_UNIX limit independently of pytest's base temp.
     with asyncio.Runner() as loop, tempfile.TemporaryDirectory(prefix="r885-") as root:
-        model = loop.run(MockModel(REPLY.decode()).start())
+        model = loop.run(MockModel(REPLY).start())
         home = Path(root)
         project = home / "project"
         project.mkdir()
@@ -134,21 +152,19 @@ def test_two_ordinary_tuis_share_the_managed_daemon(installed_session):
     pid_file = config.parent / "app-server-daemon" / "daemon.pid"
     first_prompt = "first shared thread"
     with tui(path, env, project, first_prompt) as first:
-        wait_for_text(first, REPLY)
+        first.wait_for(REPLY)
         assert control.is_socket(), "ordinary launch did not create the daemon control socket"
         owner = pid_file.read_bytes()
         first_threads = loaded_threads(control)
         assert len(first_threads) == 1
         with tui(path, env, project, "second shared thread") as second:
-            wait_for_text(second, REPLY)
+            second.wait_for(REPLY)
             assert pid_file.read_bytes() == owner
             both_threads = loaded_threads(control)
             assert first_threads < both_threads
             assert len(both_threads) == 2
-            os.write(second, b"/resume")
-            wait_for_text(second, b"/resume")
-            os.write(second, b"\r")
-            wait_for_text(second, first_prompt.encode())
+            second.command("/resume")
+            second.wait_for(first_prompt)
 
 
 def test_a_daemon_on_a_flat_install_restarts(installed_session):
@@ -156,7 +172,7 @@ def test_a_daemon_on_a_flat_install_restarts(installed_session):
     write_settings(config, switch=True)
     pid_file = config.parent / "app-server-daemon" / "daemon.pid"
     with tui(path, env, project, "thread before the restart") as first:
-        wait_for_text(first, REPLY)
+        first.wait_for(REPLY)
         owner = pid_file.read_bytes()
     restarted = subprocess.run(
         [path, "app-server", "daemon", "restart"],
@@ -172,7 +188,7 @@ def test_a_daemon_on_a_flat_install_restarts(installed_session):
     assert not (config.parent / "packages" / "app-server-daemon" / "current").exists()
     recovered = loaded_threads(control)  # the daemon reloads the threads it was stopped with
     with tui(path, env, project, "thread after the restart") as second:
-        wait_for_text(second, REPLY)
+        second.wait_for(REPLY)
         assert loaded_threads(control) - recovered, "the second launch did not reach the daemon"
 
 
@@ -199,9 +215,9 @@ def test_each_repository_keeps_its_share_scope_on_one_daemon(installed_session):
     with config.open("a", encoding="utf-8") as settings:
         settings.write(f'[projects."{other}"]\ntrust_level = "trusted"\n')
     with tui(path, env, project, "alpha repository prompt") as first:
-        wait_for_text(first, REPLY)
+        first.wait_for(REPLY)
         with tui(path, env, other, "beta repository prompt") as second:
-            wait_for_text(second, REPLY)
+            second.wait_for(REPLY)
             assert len(loaded_threads(control)) == 2
     assert scope_of(model, "alpha repository prompt") != scope_of(model, "beta repository prompt")
 
@@ -223,5 +239,5 @@ def test_interactive_launch_remains_embedded(installed_session, switch, daemon, 
     write_settings(config, switch=switch, daemon=daemon)
     (config.parent / "isolated.config.toml").write_text("", encoding="utf-8")
     with tui(path, env, project, *args, "embedded thread") as terminal:
-        wait_for_text(terminal, REPLY)
+        terminal.wait_for(REPLY)
         assert not control.exists(), "an excluded launch created the daemon control socket"
