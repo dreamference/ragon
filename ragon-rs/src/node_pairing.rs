@@ -16,7 +16,7 @@ use std::process::Stdio;
 use base64::Engine;
 use hmac::Mac;
 use ragon_remote_node::cluster_certificate;
-use ragon_remote_node::primary_pin;
+use ragon_remote_node::primary_pin::{self, Pin};
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -583,10 +583,13 @@ pub fn serve_probe(args: &[String], request: &str) -> Option<i32> {
 
 /// The `info` answer: the keys the sender reads (`node`, `name`), the rest as the Linux node's,
 /// unknown ones null (a Windows node has no lingering: its jobs run under the service).
-pub fn info_json(node: &str, name: &str, user: &str, version: &str, model_port: u16) -> serde_json::Value {
+/// `follows` is the id of the primary in this node's pin; it is empty when there is no pin, or one
+/// from before the id was kept, and the primary then asks for a new pairing.
+pub fn info_json(node: &str, name: &str, user: &str, version: &str, model_port: u16, pin: Option<&Pin>) -> serde_json::Value {
     serde_json::json!({
         "node": node, "name": name, "user": user, "version": version, "linger": null,
         "model_port": model_port, "mem_available": null, "mem_total": null, "runner": null,
+        "follows": pin.map_or("", |pin| pin.primary.as_str()),
     })
 }
 
@@ -677,7 +680,9 @@ pub fn serve_pairing(request: &str) -> Option<i32> {
 fn serve_info() -> i32 {
     match own_node_id() {
         Some(id) => {
-            println!("{}", info_json(&id, &host_name(), &user_name(), env!("CARGO_PKG_VERSION"), ragon_node_locator::DEFAULT_MODEL_PORT));
+            let pin = home().and_then(|home| Pin::read(&primary_pin::path(&home)));
+            let info = info_json(&id, &host_name(), &user_name(), env!("CARGO_PKG_VERSION"), ragon_node_locator::DEFAULT_MODEL_PORT, pin.as_ref());
+            println!("{info}");
             0
         }
         None => {
@@ -1306,10 +1311,19 @@ mod tests {
 
     #[test]
     fn info_reports_the_id_the_sender_checks() {
-        let info = info_json("11111111-1111-4111-8111-111111111111", "WINNODE", "ragon-node", "0.9.10", 8000);
+        let info = info_json("11111111-1111-4111-8111-111111111111", "WINNODE", "ragon-node", "0.9.10", 8000, None);
         assert_eq!(reported_node(&info.to_string()).as_deref(), Some("11111111-1111-4111-8111-111111111111"));
         assert_eq!(info["model_port"], 8000);
         assert!(info["linger"].is_null());
+    }
+
+    #[test]
+    fn info_names_the_primary_this_node_follows() {
+        let primary = "22222222-2222-4222-8222-222222222222";
+        let follows = |pin: Option<Pin>| info_json("11111111-1111-4111-8111-111111111111", "MAC", "user", "0.9.12", 8000, pin.as_ref())["follows"].clone();
+        assert_eq!(follows(Some(Pin { primary: primary.into(), pem: String::new() })), primary);
+        assert_eq!(follows(Some(Pin { primary: String::new(), pem: "old".into() })), "");
+        assert_eq!(follows(None), "");
     }
 
     /// Runs the forced command a line carries, as sshd would, against a node called `node-b`.
