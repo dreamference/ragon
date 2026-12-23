@@ -3,8 +3,9 @@
 //! (what the tool-call canary asks for) and 404 to anything else, and can be killed on demand
 //! (by pid, or `GET /exit` makes it exit with `--exit-code`).
 //!
-//! `ragon-standin-engine --port P [--host H] [--pid-file F] [--exit-code N] [--exit-after-ms MS] [--refuse]`
-//! `--refuse` exits 3 at once (the "do not retry" code); `--exit-after-ms` exits on its own.
+//! `ragon-standin-engine --port P [--host H] [--pid-file F] [--exit-code N] [--exit-after-ms MS] [--refuse] [--print TEXT]`
+//! `--refuse` exits 3 at once (the "do not retry" code); `--exit-after-ms` exits on its own;
+//! `--print` writes a line of text to stdout and to stderr.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -26,6 +27,10 @@ fn main() {
             "--pid-file" => pid_file = Some(value),
             "--exit-code" => exit_code = value.parse().expect("--exit-code needs a number"),
             "--exit-after-ms" => exit_after_ms = Some(value.parse::<u64>().expect("--exit-after-ms needs a number")),
+            "--print" => {
+                println!("out {value}");
+                eprintln!("err {value}");
+            }
             "--refuse" => std::process::exit(3),
             other => panic!("unknown argument {other}"),
         }

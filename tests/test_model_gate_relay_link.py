@@ -300,6 +300,45 @@ def test_a_chunk_out_of_order_closes_the_stream():
     run(body)
 
 
+@pytest.mark.parametrize(
+    ("text", "size", "count"),
+    [
+        (base64.b64encode(b'{"id":1}').decode(), 99, 1),
+        (base64.b64encode(b'{"id":1}').decode(), 3, 2),  # refused before its last chunk arrives
+        ("eyJp@ZCI6MX0=", 8, 1),  # a lenient decoder drops the "@" and reads {"id":1}
+        (base64.b64encode(b"{not json").decode(), 9, 1),
+        (base64.b64encode(b"[1]").decode(), 3, 1),
+    ],
+    ids=["short", "long", "not-base64", "not-json", "not-an-object"],
+)
+def test_a_damaged_chunked_message_closes_its_stream_and_no_other(text, size, count):
+    async def body(w):
+        side = await w.link()
+        link = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        other = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        stream = link.stream
+        await side.to_relay.put(
+            {
+                "type": "server_message_chunk",
+                "segment_id": 0,
+                "segment_count": count,
+                "message_size_bytes": size,
+                "message_chunk_base64": text,
+                "client_id": stream.client_id,
+                "stream_id": stream.stream_id,
+                "seq_id": 1,
+            }
+        )
+        assert await recv(link) is None
+        while (told := await side.sent())["type"] == "ack":
+            pass
+        assert (told["type"], told["stream_id"]) == ("client_closed", stream.stream_id)
+        await other.send({"method": "initialized"})
+        assert (await side.sent())["stream_id"] == other.stream.stream_id
+
+    run(body)
+
+
 def test_a_host_that_comes_back_gets_the_messages_after_its_cursor():
     async def body(w):
         side = await w.link()

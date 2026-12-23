@@ -1,5 +1,6 @@
 //! The engine as a child process: started from a program and its arguments, stdout and stderr
-//! appended to `engine.log` in the state directory. It dies with the supervisor: on Windows it runs
+//! appended to `engine.log` in the state directory (while `[features] telemetry` is on, the size of
+//! each line instead: specs/DREAMFERENCE_OBSERVABILITY.md O4). It dies with the supervisor: on Windows it runs
 //! in the supervisor's Job Object (src/windows_job.rs); on macOS it leads a process group of its own
 //! that a guard process kills when the supervisor exits (src/macos_guard.rs).
 
@@ -7,6 +8,7 @@ use std::fs::OpenOptions;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 use crate::core::Engine;
 
@@ -24,6 +26,9 @@ pub struct ChildEngine {
     /// it leads a process group, and the group is killed.
     pub reap_tree: bool,
     output: Option<(ChildStdout, ChildStderr)>,
+    /// Writes the sizes of the program's lines to `log_path` while telemetry is on. One for all
+    /// starts: what the last one still prints and the next one's lines share a file that rotates.
+    sizes: Option<crate::sidecar_log::Shared>,
     child: Option<Child>,
     #[cfg(windows)]
     job: crate::windows_job::Job,
@@ -45,6 +50,7 @@ impl ChildEngine {
             capture: false,
             reap_tree: false,
             output: None,
+            sizes: None,
             child: None,
             #[cfg(windows)]
             job: crate::windows_job::Job::new()?,
@@ -76,8 +82,16 @@ impl ChildEngine {
         self.output.take()
     }
 
-    fn output(&self) -> io::Result<(Stdio, Stdio)> {
-        if self.capture {
+    /// The log of sizes in the place of `log_path`, when telemetry is on as the program starts.
+    fn sizes(&mut self) -> Option<crate::sidecar_log::Shared> {
+        let path = self.log_path.as_ref().filter(|_| !self.capture && crate::telemetry::on())?;
+        let (dir, stem) = (path.parent()?, path.file_stem()?.to_string_lossy());
+        let new = || Arc::new(Mutex::new(crate::sidecar_log::Log::new(dir, &stem).without_content(true)));
+        Some(self.sizes.get_or_insert_with(new).clone())
+    }
+
+    fn output(&self, piped: bool) -> io::Result<(Stdio, Stdio)> {
+        if piped {
             return Ok((Stdio::piped(), Stdio::piped()));
         }
         match &self.log_path {
@@ -92,7 +106,8 @@ impl ChildEngine {
 
 impl Engine for ChildEngine {
     fn start(&mut self) -> io::Result<u32> {
-        let (out, err) = self.output()?;
+        let sizes = self.sizes();
+        let (out, err) = self.output(self.capture || sizes.is_some())?;
         let mut command = Command::new(&self.program);
         command.args(&self.args).envs(self.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(out).stderr(err);
         #[cfg(windows)]
@@ -132,9 +147,7 @@ impl Engine for ChildEngine {
             return Err(e);
         }
         let pid = child.id();
-        if let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) {
-            self.output = Some((out, err));
-        }
+        let piped = child.stdout.take().zip(child.stderr.take());
         #[cfg(target_os = "macos")]
         match crate::macos_guard::spawn(pid) {
             Ok(guard) => self.guard = Some(guard),
@@ -143,6 +156,13 @@ impl Engine for ChildEngine {
                 let _ = child.wait();
                 return Err(io::Error::new(e.kind(), format!("cannot fork the engine's guard: {e}")));
             }
+        }
+        match (sizes, piped) {
+            (Some(log), Some((out, err))) => {
+                crate::sidecar_log::pump(out, log.clone());
+                crate::sidecar_log::pump(err, log);
+            }
+            (_, piped) => self.output = piped,
         }
         self.child = Some(child);
         Ok(pid)
