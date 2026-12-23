@@ -338,9 +338,9 @@ of disk space free for its result, so that a full disk does not lose a finished 
 room for that, the task does not start and says that the disk is full. A task's files stay until its
 container is gone and its result is stored; the timer tries again until then. A diff of up to 8 MB can
 still be too large for the task's report: the task then ends as failed, and the primary keeps the diff
-as a file for 7 days from the moment the task shows as failed. If a result cannot even be written to
-the disk, the task ends as failed too, and its checkout stays for 7 days. The task's error message
-names the file or the checkout.
+as a file for at least 7 days from the moment the task shows as failed. If a result cannot even be
+written to the disk, the task ends as failed too, and its checkout stays for 7 days. The task's error
+message names the file or the checkout.
 
 ### From a phone
 
