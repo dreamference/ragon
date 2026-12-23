@@ -63,7 +63,6 @@ export function AutomationForm(props: AutomationFormProps) {
   const [catchUp, setCatchUp] = useState<CatchUpPolicy>(editing?.sidecar.catch_up ?? "once");
   const [catchUpHours, setCatchUpHours] = useState(String(editing?.sidecar.catch_up_hours ?? 12));
   const [maxMinutes, setMaxMinutes] = useState(String(editing?.sidecar.max_minutes ?? 30));
-  const [ownerNode, setOwnerNode] = useState(editing?.owner ?? props.machine ?? "");
   const [saving, setSaving] = useState(false);
 
   const effectiveRrule = preset === "custom"
@@ -120,7 +119,7 @@ export function AutomationForm(props: AutomationFormProps) {
     if (!canSave) return;
     const parsedMaxMin = Math.max(1, Math.min(90, Number(maxMinutes) || 30));
     const parsedCatchHours = Math.max(1, Math.min(168, Number(catchUpHours) || 12));
-    const targetOwner = ownerNode.trim() || props.machine || undefined;
+    const targetOwner = editing?.owner ?? props.machine ?? undefined;
     const sidecar: Record<string, unknown> = {
       run_in: runIn,
       notify: notifyPolicy,
@@ -432,16 +431,6 @@ export function AutomationForm(props: AutomationFormProps) {
               value={maxMinutes}
               aria-label="Time limit minutes"
               onChange={(e) => setMaxMinutes(e.target.value)}
-            />
-          </label>
-          <label className="schedule-row">
-            <span>Owning machine</span>
-            <input
-              value={ownerNode}
-              placeholder={props.machine ?? "local"}
-              disabled={Boolean(editing)}
-              aria-label="Owning machine"
-              onChange={(e) => setOwnerNode(e.target.value)}
             />
           </label>
         </div>
