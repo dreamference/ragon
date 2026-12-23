@@ -50,7 +50,7 @@ cargo test --release -p ragon-signal
 ## 2. IDE extension
 | Floor | Test |
 |---|---|
-| the extension writes files itself / widens requests (74 allowed, never fs/writeFile) | "is the file ragon web compiles in: 74 allowed requests, never fs/writeFile or account/login/start" (policy.test.ts) |
+| the extension writes files itself / widens requests (75 allowed, never fs/writeFile) | "is the file ragon web compiles in: 75 allowed requests, never fs/writeFile or account/login/start" (policy.test.ts) |
 | vendor sign-in from the panel | "refuses account/login/start and a protocol frame that signs in..." (ipc.test.ts); account.test.ts vectors |
 | any connection except to the node (egress) | "the source and media files carry no URL outside the allowlist"; "bundled smol-toml sources carry no URL ... use no network API" (bundle.test.ts) |
 | plugin fetch or `!` command while air-gapped | "refuses what fetches a plugin or runs a ! command while airgapped is on" |
