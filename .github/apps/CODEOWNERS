@@ -159,6 +159,10 @@
 /ragon-rs/tests/airgapped_sandbox_network.rs     @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/automations/examples/night_cli_probe.rs @dreamference/agent
+/ragon-rs/automations-cli/src/enable.rs          @dreamference/agent
+/ragon-rs/automations-cli/tests/enable.rs        @dreamference/agent
+/ragon-rs/automations-sched/src/service.rs       @dreamference/agent
+/ragon-rs/automations-sched/tests/service.rs     @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/tests/no_codex_signin.rs                @dreamference/agent
 /scripts/qa/post_build_no_codex_signin.sh          @dreamference/agent

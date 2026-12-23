@@ -36,6 +36,10 @@ ragon automations doctor        # why nothing ran
 
 Tasks fire while `ragon web` is running. Without it, run `ragon automations serve`.
 
+On Linux, `ragon automations enable` keeps that loop running as a user service; `--dry-run` shows
+what it would write and run. It is off until `config.toml` has `automations_wave2 = true` under
+`[features]`.
+
 ## Get results on your phone
 
 Results stay in **Scheduled** unless you turn phone messages on for a task. Pair a phone with
