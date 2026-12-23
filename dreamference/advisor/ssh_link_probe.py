@@ -12,7 +12,7 @@ from dreamference.advisor.pair import REQUEST, AdvisorPair
 from dreamference.advisor.pair_refused_error import PairRefusedError
 from dreamference.advisor.ssh_exit_error import SshExitError
 from dreamference.advisor.ssh_reply import SshReply
-from dreamference.node.node_pairing import FORCED_COMMAND_REFUSAL_EXIT
+from dreamference.node.node_pairing import FORCED_COMMAND_REFUSAL_EXIT, NodePairing
 
 PROBE_BYTES: Final[int] = 64 * 1024 * 1024
 ROUNDS: Final[int] = 3
@@ -29,8 +29,12 @@ class SshLinkProbe:
         pair: AdvisorPair | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Args: pair: The trusted link builder. clock: a monotonic clock."""
-        self.pair = pair or AdvisorPair()
+        """Args: pair: The trusted link builder. clock: a monotonic clock.
+
+        The build's own link builder looks the peer up without storing the name it has now: the
+        answer to the measurement may be a refusal, which changes nothing on this box.
+        """
+        self.pair = pair or AdvisorPair(lambda record: NodePairing.resolve(record, store=False))
         self._clock = clock
 
     def _argv(self, peer: str) -> list[str]:
@@ -59,9 +63,9 @@ class SshLinkProbe:
                 does not answer the Advisor's requests.
             RuntimeError: The measurement failed.
         """
-        argv = self._argv(peer)
-        if NativeNode.here():
+        if NativeNode.here():  # before the peer is looked for: it may be away
             raise PairRefusedError(NativeNode.refusal("This box"))
+        argv = self._argv(peer)
         address = argv[-2].rsplit("@", 1)[-1]
         try:
             rtt = min(self._connect_s(address) for _ in range(ROUNDS))

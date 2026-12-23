@@ -815,6 +815,41 @@ def test_a_local_only_cleanup_stops_only_the_stage_of_that_node(
     assert calls == ([root] if target_matches else [])
 
 
+@pytest.mark.parametrize("request_line", ["unpair", "wipe"])
+def test_a_running_stage_without_its_peers_key_is_not_left_by_a_removal(
+    monkeypatch, tmp_path, request_line, capsys
+) -> None:
+    """The rule of a Windows service holds for the engine's process: unproven keeps the pairing."""
+    from dreamference.advisor.link_authorization import STATE_REL
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_remove import NodeRemove
+    from dreamference.node.node_serve import NodeServe
+
+    root = Path.home() / STATE_REL
+    root.mkdir(exist_ok=True, parents=True)
+    key = "ssh-ed25519 AAAAfixture"
+    tag = NodeServe.key_tag(key)
+    auth = NodeServe.authorized_keys()
+    auth.parent.mkdir(exist_ok=True, parents=True)
+    auth.write_text(NodePairing.authorized_line(key, f"node serve-job --key {tag}") + "\n")
+    (root / "state.json").write_text('{"installed": true, "half": 1, "peer": "stage-peer"}')
+    token = NodeServe.issue_wipe_token(tag)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(token + "\n"))
+    monkeypatch.setattr(NodeRemove, "wipe_here", lambda: True)
+    stage = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        started = ProcessAdvisorEngine._start_identity(stage.pid)
+        (root / "engine.pid").write_text(f"{stage.pid} {started}")
+        kept = request_line == "unpair"
+        assert NodeServe.serve(request_line, tag) == (1 if kept else 0)
+        assert (tag in auth.read_text()) == kept
+        assert ("ragon-admin advisor remove" in capsys.readouterr().err) == kept
+        assert (stage.poll() is None) == kept
+    finally:
+        stage.kill()
+        stage.wait()
+
+
 def test_revoking_the_link_clears_the_recorded_address(tmp_path: Path) -> None:
     from dreamference.advisor.link_authorization import LinkAuthorization
 

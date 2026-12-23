@@ -166,6 +166,12 @@ class NodeRemove:
             return cls.answer(
                 False, False, [], ["node-id"], MESSAGES["node.remove.failed"].format(name=label)
             )
+        try:
+            doubt = NodePairing.stage_doubt(record)
+        except OSError as error:
+            doubt = str(error)
+        if doubt:  # before a wipe or a revocation: neither can be taken back
+            return cls.answer(False, record.get(WIPE_CONFIRMED) is True, [], ["pairing"], doubt)
         if (
             wipe
             and record.get(WIPE_CONFIRMED) is not True

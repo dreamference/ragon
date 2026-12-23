@@ -10,6 +10,7 @@ from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import LinkAuthorization
 from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
+from dreamference.advisor.local_stage import LocalStage
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.state import PEER_RE, AdvisorState
@@ -217,9 +218,9 @@ class AdvisorService:
 
     def status(self) -> int:
         """Prints the state. 0 healthy, 1 not answering or the model not whole, 3 not set up."""
-        state = AdvisorState.read(self.env.root)
         if self.env.windows:
-            return self._windows_status(state)
+            return self._windows_status()
+        state = AdvisorState.read(self.env.root)
         if not state.installed:
             return self._not_set_up(self.env.engine.unavailable())
         healthy = self.env.engine.healthy()
@@ -317,13 +318,15 @@ class AdvisorService:
         if not PEER_RE.fullmatch(peer):
             raise ValueError("Invalid Advisor peer name.")
         if manager.exists():
-            if manager.configuration() != (half, peer, self.store.dir.resolve()):
+            found = manager.configuration()
+            if (found.half, found.peer, found.model) != (half, peer, self.store.dir.resolve()):
                 raise ValueError(
                     "Remove the current Advisor stage before changing its half, peer, or model directory."
                 )
             return None
         if executable is None:
             raise ValueError("Supply the provisioned Advisor stage host with --service-executable.")
+        manager.check_program(executable)
         return executable
 
     def _start_windows_setup(
@@ -334,14 +337,14 @@ class AdvisorService:
         try:
             # Fetching can take a while. Check the registration again before changing it.
             install = self._windows_setup_executable(half, peer, executable)
+            state.program = str(install or manager.configuration().program)
             self._record_windows_peer(state, peer)
             if install is not None:
                 manager.install(install, self.store.dir, half, peer)
             manager.grant_model_access(self.store.dir.resolve())
-            program = manager.program()
-            state.build = InstalledStage(self.env.root, str(program)).build()
+            state.build = InstalledStage(self.env.root, state.program).build()
             if not state.build:
-                raise OSError(f"The Advisor stage program {program} is missing.")
+                raise OSError(f"The Advisor stage program {state.program} is missing.")
             state.installed = True
             state.write(self.env.root)
         except (RuntimeError, OSError, ValueError) as error:
@@ -355,7 +358,6 @@ class AdvisorService:
         peer_key = self.env.keys.peer_public(state.peer_node or peer)
         self.env.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         SetupSnapshot.write_private(self.env.root / PEERS_NAME, f"{peer_key}\n".encode())
-        state.service = True
         state.write(self.env.root)
 
     def windows_control(self, operation: str) -> int:
@@ -364,11 +366,13 @@ class AdvisorService:
         if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
             self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
             return 1
-        state = AdvisorState.read(self.env.root)
         actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
         try:
-            if not manager.exists() or (operation != _STOP and not state.installed):
+            stage = LocalStage(self.env.root, manager)
+            if not stage.registered or (operation != _STOP and not stage.state.installed):
                 self.say(f"Set up the Windows Advisor stage first. {WITHOUT_ADVICE}")
+                return 1
+            if self._another_setup(stage):
                 return 1
             actions[operation]()
         except OSError as error:
@@ -377,17 +381,33 @@ class AdvisorService:
         self.say(f"Windows Advisor stage: {operation} complete.")
         return 0
 
-    def _windows_status(self, state: AdvisorState) -> int:
+    def _another_setup(self, stage: LocalStage) -> bool:
+        """Says so when the registered service is not the stage that this profile recorded."""
+        if not (stage.elsewhere() or stage.contradicts()):
+            return False
+        self.say(
+            f"The registered Windows Advisor stage ({stage.registered}) is not the one that was set "
+            f"up from this profile. To replace it, run {REMOVE_HINT} and then the setup again. "
+            f"{WITHOUT_ADVICE}"
+        )
+        return True
+
+    def _windows_status(self) -> int:
         manager = self.env.windows_service
         assert manager is not None
         try:
-            if not manager.exists():
+            stage = LocalStage(self.env.root, manager)
+            if not stage.registered:
                 return self._not_set_up()
+            if self._another_setup(stage):
+                return 1
             running = manager.healthy()
-            whole = InstalledStage(self.env.root, str(manager.program())).record() is not None
+            program = str(stage.registered.program)
+            whole = InstalledStage(self.env.root, program).record() is not None
         except OSError as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
+        state = stage.state
         if state.installed:
             self.say(f"Advisor (Preview): stage {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"Windows service: {'running' if running else 'unavailable'}.")

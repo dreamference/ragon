@@ -27,8 +27,7 @@ class AdvisorState:
     `files` (name to bytes), `build`, `manifest` and `split` are what setup verified: the model files,
     the engine program's SHA-256, the pinned manifest's digest and the layers of each half.
 
-    `service` is true when the Windows service manager runs the stage, not this program's engine: an
-    unpairing stops it there.
+    `program` is the stage program that a Windows setup registers with the service manager.
     """
 
     installed: bool = False
@@ -43,11 +42,11 @@ class AdvisorState:
     build: str = ""
     manifest: str = ""
     split: str = ""
-    service: bool = False
+    program: str = ""
 
     def forget_setup(self) -> None:
         """Clears what a setup recorded about the half that ran here."""
-        self.installed, self.half, self.service = False, None, False
+        self.installed, self.half, self.program = False, None, ""
         self.url = self.ca_file = ""
         self.files, self.build, self.manifest, self.split = {}, "", "", ""
 
@@ -85,14 +84,17 @@ class AdvisorState:
         files = known.get("files", {})
         target = known.get("previous_target")
         return (
-            all(isinstance(known.get(name, False), bool) for name in ("installed", "service"))
+            isinstance(known.get("installed", False), bool)
             and (half is None or (isinstance(half, int) and not isinstance(half, bool)))
             and isinstance(known.get("peer", ""), str)
             and isinstance(known.get("link", ""), str)
             and isinstance(known.get("peer_node", ""), str)
             and isinstance(known.get("url", ""), str)
             and isinstance(known.get("ca_file", ""), str)
-            and all(isinstance(known.get(name, ""), str) for name in ("build", "manifest", "split"))
+            and all(
+                isinstance(known.get(name, ""), str)
+                for name in ("build", "manifest", "split", "program")
+            )
             and isinstance(files, dict)
             and all(type(size) is int for size in files.values())
             and (target is None or isinstance(target, str))

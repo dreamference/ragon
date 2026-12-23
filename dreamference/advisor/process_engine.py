@@ -306,6 +306,16 @@ class ProcessAdvisorEngine:
         except FileNotFoundError:
             return b""
 
+    def running(self) -> int | None:
+        """The process group of a stage that setup started here and that still runs, or None."""
+        saved = self._saved()
+        if saved is None:
+            return None
+        leader, started = saved
+        now = self._identity(leader)
+        alive = now == started or (now is None and self._left_behind(leader))
+        return leader if alive else None
+
     def unload(self) -> None:
         """Stops the engine and any answer it is computing, waits until both are gone, forgets it.
 
@@ -313,12 +323,9 @@ class ProcessAdvisorEngine:
             RuntimeError: A process survived SIGKILL, so the model still holds memory.
         """
         self._drop_held()
-        saved = self._saved()
-        if saved:
-            leader, started = saved
-            now = self._identity(leader)
-            if now == started or (now is None and self._left_behind(leader)):
-                self._stop(leader)
+        leader = self.running()
+        if leader is not None:
+            self._stop(leader)
         (self.root / PID_NAME).unlink(missing_ok=True)
 
     def _stop(self, leader: int) -> None:

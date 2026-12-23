@@ -61,6 +61,7 @@ LOCAL_ONLY_GUIDANCE: Final[str] = (
     "secondary was decommissioned or reinstalled without the key."
 )
 MIN_KEY_FIELDS: Final[int] = 2
+MAX_REASON: Final[int] = 300  # characters of a node's own reason in a warning
 MIN_PARTIAL_ID_LENGTH: Final[int] = 4
 MIN_ANSWER_LINES: Final[int] = 2
 NEWLINE: Final[str] = "\n"
@@ -370,7 +371,7 @@ class NodePairing:
     _resolved: ClassVar[dict[str, Any]] = {}
 
     @classmethod
-    def resolve(cls, record: dict[str, Any]) -> str | None:
+    def resolve(cls, record: dict[str, Any], *, store: bool = True) -> str | None:
         """The address a paired node answers at now.
 
         The pairing is with the node's id, and DHCP moves addresses (spec §6.1, tier 4): a browse
@@ -386,12 +387,15 @@ class NodePairing:
         Args:
             record: The paired node's record. One with `address_fixed` set (an address given by
                 hand, such as a QSFP link's) is used as it is.
+            store: Keep the name the node has now in its record, and drop an address that an older
+                version stored there. False leaves the record and its file as they are.
 
         Returns:
             Optional[str]: The address to connect to, or None when the node is not on the network.
         """
         node_id = record["node"]
-        cls._drop_stored_address(record)
+        if store:
+            cls._drop_stored_address(record)
         settled = cls._overlay_address(record) or cls._reused(node_id)
         if record.get("address_fixed") or settled is not None:
             return record["address"] if record.get("address_fixed") else settled
@@ -403,7 +407,8 @@ class NodePairing:
             node = cls._advertised(node_id)
             if node is not None:
                 address = node["address"]
-                cls._refresh_name(record, node.get("name"))
+                if store:
+                    cls._refresh_name(record, node.get("name"))
             if address is not None or time.monotonic() >= deadline:
                 break
             if attempts == 1:
@@ -1595,6 +1600,51 @@ class NodePairing:
         """
         return LOCAL_ONLY_GUIDANCE.format(name=shlex.quote(name))
 
+    @staticmethod
+    def _node_reason(stderr: str | None) -> str:
+        """The last line a node, or ssh, gave for a refusal, fit for a terminal; "" without one."""
+        lines = (stderr or "").strip().splitlines()
+        said = "".join(char for char in lines[-1] if char.isprintable()) if lines else ""
+        return f"It said: {said[:MAX_REASON]} " if said else ""
+
+    @classmethod
+    def stage_doubt(cls, record: dict[str, Any]) -> str:
+        """Why a pairing cannot end now: nothing tells whose advisor stage runs here; "" if it can.
+
+        Asked before anything is revoked or the node is told, so that a refusal leaves both sides
+        paired.
+
+        Raises:
+            OSError: The service manager did not answer.
+        """
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+        from dreamference.advisor.stage_unproven_error import StageUnprovenError
+
+        try:
+            LinkAuthorization.owns_stage(
+                Path.home() / STATE_REL, record["node"], [record, *cls.paired()]
+            )
+        except StageUnprovenError as error:
+            return f"⚠️  {error}"
+        return ""
+
+    @classmethod
+    def end_stage(cls, record: dict[str, Any]) -> None:
+        """Stops the advisor stage that was set up with a node whose pairing ends.
+
+        The caller holds the advisor lock (`LinkAuthorization.lock`), and takes it before a
+        `node_lock`, as an advisor setup does.
+
+        Raises:
+            OSError: The stage does not stop, or nothing tells whose it is (`StageUnprovenError`).
+        """
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+
+        root = Path.home() / STATE_REL
+        own = LinkAuthorization.owns_stage(root, record["node"], [record, *cls.paired()])
+        if own and (left := LinkAuthorization.revoke(root)):
+            sys.stderr.write(f"⚠️  {left}\n")
+
     @classmethod
     def forget(cls, record: dict[str, Any], ask_node: bool = True) -> str:
         """Drops a pairing after the node confirms that it removed the restricted key.
@@ -1605,22 +1655,27 @@ class NodePairing:
                 wipe or when the operator explicitly requests local-only cleanup.
 
         Returns:
-            str: A warning if revocation is unconfirmed and the record was retained.
+            str: A warning if the record was retained: revocation is unconfirmed, or an advisor
+                stage runs here and nothing tells whether it was set up with this node.
 
         Raises:
             OSError: Local cleanup could not finish; the record remains available for retry.
         """
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-        from dreamference.advisor.state import AdvisorState
+        from dreamference.advisor.stage_unproven_error import StageUnprovenError
         from dreamference.node.node_certificate import NodeCertificate
 
         node_id = record["node"]
+        if doubt := cls.stage_doubt(record):
+            return doubt
         if ask_node and record.get(UNPAIR_CONFIRMED) is not True:
             # Before `unpair`: afterwards the node takes no request from here.
             withdrawn = NodeCertificate.withdraw(record)
-            if cls.run(record, "unpair").returncode != 0:
+            answer = cls.run(record, "unpair")
+            if answer.returncode != 0:
                 return (
                     f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
+                    f"{cls._node_reason(answer.stderr)}"
                     "The pairing was kept. Retry when the node is reachable, after checking authorized_keys."
                     f"{cls.local_only_guidance(record['name'])}"
                 )
@@ -1631,12 +1686,12 @@ class NodePairing:
                 )
             # Once revoked, the key cannot authenticate another cleanup request.
             cls._save({**record, UNPAIR_CONFIRMED: True})
-        root = Path.home() / STATE_REL
-        with LinkAuthorization.lock(root):  # an advisor setup trusts the record under this lock
-            state = AdvisorState.read(root)
-            aliases = (node_id,) if state.peer_node else (record["name"], node_id)
-            if (state.peer_node or state.peer) in aliases:
-                LinkAuthorization.revoke(root)
+        # An advisor setup trusts the record under this lock.
+        with LinkAuthorization.lock(Path.home() / STATE_REL):
+            try:
+                cls.end_stage(record)
+            except StageUnprovenError as error:
+                return f"⚠️  {error}"
             (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
             known_hosts = cls.known_hosts()
             if known_hosts.exists():

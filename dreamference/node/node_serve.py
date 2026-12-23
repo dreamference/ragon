@@ -332,7 +332,7 @@ class NodeServe:
             _say("not wiped: this key holds no valid wipe token")
             return 1
         try:
-            cls.unauthorize(key_tag)
+            cls.unauthorize(key_tag, wipe=True)
         except StageStopError as error:
             _say(f"not wiped: {str(error).rstrip('.')}; retry wipe")
             return 1
@@ -398,32 +398,42 @@ class NodeServe:
         return True
 
     @classmethod
-    def unauthorize(cls, tag: str) -> bool:
+    def check_stage(cls, tag: str) -> None:
+        """Checks that it is known whether an advisor stage here was set up with a paired key.
+
+        Raises:
+            StageStopError: It is not (`StageUnprovenError`), or the service manager did not answer.
+        """
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+
+        LinkAuthorization.owns_key_stage(Path.home() / STATE_REL, tag, cls.key_tag)
+
+    @classmethod
+    def unauthorize(cls, tag: str, *, wipe: bool = False) -> bool:
         """Removes one paired key's line, once the advisor stage set up with that key has stopped.
 
         Args:
-            tag: The key's tag, as `authorize` wrote it.
+            tag: The key's tag, as `authorize` wrote it. A probe key pairs nothing yet, so no stage
+                is set up with it.
+            wipe: This node's data goes next, so its stage stops whichever key it was set up with.
 
         Returns:
             bool: True if a line was removed.
 
         Raises:
-            OSError: The stage does not stop, or the file cannot be written. The key stays, so that
-                the same request can be sent again.
+            OSError: The stage does not stop, nothing tells whether it belongs to this key, or the
+                file cannot be written. The key stays, so that the same request can be sent again.
         """
         if not re.fullmatch(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""):
             return False
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-        from dreamference.advisor.process_engine import PEERS_NAME
 
         root = Path.home() / STATE_REL
         with LinkAuthorization.lock(root):
-            try:
-                fields = (root / PEERS_NAME).read_text(encoding="utf-8").split()
-            except FileNotFoundError:
-                fields = []
-            if len(fields) >= MIN_KEY_FIELDS and cls.key_tag(" ".join(fields[:2])) == tag:
-                LinkAuthorization.revoke(root)
+            if not tag.startswith(PAIRING_PROBE_PREFIX):
+                own = LinkAuthorization.owns_key_stage(root, tag, cls.key_tag, wipe=wipe)
+                if own and (left := LinkAuthorization.revoke(root)):
+                    _say(left, stream=sys.stderr)
             return cls._drop_authorized_key(tag)
 
     @classmethod
@@ -448,12 +458,28 @@ class NodeServe:
 
     @classmethod
     def revoke_push(cls, tag: str) -> bool:
+        """Carries out `node authorize --revoke-push`; says why the key stays when its stage does."""
+        from dreamference.advisor.stage_stop_error import StageStopError
+
+        try:
+            return cls.drop_push(tag)
+        except StageStopError as error:
+            _say(str(error), stream=sys.stderr)
+            return False
+
+    @classmethod
+    def drop_push(cls, tag: str) -> bool:
         """Removes the provisional push key and its wipe token, including on retry.
 
         The key goes last: over it a removal that was cut off is asked for again.
+
+        Raises:
+            OSError: As `unauthorize`; the key stays. While nothing tells whose stage is here
+                (`StageUnprovenError`), the wipe token stays too.
         """
         if not re.fullmatch(r"[0-9a-f]{16}", tag):
             return False
+        cls.check_stage(tag)
         path = cls.wipe_tokens()
         if path.is_file():
             lines = path.read_text().splitlines(keepends=True)
@@ -538,9 +564,13 @@ class NodeServe:
             return cls.removal(operation, key_tag or "")
         if operation == UNPAIR_OPERATION and not arguments:
             from dreamference.advisor.stage_stop_error import StageStopError
+            from dreamference.advisor.stage_unproven_error import StageUnprovenError
 
             try:
                 removed = cls.unauthorize(key_tag or "")
+            except StageUnprovenError as error:
+                _say(str(error), stream=sys.stderr)
+                removed = False
             except StageStopError as error:
                 _say(
                     f"{str(error).rstrip('.')}. The key was kept; retry unpair.", stream=sys.stderr

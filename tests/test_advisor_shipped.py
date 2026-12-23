@@ -3,6 +3,7 @@
 import json
 import socket
 import sys
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -150,21 +151,43 @@ ASKED = f"node serve-job --key {'0' * 16}"
 NATIVE_LINE = rf'command="C:\Ragon\bin\ragon.exe {ASKED}",restrict {PEER_KEY} ragon-node'
 
 
-@pytest.mark.parametrize("native", ["peer", "This box"])
+def _contents(folder: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def _advertises(monkeypatch, found: dict[str, str] | None) -> None:
+    from dreamference.node.node_pairing import NodePairing
+
+    monkeypatch.setattr(NodePairing, "_advertised", classmethod(lambda cls, node: found))
+    NodePairing.forget_resolved()
+
+
+# The peer's record: with an address given by hand, without one, and with one an older Ragon stored.
+RECORDS = {
+    "fixed": {"address": "localhost", "address_fixed": True},
+    "found": {},
+    "remembered": {"address": "192.0.2.7"},
+}
+
+
+@pytest.mark.parametrize("case", product(("peer", "This box"), ("peer", "new-name"), RECORDS))
 def test_the_shipped_setup_refuses_a_native_windows_node_before_it_writes_anything(
-    shipped, paired: Path, tmp_path: Path, monkeypatch, capsys, native: str
+    shipped, paired: Path, tmp_path: Path, monkeypatch, capsys, case: tuple[str, str, str]
 ) -> None:
     """Either box may be the native node, whose program does not answer the Advisor's requests."""
     from dreamference.advisor import ssh_link_probe
     from dreamference.node.node_serve import NodeServe
 
+    native, name, kept = case
     _program(tmp_path / "bin", "ragon-glm53-pair", FAKE_STAGE)
+    _pair("peer", "a" * 32, pinned=False, **RECORDS[kept])
+    _advertises(monkeypatch, {"address": "localhost", "name": name})
     if native == "peer":
         _program(tmp_path / "bin", "far-end", NATIVE_SSH)
     else:
         (tmp_path / "bin" / "far-end").unlink()  # the other box is not even asked
         NodeServe.authorized_keys().write_text(NATIVE_LINE + "\n")
-    before = sorted(tmp_path.rglob("*"))
+    before = _contents(tmp_path)
     with socket.create_server(("localhost", 0)) as ssh:
         monkeypatch.setattr(ssh_link_probe, "SSH_PORT", ssh.getsockname()[1])
         for half in ("0", "1"):
@@ -172,7 +195,28 @@ def test_the_shipped_setup_refuses_a_native_windows_node_before_it_writes_anythi
             out = capsys.readouterr().out
             assert out.startswith(f"❌ {native} cannot be half of an Advisor pair"), out
             assert "native Windows node" in out and out.count("\n") == 1, out
-    assert sorted(tmp_path.rglob("*")) == before
+    assert _contents(tmp_path) == before
+
+
+def test_a_native_node_refuses_setup_without_looking_for_the_other_box(
+    shipped, paired: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The other box may be away: the refusal comes first, not "offline" after a minute."""
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_serve import NodeServe
+
+    _program(tmp_path / "bin", "ragon-glm53-pair", FAKE_STAGE)
+    _pair("peer", "a" * 32, pinned=False)
+    NodeServe.authorized_keys().write_text(NATIVE_LINE + "\n")
+    looked: list[str] = []
+    monkeypatch.setattr(
+        NodePairing, "_advertised", classmethod(lambda cls, node: looked.append(node))
+    )
+    monkeypatch.setattr(NodePairing, "resolve_wait_s", 0)  # so that a look fails and not waits
+    before = _contents(tmp_path)
+    assert shipped("setup", "--half", "1", "--peer", "peer") == 1
+    assert capsys.readouterr().out.startswith("❌ This box cannot be half of an Advisor pair")
+    assert looked == [] and _contents(tmp_path) == before
 
 
 def test_this_box_runs_the_native_node_when_its_paired_keys_reach_that_program() -> None:
@@ -237,11 +281,15 @@ def test_the_shipped_setup_runs_a_real_engine_and_remove_stops_it(
         socket.create_connection(("127.0.0.1", process_engine.DEFAULT_PORT), timeout=2)
 
 
+@pytest.mark.parametrize("name", ["peer", "new-name"])
 def test_the_shipped_half_1_is_healthy_only_when_half_0_says_so(
-    shipped, paired: Path, tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
+    shipped, paired: Path, tmp_path: Path, monkeypatch, capsys, name: str
 ) -> None:
+    """Also when the peer was renamed since the pairing, and setup names it as it was paired."""
     from dreamference.advisor import process_engine, ssh_link_probe
 
+    _pair("peer", "a" * 32, pinned=False)
+    _advertises(monkeypatch, {"address": "localhost", "name": name})
     _program(tmp_path / "bin", "ragon-glm53-pair", LISTENING_STAGE)
     (tmp_path / "bin" / "peer").write_text("ssh-ed25519 AAAApeer")
     monkeypatch.setattr(process_engine, "LINK_PORT", _free_port())

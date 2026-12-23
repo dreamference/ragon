@@ -1,9 +1,11 @@
 """`ragon-admin advisor {setup,status,remove,text-only}` against a stub engine and injected seams."""
 
 import hashlib
+import io
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -22,9 +24,13 @@ from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
+from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_leave import NodeLeave
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_remove import NodeRemove
 from dreamference.node.node_serve import NodeServe
+from dreamference.node.removed_nodes import MAX_REASON, RemovedNodes
 
 TEXT = "multi-user.target"
 DESKTOP = "graphical.target"
@@ -1217,3 +1223,315 @@ def test_windows_setup_that_stops_halfway_is_still_found_by_an_unpairing(
     NodePairing._save(record)
     assert NodePairing.forget(record, ask_node=False) == ""
     assert windows_scm.image is None
+
+
+# ---- whose stage is registered or runs here (tracker #603) ------------------------------------
+
+OLD_FIELDS = ("installed", "half", "peer", "link", "previous_target")
+PEER_TAG = NodeServe.key_tag("ssh-ed25519 AAAApeer")
+
+
+def _let_in(*keys: str) -> Path:
+    """Lets the paired `keys` in on this box; returns its authorized_keys."""
+    auth = NodeServe.authorized_keys()
+    auth.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        NodePairing.authorized_line(key, f"node serve-job --key {NodeServe.key_tag(key)}")
+        for key in keys
+    ]
+    auth.write_text("\n".join(lines) + "\n")
+    return auth
+
+
+def _as_the_last_release_wrote_it(root: Path) -> None:
+    """Its record had five fields, and it kept no key of the peer."""
+    path = root / "state.json"
+    data = json.loads(path.read_text())
+    path.write_text(json.dumps({name: data[name] for name in OLD_FIELDS}))
+    (root / "link.peers").unlink()
+
+
+@pytest.fixture
+def other_profile(env, windows_pair, windows_setup, tmp_path):
+    """The service was removed from another profile and set up from there with another node."""
+    env.root = tmp_path / "Other Profile"
+    env.peer_id = lambda peer: "b" * 32
+    assert run(env, "remove") == 0
+    setup = ("setup", "--half", "1", "--peer", "second-peer", *windows_setup[-2:])
+    assert run(env, *setup) == 0 and run(env, "status") == 0
+    env.root = Path.home() / STATE_REL
+    return env.windows_service.configuration()
+
+
+@pytest.mark.parametrize("command", ["status", "start", "stop", "restart"])
+def test_another_profiles_windows_stage_is_neither_reported_nor_controlled(
+    env, windows_scm, other_profile, command, capsys
+):
+    windows_scm.commands.clear()
+    capsys.readouterr()
+    assert run(env, command) == 1
+    out = capsys.readouterr().out
+    assert "(half 1, peer second-peer) is not the one that was set up from this profile" in out
+    assert "peer stage-peer" not in out and out.count("\n") == 1
+    assert windows_scm.running and env.windows_service.configuration() == other_profile
+    assert not any("-Service -InputObject" in argv[-1] for argv in windows_scm.commands)
+
+
+@pytest.mark.parametrize("request_line", ["outgoing", "unpair", "wipe"])
+def test_a_removal_leaves_another_profiles_windows_stage(
+    env, windows_scm, other_profile, request_line, monkeypatch, capsys
+):
+    auth = _let_in("ssh-ed25519 AAAApeer")
+    if request_line == "outgoing":
+        monkeypatch.setattr(
+            NodePairing, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, "", "")
+        )
+        assert NodePairing.remove("stage-peer")
+        assert not NodePairing.record_path("a" * 32).exists()
+    else:
+        token = NodeServe.issue_wipe_token(PEER_TAG)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(token + "\n"))
+        monkeypatch.setattr(NodeRemove, "wipe_here", lambda: True)
+        assert NodeServe.serve(request_line, PEER_TAG) == 0
+        assert PEER_TAG not in auth.read_text()
+    assert "is another profile's and was left as it is" in capsys.readouterr().err
+    assert windows_scm.running and env.windows_service.configuration() == other_profile
+    assert AdvisorState.read(env.root) == AdvisorState()
+
+
+@pytest.mark.parametrize("field", ["half", "peer", "program"])
+def test_a_registration_that_differs_from_the_record_is_not_this_setup(
+    env, windows_scm, windows_pair, field, capsys
+):
+    state = AdvisorState.read(env.root)
+    assert state.program == str(env.windows_service.configuration().program)
+    setattr(state, field, {"half": 1, "peer": "second-peer", "program": "/other.exe"}[field])
+    state.write(env.root)
+    auth = _let_in("ssh-ed25519 AAAApeer")
+    assert run(env, "status") == 1
+    assert run(env, "stop") == 1
+    assert "is not the one that was set up from this profile" in capsys.readouterr().out
+    assert not NodePairing.remove("stage-peer")
+    assert NodeServe.serve("unpair", PEER_TAG) == 1
+    captured = capsys.readouterr()
+    assert all("ragon-admin advisor remove" in text for text in (captured.out, captured.err))
+    assert windows_scm.running and PEER_TAG in auth.read_text()
+    assert NodePairing.record_path("a" * 32).exists()
+
+
+def test_an_older_windows_setup_ends_with_its_pairing(env, windows_scm, windows_pair, monkeypatch):
+    """The registered command names this profile's folder and exactly one paired node."""
+    _as_the_last_release_wrote_it(env.root)
+    NodePairing._save({"name": "bystander", "node": "b" * 32})
+    monkeypatch.setattr(
+        NodePairing, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, "", "")
+    )
+    assert NodePairing.remove("bystander")
+    assert windows_scm.running
+    assert NodePairing.remove("stage-peer")
+    assert windows_scm.image is None and not windows_scm.running
+    assert not NodePairing.record_path("a" * 32).exists()
+
+
+def test_a_windows_stage_without_a_record_ends_with_its_pairing(env, windows_scm, windows_pair):
+    (env.root / "state.json").unlink()
+    assert NodePairing.forget(windows_pair, ask_node=False) == ""
+    assert windows_scm.image is None and not windows_scm.running
+
+
+@pytest.mark.parametrize("names", [("renamed since",), ("stage-peer", "stage-peer")])
+def test_an_older_setup_whose_peer_is_not_one_paired_node_keeps_the_pairing(
+    env, windows_scm, windows_pair, names, monkeypatch, capsys
+):
+    """The name is all that the older record has: it must be the name of exactly one node."""
+    _as_the_last_release_wrote_it(env.root)
+    for name, node in zip(names, ("a" * 32, "b" * 32), strict=False):
+        NodePairing._save({"name": name, "node": node})
+    asked = []
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        lambda *a, **k: asked.append(a) or subprocess.CompletedProcess([], 0, "", ""),
+    )
+    assert not NodePairing.remove(names[0])
+    out = capsys.readouterr().out
+    assert "ragon-admin advisor remove" in out and out.count("\n") == 1
+    assert windows_scm.running and NodePairing.record_path("a" * 32).exists()
+    assert asked == []  # so the other node keeps the pairing too
+    assert run(env, "remove") == 0  # what the sentence says
+    assert NodePairing.remove(names[0]) and len(asked) == 1
+
+
+def test_an_incoming_unpair_of_an_older_setup_tells_how_to_finish(
+    env, windows_scm, windows_pair, monkeypatch, capsys
+):
+    """No key of the peer was kept, so nothing ties the asking key to the stage's peer."""
+    _as_the_last_release_wrote_it(env.root)
+    auth = _let_in("ssh-ed25519 AAAApeer")
+    assert NodeServe.unauthorize(f"probe-{PEER_TAG}") is False  # a pairing in progress goes on
+    NodeServe.issue_wipe_token(PEER_TAG)
+    before = _contents(Path.home())
+    assert not NodeServe.revoke_push(PEER_TAG)
+    assert _contents(Path.home()) == before
+    capsys.readouterr()
+    assert NodeServe.serve("unpair", PEER_TAG) == 1
+    said = capsys.readouterr().err
+    assert "run `ragon-admin advisor remove` on this node, then unpair again" in said
+    assert "retry" not in said and said.count("\n") == 1
+    assert windows_scm.running and PEER_TAG in auth.read_text()
+    # The person sits at the other box: its unpair shows them the sentence.
+    monkeypatch.setattr(
+        NodePairing, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, "", said)
+    )
+    far = {"name": "stage box", "node": "c" * 32}
+    NodePairing._save(far)
+    capsys.readouterr()
+    (env.root / "state.json").rename(env.root / "kept")
+    image, windows_scm.image = windows_scm.image, None  # the other box has no stage of its own
+    assert not NodePairing.remove("stage box")
+    assert said.strip() in capsys.readouterr().out
+    windows_scm.image = image
+    (env.root / "kept").rename(env.root / "state.json")
+    assert run(env, "remove") == 0
+    assert NodeServe.serve("unpair", PEER_TAG) == 0
+    assert PEER_TAG not in auth.read_text()
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_a_wipe_stops_this_profiles_stage_whichever_node_asks(
+    env, windows_scm, windows_pair, older, monkeypatch
+):
+    """The wipe deletes the record and the model, so nothing could find the stage afterwards."""
+    if older:
+        _as_the_last_release_wrote_it(env.root)
+    key = "ssh-ed25519 AAAAother"
+    _let_in("ssh-ed25519 AAAApeer", key)
+    token = NodeServe.issue_wipe_token(NodeServe.key_tag(key))
+    running = []
+    monkeypatch.setattr(sys, "stdin", io.StringIO(token + "\n"))
+    monkeypatch.setattr(
+        NodeRemove, "wipe_here", lambda: running.append(windows_scm.running) or True
+    )
+    assert NodeServe.serve("wipe", NodeServe.key_tag(key)) == 0
+    assert running == [False] and windows_scm.image is None
+
+
+@pytest.fixture
+def cluster(env, windows_pair, monkeypatch):
+    """This box is the primary of a cluster; returns what a removal revoked or told the node."""
+    done = []
+    monkeypatch.setattr(NodeCertificate, "is_primary", lambda: True)
+    monkeypatch.setattr(NodeCertificate, "revoke", lambda node: done.append("certificate"))
+    monkeypatch.setattr(NodeRemove, "_revoke", lambda node, store: (done.append("keys") or [], []))
+    monkeypatch.setattr(NodeRemove, "_spread", lambda removal: [])
+    monkeypatch.setattr(NodeRemove, "_confirm_wipe", lambda *a: done.append("wipe"))
+    monkeypatch.setattr(RemovedNodes, "tell", lambda removal: done.append("told") or (True, ""))
+    return done
+
+
+def test_a_primary_stops_the_stage_of_the_node_it_removes(env, windows_scm, cluster):
+    """The node leaves the cluster on a path of its own, which does not go through `forget`."""
+    NodePairing._save({"name": "bystander", "node": "b" * 32})
+    assert NodeRemove.remove("bystander", None)["removed"]
+    assert windows_scm.running and AdvisorState.read(env.root).peer == "stage-peer"
+    assert NodeRemove.remove("stage-peer", None)["removed"]
+    assert windows_scm.image is None and not windows_scm.running
+    assert AdvisorState.read(env.root) == AdvisorState()
+    assert not NodePairing.record_path("a" * 32).exists()
+
+
+def test_a_primary_leaves_another_profiles_stage(env, windows_scm, cluster, other_profile, capsys):
+    assert NodeRemove.remove("stage-peer", None)["removed"]
+    assert "is another profile's and was left as it is" in capsys.readouterr().err
+    assert windows_scm.running and env.windows_service.configuration() == other_profile
+
+
+@pytest.mark.parametrize("wipe", [False, True])
+def test_a_primary_revokes_nothing_while_it_is_not_known_whose_stage_runs(
+    env, windows_scm, cluster, wipe
+):
+    _as_the_last_release_wrote_it(env.root)
+    NodePairing._save({"name": "renamed since", "node": "a" * 32})
+    result = NodeRemove.remove("renamed since", None, wipe=wipe)
+    assert not result["removed"] and "ragon-admin advisor remove" in result["message"]
+    assert cluster == [] and RemovedNodes.all() == []
+    assert windows_scm.running and NodePairing.record_path("a" * 32).exists()
+    assert run(env, "remove") == 0
+    assert NodeRemove.remove("renamed since", None, wipe=wipe)["removed"]
+
+
+def test_a_primary_whose_stage_does_not_stop_keeps_the_pairing_for_a_retry(
+    env, windows_scm, cluster, monkeypatch
+):
+    def refuse(*arguments):
+        raise RuntimeError("busy")
+
+    with monkeypatch.context() as stuck:
+        stuck.setattr(WindowsServiceManager, "uninstall", refuse)
+        result = NodeRemove.remove("stage-peer", None)
+    assert not result["removed"] and "retry removal" in result["message"]
+    assert "told" not in cluster and NodePairing.record_path("a" * 32).exists()
+    assert NodeRemove.remove("stage-peer", None)["removed"]
+    assert not windows_scm.running and cluster[-1] == "told"
+
+
+def _leave(monkeypatch) -> int:
+    """This node's primary, whose request is signed, removes it from the cluster."""
+    monkeypatch.setattr(NodeLeave, "_check", lambda sent, pin: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("{}\n"))
+    return NodeServe.serve("cluster-leave", PEER_TAG)
+
+
+def test_a_node_that_leaves_its_cluster_stops_its_own_stage(
+    env, windows_scm, windows_pair, monkeypatch, capsys
+):
+    auth = _let_in("ssh-ed25519 AAAApeer")
+
+    def refuse(*arguments):
+        raise RuntimeError("busy")
+
+    with monkeypatch.context() as stuck:
+        stuck.setattr(WindowsServiceManager, "uninstall", refuse)
+        assert _leave(stuck) == 1
+    assert "Could not stop the advisor stage: busy" in capsys.readouterr().err
+    assert windows_scm.running and PEER_TAG in auth.read_text()
+    assert _leave(monkeypatch) == 0
+    assert windows_scm.image is None and PEER_TAG not in auth.read_text()
+
+
+def test_a_node_that_cannot_tell_whose_stage_runs_stays_in_its_cluster(
+    env, windows_scm, windows_pair, monkeypatch, capsys
+):
+    _as_the_last_release_wrote_it(env.root)
+    auth = _let_in("ssh-ed25519 AAAApeer")
+    secret = NodeLeave.files("")[0]
+    secret.parent.mkdir(parents=True, exist_ok=True)
+    secret.write_text("a key")
+    with NodeAdminRuntime.pin_lock() as pin:
+        pin.write_text("-----BEGIN PUBLIC KEY-----\n")
+    before = auth.read_bytes()
+    capsys.readouterr()
+    assert _leave(monkeypatch) == 1
+    said = capsys.readouterr().err
+    assert "run `ragon-admin advisor remove` on it" in said and len(said) < MAX_REASON
+    assert secret.exists() and pin.exists() and auth.read_bytes() == before
+    assert windows_scm.running
+
+
+@pytest.mark.parametrize("program", ["missing.exe", "stage.txt"])
+def test_windows_setup_refuses_a_bad_program_before_it_writes_or_fetches(
+    env, windows_scm, windows_setup, tmp_path, program, capsys
+):
+    assert run(env, *windows_setup) == 0
+    windows_scm.image, windows_scm.running = None, False  # deleted outside Ragon
+    (tmp_path / "stage.txt").write_text("not a program")
+    env.source.served.clear()
+    before = _contents(tmp_path)
+    setup = ("setup", "--half", "1", "--peer", "second-peer", "--service-executable")
+    assert run(env, *setup, str(tmp_path / program)) == 1
+    assert "service executable" in capsys.readouterr().out
+    assert _contents(tmp_path) == before and env.source.served == []
+
+
+def _contents(folder: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}

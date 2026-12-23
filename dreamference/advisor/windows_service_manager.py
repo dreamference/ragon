@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.registered_stage import RegisteredStage
+
 SERVICE_NAME: Final = "RagonAdvisor"
 SERVICE_ACCOUNT: Final = rf"NT SERVICE\{SERVICE_NAME}"
 _RUNNING: Final = "Running"
@@ -26,23 +28,30 @@ _STAGE_IMAGE: Final = re.compile(
 class WindowsServiceManager:
     """Register a service-aware stage executable and control its local lifecycle."""
 
+    @staticmethod
+    def _system() -> Path | None:
+        """The folder of the system's own tools; only Windows names it, in SYSTEMROOT."""
+        root = Path(os.environ.get("SYSTEMROOT", ""))
+        return root / "System32" if root.is_absolute() else None
+
+    @classmethod
+    def here(cls) -> bool:
+        """Whether this system has a service manager."""
+        return cls._system() is not None
+
     def exists(self) -> bool:
         """Check registration, distinguishing a missing service from an SCM failure."""
         result = self._run("query", "sc.exe", "query", SERVICE_NAME, missing_ok=True)
         return result.returncode != _MISSING
 
-    def configuration(self) -> tuple[int, str, Path]:
-        """Read the registered half, peer, and model path from the service image."""
+    def configuration(self) -> RegisteredStage:
+        """Read the registered half, peer, model path and program from the service image."""
         match = self._image()
         model = Path(match["quoted"] or match["plain"])
         if not model.is_absolute():
             raise OSError("The Windows Advisor service has a relative model path.")
-        return int(match["half"]), match["peer"], model
-
-    def program(self) -> Path:
-        """Read the registered stage executable from the service image."""
-        match = self._image()
-        return Path(match["program"] or match["bare"])
+        program = Path(match["program"] or match["bare"])
+        return RegisteredStage(int(match["half"]), match["peer"], model, program)
 
     def _image(self) -> re.Match[str]:
         result = self._powershell(
@@ -57,12 +66,22 @@ class WindowsServiceManager:
             raise OSError("The Windows Advisor service has an unrecognized command line.")
         return match
 
-    def install(self, executable: Path, model_dir: Path, half: int, peer: str) -> None:
-        """Register the stage for manual startup under its dedicated virtual service account."""
+    @staticmethod
+    def check_program(executable: Path) -> None:
+        """Refuse a program that the service manager could not start as the stage.
+
+        Raises:
+            ValueError: The path is not an absolute one of an `.exe`.
+            OSError: There is no such file.
+        """
         if not executable.is_absolute() or executable.suffix.lower() != _EXE_SUFFIX:
             raise ValueError("The Advisor stage service executable must be an absolute .exe path.")
         if not executable.is_file():
             raise OSError("The Advisor stage service executable is missing.")
+
+    def install(self, executable: Path, model_dir: Path, half: int, peer: str) -> None:
+        """Register the stage for manual startup under its dedicated virtual service account."""
+        self.check_program(executable)
         image = subprocess.list2cmdline(
             [
                 str(executable),
@@ -133,7 +152,7 @@ class WindowsServiceManager:
     def uninstall(self, local_model: Path) -> None:
         """Stop the stage, revoke its model grant, and confirm the registration is gone."""
         if self.exists():
-            _, _, model = self.configuration()
+            model = self.configuration().model
             self.stop()
             self._revoke_model_access(model)
             self._run("remove", "sc.exe", "delete", SERVICE_NAME, missing_ok=True)
@@ -174,10 +193,9 @@ class WindowsServiceManager:
         operation: str, tool: str, *args: str, missing_ok: bool = False
     ) -> subprocess.CompletedProcess[str]:
         try:
-            root = os.environ.get("SYSTEMROOT")
-            if not root or not Path(root).is_absolute():
+            system = WindowsServiceManager._system()
+            if system is None:
                 raise OSError("SYSTEMROOT must be an absolute path.")
-            system = Path(root) / "System32"
             return subprocess.run(
                 [str(system / tool), *args],
                 check=True,

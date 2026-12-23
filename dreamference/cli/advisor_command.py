@@ -77,7 +77,7 @@ class AdvisorCommand:
             engine=engine,
             source=HuggingFaceSource(),
             system=SystemdHost(),
-            probe=SshLinkProbe(pair),
+            probe=SshLinkProbe(),
             keys=SshLinkKeys(pair),
             manifest_sha256=MANIFEST_SHA256,
             peer_id=lambda peer: pair.trust(peer).node,
