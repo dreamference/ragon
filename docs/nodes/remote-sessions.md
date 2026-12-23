@@ -1,6 +1,6 @@
-# Sessions on other nodes
+# Sessions on the primary
 
-Start a session on any of your nodes, see them all in one list and continue on another machine.
+Start a session on your primary, see all your sessions in one list and continue on another machine.
 
 !!! warning "Coming"
     This is not finished: it has not yet been proven between separate computers. Use
