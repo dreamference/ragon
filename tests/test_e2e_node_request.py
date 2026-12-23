@@ -284,8 +284,6 @@ class Command:
 
 def _request(world, *args):
     command = Command(world, *args)
-    if args:
-        command.answer("[y/N]", "y")
     command.answer("Enter to cancel", "1")
     return command
 
