@@ -2385,6 +2385,22 @@ pub(crate) fn store_save_run(store: &AutomationStore, record: &RunRecord) -> Res
     validate_automation_id(&record.automation_id)?;
     validate_automation_id(&record.run_id)?;
     let _lock = store.acquire_lock()?;
+    write_run(store, record, stored_run(store, record).as_ref())
+}
+
+/// The record as it is on disk now; call it with the store's lock held.
+fn stored_run(store: &AutomationStore, record: &RunRecord) -> Option<RunRecord> {
+    let path = store.run_record_path(&record.automation_id, &record.run_id);
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// Writes the record, with the store's lock held. Whose a turn is stays as `stored` has it: a copy
+/// read before a claim does not undo the claim.
+fn write_run(
+    store: &AutomationStore,
+    record: &RunRecord,
+    stored: Option<&RunRecord>,
+) -> Result<()> {
     // A run that outlives its automation (moved to the trash meanwhile) is not written back:
     // that would recreate a sidecar folder outside the trash.
     if !store.automation_dir(&record.automation_id).exists()
@@ -2395,12 +2411,63 @@ pub(crate) fn store_save_run(store: &AutomationStore, record: &RunRecord) -> Res
             record.automation_id
         )));
     }
+    let mut record = record.clone();
+    if let Some(stored) = stored {
+        record.turn_id = record.turn_id.or_else(|| stored.turn_id.clone());
+        for turn in &stored.person_turns {
+            if !record.person_turns.contains(turn) {
+                record.person_turns.push(turn.clone());
+            }
+        }
+    }
     let bytes =
-        serde_json::to_vec_pretty(record).map_err(|e| AutomationError::Json(e.to_string()))?;
+        serde_json::to_vec_pretty(&record).map_err(|e| AutomationError::Json(e.to_string()))?;
     atomic_write(
         &store.run_record_path(&record.automation_id, &record.run_id),
         &bytes,
     )
+}
+
+pub(crate) fn store_claim_turn(
+    store: &AutomationStore,
+    record: &mut RunRecord,
+    turn_id: &str,
+) -> Result<bool> {
+    validate_automation_id(&record.automation_id)?;
+    validate_automation_id(&record.run_id)?;
+    let _lock = store.acquire_lock()?;
+    let stored = stored_run(store, record);
+    if stored
+        .as_ref()
+        .is_some_and(|run| run.person_turns.iter().any(|turn| turn == turn_id))
+    {
+        return Ok(false);
+    }
+    let mut claimed = record.clone();
+    claimed.turn_id = Some(turn_id.to_owned());
+    write_run(store, &claimed, stored.as_ref())?;
+    *record = claimed;
+    Ok(true)
+}
+
+pub(crate) fn store_claim_turn_for_person(
+    store: &AutomationStore,
+    automation_id: &str,
+    run_id: &str,
+    turn_id: &str,
+) -> Result<bool> {
+    validate_automation_id(automation_id)?;
+    validate_automation_id(run_id)?;
+    let _lock = store.acquire_lock()?;
+    let mut run = store_load_run(store, automation_id, run_id)?;
+    if let Some(owned) = &run.turn_id {
+        return Ok(owned != turn_id);
+    }
+    if !run.person_turns.iter().any(|turn| turn == turn_id) {
+        run.person_turns.push(turn_id.to_owned());
+        write_run(store, &run, None)?;
+    }
+    Ok(true)
 }
 
 /// True when a stored run record names the folder and file it was found in,
