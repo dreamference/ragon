@@ -213,7 +213,7 @@ Nothing here is new; it is the hub as it is (CHAT §3, §16; SIGNAL §19; MOONSH
 
 ### 3.9 The air gap
 
-Exactly Telegram's (CHAT §3): at `/airgapped on` the adapter relays nothing and answers one line saying why; the Gateway session stays connected (a disconnect would only cost identifies), and messages that arrive meanwhile are not read. When the level drops back, one line: "Ragon was air-gapped from <time> to <time>; messages from then were not read. Send again what you need."
+Exactly Telegram's (CHAT §3): at `/airgapped on` the adapter relays nothing and answers one line saying why; the Gateway session stays connected (a disconnect would only cost identifies), and messages that arrive meanwhile are not read. The level is read again before every attempt, so a message that waited for a rate limit when the air gap came on is withheld with everything behind it, and the chat gets one line. When the level drops back, one line: "Ragon was air-gapped from <time> to <time>; messages from then were not read. Send again what you need."
 
 ### 3.10 What the bot never does
 

@@ -10,6 +10,7 @@
 //! message it sends pings nobody (`allowed_mentions` empty) and shows no embed. The token travels
 //! in a header only, and an interaction's token in a URL, so no error is shown with its URL.
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,9 +22,12 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use crate::attachments::Media;
 use crate::blocks;
+use crate::hub::AIRGAP_LINE;
 use crate::hub::HELP;
 use crate::hub::Inbound;
 use crate::hub::Outbound;
+use crate::hub::airgap_pause;
+use crate::hub::airgap_withheld;
 use crate::render;
 use crate::repo_notice::AppThreadId;
 use crate::repo_notice::RepoName;
@@ -106,8 +110,18 @@ impl DiscordApi {
 
     /// A REST call. A rate limit (429) is waited out and retried, up to three times.
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, ApiError> {
+        let withheld = || ApiError { description: "withheld".to_string(), status: 0 };
+        self.request_while(method, path, body, || true).await.unwrap_or_else(|| Err(withheld()))
+    }
+
+    /// [`DiscordApi::request`], asking `open` right before every attempt: `None` when it said no, and
+    /// nothing was sent since. The waits for a rate limit can add up to three minutes.
+    async fn request_while(&self, method: Method, path: &str, body: Option<Value>, open: impl Fn() -> bool) -> Option<Result<Value, ApiError>> {
         let failed = |err: reqwest::Error| ApiError { description: err.without_url().to_string(), status: 0 };
         for attempt in 0..4 {
+            if !open() {
+                return None;
+            }
             let mut request = self
                 .http
                 .request(method.clone(), format!("{}{path}", self.root))
@@ -116,11 +130,14 @@ impl DiscordApi {
             if let Some(body) = &body {
                 request = request.json(body);
             }
-            let response = request.send().await.map_err(failed)?;
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(err) => return Some(Err(failed(err))),
+            };
             let status = response.status().as_u16();
             let value: Value = response.json().await.unwrap_or(Value::Null);
             if (200..300).contains(&status) {
-                return Ok(value);
+                return Some(Ok(value));
             }
             let wait = value.get("retry_after").and_then(Value::as_f64).unwrap_or(1.0);
             if status == 429 && attempt < 3 && wait <= 60.0 {
@@ -128,9 +145,9 @@ impl DiscordApi {
                 continue;
             }
             let message = value.get("message").and_then(Value::as_str).unwrap_or("Discord refused the request");
-            return Err(ApiError { description: format!("{message} (HTTP {status})"), status });
+            return Some(Err(ApiError { description: format!("{message} (HTTP {status})"), status }));
         }
-        Err(ApiError { description: "Discord kept rate-limiting the request".to_string(), status: 429 })
+        Some(Err(ApiError { description: "Discord kept rate-limiting the request".to_string(), status: 429 }))
     }
 
     /// Sends a message into a channel.
@@ -1075,6 +1092,9 @@ pub struct Renderer {
     turns: HashMap<String, TurnStatus>,
     /// Each open approval's channel and message.
     approvals: HashMap<String, (String, String)>,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The chats told that the air gap holds something back, until it is seen off.
+    gap_told: HashSet<String>,
 }
 
 impl Renderer {
@@ -1087,6 +1107,8 @@ impl Renderer {
             pending: Pending::default(),
             turns: HashMap::new(),
             approvals: HashMap::new(),
+            airgapped: Arc::new(|| false),
+            gap_told: HashSet::new(),
         }
     }
 
@@ -1098,6 +1120,23 @@ impl Renderer {
     pub fn with_status_interval(mut self, interval: Duration) -> Renderer {
         self.status_interval = interval;
         self
+    }
+
+    /// Reads the user's air gap level: with it on, no part of a conversation is sent.
+    pub fn with_airgapped(mut self, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> Renderer {
+        self.airgapped = airgapped;
+        self
+    }
+
+    /// A request that carries a conversation: `None` when the air gap is on, read before every
+    /// attempt, so also after a rate limit was waited out.
+    async fn conversation(&self, method: Method, path: &str, body: Option<Value>) -> Option<Result<Value, ApiError>> {
+        self.api.request_while(method, path, body, || !(self.airgapped)()).await
+    }
+
+    /// [`DiscordApi::send`] as a [`Renderer::conversation`].
+    async fn post(&self, channel: &str, body: Value) -> Option<Result<Value, ApiError>> {
+        self.conversation(Method::POST, &format!("/channels/{channel}/messages"), Some(body)).await
     }
 
     fn with_pending(mut self, pending: Pending) -> Renderer {
@@ -1125,16 +1164,21 @@ impl Renderer {
         for chat in chats {
             let channel = chat.trim_start_matches("discord:").to_string();
             let Some(turn) = self.turns.get_mut(&chat) else { continue };
-            if now.duration_since(turn.typed) >= TYPING_EVERY {
+            let typing = now.duration_since(turn.typed) >= TYPING_EVERY;
+            if typing {
                 turn.typed = now;
-                let _ = self.api.request(Method::POST, &format!("/channels/{channel}/typing"), None).await;
             }
-            if let Some(id) = turn.message.clone()
-                && now.duration_since(turn.edited) >= self.status_interval
-            {
+            let status = turn.message.clone().filter(|_| now.duration_since(turn.edited) >= self.status_interval);
+            if status.is_some() {
                 turn.edited = now;
-                let body = Renderer::status_body(&self.front_url, &format!("Working on it… {}", elapsed(now.duration_since(turn.started))));
-                let _ = self.api.request(Method::PATCH, &format!("/channels/{channel}/messages/{id}"), Some(body)).await;
+            }
+            let started = turn.started;
+            if typing {
+                let _ = self.conversation(Method::POST, &format!("/channels/{channel}/typing"), None).await;
+            }
+            if let Some(id) = status {
+                let body = Renderer::status_body(&self.front_url, &format!("Working on it… {}", elapsed(now.duration_since(started))));
+                let _ = self.conversation(Method::PATCH, &format!("/channels/{channel}/messages/{id}"), Some(body)).await;
             }
         }
         let stale: Vec<(String, String)> = {
@@ -1166,21 +1210,35 @@ impl Renderer {
         }
     }
 
-    /// The command's "thinking…" answer, when one waits and is still valid.
-    async fn take_pending(&self, chat: &str) -> Option<String> {
-        let pending = self.pending.lock().await.remove(chat)?;
-        (pending.at.elapsed() < INTERACTION_VALID).then_some(pending.token)
+    /// Sends a part of a conversation, as the waiting command's answer when there is one. `None`:
+    /// withheld by the air gap.
+    async fn send(&self, chat: &str, channel: &str, body: Value) -> Option<Result<Value, ApiError>> {
+        self.send_while(chat, channel, body, || !(self.airgapped)()).await
     }
 
-    /// Sends a message, as the waiting command's answer when there is one.
-    async fn send(&self, chat: &str, channel: &str, body: Value) -> Result<Value, ApiError> {
-        if let Some(token) = self.take_pending(chat).await {
-            let path = format!("/webhooks/{}/{token}/messages/@original", self.application_id);
-            if let Ok(sent) = self.api.request(Method::PATCH, &path, Some(body.clone())).await {
-                return Ok(sent);
+    /// Sends one of the bridge's own lines about the air gap, which is what a paused chat gets.
+    async fn say(&self, chat: &str, channel: &str, text: &str) {
+        for part in render::split(&escape(text), MESSAGE_LIMIT) {
+            let _ = self.send_while(chat, channel, message(&part), || true).await;
+        }
+    }
+
+    async fn send_while(&self, chat: &str, channel: &str, body: Value, open: impl Fn() -> bool) -> Option<Result<Value, ApiError>> {
+        let pending = self.pending.lock().await.remove(chat);
+        // The command's "thinking…" answer, when one waits and is still valid.
+        if let Some(pending) = pending.filter(|pending| pending.at.elapsed() < INTERACTION_VALID) {
+            let path = format!("/webhooks/{}/{}/messages/@original", self.application_id, pending.token);
+            match self.api.request_while(Method::PATCH, &path, Some(body.clone()), &open).await {
+                Some(Ok(sent)) => return Some(Ok(sent)),
+                Some(Err(_)) => {}
+                None => {
+                    // It still waits: the line about the air gap answers it.
+                    self.pending.lock().await.entry(chat.to_string()).or_insert(pending);
+                    return None;
+                }
             }
         }
-        self.api.send(channel, body).await
+        self.api.request_while(Method::POST, &format!("/channels/{channel}/messages"), Some(body), open).await
     }
 
     fn open_url(&self, repo: &RepoName, app_thread: Option<&AppThreadId>, approval: bool) -> Option<String> {
@@ -1194,78 +1252,103 @@ impl Renderer {
 
     /// The text of an approval's card. A question longer than the card allows is sent whole, in
     /// parts, before the card, and the buttons are offered only when every part arrived: the
-    /// owner never answers on a body whose tail they did not see. `None` offers no buttons.
-    async fn approval_card(&self, chat: &str, channel: &str, text: &str) -> Option<String> {
+    /// owner never answers on a body whose tail they did not see. `Some(None)` offers no buttons;
+    /// `None`: withheld by the air gap.
+    async fn approval_card(&self, chat: &str, channel: &str, text: &str) -> Option<Option<String>> {
         let card = to_discord(text);
         if text.chars().count() <= APPROVAL_TEXT_LIMIT {
-            return Some(card);
+            return Some(Some(card));
         }
         let parts = render::split(&card, MESSAGE_LIMIT);
         if parts.len() > APPROVAL_PARTS_LIMIT {
             eprintln!("ragon chat: an approval is too long to show in full; no buttons offered");
-            let _ = self.send(chat, channel, message("A request is too long to approve here. Open the app to review it.")).await;
-            return None;
+            let _ = self.send(chat, channel, message("A request is too long to approve here. Open the app to review it.")).await?;
+            return Some(None);
         }
         for part in parts {
-            if self.send(chat, channel, message(&part)).await.is_err() {
+            if self.send(chat, channel, message(&part)).await?.is_err() {
                 eprintln!("ragon chat: Discord refused the full approval text; no buttons offered");
-                return None;
+                return Some(None);
             }
         }
-        Some("Approve the request shown above?".to_string())
+        Some(Some("Approve the request shown above?".to_string()))
     }
 
     pub async fn render(&mut self, out: Outbound) {
         let chat = out.chat().to_string();
         let Some(channel) = chat.strip_prefix("discord:").filter(|channel| is_snowflake(channel)).map(str::to_string) else { return };
+        if !(self.airgapped)() {
+            self.gap_told.clear();
+        }
+        let withheld = airgap_withheld("discord");
+        // The hub says this line too when it stops the running answer: the chat gets it once.
+        if matches!(&out, Outbound::Notice { text, .. } if *text == withheld) && !self.gap_told.insert(chat.clone()) {
+            return;
+        }
+        let line = match &out {
+            Outbound::Message { .. } | Outbound::File { .. } | Outbound::Approval { .. } | Outbound::NodePairApproval { .. } => Some(withheld),
+            Outbound::Notice { .. } | Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => Some(airgap_pause("discord")),
+            _ => None,
+        };
+        if self.deliver(out, &chat, &channel).await.is_none()
+            && let Some(line) = line
+            && self.gap_told.insert(chat.clone())
+        {
+            self.say(&chat, &channel, &line).await;
+        }
+    }
+
+    /// Sends one output; `None` when the air gap is on and it, or the rest of it, was withheld.
+    async fn deliver(&mut self, out: Outbound, chat: &str, channel: &str) -> Option<()> {
         if let Outbound::NodePairApproval { identity, .. } = &out {
-            let Ok(dm) = self.api.request(Method::GET, &format!("/channels/{channel}"), None).await else { return };
-            let Some(recipients) = dm["recipients"].as_array() else { return };
+            let Ok(dm) = self.conversation(Method::GET, &format!("/channels/{channel}"), None).await? else { return Some(()) };
+            let Some(recipients) = dm["recipients"].as_array() else { return Some(()) };
             if dm["type"] != 1 || recipients.len() != 1 || recipients[0]["id"] != *identity {
-                return;
+                return Some(());
             }
         }
         let out = out.as_node_pair_button();
         match out {
             Outbound::Draft { .. } => {
-                if self.turns.contains_key(&chat) {
-                    return;
+                if self.turns.contains_key(chat) {
+                    return Some(());
                 }
                 let now = Instant::now();
-                let _ = self.api.request(Method::POST, &format!("/channels/{channel}/typing"), None).await;
-                let sent = self.api.send(&channel, Renderer::status_body(&self.front_url, "Working on it…")).await;
+                let _ = self.conversation(Method::POST, &format!("/channels/{channel}/typing"), None).await?;
+                let sent = self.post(channel, Renderer::status_body(&self.front_url, "Working on it…")).await?;
                 let message = sent.ok().and_then(|sent| sent.get("id").and_then(Value::as_str).map(str::to_string));
-                self.turns.insert(chat, TurnStatus { message, started: now, edited: now, typed: now });
+                self.turns.insert(chat.to_string(), TurnStatus { message, started: now, edited: now, typed: now });
             }
             Outbound::Message { markdown, .. } => {
-                self.end_turn(&chat, &channel).await;
+                self.end_turn(chat, channel).await;
                 let text = to_discord(&markdown);
                 for part in render::split(&text, MESSAGE_LIMIT) {
-                    let _ = self.send(&chat, &channel, message(&part)).await;
+                    let _ = self.send(chat, channel, message(&part)).await?;
                 }
             }
+            Outbound::Notice { text, .. } if text.starts_with(AIRGAP_LINE) => self.say(chat, channel, &text).await,
             Outbound::Notice { text, .. } => {
                 for part in render::split(&escape(&text), MESSAGE_LIMIT) {
-                    let _ = self.send(&chat, &channel, message(&part)).await;
+                    let _ = self.send(chat, channel, message(&part)).await?;
                 }
             }
             Outbound::RepoNotice { notice, .. } => {
                 let buttons = self.open_url(&notice.repo, notice.app_thread.as_ref(), notice.is_approval()).map(|url| vec![link_button("Open", &url)]).unwrap_or_default();
-                let _ = self.api.send(&channel, with_buttons(&escape(&notice.text()), buttons)).await;
+                let _ = self.post(channel, with_buttons(&escape(&notice.text()), buttons)).await?;
             }
             Outbound::RepoTypedRefusal { repo, .. } => {
                 let buttons = self.open_url(&repo, None, false).map(|url| vec![link_button("Open", &url)]).unwrap_or_default();
-                let _ = self.send(&chat, &channel, with_buttons("Repo work happens in the app.", buttons)).await;
+                let _ = self.send(chat, channel, with_buttons("Repo work happens in the app.", buttons)).await?;
             }
             Outbound::NodePairApproval { .. } => {}
             Outbound::Approval { id, text, options, .. } => {
-                let Some(card) = self.approval_card(&chat, &channel, &text).await else { return };
+                let Some(card) = self.approval_card(chat, channel, &text).await? else { return Some(()) };
                 let mut body = message(&card);
                 body["components"] = approval_rows(&id, &options);
-                match self.api.send(&channel, body).await {
+                match self.post(channel, body).await? {
                     Ok(sent) => {
                         if let Some(message) = sent.get("id").and_then(Value::as_str) {
-                            self.approvals.insert(id, (channel, message.to_string()));
+                            self.approvals.insert(id, (channel.to_string(), message.to_string()));
                         }
                     }
                     Err(err) => eprintln!("ragon chat: Discord refused an approval ({err})"),
@@ -1278,14 +1361,18 @@ impl Renderer {
                 }
             }
             Outbound::File { name, bytes, .. } => {
-                if let Err(err) = self.api.upload(&channel, &name, &bytes).await {
-                    let _ = self.api.send(&channel, message(&escape(&format!("Discord refused the file {name} ({err})")))).await;
+                if (self.airgapped)() {
+                    return None;
+                }
+                if let Err(err) = self.api.upload(channel, &name, &bytes).await {
+                    let _ = self.post(channel, message(&escape(&format!("Discord refused the file {name} ({err})")))).await?;
                 }
             }
             Outbound::ThreadNamed { .. } => {}
             Outbound::WecomCallback { .. } => {},
-            Outbound::TurnEnded { .. } => self.end_turn(&chat, &channel).await,
+            Outbound::TurnEnded { .. } => self.end_turn(chat, channel).await,
         }
+        Some(())
     }
 }
 
@@ -1351,6 +1438,7 @@ pub async fn start(
     hub: mpsc::UnboundedSender<Inbound>,
     outbound: mpsc::UnboundedReceiver<Outbound>,
     options: Options,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<String, ApiError> {
     let me = api.request(Method::GET, "/users/@me", None).await?;
     let app = api.request(Method::GET, "/applications/@me", None).await?;
@@ -1367,6 +1455,7 @@ pub async fn start(
             .with_front_url(options.front_url.clone())
             .with_status_interval(options.status_interval)
             .with_pending(pending.clone())
+            .with_airgapped(airgapped)
             .run(outbound),
     );
     let (events_tx, events_rx) = mpsc::unbounded_channel();
