@@ -1,11 +1,11 @@
 .activity-side .activity-summary { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-backdrop { align-items: flex-start; }
-.dialog.palette { width: min(560px, 92vw); padding: 0; }
-.palette-field { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); color: var(--muted); }
-.palette-field input { flex: 1; border: none; background: none; outline: none; font-size: 15px; color: var(--text); }
-.palette-list { max-height: 50vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; }
-.palette-group { margin: 10px 10px 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
-.palette-option { display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; padding: 7px 10px; border-radius: var(--radius-sm); }
+.palette-backdrop { align-items: flex-start; padding-top: 22vh; background: none; }
+.dialog.palette { width: min(520px, 92vw); padding: 0; box-shadow: var(--shadow-menu); }
+.palette-field { display: flex; align-items: center; height: 44px; padding: 0 16px; }
+.palette-field input, .palette-field input:focus-visible { flex: 1; padding: 0; border: none; background: none; box-shadow: none; outline: none; font-size: 14px; color: var(--text); }
+.palette-list { max-height: 50vh; overflow-y: auto; padding: 0 6px 6px; display: flex; flex-direction: column; }
+.palette-group { margin: 10px 10px 4px; font-size: 13px; font-weight: 400; color: var(--faint); }
+.palette-option { display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 31px; padding: 5px 10px; font-weight: 400; line-height: 20px; }
 .palette-option:hover { background: var(--hover); }
 .palette-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-option kbd { color: var(--faint); font: inherit; font-size: 12px; }

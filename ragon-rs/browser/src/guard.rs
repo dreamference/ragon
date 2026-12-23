@@ -487,6 +487,7 @@ mod tests {
             path
         };
         let systemd_run = script("systemd-run", "#!/bin/sh\nexit 0\n");
+        wait_until_it_runs(&systemd_run);
         let cap = MemoryCap {
             systemd_run: systemd_run.clone(),
             memory_max_mib: 100,
@@ -547,11 +548,26 @@ mod tests {
         );
     }
 
+    /// A child that a parallel test has just forked shares the script's open file until it execs, and
+    /// running the script fails with "text file busy" for that moment. Once it ran, no writer is left.
+    fn wait_until_it_runs(script: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Err(error) = Command::new(script).status() {
+            assert!(
+                error.kind() == io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline,
+                "{}: {error}",
+                script.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn scope_probe_fixture(dir: &Path, status: u8) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("systemd-run");
         std::fs::write(&path, format!("#!/bin/sh\nexit {status}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        wait_until_it_runs(&path);
         path
     }
 

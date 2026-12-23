@@ -43,6 +43,7 @@ struct Features {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_airgap_layers: Option<bool>,
     browser_use: Option<bool>,
+    bridge_browser: Option<bool>,
     browser_idle_close: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_user_rules: Option<bool>,
@@ -166,6 +167,12 @@ impl BrowserConfig {
                 .browser_use
                 .or(self.user.features.browser_use)
                 .unwrap_or(true)
+    }
+
+    /// Whether an unattended run may browse (BR-2): off unless configured, and requirements can forbid it.
+    pub(crate) fn bridge_browser_enabled(&self) -> bool {
+        self.user.features.bridge_browser == Some(true)
+            && self.managed.features.bridge_browser != Some(false)
     }
 
     /// Enables the BU29 memory scope, host-safety checks and idle close.

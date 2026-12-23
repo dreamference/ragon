@@ -27,6 +27,7 @@
 /docs/extend/mcp-and-plugins.md                    @dreamference/docs
 /docs/nodes/amd-linux.md                       @dreamference/docs
 /docs/nodes/remote-sessions.md                  @dreamference/docs
+/docs/apps/messengers/groups.md                 @dreamference/docs
 /docs/dev/desk-view-upstream.md                  @dreamference/docs
 /docs/dev/amd-linux-node.md                      @dreamference/docs
 /docs/dev/advisor.md                               @dreamference/docs
@@ -457,6 +458,7 @@
 /scripts/ci/ssh_project_proof.sh                @dreamference/desktop
 /desktop/ui/src/SshProjectDialog.tsx              @dreamference/desktop
 /ragon-rs/vectors/desktop/                       @dreamference/desktop
+/desktop/electron/src/main-router.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.tsx            @dreamference/desktop
 /desktop/ui/src/admin/navigation.test.ts        @dreamference/desktop
@@ -495,6 +497,14 @@
 
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
+/ragon-rs/chat/deploy/ragon-kakao-relay.service      @dreamference/messengers
+/ragon-rs/chat/deploy/relay.conf.example             @dreamference/messengers
+/ragon-rs/chat/src/bin/ragon-kakao-relay.rs          @dreamference/messengers
+/ragon-rs/chat/src/relay.rs                          @dreamference/messengers
+/ragon-rs/chat/src/relay_client.rs                   @dreamference/messengers
+/ragon-rs/chat/src/wecom.rs                          @dreamference/messengers
+/ragon-rs/chat/tests/relay.rs                        @dreamference/messengers
+/ragon-rs/chat/tests/wecom.rs                        @dreamference/messengers
 /ragon-rs/signal/windows/stage_runtime.py        @dreamference/messengers
 /ragon-rs/chat/tests/fixtures/                   @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers

@@ -3683,7 +3683,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               <div className="section-head">
                 <h2 title="The most recent chats of every project">
                   <button className="section-toggle" aria-expanded={prefs.recentsOpen} onClick={() => updatePrefs({ recentsOpen: !prefs.recentsOpen })}>
-                    <Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={12} />{desktopText("recents")}
+                    {desktopText("recents")}<Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={12} />
                   </button>
                 </h2>
                 <button className="icon" aria-label="Add a chat" title="Add a chat" onClick={newThread}><Icon name="plus" size={14} /></button>
@@ -4251,9 +4251,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <SearchPalette
           chats={sidebarThreads().map((chat, index) => ({ id: chat.id, title: isAskThread(chat, askRoot) ? askTitle(chat) : workLabel(chat), key: index < 9 ? shortcutLabel(`goToChat${index + 1}`) : null, summary: summaryShown(chat) || undefined }))}
           actions={[
-            { id: "newChat", label: "New chat", icon: "squarePen", run: goHome },
-            ...(HOST === "electron" || HOST === "web" ? [{ id: "openFolder", label: "Open folder", icon: "folder" as const, run: () => void openFolderDialog() }] : []),
-            { id: "activity", label: "Activity", icon: "activity", run: () => openSpace("activity") },
+            { id: "newChat", label: "New chat", icon: "squarePen", key: shortcutLabel("newChat"), run: goHome },
+            ...(HOST === "electron" || HOST === "web" ? [{ id: "openFolder", label: "Open folder", icon: "folder" as const, key: shortcutLabel("openFolder"), run: () => void openFolderDialog() }] : []),
+            { id: "activity", label: "Activity", icon: "activity", key: shortcutLabel("activityView"), run: () => openSpace("activity") },
           ]}
           onOpenChat={(threadId) => {
             const thread = state.threads[threadId]?.thread;

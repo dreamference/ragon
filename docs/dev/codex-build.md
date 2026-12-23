@@ -181,6 +181,8 @@ Even `cargo tree` rewrites the submodule's `Cargo.lock`. The launcher's unit tes
 
 `ragon-admin codex test` (`runner/codex_test_runner.py`) runs Codex's own tests on the patched tree. `codex-tests/` holds what it needs: `ragon-skips.toml` (each skipped test with its reason), `snapshots/` (Ragon's accepted versions of upstream's `.snap` files) and `patches/` (test-only diffs); none of it reaches the build `ragon` comes from.
 
+The nightly release dry run runs the whole suite (`release-dry-run.yml`, job `codex-tests`), and a failure that is not on the skip list fails it. It is the only test of the commands `ragon` inherits (`exec`, `review`, `resume`, `fork`, `apply`, `mcp`, `plugin`, `completion`).
+
 Run it with `TMPDIR` unset (or `/tmp`). The tests' private temporary directory goes under the caller's temporary root, and upstream's tests are written for `/tmp`: once a run under a longer root with `-` in it failed 17 tests for that alone (the app-server's Unix sockets past the 108-byte path limit, the external-agent migration tests' path decoding). The run warns before it starts when the root is not `/tmp`.
 
 ## The plugin mirror (release build)

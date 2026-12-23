@@ -55,6 +55,16 @@ impl Situation {
             setting,
         }
     }
+
+    /// How the clean browser starts, the first time and after each idle close: in a window only
+    /// for a person at a screen, never for an unattended run.
+    fn clean_mode(&self) -> Mode {
+        if self.screen && !self.unattended {
+            Mode::Headed
+        } else {
+            Mode::Headless
+        }
+    }
 }
 
 /// Which browser was chosen.
@@ -213,7 +223,7 @@ pub fn choose_runtime(
     if situation.unattended {
         return clean(
             seams,
-            Mode::Headless,
+            situation.clean_mode(),
             Some("Unattended run: this is the clean browser, read-only. Nothing is clicked, typed or downloaded.".to_owned()),
         );
     }
@@ -223,13 +233,8 @@ pub fn choose_runtime(
             "the browser is not available in unattended runs (exec, Night Shift, automations)",
         ));
     }
-    let client_mode = if situation.screen {
-        Mode::Headed
-    } else {
-        Mode::Headless
-    };
     if situation.setting == BrowserSetting::Clean {
-        return clean(seams, client_mode, None);
+        return clean(seams, situation.clean_mode(), None);
     }
     if !situation.screen {
         return clean(
@@ -325,15 +330,10 @@ impl LazyBrowserRuntime {
     pub fn runtime(&mut self, codex_home: &Path) -> io::Result<BrowserRuntime> {
         let situation = (self.situation)(self.thread.as_deref());
         check_airgap(situation.airgapped)?;
-        let mode = if situation.screen {
-            Mode::Headed
-        } else {
-            Mode::Headless
-        };
         let chosen = if self.kind == Some(Kind::Clean) {
             // Locked: a clean browser that was closed is started again, without a new line.
             Chosen {
-                runtime: (self.seams.clean)(codex_home, mode)?,
+                runtime: (self.seams.clean)(codex_home, situation.clean_mode())?,
                 kind: Kind::Clean,
                 notice: None,
             }

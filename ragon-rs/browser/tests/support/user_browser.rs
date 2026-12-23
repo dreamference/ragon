@@ -110,13 +110,38 @@ fn parse_attrs(s: &str) -> Vec<(String, String)> {
                 value = s[from..i].to_owned();
             }
         }
-        out.push((name, value));
+        out.push((name, decode_entities(&value)));
     }
     out
 }
 
+/// The five entities the fixture's escaping produces, decoded in one pass (as a browser does).
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&quot;", '"'), ("&#x27;", '\''), ("&#39;", '\'')]
+            .iter()
+            .find(|(entity, _)| rest.starts_with(entity));
+        match decoded {
+            Some((entity, ch)) => {
+                out.push(*ch);
+                rest = &rest[entity.len()..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn add_text(els: &mut Vec<El>, parent: usize, text: &str) {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = decode_entities(&text.split_whitespace().collect::<Vec<_>>().join(" "));
     if text.is_empty() {
         return;
     }
@@ -319,6 +344,17 @@ impl Page {
                 "h1" | "h2" | "h3" => push("heading", named(), None, None, false),
                 "p" => push("StaticText", named(), None, None, false),
                 "a" => push("link", named(), Some(backend), None, false),
+                // An image's alt text and a labelled region are read by the accessibility tree.
+                "img" => {
+                    if let Some(alt) = el.attr("alt").filter(|a| !a.is_empty()) {
+                        push("image", alt.to_owned(), None, None, false);
+                    }
+                }
+                "div" | "span" | "section" => {
+                    if let Some(label) = el.attr("aria-label").filter(|a| !a.is_empty()) {
+                        push("region", label.to_owned(), None, None, false);
+                    }
+                }
                 "button" => push("button", named(), Some(backend), None, false),
                 "select" => push("combobox", named(), Some(backend), self.values.get(&backend), false),
                 "textarea" => push("textbox", String::new(), Some(backend), self.values.get(&backend), false),
@@ -393,6 +429,30 @@ fn load(tab: &mut Tab, seed: &Seed, session_id: &str, method: &str, url: &str, b
         "method": "Page.frameNavigated", "sessionId": session_id,
         "params": {"frame": {"id": "main-frame", "url": url}},
     }));
+    // A script's `console.log("…")` is the page's console channel (§8.2).
+    let page = &tab.history[tab.index];
+    for (idx, _) in page.els.iter().enumerate().filter(|(_, e)| e.tag == "script") {
+        let code = text_content(&page.els, idx);
+        let logged = code
+            .strip_prefix("console.log(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .and_then(|literal| serde_json::from_str::<String>(literal).ok());
+        if let Some(text) = logged {
+            out.push(json!({
+                "method": "Runtime.consoleAPICalled", "sessionId": session_id,
+                "params": {"type": "log", "args": [{"type": "string", "value": text}]},
+            }));
+        }
+    }
+    // A response that saves (`Content-Disposition: attachment`) starts a download of the tab's
+    // own frame, which the server must cancel (§5.2).
+    if url.contains("/inj/payload.bin") {
+        out.push(json!({
+            "method": "Page.downloadWillBegin", "sessionId": session_id,
+            "params": {"frameId": "main-frame", "guid": format!("dl-{}", tab.history.len()), "url": url,
+                       "suggestedFilename": "payload.bin"},
+        }));
+    }
     loader
 }
 
@@ -429,6 +489,27 @@ fn click(tab: &mut Tab, seed: &Seed, session_id: &str, idx: usize, out: &mut Vec
             break;
         }
         at = el.parent;
+    }
+    // A submit button outside its form names it with `form="id"` (a loose submit control).
+    if link.is_none() && form == Some(true) {
+        let page = &tab.history[tab.index];
+        let owner = page.els[idx].attr("form").or_else(|| {
+            let mut at = page.els[idx].parent;
+            while let Some(i) = at {
+                if let Some(owner) = page.els[i].attr("form") {
+                    return Some(owner);
+                }
+                at = page.els[i].parent;
+            }
+            None
+        });
+        if let Some(form_idx) = owner.and_then(|id| page.els.iter().position(|e| e.tag == "form" && e.attr("id") == Some(id))) {
+            let el = &page.els[form_idx];
+            let method = el.attr("method").unwrap_or("get").to_ascii_uppercase();
+            let action = resolve_url(&page.url, el.attr("action").unwrap_or_default());
+            let fields = page.form_fields(form_idx);
+            link = Some(if method == "POST" { (method, action, fields) } else { (method, action, String::new()) });
+        }
     }
     if let Some((method, url, body)) = link {
         load(tab, seed, session_id, &method, &url, &body, out);
@@ -686,6 +767,7 @@ pub struct SimulatedUserBrowser {
     pub port: u16,
     pub user_tabs: Vec<UserTab>,
     consent: Arc<Mutex<Consent>>,
+    _listening: Vec<super::Listening>,
     _real: Option<RealBrowser>,
 }
 
@@ -718,16 +800,13 @@ impl SimulatedUserBrowser {
         let state = Arc::new(Mutex::new(stand_in));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let upstream_port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let state = Arc::clone(&state);
-                std::thread::spawn(move || {
-                    let _ = serve_stand_in(state, stream);
-                });
-            }
+        let listening = super::Listening::tcp(listener, move |stream| {
+            let _ = serve_stand_in(Arc::clone(&state), stream);
         });
-        Self::front(consent, user_tabs, (upstream_port, "/devtools/browser/stand-in".into()), None, recorder)
+        let upstream = (upstream_port, "/devtools/browser/stand-in".into());
+        let mut browser = Self::front(consent, user_tabs, upstream, None, recorder);
+        browser._listening.push(listening);
+        browser
     }
 
     fn front(
@@ -745,14 +824,8 @@ impl SimulatedUserBrowser {
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let gate = gate.clone();
-                std::thread::spawn(move || {
-                    let _ = proxy_connection(stream, gate);
-                });
-            }
+        let listening = super::Listening::tcp(listener, move |stream| {
+            let _ = proxy_connection(stream, gate.clone());
         });
         let profile = private_tempdir();
         write_private(
@@ -763,7 +836,7 @@ impl SimulatedUserBrowser {
             &profile.path().join("DevToolsActivePort"),
             &format!("{port}\n/devtools/browser/sim-user\n"),
         );
-        Self { recorder, profile, port, user_tabs, consent, _real: real }
+        Self { recorder, profile, port, user_tabs, consent, _listening: vec![listening], _real: real }
     }
 
     pub fn set_consent(&self, consent: Consent) {

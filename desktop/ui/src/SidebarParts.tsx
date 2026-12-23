@@ -30,7 +30,7 @@ export const ACTIVITY_SECTIONS = [
 export const sectionShown = (hidden: readonly string[], id: string) => !hidden.includes(id);
 
 /** Closes a menu on a click outside it or on Escape. */
-function useDismiss(open: boolean, close: () => void) {
+export function useDismiss(open: boolean, close: () => void) {
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -258,7 +258,7 @@ export function paletteFocusTarget(count: number, active: number, key: string, s
 export interface PaletteChat { id: string; title: string; key: string | null; summary?: string }
 
 /** The centred search palette (R14): chats, Quick actions, Settings. */
-export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: string; label: string; icon: IconName; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
+export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: string; label: string; icon: IconName; key?: string; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const chats = props.chats.filter((chat) => !needle || `${chat.title}\n${chat.summary ?? ""}`.toLowerCase().includes(needle)).slice(0, 30);
@@ -282,7 +282,6 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
           items[target]?.focus();
         }}>
         <label className="palette-field">
-          <Icon name="search" size={16} />
           <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => { if (event.key === "Enter") first(); if (event.key === "Escape") props.onClose(); }} />
         </label>
@@ -295,7 +294,7 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
           ))}
           {actions.length ? <h3 className="palette-group">Quick actions</h3> : null}
           {actions.map((action) => (
-            <button key={action.id} role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); action.run(); }}><Icon name={action.icon} size={14} /><span className="palette-title">{action.label}</span></button>
+            <button key={action.id} role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); action.run(); }}><Icon name={action.icon} size={14} /><span className="palette-title">{action.label}</span>{action.key ? <kbd>{action.key}</kbd> : null}</button>
           ))}
           {settings ? (
             <>
