@@ -170,9 +170,7 @@ class Node:
 @pytest.fixture(params=["", RUST_NODE] if RUST_NODE else [""], ids=lambda path: path and "rust")
 def nodes(request, primary, tmp_path, monkeypatch):
     """Two nodes that follow this primary; `NodePairing.run` reaches them as sshd would."""
-    made = {
-        node_id: Node(tmp_path / node_id, node_id, request.param) for node_id in (NODE, OTHER)
-    }
+    made = {node_id: Node(tmp_path / node_id, node_id, request.param) for node_id in (NODE, OTHER)}
     for node in made.values():
         node.follow()
     made["offline"] = set()
@@ -244,7 +242,9 @@ def test_the_node_port_accepts_only_its_primary(port, nodes, tmp_path):
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
 
     read, said = port.call(_client(folder, None))
-    assert read is None and ("did not return a certificate" in said or "sent no certificates" in said)
+    assert read is None and (
+        "did not return a certificate" in said or "sent no certificates" in said
+    )
 
     assert NodeCertificate.ensure(nodes[OTHER].record) == ""
     read, said = port.call(_client(folder, nodes[OTHER].folder / "node.pem"))
