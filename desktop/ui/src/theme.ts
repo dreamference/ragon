@@ -8,7 +8,8 @@
 // every change; the preload sets html[data-theme] from the window's arguments before the first
 // paint. In a browser on `ragon web` the page resolves it itself, from `prefers-color-scheme` and the
 // choice kept in localStorage, read synchronously before the first render; until a script runs,
-// styles.css follows the system's theme by its media query.
+// styles.css follows the system's theme by its media query. In the editor's panel the theme is the
+// editor's: VS Code names it in the body's class and changes it there.
 
 import { useSyncExternalStore } from "react";
 
@@ -22,10 +23,10 @@ export const THEME_CHOICES: readonly ThemeChoice[] = ["system", "light", "dark"]
 
 /** What the page needs from its window; a stand-in in the tests. */
 export interface ThemeHost {
-  /** "electron" in the desktop app, "web" in a browser (bridge.ts `host`). */
-  host: "electron" | "web";
+  /** "electron" in the desktop app, "web" in a browser, "ide" in the editor's panel (bridge.ts `host`). */
+  host: "electron" | "web" | "ide";
   root: { dataset: Record<string, string | undefined> };
-  /** The system's theme as the page sees it (`prefers-color-scheme`), with its changes. */
+  /** The system's theme as the page sees it (`prefers-color-scheme`), or the editor's, with its changes. */
   systemDark: () => boolean;
   onSystemChange: (listener: () => void) => void;
   /** Messages from the app (the preload's `MessageEvent`s). */
@@ -53,7 +54,8 @@ export class ThemeFollower {
   constructor(private readonly page: ThemeHost) {
     const preset = page.root.dataset.theme;
     if (page.host === "electron" && (preset === "light" || preset === "dark")) this.fromApp = preset;
-    if (page.host !== "electron") {
+    if (page.host === "ide") this.choice = "system";
+    if (page.host === "web") {
       const stored = page.storedChoice();
       if (isThemeChoice(stored)) this.choice = stored;
     }
@@ -78,6 +80,7 @@ export class ThemeFollower {
 
   /** The user's choice, from the window's preferences; the page shows it at once. */
   setChoice(choice: unknown): void {
+    if (this.page.host === "ide") return;
     const next = isThemeChoice(choice) ? choice : DEFAULT_THEME_CHOICE;
     if (next === this.choice) return;
     this.choice = next;
@@ -122,8 +125,23 @@ export function useShownTheme(): Theme {
   );
 }
 
+/** The editor's panel: VS Code's theme classes on the body, which it swaps when the user changes theme. */
+export function editorThemeHost(page: Document): ThemeHost {
+  const classes = page.body.classList;
+  return {
+    host: "ide",
+    root: page.documentElement,
+    // A light high-contrast theme carries both high-contrast classes.
+    systemDark: () => classes.contains("vscode-dark") || (classes.contains("vscode-high-contrast") && !classes.contains("vscode-high-contrast-light")),
+    onSystemChange: (listener) => new MutationObserver(listener).observe(page.body, { attributes: true, attributeFilter: ["class"] }),
+    onMessage: () => undefined,
+    storedChoice: () => null,
+  };
+}
+
 /** The real page's host: the document, `matchMedia`, window messages and localStorage. */
-export function browserThemeHost(host: "electron" | "web", storageKey: string): ThemeHost {
+export function browserThemeHost(host: "electron" | "web" | "ide", storageKey: string): ThemeHost {
+  if (host === "ide") return editorThemeHost(document);
   const query = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   return {
     host,

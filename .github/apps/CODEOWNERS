@@ -780,6 +780,7 @@
 /dreamference/remote/hooks_certificate.py       @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_certificate_inventory.py @dreamference/security @dreamference/nodes @dreamference/models
 /tests/test_remote_certificate_inventory.py     @dreamference/security @dreamference/nodes @dreamference/models
+/tests/test_remote_reachability_live.py        @dreamference/quality
 /ragon-rs/src/remote_ca_entry.rs                  @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_enrol.rs                    @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_primary.rs                  @dreamference/nodes @dreamference/security
@@ -944,6 +945,10 @@
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/UnifiedDiffTest.kt @dreamference/desktop
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/WorkspaceFilesTest.kt @dreamference/desktop
 /ide/jetbrains/plugin/src/main/kotlin/ai/dreamference/ragon/ide/plugin/IdeSupport.kt @dreamference/desktop
+/ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/Messages.kt @dreamference/desktop
+/ide/jetbrains/core/src/main/resources/ai/dreamference/ragon/ide/i18n/ @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/MessagesTest.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/PanelLanguageTest.kt @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
 /dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
 /tests/test_admin_ticket.py                    @dreamference/nodes @dreamference/security
@@ -953,6 +958,7 @@
 /dreamference/admin/update_power_actions.py    @dreamference/security @dreamference/web
 /tests/test_admin_x14_3.py                     @dreamference/security @dreamference/web
 /tests/test_admin_update_power_errors.py          @dreamference/security @dreamference/web
+/tests/test_admin_update_real_binary.py              @dreamference/quality
 /tests/test_fleet_monitor_messages.py            @dreamference/nodes
 /tests/test_fleet_monitor_translations.py        @dreamference/nodes
 /dreamference/admin/fleet_file.py                 @dreamference/security @dreamference/web
@@ -1237,3 +1243,12 @@
 /tests/test_web_browser_e2e_redeem.py           @dreamference/quality
 /desktop/electron/src/remote-sessions.ts          @dreamference/desktop
 /desktop/ui/src/RemoteSessions.tsx                @dreamference/desktop
+/ragon-rs/web/tests/admin_emergency_real_cli.rs   @dreamference/web
+/tests/test_fleet_hub_fetch_real_script.py       @dreamference/quality
+/tests/test_join_transport_unshipped.py         @dreamference/quality
+/tests/test_node_role_provisioner_shell.py      @dreamference/quality
+/desktop/ui/vite.ide.config.ts                   @dreamference/desktop
+/desktop/ui/src/ide/absent.tsx                   @dreamference/desktop
+/desktop/ui/src/ide/addresses.ts                 @dreamference/desktop
+/desktop/ui/src/ide/addresses.test.ts            @dreamference/desktop
+/desktop/ui/src/AppEditor.test.tsx               @dreamference/desktop

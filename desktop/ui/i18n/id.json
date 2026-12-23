@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Mulai ulang server model",
   "admin.shell.en.startEffect": "Mulai server model di {node} dengan opsi yang telah dikonfigurasi.",
   "admin.shell.en.restartEffect": "Mulai ulang server model di {node} dengan opsi yang telah dikonfigurasi. Sesi yang berjalan akan berakhir.",
+  "admin.shell.en.typeOnNode": "Server web tidak dapat melakukan ini. Ketik perintah di terminal pada {node}.",
   "admin.shell.en.serverControlsUnavailable": "Tugas siklus hidup server model tidak tersedia di node ini.",
   "admin.shell.en.serverUnsafe": "Pemeriksaan keamanan Host ini menolak memuat model.",
   "admin.shell.en.port": "Port server model",

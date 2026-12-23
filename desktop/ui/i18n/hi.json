@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "सरवर पुनः आरंभ करें",
   "admin.shell.en.startEffect": "{node} पर मॉडल सरवर को उसकी निर्धारित विकल्पों के साथ आरंभ करें।",
   "admin.shell.en.restartEffect": "{node} पर मॉडल सरवर को उसकी निर्धारित विकल्पों के साथ पुनः आरंभ करें। चल रहे सत्र समाप्त हो जाएँगे।",
+  "admin.shell.en.typeOnNode": "वेब सर्वर यह नहीं कर सकता। {node} के टर्मिनल में कमांड टाइप करें।",
   "admin.shell.en.serverControlsUnavailable": "इस नोड्स पर सरवर लॉइफ़सिकल कार्य उपलब्ध नहीं हैं।",
   "admin.shell.en.serverUnsafe": "होस्ट सुरक्षा जाँच ने मॉडल लोड करने से इनकार कर दिया।",
   "admin.shell.en.port": "सरवर पोर्ट",

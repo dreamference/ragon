@@ -221,6 +221,8 @@ class AccountsStore:
         path: Path | None = None,
         primary_name: str | None = None,
         audit_sink: Callable[[str], None] | None = None,
+        *,
+        throttle_clock: Callable[[], float] | None = None,
     ) -> None:
         """Opens (creating it, mode 0600) the store.
 
@@ -228,10 +230,12 @@ class AccountsStore:
             path: The SQLite file; defaults to `default_path()`.
             primary_name: The node's name for messages; defaults to the host name.
             audit_sink: Receives each audit line; defaults to the journal.
+            throttle_clock: Wall-clock seconds for password throttling; defaults to system time.
         """
         self.path = path or self.default_path()
         self.primary_name = primary_name or socket.gethostname()
         self.audit_sink = audit_sink or self._journal
+        self._throttle_clock = throttle_clock or (lambda: time.time())
         self.policy = AccountsPasswordPolicy(self)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, STORE_MODE)
@@ -633,25 +637,50 @@ class AccountsStore:
             times[len(times) - PASSWORD_GLOBAL_FAILURES - 1] + PASSWORD_GLOBAL_WINDOW_S - now
         )
 
+    def shared_password_lock(self, username: str) -> int:
+        """Whole seconds left on the longest active remote address or hourly lock."""
+        now = self._throttle_clock()
+        account = username.lower()
+        addresses = self.db.execute(
+            "SELECT source, until FROM browser_password_attempts"
+            " WHERE account = ? AND failures = 0 AND until > ?",
+            (account, now),
+        )
+        return max(
+            self._global_wait(account, now),
+            max(
+                (
+                    math.ceil(until - now)
+                    for source, until in addresses
+                    if not self.loopback_source(source)
+                ),
+                default=0,
+            ),
+        )
+
     def browser_password(
         self, username: str, password: str, source: str
     ) -> tuple[dict[str, Any] | None, int]:
-        """Checks a browser password under two limits.
+        """Checks a browser password with the pre-switch loopback behavior."""
+        return self.password_sign_in(username, password, source, shared=False)
 
-        Per account and address: a delay of 2**(n-1) seconds after the nth failure and a
-        `PASSWORD_BLOCK_S` lock at the `PASSWORD_FAILURES`th. Per account across addresses: more
-        than `PASSWORD_GLOBAL_FAILURES` failures within `PASSWORD_GLOBAL_WINDOW_S` from
-        non-loopback sources lock the account for all of them until the window passes; loopback
-        sources are never locked by it. Both survive a restart. The accounts HTTP service
-        serializes checks.
-        The sign-in route writes the one audit line per outcome.
+    def password_sign_in(
+        self, username: str, password: str, source: str, *, shared: bool
+    ) -> tuple[dict[str, Any] | None, int]:
+        """Checks a password and updates both limits in one database transaction.
 
-        Returns:
-            tuple[dict[str, Any] | None, int]: The user, or None with the seconds to wait.
+        An address gets growing delays for an account and a 15-minute lock after ten
+        failures. Over 50 remote failures for one account in an hour block all its remote
+        sources until the count drops to 50. With the shared throttle, loopback neither
+        reads nor writes the counters. The caller audits the sign-in outcome.
         """
-        now = time.time()
-        account = username.lower()
         remote = not self.loopback_source(source)
+        if shared and not remote:
+            with self.db:
+                return self._checked_password(username, password, may_set=True), 0
+
+        now = self._throttle_clock()
+        account = username.lower()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.db.execute("DELETE FROM browser_password_attempts WHERE until < ?", (now - 86400,))
@@ -663,15 +692,17 @@ class AccountsStore:
                 "SELECT failures, until FROM browser_password_attempts WHERE account = ? AND source = ?",
                 (account, source),
             ).fetchone()
-            if row and row["until"] > now:
-                return None, math.ceil(row["until"] - now)
+            address_wait = math.ceil(row["until"] - now) if row else 0
+            if address_wait > 0 and not shared:
+                return None, address_wait
             # While the account's shared lock holds, no remote password is checked at all, so the
             # lock bounds the guesses across every address; the owner's recovery path is a local
             # sign-in (loopback is never locked). An empty password sets a first password only
             # from this machine: remotely it proves nothing about who is typing.
             locked = self._global_wait(account, now) if remote else 0
-            if locked:
-                return None, locked
+            wait = max(address_wait, locked)
+            if wait > 0:
+                return None, wait
             user = self._checked_password(username, password, may_set=not remote)
             if user:
                 self.db.execute(
@@ -683,13 +714,15 @@ class AccountsStore:
             delay = PASSWORD_BLOCK_S if failures == PASSWORD_FAILURES else 2 ** (failures - 1)
             self.db.execute(
                 "INSERT OR REPLACE INTO browser_password_attempts VALUES (?, ?, ?, ?)",
-                (account, source, failures % PASSWORD_FAILURES, time.time() + delay),
+                (account, source, failures % PASSWORD_FAILURES, self._throttle_clock() + delay),
             )
             if remote:
                 self.db.execute(
                     "INSERT INTO browser_password_failures VALUES (?, ?)", (account, now)
                 )
-            return None, max(delay, locked)
+                if shared:
+                    delay = max(delay, self._global_wait(account, now))
+            return None, delay
 
     def remember_browser(self, session_id: int, user_id: str) -> str:
         """Binds an opaque browser cookie to the account session that lists this device."""

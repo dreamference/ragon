@@ -680,12 +680,13 @@ class _Resp:
     def __init__(self, payload):
         self._payload = payload
 
-    def read(self):
-        return (
+    def read(self, size=-1):
+        body = (
             self._payload
             if isinstance(self._payload, bytes)
             else json.dumps(self._payload).encode()
         )
+        return body if size < 0 else body[:size]
 
     def __enter__(self):
         return self
@@ -777,6 +778,13 @@ def test_an_answer_with_no_array_falls_back_to_the_given_order(monkeypatch):
 def test_a_malformed_chat_reply_falls_back_to_the_given_order(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: _Resp({"oops": 1}))
     assert VisionRanker("http://v/v1", "m").rank("q", [b"a", b"b"]) == [0, 1]
+
+
+@pytest.mark.parametrize(("extra", "expected"), [(0, [1]), (1, [0, 1])])
+def test_vision_ranker_enforces_the_reply_byte_limit(monkeypatch, extra, expected):
+    body = _chat_answer("[1]").read().ljust(64 * 1024 + extra)
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: io.BytesIO(body))
+    assert VisionRanker("http://v/v1", "m").rank("q", [b"a", b"b"]) == expected
 
 
 # --- Funnel stages -------------------------------------------------------------------------

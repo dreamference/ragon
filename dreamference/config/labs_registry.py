@@ -1,4 +1,4 @@
-"""The Labs registry: experimental switches kept under `[labs]` in the settings file, all off by default.
+"""The Labs registry: experimental switches in the user settings file, all off by default.
 
 Each switch names what it does and how to go back. `list_switches` answers the Labs page, `set_switch`
 writes one boolean, and `enabled` is the read side for code that honours a switch.
@@ -12,6 +12,7 @@ from dreamference.config.labs_switch import LabsSwitch
 
 TABLE: Final[str] = "labs"
 DIFFUSION_SIDECAR: Final[str] = "diffusion_sidecar"
+SHARED_THROTTLE: Final[str] = "shared_throttle"
 
 
 SWITCHES: Final[tuple[LabsSwitch, ...]] = (
@@ -21,6 +22,12 @@ SWITCHES: Final[tuple[LabsSwitch, ...]] = (
         "on the next server start.",
         "Switch it off here. If the sidecar is running, the next `ragon-admin server start` "
         "on this node removes it. Reuse the same `--diffusion-port` if you set a custom port.",
+    ),
+    LabsSwitch(
+        SHARED_THROTTLE,
+        "Use the same password throttle for every sign-in client on the primary.",
+        "Switch it off here and restart the primary accounts service.",
+        table="accounts",
     ),
 )
 ENGLISH: Final[dict[str, str]] = {
@@ -32,17 +39,17 @@ ENGLISH: Final[dict[str, str]] = {
 
 
 class LabsRegistry:
-    """Reads and writes the `[labs]` table; every switch is off until someone switches it on."""
+    """Lists and changes experimental switches in their respective config tables."""
 
     @classmethod
-    def _table_of(cls, data: dict[str, Any]) -> dict[str, Any]:
-        table = data.get(TABLE)
+    def _table_of(cls, data: dict[str, Any], name: str) -> dict[str, Any]:
+        table = data.get(name)
         return table if isinstance(table, dict) else {}
 
     @classmethod
-    def _table(cls, path: Path) -> dict[str, Any]:
+    def _settings(cls, path: Path) -> dict[str, Any]:
         try:
-            return cls._table_of(ConfigFileStorageManager.parse_config_file(path))
+            return ConfigFileStorageManager.parse_config_file(path)
         except FileNotFoundError:
             return {}
 
@@ -50,19 +57,23 @@ class LabsRegistry:
     def enabled(cls, name: str, path: Path) -> bool:
         """Whether one switch is on; an unknown name or an unset value is off."""
         try:
-            return name in {s.name for s in SWITCHES} and cls._table(path).get(name) is True
+            switch = next((s for s in SWITCHES if s.name == name), None)
+            return (
+                switch is not None
+                and cls._table_of(cls._settings(path), switch.table).get(name) is True
+            )
         except (OSError, ValueError):
             return False
 
     @classmethod
     def list_switches(cls, path: Path) -> dict[str, Any]:
         """Every switch with its state, effect and rollback instructions."""
-        table = cls._table(path)
+        settings = cls._settings(path)
         return {
             "switches": [
                 {
                     "name": s.name,
-                    "on": table.get(s.name) is True,
+                    "on": cls._table_of(settings, s.table).get(s.name) is True,
                     "effect": s.effect,
                     "rollback": s.rollback,
                 }
@@ -73,10 +84,14 @@ class LabsRegistry:
     @classmethod
     def set_switch(cls, name: str, on: object, path: Path) -> str:
         """Persists one switch and answers the summary; an unknown name or a non-boolean raises before any write."""
-        if name not in {s.name for s in SWITCHES}:
+        switch = next((s for s in SWITCHES if s.name == name), None)
+        if switch is None:
             raise ValueError(ENGLISH["unknownSwitch"])
         if not isinstance(on, bool):
             raise ValueError(ENGLISH["notBool"])
-        table = {**cls._table(path), name: on}
-        ConfigFileStorageManager.save_config_dict(path, {TABLE: table})
+        settings = cls._settings(path)
+        existing = settings.get(switch.table, {})
+        if not isinstance(existing, dict):
+            raise ValueError(f"[{switch.table}] must be a table.")
+        ConfigFileStorageManager.save_config_dict(path, {switch.table: {**existing, name: on}})
         return ENGLISH["on" if on else "off"]

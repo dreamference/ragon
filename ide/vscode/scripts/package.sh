@@ -38,11 +38,18 @@ if [[ ! -x node_modules/.bin/tsc || ! -x node_modules/.bin/vsce || ! -x node_mod
   exit 1
 fi
 
+if [[ ! -f ../../desktop/ui/node_modules/vite/bin/vite.js ]]; then
+  echo "❌ the panel's build tools are not installed: run npm ci --ignore-scripts in desktop/ui first" >&2
+  exit 1
+fi
+
 rm -f -- ./*.vsix
 rm -rf dist
 # Use the same entry point as the editor tests, including the audited standalone socket module.
 npm run build
 printf '%s\n' "$version" > dist/release-version.txt
+# Never pack the page without its panel: the build makes it, and the bundle test reads it in the archive.
+node scripts/panel.mjs --check
 
 args=(package --out "$out" --no-dependencies --skip-license --allow-missing-repository)
 if [[ "$package_version" != "$manifest_version" ]]; then

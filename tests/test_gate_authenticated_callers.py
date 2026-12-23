@@ -110,6 +110,25 @@ def test_the_server_judge_signs_in_and_trusts_the_node_ca(gate):
     assert _Gate.refused == 0 and _Gate.seen
 
 
+@pytest.mark.parametrize("path", ["/models", "/chat/completions"])
+def test_the_server_judge_refuses_oversized_replies(monkeypatch, path):
+    replies = {
+        "/models": b'{"data":[{"id":"m"}]}',
+        "/chat/completions": json.dumps(
+            {"choices": [{"message": {"content": "RATING_A: 1\nRATING_B: 9"}}]}
+        ).encode(),
+    }
+    replies[path] = replies[path].ljust(1024 * 1024 + 1)
+    opener = Mock()
+    opener.open.side_effect = [io.BytesIO(reply) for reply in replies.values()]
+    monkeypatch.setattr(NightShiftChooser, "gate_opener", lambda: opener)
+    log = []
+    compare = NightShiftChooser.server_judge("http://localhost", "fix it", log=log)
+    assert compare(ChooserCandidate("a", "x", []), ChooserCandidate("b", "y", [])) is None
+    assert "byte limit" in log[0]["error"]
+    assert opener.open.call_count == (1 if path == "/models" else 2)
+
+
 def test_without_a_key_the_gate_refuses_so_the_stand_in_is_a_real_check(gate, monkeypatch):
     base, _ = gate
     monkeypatch.setenv("RAGON_API_KEY", "")

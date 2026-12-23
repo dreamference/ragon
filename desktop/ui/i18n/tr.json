@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Sunucuyu yeniden başlat",
   "admin.shell.en.startEffect": "Yapılandırılmış seçeneklerle {node} düğümünde model sunucusunu başlatır.",
   "admin.shell.en.restartEffect": "Yapılandırılmış seçeneklerle {node} düğümünde model sunucusunu yeniden başlatır. Çalışan oturumlar sonlandırılır.",
+  "admin.shell.en.typeOnNode": "Web sunucusu bunu yapamaz. Komutu {node} üzerindeki bir terminale yazın.",
   "admin.shell.en.serverControlsUnavailable": "Bu düğümde sunucu yaşam döngüsü işleri kullanılamıyor.",
   "admin.shell.en.serverUnsafe": "Ana bilgisayar güvenlik denetimi modeli yüklemeyi reddetti.",
   "admin.shell.en.port": "Sunucu bağlantı noktası",

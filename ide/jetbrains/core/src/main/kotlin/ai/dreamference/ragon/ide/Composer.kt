@@ -27,13 +27,13 @@ class Conversation(
      */
     fun submit(text: String, context: IdeContext?): Map<String, Any?>? {
         if (text.isBlank()) return null
-        if (!submitting.compareAndSet(false, true)) return refusal("a message is already being submitted")
+        if (!submitting.compareAndSet(false, true)) return refusal(Messages.text("alreadySending"))
         try {
             val thread = threadId ?: run {
                 val reply = session.request("thread/start", cwd?.let { mapOf("cwd" to it) }.orEmpty(), generation).get()
                 if (isRefusal(reply)) return reply
                 val id = Json.asObject(Json.asObject(reply["result"])?.get("thread"))?.get("id") as? String
-                if (id.isNullOrBlank()) return refusal("the bridge did not start a conversation")
+                if (id.isNullOrBlank()) return refusal(Messages.text("threadNotStarted"))
                 threadId = id
                 id
             }
@@ -41,14 +41,14 @@ class Conversation(
             val reply = session.request("turn/start", mapOf("threadId" to thread, "input" to listOf(input)), generation).get()
             return when {
                 isRefusal(reply) -> reply
-                reply["result"] == null || reply["error"] != null -> refusal("the bridge refused the turn")
+                reply["result"] == null || reply["error"] != null -> refusal(Messages.text("turnRefused"))
                 else -> null
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            return refusal("message submission was interrupted")
+            return refusal(Messages.text("sendInterrupted"))
         } catch (_: ExecutionException) {
-            return refusal("the bridge did not answer the message")
+            return refusal(Messages.text("noAnswer"))
         } finally {
             submitting.set(false)
         }

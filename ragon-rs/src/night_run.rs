@@ -73,6 +73,8 @@ const WEIGHT_FLOOR: f64 = 0.1;
 const MAX_PATCH_CHARS: usize = 40_000;
 const MAX_ISSUE_CHARS: usize = 20_000;
 const JUDGE_MAX_TOKENS: u32 = 16_384;
+// Includes the JSON envelope and any reasoning sent separately by the server.
+const MAX_JUDGE_REPLY_BYTES: usize = 1024 * 1024;
 const JUDGE_TEMPERATURE: f64 = 0.6;
 const JUDGE_TOP_P: f64 = 0.95;
 const JUDGE_TIMEOUT: Duration = Duration::from_secs(900);
@@ -957,7 +959,8 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
         let host = host.clone();
         async move {
             let client = crate::proxy::direct_client(Duration::from_secs(10)).ok()?;
-            crate::served_model(&client, &host).await.map(|model| model.id)
+            let reply = judge_reply(client.get(format!("{host}/v1/models")).send().await.ok()?).await?;
+            crate::served_card(&reply)?.get("id")?.as_str().map(str::to_string)
         }
     })?;
     let log = logs.join("judge.jsonl");
@@ -991,7 +994,7 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
 pub(crate) fn ask_judge(url: String, bearer: Option<String>, body: Value) -> Option<String> {
     on_runtime(async move {
         let (client, request) = judge_request(&url, bearer, &body).ok()?;
-        let reply: Value = client.execute(request).await.ok()?.error_for_status().ok()?.json().await.ok()?;
+        let reply = judge_reply(client.execute(request).await.ok()?).await?;
         reply["choices"][0]["message"]["content"].as_str().map(str::to_string)
     })
 }
@@ -1023,6 +1026,22 @@ fn judge_request(
         request = request.bearer_auth(bearer);
     }
     Ok((client, request.build()?))
+}
+
+/// Reads at most one judge reply's byte budget before parsing the JSON envelope.
+async fn judge_reply(response: reqwest::Response) -> Option<Value> {
+    let mut response = response.error_for_status().ok()?;
+    if response.content_length().is_some_and(|length| length > MAX_JUDGE_REPLY_BYTES as u64) {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > MAX_JUDGE_REPLY_BYTES - body.len() {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).ok()
 }
 
 /// Runs a future to its end on a runtime of its own, in a thread of its own: `ragon` itself

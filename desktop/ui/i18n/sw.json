@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Anzusha seva upya",
   "admin.shell.en.startEffect": "Anzisha seva ya mifumo kwenye {node} ikichukua chaguo zake zilizowekwa.",
   "admin.shell.en.restartEffect": "Anzusha upya seva ya mifumo kwenye {node} ikichukua chaguo zake zilizowekwa. Vitoso vinavyofanya kazi vitamalizwa.",
+  "admin.shell.en.typeOnNode": "Seva ya wavuti haiwezi kufanya hili. Andika amri kwenye terminali ya {node}.",
   "admin.shell.en.serverControlsUnavailable": "Kazi za mzunguko wa maisha wa seva hazipatikani kwenye nodi hii.",
   "admin.shell.en.serverUnsafe": "Kuongeza usalama wa kifaa kimakataa kughusa (load) mfumo huo.",
   "admin.shell.en.port": "Mnada wa seva",

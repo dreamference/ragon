@@ -71,7 +71,10 @@ class AppServerSession(
 
             override fun exit(code: Int?) {
                 initializedGeneration = null
-                val failure = IllegalStateException("ragon ide-bridge exited" + (code?.let { " with code $it" } ?: ""))
+                val failure = IllegalStateException(
+                    if (code == null) Messages.text("appServerExited")
+                    else Messages.text("appServerExitedWithCode", "code" to code.toString()),
+                )
                 waiting.values.forEach { it.completeExceptionally(failure) }
                 waiting.clear()
                 listener.exited(code)
@@ -91,7 +94,7 @@ class AppServerSession(
                 listener.initialized(answer)
             } catch (e: Exception) {
                 if (!closed && child.currentGeneration == generation) {
-                    listener.initializeFailed("no answer to initialize: ${e.message}")
+                    listener.initializeFailed(Messages.text("initializeNoAnswer", "message" to e.message.toString()))
                 }
             }
         }, "ragon-initialize").apply { isDaemon = true }.start()
@@ -136,7 +139,7 @@ class AppServerSession(
     fun account(message: Any?): Map<String, Any?>? = write(linkedMapOf(ACCOUNT to message))
 
     private fun write(message: Any?, expectedGeneration: Int? = null): Map<String, Any?>? =
-        if (!child.write(message, expectedGeneration)) refusal("ragon ide-bridge is not running") else null
+        if (!child.write(message, expectedGeneration)) refusal(Messages.text("notRunning")) else null
 
     /** A request whose answer arrives as the future's value; a refusal completes it with the refusal. */
     fun request(method: String, params: Map<String, Any?>, expectedGeneration: Int? = null): CompletableFuture<Map<String, Any?>> {
@@ -144,7 +147,7 @@ class AppServerSession(
         val future = CompletableFuture<Map<String, Any?>>()
         val key = Json.stringify(id)
         synchronized(waiting) {
-            if (waiting.size >= 256) return CompletableFuture.completedFuture(refusal("too many pending requests"))
+            if (waiting.size >= 256) return CompletableFuture.completedFuture(refusal(Messages.text("tooManyRequests")))
             waiting[key] = future
         }
         future.orTimeout(30, TimeUnit.SECONDS).whenComplete { _, _ -> waiting.remove(key, future) }

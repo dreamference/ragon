@@ -29,9 +29,9 @@ from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.enterprise_recheck import ACTIONS as RECHECK_ACTIONS
 from dreamference.admin.enterprise_recheck import CHANGES as RECHECK_CHANGES
 from dreamference.admin.enterprise_recheck import AdminEnterpriseRecheck
+from dreamference.admin.enterprise_settings import ACT_UNLOCK, AdminEnterpriseSettings
 from dreamference.admin.enterprise_settings import ACTIONS as SETTINGS_ACTIONS
 from dreamference.admin.enterprise_settings import CHANGES as SETTINGS_CHANGES
-from dreamference.admin.enterprise_settings import AdminEnterpriseSettings
 
 ACT_SHOW: Final[str] = "node.sso.show"
 ACT_PREVIEW: Final[str] = "node.sso.preview"
@@ -114,6 +114,9 @@ class AdminEnterprise:
                 ACT_SHOW: lambda: self.status(state),
                 ACT_PREVIEW: lambda: self.preview(state),
                 ACT_MODE: lambda: self.mode(state, admin, inputs),
+                ACT_UNLOCK: lambda: AdminEnterpriseSettings.unlock(
+                    state, admin, inputs, shared_throttle=self.accounts.shared_throttle_enabled()
+                ),
             }
             key_file = self.accounts.store_path.parent / KEY_FILE
             run = routes.get(action) or (

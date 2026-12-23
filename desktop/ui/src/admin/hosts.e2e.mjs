@@ -216,14 +216,11 @@ for (const host of ["web", "electron"]) {
       await button("Areas").click();
       await link("Server").click();
       await page.getByText("sample-member", { exact: true }).waitFor();
-      for (const verb of ["Start", "Restart"]) {
-        await button(`${verb} server`).click();
-        await dialog.getByText(verb === "Start" ? "Start the model server on Member with its configured options."
-          : "Restart the model server on Member with its configured options. Running sessions will end.").waitFor();
-        await dialog.getByRole("button", { name: `${verb} server on Member`, exact: true }).click();
-      }
-      await page.getByText("The host safety check refused to load the model.").nth(1).waitFor();
-      assert.equal(await page.getByText("The host safety check refused to load the model.").count(), 2);
+      // The web server refuses `server.start` (tracker #1164): the page shows what to type on the node, and no button.
+      await page.getByText(/^ragon-admin server start( --port \d+)?$/).waitFor();
+      await page.getByText(/^ragon-admin server stop( --port \d+)? && ragon-admin server start( --port \d+)?$/).waitFor();
+      assert.equal(await page.getByText("The web server cannot do this. Type the command in a terminal on Member.").count(), 2);
+      for (const verb of ["Start", "Restart"]) assert.equal(await button(`${verb} server`).count(), 0);
       assert.equal(await dialog.count(), 0);
       await button("Areas").click();
       await link("Jobs").click();
@@ -458,9 +455,13 @@ for (const host of ["web", "electron"]) {
       await page.getByText("member-holder", { exact: true }).waitFor();
       await page.getByText("256 of 1,024 pages free", { exact: true }).waitFor();
       await page.getByText("Server ran out of memory", { exact: true }).waitFor();
-      for (const label of ["Start server", "Stop server", "Restart server"]) {
-        assert.equal(await page.getByRole("button", { name: label, exact: true }).isEnabled(), false);
+      assert.equal(await page.getByRole("button", { name: "Stop server", exact: true }).isEnabled(), false);
+      // The web server refuses `server.start` (tracker #1164): the page shows what to type on the node instead.
+      for (const label of ["Start server", "Restart server"]) {
+        assert.equal(await page.getByRole("button", { name: label, exact: true }).count(), 0);
+        await page.getByRole("button", { name: `Copy ${label}`, exact: true }).waitFor();
       }
+      await page.getByText("ragon-admin server start --port 8001", { exact: true }).waitFor();
       await target.selectOption(PRIMARY);
       await page.getByText("primary-holder", { exact: true }).waitFor();
       await page.getByText(/Server restarted/).waitFor();
@@ -2348,7 +2349,9 @@ for (const host of ["web", "electron"]) {
       assert.equal(await button("Start Google service").isDisabled(), true);
       assert.equal(await button("Set up code index tools").isDisabled(), true);
       assert.equal(await button("Set up local file index").isDisabled(), true);
-      assert.equal(await button("Install desktop prerequisites").isDisabled(), true);
+      // The web server refuses `desktop.install` (tracker #1164): the card shows what to type on the node.
+      assert.equal(await button("Install desktop prerequisites").count(), 0);
+      await page.getByText("ragon-admin desktop install", { exact: true }).waitFor();
       await page.getByText("This node is air-gapped.").first().waitFor();
 
       // Local non-Net sidecar (`voice.start`) still starts a job while air-gapped.

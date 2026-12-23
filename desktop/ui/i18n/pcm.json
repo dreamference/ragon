@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Restart the server",
   "admin.shell.en.startEffect": "Start the model server on {node} with the options wey don set for am.",
   "admin.shell.en.restartEffect": "Restart the model server on {node} with the options wey don set for am. All sessions wey dey run go end.",
+  "admin.shell.en.typeOnNode": "Web server no fit do this one. Type the command for terminal wey dey {node}.",
   "admin.shell.en.serverControlsUnavailable": "The server lifecycle work no dey available for this node.",
   "admin.shell.en.serverUnsafe": "The host safety check refuse to load the model.",
   "admin.shell.en.port": "Port for the server",

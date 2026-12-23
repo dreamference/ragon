@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Server neu starten",
   "admin.shell.en.startEffect": "Startet den Modell-Server auf {node} mit den konfigurierten Optionen.",
   "admin.shell.en.restartEffect": "Startet den Modell-Server auf {node} mit den konfigurierten Optionen neu. Aktive Sitzungen werden beendet.",
+  "admin.shell.en.typeOnNode": "Der Webserver kann das nicht ausführen. Geben Sie den Befehl in einem Terminal auf {node} ein.",
   "admin.shell.en.serverControlsUnavailable": "Server-Lebenszyklus-Aufträge sind auf diesem Knoten nicht verfügbar.",
   "admin.shell.en.serverUnsafe": "Der Sicherheitstest des Rechners hat das Laden des Modells verweigert.",
   "admin.shell.en.port": "Serverport",
