@@ -177,7 +177,7 @@ class Rig:
         command += ["--link", f"127.0.0.1:{self.link}", "--cluster-tls", str(self.node.folder)]
         if self.node.program:
             ports = [str(port) for port in (self.port, self.link, self.engine.port)]
-            command = [self.node.program, str(self.node.home), "doors", *ports]
+            command = [self.node.program, str(self.node.kept), "doors", *ports]
             command += [__version__, "org/model@abc123"]
         self.process = subprocess.Popen(command, cwd=self.folder)
         self.until(lambda: self.is_open(self.port))
@@ -247,7 +247,7 @@ def rig(unpaired):
 
 @pytest.fixture
 def linux(nodes):  # noqa: F811 - the fixture above
-    """For what only the Linux node has: its gate's holds, and Python on the node."""
+    """For what only the Linux node has: its gate's files and holds, and Python on the node."""
     if nodes[NODE].program:
         pytest.skip("the node without Python has none")
 
@@ -286,7 +286,7 @@ def test_a_node_reports_itself_and_the_history_it_dropped(rig):
     assert rig.turn(KEYS[1]) == LEAST_LOADED
 
 
-def test_a_node_offers_no_more_seats_than_its_tier_has(rig, monkeypatch):
+def test_a_node_offers_no_more_seats_than_its_tier_has(linux, rig, monkeypatch):
     """The engine here runs 8 at once; its machine's cap, from the one table, counts when lower."""
     monkeypatch.setattr(model_gate, "GATE_DIR", rig.folder)
     monkeypatch.setenv("DREAMFERENCE_PLATFORM", "gb10")
@@ -421,7 +421,7 @@ def test_only_the_primary_gets_a_report_and_never_over_plain_http(rig, nodes):  
     assert rig.fails(node_id=OTHER) == REFUSED  # this node is not the one that was asked for
 
 
-def test_a_node_that_serves_only_its_primary_still_works_for_it(rig):
+def test_a_node_that_serves_only_its_primary_still_works_for_it(linux, rig):
     follows = {"node_id": NODE, "secondary": True, "follows_name": "alpha"}
     (rig.folder / "node.json").write_text(json.dumps(follows))
     body = b'{"model": "m", "messages": []}'
