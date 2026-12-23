@@ -273,6 +273,10 @@ def ragon(place, monkeypatch):
 def test_a_session_started_by_ragon_claude(place, ragon):
     """One command, no setting by hand: the file is mended, and everything went to the node."""
     here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = json.dumps({"env": {"ANTHROPIC_API_KEY": "fixture-key", "CLAUDE_CODE_USE_BEDROCK": "1"}})
+    settings.write_text(original)
     options = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits"]
     words = ["claude", *options, "--allowedTools", ALLOWED, "--", TASK]
     for turn in (1, 2):
@@ -285,12 +289,27 @@ def test_a_session_started_by_ragon_claude(place, ragon):
         place.was_mended(here.node, output)
         assert len(here.keys()) == 1, f"one key for this machine, also in run {turn}"
         place.calc.write_text(BROKEN)
-    assert not (place.home / ".claude/settings.json").exists()
+    assert settings.read_text() == original
     # A key that was revoked in between is replaced, not sent again and again.
     here.node.revoke_keys()
     done = here.run([here.program, *words])
     assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
     assert (place.calc.read_text(), len(here.keys())) == (FIXED, 2)
+
+
+@pytest.mark.parametrize("options", [("--settings", "mine.json"), ("--settings=mine.json",)])
+def test_ragon_claude_refuses_explicit_session_settings(place, ragon, options):
+    """Refuse before launching the client or obtaining a node key."""
+    here = ragon()
+    client = place.home / "programs/claude"
+    client.unlink()
+    client.write_text("#!/bin/sh\nexit 42\n")
+    client.chmod(0o700)
+    done = here.run([here.program, "claude", *options, "-p", TASK])
+    output = done.stdout + done.stderr
+    assert done.returncode == 1, output
+    assert "remove the session's --settings option" in output
+    assert here.keys() == [] and here.node.prompts == []
 
 
 def test_the_lines_of_ragon_claude_env_serve_any_client(place, ragon):
