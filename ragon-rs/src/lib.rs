@@ -511,13 +511,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `update --rollback` is not offered yet; every other `update` is Codex's (update_rollback.rs).
+    // `update --rollback` answers from the record; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"
-        && let Some(reason) = update_rollback::refusal(&user_args[index + 1..])
+        && let Some(code) = update_rollback::run(&user_args[index + 1..])
     {
-        eprintln!("{reason}");
-        std::process::exit(1);
+        std::process::exit(code);
     }
     // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
     if let Some(index) = subcommand

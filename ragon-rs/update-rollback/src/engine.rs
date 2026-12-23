@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) const OFF: &str = "Update rollback is off ([features] update_rollback), so no previous version is kept. Nothing was changed.";
-pub(crate) const NOT_SET_UP: &str = "Update rollback is not set up on this machine, and this version cannot set it up yet. Nothing was changed.";
+pub const OFF: &str = "Update rollback is off ([features] update_rollback), so no previous version is kept. Nothing was changed.";
+pub const NOT_SET_UP: &str = "Update rollback is not set up on this machine, and this version cannot set it up yet. Nothing was changed.";
 
 /// The watchdog may go back until this many seconds after an update, and in the last one still.
 pub const WATCHDOG_WINDOW_S: u64 = 1800;
@@ -578,15 +578,7 @@ impl<H: Host> Engine<'_, H> {
     }
 
     fn stable(&self) -> Result<Record> {
-        let record = Record::read(self.layout)?.ok_or(NOT_SET_UP)?;
-        match record.state {
-            State::Stable => Ok(record),
-            State::Repair => Err(format!("the installation needs repair: {}", record.result)),
-            State::Adopting | State::Leaving => {
-                Err("update rollback is being set up; restart this machine to finish that".into())
-            }
-            _ => Err("an update or rollback is unfinished; run ragon-rescue --resume".into()),
-        }
+        settled(Record::read(self.layout)?.ok_or(NOT_SET_UP)?)
     }
 
     /// Seal, hashes, data, images and models of a target.
@@ -669,6 +661,18 @@ impl<H: Host> Engine<'_, H> {
 
 fn megabytes(count: u64) -> String {
     format!("{count} MB")
+}
+
+/// The record, if nothing is unfinished.
+pub(crate) fn settled(record: Record) -> Result<Record> {
+    match record.state {
+        State::Stable => Ok(record),
+        State::Repair => Err(format!("the installation needs repair: {}", record.result)),
+        State::Adopting | State::Leaving => {
+            Err("update rollback is being set up; restart this machine to finish that".into())
+        }
+        _ => Err("an update or rollback is unfinished; run ragon-rescue --resume".into()),
+    }
 }
 
 fn target(record: &Record) -> Generation {
