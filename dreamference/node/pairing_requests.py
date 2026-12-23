@@ -35,6 +35,8 @@ LOG: Final[logging.Logger] = logging.getLogger(__name__)
 MAX_PENDING: Final[int] = 5
 PENDING_TTL_S: Final[int] = 600
 GRANT_TTL_S: Final[int] = 600
+# After this long a drain of the due audit lines starts no further line.
+AUDIT_DRAIN_S: Final[float] = 5.0
 RECEIPT: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 REQUEST_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 ED25519_TYPE: Final[str] = "ssh-ed25519"
@@ -56,6 +58,7 @@ class PairingRequests:
         """Binds to the primary account store and clock."""
         self.store = store
         self.now = now
+        self.monotonic: Callable[[], float] = time.monotonic
 
     @staticmethod
     def enabled() -> bool:
@@ -313,49 +316,63 @@ class PairingRequests:
         return HTTPStatus.OK
 
     def record_approvals(self) -> None:
-        """Writes the audit lines of approvals that have none yet, oldest first.
+        """Writes the audit lines of approvals that have none yet, the longest waiting first.
 
         The approval commits together with the note that its line is due. Each note goes on its
         own, once the journal has taken its line, so a stop can repeat one line and lose none. A
-        line that was tried before says so when it goes out again. The service calls this at its
-        start and whenever an admin reads the queue.
+        line that was tried before says so when it goes out again. A refused line goes to the end
+        and holds back no other. The service calls this at its start and whenever an admin reads
+        the queue; a journal that hangs costs each of them one try.
         """
+        until = self.monotonic() + AUDIT_DRAIN_S
+        tried: list[str] = []
         try:
-            while self._send_due_approval():
-                pass
+            due = self.store.db.execute("SELECT COUNT(*) FROM pairing_audit_due").fetchone()[0]
+            while len(tried) < due and (not tried or self.monotonic() < until):
+                request_id = self._next_due_approval(tried)
+                if request_id is None:
+                    return
+                tried.append(request_id)
+                self._send_due_approval(request_id)
         except sqlite3.OperationalError as error:
             LOG.warning(f"The audit line of a node approval is still due: {error}")
 
-    def _send_due_approval(self) -> bool:
-        """Sends the oldest due line; False when none is left or the journal did not take it."""
-        db = self.store.db
-        row = db.execute(
-            "SELECT id, node_id, admin_name, approved_at FROM pairing_requests"
-            " JOIN pairing_audit_due due USING (id) ORDER BY due.rowid LIMIT 1"
-        ).fetchone()
-        if row is None:
-            return False
-        with db:
-            tried = db.execute(
-                "UPDATE pairing_audit_due SET tried = tried + 1 WHERE id = ? RETURNING tried",
-                (row["id"],),
+    def _next_due_approval(self, tried: list[str]) -> str | None:
+        """Counts a try of the first due line that is not in `tried`, and moves it to the end."""
+        with self.store.db as db:
+            row = db.execute(
+                "UPDATE pairing_audit_due SET tried = tried + 1,"
+                " rowid = (SELECT MAX(rowid) + 1 FROM pairing_audit_due)"
+                " WHERE id = (SELECT id FROM pairing_audit_due"
+                " WHERE id NOT IN (SELECT value FROM json_each(?)) ORDER BY rowid LIMIT 1)"
+                " RETURNING id",
+                (json.dumps(tried),),
             ).fetchone()
-        if tried is None:  # Another process has sent it meanwhile.
-            return True
-        repeat = ",repeat:possible" if tried["tried"] > 1 else ""
-        with db:
-            # Taken before the line goes out: another process that sends due lines waits here.
-            taken = db.execute("DELETE FROM pairing_audit_due WHERE id = ?", (row["id"],))
-            if taken.rowcount and not self.store.audit_kept(
+        return None if row is None else str(row["id"])
+
+    def _send_due_approval(self, request_id: str) -> None:
+        """Sends one due line; its note goes only when the journal took it."""
+        with self.store.db as db:
+            # Taken before the line goes out: another process that sends due lines waits here. The
+            # count is read under this lock, so each earlier try, by whichever process, is in it.
+            taken = db.execute(
+                "DELETE FROM pairing_audit_due WHERE id = ? RETURNING tried", (request_id,)
+            ).fetchone()
+            if taken is None:  # Another process has sent it meanwhile.
+                return
+            row = db.execute(
+                "SELECT node_id, admin_name, approved_at FROM pairing_requests WHERE id = ?",
+                (request_id,),
+            ).fetchone()
+            repeat = ",repeat:possible" if taken["tried"] > 1 else ""
+            if not self.store.audit_kept(
                 "node_pairing_approved",
                 row["admin_name"],
                 "node-pairing",
-                f"request:{row['id']},node:{row['node_id']},time:{row['approved_at']}{repeat}",
+                f"request:{request_id},node:{row['node_id']},time:{row['approved_at']}{repeat}",
             ):
                 db.rollback()
                 LOG.warning("The journal did not take the audit line of a node approval.")
-                return False
-        return True
 
     def end_approval(self, request_id: object) -> None:
         """Ends the approval behind a membership that is being removed, used or not.
@@ -419,7 +436,9 @@ class PairingRequests:
         """Whether an unused approval is a later one for the very machine that the record names.
 
         A node that lost its half of a pairing asks again. Its node key and its host key are those
-        of the member, so the new approval may take the place of the old one.
+        of the member, so the new approval may take the place of the old one. A machine has one
+        open request at a time, so the row that came in later is the later approval; the clock
+        does not tell, for it can be set back.
         """
         if row["used_at"] is not None or (
             host_key is not None and record.get(PAIRING_HOST_KEY) != host_key
@@ -427,8 +446,9 @@ class PairingRequests:
             return False
         earlier = self.store.db.execute(
             "SELECT 1 FROM pairing_requests WHERE id = ? AND node_id = ? AND public_key = ?"
-            " AND approved_at < ?",
-            (record.get(PAIRING_REQUEST), row["node_id"], row["public_key"], row["approved_at"]),
+            " AND approved_at IS NOT NULL"
+            " AND rowid < (SELECT rowid FROM pairing_requests WHERE id = ?)",
+            (record.get(PAIRING_REQUEST), row["node_id"], row["public_key"], row["id"]),
         ).fetchone()
         return earlier is not None
 
@@ -443,6 +463,8 @@ class PairingRequests:
         if not isinstance(record, dict):
             return HTTPStatus.CONFLICT
         if record.get(PAIRING_REQUEST) == row["id"]:
+            if NodePairing.leaving(record):
+                return HTTPStatus.CONFLICT
             same_host = host_key is None or record.get(PAIRING_HOST_KEY) == host_key
             return HTTPStatus.OK if same_host else HTTPStatus.CONFLICT
         return None if self._replaces(row, record, host_key) else HTTPStatus.CONFLICT
@@ -480,7 +502,16 @@ class PairingRequests:
         if not PairingProof.verify(fields, row["public_key"]):
             return HTTPStatus.NOT_FOUND, {}
         record[PAIRING_HOST_KEY] = host_key
+        try:
+            with NodePairing.member_lock(row["node_id"], wait=False):
+                return self._complete_locked(fields, row, record, host_key)
+        except BlockingIOError:
+            # It is being removed, or paired by a push. The approval stays unused.
+            return HTTPStatus.SERVICE_UNAVAILABLE, {}
 
+    def _complete_locked(
+        self, fields: Mapping[str, object], row: sqlite3.Row, record: dict[str, Any], host_key: str
+    ) -> tuple[HTTPStatus, dict[str, object]]:
         status = self._complete_verified_request(fields, row, record, host_key)
         if status != HTTPStatus.OK:
             return status, {}
@@ -552,6 +583,8 @@ class PairingRequests:
                 if not NodePairing.pin_host_keys(row["node_id"], [host_key], exact=True):
                     return HTTPStatus.CONFLICT
                 NodePairing.save_approved_peer(verified_record)
+            else:
+                NodePairing.settle(row["node_id"])
             self.store.db.execute(
                 "UPDATE pairing_requests SET used_at = ? WHERE id = ? AND used_at IS NULL",
                 (current, row["id"]),

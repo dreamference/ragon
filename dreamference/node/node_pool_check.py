@@ -164,7 +164,7 @@ class NodePoolCheck:
         RemovedNodes.spread(removals)
         cls.each(
             {
-                str(each["node"]): partial(RemovedNodes.tell, each)
+                str(each["node"]): partial(RemovedNodes.tell, each, wait=False)
                 for each in removals
                 if RemovedNodes.unfinished_there(each)
             },
