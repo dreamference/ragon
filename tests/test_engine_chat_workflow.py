@@ -109,7 +109,7 @@ def report(outputs: dict[str, str | None], status: dict[str, str] | None = None)
     for name, output in outputs.items():
         state = (status or {}).get(name, "run")
         case = ET.SubElement(suite, "testcase", name=name, status=state)
-        if state in {"notrun", "disabled"}:
+        if state == "notrun":  # "disabled" stands alone, so the status itself has to be read
             ET.SubElement(case, "skipped")
         if output is not None:
             ET.SubElement(case, "system-out").text = output
@@ -279,6 +279,14 @@ def test_every_case_of_a_contract_must_have_passed(
         assert result is None
     else:
         assert result and f"tiny_chat: {error}" in result
+
+
+def test_committed_records_prove_their_own_engine_only() -> None:
+    records = ROOT / ".github/engine-hand-runs"
+    for folder in records.iterdir():
+        digest = json.loads((folder / "record.json").read_text())["results_sha256"]
+        assert hand_run.check(records, folder.name, folder.name, digest) == []
+        assert hand_run.check(records, PIN, folder.name, digest)[0].startswith("stale")
 
 
 @pytest.mark.skipif(shutil.which("ctest") is None, reason="CTest is not installed")
