@@ -31,8 +31,8 @@ The core's tests read the repository's `ragon-rs/web/` files, so they run from a
 
 ## Install from local files
 
-Close the target IDE. Set `jetbrains_plugin = true` under `[features]` in your user Ragon config
-(`~/.ragon/config.toml`, or `config.toml` under `CODEX_HOME` if set). The default is off.
+Close the target IDE. The installer refuses if `jetbrains_plugin = false` is set under `[features]`
+in your user Ragon config (`~/.ragon/config.toml`, or `config.toml` under `CODEX_HOME` if set).
 
 Transfer the signed plugin ZIP from the Marketplace or the release operator and supply the
 expected SHA-256 for that exact file. The installer refuses unsigned Gradle and build-job ZIPs.
@@ -65,21 +65,20 @@ Test-only, never packaged: `kotlin-test-testng` (Apache-2.0) and TestNG (Apache-
 
 ## Diffs, approvals and undo
 
-Add this setting to the user's Ragon `config.toml`, then restart the Ragon tool window's session.
+Send a turn from the Ragon tool window to review changes, answer approvals and undo a turn's file
+changes. To turn this off, add this setting to the user's Ragon `config.toml` and restart the tool
+window's session. Run `ragon ide-bridge --features` to see the setting the bridge reads.
 
 ```toml
 [features]
-jetbrains_plugin = true
+jetbrains_plugin = false
 ```
 
-The feature is off by default. Run `ragon ide-bridge --features` to see the user setting
-the bridge reads. With the feature enabled, send a turn from the Ragon tool window to review
-changes, answer approvals and undo a turn's file changes. File approvals apply through the
-app-server. Undo uses an IDE write command and skips files it cannot restore safely.
+File approvals apply through the app-server. Undo uses an IDE write command and skips files it cannot restore safely.
 
 ## Editor context
 
-With the same setting on, each message carries the active file, the selection, the open tabs and
+Unless the same setting is off, each message carries the active file, the selection, the open tabs and
 the errors and warnings the IDE shows. The line above the message box says what will be sent.
 Clear "Editor context" to send only the text you type; the plugin then reads nothing from the editor.
 

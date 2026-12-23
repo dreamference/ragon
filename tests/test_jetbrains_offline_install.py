@@ -55,13 +55,26 @@ def run_install(installer, bundle, *, sha256=None):
     )
 
 
-@pytest.mark.parametrize("config", [None, "[features]\njetbrains_plugin = false\n"])
-def test_default_and_explicit_off_refuse_before_verification(installer, bundle, tmp_path, config):
+@pytest.mark.parametrize("value", [True, False])
+def test_a_byte_order_mark_does_not_hide_the_switch(installer, tmp_path, value):
+    """The Rust bridge skips a leading mark, so the installer must read the same value."""
     path = tmp_path / "config.toml"
-    if config is None:
-        path.unlink()
-    else:
+    text = f"\ufeff[features]\njetbrains_plugin = {str(value).lower()}\n"
+    path.write_text(text, encoding="utf-8")
+    assert installer.enabled(path) is value
+
+
+@pytest.mark.parametrize("config", [None, "[other]\nkey = 1\n"])
+def test_the_default_is_on(installer, tmp_path, config):
+    path = tmp_path / "config.toml"
+    if config is not None:
         path.write_text(config)
+    assert installer.enabled(path) is True
+
+
+@pytest.mark.parametrize("value", ["false", '"true"'])
+def test_switched_off_refuses_before_verification(installer, bundle, tmp_path, value):
+    (tmp_path / "config.toml").write_text(f"[features]\njetbrains_plugin = {value}\n")
     assert run_install(installer, bundle) == 1
     installer.subprocess.run.assert_not_called()
     assert list(bundle[-1].iterdir()) == []

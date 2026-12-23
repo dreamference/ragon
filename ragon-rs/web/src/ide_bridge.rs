@@ -443,13 +443,15 @@ impl PromptSource for LivePrompts<'_> {
     }
 }
 
-/// The JetBrains opt-in is read only from the user's config. Missing or invalid settings stay off.
+/// The JetBrains switch is read only from the user's config: on, unless it is set to anything but
+/// `true` or the config cannot be read.
 fn jetbrains_plugin_enabled(codex_home: &Path) -> bool {
-    std::fs::read_to_string(codex_home.join("config.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|config| config.get("features")?.get("jetbrains_plugin")?.as_bool())
-        .unwrap_or(false)
+    let text = match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(text) => text,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    let Ok(config) = text.parse::<toml::Table>() else { return false };
+    config.get("features").and_then(|features| features.get("jetbrains_plugin")).is_none_or(|value| value.as_bool() == Some(true))
 }
 
 fn ide_features(enabled: bool) -> Value {
@@ -897,27 +899,36 @@ mod tests {
     }
 
     #[test]
-    fn only_a_user_opt_in_announces_jetbrains_ix4c() {
+    fn jetbrains_ix4c_is_announced_unless_the_user_config_turns_it_off() {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config.toml");
         let frame = |out: &mut Vec<u8>| announce_ide_features(out, jetbrains_plugin_enabled(home.path())).unwrap();
+        let on = json!({"__ragonIdeFeatures": {"jetbrains_plugin": true}});
         let mut out = Vec::new();
-        frame(&mut out);
-        assert!(out.is_empty());
         for text in [
             "[features]\njetbrains_plugin = false",
             "[features]\njetbrains_plugin = \"true\"",
             "[features]\njetbrains_plugin = true\n[",
-            "[other]\njetbrains_plugin = true",
+            "\u{feff}[features]\njetbrains_plugin = false",
         ] {
             std::fs::write(&config, text).unwrap();
             frame(&mut out);
             assert!(out.is_empty(), "{text}");
         }
-        std::fs::write(config, "[features]\njetbrains_plugin = true").unwrap();
-        frame(&mut out);
-        let announced: Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!(announced, json!({"__ragonIdeFeatures": {"jetbrains_plugin": true}}));
+        std::fs::remove_file(&config).unwrap();
+        for text in [
+            None,
+            Some("[other]\njetbrains_plugin = false"),
+            Some("[features]\njetbrains_plugin = true"),
+            Some("\u{feff}[features]\njetbrains_plugin = true"),
+        ] {
+            if let Some(text) = text {
+                std::fs::write(&config, text).unwrap();
+            }
+            out.clear();
+            frame(&mut out);
+            assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), on, "{text:?}");
+        }
         assert_eq!(
             route_server_line(&Default::default(), r#"{"method":"test","__ragonIdeFeatures":{"jetbrains_plugin":true}}"#),
             None

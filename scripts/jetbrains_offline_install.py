@@ -36,13 +36,13 @@ WINDOWS_DEVICE_NAME: Final = re.compile(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:CO
 
 
 def enabled(config: Path) -> bool:
-    """Read the flag from the user's Ragon config."""
+    """Whether the user's Ragon config leaves the plugin on, which is the default."""
     try:
-        with config.open("rb") as stream:
-            features = tomllib.load(stream).get("features")
+        # `utf-8-sig`: a leading byte order mark is skipped, as the Rust reader of the file does.
+        features = tomllib.loads(config.read_text(encoding="utf-8-sig")).get("features", {})
     except FileNotFoundError:
-        return False
-    return isinstance(features, dict) and features.get("jetbrains_plugin") is True
+        return True
+    return not isinstance(features, dict) or features.get("jetbrains_plugin", True) is True
 
 
 def snapshot(source: Path, target: Path, limit: int) -> None:
@@ -293,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".ragon")
     try:
         if not enabled(home / "config.toml"):
-            raise PackagingError("enable [features] jetbrains_plugin in the user config first")
+            raise PackagingError("[features] jetbrains_plugin is off in the user config")
         if not re.fullmatch(r"[a-fA-F0-9]{64}", args.sha256):
             raise PackagingError("--sha256 must be a 64-digit hexadecimal digest")
         with tempfile.TemporaryDirectory(prefix="ragon-jb-verify-") as tmp:
