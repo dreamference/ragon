@@ -109,7 +109,7 @@ fn ok() -> Option<String> {
 
 /// Answers for one name, and what was asked of it.
 struct TestNet {
-    answers: Vec<IpAddr>,
+    answers: Mutex<Vec<IpAddr>>,
     listener: SocketAddr,
     lookups: Mutex<Vec<String>>,
     connections: Mutex<Vec<SocketAddr>>,
@@ -122,7 +122,7 @@ impl TestNet {
 
     fn answering(answers: &[&str], listener: SocketAddr) -> TestNet {
         TestNet {
-            answers: answers.iter().map(|ip| ip.parse().unwrap()).collect(),
+            answers: Mutex::new(answers.iter().map(|ip| ip.parse().unwrap()).collect()),
             listener,
             lookups: Mutex::default(),
             connections: Mutex::default(),
@@ -133,7 +133,7 @@ impl TestNet {
 impl Net for TestNet {
     fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<IpAddr>> {
         self.lookups.lock().unwrap().push(format!("{host}:{port}"));
-        Ok(self.answers.clone())
+        Ok(self.answers.lock().unwrap().clone())
     }
 
     fn connect(&self, to: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
@@ -208,7 +208,8 @@ fn start(ca: &str, net: TestNet) -> Bench {
 
 fn turn(at: u64) -> String {
     let operation = Operation::registered("web", "web.turn").unwrap();
-    Record::event(operation, Severity::Info, at).to_json()
+    let record = Record::event(operation, Severity::Info, at);
+    record.exportable(true).to_json()
 }
 
 /// One record for each signal.
@@ -216,6 +217,7 @@ fn give_all(generation: &Generation) {
     let operation = Operation::registered("gate", "gate.route").unwrap();
     let span = TraceContext::root().unwrap();
     let span = Record::span(operation, &span, None, now_ns(), 5, Outcome::Ok);
+    let span = span.exportable(true);
     generation.take(span.to_json().as_bytes());
     generation.take(turn(now_ns()).as_bytes());
 }
@@ -340,6 +342,20 @@ fn a_toggle_too_fast_to_be_seen_still_ends_the_generation() {
     b.policy.set(Ok((settings(&ca), touched)));
     until(|| b.generation.ended().is_some());
     assert_eq!(b.generation.ended().unwrap(), "the configuration changed");
+}
+
+/// Ruling 1 of #185: whoever made the record has to say that its turn may leave the machine.
+#[test]
+fn a_record_that_does_not_say_its_turn_may_leave_stays_here() {
+    let (ca, tls) = certificate(NAME);
+    let (at, _sees) = collector(tls, ok());
+    let b = start(&ca, TestNet::to(at));
+    let operation = Operation::registered("web", "web.turn").unwrap();
+    let unknown = Record::event(operation, Severity::Info, now_ns()).to_json();
+    b.generation.take(unknown.as_bytes());
+    assert_eq!(b.generation.counts().not_admitted, 1);
+    thread::sleep(GATHER * 4);
+    assert!(b.net.connections.lock().unwrap().is_empty());
 }
 
 /// Runs one batch into a refusal and returns what was said. It is tried once and then dropped.

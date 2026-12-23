@@ -57,6 +57,19 @@ pub const OFF_TEXT: &str = "The user has lifted this session's air-gap restricti
 /// claiming a change it cannot make.
 const LEVEL_FIXED_AT_LAUNCH: bool = cfg!(target_os = "macos");
 
+/// The configured level this process was launched at.
+static LAUNCH_LEVEL: std::sync::OnceLock<Level> = std::sync::OnceLock::new();
+
+pub(crate) fn note_launch_level(level: Level) {
+    let _ = LAUNCH_LEVEL.set(level);
+}
+
+/// Whether the level is not one that was fixed at `on`, or at one nobody noted, when the process was
+/// launched: what the files say later does not reach its sessions then.
+pub(crate) fn open_at_launch() -> bool {
+    !LEVEL_FIXED_AT_LAUNCH || LAUNCH_LEVEL.get() == Some(&Level::Off)
+}
+
 /// The `-c` setting that takes the network away from the workspace-write sandbox.
 const NO_NETWORK_SETTING: &str = "sandbox_workspace_write.network_access=false";
 const NETWORK_KEY: &str = "sandbox_workspace_write.network_access";

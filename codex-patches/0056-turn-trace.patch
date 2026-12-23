@@ -10,13 +10,14 @@ diff --git a/codex-rs/app-server/src/bespoke_event_handling.rs b/codex-rs/app-se
 diff --git a/codex-rs/app-server/src/request_processors/turn_processor.rs b/codex-rs/app-server/src/request_processors/turn_processor.rs
 --- a/codex-rs/app-server/src/request_processors/turn_processor.rs
 +++ b/codex-rs/app-server/src/request_processors/turn_processor.rs
-@@ -650,2 +650,5 @@ impl TurnRequestProcessor {
+@@ -650,2 +650,6 @@ impl TurnRequestProcessor {
  
 +        // Ragon: the span of a turn that is traced; nothing while telemetry is off.
 +        let trace = self.request_trace_context(&request_id).await;
 +        let traced = ragon_launcher::turn_trace::received(&thread_id.to_string(), trace.as_ref().and_then(|t| t.traceparent.as_deref()));
++        let traced = traced.works_in(&thread.config_snapshot().await);
          let submission = thread
-@@ -685,2 +688,3 @@ impl TurnRequestProcessor {
+@@ -685,2 +689,3 @@ impl TurnRequestProcessor {
  
-+        traced.started(&turn_id);
++        traced.works_in(&thread.config_snapshot().await).started(&turn_id);
          if turn_has_input && started {

@@ -15,12 +15,17 @@
 //! `[features] telemetry` of the user's configuration is read when a turn is taken in; off, nothing is
 //! made. The app-server's peer is a process of the same account or an authenticated Ragon service, so
 //! its trace may be continued.
+//!
+//! A record says that it may leave the machine ([`Record::exportable`]) only when this process knew the
+//! air gap of its turn, in every folder the turn may work in, and it was off from before the turn was
+//! submitted until the record is made ([`Received::works_in`]). Otherwise the record stays local.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ragon_airgapped::Open;
 use ragon_log::telemetry::{
     self, ErrorKind, Operation, Outcome, Producer, Record, TraceContext,
 };
@@ -63,6 +68,16 @@ struct Turn {
     span: Span,
     calls: Vec<Call>,
     tools: Vec<(String, Span)>,
+    /// The air gap where the turn works, at each time it was asked; `None` where it was not off.
+    open: Vec<Option<Open>>,
+}
+
+impl Turn {
+    /// Asked with an id only: by then the folder is the one the turn itself brought along.
+    fn may_leave(&self) -> bool {
+        let still = |open: &Option<Open>| open.as_ref().is_some_and(Open::still);
+        self.id.is_some() && !self.open.is_empty() && self.open.iter().all(still)
+    }
 }
 
 #[derive(Default)]
@@ -109,6 +124,22 @@ pub fn ended(id: &str, how: impl FnOnce() -> Value) {
 }
 
 impl Received<'_> {
+    /// Notes the air gap in the folders of the turn's thread. Called before the turn is submitted and
+    /// again when it has started, because its request may have named another folder.
+    pub fn works_in(self, thread: &codex_core::ThreadConfigSnapshot) -> Self {
+        // One environment works in the folder below; with more of them the others are not known here.
+        let known = thread.environment_selections().len() <= 1;
+        let parent = thread.parent_thread_id.map(|id| id.to_string());
+        self.works_at(known.then(|| thread.cwd().as_path()), parent.as_deref())
+    }
+
+    fn works_at(self, folder: Option<&Path>, parent: Option<&str>) -> Self {
+        if let Some(ticket) = self.ticket {
+            self.tracer.works_at(ticket, folder, parent);
+        }
+        self
+    }
+
     pub fn started(mut self, id: &str) {
         if let Some(ticket) = self.ticket.take() {
             self.tracer.state().started(ticket, id);
@@ -201,11 +232,23 @@ impl Tracer {
             span,
             calls: Vec::new(),
             tools: Vec::new(),
+            open: Vec::new(),
         });
         if state.turns.len() > OPEN_MAX {
             state.turns.pop_front();
         }
         Some(ticket)
+    }
+
+    fn works_at(&self, ticket: u64, folder: Option<&Path>, parent: Option<&str>) {
+        // Read only for an export that is switched on; without it no record is marked.
+        let export = self.place.as_ref().is_some_and(|(config, _)| telemetry::export_enabled_in(config));
+        let mut state = self.state();
+        if let Some(turn) = state.turns.iter_mut().find(|turn| turn.ticket == ticket) {
+            let ids: Vec<&str> = std::iter::once(turn.thread.as_str()).chain(parent).collect();
+            let known = folder.filter(|_| export && crate::airgapped::open_at_launch());
+            turn.open.push(known.and_then(|folder| Open::now(&ids, &[folder])));
+        }
     }
 
     pub(crate) fn ended(&self, id: &str, how: impl FnOnce() -> Value) {
@@ -230,7 +273,7 @@ impl Tracer {
         let mut state = self.state();
         let number = state.number();
         let turn = state.turn(thread)?;
-        let turn_span = turn.span.own;
+        let (turn_span, may) = (turn.span.own, turn.may_leave());
         // A call without an attempt under way is one whose last attempt failed: this is its retry.
         let at = match turn.calls.iter().position(|call| call.running.is_none()) {
             Some(at) => at,
@@ -251,7 +294,7 @@ impl Tracer {
         call.attempts += 1;
         call.running = Some((number, attempt));
         if let Some((span, elapsed)) = call.lost.take() {
-            state.attempt(&parent, &span, before, elapsed, (Outcome::Error, None));
+            state.attempt(&parent, &span, before, elapsed, (Outcome::Error, None), may);
         }
         Some(number)
     }
@@ -277,9 +320,10 @@ impl Tracer {
             return;
         };
         let over = last.then(|| (turn.span.own, turn.calls.remove(at)));
-        state.attempt(&parent, &span, attempts, elapsed, how);
+        let may = turn.may_leave();
+        state.attempt(&parent, &span, attempts, elapsed, how, may);
         if let Some((turn, call)) = over {
-            state.record(("launcher", "model.call"), Some(&turn), &call.span, call.span.elapsed(), None, how);
+            state.record(("launcher", "model.call"), Some(&turn), &call.span, call.span.elapsed(), None, how, may);
         }
     }
 
@@ -303,8 +347,8 @@ impl Tracer {
             return;
         };
         if let Some(at) = turn.tools.iter().position(|(known, _)| known == id) {
-            let (parent, (_, span)) = (turn.span.own, turn.tools.remove(at));
-            state.record(("launcher", "tool.call"), Some(&parent), &span, span.elapsed(), None, how);
+            let (parent, may, (_, span)) = (turn.span.own, turn.may_leave(), turn.tools.remove(at));
+            state.record(("launcher", "tool.call"), Some(&parent), &span, span.elapsed(), None, how, may);
         }
     }
 }
@@ -346,30 +390,31 @@ impl State {
         // What a completed turn left behind was given up by it.
         let rest = if how.0 == Outcome::Ok { (Outcome::Cancelled, None) } else { how };
         for turn in over {
-            let own = turn.span.own;
+            let (own, may) = (turn.span.own, turn.may_leave());
             for call in turn.calls {
                 let running = call.running.map(|(_, span)| (span.elapsed(), span));
                 let lost = call.lost.map(|(span, elapsed)| (elapsed, span));
                 for (elapsed, span) in running.into_iter().chain(lost) {
-                    self.attempt(&call.span.own, &span, call.attempts, elapsed, rest);
+                    self.attempt(&call.span.own, &span, call.attempts, elapsed, rest, may);
                 }
                 let elapsed = call.span.elapsed();
-                self.record(("launcher", "model.call"), Some(&own), &call.span, elapsed, None, rest);
+                self.record(("launcher", "model.call"), Some(&own), &call.span, elapsed, None, rest, may);
             }
             for (_, span) in turn.tools {
-                self.record(("launcher", "tool.call"), Some(&own), &span, span.elapsed(), None, rest);
+                self.record(("launcher", "tool.call"), Some(&own), &span, span.elapsed(), None, rest, may);
             }
             let elapsed = turn.span.elapsed();
-            self.record(turn.operation, turn.parent.as_ref(), &turn.span, elapsed, None, how);
+            self.record(turn.operation, turn.parent.as_ref(), &turn.span, elapsed, None, how, may);
         }
         self.forget_endings();
     }
 
-    fn attempt(&self, parent: &TraceContext, span: &Span, attempt: u32, elapsed: u64, how: Ending) {
+    fn attempt(&self, parent: &TraceContext, span: &Span, attempt: u32, elapsed: u64, how: Ending, may: bool) {
         let operation = if attempt > 1 { "provider.retry" } else { "provider.dispatch" };
-        self.record(("launcher", operation), Some(parent), span, elapsed, Some(attempt), how);
+        self.record(("launcher", operation), Some(parent), span, elapsed, Some(attempt), how, may);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record(
         &self,
         (component, operation): (&str, &str),
@@ -378,6 +423,7 @@ impl State {
         elapsed: u64,
         attempt: Option<u32>,
         (outcome, kind): Ending,
+        may_leave: bool,
     ) {
         let (Some((_, producer)), Some(operation)) = (
             self.producers.iter().find(|(name, _)| *name == component),
@@ -385,7 +431,7 @@ impl State {
         ) else {
             return;
         };
-        let mut record = Record::span(operation, &span.own, parent, span.ts, elapsed, outcome);
+        let mut record = Record::span(operation, &span.own, parent, span.ts, elapsed, outcome).exportable(may_leave);
         if let Some(attempt) = attempt {
             record = record.attempt(attempt);
         }
@@ -456,6 +502,49 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("the writer did not store {n} records");
+    }
+
+    #[test]
+    fn only_a_turn_whose_folder_was_never_air_gapped_says_that_it_may_leave() {
+        crate::airgapped::note_launch_level(ragon_airgapped::Level::Off);
+        let home = tempfile::tempdir().unwrap();
+        let _writer = Writer::start(true, &home.path().join("t")).unwrap();
+        let tracer = tracer(home.path(), true);
+        std::fs::write(home.path().join("config.toml"), "[features]\ntelemetry = true\ntelemetry_export = true\n").unwrap();
+        let folder = |name: &str, level: &str| {
+            let folder = home.path().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("dreamference.toml"), format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+            folder
+        };
+        let (off, on, changes) = (folder("off", "off"), folder("on", "on"), folder("changes", "off"));
+        let marked = |n: usize| stored(home.path(), n)[n - 1].get("exportable").is_some();
+        let turn = |id: &str, places: [Option<&Path>; 2]| {
+            let [before, after] = places;
+            tracer.received("t1", Some(IPC)).works_at(before, None).works_at(after, None).started(id);
+        };
+        let end = |id: &str| tracer.ended(id, || json!(["completed", null]));
+
+        turn("u1", [Some(&off), Some(&off)]);
+        end("u1");
+        // The machine that runs the test may be air-gapped itself; then no turn may leave.
+        assert_eq!(marked(1), Open::now(&["t1"], &[&off]).is_some());
+        // The request brought another folder; one nobody knows; one that changed for a moment.
+        turn("u2", [Some(&off), Some(&on)]);
+        end("u2");
+        assert!(!marked(2));
+        turn("u3", [Some(&off), None]);
+        end("u3");
+        assert!(!marked(3));
+        turn("u4", [Some(&changes), Some(&changes)]);
+        folder("changes", "on");
+        std::thread::sleep(Duration::from_millis(20));
+        folder("changes", "off");
+        end("u4");
+        assert!(!marked(4));
+        tracer.received("t1", Some(IPC)).started("u5");
+        end("u5");
+        assert!(!marked(5), "nobody said where it works");
     }
 
     #[test]

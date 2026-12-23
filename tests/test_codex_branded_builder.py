@@ -610,8 +610,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
     # #885 alone (owner, 2026-12-22): the shared local daemon goes past the cap by its size.
     assert sizes.pop("0053-ragon-implicit-daemon.patch") <= 5_216
-    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
-    assert sizes.pop("0056-turn-trace.patch") <= 1_337
+    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends, and
+    # (#185) in which folder its thread works, so that a turn under the air gap never leaves (1,451).
+    assert sizes.pop("0056-turn-trace.patch") <= 1_451
     # 0054 keeps a cloud attempt's number when an earlier attempt has no patch.
     assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_290
     # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
