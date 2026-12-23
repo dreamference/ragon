@@ -510,7 +510,10 @@ class AdminClusterIndexActions:
         if res_user is not None and res_group is not None:
             return cls._refused("A node can be reserved for a user or a group, not both.")
         try:
-            cls._gate_settings().set_rule(target_node, accepts, res_user, res_group)
+            settings = cls._gate_settings()
+            settings.set_rule(target_node, accepts, res_user, res_group)
+            if not accepts or res_user or res_group:
+                settings.start_placement(NodeIdentity.read() or target_node)
         except (OSError, ValueError) as err:
             return cls._refused(str(err))
         reserved_for = (
@@ -812,9 +815,10 @@ class AdminClusterIndexActions:
             else None
         )
         user_cap = payload.get("userCap")
-        cls._gate_settings().replace(
-            rules, caps, user_cap if type(user_cap) is int and user_cap >= 1 else None
-        )
+        settings = cls._gate_settings()
+        settings.replace(rules, caps, user_cap if type(user_cap) is int and user_cap >= 1 else None)
+        if any(not r["accepts"] or r["reservedUser"] or r["reservedGroup"] for r in rules.values()):
+            settings.start_placement(NodeIdentity.read() or "primary")
 
     @classmethod
     def _apply_accounts(cls, payload: object) -> None:

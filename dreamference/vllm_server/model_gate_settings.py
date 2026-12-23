@@ -19,8 +19,10 @@ from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.vllm_server.model_gate_placement import (
+    DEFAULT_CAPACITY,
     MAINTENANCE_FILE,
     PLACEMENT_FILE,
+    PRIMARY,
     RULE_KEYS,
     SETTINGS_FILE,
     SETTINGS_VERSION,
@@ -78,9 +80,24 @@ class GateSettings:
     def set_rule(
         self, node_id: str, accepts: bool, reserved_user: str | None, reserved_group: str | None
     ) -> None:
-        """Saves who a node accepts."""
+        """Saves who a node accepts. A restriction also needs `start_placement`."""
         rule = {"accepts": accepts, "reservedUser": reserved_user, "reservedGroup": reserved_group}
         self._update(lambda doc: doc["nodes"].setdefault(node_id, {}).update(rule))
+
+    def start_placement(self, node_id: str) -> None:
+        """Writes a primary's `placement.json` when there is none.
+
+        The gate applies no rule without that file, so a restriction saved on a box that has
+        none would never be read. An existing file, readable or not, is left as it is.
+
+        Args:
+            node_id: This node's id.
+        """
+        with self._locked():
+            path = self.gate_dir / PLACEMENT_FILE
+            if not path.exists():
+                doc = {"node_id": node_id, "role": PRIMARY, "capacity": DEFAULT_CAPACITY}
+                self._write(path, {**doc, "peers": []})
 
     def set_drain(self, node_id: str, drain: bool) -> None:
         """Saves whether a node is drained (R43)."""
