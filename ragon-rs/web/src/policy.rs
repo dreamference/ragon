@@ -644,6 +644,13 @@ impl Policy {
                         format!("airgapped is on: {method} fetches a plugin or a marketplace with git outside the sandbox. Run ragon airgapped default off to install one.")
                     }));
                 }
+                if object.get("params").and_then(|params| params.get("clientUserMessageId"))
+                    .and_then(Value::as_str).is_some_and(|id| id.starts_with(
+                        ragon_automations_sched::ragon_automations::HEARTBEAT_CLIENT_ID_PREFIX,
+                    ))
+                {
+                    return Err("this message ID is reserved for scheduled heartbeats".to_string());
+                }
                 if self.project_root_requests.contains(&method)
                     && let Some(roots) = object.get("params").and_then(|params| params.get("roots")).filter(|roots| !roots.is_null())
                 {

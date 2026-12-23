@@ -341,6 +341,7 @@
 /ragon-rs/web/src/admin/ask/typed.rs              @dreamference/web
 /ragon-rs/web/tests/fixtures/emergency_browser.mjs @dreamference/web
 /ragon-rs/web/tests/fixtures/emergency_secondary.py @dreamference/web
+/ragon-rs/web/tests/automations_heartbeat.rs      @dreamference/web
 /ragon-rs/web/static/locked-form.html            @dreamference/web
 /ragon-rs/web/tests/browser_speech.mjs            @dreamference/web
 /ragon-rs/web/tests/browser_speech.py             @dreamference/web
