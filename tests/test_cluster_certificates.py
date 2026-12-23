@@ -378,12 +378,13 @@ case "$*" in
     *PortBindings*) cat "$HOME/published" ;;
     *NetworkMode*) echo ragon-net ;;
     run*127.0.0.1:8888:*) echo 127.0.0.1 > "$HOME/published" ;;
+    run*0.0.0.0:8888:*) echo 0.0.0.0 > "$HOME/published" ;;
 esac
 """
 
 
 def test_the_certificate_closes_the_ports_of_a_node_that_follows_the_primary(
-    nodes, primary, pairing_key, tmp_path, monkeypatch
+    nodes, primary, pairing_key, tmp_path, monkeypatch, capsys
 ):
     if nodes[NODE].program:
         pytest.skip("a node without Python has its model port in ragon-tracker #1118's next part")
@@ -410,11 +411,24 @@ def test_the_certificate_closes_the_ports_of_a_node_that_follows_the_primary(
     # A node that follows no primary of its own accounts stays as it is.
     assert (nodes[OTHER].home / "published").read_text() == "0.0.0.0\n"
 
+    said = capsys.readouterr().err
+    name = nodes[NODE].record["name"]
+    assert f"{name}: 🔒 This machine is a node" in said, "the primary's person reads it too"
+    assert nodes[OTHER].record["name"] not in said
+
     # A renewal finds it closed and starts nothing again.
     (home / "docker.log").unlink()
     (nodes[NODE].folder / "node.pem").unlink()
     assert NodeCertificate.ensure(nodes[NODE].record) == ""
     assert "run" not in (home / "docker.log").read_text().split()
+    assert capsys.readouterr().err == ""
+
+    # The primary takes the certificate back: the ports open again without a restart there.
+    assert NodeCertificate.withdraw(nodes[NODE].record)
+    assert f"{name}: 🔓 This machine is not a node" in capsys.readouterr().err
+    assert (home / "published").read_text() == "0.0.0.0\n"
+    record = json.loads((home / ".local/state/dreamference/model-gate/node.json").read_text())
+    assert "follows_name" not in record
 
 
 def test_a_pairing_that_stops_at_its_success_message_leaves_the_node_marked_as_new(

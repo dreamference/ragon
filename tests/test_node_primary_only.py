@@ -21,6 +21,7 @@ from dreamference.chat.searxng_sidecar import SearxngSidecar
 from dreamference.node import node_provisioner
 from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
 from dreamference.node.node_advertiser import NodeAdvertiser
+from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_provisioner import NodeProvisioner
 from dreamference.node.node_settings import EVERY_INTERFACE, LOOPBACK, NodeSettings
@@ -298,6 +299,55 @@ def test_a_pairing_closes_the_ports_and_says_so_once(paired, machine, capsys):
     assert machine.started == 1 and capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize("published", ["", LOOPBACK])
+def test_a_node_whose_search_nobody_reaches_is_told_of_its_model_port(
+    paired, machine, capsys, published
+):
+    machine.published = published
+    NodePrimaryOnly.apply()
+    notice = capsys.readouterr().err
+    assert "alpha" in notice and "model port" in notice and machine.started == 0
+    assert ("8888" in notice) is bool(published)
+    NodePrimaryOnly.apply()
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("way", ["the primary detaches it", "its role changes"])
+def test_a_node_that_leaves_its_cluster_opens_its_ports_again(
+    paired, machine, monkeypatch, capsys, way
+):
+    NodePrimaryOnly.apply()
+    capsys.readouterr()
+    if way == "the primary detaches it":
+        NodeCertificateReceiver.install("", "")
+    else:
+        monkeypatch.setattr(AccountsService, "follow_role", classmethod(lambda cls: False))
+        NodeSettings._write({"primary": None})
+        AccountsMigrate.follow_role()
+    assert machine.published == EVERY_INTERFACE and machine.started == 2
+    assert machine.advert == [1, 1]
+    assert "follows_name" not in json.loads((machine.state / "node.json").read_text())
+    said = capsys.readouterr().err
+    assert "not a node of a cluster any more" in said and "8888" in said
+    NodePrimaryOnly.apply()
+    assert machine.started == 2 and capsys.readouterr().err == ""
+
+
+def test_a_search_that_did_not_open_again_is_named_and_tried_again(
+    paired, machine, monkeypatch, capsys
+):
+    NodePrimaryOnly.apply()
+    start = SearxngSidecar.start
+    monkeypatch.setattr(SearxngSidecar, "start", classmethod(lambda cls, say=None: False))
+    capsys.readouterr()
+    NodeCertificateReceiver.install("", "")
+    said = capsys.readouterr().err
+    assert "may still accept only this machine" in said and "ragon-admin searxng start" in said
+    monkeypatch.setattr(SearxngSidecar, "start", start)
+    NodePrimaryOnly.apply()
+    assert machine.published == EVERY_INTERFACE
+
+
 def test_a_node_with_a_certificate_closes_when_it_starts_to_follow_a_primary(
     paired, machine, monkeypatch
 ):
@@ -319,11 +369,16 @@ def test_a_fault_while_the_ports_close_does_not_undo_the_pairing(
     def broken(cls, say=None):
         raise OSError("no docker")
 
+    start = SearxngSidecar.start
     monkeypatch.setattr(SearxngSidecar, "start", classmethod(broken))
     NodePrimaryOnly.apply()
     said = capsys.readouterr().err
     assert "no docker" in said and "ragon-admin searxng start" in said
     assert (machine.state / "node.json").exists()  # the model port is closed all the same
+    assert "Its model port accepts only this machine" in said
+    monkeypatch.setattr(SearxngSidecar, "start", start)
+    NodePrimaryOnly.apply()  # the next renewal of the certificate
+    assert machine.published == LOOPBACK and "8888" in capsys.readouterr().err
 
 
 # -- the primary's own steps on such a node -----------------------------------------------------------

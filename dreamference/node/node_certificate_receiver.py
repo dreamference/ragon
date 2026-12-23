@@ -162,6 +162,7 @@ class NodeCertificateReceiver:
         """
         if not certificate and not trust:
             cls.remove()
+            NodePrimaryOnly.apply()  # its ports open again
             return
         folder = ClusterTls.directory()
         node_id = NodeIdentity.read()
