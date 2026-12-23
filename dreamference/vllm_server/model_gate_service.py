@@ -209,6 +209,14 @@ ACCOUNT_PATHS: Final[tuple[str, ...]] = (
     "/ragon/v1/feedback",
     "/ragon/v1/update-policy",
 )
+# Company sign-in from the desktop app and `ragon login --device-auth` (AUTH §5.5): Codex's device
+# client asks for a code, polls for its approval and names the page to open. These three requests
+# and no other method or path below them, and on a primary's gate only.
+ACCOUNT_DEVICE_ROUTES: Final[tuple[tuple[str, str], ...]] = (
+    ("POST", "/api/accounts/deviceauth/usercode"),
+    ("POST", "/api/accounts/deviceauth/token"),
+    ("GET", "/codex/device"),
+)
 # Added for a loopback peer only, any copy a client sends dropped: the accounts service makes the
 # node's first account only for a caller on the node itself (specs/DREAMFERENCE_AUTH.md §8.6).
 NODES_PATH: Final[str] = "/ragon/v1/nodes"
@@ -1178,7 +1186,7 @@ class ModelGateService:
         if self.is_loopback(peer_address) or self.is_claude(request):
             return False  # The Claude routes apply the rule themselves, in the API's shape.
         method, path, headers = request
-        if not self.needs_https(path, headers):
+        if not self.needs_https(path, headers) and not self.is_device_route(method, path):
             self.count_plain(peer_address)
             return False
         route = path.split("?", 1)[0]
@@ -1415,6 +1423,10 @@ class ModelGateService:
             or await self.answer_relay_account(reader, writer, request, peer_address)
             or await self.control.answer(reader, writer, request)
             or await self.answer_cloud_route(reader, writer, request, peer_address)
+            or (
+                self.nodes is not None
+                and await self.nodes.answer_queue(writer, request, (peer_address, head))
+            )
         ):
             return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))
@@ -1691,7 +1703,7 @@ class ModelGateService:
         Without placement data only a node that names itself as its own primary counts: a missing
         or malformed record, and a node with no primary yet, prove nothing.
         """
-        if not self.control.enabled(self.state_dir):
+        if not self.remote_sessions_on():
             return False
         if config is not None:
             return config.role == gate_placement.PRIMARY
@@ -3009,7 +3021,7 @@ class ModelGateService:
         """
         state, framing, expects_continue = decision
         method, path, peer_address, head = request
-        if self.is_account_route(path):
+        if self.is_account_route(path) or self.is_device_route(method, path):
             on_machine = self.on_this_machine(writer, peer_address)
             socket_address = writer.get_extra_info("sockname")
             interface = str(socket_address[0]) if socket_address else UNKNOWN_SOURCE
@@ -3490,6 +3502,17 @@ class ModelGateService:
         return route in ACCOUNT_PATHS or any(
             route == prefix or route.startswith(prefix + "/") for prefix in ACCOUNT_PREFIXES
         )
+
+    def is_device_route(self, method: str, path: str) -> bool:
+        """True for one of the device sign-in's own requests (`ACCOUNT_DEVICE_ROUTES`).
+
+        Never on a secondary: the code's exchange is bound to the primary's own issuer, so a
+        sign-in started there could not finish.
+        """
+        if (method, path.split("?", 1)[0]) not in ACCOUNT_DEVICE_ROUTES:
+            return False
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        return node.get("secondary") is not True
 
     @classmethod
     def on_this_machine(cls, writer: asyncio.StreamWriter, peer: str) -> bool:

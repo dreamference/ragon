@@ -120,6 +120,23 @@ node_pairing_v2 = true
 With the switch off, `ragon-admin node push`, `node request` and `node approve` do not exist: pair
 with `ragon-admin node add` or `node provision` as described above.
 
+### From the installer on the new machine {#install-one-more}
+
+On a new Linux machine the [installer](../get-started/installation.md#install-node) asks one question. **First machine** is
+the normal install. **Add to my cluster** downloads no model and serves nothing on its own: the machine works for one you
+already have, the **primary**.
+
+1. The primary needs its first account and the switch above. The installer turns the switch on for the new machine.
+2. The installer lists the primaries on your network. Choose one, or type its address. If it finds none, it offers to
+   make this the first machine instead.
+3. An admin compares the code and approves it, as in [By a request from the new node](#by-a-request-from-the-new-node).
+4. The primary then sends its model to the new machine.
+
+If the pairing was not finished, run `ragon-admin node request` on the new machine. If the installer itself was stopped, run
+it again: it goes on with your answer. The question needs a terminal: without
+one (for example `curl … | bash` over a plain `ssh`) the machine becomes a first machine, so add machines from a script
+with `ragon-admin node push`. A machine that Ragon has already set up is not asked again.
+
 ### From the primary, over SSH
 
 For a new Linux node with SSH switched on. Run this on the primary, the node that keeps the accounts:
@@ -148,6 +165,8 @@ model; give it one with `ragon-admin node set <node> --model <key>`.
 ### By a request from the new node
 
 The new node needs an SSH server on port 22: the primary logs in to it once to finish the pairing.
+
+The installer does step 1 for you when you answer [**Add to my cluster**](#install-one-more).
 
 1. On the new Linux node, run `ragon-admin node request`. Choose the primary from the list, or type its
    domain, address or [overlay](remote.md) name. The node shows a comparison code and waits for ten

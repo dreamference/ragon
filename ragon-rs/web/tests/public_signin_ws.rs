@@ -48,6 +48,8 @@ use tower::ServiceExt;
 const NAME: &str = "node.example.org";
 /// The id of the stand-in app-server's `thread/start` that starts a turn.
 const TURN_OPENER: u64 = 70;
+/// The id of its `thread/start` that starts the same turn beside two that the automation runner owns.
+const HEARTBEAT_OPENER: u64 = 71;
 
 struct Scratch(PathBuf);
 
@@ -108,6 +110,7 @@ struct Env {
     svc: Arc<Service>,
     primary: Arc<Stand>,
     clock: Arc<AtomicU64>,
+    codex_home: PathBuf,
     app: Router,
     port: u16,
     received: tokio::sync::mpsc::UnboundedReceiver<Value>,
@@ -146,16 +149,28 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
                 let (mut to_tab, mut from_tab) = tokio_tungstenite::accept_async(stream).await.unwrap().split();
                 while let Some(Ok(Message::Text(text))) = from_tab.next().await {
                     let frame: Value = serde_json::from_str(text.as_str()).unwrap();
-                    let reply = match frame["method"].as_str() {
-                        Some("thread/start") if frame["id"] == TURN_OPENER => Some(json!({
-                            "method": "turn/started",
-                            "params": { "threadId": format!("th-{TURN_OPENER}"), "turn": { "id": format!("turn-{TURN_OPENER}") } },
-                        })),
-                        Some("turn/interrupt") => Some(json!({ "id": frame["id"], "result": {} })),
-                        _ => None,
+                    let started = |thread: &str, turn: &str| json!({
+                        "method": "turn/started", "params": { "threadId": thread, "turn": { "id": turn } },
+                    });
+                    let own = started(&format!("th-{TURN_OPENER}"), &format!("turn-{TURN_OPENER}"));
+                    let replies = match frame["method"].as_str() {
+                        Some("thread/start") if frame["id"] == TURN_OPENER => vec![own],
+                        Some("thread/start") if frame["id"] == HEARTBEAT_OPENER => vec![
+                            started("th-seen", "turn-seen"),
+                            json!({
+                                "method": "item/started",
+                                "params": { "threadId": "th-seen", "turnId": "turn-seen", "item": {
+                                    "type": "userMessage", "id": "item-1", "clientId": "ragon-heartbeat:run-1", "content": [],
+                                } },
+                            }),
+                            started("th-recorded", "turn-recorded"),
+                            own,
+                        ],
+                        Some("turn/interrupt") => vec![json!({ "id": frame["id"], "result": {} })],
+                        _ => Vec::new(),
                     };
                     let _ = frames.send(frame);
-                    if let Some(reply) = reply {
+                    for reply in replies {
                         let _ = to_tab.send(Message::Text(reply.to_string().into())).await;
                     }
                 }
@@ -182,7 +197,7 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
     let port = tcp.local_addr().unwrap().port();
     let served = app.clone();
     tokio::spawn(async move { axum::serve(tcp, served.into_make_service_with_connect_info::<SocketAddr>()).await });
-    Env { _dir: dir, svc, primary, clock, app, port, received, next: AtomicU64::new(0) }
+    Env { codex_home: dir.0.join("home"), _dir: dir, svc, primary, clock, app, port, received, next: AtomicU64::new(0) }
 }
 
 impl Env {
@@ -418,11 +433,15 @@ async fn a_message_over_one_mebibyte_closes_the_socket() {
 /// Opens the tab's app-server connection and a thread whose turn the stand-in starts at once
 /// (thread `th-70`, turn `turn-70`); returns when the tab has heard the turn start.
 async fn start_turn(env: &mut Env, tab: &mut Tab) {
+    open_thread(env, tab, TURN_OPENER).await;
+}
+
+async fn open_thread(env: &mut Env, tab: &mut Tab, opener_id: u64) {
     assert!(tab.call(json!({ "type": "work/start" })).await.unwrap().get("error").is_none());
-    let opener = json!({ "type": "work/send", "message": { "id": TURN_OPENER, "method": "thread/start", "params": { "cwd": "/work/repo" } } });
+    let opener = json!({ "type": "work/send", "message": { "id": opener_id, "method": "thread/start", "params": { "cwd": "/work/repo" } } });
     tab.call(opener).await.expect("answered while signed in");
     let frame = tokio::time::timeout(Duration::from_secs(10), env.received.recv()).await.unwrap().unwrap();
-    assert_eq!(frame["id"], TURN_OPENER, "{frame}");
+    assert_eq!(frame["id"], opener_id, "{frame}");
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
@@ -443,6 +462,50 @@ async fn a_turn_the_tab_started_is_interrupted_when_the_session_ends() {
     assert_eq!(frame["method"], "turn/interrupt", "{frame}");
     assert_eq!(frame["params"]["threadId"], format!("th-{TURN_OPENER}"), "{frame}");
     assert_eq!(frame["params"]["turnId"], format!("turn-{TURN_OPENER}"), "{frame}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_goes_on_when_a_session_that_followed_it_ends() {
+    use ragon_automations_sched::ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord,
+    };
+
+    let mut env = env("heartbeat", public_session::Config::default(), 100).await;
+    // One scheduled turn is known by its reserved message ID, the other only by its run's record,
+    // as when the page opens the chat after the turn's first message.
+    let store = AutomationStore::new(&env.codex_home);
+    let file = AutomationFile::new(AutomationCreate {
+        id: Some("beat".into()),
+        kind: AutomationKind::Heartbeat,
+        name: "Beat".into(),
+        prompt: "Check.".into(),
+        status: AutomationStatus::Active,
+        rrule: "FREQ=HOURLY".into(),
+        cwds: Vec::new(),
+        model: None,
+        reasoning_effort: None,
+        target_thread_id: Some("th-recorded".into()),
+        destination: Some("thread".into()),
+        extra: Default::default(),
+    }, 1_700_000_000_000).unwrap();
+    store.create(&file, None).unwrap();
+    let record: RunRecord = serde_json::from_value(json!({
+        "automation_id": "beat", "run_id": "run-2", "scheduled_at_ms": 1, "state": "running",
+        "thread_id": "th-recorded", "turn_id": "turn-recorded",
+    })).unwrap();
+    store.save_run(&record).unwrap();
+
+    let (id, _, csrf) = env.session("ann");
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    open_thread(&mut env, &mut tab, HEARTBEAT_OPENER).await;
+    env.primary.set(|p| p.barred = true);
+    assert!(tab.closed_within(3).await, "the denied session's socket stayed open");
+    let mut interrupted = Vec::new();
+    while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(3), env.received.recv()).await {
+        assert_eq!(frame["method"], "turn/interrupt", "{frame}");
+        interrupted.push(frame["params"]["turnId"].as_str().unwrap().to_string());
+    }
+    assert_eq!(interrupted, [format!("turn-{TURN_OPENER}")], "only the session's own turn is stopped");
 }
 
 #[tokio::test(flavor = "multi_thread")]

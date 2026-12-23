@@ -36,6 +36,7 @@ fn setup(name: &str, modes: &[&str]) -> (PathBuf, PathBuf, PathBuf) {
     let script = r#"#!/bin/sh
 root='ROOT'
 echo "$*" >> "$root/calls"
+echo "$1 $DREAMFERENCE_RAGON_CLASS $DREAMFERENCE_VLLM_HOST" >> "$root/env"
 if [ "$1" = sandbox ]; then
   while [ "$1" != "--" ]; do shift; done
   shift
@@ -90,6 +91,21 @@ fn task(dir: &Path, id: &str) -> Value {
 #[cfg(unix)]
 fn branches(repo: &Path) -> String {
     git(repo, &["branch", "--list", "night/*"]).unwrap_or_default()
+}
+
+/// ragon-tracker #1111: no attempt looks for the model server itself, and its requests are of the
+/// background class.
+#[cfg(unix)]
+#[test]
+fn every_attempt_uses_the_primarys_address_in_the_background_class() {
+    let (repo, dir, fake) = setup("class", &["stall", "change", "change", "change"]);
+    let id = queue(&dir, &repo, Some("test ! -f BROKEN"), "Add hello.txt");
+    let mut options = options(&fake);
+    options.host = Some("http://192.0.2.7:8000".to_string());
+    assert_eq!(run(&dir, &options).lines[0], format!("{id}: done"));
+    let env = read(&dir.parent().unwrap_or(&dir).join("env"));
+    assert_eq!(env.lines().filter(|line| line.starts_with("exec ")).count(), 4, "three attempts and a nudge: {env}");
+    assert!(env.lines().all(|line| line.ends_with(" background http://192.0.2.7:8000")), "{env}");
 }
 
 #[cfg(unix)]
@@ -316,6 +332,7 @@ fn the_judge_only_attaches_the_key_to_https_or_direct_loopback() {
         ("https://model.invalid", None, false),
     ] {
         let (_, request) = judge_request(url, key.map(str::to_string), &body).unwrap();
+        assert_eq!(request.headers().get("X-Ragon-Class").unwrap(), "background");
         assert_eq!(
             request.headers().get(AUTHORIZATION).and_then(|value| value.to_str().ok()),
             signed.then_some("Bearer fixture-key"),

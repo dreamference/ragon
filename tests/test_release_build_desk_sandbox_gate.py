@@ -69,7 +69,7 @@ def test_sandbox_shell_is_compiled_on_macos_and_windows_and_asserts_the_desk_pyt
         "fn a_sandboxed_windows_shell_finds_the_desk_python_first_in_a_desk_folder_only" in source
     )
     assert "where python3" in source
-    assert "assert_eq!(in_desk, [wanted.clone(), wanted.clone()]" in source
+    assert "assert_eq!(in_desk, [wanted.clone(), desk_reports.clone()]" in source
     assert 'cfg!(target_os = "macos")' in source and '&["bash", "-lc"]' in source
 
 

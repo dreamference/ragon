@@ -16,7 +16,8 @@ test("B15: a mermaid block in an answer is drawn as a diagram, its source a clic
     await startWork(app, page, home, "Explain the retry with a diagram.");
     const figure = page.locator(".item.agent figure.diagram");
     await expect(figure.locator("svg")).toBeVisible();
-    await expect(figure.locator("svg")).toContainText("Wait, then retry");
+    // A wide system font wraps the label, and the text of two lines has no space between them.
+    await expect(figure.locator("svg")).toContainText(/Wait, then\s*retry/);
     // Nothing in it can act: no script, no foreign HTML.
     expect(await figure.locator("script, foreignObject").count()).toBe(0);
     await figure.locator(".diagram-source summary").click();

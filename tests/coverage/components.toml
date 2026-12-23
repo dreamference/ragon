@@ -268,6 +268,12 @@ teams = ["agent"]
 package = "ragon-profile"
 paths = ["ragon-rs/profile/src/"]
 
+[rust."rust:ragon-queue"]
+class = "P"
+teams = ["agent"]
+package = "ragon-queue"
+paths = ["ragon-rs/queue/src/"]
+
 [rust."rust:ragon-remote-node"]
 class = "S"
 teams = ["agent"]

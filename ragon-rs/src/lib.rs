@@ -118,6 +118,7 @@ pub mod remote_default;
 pub mod remote_join;
 pub mod remote_place;
 pub mod remote_wait;
+pub mod request_class;
 pub mod sandbox_share;
 #[cfg(any(target_os = "linux", windows))]
 pub mod signal;
@@ -381,7 +382,62 @@ pub async fn parse<T: clap::Parser>() -> anyhow::Result<T> {
     let mut command = T::command();
     command.build();
     let args = prepare_args(&command, std::env::args_os().collect()).await?;
+    let args = keep_root_config(&command, args)?;
+    // A line clap refuses has no list; its parser reports it below.
+    if let Some(levels) = config_levels(&command)(&args) {
+        airgapped::check_final_settings(&args, levels.last().map(Vec::as_slice).unwrap_or_default()).map_err(anyhow::Error::msg)?;
+    }
     Ok(help::parse::<T>(args))
+}
+
+/// Reads the `-c` values of each level that has any, the root's first; `None` where clap refuses
+/// the line.
+fn config_levels(command: &Command) -> impl Fn(&[OsString]) -> Option<Vec<Vec<String>>> {
+    fn per_level(command: Command) -> Command {
+        command
+            .mut_args(|arg| if arg.get_long() == Some("config") { arg.global(false) } else { arg })
+            .mut_subcommands(per_level)
+    }
+    let id = command.get_arguments().find(|arg| arg.get_long() == Some("config")).map(|arg| arg.get_id().to_string());
+    let command = per_level(command.clone());
+    move |args| {
+        let matches = command.clone().try_get_matches_from(args).ok()?;
+        let mut found = Vec::new();
+        let mut level = Some(&matches);
+        while let Some(matches) = level {
+            if let Some(Ok(Some(values))) = id.as_deref().map(|id| matches.try_get_many::<String>(id)) {
+                found.push(values.cloned().collect());
+            }
+            level = matches.subcommand().map(|(_, matches)| matches);
+        }
+        Some(found)
+    }
+}
+
+/// Keeps the `-c` values given before the subcommand in force together with later ones.
+///
+/// Codex's `-c` is a clap `global` argument, and clap hands on one level's list. The values of the
+/// levels above are repeated in front of the deepest level's first `-c`, so one list holds them all
+/// in the order they were written; where two name the same key, the later one counts. Nothing is
+/// moved: a `-c` also ends the list of a `-i FILE...` before it.
+///
+/// clap says what belongs to which level, with `-c` made an ordinary argument, so a prompt or a
+/// command to run that holds a `-c` is not mistaken for one. A line whose values cannot be joined
+/// this way is refused; one clap refuses is returned as it is, for Codex's parser to report.
+fn keep_root_config(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
+    let levels = config_levels(command);
+    let Some(found) = levels(&args) else { return Ok(args) };
+    let Some((_, above)) = found.split_last().filter(|(_, above)| !above.is_empty()) else { return Ok(args) };
+    let repeated: Vec<OsString> = above.iter().flatten().flat_map(|value| ["-c".into(), value.into()]).collect();
+    let wanted = found.concat();
+    for index in (1..args.len()).rev().filter(|index| args[*index].to_string_lossy().starts_with('-')) {
+        let mut out = args.clone();
+        out.splice(index..index, repeated.iter().cloned());
+        if levels(&out).is_some_and(|found| found.last() == Some(&wanted)) {
+            return Ok(out);
+        }
+    }
+    bail!("The -c after the subcommand cannot be joined with the settings before it. Put it before the subcommand: ragon -c key=value exec ...")
 }
 
 // Set only after a normal launcher invocation has prepared its configuration. The TUI
@@ -1256,6 +1312,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = summary_cap::prepare(args, &codex_home);
     // The share scope header for the model server's prefix cache (share_scope.rs).
     let args = share_scope::prepare(args, &session_dir);
+    // Unattended work says so to the primary (request_class.rs).
+    let args = request_class::prepare(args);
     // The catalog is named on the command line for every prompt, `default` (`model_catalog.json`)
     // included: a `.codex/config.toml` in a trusted folder (plain Codex's own, when the home is a
     // trusted project and Ragon runs there) is a project layer that would otherwise replace the one
@@ -2588,7 +2646,8 @@ pub(crate) fn option_values<'a>(user_args: &'a [String], flags: &'a [&'a str]) -
             } else if flag.starts_with("--") {
                 arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('='))
             } else {
-                arg.strip_prefix(flag).filter(|rest| !rest.is_empty())
+                // As clap reads it, `-c=key=value` is `-c key=value`.
+                arg.strip_prefix(flag).filter(|rest| !rest.is_empty()).map(|rest| rest.strip_prefix('=').unwrap_or(rest))
             }
         })
     })
@@ -2608,6 +2667,7 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
             .any(|value| value.split_once('=').is_some_and(|(name, _)| name.trim() == key))
     };
     let gate = reachable_gate(host.trim_end_matches('/'));
+    ragon_queue::set_gate(&gate);
     let quoted = |text: String| serde_json::Value::String(text).to_string();
     let mut injected: Vec<OsString> = Vec::new();
     let base_key = format!("model_providers.{PROVIDER}.base_url");
@@ -2989,6 +3049,137 @@ mod tests {
     fn model_needed(args: &[&str]) -> bool {
         let args = strings(args);
         needs_model(&codex_like(), &args, first_positional(&codex_like(), &args))
+    }
+
+    /// Codex's shape where it matters to `-c`: nested subcommands, an alias, a greedy `-i FILE...`
+    /// and a command line to run, whose words are not options.
+    fn nested_like() -> Command {
+        use clap::Arg;
+        use clap::ArgAction;
+        let image = || Arg::new("images").short('i').long("image").value_parser(clap::value_parser!(PathBuf)).action(ArgAction::Append);
+        let images = || image().num_args(1..);
+        let run = || Arg::new("command").num_args(0..).trailing_var_arg(true);
+        let mut command = Command::new("ragon")
+            .subcommand_negates_reqs(true)
+            .arg(Arg::new("raw_overrides").short('c').long("config").action(ArgAction::Append).global(true))
+            .arg(Arg::new("model").short('m').long("model"))
+            .arg(images())
+            .arg(Arg::new("prompt"))
+            .subcommand(
+                Command::new("exec")
+                    .visible_alias("e")
+                    .arg(Arg::new("sandbox").short('s').long("sandbox"))
+                    .arg(images())
+                    .arg(Arg::new("prompt"))
+                    .subcommand(Command::new("resume").arg(image()).arg(Arg::new("session")).arg(Arg::new("prompt")))
+                    .subcommand(Command::new("review").arg(Arg::new("prompt"))),
+            )
+            .subcommand(Command::new("resume").arg(Arg::new("session")).arg(Arg::new("prompt")))
+            .subcommand(Command::new("fork").arg(Arg::new("session")))
+            .subcommand(Command::new("review").arg(Arg::new("prompt")))
+            .subcommand(Command::new("app-server").arg(Arg::new("yes").short('y').action(ArgAction::SetTrue)))
+            .subcommand(Command::new("sandbox").arg(run()));
+        command.build();
+        command
+    }
+
+    /// The line after [`keep_root_config`], and the `-c` list Codex's own parse gives the subcommand.
+    fn kept(args: &[&str]) -> (Vec<String>, Vec<String>, clap::ArgMatches) {
+        let line: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let out = keep_root_config(&nested_like(), line).unwrap();
+        let matches = nested_like().try_get_matches_from(&out).unwrap();
+        let mut deepest = &matches;
+        while let Some((_, next)) = deepest.subcommand() {
+            deepest = next;
+        }
+        let config = deepest.get_many::<String>("raw_overrides").into_iter().flatten().cloned().collect();
+        (out.iter().map(|arg| arg.to_string_lossy().into_owned()).collect(), config, deepest.clone())
+    }
+
+    #[test]
+    fn a_c_after_the_subcommand_keeps_the_settings_before_it() {
+        for (tail, config) in [
+            (&["exec", "-c", "u=2", "hi"][..], &["l=1", "u=2"][..]),
+            (&["exec", "-cu=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "-c=u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "--config", "u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "--config=u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "hi", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "-s", "x", "-c", "v=3", "hi"], &["l=1", "u=2", "v=3"]),
+            // The user's own value of a launcher key is still the last, so it wins.
+            (&["exec", "-c", "l=9", "hi"], &["l=1", "l=9"]),
+            (&["-c", "r=0", "exec", "-c", "u=2", "hi"], &["l=1", "r=0", "u=2"]),
+            (&["e", "-c", "u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "resume", "-c", "u=2", "id"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "resume", "id"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "resume", "-c", "v=3", "id"], &["l=1", "u=2", "v=3"]),
+            (&["exec", "review", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["review", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["resume", "-c", "u=2", "id"], &["l=1", "u=2"]),
+            (&["fork", "id", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["app-server", "-c", "u=2"], &["l=1", "u=2"]),
+            // A cluster: `-y` is a flag, and `-c` takes the rest of the word.
+            (&["app-server", "-ycu=2"], &["l=1", "u=2"]),
+            // clap takes a subcommand after a prompt too.
+            (&["a prompt", "exec", "-c", "u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "--", "-cx=1"], &["l=1", "u=2"]),
+        ] {
+            assert_eq!(kept(&[&["ragon", "-c", "l=1"], tail].concat()).1, config, "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_loses_no_setting_is_left_as_it_is() {
+        for tail in [
+            &["exec", "hi"][..],
+            &["-c", "u=2", "exec", "hi"],
+            &["-m", "exec", "-c", "u=2", "hi"],
+            // Words after `--`, and the words of a command to run, are no options.
+            &["exec", "--", "-cu=2"],
+            &["--", "exec"],
+            &["sandbox", "bash", "-c", "x=1"],
+            &["sandbox", "--", "bash", "-c", "x=1"],
+        ] {
+            let line = [&["ragon", "-c", "l=1"], tail].concat();
+            assert_eq!(kept(&line).0, line);
+        }
+        // A line Codex refuses is Codex's to report.
+        let refused: Vec<OsString> = ["ragon", "-c", "l=1", "exec", "-c", "u=2", "--nope"].iter().map(OsString::from).collect();
+        assert_eq!(keep_root_config(&nested_like(), refused.clone()).unwrap(), refused);
+        // Without a setting above there is nothing to keep.
+        assert_eq!(kept(&["ragon", "exec", "-c", "u=2"]).0, ["ragon", "exec", "-c", "u=2"]);
+    }
+
+    #[test]
+    fn keeping_the_settings_leaves_the_images_and_the_prompt_alone() {
+        let images = |matches: &clap::ArgMatches| {
+            matches.get_many::<PathBuf>("images").unwrap().map(|path| path.display().to_string()).collect::<Vec<_>>()
+        };
+        let (_, config, exec) = kept(&["ragon", "-c", "l=1", "exec", "-i", "a.png", "b.png", "-c", "u=2"]);
+        assert_eq!(config, ["l=1", "u=2"]);
+        assert_eq!(images(&exec), ["a.png", "b.png"]);
+        let (_, config, exec) = kept(&["ragon", "-c", "l=1", "exec", "-i", "a.png", "-c", "u=2", "--", "-c is a flag"]);
+        assert_eq!(config, ["l=1", "u=2"]);
+        assert_eq!(images(&exec), ["a.png"]);
+        assert_eq!(exec.get_one::<String>("prompt").unwrap(), "-c is a flag");
+        // `exec resume` takes one file per `-i`, so the word after it is the session.
+        let (_, config, resume) = kept(&["ragon", "-c", "l=1", "exec", "resume", "-i", "a.png", "id", "-c", "u=2", "hi"]);
+        assert_eq!(config, ["l=1", "u=2"]);
+        assert_eq!(images(&resume), ["a.png"]);
+        assert_eq!(resume.get_one::<String>("session").unwrap(), "id");
+        assert_eq!(resume.get_one::<String>("prompt").unwrap(), "hi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_that_is_not_utf8_stays_as_it_is() {
+        use std::os::unix::ffi::OsStringExt;
+        let image = OsString::from_vec(b"a\xff.png".to_vec());
+        let mut line: Vec<OsString> = ["ragon", "-c", "l=1", "exec", "-i"].iter().map(OsString::from).collect();
+        line.extend([image.clone(), "-c".into(), "u=2".into()]);
+        let out = keep_root_config(&nested_like(), line).unwrap();
+        assert_eq!(config_levels(&nested_like())(&out).unwrap().last().unwrap(), &["l=1", "u=2"]);
+        assert!(out.contains(&image));
     }
 
     #[test]
@@ -4091,6 +4282,23 @@ args = ["apps", "serve", "gmail"]
         let gate = format!("https://fixture.local:{port}");
         assert_eq!(auth::secure_gate(&address, &home, "fixture", "fixture").await.unwrap(),
                    auth::Secured::Https(gate.clone()));
+        // The same for the remembered node's plain address in DREAMFERENCE_VLLM_HOST, as a client's
+        // automations name it (ragon-tracker #1111): no browse, and never plain HTTP to a gate
+        // with accounts.
+        let node = format!(r#"{{"node": "fixture", "name": "fixture", "address": "::ffff:127.0.0.1", "model_port": {port}}}"#);
+        std::fs::write(home.join("node.json"), node).unwrap();
+        // A Night Shift run finds it without a browse, whether or not a setting names it.
+        assert_eq!(node::known_host().await.unwrap(), gate);
+        // SAFETY: this process runs this test alone.
+        unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", &address) };
+        assert_eq!(node::resolve_host(false).await.unwrap(), gate);
+        assert_eq!(node::known_host().await.unwrap(), gate);
+        // The session's primary instead of a remembered one, as the scheduler of a session passes it on.
+        let node = std::fs::read_to_string(home.join("node.json")).unwrap();
+        std::fs::remove_file(home.join("node.json")).unwrap();
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RAGON_SESSION_NODE", node) };
+        assert_eq!(node::resolve_host(false).await.unwrap(), gate);
         let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());

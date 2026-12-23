@@ -82,6 +82,22 @@ def test_an_unclassified_test_is_refused_by_name(tmp_path: Path) -> None:
         classes.host_tests(engine, inventory(tmp_path, "api", "glm53_new", "advisor_new"))
 
 
+def test_a_test_of_another_backend_is_not_expected_here(tmp_path: Path) -> None:
+    engine = engine_with(tmp_path, "host api\nhost metal_plan metal\ngpu prefill_hip hip\n")
+    assert classes.host_tests(engine, inventory(tmp_path, "api")) == ["api"]
+    with pytest.raises(SystemExit, match=r"Unclassified CTests .*: metal_plan"):
+        classes.host_tests(engine, inventory(tmp_path, "api", "metal_plan"))
+
+
+@pytest.mark.parametrize(
+    "line", ["gpu link", "host link", "host link metal", "cpu new", "host", "host new hip x"]
+)
+def test_a_second_class_or_a_malformed_line_is_refused(tmp_path: Path, line: str) -> None:
+    engine = engine_with(tmp_path, f"host api\nhost link\n{line}\n")
+    with pytest.raises(SystemExit, match=re.escape(repr(line))):
+        classes.host_tests(engine, inventory(tmp_path, "api", "link"))
+
+
 def test_a_listed_host_test_the_build_lost_is_refused(tmp_path: Path) -> None:
     engine = engine_with(tmp_path, "host api\nhost link\n")
     with pytest.raises(SystemExit, match="Host tests not registered: link"):
@@ -119,6 +135,10 @@ def test_build_targets_come_from_the_registered_commands(tmp_path: Path) -> None
     ]
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="the gate builds the engine with CUDA, which macOS has not; it uses GNU realpath and bash 4",
+)
 @pytest.mark.parametrize(
     ("listing", "status", "error"),
     [

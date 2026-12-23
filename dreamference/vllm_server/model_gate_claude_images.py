@@ -41,6 +41,7 @@ HTTPS: Final[str] = "https"
 PORTS: Final[dict[str, int]] = {"http": 80, HTTPS: 443}
 DATA_URL: Final[str] = "data:"
 END: Final[bytes] = b"\r\n"
+ASCII_END: Final[int] = 0x80
 HTTP_OK: Final[int] = 200
 IPV6_MARK: Final[str] = ":"
 CHUNKED: Final[str] = "chunked"
@@ -137,9 +138,10 @@ class ModelGateClaudeImages:
 
     async def fetch(self, url: str) -> bytes:
         """One image's bytes, its redirects followed."""
-        at = url
+        at, told = url, ""
         for _ in range(MOST_REDIRECTS + 1):
             try:
+                at = self.join(at, told)
                 target = self.target(at)
             except ValueError as error:
                 raise self.refusal(url, str(error)) from None
@@ -148,7 +150,6 @@ class ModelGateClaudeImages:
             except (OSError, ValueError, EOFError, asyncio.LimitOverrunError):
                 raise self.refusal(url, "its server did not give a usable answer") from None
             if status in REDIRECTS and told:
-                at = urllib.parse.urljoin(at, told)
                 continue
             if status != HTTP_OK:
                 raise self.refusal(url, f"its server answered {status}")
@@ -166,6 +167,25 @@ class ModelGateClaudeImages:
             claude.INVALID,
             f"messages: the image at {url.partition('?')[0][:SHOWN]} could not be fetched: {why}",
         )
+
+    @classmethod
+    def join(cls, at: str, told: str) -> str:
+        """Where a redirect leads; raises ValueError with the reason when it is no address.
+
+        Args:
+            at: The URL that was asked.
+            told: Its answer's `Location` as `head` read it, one character for each byte.
+        """
+        sent = told.encode("latin-1")
+        try:
+            place = sent.decode("utf-8")
+        except UnicodeDecodeError:
+            # In no encoding we know: the same bytes are asked for.
+            place = "".join(chr(byte) if byte < ASCII_END else f"%{byte:02X}" for byte in sent)
+        try:
+            return urllib.parse.urljoin(at, place)
+        except ValueError:
+            raise ValueError("it is not a valid URL") from None
 
     @classmethod
     def target(cls, url: str) -> urllib.parse.SplitResult:

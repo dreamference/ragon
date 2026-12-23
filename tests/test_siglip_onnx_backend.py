@@ -146,3 +146,37 @@ def test_the_pooled_output_is_read_by_name_not_position() -> None:
         "m",
     )
     assert backend.embed_texts(["a"]) == [[0.6, 0.8]]
+
+
+class _HiddenStateOnlySession:
+    """A SigLIP tower exported with only `last_hidden_state`: (batch, seq, 768), no pooler output."""
+
+    def __init__(self, input_name: str) -> None:
+        self.input_name = input_name
+
+    def get_inputs(self) -> list[types.SimpleNamespace]:
+        return [types.SimpleNamespace(name=self.input_name)]
+
+    def run(self, output_names: None, input_feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+        batch = next(iter(input_feed.values())).shape[0]
+        hidden = np.zeros((batch, 3, 768), dtype=np.float32)
+        hidden[:, 0, 0] = 1.0
+        return [hidden]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #53: TypeError from [float(x) for x in row] on the 3D last_hidden_state output",
+)
+def test_text_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_text() -> None:
+    backend = OnnxSiglipBackend(
+        _HiddenStateOnlySession("input_ids"),
+        _HiddenStateOnlySession("pixel_values"),
+        _FakeTokenizer(),
+        "m",
+    )
+    vectors = backend.embed_texts(["a cat", "a dog"])
+    assert len(vectors) == 2
+    for vector in vectors:
+        assert len(vector) == 768
+        assert np.isclose(np.linalg.norm(vector), 1.0)

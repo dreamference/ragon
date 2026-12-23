@@ -190,7 +190,6 @@ HISTORY_BUCKETS: Final[int] = 120
 MONITOR_DB_REL: Final[str] = ".local/share/dreamference/monitor/node/monitor.sqlite"
 THERMAL_ZONE_PATH: Final[str] = "/sys/class/thermal/thermal_zone0/temp"
 ADMIN_STATE_REL: Final[str] = ".local/share/dreamference/admin"
-BACKUP_STATUS_FILE: Final[str] = "backup-status.json"
 UPDATE_STATUS_FILE: Final[str] = "update-status.json"
 TAGS_STATE_FILE: Final[str] = "admin-fleet-tags.json"
 # Where `Fleet.tags_path()` keeps it (AdminJobs.state_dir()); a test pins the two together.
@@ -201,7 +200,6 @@ STATE_OK: Final[str] = "ok"
 STATE_DOWN: Final[str] = "down"
 STATE_FAILED: Final[str] = "failed"
 BAD_PROBE_STATES: Final[frozenset[str]] = frozenset({"degraded", "down"})
-BACKUP_STATES: Final[frozenset[str]] = frozenset({"ok", "failed", "none"})
 DAY_SECONDS: Final[int] = 86400
 RAW_SAMPLE_SECONDS: Final[int] = 2 * DAY_SECONDS  # node-monitor retains 48 hours of raw samples.
 METRIC_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
@@ -1329,7 +1327,13 @@ class AdminRunner:
             node_id = NodeIdentity.read()
             resolved["node.list"] = [node_id] if node_id else []
         cls._apply_update_power_lists(action, lists, resolved)
-        if lists is None and action in (AUDIT_SEARCH, PLACEMENT_SET):
+        if lists is None and action in (
+            AUDIT_SEARCH,
+            PLACEMENT_SET,
+            METRICS_HISTORY,
+            FLEET_TAG_SET,
+            FLEET_TAG_REMOVE,
+        ):
             resolved["node.list"] = AdminLocalReads.known_node_ids()
             if action == PLACEMENT_SET:
                 resolved.setdefault(
@@ -2440,14 +2444,14 @@ class AdminRunner:
 
     @classmethod
     def _read_backup_summary(cls) -> dict[str, Any]:
-        recorded = cls._read_state_json(BACKUP_STATUS_FILE)
-        state = str(recorded.get("state", ""))
-        if state in BACKUP_STATES:
-            when = recorded.get("when")
+        """The outcome of this node's last backup; without one, the newest archive it keeps."""
+        last = AdminBackups().last_run()
+        if last is not None:
+            when = last.get("at")
             return {
-                "state": state,
-                "when": str(when) if isinstance(when, str) else None,
-                "detail": str(recorded.get("detail", "")),
+                "state": STATE_OK if last.get("ok") is True else STATE_FAILED,
+                "when": when if isinstance(when, str) else None,
+                "detail": str(last.get("message", "")),
             }
         backups_dir = Path.home() / ".local/share/dreamference/backups"
         files: list[Path] = []

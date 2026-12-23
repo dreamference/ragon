@@ -928,6 +928,18 @@ pub fn resolve_automation_in(cwd: &Path) -> Resolved {
     resolve_in_with(&[], None, cwd, read_automation_file)
 }
 
+/// [`resolve_automation_in`] for a scheduled turn inside an existing chat: the chat's own level is
+/// the first tier, read by the same bounded reader. An invalid environment value counts as On.
+#[cfg(feature = "automation-reader")]
+pub fn resolve_automation_thread_in(thread: &str, cwd: &Path) -> Resolved {
+    let environment = match std::env::var(ENV_VAR) {
+        Err(std::env::VarError::NotPresent) => None,
+        Ok(value) if value.len() <= 256 => Some(value),
+        _ => Some("invalid".to_string()),
+    };
+    resolve_in_with(&[thread], environment, cwd, read_automation_file)
+}
+
 /// Resolves the level for the first of `ids` that has a session file, reading every tier and the
 /// seals.
 pub fn resolve(ids: &[&str]) -> Resolved {

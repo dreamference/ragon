@@ -11,7 +11,7 @@ const USER: &str = "--user=";
 #[cfg(unix)]
 const START: &str = "--start=";
 
-/// Run `ragon-rescue <args>` on this Mac or Windows machine and return its exit code.
+/// Run `ragon-rescue <args>` on this machine and return its exit code.
 pub fn run(args: &[&str], io: &mut Io) -> i32 {
     match Folders::here() {
         Ok(folders) => run_in(&folders, os::only_administrators_write, args, io),

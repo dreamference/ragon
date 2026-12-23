@@ -419,13 +419,9 @@ fn a_real_exchange_needs_an_acknowledgement() {
         let saved = std::fs::read_to_string(dir.path().join("alerts.json")).unwrap();
         assert!(!saved.contains("alert-token"));
     }
-    // Nothing listens: a failed attempt, not an error.
+    // Nothing listens on port 1, and no test beside this one can be given it: a failed attempt, not an error.
     let dir = tempfile::tempdir().unwrap();
-    let free = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let mut sender = Sender::new(folder(dir.path(), &format!("http://{free}")), Loopback);
+    let mut sender = Sender::new(folder(dir.path(), "http://127.0.0.1:1"), Loopback);
     sender.queue(Kind::Test, None, NOW).unwrap();
     assert_eq!(sender.pump(enabled(), Role::Primary, NOW), Pumped::Failed);
 }

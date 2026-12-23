@@ -1827,6 +1827,11 @@ mod tests {
     /// replays every step against it).
     const RECEIPTS: &str = include_str!("../../vectors/admin-job-receipts.json");
 
+    /// For a fixture script: the request on its input with every object's keys sorted. The order
+    /// they are sent in depends on the build (serde_json's `preserve_order`), and means nothing.
+    const SORTED_REQUEST: &str =
+        r#"$(python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), sort_keys=True, separators=(",", ":")))')"#;
+
     fn receipts() -> Value {
         serde_json::from_str(RECEIPTS).unwrap()
     }
@@ -1919,7 +1924,7 @@ mod tests {
             let script = bin.join("ragon-admin");
             std::fs::write(&script, r#"#!/bin/sh
 [ "$#" = 1 ] && [ "$1" = admin-exec ] || exit 1
-request=$(cat)
+request=SORTED_REQUEST
 case "$request" in
   '{"action":"labs.list","admin":{"id":"sample","username":"sample"},"inputs":{}}')
     printf '{"ok":true,"fields":{"switches":[]}}\n'
@@ -1934,7 +1939,7 @@ case "$request" in
     exit 1
     ;;
 esac
-"#)?;
+"#.replace("SORTED_REQUEST", SORTED_REQUEST))?;
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
             let server = Server::new(Config::for_test(&home, home.join("ragon"), 3100))?;
             install(&server, &home);
@@ -1988,7 +1993,7 @@ esac
             let admin = bin.join("ragon-admin");
             let ssh = bin.join("fixture-ssh");
             std::fs::write(&admin, format!(r#"#!/bin/sh
-request=$(cat)
+request={SORTED_REQUEST}
 if [ "$*" = "admin-exec" ]; then
   case "$request" in
     *'"claim":true'*) : > claimed; printf '%s\n' '{miss}'; exit 0 ;;
@@ -2006,7 +2011,7 @@ case "$request" in
 esac
 "#, ssh.display(), miss = receipt_reply("reserve-miss"), changed = receipt_reply("reserve-changed-inputs")))?;
             std::fs::write(&ssh, r#"#!/bin/sh
-request=$(cat)
+request=SORTED_REQUEST
 case "$request" in
   *'"token":"fixture-signature"'*) ;;
   *) exit 2 ;;
@@ -2019,7 +2024,7 @@ case "$1:$request" in
   'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222","action":"server.stop"}}' ;;
   *) exit 3 ;;
 esac
-"#.replace("HOP_INTENT_CHANGED", &receipts()["hopIntentChanged"].to_string()))?;
+"#.replace("HOP_INTENT_CHANGED", &receipts()["hopIntentChanged"].to_string()).replace("SORTED_REQUEST", SORTED_REQUEST))?;
             for script in [&admin, &ssh] {
                 std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700))?;
             }

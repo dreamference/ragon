@@ -135,7 +135,7 @@ import { QuestionCard } from "./QuestionCard";
 import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, type AccountState } from "./account";
+import { accountView, chipText, isGate, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -336,7 +336,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
   const [connectAttempt, setConnectAttempt] = useState(0);
-  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number }>();
+  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number; state?: AdminState | null }>();
   const attempted = connectedAdmin?.principal === principal && connectedAdmin?.attempt === connectAttempt;
   const adminTransport = previewTransport ?? (attempted ? connectedAdmin?.transport : undefined);
   // The Ask ports are built once per connection, beside the transport: a new object per render would
@@ -360,14 +360,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // The host's send goes to connectAdmin alone: its gate is then on every Admin message, Ask's included.
     void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
       .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, ask: connectAsk(transport), lastSuccess: Date.now() }); })
-      .catch(() => {
+      .catch(async () => {
+        // After a restart or a sign-in in the terminal the app has no Admin grant yet: ask for the password, not for a retry.
+        const state = HOST === "electron" && adminAccounts === true
+          ? await bridge.account.adminState().catch(() => null) : null;
         if (active) setConnectedAdmin(previous => ({
-          principal, attempt: connectAttempt, transport: null,
+          principal, attempt: connectAttempt, transport: null, state,
           lastSuccess: previous?.principal === principal ? previous.lastSuccess : undefined,
         }));
       });
     return () => { active = false; };
   }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
+  // The question is about one node, account and session, which the name shown does not tell apart: when
+  // another one is active at the next account read, what was typed goes and Admin asks for that one.
+  const askedBinding = attempted && connectedAdmin?.transport === null && connectedAdmin.state?.wants ? connectedAdmin.state.binding : null;
+  useEffect(() => {
+    if (!askedBinding) return;
+    let active = true;
+    void bridge.account.adminState().then(state => {
+      if (active && (state.wants ? state.binding : null) !== askedBinding) setConnectAttempt(attempt => attempt + 1);
+    }, () => undefined);
+    return () => { active = false; };
+  }, [account, askedBinding]);
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
@@ -3428,6 +3442,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
       return <AdminConnecting failed={adminTransport === null} modes={modes}
+        state={adminTransport === null ? connectedAdmin?.state : null} signIn={bridge.account.adminSignIn}
         lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
         retry={() => setConnectAttempt(attempt => attempt + 1)} />;
     }
@@ -4703,7 +4718,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     <section className={`turn turn-${turn.status}`}>
       {shown}
       <AdvisorAnswers entries={turn.advisor} />
-      {turn.status === "inProgress" ? <span className="typing" aria-hidden="true">Working</span> : null}
+      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting} /> : null}
       {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
         <div key={id} className="turn-note" role="status">
           {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}
@@ -4740,6 +4755,11 @@ function RowMark({ view, listed }: { view: ThreadView | undefined; listed: Threa
   if (mark === "paused") return <span className="stop-mark paused" aria-label="paused" title={pauseLine(view)?.message} />;
   if (mark === "stopped") return <span className="stop-mark" aria-label="stopped" title={pauseLine(view)?.message ?? "Stopped: open it to see why"} />;
   return null;
+}
+
+/** Under a running turn: that it works, or its place in the queue while all seats are taken. */
+export function TurnProgress({ waiting }: { waiting?: string | null }) {
+  return waiting ? <span className="typing" role="status">{waiting}</span> : <span className="typing" aria-hidden="true">Working</span>;
 }
 
 /** Under the open thread's turns: why it stands still (a paused session's reason and since when, S25). */

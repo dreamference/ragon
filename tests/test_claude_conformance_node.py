@@ -16,7 +16,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests" / name) for name in ("fixtures", "claude_api")]
 from recorded_engine import chunks, completion  # noqa: E402
-from test_model_gate_claude import KEY, Gate  # noqa: E402
+from test_model_gate_claude import KEY as SUITES_KEY  # noqa: E402
+from test_model_gate_claude import Gate  # noqa: E402
 
 import conformance  # noqa: E402
 from dreamference.vllm_server import model_gate_claude  # noqa: E402
@@ -24,6 +25,7 @@ from dreamference.vllm_server.model_gate_claude_images import ModelGateClaudeIma
 from dreamference.vllm_server.model_gate_service import ModelGateService  # noqa: E402
 from dreamference.vllm_server.model_gate_tls import CA_CERT, STAGED_DIR, ModelGateTls  # noqa: E402
 
+KEY = "sk-ragon-of-this-node"  # a real node does not know the suite's own
 COMMAND = ROOT / "scripts" / "claude_conformance_node.py"
 
 
@@ -54,8 +56,11 @@ def gate(tmp_path, monkeypatch):
     (tmp_path / "gate").mkdir()
     assert ModelGateTls.stage(made, tmp_path / "gate")
     running = Gate(tmp_path / "gate", tls_dir=str(tmp_path / "gate" / STAGED_DIR))
-    wrong = hashlib.sha256(conformance.WRONG_KEY.encode()).hexdigest()
-    running.service.auth.cache[wrong] = (math.inf, None)
+    known = running.service.auth.cache
+    names = [hashlib.sha256(key.encode()).hexdigest() for key in (KEY, SUITES_KEY)]
+    known[names[0]] = known[names[1]]
+    for wrong in (names[1], hashlib.sha256(conformance.WRONG_KEY.encode()).hexdigest()):
+        known[wrong] = (math.inf, None)
     running.engine.server.chat = act
     yield running
     running.stop()

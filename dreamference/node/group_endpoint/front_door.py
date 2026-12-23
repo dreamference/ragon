@@ -253,6 +253,25 @@ class FrontDoor:
         self._states.follow_settings()  # first: a cap or a drain may have been saved meanwhile
         self._act(self._placement.end(request_id))
 
+    def position(self, user: str, session: str | None) -> int | None:
+        """The place in the queue of a user's session (R28), 1 for the next.
+
+        Args:
+            user: Who asks, as in the user's requests: nobody learns of another user's request.
+            session: The key of the session's history (`named_session_key`).
+
+        Returns:
+            The best place of its waiting requests; None when none of them waits.
+        """
+        if session is None:
+            return None
+        places = [
+            self._placement.position(request_id)
+            for request_id, (_, _, asked, _) in self._turns.items()
+            if (asked.user, asked.session) == (user, session)
+        ]
+        return min((place for place in places if place is not None), default=None)
+
     @staticmethod
     async def _refuse(client: ForwardClient, error: GroupEndpointError) -> ForwardResult:
         """Give the client an error although no node had its request."""

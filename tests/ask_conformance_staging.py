@@ -242,7 +242,7 @@ def _answering_member(
     home: Path, added: dict[str, str], *, other: bool, wipe: bool
 ) -> dict[str, str]:
     """Replace the targeted stand-in with the rig's answering member."""
-    from ask_conformance_stage_a import BACKUP_STATUS, NO_MEMBER, member_home, member_record
+    from ask_conformance_stage_a import NO_MEMBER, forget_backup, member_home, member_record
 
     held = member_record(home)
     if not held.is_file():
@@ -260,7 +260,7 @@ def _answering_member(
     nodes = home / ".config" / "dreamference" / "nodes"
     (nodes / f"{substitute[0]}.json").unlink(missing_ok=True)
     write_member_record(nodes / f"{record['node']}.json", {**record, "name": name})
-    (member_home(home) / BACKUP_STATUS).unlink(missing_ok=True)
+    forget_backup(member_home(home))
     return {node_key: record["node"], name_key: name}
 
 
