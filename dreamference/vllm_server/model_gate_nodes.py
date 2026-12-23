@@ -128,7 +128,7 @@ class ModelGateNodes:
         request: tuple[str, str, list[tuple[bytes, bytes]]],
         caller: tuple[str, str | None, str],
         forward: Forward,
-    ) -> bool:
+    ) -> Any:  # noqa: ANN401 - as `load`
         """Answers a request that the gate let through, from one of the nodes or the own engine.
 
         Args:
@@ -140,16 +140,17 @@ class ModelGateNodes:
             forward: `ModelGateService.adapter_request`'s answer.
 
         Returns:
-            bool: False when the request must go the way it goes without nodes; nothing was done.
+            The `ForwardResult`, or None when the request must go the way it goes without nodes;
+            nothing was done then.
         """
         method, path, headers = request
         user, subject, address = caller
         head, body, adapter = forward
         if body is None or adapter is not None or not self.takes(method, path, ("", len(body))):
-            return False
+            return None
         asked = self.asked(path, head, body, (subject, address))
         if asked is None:
-            return False
+            return None
         tap = self.gate.usage_tap(method, path, headers)
         tagged = tap is not None
         if tap is not None and subject is not None:
@@ -162,12 +163,11 @@ class ModelGateNodes:
         )
         gone = asyncio.ensure_future(self.gate.watch_client(reader))
         try:
-            await self.front.run(asked, client, gone, tap)
+            return await self.front.run(asked, client, gone, tap)
         finally:
             gone.cancel()
             await asyncio.gather(gone, return_exceptions=True)
             self.gate.log_usage(tap if tagged else None)
-        return True
 
     def asked(self, path: str, head: bytes, body: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401
         """The request in the FrontDoor's terms; None when no node could answer it."""
