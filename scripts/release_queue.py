@@ -1,4 +1,4 @@
-"""Check release queue issue references and audit the raw identities in a proof range."""
+"""Check queue references, proof identities and known-bug register removals."""
 
 import argparse
 import json
@@ -43,6 +43,8 @@ MERGE_TITLE_LINE: Final = 2
 PULL_REQUEST: Final = "pull_request"
 MERGE_GROUP: Final = "merge_group"
 CHECK: Final = "check"
+CHECK_KNOWN_BUGS: Final = "check-known-bugs"
+KNOWN_BUGS: Final = "tests/known_bugs.txt"
 
 
 class QueueCheckError(ValueError):
@@ -116,6 +118,25 @@ def git(*args: str) -> str:
         text=True,
         check=True,
     ).stdout
+
+
+def known_bug_entries(revision: str) -> set[str]:
+    """Read the register from a commit or tree, with an absent file treated as empty."""
+    tree = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{tree}}").strip()
+    if not git("ls-tree", tree, "--", KNOWN_BUGS):
+        return set()
+    return {
+        line
+        for line in git("show", f"{tree}:{KNOWN_BUGS}").splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+
+
+def check_known_bug_removals(base: str, target: str, incoming: str, result: str) -> None:
+    """Refuse a replay or merge that restores a register entry removed on either side."""
+    removed = known_bug_entries(base) - (known_bug_entries(target) & known_bug_entries(incoming))
+    if removed & known_bug_entries(result):
+        raise QueueCheckError(f"{KNOWN_BUGS}: replay or merge restored a removed known-bug entry.")
 
 
 def check_commit_message(
@@ -215,12 +236,19 @@ def main() -> int:
     audit.add_argument("base")
     audit.add_argument("head")
     audit.add_argument("--allow-identity", action="append", default=[], metavar="NAME <EMAIL>")
+    known_bugs = commands.add_parser(
+        CHECK_KNOWN_BUGS, help="refuse restored entries in a replay or merge result"
+    )
+    for revision in ("base", "target", "incoming", "result"):
+        known_bugs.add_argument(revision)
     args = parser.parse_args()
     try:
         if args.command == CHECK:
             event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
             check_event(os.environ["GITHUB_EVENT_NAME"], event)
             print("Release queue issue reference passed.")  # noqa: T201 - CLI output
+        elif args.command == CHECK_KNOWN_BUGS:
+            check_known_bug_removals(args.base, args.target, args.incoming, args.result)
         else:
             count = audit_range(args.base, args.head, args.allow_identity)
             print(f"Audited {count} commits.")  # noqa: T201 - CLI output

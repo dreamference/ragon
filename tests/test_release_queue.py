@@ -224,35 +224,37 @@ class ReleaseQueueAuditTests(unittest.TestCase):
         self.git("commit", "-m", "Register the marked test")
         base = self.git("rev-parse", "HEAD")
 
-        self.git("switch", "-c", "rename")
-        register.write_text(new, encoding="utf-8")
-        self.git("commit", "-am", "Rename the marked test")
-        rename = self.git("rev-parse", "HEAD")
-
         self.git("switch", "-c", "append", base)
         register.write_text(old + added, encoding="utf-8")
         self.git("commit", "-am", "Register another marked test")
         append = self.git("rev-parse", "HEAD")
 
-        for operation, target, incoming in (
-            ("cherry-pick", append, rename),
-            ("cherry-pick", rename, append),
-            ("merge", append, rename),
-            ("merge", rename, append),
-        ):
-            with self.subTest(operation=operation, target=target):
-                self.git("switch", "--detach", target)
-                self.git(operation, incoming)
-                self.assertIn(old, register.read_text(encoding="utf-8"))
-                bad = self.check_known_bugs(base, target, incoming, "HEAD")
-                self.assertEqual(bad.returncode, 1, bad.stderr)
-                self.assertIn("restored a removed known-bug entry", bad.stderr)
+        for branch, replacement in (("rename", new), ("remove", "")):
+            self.git("switch", "-c", branch, base)
+            register.write_text(replacement, encoding="utf-8")
+            self.git("commit", "-am", "Update the marked test")
+            changed = self.git("rev-parse", "HEAD")
 
-                register.write_text(new + added, encoding="utf-8")
-                self.git("add", "tests")
-                clean = self.check_known_bugs(base, target, incoming, self.git("write-tree"))
-                self.assertEqual(clean.returncode, 0, clean.stderr)
-                self.git("restore", "--source=HEAD", "--staged", "--worktree", "tests")
+            cases = (
+                ("cherry-pick", append, changed),
+                ("cherry-pick", changed, append),
+                ("merge", append, changed),
+                ("merge", changed, append),
+            )
+            for operation, target, incoming in cases:
+                with self.subTest(operation=operation, branch=branch, target=target):
+                    self.git("switch", "--detach", target)
+                    self.git(operation, incoming)
+                    self.assertIn(old, register.read_text(encoding="utf-8"))
+                    bad = self.check_known_bugs(base, target, incoming, "HEAD")
+                    self.assertEqual(bad.returncode, 1, bad.stderr)
+                    self.assertIn("restored a removed known-bug entry", bad.stderr)
+
+                    register.write_text(replacement + added, encoding="utf-8")
+                    self.git("add", "tests")
+                    clean = self.check_known_bugs(base, target, incoming, self.git("write-tree"))
+                    self.assertEqual(clean.returncode, 0, clean.stderr)
+                    self.git("restore", "--source=HEAD", "--staged", "--worktree", "tests")
 
     def test_known_bug_check_refuses_an_unreadable_result(self):
         result = self.check_known_bugs(self.base, self.base, self.base, "f" * 40)
