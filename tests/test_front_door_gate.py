@@ -403,7 +403,7 @@ def test_nothing_of_the_front_door_is_loaded_without_nodes(tmp_path):
     said = []
     gate.log = said.append
     made.load = lambda: 1 / 0
-    for text in ('{"version": 1, "nodes": {}}', "{}", "[]", "half a li"):
+    for text in ('{"version": 1, "nodes": {}}', '{"nodes": [1]}', "{}", "half"):
         (tmp_path / NODES_FILE).write_text(text, encoding="utf-8")
         assert not made.active()
         assert said == [], "a list with no node in it starts nothing"
