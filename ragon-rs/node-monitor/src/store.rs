@@ -475,7 +475,7 @@ impl Store {
     /// Tells the admins what is new about the incidents: that one began, that its repair failed and
     /// that the service recovered, each once. The marks and the messages are one transaction, so a
     /// restart neither repeats nor loses one and a second monitor does not tell it again. In quiet
-    /// hours only a failed repair is told; what is still true when they end is told then, in one
+    /// hours only what is urgent is told (a failed repair, a dead or unreachable node); what is still true when they end is told then, in one
     /// message. An incident seen only after it ended is not told. The incidents of the
     /// other nodes that the health pull stored are told with them, by the same rules.
     pub fn tell_repairs<'a>(

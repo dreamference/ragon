@@ -85,12 +85,11 @@ class PublicWebLaunchd:
 
     @classmethod
     def install(cls, label: str, job: dict[str, object]) -> bool:
-        """Writes the agent and loads it, in place of one that is there; True when launchd took it."""
+        """Installs the agent; retains an unchanged renewal agent already loaded by launchd."""
         log = Path.home() / "Library" / "Logs" / f"{label.removeprefix(PREFIX)}.log"
         path = cls.path(label)
         for folder in (log.parent, path.parent):
             folder.mkdir(parents=True, exist_ok=True)
-        log.touch(LOG_MODE)
         whole = {
             "Label": label,
             "EnvironmentVariables": {"HOME": str(Path.home())},
@@ -98,14 +97,47 @@ class PublicWebLaunchd:
             "StandardErrorPath": str(log),
             **job,
         }
-        replace_private_file(path, plistlib.dumps(whole).decode("utf-8"))
+        plist = plistlib.dumps(whole)
+        if label == RENEW_LABEL:
+            return cls._install_renewal(path, plist, log)
+        log.touch(LOG_MODE)
+        replace_private_file(path, plist.decode("utf-8"))
         return cls.reload(label)
+
+    @staticmethod
+    def _same_plist(path: Path, plist: bytes) -> bool:
+        try:
+            return path.read_bytes() == plist
+        except FileNotFoundError:
+            return False
+
+    @classmethod
+    def _install_renewal(cls, path: Path, plist: bytes, log: Path) -> bool:
+        status = cls._print(RENEW_LABEL).returncode
+        if status == 0:
+            if cls._same_plist(path, plist):
+                return True
+            if not cls.unload(RENEW_LABEL):
+                return False
+        elif status != ABSENT:
+            return False
+
+        log.touch(LOG_MODE)
+        replace_private_file(path, plist.decode("utf-8"))
+        if cls._bootstrap(RENEW_LABEL):
+            return True
+        # The web start and enable can both see an absent agent and race to load it.
+        return cls._print(RENEW_LABEL).returncode == 0 and cls._same_plist(path, plist)
 
     @classmethod
     def reload(cls, label: str) -> bool:
         """Ends the agent with its own shutdown and starts it from its property list again."""
         if not cls.unload(label):
             return False
+        return cls._bootstrap(label)
+
+    @classmethod
+    def _bootstrap(cls, label: str) -> bool:
         loaded = cls._run(["launchctl", "bootstrap", cls.domain(), str(cls.path(label))])
         return loaded.returncode == 0
 

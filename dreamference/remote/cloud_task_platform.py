@@ -32,10 +32,12 @@ MACH_SERVICES: Final[tuple[str, ...]] = (
     "com.apple.logd", "com.apple.trustd",
     "com.apple.system.logger", "com.apple.bsd.dirhelper",
 )  # fmt: skip
-# No keychain service (`com.apple.SecurityServer`): a task has no use for the user's keychain.
+# No keychain service (`com.apple.SecurityServer`), and no `security` tool, which lists the user's
+# keychains without that service: a task has no use for the user's keychain.
 # Homebrew's own data (databases, caches, logs of the services it runs) stays unreadable; its
 # programs and libraries stay readable.
 UNREADABLE: Final[tuple[str, ...]] = ("/opt/homebrew/var",)
+KEYCHAIN_TOOL: Final[str] = "/usr/bin/security"
 MAX_PORT: Final[int] = 65535
 DEL: Final[str] = "\x7f"
 DARWIN: Final[str] = "darwin"
@@ -48,6 +50,8 @@ WINDOWS_NETWORK_DENIAL_PROVEN: Final[bool] = False
 # read, write or reach, including its own two folders being moved between steps.
 MACOS_SANDBOX_PROVEN: Final[bool] = False
 WINDOWS_ENV: Final[tuple[str, ...]] = ("SystemRoot", "ComSpec", "PATHEXT")
+# `/` itself (the names in it, nothing below) must be readable: from macOS 27 no program starts
+# without it.
 SEATBELT: Final[str] = (
     """(version 1)
 (deny default)
@@ -62,6 +66,7 @@ SEATBELT: Final[str] = (
     + "".join(f'  (global-name "{name}")\n' for name in MACH_SERVICES)
     + """)
 (allow file-read-metadata)
+(allow file-read* (literal "/"))
 (allow file-read*
 """
     + "".join(f'  (subpath "{path}")\n' for path in SYSTEM_READ)
@@ -71,6 +76,7 @@ SEATBELT: Final[str] = (
 (deny file-write-unlink file-write-create (literal (param "WORK")) (literal (param "HOME")))
 """
     + "".join(f'(deny file-read* (subpath "{path}"))\n' for path in UNREADABLE)
+    + f'(deny process-exec (literal "{KEYCHAIN_TOOL}"))\n'
     + """(deny network*)
 """
 )

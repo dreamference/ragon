@@ -196,6 +196,49 @@ def test_a_refusal_of_launchd_is_a_failure(mac: Mac) -> None:
     assert not PublicWebTunnel.install(BOX) and not PublicWebTimer.install()
 
 
+@pytest.fixture
+def public_admin(mac: Mac) -> PublicWebAdmin:
+    settings = PublicWebSettings()
+    settings.path.parent.mkdir(parents=True)
+    settings.write(NAME, staging=True)
+    return PublicWebAdmin(
+        settings=settings, switch=PublicWebSwitch(settings, airgapped=lambda: "off")
+    )
+
+
+def test_schedule_accepts_a_competing_bootstrap_of_the_same_renewal_agent(
+    mac: Mac, public_admin: PublicWebAdmin, monkeypatch
+) -> None:
+    def competing_bootstrap(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if argv[1] == "bootstrap":
+            assert RENEW_LABEL not in mac.pids
+            assert mac.run(argv).returncode == 0
+            duplicate = mac.run(argv)
+            assert duplicate.returncode != 0
+            return duplicate
+        return mac.run(argv)
+
+    monkeypatch.setattr(PublicWebLaunchd, "_run", staticmethod(competing_bootstrap))
+    assert public_admin.schedule() == 0
+    assert PublicWebTimer.state() == "running"
+    assert mac.calls == [("bootstrap", RENEW_LABEL)] * 2
+
+
+def test_schedule_leaves_an_unchanged_renewal_agent_running(
+    mac: Mac, public_admin: PublicWebAdmin
+) -> None:
+    assert PublicWebTimer.install()  # The enable command and schedule share this installer.
+    before = mac.pids[RENEW_LABEL]
+    path = PublicWebLaunchd.path(RENEW_LABEL)
+    inode = path.stat().st_ino
+    mac.calls.clear()
+
+    assert public_admin.schedule() == 0
+    assert mac.calls == []
+    assert mac.pids[RENEW_LABEL] == before
+    assert path.stat().st_ino == inode
+
+
 def test_the_renewal_runs_every_six_hours_and_tells_the_owner_when_it_fails(mac: Mac) -> None:
     assert PublicWebTimer.install() and PublicWebTimer.state() == "running"
     job = mac.jobs[RENEW_LABEL]
