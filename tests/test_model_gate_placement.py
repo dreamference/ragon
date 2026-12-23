@@ -1805,6 +1805,34 @@ def test_the_primary_rechecks_relay_ticket_eligibility_at_attach(tmp_path, monke
     run(go())
 
 
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_a_paired_only_desktop_is_reached_by_its_device_and_never_by_placement(
+    tmp_path, monkeypatch, switch
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            relay_switch(c.nodes["P"], switch)
+            record.paired_only = True
+            code = control.hosts.pair(record, {})["pairing_code"]
+            device = control.hosts.claim(OWNER, {"pairing_code": code})["client_token"]
+            request = {"id": 8, "method": "thread/list"}
+            payload = json.dumps(request).encode()
+            reply = json.dumps({"id": 8, "result": {"m": "thread/list"}}).encode()
+            header = f"Ragon-Paired-Client: {device}\r\n".encode()
+            for extra, answer, seen in ((b"", payload, []), (header, reply, [request])):
+                reader, writer, head = await attach_at(c.nodes["P"], CONTROLLER, extra)
+                try:
+                    assert status(head) == 101
+                    _, said = await say(reader, writer, payload)
+                    assert json.loads(said) == json.loads(answer)
+                    assert host.seen == seen
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+    run(go())
+
+
 def test_unpaired_live_host_is_not_chosen_for_a_new_controller(tmp_path, monkeypatch):
     async def go():
         async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (_, _, host):
