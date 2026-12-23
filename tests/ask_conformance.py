@@ -102,6 +102,8 @@ CONTROL_LINES = (
     "listBackups",
     "removedAccounts",
     "fleetLimits",
+    "localTraces",
+    "localTrace",
     "regularKeys",
     "forgeAdminLink",
     "feedback",
