@@ -95,6 +95,47 @@ fn a_claim_whose_answer_was_lost_is_recovered_by_the_same_key_and_blocks_other_c
 }
 
 #[test]
+fn a_pending_claim_is_given_up_by_a_release_and_another_name_can_be_claimed() {
+    // The service took the claim and the answer was lost: giving it up frees the name there too.
+    let (w, z) = Wire::new();
+    let dir = tmp("give-up");
+    let n = node(&dir, &w);
+    w.set(Mode::LostAnswer);
+    assert!(n.claim_with("alpha", A1, NOW, |_| Ok(())).is_err());
+    assert!(n.release(NOW + 1).unwrap_err().contains("connection reset"));
+    assert!(dir.join("name.pending.json").exists(), "kept until the service answers");
+    w.set(Mode::Pass);
+    let out = n.release(NOW + 2).unwrap();
+    assert!(out.contains("Gave up the pending claim for alpha"), "{out}");
+    assert!(z.names().is_empty() && !dir.join("name.pending.json").exists());
+    n.claim_with("beta", A1, NOW + 2, |_| Ok(())).unwrap();
+    assert_eq!(n.held().unwrap().name, "beta");
+
+    // A pending name the rules now refuse, which the service never took (404).
+    let dir = tmp("give-up-refused");
+    let n = node(&dir, &w);
+    w.set(Mode::Undelivered);
+    assert!(n.claim_with("gamma", A1, NOW, |_| Ok(())).is_err());
+    std::fs::write(dir.join("name.pending.json"), format!(r#"{{"name":"www","address":"{A1}"}}"#)).unwrap();
+    w.set(Mode::Pass);
+    assert!(n.claim_with("www", A1, NOW, |_| Ok(())).is_err(), "the retry is refused by the rules");
+    assert!(n.claim_with("delta", A1, NOW, |_| Ok(())).unwrap_err().contains("name release"));
+    n.release(NOW + 3).unwrap();
+    n.claim_with("delta", A1, NOW + 3, |_| Ok(())).unwrap();
+
+    // A pending name another key holds (403): forgotten here, untouched there.
+    let dir = tmp("give-up-taken");
+    let n = node(&dir, &w);
+    w.set(Mode::Undelivered);
+    assert!(n.claim_with("beta", A2, NOW, |_| Ok(())).is_err());
+    w.set(Mode::Pass);
+    n.release(NOW + 4).unwrap();
+    assert!(!dir.join("name.pending.json").exists());
+    assert_eq!(z.lookup("beta").unwrap().0.to_string(), A1);
+    assert!(n.release(NOW + 5).unwrap_err().contains("holds no name"));
+}
+
+#[test]
 fn an_undelivered_claim_is_retried_as_a_plain_claim_and_a_refused_one_leaves_no_pending() {
     let (w, z) = Wire::new();
     let dir = tmp("undelivered");
