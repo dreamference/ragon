@@ -1,18 +1,17 @@
 /* Shared by the desktop UI and the pages served before sign-in. */
 :root {
-  /* The system's own UI face where it has a good one (macOS, Windows), Inter everywhere else:
-     `system-ui` on Linux is whatever the desktop configured, so it is not in the list. */
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Inter, Roboto, "Hanken Grotesk", sans-serif;
+  /* The system's own UI face, on Linux the one its desktop is set to; Inter where the system names none. */
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, Inter, Roboto, "Hanken Grotesk", sans-serif;
   --font-code: ui-monospace, "SF Mono", Menlo, Consolas, "JetBrains Mono", "Roboto Mono", monospace;
   --size-base: 14px;
   --size-prose: 14px;
 
   --canvas: #ffffff;
   --panel: #f9f9f9;
-  --chrome: #f9f9f9; /* the row over the window */
+  --chrome: #f6f6f6; /* the row over the window */
   --raised: #ffffff;
   --code-bg: #f6f6f6;
-  --text: #0d0d0d;
+  --text: #1a1c1f;
   --muted: #646464;
   --faint: #707070;
   --line: #e5e5e5;
@@ -180,7 +179,10 @@
 }
 }
 
-* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: transparent transparent; }
+/* A scroll bar's thumb shows while the pointer or the focus is in what it scrolls; always where nothing hovers or more contrast is asked for. */
+:is(:hover, :focus-within) { scrollbar-color: var(--scrollbar) transparent; }
+@media (hover: none), (prefers-contrast: more) { * { scrollbar-color: var(--scrollbar) transparent; } }
 html, body, #root { margin: 0; height: 100%; }
 /* The window's own background is the theme's canvas (desktop/electron/src/theme.ts); the page paints the same. */
 body { background: var(--canvas); }
@@ -191,10 +193,12 @@ button:hover:not(:disabled) { background: var(--hover); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.94); }
 button:disabled { opacity: 0.45; cursor: default; }
+/* Pressed: one more layer of the hover's tint over whatever fill the button has. */
+button:active:not(:disabled), summary:active { box-shadow: inset 0 0 0 100vmax var(--hover); }
 button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .link-button { border: none; background: none; color: var(--muted); padding: 0 4px; }
 .link-button:hover:not(:disabled) { background: none; color: var(--text); text-decoration: underline; }
-button.icon { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 4px; border-radius: 6px; color: var(--muted); }
+button.icon { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 4px; border-radius: 9.375px; color: var(--muted); }
 button.icon:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .icon-svg { flex: none; display: block; }
 

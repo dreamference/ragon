@@ -135,9 +135,9 @@ export function AvatarMenu(props: {
             <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}><Icon name="info" size={16} />Help<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
             {help ? (
               <span className="menu submenu" role="menu" aria-label="Help">
-                <button role="menuitem" onClick={done(props.onWhatsNew)}>What's new</button>
-                <button role="menuitem" onClick={done(props.onShortcuts)}>Keyboard shortcuts<span className="menu-key">{props.shortcutsKey}</span></button>
-                <button role="menuitem" onClick={done(props.onGuide)}>User guide</button>
+                <button role="menuitem" onClick={done(props.onWhatsNew)}><Icon name="bell" size={16} />What's new</button>
+                <button role="menuitem" onClick={done(props.onShortcuts)}><Icon name="keyboard" size={16} />Keyboard shortcuts<span className="menu-key">{props.shortcutsKey}</span></button>
+                <button role="menuitem" onClick={done(props.onGuide)}><Icon name="file" size={16} />User guide</button>
               </span>
             ) : null}
           </span>
@@ -158,7 +158,7 @@ export function ModeSwitch(props: { view: "ask" | "work"; onPick: (view: "ask" |
   const mode = shared("admin.signin.mode");
   const entry = (view: "ask" | "work", label: string) => (
     <button role="menuitemradio" aria-checked={props.view === view} onClick={() => { setOpen(false); props.onPick(view); }}>
-      <span className="check">{props.view === view ? <Icon name="check" size={14} /> : null}</span>{label}<span className="menu-key">{props.keys[view]}</span>
+      <Icon name={view === "ask" ? "messageSquare" : "squarePen"} size={16} />{label}<span className="menu-key">{props.keys[view]}</span><span className="check">{props.view === view ? <Icon name="check" size={16} /> : null}</span>
     </button>
   );
   return (

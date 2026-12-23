@@ -1,6 +1,6 @@
 /* The composer: a card at the foot of the column, its textarea borderless inside it. */
 .composer { padding: 6px 16px 16px; max-width: calc(var(--column) + 32px); width: 100%; margin: 0 auto; }
-.composer-card { display: flex; flex-direction: column; border-radius: 22px; background: var(--raised); box-shadow: var(--shadow-card); }
+.composer-card { display: flex; flex-direction: column; border-radius: 22px; background: var(--raised); box-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 8%)), 0 2px 8px rgb(0 0 0 / 4%), 0 4px 80px 8px rgb(0 0 0 / 2.4%); }
 .composer textarea { width: 100%; resize: none; border: none; background: none; padding: 14px 16px 4px; field-sizing: content; min-height: 56px; max-height: 40vh; line-height: 1.5; font-size: var(--size-prose); }
 .composer textarea:focus-visible { box-shadow: none; }
 .composer-actions { display: flex; gap: 6px; align-items: center; padding: 6px 8px 8px; }
@@ -33,7 +33,7 @@ button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13
 .completions li { display: flex; gap: 10px; align-items: baseline; padding: 6px 10px; border-radius: var(--radius-sm); cursor: pointer; }
 .completions li.selected { background: var(--selected); }
 .completion-label { font-weight: 500; white-space: nowrap; }
-.completion-detail { color: var(--muted); font-size: 12.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.completion-detail { color: var(--muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .queue { display: flex; flex-direction: column; gap: 4px; margin: 0 6px 6px; }
 .queued { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); font-size: 13px; color: var(--muted); }
 .queued-text { flex: 1; min-width: 0; color: var(--text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -85,10 +85,7 @@ button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13
 .picker-check { display: inline-flex; margin-left: auto; padding-left: 8px; color: var(--muted); }
 .picker-detail { color: var(--muted); font-size: 12px; line-height: 16px; }
 .picker-name { display: inline-flex; align-items: center; gap: 6px; }
-.picker-badge { padding: 0 6px; border: 1px solid var(--danger); border-radius: var(--radius-pill); color: var(--danger); font-size: 11px; line-height: 16px; }
-.efforts { display: flex; gap: 4px; flex-wrap: wrap; padding: 2px 6px 4px; }
-.efforts button { border-radius: var(--radius-pill); padding: 3px 10px; font-size: 12.5px; }
-.efforts button.selected { border-color: var(--accent); background: var(--accent-soft); }
+.picker-badge { padding: 0 6px; border: 1px solid var(--danger); border-radius: var(--radius-pill); color: var(--danger); font-size: 12px; line-height: 16px; }
 .turn-actions { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; margin-left: -4px; }
 .turn-actions button.icon { justify-content: center; min-width: 25px; height: 25px; padding: 0 4px; border-radius: 10px; }
 .turn-actions .icon-svg { width: 16px; height: 16px; }
@@ -111,6 +108,6 @@ button.icon.bar-action { justify-content: center; min-width: 28px; height: 28px;
 .info-list button.selected { border-color: var(--accent); }
 .info-pre { margin: 0; }
 .sidebar-spacer { flex: 1; }
-.nav-row .count { margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-size: 11px; text-align: center; }
+.nav-row .count { margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-size: 12px; text-align: center; }
 .night-add { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
 .night-add input { flex: 1; min-width: 160px; }
