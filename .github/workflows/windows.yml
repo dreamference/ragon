@@ -59,6 +59,14 @@ on:
         type: string
         default: ""
 
+    secrets:
+      WINDOWS_SIGNING_PFX:
+        description: Base64-encoded Windows Authenticode PFX
+        required: false
+      WINDOWS_SIGNING_PASSWORD:
+        description: Password for the Windows Authenticode PFX
+        required: false
+
 permissions:
   contents: read
 
@@ -213,10 +221,21 @@ jobs:
           "$bin/ragon.exe" --help > /dev/null
           "$bin/ragon-search.exe" --help > /dev/null
           "$bin/ragon-code.exe" --help > /dev/null
+      - name: Sign and verify Windows client programs
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: http://timestamp.digicert.com
+        run: |
+          $launcher = python -c "from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not locate the Windows launcher.' }
+          ./release/sign-windows.ps1 -Directory (Split-Path -Parent $launcher)
       - name: Package
+        id: package
         run: python .github/scripts/package_ragon.py dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         with:
           name: ragon-windows-${{ matrix.target }}
           path: dist/*
@@ -867,9 +886,22 @@ jobs:
           RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
           RAGON_RELEASE_GATE: "1"
         run: npm test
+      # Sign the app and its bundled programs before NSIS embeds them.
+      - name: Sign and verify packaged desktop programs
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: http://timestamp.digicert.com
+        run: ./release/sign-windows.ps1 -Directory "desktop/electron/out/Ragon-win32-${{ matrix.arch }}"
       # The installer, built with makensis (where it comes from: below).
       - name: Installer
+        id: installer
         shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: http://timestamp.digicert.com
         run: |
           # NSIS from the runner image if it has one, else NSIS 3.12 as electron-builder ships it, from its
           # GitHub release and pinned by SHA-256 (Chocolatey's feed answered 503 in runs 39257291454 and
@@ -894,8 +926,15 @@ jobs:
           # numbers: 0.9.1.0, and a patch release of a release (0.9.8.1) keeps its own four.
           $numeric = ($env:RAGON_VERSION -split '[-+]')[0]
           if (($numeric -split '\.').Count -lt 4) { $numeric = "$numeric.0" }
-          & $makensis /V2 "/DVERSION=$env:RAGON_VERSION" "/DNUMERIC_VERSION=$numeric" "/DARCH=${{ matrix.arch }}" "/DSOURCE=$source" "/DOUTFILE=$out" desktop\electron\windows\installer.nsi
+          $finalize = @()
+          if ($env:WINDOWS_SIGNING_PFX) {
+            # NSIS generates the uninstaller during compilation. Sign and verify it before embedding it.
+            $signer = (Resolve-Path release/sign-windows.ps1).Path
+            $finalize = @('/X!uninstfinalize ''pwsh.exe -NoProfile -NonInteractive -File "{0}" -FilePath "%1"'' = 0' -f $signer)
+          }
+          & $makensis /V2 @finalize "/DVERSION=$env:RAGON_VERSION" "/DNUMERIC_VERSION=$numeric" "/DARCH=${{ matrix.arch }}" "/DSOURCE=$source" "/DOUTFILE=$out" desktop\electron\windows\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+          ./release/sign-windows.ps1 -FilePath $out
           Get-Item $out | Format-List Name, Length
       # Installed silently, as a user would get it; then the audit's session, hidden, from the installed
       # app: the window opens on Ask, its own `ragon app-server` starts (the bundled ragon.exe), and the
@@ -1003,7 +1042,7 @@ jobs:
           if (Test-Path "$installed.old") { throw "the uninstaller left the folder it moved aside" }
           if (-not $started.HasExited) { throw "the uninstaller left the app running" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         with:
           name: desktop-windows-${{ matrix.arch }}
           path: dist-desktop/Ragon-Setup-*.exe
