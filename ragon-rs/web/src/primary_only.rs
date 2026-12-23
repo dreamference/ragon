@@ -14,21 +14,30 @@
 //! answer is reused in memory for a few seconds only. A primary that cannot be found gets one plain
 //! line. A single node (neither key) is its own primary and is unchanged.
 //!
+//! A secondary that also holds its cluster's certificate accepts only its primary
+//! (specs/DREAMFERENCE_FRONTDOOR.md R36, R58, R59), and the primary reaches it over the link port,
+//! never here. A browser that asks for a page is still sent to the primary's, everything else is
+//! refused with a message that names the primary. The automations API is one of the refused, because no automation runs on a node (§2.8).
+//!
 //! A node that is not paired yet (`"unpaired": true` and neither key; FRONTDOOR R4) serves nothing at
-//! all: every request gets one plain line that says how to pair it. The role is read again for each
-//! request, so once it is paired its browsers are sent to the primary without a restart.
+//! all: every request gets one plain line that says how to pair it.
+//!
+//! All three are one check in front of every route of the server ([`before_routes`]). The settings and
+//! the certificate are read at each request, so pairing, and leaving the cluster, change a server that
+//! is already running.
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use axum::Router;
 use axum::body::Body;
-use axum::http::{HeaderValue, Request, StatusCode, header};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderValue, Method, Request, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::Response;
-use serde_json::Value;
-use tower::ServiceExt;
+use ragon_remote_node::cluster_certificate::{self, NODE_FILE, TRUST_FILE};
+use serde_json::{Value, json};
 
 /// How long one browse's answer is reused for the requests that follow it (memory only).
 pub const FRESH: Duration = Duration::from_secs(5);
@@ -70,6 +79,15 @@ pub fn role(home: &Path) -> Role {
     Role::Single
 }
 
+/// The primary's node id on a node that accepts only its primary: one is pinned, and the cluster's
+/// certificate is here. The same rule as `NodePrimaryOnly.on` (dreamference/node/node_primary_only.py).
+/// A node paired before 0.9.12 has no certificate and stays as it was until it gets one (R57).
+pub fn only_primary(home: &Path) -> Option<String> {
+    let Role::Secondary(primary) = role(home) else { return None };
+    let folder = cluster_certificate::directory(home);
+    [NODE_FILE, TRUST_FILE].iter().all(|name| folder.join(name).is_file()).then_some(primary)
+}
+
 /// What an unpaired node says, in the words of `dreamference/node/unpaired_node.py`.
 const WAITS: &str = "This machine is a Ragon node that is not paired with a primary, so it serves no model and accepts no client.";
 const ASK_HERE: &str = "To pair it, run `ragon-admin node request` on this machine and approve the request on the primary.";
@@ -86,9 +104,6 @@ pub fn unpaired_line(home: &Path) -> String {
             .unwrap_or(false);
     format!("{WAITS} {}", if asks { ASK_HERE } else { ADD_THERE })
 }
-
-/// What a page server that started as another role says once this machine keeps its own page.
-const RESTART: &str = "This machine keeps its own Ragon web UI now. Restart `ragon web` to open it.";
 
 /// The primary's web origin, resolved by the launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,36 +191,55 @@ pub fn location(page: &PrimaryPage, path: &str) -> String {
     format!("{}{path}", page.url)
 }
 
-/// The last browse: when, for which primary, and its page.
-type Browsed = (Instant, String, Option<PrimaryPage>);
+/// One browse: the primary it asked for, when, and its page if it answered.
+type Browse = (String, Instant, Option<PrimaryPage>);
 
-/// What a page server that started with its own page answers from the moment this machine waits for
-/// a primary; None on every other machine. `user_config` is the user's `config.toml`.
-pub fn waiting(user_config: Option<&Path>) -> Option<Response> {
-    let home = user_config?.ancestors().nth(3)?;
-    (role(home) == Role::Unpaired).then(|| plain(StatusCode::SERVICE_UNAVAILABLE, &unpaired_line(home)))
+/// How a server knows its primary: the home whose settings it reads, and the last browse.
+#[derive(Default)]
+pub struct Primary {
+    home: OnceLock<PathBuf>,
+    last: tokio::sync::Mutex<Option<Browse>>,
+    said: AtomicBool,
 }
 
-/// What answers the port of a node that is not the primary: its home, for the role at each request,
-/// and the last browse.
-struct Redirector {
-    home: PathBuf,
-    last: tokio::sync::Mutex<Option<Browsed>>,
-}
+impl Primary {
+    /// Names the home whose settings and certificate say what this server serves. Without it (a
+    /// server made by a test) this is a single node.
+    pub fn follow(&self, home: &Path) {
+        let _ = self.home.set(home.to_path_buf());
+    }
 
-impl Redirector {
-    /// The primary's page: one browse at a time, its answer reused for [`FRESH`].
-    async fn page(&self, primary: &str) -> Option<PrimaryPage> {
+    /// This machine's place in the installation, read now.
+    fn role(&self) -> Role {
+        self.home.get().map_or(Role::Single, |home| role(home))
+    }
+
+    /// The primary's id while this machine accepts only it ([`only_primary`]), read now.
+    pub fn closed(&self) -> Option<String> {
+        let primary = only_primary(self.home.get()?)?;
+        if !self.said.swap(true, Ordering::Relaxed) {
+            eprintln!("This machine is a node of the cluster of {}: this server is closed to other machines.", short_id(&primary));
+        }
+        Some(primary)
+    }
+
+    /// Whether an open tab must end: this machine accepts only its primary, or waits for one.
+    pub fn ends_tabs(&self) -> bool {
+        self.role() == Role::Unpaired || self.closed().is_some()
+    }
+
+    /// The page of the primary `id`: one browse at a time, its answer reused for [`FRESH`].
+    async fn page(&self, id: &str) -> Option<PrimaryPage> {
         let mut last = self.last.lock().await;
-        if let Some((at, of, page)) = last.as_ref()
+        if let Some((asked, at, page)) = last.as_ref()
+            && asked == id
             && at.elapsed() < FRESH
-            && of == primary
         {
             return page.clone();
         }
-        let id = primary.to_string();
-        let page = tokio::task::spawn_blocking(move || find(&id)).await.ok().flatten();
-        *last = Some((Instant::now(), primary.to_string(), page.clone()));
+        let asked = id.to_string();
+        let page = tokio::task::spawn_blocking(move || find(&asked)).await.ok().flatten();
+        *last = Some((id.to_string(), Instant::now(), page.clone()));
         page
     }
 }
@@ -221,18 +255,67 @@ fn plain(status: StatusCode, line: &str) -> Response {
     response
 }
 
-async fn answer(redirector: Arc<Redirector>, role: Role, request: Request<Body>) -> Response {
-    let primary = match role {
-        Role::Secondary(primary) => primary,
-        Role::Unpaired => return plain(StatusCode::SERVICE_UNAVAILABLE, &unpaired_line(&redirector.home)),
-        Role::Single | Role::Primary => return plain(StatusCode::SERVICE_UNAVAILABLE, RESTART),
+/// The code of a refusal by a node that accepts only its primary, as its model port gives it
+/// (`PRIMARY_ONLY_CODE`, dreamference/vllm_server/model_gate_service.py).
+pub const PRIMARY_ONLY_CODE: &str = "primary_only";
+
+/// Whether a request is a browser opening a page, which may be sent on. A program's call is not:
+/// following a redirect it would send its credential to another address.
+fn asks_for_a_page(request: &Request<Body>) -> bool {
+    let path = request.uri().path();
+    let html = request.headers().get_all(header::ACCEPT).iter().any(|value| value.to_str().is_ok_and(|text| text.contains("text/html")));
+    let program = path == "/healthz" || path == "/ws" || ["/ws/", "/api/", "/ragon/", "/oauth/"].iter().any(|api| path.starts_with(api));
+    // The one page among them: the sign-in page a program opens in the browser.
+    let program = program && path != "/oauth/authorize";
+    html && !program && matches!(*request.method(), Method::GET | Method::HEAD)
+}
+
+/// Refuses a program's call on a node that accepts only its primary (R59), naming the primary.
+async fn refuse(primary: &Primary, id: &str) -> Response {
+    let name = primary.page(id).await.map_or_else(|| short_id(id), |page| page.url);
+    let message = format!(
+        "This machine is a node of a Ragon cluster and serves only its primary, {name}. Use {name} instead: update Ragon on this computer, or set its address to that of {name}."
+    );
+    let body = json!({ "type": "error", "error": { "message": message, "type": "permission_error", "code": PRIMARY_ONLY_CODE, "param": null } });
+    let mut response = plain(StatusCode::FORBIDDEN, &body.to_string());
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
+}
+
+/// In front of every route of the server. A node that is not paired says so and serves nothing, the
+/// public page included. A secondary serves the [`kept`] paths alone and sends the
+/// rest to its primary. Once it holds the cluster's certificate it serves nothing to another machine,
+/// signed in or not, and the kept paths to its own programs only.
+pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server>>, request: Request<Body>, next: Next) -> Response {
+    let primary = &server.primary;
+    let id = match primary.role() {
+        Role::Secondary(id) => id,
+        Role::Unpaired => {
+            let line = primary.home.get().map_or_else(|| WAITS.to_string(), |home| unpaired_line(home));
+            return plain(StatusCode::SERVICE_UNAVAILABLE, &line);
+        }
+        Role::Single | Role::Primary => return next.run(request).await,
     };
-    let Some(page) = redirector.page(&primary).await else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(&primary));
+    // The public page ends with the restart; until then the internet learns no address of the cluster.
+    if request.extensions().get::<crate::public::FromPublic>().is_some() {
+        return plain(StatusCode::SERVICE_UNAVAILABLE, "Ragon's web UI is not served here.");
+    }
+    let path = request.uri().path();
+    let closed = primary.closed().is_some();
+    let peer = request.extensions().get::<ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+    if kept(path) && (!closed || server.from_this_machine(peer, request.headers())) {
+        return next.run(request).await;
+    }
+    if closed && !asks_for_a_page(&request) { refuse(primary, &id).await } else { answer(primary, &id, path).await }
+}
+
+async fn answer(primary: &Primary, id: &str, path: &str) -> Response {
+    let Some(page) = primary.page(id).await else {
+        return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(id));
     };
-    let target = location(&page, request.uri().path());
+    let target = location(&page, path);
     let Ok(value) = HeaderValue::from_str(&target) else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(&primary));
+        return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(id));
     };
     // 307: temporary, so no browser keeps this node as moved for good when the primary moves.
     let mut response = plain(StatusCode::TEMPORARY_REDIRECT, &format!("Ragon's web UI is on the primary node: {target}"));
@@ -240,72 +323,10 @@ async fn answer(redirector: Arc<Redirector>, role: Role, request: Request<Body>)
     response
 }
 
-/// The paths a secondary still serves: the automations API the primary dispatches work through.
+/// The paths a secondary still serves: the automations API the primary dispatches work through
+/// (only to this machine itself once the node accepts only its primary).
 pub fn kept(path: &str) -> bool {
     path == "/api/automations" || path.starts_with("/api/automations/")
-}
-
-/// The whole web server of a node that is not the primary: on a secondary [`kept`] paths go to `api`
-/// (the server's own router, with its credential and `Host` checks), everything else gets [`answer`].
-fn router(redirector: Arc<Redirector>, api: Option<Router>) -> Router {
-    Router::new().fallback(move |request: Request<Body>| {
-        let redirector = redirector.clone();
-        let api = api.clone();
-        async move {
-            let role = role(&redirector.home);
-            if let Some(api) = api.filter(|_| matches!(role, Role::Secondary(_)) && kept(request.uri().path())) {
-                return api.oneshot(request).await.unwrap_or_else(|never| match never {});
-            }
-            answer(redirector, role, request).await
-        }
-    })
-}
-
-/// Serves the redirect, or an unpaired node's line, on `listeners` (over HTTPS too where `tls` is
-/// set, so an `https://` bookmark is sent on as well) until `shutdown`, with the [`kept`] paths
-/// answered by `server`.
-pub async fn serve(
-    listeners: Vec<tokio::net::TcpListener>,
-    tls: Option<Arc<rustls::ServerConfig>>,
-    home: PathBuf,
-    server: Option<Arc<crate::server::Server>>,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
-    let redirector = Arc::new(Redirector { home, last: tokio::sync::Mutex::new(None) });
-    let api = server.clone().map(crate::server::router);
-    let (stop, _) = tokio::sync::broadcast::channel::<()>(1);
-    let mut tasks = Vec::new();
-    for listener in listeners {
-        let mut stopped = stop.subscribe();
-        let stopped = async move {
-            let _ = stopped.recv().await;
-        };
-        let app = router(redirector.clone(), api.clone());
-        // The peer's address, as the server's own router reads it (server::serve_with).
-        match &tls {
-            None => {
-                let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
-                tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
-            }
-            Some(config) => {
-                let listener = crate::tls::SniffingListener::new(listener, config.clone())?;
-                let app = app
-                    .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
-                    .into_make_service_with_connect_info::<crate::tls::Peer>();
-                tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
-            }
-        }
-    }
-    shutdown.await;
-    let _ = stop.send(());
-    for task in tasks {
-        let _ = task.await;
-    }
-    if let Some(server) = server {
-        server.app_server.stop_child().await;
-        let _ = std::fs::remove_file(server.marker_path());
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -341,6 +362,28 @@ mod tests {
         assert_eq!(role(home_with(Some(&format!(r#"{{"unpaired": true, "primary": "{id}"}}"#))).path()), Role::Secondary(id.into()));
         for text in [r#"{"unpaired": "yes"}"#, r#"{"unpaired": false}"#, r#"{"unpaired": true, "primary": 5}"#] {
             assert_eq!(role(home_with(Some(text)).path()), Role::Single, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_node_accepts_only_its_primary_once_it_holds_the_clusters_certificate() {
+        let pinned = home_with(Some(r#"{"primary": "node-7c1e0c7a"}"#));
+        let hold = |home: &Path, name: &str| {
+            let folder = cluster_certificate::directory(home);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(name), "x").unwrap();
+        };
+        assert_eq!(only_primary(pinned.path()), None);
+        hold(pinned.path(), NODE_FILE);
+        assert_eq!(only_primary(pinned.path()), None, "a certificate without the trust is half a pairing");
+        hold(pinned.path(), TRUST_FILE);
+        assert_eq!(only_primary(pinned.path()).as_deref(), Some("node-7c1e0c7a"));
+        // A primary and a single box hold certificates of the cluster too, and stay open.
+        for settings in [Some(r#"{"auth": "primary"}"#), Some(r#"{"advertise": true}"#), None] {
+            let home = home_with(settings);
+            hold(home.path(), NODE_FILE);
+            hold(home.path(), TRUST_FILE);
+            assert_eq!(only_primary(home.path()), None, "{settings:?}");
         }
     }
 

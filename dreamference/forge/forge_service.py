@@ -304,9 +304,10 @@ class ForgeService:
     def rebind(cls) -> bool:
         """Restart the forge when it listens elsewhere than where the node advertises itself now.
 
-        `node disable` runs it, and the tick: the forge then follows the node off the LAN, back
-        onto it, and through a DHCP change. A failed `ip` reads as no LAN, so the forge falls
-        back to loopback and returns at the next tick.
+        `node disable` runs it, so do a pairing and its end (`NodePrimaryOnly.apply`), and the
+        tick: the forge then follows the node off the LAN, back onto it, and through a DHCP
+        change. A failed `ip` reads as no LAN, so the forge falls back to loopback and returns at
+        the next tick.
 
         Returns:
             bool: Whether the forge was restarted.
@@ -323,7 +324,10 @@ class ForgeService:
             "💡 The node's advertised addresses changed; the forge listens on "
             f"{', '.join(addresses) or 'loopback only'} now; restarting its container."
         )
-        return cls.restart()
+        restarted = cls.restart()
+        if not restarted:
+            print(f"⚠️  The forge did not start again: `journalctl --user -u {UNIT}` says why.")
+        return restarted
 
     @classmethod
     def advertise(cls, role: str | None) -> None:
