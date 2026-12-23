@@ -21,6 +21,7 @@ import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Final
@@ -51,8 +52,14 @@ def built_ragon() -> None:
 class ModelServer:
     """A loopback model server that serves one model; the requests it got, by model."""
 
-    def __init__(self, model: str, usage: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        usage: dict[str, Any] | None = None,
+        reply: Callable[[dict[str, Any]], str] | None = None,
+    ) -> None:
         self.model = model
+        reply = reply or (lambda body: f"hello from {body['model']}")
         usage = usage or {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}
         self.asked: list[str] = []
         server = self
@@ -99,7 +106,7 @@ class ModelServer:
                     "type": "message",
                     "role": "assistant",
                     "id": "msg_1",
-                    "content": [{"type": "output_text", "text": f"hello from {model}"}],
+                    "content": [{"type": "output_text", "text": reply(body)}],
                 }
                 events = [
                     {"type": "response.created", "response": {"id": "r1", "output": []}},
