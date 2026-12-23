@@ -97,14 +97,31 @@ def test_the_app_window_alone_has_ipc_and_only_for_itself():
 
 def test_the_preview_tab_gets_nothing_of_the_app():
     # The preview tab (DESKTOP_PARITY §2.9, Phase 3 item 4) shows pages that are not the app's: its
-    # view has no preload, the renderer's sandbox, no Node, a session of its own that grants no
-    # permission, and every request goes through the rules of preview-rules.ts before it connects.
+    # view has the renderer's sandbox, no Node, a session of its own that grants no permission, a
+    # preload that gives the page nothing (it takes WebRTC away at `/airgapped on`), and every
+    # request goes through the rules of preview-rules.ts before it connects.
     preview = (SRC / "preview.ts").read_text(encoding="utf-8")
     assert re.search(
         r"sandbox: true,\s*contextIsolation: true,\s*nodeIntegration: false,\s*webSecurity: true",
         preview,
     )
-    assert "preload" not in preview.split("new WebContentsView(")[1].split("});")[0]
+    view = preview.split("new WebContentsView(")[1].split("});")[0]
+    assert re.findall(r"preload: (.*),$", view, re.M) == [
+        'path.join(__dirname, "preview-preload.cjs")'
+    ]
+    preload = (SRC / "preview-preload.ts").read_text(encoding="utf-8")
+    assert "exposeInMainWorld" not in preload and "require(" not in preload
+    assert re.findall(r'from "([^"]+)"', preload) == ["electron", "./preview-guard"]
+    # Its one message asks for the level; the guard it takes names from brings no Electron along.
+    assert re.findall(r"ipcRenderer\.(\w+)\((\w+)", preload) == [
+        ("sendSync", "PREVIEW_AIRGAP_CHANNEL")
+    ]
+    guard = (SRC / "preview-guard.ts").read_text(encoding="utf-8")
+    assert re.findall(r"^import .*$", guard, re.M) == [
+        'import type { WebContents } from "electron";'
+    ]
+    forge = (SRC.parent / "forge.config.js").read_text(encoding="utf-8")
+    assert 'entry: "src/preview-preload.ts"' in forge
     assert (
         "setPermissionRequestHandler((_contents, _permission, callback) => callback(false))"
         in preview

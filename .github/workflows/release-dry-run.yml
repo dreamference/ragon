@@ -102,6 +102,7 @@ jobs:
       build_clients: true
       build_desk: true
       check_no_codex_signin: true
+      check_airgapped_sandbox_network: true
       test_release_notes: true
       build_ide_extension: true
       # The egress audit of the fresh ragon, TUI and web, under strace (tracker #108).
@@ -110,6 +111,7 @@ jobs:
       # Scheduled and pushed runs have no inputs: the variable decides.
       windows_x64_runner: ${{ inputs.windows_x64_runner || 'box' }}
       macos_runner: ${{ inputs.macos_runner || 'mac' }}
+      check_sandbox_host_sockets: true
 
   # The Remote / nodes surface against the real binary just built: `ragon --remote` on a pseudo-terminal
   # against the real `ragon app-server`, and `ragon node pair` against a real sshd (tests/test_e2e_*.py;

@@ -3535,6 +3535,21 @@ def test_group_control_runs_the_audited_cli_only_on_the_primary(monkeypatch):
     assert calls == [["chat", "matrix", "group", "members", "add", "matrix:!room", "member"]]
 
 
+def test_the_read_worker_answers_the_web_admins_pickers():
+    """The web server asks the warm worker for every picker's values (`services.restart` and others)."""
+    import io
+    import json
+
+    from dreamference.admin.update_power_actions import SERVICE_UNITS
+
+    question = json.dumps({"op": "choices", "list": "node.services", "_rid": 7}) + "\n"
+    stdout = io.StringIO()
+    AdminRunner.main(io.StringIO(question), stdout, read_worker=True)
+    answer = json.loads(stdout.getvalue().splitlines()[1])
+    assert answer["ok"] is True and answer["_rid"] == 7
+    assert [item["id"] for item in answer["fields"]["items"]] == list(SERVICE_UNITS)
+
+
 def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
     import io
     import json

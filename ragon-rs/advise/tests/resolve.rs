@@ -200,3 +200,14 @@ fn a_session_name_cannot_leave_the_folder_and_the_log_keeps_one_clipped_line() {
     assert_eq!(iso(4_107_542_399), "2100-02-28T23:59:59Z");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_status_without_a_search_names_the_remembered_node_and_says_so() {
+    let known = status_unsearched(Some("box"), Level::Auto);
+    assert!(known.starts_with("advisor node: box (remembered from the last session)\nlevel: auto\n"), "{known}");
+    let none = status_unsearched(None, Level::Verdict);
+    assert!(none.starts_with("advisor node: none\nlevel: verdict "), "{none}");
+    for text in [known, none] {
+        assert!(text.ends_with("\nairgapped is on: the local network was not searched for nodes"), "{text}");
+    }
+}

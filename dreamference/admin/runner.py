@@ -5900,11 +5900,10 @@ class AdminRunner:
     def _is_read_worker_request(cls, request: Mapping[str, Any]) -> bool:
         """Whether `request` is permitted on the persistent read-only worker."""
         op = request.get("op")
-        if op in (OP_JOB_RECEIPT, OP_AVAILABILITY):
-            inline_read = request.get("inline") is True and request.get("claim") is not True
-            return op == OP_AVAILABILITY or inline_read
+        if op == OP_JOB_RECEIPT:
+            return request.get("inline") is True and request.get("claim") is not True
         if op is not None and op != OP_SHOW:
-            return False
+            return op in (OP_AVAILABILITY, OP_CHOICES)
         action = request.get("action")
         inputs = request.get("inputs", {})
         if (

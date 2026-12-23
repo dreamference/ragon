@@ -332,7 +332,13 @@ def test_all_launcher_test_binaries_use_the_private_home_harness():
     crate = Path(RAGON_CRATE_DIR)
     integration = crate / "tests"
     targets = [crate / "src/lib.rs", *integration.glob("*.rs"), *integration.glob("*/main.rs")]
+    # Compiled alone with rustc by scripts/qa/post_build_no_codex_signin.sh, so it cannot use the macro crate;
+    # the macro would also drop RAGON_BIN and turn the proof into a skip. It gives ragon its own home itself.
+    own_home = integration / "no_codex_signin.rs"
+    assert '.env("HOME", &home)' in own_home.read_text(encoding="utf-8")
     for target in targets:
+        if target == own_home:
+            continue
         assert "extern crate ragon_test_home_macros;" in target.read_text(encoding="utf-8"), target
     for folder in (crate / "src", integration):
         for source in folder.rglob("*.rs"):
