@@ -10,13 +10,19 @@ stays for what a node cannot answer or the forwarder cannot carry: a request for
 old-style `functions` whose answer the gate translates (`ModelGateService.answered_by_node`), a body
 above the gate's limit, and a body that is not a JSON object.
 
+A benchmark run that holds this machine stops only the own engine (OP31): the door goes on with the
+nodes, what would go to the own engine is refused, and the run's own requests go there and nowhere
+else. Maintenance holds the own engine in the same way.
+
 Runs inside the gate's container beside `model_gate_service.py`, with a copy of the few modules of
 `dreamference.node` that it needs in the folder `frontdoor` (`ModelGate.copy_front_door`).
 """
 
 import asyncio
+import contextlib
 import importlib
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -24,6 +30,9 @@ NODES_FILE: Final[str] = "frontdoor-nodes.json"
 PACKAGE_DIR: Final[str] = "frontdoor"
 FRONT_DOOR: Final[str] = "dreamference.node.group_endpoint.front_door"
 POST: Final[str] = "POST"
+# `STATE_CLOSED` of `model_gate_service.py`, and what its `respond_backend` answers.
+CLOSED: Final[str] = "closed"
+BACKEND_PATHS: Final[str] = "/backend-api/"
 CHUNKED: Final[str] = "chunked"
 # What the gate reads whole (`BODY_LIMIT` of `model_gate_service.py`).
 BODY_LIMIT: Final[int] = 64 << 20
@@ -90,6 +99,23 @@ class ModelGateNodes:
             self.front.follow()
         return bool(self.front.active)
 
+    def open_while_held(self, method: str, path: str, framing: tuple[str, int]) -> bool:
+        """Whether a request is served although a run holds this machine; arguments as `takes`.
+
+        That is what a node may answer and what the gate answers itself, not the own engine.
+        """
+        return self.takes(method, path, framing) or (
+            path.startswith(BACKEND_PATHS) and self.active()
+        )
+
+    def held(self) -> str:
+        """Why the own engine takes no request now, in the gate's words; empty when it does."""
+        state = self.gate.state(str(self.state_dir))
+        if state["state"] == CLOSED:
+            return str(self.gate.refusal(state)["error"]["message"])
+        maintenance = self.gate.placement.check_maintenance()
+        return "" if maintenance is None else str(maintenance.message)
+
     def load(self) -> Any:  # noqa: ANN401 - the module is loaded only when there are nodes
         """The `FrontDoor` of this gate."""
         try:
@@ -100,7 +126,7 @@ class ModelGateNodes:
             module = importlib.import_module(FRONT_DOOR)
         settings = self.gate.placement.node_settings
         return module.FrontDoor(
-            self.own_engine, self.state_dir, self.folder, settings, self.report.report
+            self.own_engine, self.state_dir, self.folder, settings, self.report.report, self.held
         )
 
     @staticmethod
@@ -151,23 +177,63 @@ class ModelGateNodes:
         asked = self.asked(path, head, body, (subject, address))
         if asked is None:
             return None
-        tap = self.gate.usage_tap(method, path, headers)
+        tap = self.gate.answer_tap(method, path, headers)
         tagged = tap is not None
         if tap is not None and subject is not None:
             tap["user"] = user
         tap = tap or {"carry": b"", "usage": None}  # the routing log counts every request's tokens
+        meter = tap.get("meter")
         client = self.module("tapped_client").TappedClient(
             writer,
             self.gate.answer_headers(method, path, headers),
             lambda piece: self.gate.feed_usage(tap, piece),
+            meter if meter is not None and meter.stream else None,
         )
         gone = asyncio.ensure_future(self.gate.watch_client(reader))
         try:
             return await self.front.run(asked, client, gone, tap)
         finally:
+            tap["status"], left = client.status or None, gone.done()
             gone.cancel()
             await asyncio.gather(gone, return_exceptions=True)
-            self.gate.log_usage(tap if tagged else None)
+            self.gate.end_tap(tap if tagged else None, left=left)
+
+    def asked_by_gate(self, wire: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401
+        """A request the gate made itself, in the FrontDoor's terms; None when no node may answer it.
+
+        Args:
+            wire: The request as the own engine would get it.
+            caller: The account's subject and the client's address.
+        """
+        head, _, body = wire.partition(b"\r\n\r\n")
+        head += b"\r\n\r\n"
+        method, path, _ = self.gate.parse_head(head)
+        return (
+            self.asked(path, head, body, caller)
+            if self.takes(method, path, ("", len(body)))
+            else None
+        )
+
+    @contextlib.asynccontextmanager
+    async def opened(self, asked: Any) -> AsyncIterator[asyncio.StreamReader]:  # noqa: ANN401
+        """The answer to a request of `asked_by_gate`, read as one from the own engine.
+
+        Leaving it before the answer's end is what a client's leaving is: the node stops its work.
+        """
+        tap: dict[str, Any] = {"carry": b"", "usage": None}  # for the routing log
+        end = self.module("gate_answer").GateAnswer()
+        client = self.module("tapped_client").TappedClient(
+            end, (), lambda piece: self.gate.feed_usage(tap, piece)
+        )
+        gone: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        run = asyncio.ensure_future(self.front.run(asked, client, gone, tap))
+        run.add_done_callback(lambda _: end.reader.feed_eof())
+        try:
+            yield end.reader
+        finally:
+            if not end.ended:
+                gone.set_result(None)
+            await asyncio.gather(run, return_exceptions=True)
 
     def asked(self, path: str, head: bytes, body: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401
         """The request in the FrontDoor's terms; None when no node could answer it."""

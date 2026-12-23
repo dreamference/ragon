@@ -39,8 +39,9 @@ const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const PROMPT_MAX_BYTES = 64 * 1024;
 const LABEL_MAX_CHARS = 100;
 const TITLE_MAX_CHARS = 200;
-/** How many earlier tasks the location menu offers, newest first. */
+/** How many earlier tasks the location menu asks for at a time, newest first. */
 const TASK_ROWS = 20;
+const CURSOR_MAX_CHARS = 256;
 const CLOUD_REPLY_MAX = 16 * 1024 * 1024;
 const LOOPBACK_TIMEOUT_MS = 20_000;
 
@@ -492,23 +493,30 @@ function parseTaskRow(raw: unknown): CloudTaskRow | null {
   };
 }
 
-/** Lists the user's newest cloud tasks at the primary, so one can be opened again. */
+/** Lists a page of the user's cloud tasks at the primary, the newest first, so one can be opened again. */
 export async function listCloudTasks(
   codexHome: string | null,
   localHome: string,
+  /** The `cursor` of the page before; null for the newest tasks. */
+  cursor: string | null,
   options: CloudClientOptions = {},
 ): Promise<CloudTasksAnswer> {
-  if (!remoteSessionsEnabled(codexHome)) return { enabled: false, tasks: [], error: null };
+  if (!remoteSessionsEnabled(codexHome)) return { enabled: false, tasks: [], cursor: null, error: null };
   try {
-    const { status, data } = await requestCloudJson(codexHome, localHome, "GET", `/wham/tasks/list?limit=${TASK_ROWS}`, null, options);
+    const page = cursor === null ? "" : `&cursor=${encodeURIComponent(cursor)}`;
+    const { status, data } = await requestCloudJson(codexHome, localHome, "GET", `/wham/tasks/list?limit=${TASK_ROWS}${page}`, null, options);
     if (status !== 200) {
-      return { enabled: true, tasks: [], error: errorMessage(data, `Cloud tasks unavailable (${status}).`) };
+      return { enabled: true, tasks: [], cursor: null, error: errorMessage(data, `Cloud tasks unavailable (${status}).`) };
     }
-    const items = typeof data === "object" && data !== null ? (data as Record<string, unknown>).items : null;
+    const reply = typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
+    const items = reply.items;
     const tasks = (Array.isArray(items) ? items : []).map(parseTaskRow).filter((row): row is CloudTaskRow => row !== null);
-    return { enabled: true, tasks, error: null };
+    // A page that names itself as the next one would be offered for ever.
+    const next = reply.cursor;
+    const more = typeof next === "string" && next !== "" && next.length <= CURSOR_MAX_CHARS && next !== cursor;
+    return { enabled: true, tasks, cursor: more ? next : null, error: null };
   } catch (error) {
-    return { enabled: true, tasks: [], error: error instanceof Error ? error.message : String(error) };
+    return { enabled: true, tasks: [], cursor: null, error: error instanceof Error ? error.message : String(error) };
   }
 }
 

@@ -29,7 +29,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 OPTIONS = ("--role", "node", "--no-advertise", "--no-host-setup", "--no-model", "--no-app")
-OLD, NEW = "9.9.8", "9.9.9"
+# Of different lengths, so that the two sources differ in size: Python takes a cached module for
+# current when its source has the same size and modification second (ragon-tracker#1272).
+OLD, NEW = "9.8.10", "9.9.9"
 
 
 def _wheel(version: str) -> bytes:

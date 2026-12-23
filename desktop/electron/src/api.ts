@@ -262,7 +262,7 @@ export type FromView =
   | { type: "preview/clear" }
   /** Node-backed cloud tasks (cloud-tasks.ts), gated behind `[features] remote_sessions`. */
   | { type: "cloud/environments" }
-  | { type: "cloud/tasks" }
+  | { type: "cloud/tasks"; cursor: string | null }
   | { type: "cloud/create"; environmentId: string; environmentLabel: string; branch: string; prompt: string }
   | { type: "cloud/task"; id: string; environmentId: string; environmentLabel: string; branch: string; prompt: string };
 
@@ -273,6 +273,7 @@ export type ForView =
   | { channel: "remote-sessions://event"; payload: RemoteSessionEvent }
   | { channel: "work://message"; payload: unknown }
   | { channel: "work://stderr"; payload: string }
+  | { channel: "desktop/update"; payload: string }
   | { channel: "work://protocol-error"; payload: string }
   | { channel: "work://exit"; payload: number | null }
   /** A link (`ragon://…`) or a second `ragon app` asked for something: the app window shows it. */
@@ -303,6 +304,8 @@ export interface Started {
   approve_for_me?: boolean;
   /** The node's Slower mode label (older Mac), when the launcher left one. */
   slower_mode?: string | null;
+  /** A newer release reported by the selected node, when the desktop notice is enabled. */
+  update_version?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in, canonical, as `ragon web` answers it too. */
   ask_root: string | null;

@@ -24,7 +24,7 @@ Not in the project's hands: how an engine ranks, which pages its own search retu
 | --- | --- |
 | D1 | Crawlers: both training crawlers and live-answer crawlers are allowed. The aim is the widest honest reach. The limits stay: no invented facts, no fake or undisclosed posts, no hidden text. |
 | D2 | The first question to win: "best coding agent that runs fully on your own machine". Others are secondary (§3). |
-| D3 | One definition sentence, identical everywhere (site, README, docs, repository description, release notes, structured data): **"An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."** The friendly headline of the front page stays the headline. |
+| D3 | One definition sentence, identical everywhere (site, README, docs, repository description, release notes, structured data): **"A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."** The friendly headline of the front page stays the headline. |
 | D4 | One stable facts page: every measured number with its date, release and method. |
 | D5 | Comparison pages, one per well-known coding tool, naming the tool, public-sourced facts only, every source listed. First four: Ollama, LM Studio, llama.cpp (the three of the front-page table) and Codex. |
 | D6 | Off-site work starts now, before 1.0. First: curated lists and tool directories. |

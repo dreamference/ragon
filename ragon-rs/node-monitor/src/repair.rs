@@ -230,6 +230,19 @@ impl Incident {
         }
     }
 
+    /// Why this caller may not spend a try, whatever the wait.
+    fn barred(&self, caller: Caller, now: i64) -> Option<Reply> {
+        if let Some(reason) = &self.unrepairable {
+            return Some(Reply::Unrepairable(reason.clone()));
+        }
+        if self.repair_failed.is_some() {
+            return Some(Reply::RepairFailed);
+        }
+        self.owner
+            .filter(|owner| *owner != caller && now < self.lease_until)
+            .map(Reply::Held)
+    }
+
     fn wait(&self) -> i64 {
         WAITS_S.get(self.attempts.len()).copied().unwrap_or(0)
     }
@@ -729,17 +742,8 @@ impl Ledger {
         {
             return Ok(Reply::OtherIncident(incident.generation));
         }
-        if let Some(reason) = &incident.unrepairable {
-            return Ok(Reply::Unrepairable(reason.clone()));
-        }
-        if incident.repair_failed.is_some() {
-            return Ok(Reply::RepairFailed);
-        }
-        if let Some(owner) = incident.owner
-            && owner != caller
-            && now < incident.lease_until
-        {
-            return Ok(Reply::Held(owner));
+        if let Some(reply) = incident.barred(caller, now) {
+            return Ok(reply);
         }
         incident.owner = Some(caller);
         incident.lease_until = now + LEASE_S;
@@ -805,6 +809,36 @@ impl Ledger {
             attempt: index + 1,
             outcome,
         })
+    }
+
+    /// What [`Self::request`] would answer this caller now, or `None` if it would restart the
+    /// service. It takes note of the reading, spends nothing and holds nothing.
+    pub fn look(
+        &self,
+        caller: Caller,
+        service: ServiceKey,
+        now: i64,
+        manager: &dyn ServiceManager,
+    ) -> io::Result<Option<Reply>> {
+        let mut ledger = match self.lock() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return Ok(Some(Reply::Busy));
+            }
+            ledger => ledger?,
+        };
+        let state = manager.state(service);
+        ledger.record.clock(now);
+        ledger.record.note(&Target::Service(service), &state, now);
+        ledger.save(now)?;
+        let (UnitState::Failed { .. }, Some(incident)) = (&state, ledger.record.open(service))
+        else {
+            return Ok(Some(Reply::NotDead(state)));
+        };
+        Ok(incident
+            .barred(caller, now)
+            .or((now < incident.due).then_some(Reply::Waiting {
+                until: incident.due,
+            })))
     }
 
     /// What the node reports: every open incident, and for a while that one ended.

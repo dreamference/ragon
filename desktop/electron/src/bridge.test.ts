@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BusyTracker, busyMarker, classify, clearSlowerMode, findAdminTool, findRagon, servedModel, slowerMode } from "./bridge";
+import { BusyTracker, HeartbeatTurns, busyMarker, classify, clearSlowerMode, findAdminTool, findRagon, servedModel, slowerMode } from "./bridge";
 import { remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
@@ -154,6 +154,27 @@ describe("the bridge", () => {
     expect(findRagon(null, { RAGON_INSTALL_DIR: bin }, "win32")).toBe(path.join(bin, "ragon.exe"));
     expect(findRagon(null, { PATH: "/nowhere" }, "win32")).toBeNull();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("heartbeat turns", () => {
+  const call = (threadId: string, args: unknown, turnId = "turn-1") => ({ id: 5, method: "item/tool/call", params: { threadId, turnId, namespace: "codex_app", tool: "automation_update", arguments: args } });
+  it("withholds a heartbeat turn's automation_update (update, delete, create, cwds) until the turn ends", () => {
+    const turns = new HeartbeatTurns();
+    const modes = [{ mode: "update", id: "other", prompt: "x" }, { mode: "delete", id: "other" }, { mode: "create", name: "n" }, { mode: "update", id: "hb", cwds: ["/tmp"] }];
+    for (const args of modes) expect(turns.withholds(call("t1", args))).toBe(false);
+    turns.observe("item/started", { threadId: "t1", turnId: "turn-1", item: { type: "userMessage", clientId: "ragon-heartbeat:run-1", content: [{ type: "text", text: "<heartbeat>\n</heartbeat>" }] } });
+    for (const args of modes) expect(turns.withholds(call("t1", args))).toBe(true);
+    expect(turns.withholds(call("t2", modes[0]))).toBe(false);
+    expect(turns.withholds(call("t1", modes[0], "other-turn"))).toBe(false);
+    expect(turns.withholds({ id: 6, method: "item/tool/call", params: { threadId: "t1", tool: "other" } })).toBe(false);
+    turns.observe("turn/completed", { threadId: "t1", turn: { id: "turn-1" } });
+    expect(turns.withholds(call("t1", modes[0]))).toBe(false);
+  });
+  it("keeps an ordinary user message quoting the tag on the interactive route", () => {
+    const turns = new HeartbeatTurns();
+    turns.observe("item/started", { threadId: "t1", turnId: "turn-1", item: { type: "userMessage", clientId: "composer-1", content: [{ type: "text", text: "Can you describe `<heartbeat>` and change my schedule?" }] } });
+    expect(turns.withholds(call("t1", { mode: "delete", id: "x" }))).toBe(false);
   });
 });
 

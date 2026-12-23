@@ -25,6 +25,9 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 
 NODE: Final = "desktop-signin-fixture"
 MODEL_LIST: Final = "/v1/models"
+# Linux runners have no display; macOS and Windows have their own window system.
+DISPLAY: Final = ("xvfb-run", "-a") if sys.platform.startswith("linux") else ()
+WINDOWS: Final = "win32"
 ELECTRON: Final = Path(__file__).resolve().parents[1] / "desktop" / "electron"
 
 
@@ -71,8 +74,7 @@ def spec_results(suites: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
 async def run_spec(env: dict[str, str], password: str) -> bool:
     """Require the E7 spec to execute and report an actual pass."""
     run = await asyncio.create_subprocess_exec(
-        "xvfb-run",
-        "-a",
+        *DISPLAY,
         "node",
         "node_modules/@playwright/test/cli.js",
         "test",
@@ -167,7 +169,10 @@ def main() -> int:
     args = parser.parse_args()
     if not args.app.is_file() or not os.access(args.app, os.X_OK):
         parser.error("--app must name an executable packaged app")
-    with TemporaryDirectory(prefix="ragon-desktop-signin-") as root:
+    # Windows refuses to delete a file a program still holds; that is no verdict on the sign-in.
+    with TemporaryDirectory(
+        prefix="ragon-desktop-signin-", ignore_cleanup_errors=sys.platform == WINDOWS
+    ) as root:
         return 0 if asyncio.run(check(args.app.resolve(), args.version, Path(root))) else 1
 
 

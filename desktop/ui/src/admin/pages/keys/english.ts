@@ -111,6 +111,10 @@ export const keysText = localized({
   colOwner: "Owner",
   colScope: "Scope",
   colLastUse: "Last use",
+  colUsage: "Use, last 30 days",
+  usageByDay: "Use by day (UTC)",
+  usage: (requests: string, input: string, output: string) =>
+    msg("requests {requests} · input tokens {input} · output tokens {output}", { requests, input, output }),
   colExpiryStatus: "Expiry / status",
   colActions: "Actions",
   rowMenuLabel: "Actions",

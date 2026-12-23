@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import reference from "../../../../ragon-rs/web/admin-reference.json";
 import { areas } from "./english";
 import { adminHref, areaGroups, matchesArea, navigateAdmin, principalChanged, readAdminRoute } from "./navigation";
 
@@ -9,6 +10,20 @@ describe("Admin area routing", () => {
     expect(destinations.slice().sort()).toEqual(Object.keys(areas).sort());
     expect(matchesArea("mail", areas.mail, "INDEX mail")).toBe(true);
     expect(matchesArea("mail", areas.mail, "mail logs")).toBe(false);
+  });
+
+  it("keeps the installed Ask link table in step with the Admin routes", () => {
+    const origin = new URL("https://example.test/work/");
+    const pages = Object.values(areaGroups).flat().map(area => {
+      const link = new URL(adminHref(origin, { area, target: "member" }));
+      const route = readAdminRoute(link.search);
+      expect(route).toEqual({ area, target: "member" });
+      return area;
+    });
+    expect(reference.pages.map(page => page.id).sort()).toEqual(pages.slice().sort());
+    const destinations = new Set<string>(pages);
+    expect(reference.controls.filter(control => !destinations.has(control.page))).toEqual([]);
+    expect(reference.actions.flatMap(action => action.pages).filter(page => !destinations.has(page))).toEqual([]);
   });
 
   it("keeps the initial deep link but replaces an established account's Admin route on a switch", () => {

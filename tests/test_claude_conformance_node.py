@@ -1,0 +1,147 @@
+"""The conformance command for a real node, against the real gate and an engine that acts its part.
+
+`scripts/claude_conformance_node.py` runs as its own process and knows the gate only by its address.
+"""
+
+import hashlib
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "tests" / name) for name in ("fixtures", "claude_api")]
+from recorded_engine import chunks, completion  # noqa: E402
+from test_model_gate_claude import KEY, Gate  # noqa: E402
+
+import conformance  # noqa: E402
+from dreamference.vllm_server import model_gate_claude  # noqa: E402
+from dreamference.vllm_server.model_gate_service import ModelGateService  # noqa: E402
+from dreamference.vllm_server.model_gate_tls import CA_CERT, STAGED_DIR, ModelGateTls  # noqa: E402
+
+COMMAND = ROOT / "scripts" / "claude_conformance_node.py"
+
+
+def act(body, stops=True, count=0):
+    """What a real model answers: it calls a forced tool, stops where it is told, thinks if asked."""
+    message, more = {"content": "pong"}, {}
+    finish, spent = "stop", 3
+    if isinstance(body.get("tool_choice"), dict):
+        function = {"name": "weather", "arguments": '{"city": "Oslo"}'}
+        call = {"index": 0, "id": "c", "type": "function", "function": function}
+        message, finish = {"content": "", "tool_calls": [call]}, "tool_calls"
+    elif "7" in (body.get("stop") or ()) and stops:
+        message, more = {"content": "1 2 3 4 5 6 "}, {"matched_stop": "7"}
+    elif (body.get("max_tokens") or 99) <= 8:
+        finish, spent = "length", body["max_tokens"]
+    if (body.get("chat_template_kwargs") or {}).get("enable_thinking"):
+        message["reasoning_content"] = "17 * 23"
+    usage = {"prompt_tokens": len(json.dumps(body["messages"]).split()) + count}
+    usage |= {"completion_tokens": spent, "prompt_tokens_details": {"cached_tokens": 0}}
+    made = chunks if body.get("stream") else completion
+    return made(message, finish=finish, usage=usage, **more)
+
+
+@pytest.fixture
+def gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(ModelGateService, "log", classmethod(lambda cls, line: None))
+    made = ModelGateTls.ensure(tmp_path / "tls", ["localhost", "127.0.0.1"])
+    (tmp_path / "gate").mkdir()
+    assert ModelGateTls.stage(made, tmp_path / "gate")
+    running = Gate(tmp_path / "gate", tls_dir=str(tmp_path / "gate" / STAGED_DIR))
+    wrong = hashlib.sha256(conformance.WRONG_KEY.encode()).hexdigest()
+    running.service.auth.cache[wrong] = (math.inf, None)
+    running.engine.server.chat = act
+    yield running
+    running.stop()
+
+
+def command(port, *args, key=KEY, scheme="http"):
+    """The command against a gate; its exit code and all it printed."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(COMMAND),
+            "--url",
+            f"{scheme}://localhost:{port}",
+            "--counts",
+            "5",
+            *args,
+        ],
+        env={**os.environ, "RAGON_API_KEY": key},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert key not in done.stdout + done.stderr
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path):
+    before = sorted(path.name for path in gate.state.rglob("*"))
+    code, said = command(gate.port, "--out", str(tmp_path / "report.json"))
+    assert code == 0, said
+    report = json.loads((tmp_path / "report.json").read_text())
+    rows = report["rows"]
+    assert sum(rows.values()) == len(conformance.load_rows())
+    assert "disagree" not in rows and report["disagreements"] == []
+    assert rows["agree"] > 20 * rows["not seen here"] > 0, "most rows are seen from outside"
+    assert len(report["checks"]) == 6 and not any(report["checks"].values())
+    assert "not seen here" in said, "what was not seen is said"
+    after = {path.name for path in gate.state.rglob("*")} - set(before)
+    assert after <= {"claude-thinking-keys.json"}, "the command writes nothing on the node"
+
+
+def test_a_model_that_does_not_do_as_asked_fails(gate):
+    gate.engine.server.chat = lambda body: act(body, stops=False, count=1)
+    code, said = command(gate.port)
+    assert code == 1
+    assert "FAIL: a stop sequence is reported" in said
+    assert "FAIL: the token count is the engine's (5 prompts): 5 of 5 differ" in said
+    assert "ok: a forced tool gets a fitting input" in said and " 0 disagree" in said
+
+
+def test_a_node_that_ignores_a_field_in_silence_fails(gate, monkeypatch):
+    monkeypatch.setattr(model_gate_claude.ClaudeNotes, "ignore", lambda self, name: None)
+    code, said = command(gate.port)
+    assert code == 1
+    assert "expected ignored" in said and " 0 disagree" not in said
+
+
+def test_a_field_that_goes_missing_in_every_answer_fails(gate, monkeypatch):
+    whole = model_gate_claude.ModelGateClaude.usage.__func__
+    monkeypatch.setattr(
+        model_gate_claude.ModelGateClaude,
+        "usage",
+        classmethod(
+            lambda cls, usage: {
+                name: value
+                for name, value in whole(cls, usage).items()
+                if name != "output_tokens_details"
+            }
+        ),
+    )
+    code, said = command(gate.port)
+    assert code == 1
+    assert "usage.output_tokens_details: " in said
+
+
+def test_a_run_that_cannot_start_says_why_in_one_line(gate, tmp_path):
+    # Over HTTPS the key is only sent once the certificate fits the CA the node handed out.
+    code, said = command(gate.port, key="sk-ragon-wrong", scheme="https")
+    assert (code, said) == (2, "The node refuses the key.\n")
+    gate.switch(False)
+    code, said = command(gate.port)
+    assert (code, said.count("\n")) == (2, 1) and "claude_api" in said
+    other = ModelGateTls.ensure(tmp_path / "other", ["localhost"])
+    code, said = command(gate.port, "--ca", str(other / CA_CERT), scheme="https")
+    assert (code, said.count("\n")) == (2, 1) and "certificate verify failed" in said
+    code, said = command(1)
+    assert (code, said.count("\n")) == (2, 1) and "does not answer" in said
+    code, said = command(1, "--url", "http://192.0.2.1:8000")
+    assert (code, said.count("\n")) == (2, 1) and "https" in said

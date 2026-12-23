@@ -1630,7 +1630,7 @@ async def linked_relay(c, monkeypatch):
 
 
 def relay_switch(node, enabled):
-    (node["state"] / "config.toml").write_text(f"[features]\nremote_control = {enabled}\n")
+    (node["state"] / "config.toml").write_text(f"[features]\nremote_sessions = {enabled}\n")
 
 
 async def relay_account(c, method, path, document=None, bearer=CONTROLLER, dest="P"):

@@ -3,6 +3,7 @@
 // language.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import accountJs from "../../../../ragon-rs/web/static/account.js?raw";
+import deviceSessionJs from "../../../../ragon-rs/web/static/device-session.js?raw";
 import frenchTable from "../../../../ragon-rs/web/static/i18n/fr.json";
 import loginJs from "../../../../ragon-rs/web/static/login.js?raw";
 
@@ -45,7 +46,8 @@ function page(script: string, path: string, answer: (url: string, body: string |
   const storage = new Map(Object.entries(stored));
   const requests: string[] = [];
   const context = {
-    window: {},
+    // The browser's lock with one tab open: every request gets its turn at once.
+    window: { navigator: { locks: { request: async (_name: string, turn: () => unknown) => turn() } } },
     document: { getElementById: byId, createElement: () => element(), documentElement: { lang: "fr" } },
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
@@ -63,7 +65,7 @@ function page(script: string, path: string, answer: (url: string, body: string |
   };
   // The page's globals are the script's parameters: nothing of this test's own environment reaches it.
   const names = Object.keys(context) as (keyof typeof context)[];
-  new Function(...names, script)(...names.map(name => context[name]));
+  new Function(...names, deviceSessionJs + "\n" + script)(...names.map(name => context[name]));
   return { byId, requests };
 }
 

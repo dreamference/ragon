@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -30,6 +31,16 @@ def main(argv: list[str]) -> int:
     from dreamference.accounts.accounts_enterprise_provider import EnterpriseProvider
     from dreamference.accounts.accounts_service import AccountsService
     from dreamference.accounts.accounts_store import AccountsStore
+
+    # The stand-in provider's name exists in no DNS. Its answer is this machine, so the check of the
+    # browser's destination (`EnterpriseHttp.require_local_destination`) runs as it does for a real one.
+    provider_host = urllib.parse.urlsplit(ISSUER).hostname
+    lookup = socket.getaddrinfo
+
+    def with_provider(host, *rest, **named):
+        return lookup("127.0.0.1" if host == provider_host else host, *rest, **named)
+
+    socket.getaddrinfo = with_provider
 
     class Live(Clock):
         def __call__(self) -> float:

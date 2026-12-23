@@ -119,10 +119,17 @@ CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
     Path(__file__).with_name(name)
     for name in (
         "model_gate_claude.py",
+        "model_gate_claude_access.py",
+        "model_gate_claude_betas.py",
+        "model_gate_claude_keys.py",
         "model_gate_claude_route.py",
         "model_gate_claude_stream.py",
+        "model_gate_claude_thinking.py",
         "model_gate_claude_tools.py",
         "model_gate_pdf.py",
+        "model_gate_key_meter.py",
+        "model_gate_key_usage.py",
+        "model_gate_metered_answer.py",
         "model_gate_openai.py",
     )
 )
@@ -826,6 +833,7 @@ class ModelGate:
             `secondary` (a primary is pinned), which the gate's credential check reads, and
             `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of them.
         """
+        from dreamference import __version__
         from dreamference.accounts.accounts_service import AccountsService
         from dreamference.accounts.accounts_store import AccountsStore
         from dreamference.node.node_identity import NodeIdentity
@@ -838,6 +846,7 @@ class ModelGate:
         return {
             "node_id": node_id,
             "name": name,
+            "version": __version__,
             "primary_id": node_id if primary else None,
             "primary_name": name if primary else None,
             "issuer": AccountsService.issuer(name) if primary else None,

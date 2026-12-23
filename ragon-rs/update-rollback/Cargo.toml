@@ -1,7 +1,8 @@
 # The kept version, the record and the offline way back of specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md
 # (trackers #216 and #217). A crate of its own with no path dependency: `ragon-rescue` must work without
-# the launcher, Python or a web service. No installed program uses it yet: #219 has to prove the set-up on
-# real machines first, so only the fixtures under tests/ and examples/ create a record.
+# the launcher, Python or a web service. The launcher only reads the record with it (src/update_rollback.rs
+# there): #219 has to prove the set-up on real machines first, so only the fixtures under tests/ and
+# examples/ create one.
 [package]
 name = "ragon-update-rollback"
 version = "0.1.0"

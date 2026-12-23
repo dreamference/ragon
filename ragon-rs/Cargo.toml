@@ -122,6 +122,9 @@ ragon-supervisor = { path = "supervisor" }
 # The node's signed sidecar archive (bar W13): staged with the engine zip by `ragon update` on a
 # node, its models kept for a rollback, every sidecar's health checked before the swap is kept.
 ragon-node-package = { path = "node-package" }
+# The record of update rollback: what `ragon update` and `ragon update --rollback` read
+# (src/update_rollback.rs).
+ragon-update-rollback = { path = "update-rollback" }
 # `ragon chat`: the messenger bridge, a client of `ragon web` (src/chat.rs).
 ragon-chat = { path = "chat" }
 
@@ -159,6 +162,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # The user's own Root store takes a node's certificate (src/auth/pin.rs root_store).
+    "Win32_Security_Cryptography",
     # MoveFileExW: Night Shift puts a new task file in place without replacing (src/night.rs place_new).
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
@@ -190,6 +195,10 @@ codex-agent-roles = { workspace = true }
 # A custom profile's sandbox, decided exactly as Codex decides it (src/airgapped.rs's tests, patch 0019).
 codex-sandboxing = { workspace = true }
 tar = { workspace = true }
+# tests/codex_log_store.rs: Codex's log store as the terminal app and the app-server open it.
+codex-state = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 # tests/overlay_session.rs: a fake node, a squatter and a relay on loopback, under test CAs.
 rcgen = { workspace = true }
 rustls = { workspace = true }

@@ -34,6 +34,13 @@ const ACCOUNTS_VARIABLE: &str = "DREAMFERENCE_ACCOUNTS_ENABLED";
 /// twice (`dreamference/accounts/accounts_jwt.py`; vectors/access-token.json).
 const SESSION_CLAIM: &str = "https://ragon.dev/auth";
 
+/// The session `access_token` belongs to: the same through all its renewals. Read, not checked: only
+/// the accounts service can say whether the token is good.
+pub(crate) fn session_of(access_token: &str) -> Option<u64> {
+    let claims: Value = serde_json::from_slice(&crate::telegram_app::base64url_decode(access_token.split('.').nth(1)?)?).ok()?;
+    claims.get(SESSION_CLAIM)?.get("sid")?.as_u64()
+}
+
 /// Whether accounts are on, as the node reads it (`NodeSettings.accounts_enabled`): the variable
 /// wins unless it is empty, then `[accounts] enabled`, and accounts are on when neither says so or
 /// the configuration cannot be read.
@@ -81,8 +88,7 @@ pub(crate) fn recorded_sign_in(codex_home: &Path) -> Option<(Holder, String)> {
     let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string);
     let user_id = text(tokens.get("account_id"))?;
     let token = text(tokens.get("access_token"))?;
-    let claims: Value = serde_json::from_slice(&crate::telegram_app::base64url_decode(token.split('.').nth(1)?)?).ok()?;
-    let sid = claims.get(SESSION_CLAIM)?.get("sid")?.as_u64()?;
+    let sid = session_of(&token)?;
     Some((Holder::SignIn { user_id, sid }, token))
 }
 

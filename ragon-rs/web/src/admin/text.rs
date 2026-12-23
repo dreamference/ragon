@@ -8,6 +8,7 @@ pub const STEP_UP_LOCKED: &str = "admin.stepUpLocked";
 pub const NODE_NAME_WRONG: &str = "admin.nodeNameWrong";
 pub const KEY_REFUSED: &str = "admin.keyRefused";
 pub const NOT_READY: &str = "admin.notReady";
+pub const MEMBER_BUSY: &str = "admin.memberBusy";
 pub const BAD_REQUEST: &str = "admin.badRequest";
 pub const UNKNOWN_NODE: &str = "admin.unknownNode";
 pub const SAME_NONCE_RUNNING: &str = "admin.sameNonceRunning";
@@ -41,6 +42,7 @@ pub fn english(key: &str) -> &'static str {
         NODE_NAME_WRONG => "Type the node's name to confirm.",
         KEY_REFUSED => "This key may not run that action here.",
         NOT_READY => "This part of Admin mode is not available yet.",
+        MEMBER_BUSY => "The node is busy with other requests. Nothing ran. Try again in a moment.",
         BAD_REQUEST => "The request is not one Admin mode accepts.",
         UNKNOWN_NODE => "No such node.",
         SAME_NONCE_RUNNING => "That request is still running.",

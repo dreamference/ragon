@@ -305,3 +305,41 @@ fn two_monitors_with_other_stores_share_the_tries_and_the_notice() {
         assert!(!db.with_file_name("repair.json").exists());
     }
 }
+
+/// The program as the primary's watchdog runs it: the state a dead service left, one restart, and
+/// nothing with the switch off or for a service that is not the account's.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_watchdog_asks_the_program_and_gets_one_restart() {
+    let home = tempfile::tempdir().unwrap();
+    web_is_dead(home.path());
+    prepare(home.path(), "true");
+    let ask = |arguments: &[&str]| {
+        let output = command(home.path())
+            .arg("watchdog-repair")
+            .args(arguments)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        (output.status.code().unwrap(), text.trim().to_owned())
+    };
+    let says = |word: &str| (0, word.to_owned());
+    assert_eq!(ask(&["web"]), says("free"));
+    assert_eq!(ask(&["web", "--restart", "w-1"]), says("refused"));
+    assert_eq!(restarts(home.path()), "");
+    let config = home.path().join(".config/dreamference/config.toml");
+    std::fs::write(config, "[features]\nprimary_watchdog = true\n").unwrap();
+    assert_eq!(ask(&["web", "--restart", "w-1"]), says("submitted"));
+    assert_eq!(ask(&["web", "--restart", "w-1"]), says("submitted"));
+    assert_eq!(restarts(home.path()).matches(" start ").count(), 1);
+    assert_eq!(ask(&["web"]), says("passing"));
+    for wrong in [
+        &["signal"][..],
+        &["ragon-web.service"],
+        &["web", "--restart", "a b"],
+        &["web", "--restart"],
+        &[],
+    ] {
+        assert_eq!(ask(wrong).0, 2, "{wrong:?}");
+    }
+}

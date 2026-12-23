@@ -2,7 +2,7 @@
 
 Covers ``specs/DREAMFERENCE_RAGON_AUTOMATIONS.md`` §0.5 step 2, §1.2 rows 22-28, §3.1,
 §4.8, §6.1 and §6.3:
-- ``tests/data/automations/rrule_vectors.json`` schema, coverage and hand-derived UTC schedules;
+- ``ragon-rs/vectors/automations/rrule_vectors.json`` schema, coverage and hand-derived UTC schedules;
 - 450-day equivalence between §4.8's Night Shift migration RRULEs and ``NightShiftRecurring.due``;
 - ``ragon-rs/vectors/automations/`` upstream-shaped ``automation.toml``, ``heartbeat_automation.toml``
   and ``keys.json`` (settled keys, unverified markers with issue numbers, UTF-8 without BOM,
@@ -26,8 +26,8 @@ import pytest
 from dreamference.night_shift.night_shift_recurring import NightShiftRecurring
 
 REPO: Final[Path] = Path(__file__).resolve().parent.parent
-RRULE_VECTORS: Final[Path] = REPO / "tests" / "data" / "automations" / "rrule_vectors.json"
 FIXTURE_DIR: Final[Path] = REPO / "ragon-rs" / "vectors" / "automations"
+RRULE_VECTORS: Final[Path] = FIXTURE_DIR / "rrule_vectors.json"
 CRON_FIXTURE: Final[Path] = FIXTURE_DIR / "automation.toml"
 HEARTBEAT_FIXTURE: Final[Path] = FIXTURE_DIR / "heartbeat_automation.toml"
 KEYS_FILE: Final[Path] = FIXTURE_DIR / "keys.json"

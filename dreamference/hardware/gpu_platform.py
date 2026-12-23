@@ -65,6 +65,8 @@ STRIX_STORE_RESERVE_BYTES: Final[int] = 20 * 2**30
 STRIX_PAGE_BYTES: Final[int] = 4 * 2**20
 STRIX_PAGE_OVERHEAD_BYTES: Final[int] = 54 * 2**10
 STRIX_MIN_CONTEXT: Final[int] = 32768
+# The smallest context any start may ask for, as the Admin catalogue's `maxContext` has it.
+MIN_CONTEXT: Final[int] = 256
 KV_PAGE_TOKENS: Final[int] = 64
 
 
@@ -372,6 +374,11 @@ def strix_usable_gpu_gb() -> float:
     return read_strix_memory().vram_total / 1e9
 
 
+def smallest_context() -> int:
+    """The smallest context, in tokens, a start on this machine may ask for."""
+    return STRIX_MIN_CONTEXT if current_platform() == PLATFORM_STRIX_HALO_LINUX else MIN_CONTEXT
+
+
 def strix_paged_plan(
     vram_gb: float, recipe_sessions: int, recipe_pool_mb: int, recipe_context: int
 ) -> tuple[int, int, int]:
@@ -382,6 +389,10 @@ def strix_paged_plan(
     the recipe's positions per session (its pool over its sessions) and drop to what the pool
     serves at that ratio; the context is cut to what the pool holds when one full-context session
     does not fit. Nothing here is hardcoded to 128 GB: the carve-out is the measured one.
+
+    A start without the drafter is charged the same: the drafter's share of the fixed budget
+    (STRIX_WEIGHTS_WORKSPACE_GB) was not measured on its own, so none of it is taken off. The plan
+    is then only too careful, never too generous.
 
     Args:
         vram_gb: The measured `mem_info_vram_total`, in GB (10^9).

@@ -39,7 +39,7 @@ when this machine cannot find it.";
 
 /// A 404 for the route itself, not for a code or a host: a primary with remote control off (the
 /// default), a secondary, and a gate without these routes all answer so.
-const NOT_SERVED: &str = "Remote control through the node is not available at that address: it is switched off there (the default), or the address is not the primary's. To switch it on, set remote_control = true under [features] in the config.toml of the primary's gate.";
+const NOT_SERVED: &str = "Remote control through the node is not available at that address: it is switched off there (the default), or the address is not the primary's. To switch it on, set remote_sessions = true under [features] in the config.toml of the primary's gate.";
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]

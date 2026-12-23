@@ -44,6 +44,7 @@ struct Features {
     browser_airgap_layers: Option<bool>,
     browser_use: Option<bool>,
     bridge_browser: Option<bool>,
+    remote_browser_approvals: Option<bool>,
     browser_idle_close: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_firefox: Option<bool>,
@@ -184,6 +185,14 @@ impl BrowserConfig {
         self.enabled()
             && self.managed.features.browser_firefox != Some(false)
             && self.user.features.browser_firefox == Some(true)
+    }
+
+    /// Whether a turn sent from a phone may browse, its approvals asked on the phone (BR-8): off
+    /// unless configured, and requirements can forbid it.
+    pub fn remote_browser_approvals(&self) -> bool {
+        self.enabled()
+            && self.user.features.remote_browser_approvals == Some(true)
+            && self.managed.features.remote_browser_approvals != Some(false)
     }
 
     /// Enables the BU29 memory scope, host-safety checks and idle close.
@@ -434,7 +443,7 @@ fn read_document<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> io::Res
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid browser configuration"))
 }
 
-pub(crate) fn system_requirements_file() -> PathBuf {
+pub fn system_requirements_file() -> PathBuf {
     #[cfg(windows)]
     {
         windows_program_data_dir()

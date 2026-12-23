@@ -1207,3 +1207,94 @@ fn units_that_cannot_be_read_are_unknown() {
     assert!(states.contains_key(&Target::Bridge("office".into())));
     assert!(states.values().all(|state| *state == UnitState::Unknown));
 }
+
+/// The watchdog's side of the shared tries, on real unit readings: it waits like everybody else,
+/// says one word, and restarts a service that hangs, which no other watcher may touch.
+#[test]
+fn the_watchdog_shares_the_tries_and_may_restart_what_hangs() {
+    use crate::repair_run::{Asked, for_watchdog};
+
+    let run = |active: &str, changes: &[(&str, &str)], switch: &str, hung: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let web = ServiceKey::Web;
+        let mut host = machine(&[(web, unit(web, active, changes))], "active");
+        let verb = if hung { "restart" } else { "start" };
+        let restart = format!("{ENV} --job-mode=ignore-dependencies {verb} ragon-web.service");
+        host = host.command(&restart, "").file(
+            "/home/u/.config/dreamference/config.toml",
+            &format!("[features]\nprimary_watchdog = {switch}\n"),
+        );
+        let ledger = Ledger::new(dir.path());
+        let ask = |now: i64, restart| {
+            let asked = Asked {
+                service: web,
+                hung,
+                restart,
+            };
+            for_watchdog(&host, 1000, &ledger, &|| now, asked).unwrap()
+        };
+        let first = ask(T0, None);
+        let early = ask(T0 + WAITS_S[0] - 1, Some("a"));
+        let due = ask(T0 + WAITS_S[0], None);
+        let done = ask(T0 + WAITS_S[0], Some("b"));
+        let after = ask(T0 + WAITS_S[0], None);
+        let ran = host.ran.borrow();
+        let restarts = ran.iter().filter(|line| **line == restart).count();
+        ([first, early, due, done, after], restarts)
+    };
+    // The reading stays the same in this stand-in, so a started service still counts as failed.
+    assert_eq!(
+        run("failed", &[], "true", false),
+        (["later", "refused", "free", "failed", "later"], 1)
+    );
+    // Restarted, a hanging service runs again as far as systemd can tell.
+    assert_eq!(
+        run("active", &[], "true", true),
+        (["later", "refused", "free", "submitted", "later"], 1)
+    );
+    for hung in [false, true] {
+        let active = if hung { "active" } else { "failed" };
+        let (words, restarts) = run(active, &[], "false", hung);
+        assert_eq!((words[3], restarts), ("refused", 0), "switched off");
+        let foreign = [("DropInPaths", "/etc/x.conf")];
+        let (words, restarts) = run(active, &foreign, "true", hung);
+        assert_eq!((words[2], words[3], restarts), ("unmanaged", "refused", 0));
+    }
+    for (active, word) in [
+        ("active", "passing"),
+        ("inactive", "off"),
+        ("activating", "starting"),
+        ("maintenance", "unknown"),
+    ] {
+        let (words, restarts) = run(active, &[], "true", false);
+        assert_eq!((words[2], words[3], restarts), (word, "refused", 0));
+    }
+}
+
+/// While the monitor repairs, the watchdog waits; after its three tries nothing is left.
+#[test]
+fn the_watchdog_waits_for_the_monitor() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = ServiceKey::Web;
+    let host = machine(&[(web, unit(web, "failed", &[]))], "active");
+    let manager = Systemd::new(&host, 1000);
+    let ledger = Ledger::new(dir.path());
+    let look = |now| {
+        let caller = Caller::PrimaryWatchdog;
+        ledger.look(caller, web, now, &manager).unwrap()
+    };
+    let mut held = 0;
+    for now in (T0..T0 + 300).step_by(10) {
+        tick(&|| true, &|| now, &manager, &ledger, None).unwrap();
+        match look(now) {
+            Some(Reply::Held(Caller::NodeMonitor)) => held += 1,
+            Some(Reply::RepairFailed) => {
+                assert_eq!(ledger.view().unwrap().open(web).unwrap().attempts.len(), 3);
+                assert!(held >= 10, "{held}");
+                return;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    panic!("the monitor's tries never ended");
+}

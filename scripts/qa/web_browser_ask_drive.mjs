@@ -172,6 +172,9 @@ try {
   await page.fill("#password", cfg.user.password);
   await page.click("#do-signin");
 
+  // A running turn shows Stop and Steer in place of this button. Idle and empty it offers dictation
+  // ("Start dictation") where the browser has speech, else "Send": either says that the turn is over.
+  const IDLE_SEND = ".composer:not(:has(button.stop)) button.send:enabled";
   const composer = page.locator('.composer textarea[aria-label="Message"]');
   await composer.waitFor({ state: "visible", timeout: T });
   const bootDispatched = await waitDispatchedCount(page, 1, 15_000);
@@ -193,7 +196,7 @@ try {
   if (stopVisible) {
     await stopBtn.click();
     await page
-      .locator('.composer button.send[aria-label="Send"]')
+      .locator(IDLE_SEND)
       .waitFor({ state: "visible", timeout: 15_000 })
       .then(() => {
         stoppedCleanly = true;
@@ -223,7 +226,7 @@ try {
   let sendReturned = false;
   if (fullReply) {
     await page
-      .locator('.composer button.send[aria-label="Send"]')
+      .locator(IDLE_SEND)
       .waitFor({ state: "visible", timeout: 15_000 })
       .then(() => {
         sendReturned = true;

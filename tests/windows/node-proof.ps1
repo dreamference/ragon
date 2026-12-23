@@ -109,6 +109,14 @@ function Invoke-LiveStep([string]$Step, [string]$Tool, [string[]]$Arguments, [in
 # The installer prints the job account's one-time password; no log may carry it.
 function Hide-JobPassword([string]$Text) { return ($Text -replace 'aA1-\S+', '[password]') }
 
+# The installer refuses the WSL part while no release carries the distribution; the proof still
+# drives it, in its own copy of the installer.
+function Enable-WslPart([string]$Source) {
+    $Pattern = '(?m)^\$WslOffered = \$false(?=\r?$)'
+    if ([regex]::Matches($Source, $Pattern).Count -ne 1) { throw "Expected one WslOffered line in the installer" }
+    return [regex]::Replace($Source, $Pattern, '$$WslOffered = $$true')
+}
+
 function Add-WslImportEvidence([string]$Source) {
     # Observe the file actually passed to wsl.exe, while the verified stage is still open.
     # Append only after --import exits successfully; the installer owns verification and cleanup.
@@ -856,7 +864,7 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
                 throw "Expected one WSL install lock in the installer"
             }
             $Patched = $Patched.Replace($WslLock, "`"Global\Ragon.Wsl.Install.$([Guid]::NewGuid().ToString('N'))`"")
-            $Patched = Add-WslImportEvidence $Patched
+            $Patched = Add-WslImportEvidence (Enable-WslPart $Patched)
             $Patched = $Patched.Replace('$Build = [Environment]::OSVersion.Version.Build', '$Build = 26100')
             $Patched = [regex]::Replace($Patched, '(?m)^(\s*\$Elevated = )[^\r\n]+', '${1}$$true')
 
@@ -1833,7 +1841,7 @@ if ($MyInvocation.InvocationName -ne ".") {
         $ArchiveExeSha = Get-ArchiveEngineSha256 (Join-Path $ReleaseDir $EngineName)
         $DrillInstaller = Join-Path $RunWork "install-drill.ps1"
         $InstText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Installer).Path)
-        [IO.File]::WriteAllText($DrillInstaller, (Add-WslImportEvidence (Add-RollbackSabotage $InstText $Control)))
+        [IO.File]::WriteAllText($DrillInstaller, (Add-WslImportEvidence (Enable-WslPart (Add-RollbackSabotage $InstText $Control))))
         $Signer = Get-InstallerSigner $InstText ([IO.File]::ReadAllText((Resolve-Path (Join-Path $PSScriptRoot "..\..\install.ps1")).Path))
 
         # In the failure phase the real sshd rejects this disposable config after native node setup

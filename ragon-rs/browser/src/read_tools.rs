@@ -8828,6 +8828,7 @@ mod tests {
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
                 unattended: false,
+                phone: false,
             },
             seams,
         ));
@@ -8894,6 +8895,7 @@ mod tests {
                         airgapped: live.load(Ordering::SeqCst),
                         setting: crate::policy::BrowserSetting::User,
                         unattended: false,
+                        phone: false,
                     }
                 },
                 seams,
@@ -8981,6 +8983,7 @@ mod tests {
                     airgapped: false,
                     setting: crate::policy::BrowserSetting::Clean,
                     unattended,
+                    phone: false,
                 },
                 seams,
             ));
@@ -9036,6 +9039,7 @@ mod tests {
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
                 unattended: false,
+                phone: false,
             },
             Seams {
                 attach: Box::new(|| panic!("a node never attaches")),
@@ -9146,6 +9150,7 @@ mod tests {
             |_| Situation {
                 attended: true,
                 unattended: false,
+                phone: false,
                 screen: false,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
@@ -9736,6 +9741,7 @@ mod tests {
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
                 unattended: false,
+                phone: false,
             },
             seams,
         ));

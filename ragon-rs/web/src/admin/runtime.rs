@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::hop::{self, Hop};
 use super::jobs::{BUNDLE_CAP, BundleDownload, BundleError};
@@ -27,7 +27,16 @@ const LOG_RESPONSE_CAP: u64 = 16 * 1024 * 1024;
 const CONTROL_CAP: u64 = 8192;
 const SIGN_TIMEOUT: Duration = Duration::from_secs(10);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(90);
+/// How many requests of one kind (reads, or changes) members are sent at a time.
+const MEMBER_PLACES: usize = 4;
+/// How long a request to a member waits for a place before it is refused as busy.
+const PLACE_WAIT: Duration = Duration::from_secs(10);
 const NO_SOURCE_REASON: &str = "This node was installed without the source tree.";
+
+/// One of `places`, waited for at most `PLACE_WAIT`.
+async fn place(places: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
+    tokio::time::timeout(PLACE_WAIT, places.clone().acquire_owned()).await.ok()?.ok()
+}
 
 fn is_developer_action(action: &str) -> bool {
     matches!(action, "audit.egress" | "codex.build" | "codex.test" | "desktop.build")
@@ -174,7 +183,8 @@ pub fn install(server: &Server, home: &Path) {
         home: home_buf,
         resolver,
         catalogue: server.policy.admin_actions.clone(),
-        members: Arc::new(Semaphore::new(4)),
+        member_reads: Arc::new(Semaphore::new(MEMBER_PLACES)),
+        member_changes: Arc::new(Semaphore::new(MEMBER_PLACES)),
         locks: server.admin.shared_state(),
         read_worker,
     });
@@ -197,7 +207,10 @@ struct LocalRuntime {
     home: PathBuf,
     resolver: super::warm_worker::ExecutableResolver,
     catalogue: AdminCatalogue,
-    members: Arc<Semaphore>,
+    /// Places for reads of members. A page opens several at once, so changes have their own.
+    member_reads: Arc<Semaphore>,
+    /// Places for what an administrator starts, changes or cancels on a member.
+    member_changes: Arc<Semaphore>,
     locks: Arc<Mutex<super::lock::State>>,
     read_worker: Arc<super::warm_worker::WarmReadWorker>,
 }
@@ -481,8 +494,9 @@ impl Runner for LocalRuntime {
             if !runtime.is_primary() {
                 return RunAnswer::Unavailable;
             }
-            let Ok(_permit) = runtime.members.clone().try_acquire_owned() else {
-                return RunAnswer::Unavailable;
+            let places = if request.job || request.risk != "read" { &runtime.member_changes } else { &runtime.member_reads };
+            let Some(_place) = place(places).await else {
+                return RunAnswer::Busy;
             };
             if is_developer_action(&request.action) {
                 let probe_runtime = Arc::new(runtime.clone());
@@ -535,7 +549,7 @@ impl Runner for LocalRuntime {
                         };
                     }
                     RunAnswer::Failed { reason } => return RunAnswer::Failed { reason },
-                    RunAnswer::Unavailable | RunAnswer::Started { .. } => {
+                    RunAnswer::Unavailable | RunAnswer::Busy | RunAnswer::Started { .. } => {
                         return RunAnswer::Unavailable;
                     }
                 }
@@ -1110,12 +1124,17 @@ impl LocalRuntime {
         if !self.is_primary() || self.member(node).is_none() {
             return Err(MemberFailure::Reply(JobError::Unreadable));
         }
-        let _permit = self
-            .members
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| MemberFailure::Reply(JobError::Unreadable))?;
+        let _place = if verb == "cancel" {
+            place(&self.member_changes).await.ok_or_else(|| {
+                MemberFailure::Reply(JobError::Refused(super::text::say(super::text::MEMBER_BUSY, &[])))
+            })?
+        } else {
+            self.member_reads
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| MemberFailure::Reply(JobError::Unreadable))?
+        };
         let Some(address) = hop::Resolver::resolve(self, node)
             .await
             .map_err(|_| MemberFailure::Unreachable)?
@@ -2072,6 +2091,92 @@ esac
         }.await;
         let _ = std::fs::remove_dir_all(&home);
         result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_start_and_a_cancel_go_through_while_reads_hold_every_member_place() {
+        let home = std::env::temp_dir().join(format!("ragon-admin-places-{}", rand::random::<u64>()));
+        let (config, bin) = (home.join(".config/dreamference"), home.join(".local/bin"));
+        std::fs::create_dir_all(config.join("nodes")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let primary = "11111111-1111-4111-8111-111111111111";
+        let member = "22222222-2222-4222-8222-222222222222";
+        let id = "0123456789abcdef";
+        std::fs::write(config.join("node-id"), primary).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"name":"Primary","auth":"primary"}"#).unwrap();
+        std::fs::write(
+            config.join(format!("nodes/{member}.json")),
+            json!({"node": member, "name": "Attic", "user": "sample"}).to_string(),
+        )
+        .unwrap();
+        let (admin, ssh) = (bin.join("ragon-admin"), bin.join("fixture-ssh"));
+        std::fs::write(&admin, format!(r#"#!/bin/sh
+request=$(cat)
+case "$request" in
+  *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"{id}","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}' ;;
+  *'"op":"job.reserve"'*) printf '%s\n' '{miss}' ;;
+  *'"op":"job.cancel"'*) printf '%s\n' '{{"ok":true,"memberNode":"{member}"}}' ;;
+  *'"op":"resolve"'*) printf '%s\n' '["{ssh}"]' ;;
+  *'"op":"sign"'*) printf '%s\n' '"fixture-signature"' ;;
+  *) exit 1 ;;
+esac
+"#, ssh = ssh.display(), miss = receipt_reply("reserve-miss"))).unwrap();
+        // A read is in flight, one file each, until the test lets the reads go. A read that is
+        // never let go ends by itself after a minute.
+        std::fs::write(&ssh, format!(r#"#!/bin/sh
+request=$(cat)
+case "$1" in
+  admin-action*)
+    : > {home}/read.$$
+    n=0; while [ ! -e {home}/go ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done
+    printf '%s\n' '{{"ok":true,"summary":"read"}}' ;;
+  'admin-job start'*) printf '%s\n' '{{"ok":true,"job":"{id}","record":{{"id":"{id}","node":"{member}","action":"server.stop"}}}}' ;;
+  'admin-job cancel'*) : > {home}/cancelled; printf '%s\n' '{{"ok":false,"refused":"cancel","summary":"It has ended."}}' ;;
+  *) exit 3 ;;
+esac
+"#, home = home.display())).unwrap();
+        for script in [&admin, &ssh] {
+            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let server = Server::new(Config::for_test(&home, home.join("ragon"), 3100)).unwrap();
+        install(&server, &home);
+        let runner = server.admin.parts().runner;
+        let read = RunRequest {
+            node: member.into(), action: "labs.list".into(), inputs: json!({}), risk: "read".into(), job: false,
+            step_up: false, request_key: String::new(), admin_id: "sample".into(), admin_name: "sample".into(),
+        };
+        let in_flight = || {
+            std::fs::read_dir(&home).unwrap().flatten().filter(|file| file.file_name().to_string_lossy().starts_with("read.")).count()
+        };
+        // One more than there are places: the fifth waits for one.
+        let reads: Vec<_> = (0..=MEMBER_PLACES).map(|_| tokio::spawn(runner.run(read.clone()))).collect();
+        let started = tokio::time::Instant::now();
+        while in_flight() < MEMBER_PLACES && started.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(in_flight(), MEMBER_PLACES);
+
+        let start = RunRequest { action: "server.stop".into(), risk: "change".into(), job: true, ..read.clone() };
+        let answer = runner.run(start).await;
+        assert!(matches!(answer, RunAnswer::Started { ref job, member: true } if job == id), "{answer:?}");
+        let board = server.admin.jobs.board();
+        let cancel = tokio::time::timeout(Duration::from_secs(30), board.cancel(member, id, "sample", "sample"));
+        let cancel = cancel.await.expect("a cancel does not wait for the reads");
+        assert!(matches!(cancel, Err(JobError::Refused(ref said)) if said == "It has ended."), "{cancel:?}");
+        assert!(home.join("cancelled").is_file());
+        assert_eq!(in_flight(), MEMBER_PLACES, "reads keep their limit");
+
+        // A read that finds no place in time says the node is busy; the others are not disturbed.
+        assert!(matches!(runner.run(read).await, RunAnswer::Busy));
+        std::fs::write(home.join("go"), "").unwrap();
+        let mut answers = Vec::new();
+        for read in reads {
+            answers.push(read.await.unwrap());
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        let done = answers.iter().filter(|answer| matches!(answer, RunAnswer::Done { result } if result["summary"] == "read")).count();
+        let busy = answers.iter().filter(|answer| matches!(answer, RunAnswer::Busy)).count();
+        assert_eq!((done, busy), (MEMBER_PLACES, 1), "{answers:?}");
     }
 
     #[test]

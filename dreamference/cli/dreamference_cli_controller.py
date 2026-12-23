@@ -136,6 +136,7 @@ _ARG_INSTALL: Final[str] = "install"
 _ARG_KWARGS: Final[str] = "kwargs"
 _ARG_LIST: Final[str] = "list"
 _ARG_LOGS: Final[str] = "logs"
+_ARG_DIAG: Final[str] = "diag"
 _ARG_MAIN_MODEL: Final[str] = "main-model"
 _ARG_MCP: Final[str] = "mcp"
 _ARG_MODEL: Final[str] = "model"
@@ -290,6 +291,48 @@ class DreamferenceCLIController:
         from dreamference.runner.codex_branded_builder import INSTALL_DIR
 
         return str(pathlib.Path(INSTALL_DIR, "bin", PROFILE_BINARY_NAME))
+
+    @classmethod
+    def run_diag(cls, out: str | None, content_records: list[str]) -> int:
+        """Writes a support bundle for the user to look at and send by hand.
+
+        Args:
+            out (str | None): The file to write, which must not exist; the default is in the state folder.
+            content_records (list[str]): Records of `ragon content-debug` the user named.
+
+        Returns:
+            int: 0, or 1 with a message when no bundle was written.
+        """
+        import datetime
+
+        from dreamference.hardware.support_bundle import SupportBundle
+        from dreamference.hardware.support_bundle_error import SupportBundleError
+        from dreamference.node import NodeIdentity
+
+        folder = pathlib.Path.home() / ".local" / "state" / "dreamference" / _ARG_DIAG
+        stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+        path = pathlib.Path(out).expanduser() if out else folder / f"ragon-diag-{stamp}.tar.gz"
+        if path.exists() or path.is_symlink():
+            print(f"❌ {path} is already there. Name a new file with --out.")
+            return 1
+        try:
+            meta = SupportBundle.build_for_job(
+                path.absolute(),
+                expected_node=NodeIdentity.ensure(),
+                exclude_dir=folder,
+                content_records=content_records,
+            )
+        except (SupportBundleError, OSError, ValueError) as exc:
+            print(f"❌ No bundle was written: {exc}")
+            return 1
+        print(f"✅ Wrote {path} ({meta['byteSize']} bytes, {meta['entryCount']} files).")
+        if content_records:
+            print(
+                "⚠️  It has the text of the records you named: what you asked and the answers. A long "
+                "record has only its last 256 KiB."
+            )
+        print("Nothing was sent. Look through it before you share it.")
+        return 0
 
     @classmethod
     def run_profile(cls, forwarded: list[str]) -> int:
@@ -2174,6 +2217,17 @@ class DreamferenceCLIController:
             ),
         )
         start_server_parser.add_argument(
+            "--max-context",
+            type=int,
+            default=None,
+            help="Context length in tokens for this start, below the recipe's (the retry after a memory-short start)",
+        )
+        start_server_parser.add_argument(
+            "--no-draft",
+            action="store_true",
+            help="Start without the speculative drafter (the retry after a memory-short start)",
+        )
+        start_server_parser.add_argument(
             "--quantization", default=None, help="Quantization method (int8, fp8, awq)"
         )
         start_server_parser.add_argument(
@@ -2344,6 +2398,25 @@ class DreamferenceCLIController:
             type=int,
             default=DEFAULT_MODEL_PORT,
             help="Port of the server to tail logs for",
+        )
+
+        # Command: ragon-admin diag
+        diag_parser = subparsers.add_parser(
+            _ARG_DIAG,
+            help="Write a support bundle on this machine: versions, host checks, settings and logs, "
+            "with secrets removed. Nothing is sent",
+        )
+        diag_parser.add_argument(
+            "--out",
+            help="File to write, new (default: ~/.local/state/dreamference/diag/ragon-diag-<UTC>.tar.gz)",
+        )
+        diag_parser.add_argument(
+            "--content-record",
+            action="append",
+            default=[],
+            metavar="ID",
+            help="Also add this record of `ragon content-debug`: what you asked and the answers, as "
+            "text. Give it once for each record. Without it the bundle has none",
         )
 
         # Command: ragon-admin codex
@@ -2760,7 +2833,8 @@ class DreamferenceCLIController:
             "--ssh-port", type=int, default=22, help="That node's SSH port (default 22)"
         )
         node_remove_parser = node_subparsers.add_parser(
-            "remove", help="Unpair a node: remove the key on both sides"
+            "remove",
+            help="Remove a node: revoke its certificate and delete the cluster's secrets on it",
         )
         node_remove_parser.add_argument("name", help="The paired node")
         node_remove_mode = node_remove_parser.add_mutually_exclusive_group()
@@ -2771,6 +2845,9 @@ class DreamferenceCLIController:
             "--local-only",
             action="store_true",
             help="Finish cleanup on this primary after verifying the secondary's pairing key is gone",
+        )
+        node_remove_parser.add_argument(
+            "--yes", action="store_true", help="Do not ask; needed without a terminal"
         )
         node_set_parser = node_subparsers.add_parser(
             "set", help="Assign a model to a paired node and start it there"
@@ -3771,6 +3848,46 @@ class DreamferenceCLIController:
         if argv[at : at + 2] == ["night", "every"] and flag and flag[0].split("=")[0] in cadences:
             return [*argv[: at + 2], "add", *argv[at + 2 :]]
         return argv
+
+    @classmethod
+    def _node_remove(cls, args: argparse.Namespace) -> int:
+        """Carries out `node remove`; returns its exit code."""
+        from dreamference.accounts.accounts_store import AccountsStore
+        from dreamference.node.node_remove import NodeRemove
+
+        if not (args.yes or args.local_only) and (
+            question := NodeRemove.question(args.name, wipe=args.wipe)
+        ):
+            cls._confirm_node_remove(question, args.name)
+        outcome = NodeRemove.remove(
+            args.name, AccountsStore(), wipe=args.wipe, local_only=args.local_only
+        )
+        print(outcome["message"])
+        unconfirmed = outcome.get("unconfirmed")
+        # A node that is off is removed all the same; the message says what is still on it.
+        complete = (
+            not unconfirmed
+            or unconfirmed == ["cluster-secrets"]
+            or (args.local_only and unconfirmed == ["node-key"])
+        )
+        return 0 if outcome["removed"] and complete else 1
+
+    @staticmethod
+    def _confirm_node_remove(question: str, name: str) -> None:
+        """Asks before a node is removed; anything but a yes ends the command with nothing changed."""
+        from dreamference.node.node_remove import MESSAGES
+
+        if not sys.stdin.isatty():
+            print(f"{question}\n{MESSAGES['node.remove.not_asked'].format(name=name)}")
+            sys.exit(1)
+        print(question)
+        try:
+            answer = input("Remove it? [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print(MESSAGES["node.remove.declined"])
+            sys.exit(1)
 
     @classmethod
     def _legacy_pairing_notice(cls, command: str) -> None:
@@ -4821,6 +4938,8 @@ class DreamferenceCLIController:
                 ),
                 guided_decoding_backend=args.guided_decoding_backend
                 or config.guided_decoding_backend,
+                max_context=getattr(args, "max_context", None),
+                no_draft=bool(getattr(args, "no_draft", False)),
                 use_tensorizer=getattr(args, "tensorize", None),
                 background=True,
                 docker_image=getattr(args, "docker_image", None),
@@ -4996,6 +5115,7 @@ class DreamferenceCLIController:
             config: Active DreamferenceConfig.
             raw_argv (list[str]): The command line given, for the hand-over to SGLang.
         """
+        VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
         cls._refuse_during_night_run("server start")
         cls.display_header()
         # An explicit --model wins; otherwise the configured main model serves, so
@@ -5216,19 +5336,35 @@ class DreamferenceCLIController:
         Args:
             argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
             args: A Namespace already built (the admin runner's); nothing is parsed then.
-            log_startup: Set up admin logging after the early Matrix refusal check.
+            log_startup: Set up admin logging, once the refusals that must leave no file are past.
         """
         raw_argv = list(sys.argv[1:] if argv is None else argv)
-        if _ARG_BENCHMARK_SERVER in raw_argv:
-            print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
-            sys.exit(2)
-        if args is None:
-            cls._exit_if_night_read_fast_path(raw_argv)
-        parser = cls.build_parser()
         parsed_on_entry = args is None
-        if args is None:
-            args = parser.parse_args(cls.night_every_shorthand(raw_argv))
+        try:
+            if _ARG_BENCHMARK_SERVER in raw_argv:
+                print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
+                sys.exit(2)
+            if args is None:
+                cls._exit_if_night_read_fast_path(raw_argv)
+            parser = cls.build_parser()
+            if args is None:
+                args = parser.parse_args(cls.night_every_shorthand(raw_argv))
+        except BaseException:
+            # `--help`, `night status --json` and usage errors are logged like any run; those of a
+            # Matrix start leave no file.
+            if log_startup and not _matrix_start_words(raw_argv):
+                setup_logging("admin")
+            raise
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
+        if args.command == _ARG_SERVER and args.server_command == _ARG_START:
+            # Before the log makes its files, and the sandbox check below may ask for sudo.
+            try:
+                VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
+            except Exception:
+                # The refusal is a SystemExit; a check that fails itself is logged like any run.
+                if log_startup:
+                    setup_logging("admin")
+                raise
         if log_startup:
             setup_logging("admin")
         if args.command == _ARG_NODE and args.node_command == _ARG_FEATURES:
@@ -5780,7 +5916,9 @@ class DreamferenceCLIController:
             if args.node_command == _ARG_STATUS:
                 sys.exit(NodeRemote.status(args.name))
             if args.node_command == _ARG_LIST:
-                print("\n".join(NodeRemote.list_lines()))
+                from dreamference.node.removed_nodes import RemovedNodes
+
+                print("\n".join([*NodeRemote.list_lines(), *RemovedNodes.lines()]))
                 sys.exit(0)
             if args.node_command == _ARG_ADD:
                 cls._legacy_pairing_notice("node add")
@@ -5788,16 +5926,7 @@ class DreamferenceCLIController:
                     0 if NodePairing.add(args.name, user=args.user, ssh_port=args.ssh_port) else 1
                 )
             if args.node_command == _ARG_REMOVE:
-                from dreamference.accounts.accounts_store import AccountsStore
-                from dreamference.node.node_remove import NodeRemove
-
-                outcome = NodeRemove.remove(
-                    args.name, AccountsStore(), wipe=args.wipe, local_only=args.local_only
-                )
-                print(outcome["message"])
-                unconfirmed = outcome.get("unconfirmed")
-                complete = not unconfirmed or (args.local_only and unconfirmed == ["node-key"])
-                sys.exit(0 if outcome["removed"] and complete else 1)
+                sys.exit(cls._node_remove(args))
             if args.node_command == _ARG_SET:
                 sys.exit(NodeRemote.set_model(args.name, args.model))
             if args.node_command == _ARG_START:
@@ -6045,6 +6174,9 @@ class DreamferenceCLIController:
             except KeyboardInterrupt:
                 print("\nStopped tailing logs.")
 
+        elif args.command == _ARG_DIAG:
+            sys.exit(cls.run_diag(args.out, args.content_record))
+
         elif args.command == _ARG_PROFILE:
             sys.exit(cls.run_profile(args.profile_args))
 
@@ -6208,16 +6340,9 @@ def main(argv: list[str] | None = None) -> None:
     Args:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    matrix_start = bool(_matrix_start_words(raw_argv))
-    if not matrix_start:
-        setup_logging("admin")
     try:
         with command_span():
-            if matrix_start:
-                DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
-            else:
-                DreamferenceCLIController.run_cli(argv)
+            DreamferenceCLIController.run_cli(argv, log_startup=True)
     except KeyboardInterrupt:
         print("\nGoodbye!")
         sys.exit(0)

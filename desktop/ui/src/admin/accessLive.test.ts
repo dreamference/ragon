@@ -42,6 +42,9 @@ function freePort(): Promise<number> {
 
 const PASSWORD = "correct horse battery";
 const BROWSER_COOKIE = "b".repeat(43);
+// The sign-in's number is in its access token, and in the name of its cookie.
+const ACCESS = `h.${Buffer.from(JSON.stringify({ "https://ragon.dev/auth": { sid: 7 } })).toString("base64url")}.s`;
+const COOKIE_NAME = "ragon_browser_device_7";
 const SIGN_IN_FIRST = "Sign in first with your Ragon username and password.\n";
 
 // The accounts service's side of a browser sign-in: the password and refresh grants, who a token
@@ -56,7 +59,7 @@ const accounts = http.createServer((request, response) => {
       response.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
       response.end(text);
     };
-    const tokens = { access_token: "access-ada", refresh_token: "refresh-ada", token_type: "Bearer", expires_in: 900 };
+    const tokens = { access_token: ACCESS, refresh_token: "refresh-ada", token_type: "Bearer", expires_in: 900 };
     const route = `${request.method} ${request.url}`;
     const bearer = request.headers.authorization;
     if (route === "POST /oauth/token") {
@@ -126,6 +129,8 @@ async function page(url: string, storage: Record<string, string> = {}) {
   for (const [name, value] of Object.entries(storage)) window.localStorage.setItem(name, value);
   // The page's own fetch goes to the live server, as a browser on that origin would.
   (window as unknown as { fetch: unknown }).fetch = (target: string, init: RequestInit = {}) => browse(target, init);
+  // This DOM has no locks of its own. One tab is open: every request gets its turn at once.
+  Object.defineProperty(window.navigator, "locks", { value: { request: async (_name: string, turn: () => unknown) => turn() } });
   window.eval(script);
   const element = <T = { value: string; hidden: boolean; textContent: string; click(): void; dispatchEvent(e: unknown): void }>(selector: string): T => {
     const found = window.document.querySelector(selector);
@@ -211,7 +216,7 @@ describe.skipIf(!RAGON)("ragon web's browser sign-in against a live server", () 
 
     locked.signIn("ada", PASSWORD);
     await until(() => answered.includes("POST /api/admin/v1/access/session 200"), "the page to attach its session");
-    expect(jar.get("ragon_browser_device")).toBe(BROWSER_COOKIE);
+    expect(jar.get(COOKIE_NAME)).toBe(BROWSER_COOKIE);
     const open = await browse("/");
     expect(open.status).toBe(200);
     expect(await open.text()).not.toContain("signin-form");
@@ -222,8 +227,8 @@ describe.skipIf(!RAGON)("ragon web's browser sign-in against a live server", () 
     await until(() => !signedIn.element("#done").hidden, "the signed-in section");
     signedIn.element("#do-logout").click();
     await until(() => !browserSessionAlive, "the accounts service to end the browser session");
-    await until(() => !jar.has("ragon_browser_device"), "the browser to drop its cookie");
-    const replayed = await fetch(base + "/", { headers: { cookie: `ragon_browser_device=${BROWSER_COOKIE}` } });
+    await until(() => !jar.has(COOKIE_NAME), "the browser to drop its cookie");
+    const replayed = await fetch(base + "/", { headers: { cookie: `${COOKIE_NAME}=${BROWSER_COOKIE}` } });
     expect(replayed.status).toBe(401);
   }, 60_000);
 });

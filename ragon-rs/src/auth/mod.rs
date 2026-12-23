@@ -451,11 +451,11 @@ pub(crate) fn hint_trust_ca(info: &Info, pem: &Path) {
 /// terminal, the desktop app and the editor extension each turn into their one question. Returns the pin.
 pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
     let host = node_label(gate);
-    let former = pin::trusted_at(codex_home, &host).filter(|id| *id != info.node_id);
+    let former = pin::trusted_at(codex_home, &host)?.filter(|id| *id != info.node_id);
     match pin::meet(codex_home, &host, &info.node_id, presented)? {
         pin::Outcome::Changed => Err(replaced(host, info, former, presented).into()),
         pin::Outcome::Pinned(path) => {
-            pin::import_into_trust_store(&path, &info.node_id);
+            pin::import_into_trust_store(presented, &info.node_id);
             hint_trust_ca(info, &path);
             Ok(path)
         }
@@ -473,8 +473,8 @@ fn replaced(host: String, info: &Info, former: Option<String>, presented: &str) 
 /// # Errors
 /// The store cannot be written.
 pub fn trust_replaced(codex_home: &Path, replaced: &pin::Replaced) -> anyhow::Result<()> {
-    let path = replaced.trust(codex_home)?;
-    pin::import_into_trust_store(&path, &replaced.node_id);
+    replaced.trust(codex_home)?;
+    pin::import_into_trust_store(&replaced.presented, &replaced.node_id);
     if let Some(former) = &replaced.former {
         crate::node::follow_replaced(codex_home, former, &replaced.node_id, &replaced.node_name)?;
     }
@@ -558,7 +558,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
     if !info.accounts && !pinned {
         return Ok(Secured::AsIs);
     }
-    let presented = fetch(&lenient, &format!("{tls}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE"));
+    let presented = fetch(&lenient, &format!("{tls}/ragon/v1/ca.pem")).await.filter(|pem| pin::is_certificate(pem));
     // The gate's name comes from the advert (what the browse found), not from the answer of a
     // machine not verified yet; the answer's name only when the advert has none usable.
     let gate = https_gate_for(host, node_name).or_else(|| https_gate_for(host, &info.node_name));
@@ -627,7 +627,7 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     let Ok(route) = crate::destination::require_direct(gate, codex_home) else { return Ok(None) };
     let (named, presented) = match route.apply(reqwest::Client::builder()).redirect(reqwest::redirect::Policy::none()).no_proxy().danger_accept_invalid_certs(true).timeout(Duration::from_secs(3)).build() {
         Ok(lenient) => match fetch(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info) {
-            Some(info) => (Some(info), fetch(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE"))),
+            Some(info) => (Some(info), fetch(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pin::is_certificate(pem))),
             None => (None, None),
         },
         Err(_) => (None, None),
@@ -945,10 +945,15 @@ async fn answers_by_name(gate: &str, pem: &str, home: &Path) -> bool {
 
 // This feature uses the user configuration tier shared with node settings.
 fn node_pairing_v2() -> bool {
+    user_feature("node_pairing_v2")
+}
+
+/// Whether the user's own `config.toml` turns NAME on under `[features]`; a workspace cannot.
+pub(crate) fn user_feature(name: &str) -> bool {
     ragon_airgapped::user_config_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
-        .and_then(|config| config.get("features")?.as_table()?.get("node_pairing_v2")?.as_bool())
+        .and_then(|config| config.get("features")?.as_table()?.get(name)?.as_bool())
         .unwrap_or(false)
 }
 
@@ -997,7 +1002,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
             .context("could not build the HTTP client")?;
         if let Some(info) = fetch(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info) {
             let presented = fetch(&client, &format!("{gate}/ragon/v1/ca.pem")).await;
-            if let Some(presented) = presented.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
+            if let Some(presented) = presented.filter(|pem| pin::is_certificate(pem)) {
                 ca = Some(meet(codex_home, gate, &info, &presented)?);
             }
             if info.accounts {

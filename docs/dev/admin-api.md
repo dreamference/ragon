@@ -49,7 +49,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `status` | read | yes | none |
 | `endpoints` | read | yes | none |
 | `server.options` | read | yes | none |
-| `server.start` | risky | yes | `model`: `model?`; `port`: `port?`; `engine`: `pick:server.engines?`; `noGate`: `bool`; `draftModel`: `model?`; `numSpeculativeTokens`: `int:1..16?`; `hfToken`: `secret?`; `apiKey`: `secret?`; `tensorize`: `bool`; `dockerImage`: `pick:server.images?`; `diffusionModel`: `model?`; `diffusionPort`: `port?`; `noDiffusion`: `bool`; `quantization`: `pick:server.quantization?`; `attentionBackend`: `pick:server.attention-backend?`; `kvCacheDtype`: `pick:server.kv-cache-dtype?`; `moeBackend`: `pick:server.moe-backend?`; `toolCallParser`: `pick:server.tool-call-parser?`; `reasoningParser`: `pick:server.reasoning-parser?`; `guidedDecodingBackend`: `pick:server.guided-decoding-backend?`; `numSchedulerSteps`: `int:1..64?`; `maxNumBatchedTokens`: `int:256..1048576?`; `enableAutoToolChoice`: `bool` |
+| `server.start` | risky | yes | `model`: `model?`; `port`: `port?`; `engine`: `pick:server.engines?`; `noGate`: `bool`; `maxContext`: `int:256..4194304?`; `noDraft`: `bool?`; `draftModel`: `model?`; `numSpeculativeTokens`: `int:1..16?`; `hfToken`: `secret?`; `apiKey`: `secret?`; `tensorize`: `bool`; `dockerImage`: `pick:server.images?`; `diffusionModel`: `model?`; `diffusionPort`: `port?`; `noDiffusion`: `bool`; `quantization`: `pick:server.quantization?`; `attentionBackend`: `pick:server.attention-backend?`; `kvCacheDtype`: `pick:server.kv-cache-dtype?`; `moeBackend`: `pick:server.moe-backend?`; `toolCallParser`: `pick:server.tool-call-parser?`; `reasoningParser`: `pick:server.reasoning-parser?`; `guidedDecodingBackend`: `pick:server.guided-decoding-backend?`; `numSchedulerSteps`: `int:1..64?`; `maxNumBatchedTokens`: `int:256..1048576?`; `enableAutoToolChoice`: `bool` |
 | `server.stop` | risky | yes | `port`: `port?`; `diffusionPort`: `port?` |
 | `server.remove` | risky | yes | `port`: `port?`; `diffusionPort`: `port?` |
 | `server.logs` | read | yes | `port`: `port?`; `lines`: `int:10..5000` |
@@ -296,6 +296,8 @@ whether the call needs one; a no is open to an unsigned caller.
 | `GET /nodes/{nodeId}/choices/{list}` | `choices` | yes | the values a `pick:` field offers (the list name is in the path) |
 | `GET /nodes/{nodeId}/removed-accounts` | `removedAccounts` | yes | accounts removed and still restorable |
 | `GET /nodes/{nodeId}/fleet-limits` | `fleetLimits` | yes | the per-node limits of the fleet |
+| `GET /nodes/{nodeId}/traces` | `localTraces` | yes | the traces, measurements and errors of the last `days` (1 to 14) on the primary; 404 while telemetry is off |
+| `GET /nodes/{nodeId}/traces/{id}` | `localTrace` | yes | one trace with its missing steps; 404 while telemetry is off |
 | `GET /nodes/{nodeId}/backups` | `listBackups` | yes | the backups a restore can pick from |
 | `GET /nodes/{nodeId}/regular-keys` | `regularKeys` | yes | the model keys of the node, without their secrets |
 | `GET /nodes/{nodeId}/forge/admin-link` | `forgeAdminLink` | yes | a one-time link into the forge admin |

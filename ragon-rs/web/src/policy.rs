@@ -644,6 +644,13 @@ impl Policy {
                         format!("airgapped is on: {method} fetches a plugin or a marketplace with git outside the sandbox. Run ragon airgapped default off to install one.")
                     }));
                 }
+                if object.get("params").and_then(|params| params.get("clientUserMessageId"))
+                    .and_then(Value::as_str).is_some_and(|id| id.starts_with(
+                        ragon_automations_sched::ragon_automations::HEARTBEAT_CLIENT_ID_PREFIX,
+                    ))
+                {
+                    return Err("this message ID is reserved for scheduled heartbeats".to_string());
+                }
                 if self.project_root_requests.contains(&method)
                     && let Some(roots) = object.get("params").and_then(|params| params.get("roots")).filter(|roots| !roots.is_null())
                 {
@@ -772,7 +779,8 @@ impl Policy {
                 };
                 let mut out = Map::new();
                 match method {
-                    // Only who the client says it is: its `capabilities` (experimental API, opt-outs) are not its to set.
+                    // Only who the client says it is; its `capabilities` are not its to set. The experimental
+                    // API is on because the app-server refuses a thread with `dynamicTools` without it.
                     "initialize" => {
                         let mut info = Map::new();
                         for field in ["name", "title", "version"] {
@@ -781,6 +789,7 @@ impl Policy {
                             }
                         }
                         out.insert("clientInfo".to_string(), Value::Object(info));
+                        out.insert("capabilities".to_string(), serde_json::json!({"experimentalApi": true}));
                     }
                     "thread/start" => {
                         if params.get(&self.prompt_field).and_then(Value::as_str) != Some(profile.prompt.as_str()) {

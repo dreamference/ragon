@@ -103,6 +103,10 @@
    "label": "Audit"
   },
   {
+   "id": "traces",
+   "label": "Traces"
+  },
+  {
    "id": "developer",
    "label": "Developer"
   }
@@ -2315,6 +2319,30 @@
    "perNode": false
   },
   {
+   "page": "traces",
+   "id": "fact.traces.list",
+   "kind": "fact",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "fact.traces.scope",
+   "kind": "fact",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "traces.days",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "traces.refresh",
+   "kind": "control",
+   "perNode": false
+  },
+  {
    "page": "usage",
    "id": "node.user.usage",
    "kind": "action",
@@ -2492,6 +2520,20 @@
      "pageOnly": false,
      "help": "Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests",
      "helpKey": "server.start.noGate"
+    },
+    "maxContext": {
+     "kind": "int:256..4194304",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Context length in tokens for this start, below the recipe's (the retry after a memory-short start)",
+     "helpKey": "server.start.maxContext"
+    },
+    "noDraft": {
+     "kind": "bool",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Start without the speculative drafter (the retry after a memory-short start)",
+     "helpKey": "server.start.noDraft"
     },
     "draftModel": {
      "kind": "model",
@@ -3584,7 +3626,7 @@
   {
    "id": "node.remove",
    "cli": "ragon-admin node remove",
-   "help": "Unpair a node: remove the key on both sides",
+   "help": "Remove a node: revoke its certificate and delete the cluster's secrets on it",
    "route": {
     "operationId": "node.remove",
     "method": "POST",
@@ -15659,6 +15701,16 @@
      "help": "Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests"
     },
     {
+     "name": "--max-context",
+     "dest": "max_context",
+     "help": "Context length in tokens for this start, below the recipe's (the retry after a memory-short start)"
+    },
+    {
+     "name": "--no-draft",
+     "dest": "no_draft",
+     "help": "Start without the speculative drafter (the retry after a memory-short start)"
+    },
+    {
      "name": "--quantization",
      "dest": "quantization",
      "help": "Quantization method (int8, fp8, awq)"
@@ -15797,6 +15849,23 @@
     }
    ],
    "action": "logs"
+  },
+  {
+   "path": "diag",
+   "help": "Write a support bundle on this machine: versions, host checks, settings and logs, with secrets removed. Nothing is sent",
+   "options": [
+    {
+     "name": "--out",
+     "dest": "out",
+     "help": "File to write, new (default: ~/.local/state/dreamference/diag/ragon-diag-<UTC>.tar.gz)"
+    },
+    {
+     "name": "--content-record",
+     "dest": "content_record",
+     "help": "Also add this record of `ragon content-debug`: what you asked and the answers, as text. Give it once for each record. Without it the bundle has none"
+    }
+   ],
+   "action": null
   },
   {
    "path": "codex",
@@ -17598,7 +17667,7 @@
   },
   {
    "path": "node remove",
-   "help": "Unpair a node: remove the key on both sides",
+   "help": "Remove a node: revoke its certificate and delete the cluster's secrets on it",
    "options": [
     {
      "name": "name",
@@ -17614,6 +17683,11 @@
      "name": "--local-only",
      "dest": "local_only",
      "help": "Finish cleanup on this primary after verifying the secondary's pairing key is gone"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask; needed without a terminal"
     }
    ],
    "action": "node.remove"

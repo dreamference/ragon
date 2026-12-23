@@ -31,12 +31,10 @@ jobs:
       matrix:
         runner: [macos-15, macos-15-intel]
     steps:
-      - &checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - &signed_sums
-        name: Fetch and verify the signed checksums
+      - name: Fetch and verify the signed checksums
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,8 +75,21 @@ jobs:
       matrix:
         runner: [windows-2025, windows-11-arm]
     steps:
-      - *checkout
-      - *signed_sums
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the signed checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -v '^#' ragon-rs/release-signing.pub | awk 'NF {print "ragon-release " $1 " " $2}' > trusted
+          for version in $PREVIOUS $VERSION; do
+            gh release download "v$version" --repo dreamference/ragon --dir "sums-$version" \
+              --pattern SHA256SUMS --pattern SHA256SUMS.sig
+            ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release \
+              -s "sums-$version/SHA256SUMS.sig" < "sums-$version/SHA256SUMS"
+          done
       - name: Generate the manifests
         shell: bash
         run: |

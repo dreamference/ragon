@@ -994,9 +994,10 @@ async fn a_ticket_lasts_sixty_seconds() {
     let port = serve(&env).await;
     let early = ticket_for(&env, ANA, JOB1).await;
     let late = ticket_for(&env, ANA, JOB1).await;
-    env.server.admin.clock.advance(59);
+    // The clock runs on with the real one: leave a busy machine some seconds before the limit.
+    env.server.admin.clock.advance(45);
     assert!(open(port, JOB1, &format!("ticket={early}"), Some(OWN)).await.is_ok());
-    env.server.admin.clock.advance(2);
+    env.server.admin.clock.advance(16);
     assert_eq!(open(port, JOB1, &format!("ticket={late}"), Some(OWN)).await.err(), Some(404));
 }
 

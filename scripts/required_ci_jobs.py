@@ -52,6 +52,23 @@ LANDING_JOBS: Final = {
     ),
     "search-service-conformance.yml": ("conformance",),
 }
+DESKTOP_SIGNIN_STEP: Final = "Packaged desktop sign-in"
+# The release check's sign-in rows (tracker #862): the platform, the jobs that build it (by the start of
+# their name) and the steps of each such job that sign in for real. A job can be green with the step
+# skipped or taken out of the workflow, so the steps are checked by name.
+SIGNIN_ROWS: Final = (
+    (
+        "Web",
+        "build / ragon",
+        (
+            "Gate browser sign-in against the real accounts service",
+            "Test web sign-in in all browser engines",
+        ),
+    ),
+    ("Linux app", "build / desktop (", (DESKTOP_SIGNIN_STEP,)),
+    ("Windows app", "build / windows / Desktop app - ", (DESKTOP_SIGNIN_STEP,)),
+    ("Mac app", "build / desktop-mac / Mac preview - ", (DESKTOP_SIGNIN_STEP,)),
+)
 ENABLED: Final = "true"
 HOSTED_WINDOWS: Final = "github"
 
@@ -165,6 +182,41 @@ def check_required_jobs(
     return failures
 
 
+def signin_rows(jobs: list[dict[str, Any]], required: list[str]) -> tuple[list[str], list[str]]:
+    """Return one line per platform's sign-in row, and one refusal per step that did not pass."""
+    lines: list[str] = []
+    failures: list[str] = []
+    for platform, start, steps in SIGNIN_ROWS:
+        exact = not start.endswith((" ", "("))
+        planned = [
+            name for name in required if (name == start if exact else name.startswith(start))
+        ]
+        bad = [
+            f"Sign-in on {platform}: {name}: {step}: {result}"
+            for name in planned
+            for step in steps
+            if (result := step_result(jobs, name, step)) != SUCCESS
+        ]
+        failures.extend(bad)
+        outcome = "failed" if bad else "passed"
+        lines.append(f"Sign-in on {platform}: {outcome if planned else 'not built in this run'}")
+    return lines, failures
+
+
+def step_result(jobs: list[dict[str, Any]], name: str, step: str) -> str:
+    """Return the conclusion of the one step called `step` in the one job called `name`."""
+    found = [
+        record
+        for job in jobs
+        if job["name"] == name
+        for record in job.get("steps") or []
+        if record["name"] == step
+    ]
+    if len(found) != 1:
+        return "ambiguous step name" if found else "missing"
+    return found[0].get("conclusion") or "no conclusion"
+
+
 def paginated_records(endpoint: str, key: str) -> list[dict[str, Any]]:
     """Read every record, refusing inconsistent pagination."""
     pages = api_json(endpoint, paginate=True)
@@ -257,8 +309,11 @@ def release_failures() -> tuple[list[str], str, int]:
         windows_runner_configured=os.environ["WINDOWS_RUNNER_CONFIGURED"] == ENABLED,
     )
     jobs = paginated_records(f"{endpoint}/attempts/{attempt}/jobs?per_page=100", "jobs")
+    rows, signin_failures = signin_rows(jobs, required)
+    sys.stdout.write("".join(f"{row}\n" for row in rows))
     return (
-        check_required_jobs(jobs, required, head=head, run_id=run_id, attempt=attempt),
+        check_required_jobs(jobs, required, head=head, run_id=run_id, attempt=attempt)
+        + signin_failures,
         head,
         len(required),
     )

@@ -1,0 +1,46 @@
+//! For an updater that does not run through the record: `ragon update` as it is today, and as it stays
+//! on a machine where rollback was never set up (§1 of the spec).
+
+use crate::engine::settled;
+use crate::record::Record;
+use crate::{Layout, Result, files};
+
+const SET_UP: &str = "update rollback is set up on this machine, and this version cannot update a machine that keeps its previous version";
+
+/// The shared update lock, held until it is dropped.
+pub struct UpdateLock {
+    _lock: files::Lock,
+}
+
+/// Ask before the first download, and keep the answer until the update is over.
+///
+/// An error names an unfinished update or rollback, a set-up that waits for its restart, a record that
+/// cannot be read, or a machine that is set up: its old paths are closed, and only `ragon-rescue` may
+/// change what is installed. `None`: there is no shared lock on this machine to take, or this user may
+/// not take it. A set-up that begins meanwhile does no harm: it counts only if the files it copied are
+/// still the installed ones after the restart.
+pub fn before_update(layout: &Layout) -> Result<Option<UpdateLock>> {
+    never_set_up(layout)?;
+    if !layout.state.is_dir() {
+        return Ok(None);
+    }
+    let path = layout.lock();
+    let lock = match files::open_lock(&path) {
+        Ok(file) => files::take(file, &path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Ok(None),
+        Err(error) => return Err(files::at(&path, error)),
+    };
+    // Whoever held the lock until now may have left a record.
+    never_set_up(layout)?;
+    Ok(Some(UpdateLock { _lock: lock }))
+}
+
+fn never_set_up(layout: &Layout) -> Result<()> {
+    match Record::read(layout)? {
+        None => Ok(()),
+        Some(record) => {
+            let why = settled(record).err().unwrap_or_else(|| SET_UP.into());
+            Err(format!("{why}; nothing was changed"))
+        }
+    }
+}

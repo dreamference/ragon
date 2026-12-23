@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 from dreamference.night_shift.night_shift_host import NON_INTERACTIVE, NightShiftHost
 
 REPO: Final[Path] = Path(__file__).resolve().parent.parent
@@ -52,7 +54,7 @@ def test_the_cli_crate_pins_codex_workspace_dependency_versions() -> None:
     manifest = (CRATE / "Cargo.toml").read_text(encoding="utf-8")
     workspace = REPO / "codex" / "codex-rs" / "Cargo.toml"
     if not workspace.exists():
-        return
+        pytest.skip("the Codex sources are not checked out")
     declared = re.findall(r'^([\w-]+) = (?:"([^"]+)"|\{ version = "([^"]+)")', manifest, re.M)
     pinned = workspace.read_text(encoding="utf-8")
     for name, plain, in_table in declared:

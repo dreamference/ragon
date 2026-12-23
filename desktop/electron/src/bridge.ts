@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { parse } from "smol-toml";
+import { HEARTBEAT_CLIENT_ID_PREFIX } from "../../shared/policy";
 
 type JsonObject = Record<string, unknown>;
 
@@ -43,6 +44,30 @@ export function classify(line: string): [Incoming, unknown] {
   if (method !== undefined) return [{ kind: "notification", method }, value];
   if (hasId && ("result" in value || "error" in value)) return [{ kind: "response" }, value];
   return [{ kind: "notProtocol" }, value];
+}
+
+/** Keeps a scheduled heartbeat's automation update with the runner that owns the turn. */
+export class HeartbeatTurns {
+  private readonly turns = new Map<string, string>();
+
+  observe(method: string, params: unknown): void {
+    if (!isObject(params) || typeof params.threadId !== "string") return;
+    if ((method === "item/started" || method === "item/completed") && isObject(params.item)
+      && params.item.type === "userMessage" && typeof params.turnId === "string"
+      && typeof params.item.clientId === "string" && params.item.clientId.startsWith(HEARTBEAT_CLIENT_ID_PREFIX)) {
+      this.turns.set(params.threadId, params.turnId);
+    } else if (method === "turn/completed" && isObject(params.turn)
+      && params.turn.id === this.turns.get(params.threadId)) {
+      this.turns.delete(params.threadId);
+    }
+  }
+
+  withholds(message: unknown): boolean {
+    if (!isObject(message) || message.method !== "item/tool/call" || !isObject(message.params)) return false;
+    const { threadId, turnId, namespace, tool } = message.params;
+    return tool === "automation_update" && (namespace === undefined || namespace === null || namespace === "codex_app")
+      && typeof threadId === "string" && typeof turnId === "string" && this.turns.get(threadId) === turnId;
+  }
 }
 
 /** The threads with a turn running, from the server's own notifications, and the marker that tells Night Shift about them (§8.3). */

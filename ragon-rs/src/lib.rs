@@ -52,6 +52,7 @@ pub mod audit;
 pub mod auth;
 pub mod automations;
 pub mod chat;
+pub mod claude;
 pub mod code_index;
 pub mod compat;
 pub mod compat_agents;
@@ -125,6 +126,7 @@ pub mod summary_cap;
 #[cfg(unix)]
 pub mod sync;
 
+mod content_debug;
 pub mod turn_trace;
 mod turn_trace_hooks;
 pub mod uninstall;
@@ -184,15 +186,22 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay", "relay-forward", "admin-exec", "ide", "exec-server",
+    "content-debug", "ide-bridge", "relay", "relay-forward", "admin-exec", "ide", "exec-server",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
-    "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
+    "content-debug", "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
     "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay", "relay-forward", "advise", "admin-exec", "ide",
+    "claude",
 ];
+
+/// Whether WORD is a subcommand of the launcher's for this user: `claude` only once it is switched
+/// on (claude.rs), and a prompt until then.
+pub fn is_launcher_subcommand(word: &str) -> bool {
+    LAUNCHER_SUBCOMMANDS.contains(&word) && (word != "claude" || claude::on())
+}
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
 /// before Codex parses argv, so the code behind them stays compiled and untouched in the fork.
@@ -419,7 +428,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // as a child `ragon exec --json` and its events are written in the format asked for.
     if compat::mode_now() == compat::Mode::Claude
         && compat_print::is_print(&user_args, |word| {
-            command.find_subcommand(word).is_some() || LAUNCHER_SUBCOMMANDS.contains(&word)
+            command.find_subcommand(word).is_some() || is_launcher_subcommand(word)
         })
     {
         // Refused before any child or model server where the mode's rules cannot be enforced.
@@ -512,19 +521,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `uninstall` removes this release install of the client (uninstall.rs; WINDOWS_ARM §16.4).
-    if let Some(index) = subcommand
-        && user_args[index] == "uninstall"
-    {
-        std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
-    }
-    // `update --rollback` is not offered yet; every other `update` is Codex's (update_rollback.rs).
+    // `update --rollback` answers from the record; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"
-        && let Some(reason) = update_rollback::refusal(&user_args[index + 1..])
+        && let Some(code) = update_rollback::run(&user_args[index + 1..])
     {
-        eprintln!("{reason}");
-        std::process::exit(1);
+        std::process::exit(code);
     }
     // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
     if let Some(index) = subcommand
@@ -615,6 +617,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "threads"
     {
         std::process::exit(threads::run_cli(&user_args[index + 1..]));
+    }
+    // `content-debug` switches the private record of a turn's text and lists and deletes its records
+    // (content_debug.rs).
+    if let Some(index) = subcommand
+        && user_args[index] == "content-debug"
+    {
+        std::process::exit(content_debug::run_cli(&user_args[index + 1..]));
     }
     // `notice` is the hook that shows the start-up lines inside the TUI (notice.rs).
     if let Some(index) = subcommand
@@ -737,6 +746,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "ide"
     {
         std::process::exit(ide_install::run_cli(&user_args[index + 1..]).await);
+    }
+    // `claude` starts the user's own Claude Code against the node (claude.rs), once switched on;
+    // until then the word is a prompt.
+    if let Some(index) = subcommand
+        && user_args[index] == "claude"
+        && claude::on()
+    {
+        std::process::exit(claude::run_cli(&user_args[index + 1..]).await);
     }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
@@ -927,6 +944,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         notice::say(&line);
     }
 
+    // While the texts of the turns are being recorded, every session says so.
+    if let Some(line) = content_debug::startup_line() {
+        notice::say(&line);
+    }
     // The interactive TUI (no subcommand, or a prompt) says once what a night run finished.
     let interactive = subcommand.is_none_or(|index| command.find_subcommand(&user_args[index]).is_none());
     for line in compat::startup_lines(&compat_mode, interactive) {
@@ -997,6 +1018,17 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         if let Some(line) = slower {
             notice::say(&line);
         }
+    }
+    if subcommand.is_some_and(|index| user_args[index] == "app-server")
+        && let Ok(installed) = std::env::var("RAGON_DESKTOP_UPDATE_NOTICE_VERSION")
+    {
+        // Beside the start, not before it: a node without a version route is looked for on the network.
+        let host = host.clone();
+        tokio::spawn(async move {
+            if let Some(version) = update::newer_desktop_version(&host, &installed, node::advertised_version).await {
+                eprintln!("ragon-desktop-update: {version}");
+            }
+        });
     }
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).

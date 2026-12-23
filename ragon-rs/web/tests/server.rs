@@ -2894,7 +2894,13 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
         let answer = json!({ "id": id, "result": { "turn": { "id": format!("turn-{id}") } } });
         let end = |status: &str| json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": format!("turn-{id}"), "status": status } } });
         match id {
-            5 => { reply.send(answer).unwrap(); reply.send(end("completed")).unwrap(); }
+            5 => {
+                reply.send(answer).unwrap();
+                for delta in ["", "private-words", " more"] {
+                    reply.send(json!({ "method": "item/agentMessage/delta", "params": { "threadId": "thr-1", "turnId": "turn-5", "itemId": "i", "delta": delta } })).unwrap();
+                }
+                reply.send(end("completed")).unwrap();
+            }
             // The end may overtake the answer.
             6 => { reply.send(end("interrupted")).unwrap(); reply.send(answer).unwrap(); }
             7 => reply.send(json!({ "id": id, "error": { "code": -32600, "message": "private-words" } })).unwrap(),
@@ -2908,8 +2914,14 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
     // The page leaves while turn 8 runs.
     page.call(json!({ "type": "work/stop" })).await;
 
-    let spans = stored_spans(&dir, 8).await;
-    assert_eq!(spans.len(), 8, "{spans:?}");
+    let mut spans = stored_spans(&dir, 9).await;
+    assert_eq!(spans.len(), 9, "{spans:?}");
+    // Turn 5 alone answered with words: one event of its root span says how long the first took, from the send.
+    let first_word = spans.remove(spans.iter().position(|s| s.get("severity").is_some()).unwrap());
+    let submit = spans.iter().find(|s| s["operation"] == "web.submit" && s["trace_id"] == parents[0].trace_id()).unwrap();
+    assert_eq!((&first_word["operation"], &first_word["trace_id"], &first_word["span_id"]), (&submit["operation"], &submit["trace_id"], &submit["span_id"]));
+    assert_eq!((first_word["severity"].as_str(), first_word.get("outcome")), (Some("info"), None));
+    assert!((1_500_000_000..=submit["duration_ns"].as_u64().unwrap()).contains(&first_word["duration_ns"].as_u64().unwrap()), "{first_word}");
     let ends = [("ok", "ok", None), ("ok", "cancelled", None), ("error", "error", Some("invalid_request")), ("ok", "disconnected", None)];
     for (parent, (turn_end, submit_end, kind)) in parents.iter().zip(ends) {
         let of = |operation: &str| {
@@ -2940,14 +2952,14 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
     let (frame, reply) = next_frame(&mut app_server).await;
     assert!(!frame["trace"]["traceparent"].as_str().unwrap().contains(&parents[0].trace_id()));
     reply.send(json!({ "id": 5, "error": { "code": 1, "message": "no" } })).unwrap();
-    let spans = stored_spans(&dir, 10).await;
-    assert!(spans[8..].iter().all(|s| s["error_kind"] == "internal" && s["duration_ns"].as_u64().unwrap() < 60_000_000_000), "{spans:?}");
+    let spans = stored_spans(&dir, 11).await;
+    assert!(spans[9..].iter().all(|s| s["error_kind"] == "internal" && s["duration_ns"].as_u64().unwrap() < 60_000_000_000), "{spans:?}");
 
     // The app-server goes away with a turn unanswered.
     other.call(json!({ "type": "work/send", "message": turn_request(6, Value::Null) })).await;
     next_frame(&mut app_server).await.1.send(Value::Null).unwrap();
-    let spans = stored_spans(&dir, 12).await;
-    assert!(spans[10..].iter().all(|s| s["outcome"] == "disconnected"), "{spans:?}");
+    let spans = stored_spans(&dir, 13).await;
+    assert!(spans[11..].iter().all(|s| s["outcome"] == "disconnected"), "{spans:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

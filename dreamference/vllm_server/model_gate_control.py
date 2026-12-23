@@ -339,7 +339,7 @@ class ModelGateControl:
                 features = tomllib.load(stream).get("features")
         except (OSError, ValueError, RecursionError):
             return False
-        return isinstance(features, dict) and features.get("remote_control") is True
+        return isinstance(features, dict) and features.get("remote_sessions") is True
 
     async def answer_account(
         self,

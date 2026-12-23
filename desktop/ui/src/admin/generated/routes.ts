@@ -294,6 +294,8 @@ export const ADMIN_ROUTES = {
   "listBackups": {"method": "GET", "path": "/nodes/{nodeId}/backups", "binding": "resource", "sourceAction": "backup.status"},
   "removedAccounts": {"method": "GET", "path": "/nodes/{nodeId}/removed-accounts", "binding": "resource"},
   "fleetLimits": {"method": "GET", "path": "/nodes/{nodeId}/fleet-limits", "binding": "resource"},
+  "localTraces": {"method": "GET", "path": "/nodes/{nodeId}/traces", "binding": "resource"},
+  "localTrace": {"method": "GET", "path": "/nodes/{nodeId}/traces/{id}", "binding": "resource"},
   "regularKeys": {"method": "GET", "path": "/nodes/{nodeId}/regular-keys", "binding": "resource"},
   "forgeAdminLink": {"method": "GET", "path": "/nodes/{nodeId}/forge/admin-link", "binding": "resource"},
   "feedback": {"method": "GET", "path": "/nodes/{nodeId}/feedback", "binding": "resource"},

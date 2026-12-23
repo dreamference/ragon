@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Final
 
 ROOT = Path(__file__).resolve().parent.parent
 OTHER_PRODUCTS = re.compile(
@@ -35,13 +36,20 @@ BASELINE = {
     "website/i18n/en.json": 1,
 }
 LINK = "](http"
-# The owner's tagline (2026-12-08) names two products; it is the one allowed mention outside docs/compare/.
-TAGLINE_SECOND = "Fully compatible with Claude and OpenAI."
+# The owner's product sentence and headline name other products; they are the one allowed mention
+# outside docs/compare/. The older second sentence is still the website's, until the site job.
+TAGLINE: Final = (
+    "Match Anthropic and OpenAI on hardware you own",
+    "Fully compatible with Claude and Codex.",
+    "Fully compatible with Claude and OpenAI.",
+)
 
 
 def count_names(text: str) -> int:
-    """Count the other-product names in a text, not counting the tagline's second sentence."""
-    return len(OTHER_PRODUCTS.findall(text.replace(TAGLINE_SECOND, "")))
+    """Count the other-product names in a text, not counting the tagline."""
+    for phrase in TAGLINE:
+        text = text.replace(phrase, "")
+    return len(OTHER_PRODUCTS.findall(text))
 
 
 def public_files() -> list[Path]:

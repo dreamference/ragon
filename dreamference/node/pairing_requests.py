@@ -24,7 +24,7 @@ from dreamference.node.join_transport import (
 )
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID, PAIRING_REQUEST, NodePairing
-from dreamference.node.node_settings import NODE_PAIRING_V2, ROLE_PRIMARY, NodeSettings
+from dreamference.node.node_settings import NODE_PAIRING_V2, PAIRING_ID, ROLE_PRIMARY, NodeSettings
 from dreamference.node.pairing_proof import PairingProof
 
 if TYPE_CHECKING:
@@ -437,6 +437,7 @@ class PairingRequests:
             "user": user,
             "ssh_port": 22,
             PAIRING_REQUEST: row["id"],
+            PAIRING_ID: row["id"],
         }
         overlay = fields.get("overlay_name")
         if overlay is not None:

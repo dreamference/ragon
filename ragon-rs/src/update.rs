@@ -298,7 +298,7 @@ pub fn decide(current: Option<&str>, latest: &str) -> Decision {
         // The numbering was reset to 0.x when the project moved to its own release repository,
         // so a 1.x or later build against a 0.x release comes from the old numbering, not from
         // the future: the release is authoritative and installs (a rollback works the same way).
-        (Some((current, _)), Some((latest, _))) if latest.major == 0 && current.major >= 1 => {
+        (Some(current), Some(latest)) if latest.major == 0 && current.major >= 1 => {
             Decision::Install
         }
         (Some(current), Some(latest)) if current > latest => Decision::NewerThanRelease,
@@ -317,18 +317,74 @@ fn offered_as_update(release: &serde_json::Value) -> bool {
     !flagged("prerelease") && !flagged("draft")
 }
 
+/// A version in the order releases come in; compared field by field. See [`release_order`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ReleaseOrder {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    /// A patch release's own number: the `1` of `0.9.8.1`, 0 for `0.9.8`.
+    fourth: u64,
+    /// A candidate (`rc.1`) sorts before the release it is for, whose `pre` is empty.
+    pre: semver::Prerelease,
+    build: semver::BuildMetadata,
+}
+
 /// A version in the order releases come in: a semantic version, or a release's own patch release
-/// written with a fourth number (`0.9.8.1`, which semver does not read), as that release plus
-/// the fourth number. `None` for anything else.
-fn release_order(version: &str) -> Option<(semver::Version, u64)> {
+/// written with a fourth number (`0.9.8.1`, or its candidate `0.9.8.1-rc.1`, which semver does not
+/// read), as that release plus the fourth number. `None` for anything else.
+fn release_order(version: &str) -> Option<ReleaseOrder> {
+    let order = |v: semver::Version, fourth| ReleaseOrder {
+        major: v.major, minor: v.minor, patch: v.patch, fourth, pre: v.pre, build: v.build,
+    };
     if let Ok(version) = semver::Version::parse(version) {
-        return Some((version, 0));
+        return Some(order(version, 0));
     }
-    let (release, fourth) = version.rsplit_once('.')?;
-    let release = semver::Version::parse(release)
-        .ok()
-        .filter(|v| v.pre.is_empty() && v.build.is_empty())?;
-    Some((release, fourth.parse().ok()?))
+    let numbers = version.split(['-', '+']).next()?;
+    let (release, fourth) = numbers.rsplit_once('.')?;
+    let rest = &version[numbers.len()..];
+    let release = semver::Version::parse(&format!("{release}{rest}")).ok()?;
+    Some(order(release, fourth.parse().ok()?))
+}
+
+/// The stable release running on the desktop's selected node, when it is newer than the app. The
+/// gate says it on its version route; a node without one (the native engine on macOS and Windows)
+/// is asked for through `advertised` ([`crate::node::advertised_version`]), which may block.
+pub async fn newer_desktop_version(
+    host: &str,
+    installed: &str,
+    advertised: impl FnOnce(&str) -> Option<String> + Send + 'static,
+) -> Option<String> {
+    let installed = release_order(installed)?;
+    let version = match gate_version(host).await {
+        Some(version) => version,
+        None => {
+            let host = host.to_owned();
+            tokio::task::spawn_blocking(move || advertised(&host)).await.ok()??
+        }
+    };
+    let latest = release_order(&version)?;
+    (latest.pre.is_empty() && latest > installed).then_some(version)
+}
+
+/// What the gate's `/ragon/v1/version` says; `None` from a node without that route.
+async fn gate_version(host: &str) -> Option<String> {
+    let client = crate::proxy::direct_client_builder(std::time::Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let response = client
+        .get(format!("{}/ragon/v1/version", host.trim_end_matches('/')))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    if response.content_length()? > 256 {
+        return None;
+    }
+    let body: serde_json::Value = response.json().await.ok()?;
+    body["version"].as_str().map(str::to_owned)
 }
 
 /// The Rust target triple the release assets are named after: this machine's architecture on
@@ -678,6 +734,12 @@ pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The app that the record beside `install_dir` names, whether or not it is still there.
+pub(crate) fn recorded_app(install_dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(install_dir.parent()?.join(APP_RECORD)).ok()?;
+    Some(parse_app_record(&text)?.path)
+}
+
 /// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
 /// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
 /// brought back.
@@ -751,16 +813,25 @@ struct ReleaseSource {
     offer_prerelease: bool,
     /// The release this process counts as running; production passes its own build's.
     running: Option<&'static str>,
+    /// Where this installation would keep the record of update rollback (update_rollback.rs).
+    record: Option<ragon_update_rollback::Layout>,
 }
 
 impl ReleaseSource {
-    fn github() -> Self {
-        Self { api: api_base(), install_dir: None, extra_keys: Vec::new(), offer_prerelease: false, running: RAGON_VERSION }
+    fn github() -> anyhow::Result<Self> {
+        Ok(Self {
+            api: api_base(),
+            install_dir: None,
+            extra_keys: Vec::new(),
+            offer_prerelease: false,
+            running: RAGON_VERSION,
+            record: crate::update_rollback::layout()?,
+        })
     }
 }
 
 async fn update_release() -> anyhow::Result<()> {
-    update_release_from(ReleaseSource::github()).await
+    update_release_from(ReleaseSource::github()?).await
 }
 
 async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
@@ -770,6 +841,12 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
             std::env::consts::ARCH,
             std::env::consts::OS
         );
+    };
+    // An unfinished update or rollback stops this one before anything is downloaded, and the shared
+    // lock keeps the next one out until this one is over.
+    let _update_lock = match &source.record {
+        Some(layout) => ragon_update_rollback::before_update(layout).map_err(anyhow::Error::msg)?,
+        None => None,
     };
     let installed_node = || {
         source.install_dir.is_none().then(crate::node_update::installed).flatten()
@@ -1132,7 +1209,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
 }
 
 /// The release asset with the plugin mirror the primary serves (V18, S26).
-const PLUGIN_MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
+pub(crate) const PLUGIN_MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
 
 /// Whether the plugin mirror is absent beside the install folder (where the installers put it).
 pub fn plugin_mirror_missing_beside(install_dir: &Path) -> bool {
@@ -2598,6 +2675,51 @@ mod tests {
         assert!(!dir.join("ragon.exe.old").exists());
         assert!(dir.join("ragon.exe").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_patch_releases_candidate_sorts_before_it_and_after_the_one_before() {
+        assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.9.2"), Decision::Install);
+        assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.9.2-rc.2"), Decision::Install);
+        assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.10"), Decision::Install);
+        assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.9.1"), Decision::NewerThanRelease);
+        assert_eq!(decide(Some("0.9.9.2"), "0.9.9.2-rc.1"), Decision::NewerThanRelease);
+        assert!(release_order("0.9.9.2-rc.1").is_some() && release_order("0.9.9.x-rc.1").is_none());
+    }
+
+    /// A server that answers every request with `status` and `body`; its URL.
+    async fn answering(status: &'static str, body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.read(&mut [0; 2048]).await;
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        url
+    }
+
+    #[test]
+    async fn the_desktop_notice_reads_a_native_nodes_advertised_release() {
+        // The native engine on the model port has no version route: it answers 404.
+        let native = answering("404 Not Found", "{}").await;
+        let says = |version: &'static str| move |_: &str| Some(version.to_string());
+        assert_eq!(newer_desktop_version(&native, "0.9.11", says("0.9.12")).await.as_deref(), Some("0.9.12"));
+        assert_eq!(newer_desktop_version(&native, "0.9.12", says("0.9.12")).await, None);
+        assert_eq!(newer_desktop_version(&native, "0.9.11", says("0.9.12-rc.1")).await, None);
+        assert_eq!(newer_desktop_version(&native, "0.9.11", |_: &str| None).await, None);
+        // A candidate of a patch release is told about that release.
+        assert_eq!(newer_desktop_version(&native, "0.9.9.2-rc.1", says("0.9.9.2")).await.as_deref(), Some("0.9.9.2"));
+        // A gate that says its version is not asked for again on the network.
+        let gate = answering("200 OK", r#"{"version":"0.9.12"}"#).await;
+        let unasked = |_: &str| -> Option<String> { panic!("the network was browsed") };
+        assert_eq!(newer_desktop_version(&gate, "0.9.11", unasked).await.as_deref(), Some("0.9.12"));
     }
 
     #[test]

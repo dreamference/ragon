@@ -29,6 +29,11 @@ from dreamference.remote.remote_public_web_first_notice import (
     RISK_PARAGRAPH,
     PublicWebFirstNotice,
 )
+from dreamference.remote.remote_public_web_launchd import (
+    SLEEP_NOTE,
+    TUNNEL_LABEL,
+    PublicWebLaunchd,
+)
 from dreamference.remote.remote_public_web_service import PublicWebService
 from dreamference.remote.remote_public_web_store import PublicWebStore
 from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
@@ -184,10 +189,24 @@ def test_enable_is_refused_on_a_secondary(page: Page, capsys) -> None:
     assert "only the primary node" in capsys.readouterr().out
 
 
-def test_enable_is_refused_off_linux(page: Page, capsys) -> None:
-    page.monkeypatch.setattr("sys.platform", "darwin")
+def test_enable_is_refused_off_linux_and_macos(page: Page, capsys) -> None:
+    page.monkeypatch.setattr("sys.platform", "win32")
     assert page.enable() == 1 and page.untouched()
-    assert "runs Linux" in capsys.readouterr().out
+    assert "runs Linux or macOS" in capsys.readouterr().out
+
+
+def test_a_mac_opens_the_page_with_agents_and_says_what_sleep_does(page: Page, capsys) -> None:
+    page.monkeypatch.setattr("sys.platform", "darwin")
+    taken: list[str] = []
+    page.monkeypatch.setattr(
+        PublicWebLaunchd,
+        "install",
+        classmethod(lambda cls, label, job: taken.append(label) or bool(cls.path(label))),
+    )
+    page.monkeypatch.setattr(PublicWebTunnel, "enabled", classmethod(lambda cls: bool(taken)))
+    assert page.enable() == 0
+    assert TUNNEL_LABEL in taken
+    assert SLEEP_NOTE in capsys.readouterr().out
 
 
 def test_enable_wants_the_route_and_its_name(page: Page, capsys) -> None:

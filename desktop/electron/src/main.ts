@@ -50,6 +50,7 @@ import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
 import { isControllerAction, RemoteSessions } from "./remote-sessions";
+import { followRemoteSwitch } from "./remote-switch";
 import { AppServer } from "./server";
 import { programOnPath } from "./platform";
 import { SshProject, sshProjectsEnabled, sshProjectTarget } from "./ssh-project";
@@ -85,6 +86,7 @@ import { DEFAULT_SHORTCUT, RecentQuestions, accelerator, openQuick, placeQuick, 
 import type { SiteChoice } from "./preview-rules";
 import { openWork } from "./work";
 import { themeChoice, windowColours, type Theme } from "./theme";
+import { releaseVersion } from "./version";
 
 export interface MainOptions {
   /** What `ragon app` asked for: Work with a folder or thread, or `null` for Ask. */
@@ -143,7 +145,7 @@ export async function main(options: MainOptions): Promise<void> {
   const show = options.audit === null && !process.env.RAGON_HIDDEN;
 
   const prefs = new Prefs(app.getPath("userData"));
-  const remoteAwake = new RemoteAwake(options.audit === null && remoteSessionsEnabled(codexHome()), watchExternalPower);
+  const remoteAwake = new RemoteAwake(() => options.audit === null && remoteSessionsEnabled(codexHome()), watchExternalPower);
   remoteAwake.setPreference(prefs.read().keepRemoteAwake === true);
   const sshConnections = new SshConnections(app.getPath("home"), prefs);
   // The theme (theme.ts): the preference is nativeTheme's source before any window opens, so the
@@ -225,7 +227,7 @@ export async function main(options: MainOptions): Promise<void> {
         keepAwake(busy && prefs.read().preventSleep !== false);
       },
     },
-    { bundledOnly: options.audit !== null && app.isPackaged },
+    { bundledOnly: options.audit !== null && app.isPackaged, appVersion: releaseVersion(app.getVersion(), resourcesPath()) },
   );
   // The app as a sync host (sync-host.ts, specs/DREAMFERENCE_RAGON_SYNC.md §18): while this device is
   // paired and its agent has found the hub, another device follows the turns of this app-server and
@@ -641,6 +643,9 @@ export async function main(options: MainOptions): Promise<void> {
     },
     options.audit === null,
   );
+  followRemoteSwitch({
+    enabled: () => remoteSessionsEnabled(codexHome()), awake: remoteAwake, sessions: remoteSessions, sshProjects, closeSshProject, server,
+  });
   /** Preview tabs (preview.ts): their rules read Settings › Browser and the thread's air-gap level. */
   const previews = new Previews(
     (target, event) => send(target, { channel: "preview://event", payload: event }),
@@ -1025,7 +1030,7 @@ export function createMessageHandler({
       case "cloud/environments":
         return listCloudEnvironments(codexHome(), app.getPath("home"));
       case "cloud/tasks":
-        return listCloudTasks(codexHome(), app.getPath("home"));
+        return listCloudTasks(codexHome(), app.getPath("home"), message.cursor);
       case "cloud/create":
         return createCloudTask(codexHome(), app.getPath("home"), {
           environmentId: message.environmentId,

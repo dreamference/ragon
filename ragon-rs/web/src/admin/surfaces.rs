@@ -420,7 +420,17 @@ async fn refresh_browser(server: &Arc<Server>, headers: &HeaderMap, refresh: &st
     let parsed = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
     let (status, told) = server.login.browser_answered(renewal, status.as_u16(), parsed).await;
     match accounts_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), wait, told) {
-        Ok((_, set)) => no_store(answer(StatusCode::OK, credential_set(&set))),
+        Ok((_, set)) => {
+            let mut response = no_store(answer(StatusCode::OK, credential_set(&set)));
+            // A page renews only what it stored. So this device sign-in is the one the browser kept, and
+            // the older ones, which open nothing any more, go now.
+            let renewed = set.get("access_token").and_then(Value::as_str).and_then(crate::app_session::session_of);
+            let held: Vec<u64> = server::browser_cookies(headers).into_iter().map(|(session, _)| session).collect();
+            if let Some(renewed) = renewed.filter(|renewed| held.contains(renewed)) {
+                server::delete_browser_cookies(&mut response, held.into_iter().filter(|session| *session < renewed));
+            }
+            response
+        }
         Err(refused) => refused,
     }
 }
@@ -545,15 +555,20 @@ pub(super) async fn pre_admit(
             {
                 Ok((_, mut upstream)) => {
                     let cookie = upstream.as_object_mut().and_then(|set| set.remove("browser_cookie"));
+                    let session = upstream.get("access_token").and_then(Value::as_str).and_then(crate::app_session::session_of);
                     let mut response = no_store(answer(StatusCode::OK, credential_set(&upstream)));
-                    if let Some(cookie) = cookie.as_ref().and_then(Value::as_str)
-                        && cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-                    {
+                    if let Some(cookie) = cookie.as_ref().and_then(Value::as_str).filter(|cookie| server::browser_cookie_shaped(cookie)) {
+                        // Without its number the cookie could not be told from another sign-in's.
+                        let Some(session) = session.filter(|session| *session > 0) else {
+                            return accounts_unavailable("The accounts service named no session.");
+                        };
                         let secure = server.secure_cookie(&head.headers, &head.extensions);
-                        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::BROWSER_DEVICE_COOKIE, server::DEVICE_COOKIE_MAX_AGE);
+                        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::browser_cookie_name(session), server::DEVICE_COOKIE_MAX_AGE);
                         if let Ok(value) = HeaderValue::from_str(&value) {
                             response.headers_mut().insert(header::SET_COOKIE, value);
                         }
+                        // The cookies there now stay: which sign-in the page stores is not settled yet
+                        // (`refresh_browser`).
                     }
                     response
                 }
@@ -605,25 +620,23 @@ pub(super) async fn pre_admit(
                 }
             };
             let mark = server.login.mark();
-            let identity = match server.verify_served(token).await {
-                Some(identity) => identity,
-                None => match server.login.verify(token).await {
-                    Some(identity) if server.claim_account(&head.headers, &identity) => identity,
-                    Some(_) => {
-                        return err(
-                            StatusCode::FORBIDDEN,
-                            "wrong_account",
-                            server::WRONG_ACCOUNT.trim_end(),
-                        );
-                    }
-                    None => {
-                        return err(
-                            StatusCode::UNAUTHORIZED,
-                            "invalid_token",
-                            "Invalid access token.",
-                        );
-                    }
-                },
+            let identity = match server.handing_over(&head.headers, token).await {
+                Ok(identity) => identity,
+                Err(server::HandOverRefusal::WrongAccount) => {
+                    return err(
+                        StatusCode::FORBIDDEN,
+                        "wrong_account",
+                        server::WRONG_ACCOUNT.trim_end(),
+                    );
+                }
+                Err(server::HandOverRefusal::InvalidToken) => {
+                    return err(
+                        StatusCode::UNAUTHORIZED,
+                        "invalid_token",
+                        "Invalid access token.",
+                    );
+                }
+                Err(server::HandOverRefusal::Unavailable(reason)) => return accounts_unavailable(&reason),
             };
             let Some((told, cookie)) = server.attach_login(mark, &head.headers, &head.extensions, token, refresh, identity.clone()) else {
                 return err(StatusCode::CONFLICT, "session_changed", server::SESSION_CHANGED);
@@ -643,6 +656,9 @@ pub(super) async fn pre_admit(
             response
         }
         "signOut" => {
+            if let Some(response) = server::end_overtaken(server, &head.headers).await {
+                return response;
+            }
             // Whatever the accounts service answers, this session's Ask conversation ends here.
             end_ask_conversations(server, &head.headers, false).await;
             if head.uri.query().is_some() {
@@ -652,25 +668,22 @@ pub(super) async fn pre_admit(
                     "Unexpected query string.",
                 );
             }
-            if let Some(response) = server::browser_logout(server, &head.headers).await {
-                return response;
-            }
-            let known = match web_login::bearer(header_str(&head.headers, header::AUTHORIZATION)) {
-                Some(token) => server.verify_served(token).await.is_some(),
-                None => false,
-            };
-            if !known {
-                return err(
+            let (signed_out, ended) = server::sign_out(server, &head.headers).await;
+            let newer = server::newer_browsers(&head.headers);
+            let mut response = match signed_out {
+                Ok(true) => no_store(answer(StatusCode::OK, json!({ "state": "signed_out", "ok": true, "newer": newer }))),
+                Ok(false) => no_store(answer(
                     StatusCode::UNAUTHORIZED,
-                    "invalid_token",
-                    "Invalid access token.",
-                );
-            }
-            server.login.clear_session();
-            no_store(answer(
-                StatusCode::OK,
-                json!({ "state": "signed_out", "ok": true }),
-            ))
+                    json!({
+                        "error": { "code": "invalid_token", "message": "Invalid access token." },
+                        "error_description": "Invalid access token.",
+                        "newer": newer,
+                    }),
+                )),
+                Err(reason) => accounts_unavailable(&reason),
+            };
+            server::delete_browser_cookies(&mut response, ended);
+            response
         }
         "approveDevice" => {
             let Some(token) = web_login::bearer(header_str(&head.headers, header::AUTHORIZATION))

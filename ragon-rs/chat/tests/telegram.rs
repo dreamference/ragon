@@ -373,10 +373,10 @@ async fn rate_limits_are_waited_out() {
 
 #[tokio::test]
 async fn the_token_never_appears_in_an_error() {
-    // Nothing listens on this port.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
     let api = TelegramApi::new(&format!("http://127.0.0.1:{port}"), TOKEN);
     let err = api.call("getMe", json!({})).await.unwrap_err();
     assert!(!err.description.contains("SECRET"), "{}", err.description);

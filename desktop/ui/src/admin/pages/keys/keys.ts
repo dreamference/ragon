@@ -55,7 +55,17 @@ export interface CertificateEntry {
   servesWebListener: boolean;
 }
 
+/** What a key used on one UTC day, as the node's gate counted it. */
+export interface KeyUsageDay {
+  day: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
 export interface KeysRegularEntry {
+  /** Absent on a node that does not count it. */
+  usage?: KeyUsageDay[];
   selector: string | null;
   accountId: string;
   username: string;
@@ -402,6 +412,7 @@ function parseRegularKeys(raw: Record<string, unknown>): {
         revokedAt: null,
         status: "active",
         revocable: true,
+        ...parseKeyUsage(item.usage),
       });
     } else {
       const accountId = typeof item.accountId === "string" && HEX_32_RE.test(item.accountId) ? item.accountId : null;
@@ -426,6 +437,28 @@ function parseRegularKeys(raw: Record<string, unknown>): {
     }
   }
   return { regularKeys, regularKeysUnavailable: false };
+}
+
+/** A key's counted days, oldest first; nothing when the node sent none that can be read. */
+function parseKeyUsage(raw: unknown): { usage?: KeyUsageDay[] } {
+  const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+  const usage = (Array.isArray(raw) ? raw : []).flatMap((row): KeyUsageDay[] => {
+    if (!isRecord(row) || typeof row.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.day)) return [];
+    const { day, requests, inputTokens, outputTokens } = row;
+    return count(requests) && count(inputTokens) && count(outputTokens) ? [{ day, requests, inputTokens, outputTokens }] : [];
+  });
+  return usage.length > 0 ? { usage } : {};
+}
+
+/** What a key used over all its counted days. */
+export function keyUsageTotal(usage: readonly KeyUsageDay[]): Omit<KeyUsageDay, "day"> {
+  const total = { requests: 0, inputTokens: 0, outputTokens: 0 };
+  for (const day of usage) {
+    total.requests += day.requests;
+    total.inputTokens += day.inputTokens;
+    total.outputTokens += day.outputTokens;
+  }
+  return total;
 }
 
 function parseAdminKeys(raw: Record<string, unknown>): {

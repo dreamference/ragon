@@ -1276,6 +1276,7 @@ class MovePrimary:
             raise ValueError("jwtKey")
         cls.write(cls.paths()["primaryKey"], NodeAdminRuntime.pin_bytes(primary, pem), PUBLIC_MODE)
         NodeSettings.set_pinned_primary(primary)
+        NodeSettings.set_pairing("")  # it was the old primary's, and the new one has no record
         return {"ok": True}
 
     @classmethod

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import ACCOUNT_HTML from "../../../../ragon-rs/web/static/account.html?raw";
 import ACCOUNT_JS from "../../../../ragon-rs/web/static/account.js?raw";
+import DEVICE_SESSION_JS from "../../../../ragon-rs/web/static/device-session.js?raw";
 
 interface FakeNode {
   tagName: string;
@@ -168,10 +169,12 @@ function bootAccountPage(
 
   const windowObj = {
     confirm: () => true,
+    // The browser's lock with one tab open: every request gets its turn at once.
+    navigator: { locks: { request: async (_name: string, turn: () => unknown) => turn() } },
     location: { reload: () => {} },
   };
 
-  const run = new Function("document", "localStorage", "fetch", "window", "location", "Error", ACCOUNT_JS);
+  const run = new Function("document", "localStorage", "fetch", "window", "location", "Error", DEVICE_SESSION_JS + "\n" + ACCOUNT_JS);
   run(document, localStorage, fetchFn, windowObj, windowObj.location, TrackedError);
 
   return { byId, calls, constructedErrors, storage };

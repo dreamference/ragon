@@ -22,6 +22,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls, ClusterTlsError
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
 READ_OPERATION: Final[str] = "certificate-read"
 INSTALL_OPERATION: Final[str] = "certificate-install"
@@ -71,7 +72,10 @@ class NodeCertificateReceiver:
 
     @classmethod
     def read(cls) -> dict[str, str]:
-        """Returns the request, and the certificate and trust in use (empty when there is none)."""
+        """Returns the request, the certificate and trust in use, and the id of the pairing.
+
+        What there is none of is empty.
+        """
         folder = ClusterTls.directory()
         certificate = trust = ""
         try:
@@ -80,7 +84,12 @@ class NodeCertificateReceiver:
             trust = (folder / TRUST_FILE).read_text(encoding="ascii")
         except (OSError, ValueError):
             pass
-        return {"request": cls.request(), "certificate": certificate, "trust": trust}
+        return {
+            "request": cls.request(),
+            "certificate": certificate,
+            "trust": trust,
+            PAIRING_ID: NodeSettings.pairing(),
+        }
 
     @staticmethod
     def digest(certificate: str, trust: str) -> str:
@@ -214,14 +223,31 @@ class NodeCertificateReceiver:
         sys.stdout.write("installed\n")
         return 0
 
-    @staticmethod
-    def _authorised(sent: object) -> tuple[str, str]:
-        from dreamference.node.node_admin_hop import ENVELOPE_ISSUER, NodeAdminHop
-        from dreamference.node.node_admin_runtime import NodeAdminRuntime
-
+    @classmethod
+    def _authorised(cls, sent: object) -> tuple[str, str]:
         fields = sent if isinstance(sent, dict) else {}
         token, certificate, trust = (fields.get(name) for name in ("token", "certificate", "trust"))
         if not (isinstance(token, str) and isinstance(certificate, str) and isinstance(trust, str)):
+            raise ClusterTlsError("malformed request")
+        cls.check_signed(token, PURPOSE, cls.digest(certificate, trust))
+        return certificate, trust
+
+    @staticmethod
+    def check_signed(token: object, purpose: str, digest: str) -> None:
+        """Checks that the primary this node follows signed a request, for this node and just now.
+
+        Args:
+            token: What came with the request.
+            purpose: What the request is for.
+            digest: The digest of what else came with it.
+
+        Raises:
+            ClusterTlsError: Naming why it is refused.
+        """
+        from dreamference.node.node_admin_hop import ENVELOPE_ISSUER, NodeAdminHop
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        if not isinstance(token, str):
             raise ClusterTlsError("malformed request")
         try:
             primary, pem = NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())
@@ -234,12 +260,11 @@ class NodeCertificateReceiver:
         expires = claims.get("exp")
         if (
             claims.get("iss") != ENVELOPE_ISSUER
-            or claims.get("purpose") != PURPOSE
+            or claims.get("purpose") != purpose
             or claims.get("node") != NodeIdentity.read()
             or (primary and claims.get("primary") != primary)
-            or claims.get("digest") != NodeCertificateReceiver.digest(certificate, trust)
+            or claims.get("digest") != digest
         ):
             raise ClusterTlsError("the request is not signed by this node's primary")
         if not isinstance(expires, int) or expires <= time.time():
             raise ClusterTlsError("the request has expired; check both clocks")
-        return certificate, trust

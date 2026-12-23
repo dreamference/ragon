@@ -354,3 +354,103 @@ def test_a_waiting_request_can_be_measured_again() -> None:
     assert [sent.node_id for sent in door.policy.measured(second, 5).sent] == ["b"]
     assert door.policy.waiting() == ()
     assert door.policy.measured(first, 99) == PlacementStep(), "it runs"
+
+
+def test_no_event_sends_to_the_primary_while_it_is_held() -> None:
+    held = {"why": ""}
+    events = {
+        "arrive": lambda policy, _: policy.arrive("w", None, 1)[1],
+        "end": lambda policy, runs: policy.end(runs),
+        "retry": lambda policy, runs: policy.retry(runs),
+        "ready": lambda policy, _: policy.node_ready("p", seats=9, max_length=1000),
+        "out": lambda policy, _: policy.node_out("a"),
+        "removed": lambda policy, _: policy.node_removed("a"),
+        "dropped": lambda policy, _: policy.history_dropped("a", "u", "s"),
+        "reported": lambda policy, _: policy.histories_dropped("a", None, 0)[0],
+        "cap": lambda policy, _: policy.set_user_sessions(50),
+        "tick": lambda policy, _: policy.tick(),
+    }
+    for name, event in events.items():
+        held["why"] = ""
+        policy = Placement("p", user_sessions=9, clock=lambda: 0.0, held=lambda: held["why"])
+        policy.node_ready("a", seats=1, max_length=1000)
+        runs, _ = policy.arrive("u", "s", 1)
+        waits, step = policy.arrive("u", "s", 1)
+        assert step == PlacementStep(), "it waits for its home"
+        policy.node_ready("p", seats=9, max_length=1000)
+        held["why"] = "a job runs"
+        step = event(policy, runs)
+        assert "p" not in [s.node_id for s in step.sent], name
+        assert policy.room("p") is None, name
+        held["why"] = ""
+        policy.end(runs)
+        policy.node_out("a")
+        policy.node_ready("p", seats=9, max_length=1000)
+        assert waits not in policy.waiting(), name
+
+
+def test_of_two_free_nodes_the_faster_one_gets_the_request() -> None:
+    door = Door(a=4, b=4)
+    door.policy.set_speed("a", 20.0)
+    door.policy.set_speed("b", 50.0)
+    # (L + 1) / v: b at 1/50 and 2/50, then a at 1/20 before b at 3/50.
+    assert [door.send()[1] for _ in range(4)] == ["b", "b", "a", "b"]
+
+
+def test_a_request_that_waits_for_its_home_weighs_on_a_fast_node_too() -> None:
+    door = Door(a=3, b=3)
+    door.policy.set_speed("a", 20.0)
+    door.policy.set_speed("b", 70.0)
+    for _ in range(2):
+        assert door.send(session="s", klass=BACKGROUND)[1] == "b"
+    door.ask(session="s", klass=BACKGROUND)  # the last seat of b is kept free of such work
+    assert door.send()[1] == "a"  # 1/20 before 4/70; without the waiting one b had 3/70
+
+
+@pytest.mark.parametrize("speed", [None, 0.1, 33.3])
+def test_equal_speeds_are_placed_as_without_a_reading(speed: float | None) -> None:
+    """Ties too: most free seats, then the one longest without work, then the id."""
+    door = Door(a=2, b=3, c=3)
+    for node_id in "abc":
+        door.policy.set_speed(node_id, speed)
+    assert [door.send()[1] for _ in range(8)] == ["b", "c", "a", "b", "c", "a", "b", "c"]
+
+
+def test_a_node_without_a_reading_counts_as_the_slowest_one() -> None:
+    door = Door(a=4, b=4, c=4)
+    door.policy.set_speed("b", 50.0)
+    door.policy.set_speed("c", 20.0)
+    assert [door.send()[1] for _ in range(4)] == ["b", "b", "a", "c"]
+    door.policy.set_speed("b", None)  # its reading is gone: now all count as c does
+    assert door.send()[1] == "a"
+
+
+def test_speed_does_not_outrank_a_home_a_full_node_or_the_primary_last() -> None:
+    door = Door(p=9, a=2, b=1)
+    door.policy.set_speed("p", 900.0)
+    door.policy.set_speed("a", 20.0)
+    assert door.send(session="s")[1:] == ("a", LEAST_LOADED)
+    door.policy.set_speed("b", 50.0)
+    assert door.send(session="s")[1:] == ("a", HOME)
+    assert door.send()[1:] == ("b", LEAST_LOADED)
+    assert door.send()[1:] == ("p", PRIMARY)
+
+
+def test_a_removed_node_loses_its_reading_and_a_drained_one_keeps_it() -> None:
+    door = Door(a=4, b=4)
+    door.policy.set_speed("a", 20.0)
+    door.policy.set_speed("b", 50.0)
+    door.policy.node_out("b")
+    door.ready("b", 4)
+    request_id, node_id, _ = door.send()
+    assert node_id == "b"
+    door.policy.end(request_id)
+    door.policy.node_removed("b")
+    door.ready("b", 4)
+    assert door.send()[1] == "a"  # equal in all but the id
+
+
+@pytest.mark.parametrize("speed", [0, -1.0, float("nan"), float("inf")])
+def test_a_speed_that_is_no_positive_number_is_refused(speed: float) -> None:
+    with pytest.raises(ValueError, match="speed"):
+        Door().policy.set_speed("a", speed)

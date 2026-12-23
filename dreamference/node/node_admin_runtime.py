@@ -4,6 +4,7 @@ import base64
 import contextlib
 import json
 import os
+import sys
 import tempfile
 import uuid
 from collections.abc import Callable, Iterator
@@ -19,7 +20,7 @@ from dreamference.accounts.accounts_jwt import KEY_BITS, AccountsJwt
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.file_lock import FileLock
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_pairing import NODE_ID, NodePairing
+from dreamference.node.node_pairing import NODE_ID, PAIRING_PREFIX, NodePairing
 from dreamference.node.node_settings import NodeSettings
 
 # An OpenSSH public-key comment. Older receivers ignore it and still pair normally.
@@ -115,6 +116,8 @@ class NodeAdminRuntime:
             if cleared:
                 NodeCertificateReceiver.remove()  # the old primary's port closes with its trust
                 path.unlink()
+            if cleared or not same:
+                NodeSettings.set_pairing("")
             if primary:
                 NodeSettings.set_pinned_primary(primary)
             else:
@@ -122,8 +125,13 @@ class NodeAdminRuntime:
             return cleared
 
     @classmethod
-    def follow_authorized_primary(cls, primary: str) -> bool:
-        """Follows the approved, locally pinned primary without replacing another role."""
+    def follow_authorized_primary(cls, primary: str, pairing: str) -> bool:
+        """Follows the approved, locally pinned primary without replacing another role.
+
+        Args:
+            primary: The primary's id.
+            pairing: The approved request's id, which the primary has in its record too.
+        """
         with cls.pin_lock() as path:
             if not (NodeSettings.primary_unchosen() or NodeSettings.pinned_primary() == primary):
                 return False
@@ -131,6 +139,7 @@ class NodeAdminRuntime:
                 return False
             if NodeSettings.pinned_primary() != primary:
                 NodeSettings.set_pinned_primary(primary)
+            NodeSettings.set_pairing(pairing)
         return True
 
     @classmethod
@@ -150,7 +159,10 @@ class NodeAdminRuntime:
                     return conflict
                 if not persist_pin:
                     return invalid if path.exists() and cls.read_pin(path)[1] != pem else None
-                return None if cls.keep_pin(path, primary, pem) else invalid
+                if not cls.keep_pin(path, primary, pem):
+                    return invalid
+                NodeSettings.set_pairing(uuid.uuid4().hex)
+                return None
         except (OSError, ValueError):
             return invalid
 
@@ -216,7 +228,10 @@ class NodeAdminRuntime:
             if not cls._is_ca(ca):
                 return False
             with cls.pin_lock() as pin:
-                return cls._follow_push_trust(primary, pem, ca, pin, check_only=check_only)
+                followed = cls._follow_push_trust(primary, pem, ca, pin, check_only=check_only)
+                if followed and not check_only:
+                    sys.stdout.write(f"{PAIRING_PREFIX}{NodeSettings.pairing()}\n")
+                return followed
         except (OSError, ValueError):
             return False
 
@@ -252,6 +267,7 @@ class NodeAdminRuntime:
                 ca_path.parent.mkdir(parents=True, exist_ok=True)
                 ModelGateTls.write_private(ca_path, ca)
             NodeSettings.set_pinned_primary(primary)
+            NodeSettings.set_pairing(uuid.uuid4().hex)
             AccountsMigrate.follow_role()
         except BaseException:
             for path, contents in before.items():

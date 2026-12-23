@@ -1,0 +1,1666 @@
+# How the Claude conformance suite puts each row of fixtures/gate_ca0/cases.tsv to the node, and
+# what it must see (RAGON_CLAUDE_API §10, row CA10). `conformance.py` reads it.
+#
+# The first rule whose scope, kind, case and target match a row in full is that row's; a row whose
+# target changes gets another rule or none. `expect` lists the accepted verdicts:
+#   served    answered, and the engine was asked for something else than without it
+#   mapped, ignored   named so in `ragon-compat`
+#   silent    neither used nor named: never right
+#   answered  the request is answered all the same (headers, versions)
+#   checked   a wrong key in this header is an authentication_error
+#   refused   an invalid_request_error with the words of `says`
+#   not_found a not_found_error that names the route
+#   present, null, no, absent   an answer's field, event, error or header
+# `target` is `works|partly` where the token count rows say less than the message rows.
+#
+# A gap has `today`, what the node does until it is closed, and `why`: the tracker issue that closes
+# it, `table` where the row itself looks wrong, or `no issue`. Both verdicts pass, so closing a gap
+# breaks nothing. The two web result rules have it for what the branch of 912 does today.
+#
+# `name` is what `ragon-compat` must call it, or one of several with `|` between.
+#
+# Types are matched without their `Beta`. `$type` is the wire value of the type named in the case.
+
+[types]
+AdvisorTool20260301 = "advisor_20260301"
+AllThinkingTurns = "all"
+Base64ImageSource = "base64"
+Base64PDFSource = "base64"
+BrowserToolset20260801 = "browser_toolset_20260801"
+CodeExecutionTool20250522 = "code_execution_20250522"
+CodeExecutionTool20250825 = "code_execution_20250825"
+CodeExecutionTool20260120 = "code_execution_20260120"
+CodeExecutionTool20260521 = "code_execution_20260521"
+ComputerToolset20260801 = "computer_toolset_20260801"
+ContentBlockSource = "content"
+MemoryTool20250818 = "memory_20250818"
+PlainTextSource = "text"
+Tool = "custom"
+ToolBash20241022 = "bash_20241022"
+ToolBash20250124 = "bash_20250124"
+ToolComputerUse20241022 = "computer_20241022"
+ToolComputerUse20250124 = "computer_20250124"
+ToolComputerUse20251124 = "computer_20251124"
+ToolSearchToolBM25_20251119 = "tool_search_tool_bm25_20251119"
+ToolSearchToolRegex20251119 = "tool_search_tool_regex_20251119"
+ToolTextEditor20241022 = "text_editor_20241022"
+ToolTextEditor20250124 = "text_editor_20250124"
+ToolTextEditor20250429 = "text_editor_20250429"
+ToolTextEditor20250728 = "text_editor_20250728"
+WaitTool20261101 = "wait_20261101"
+WebFetchTool20250910 = "web_fetch_20250910"
+WebFetchTool20260209 = "web_fetch_20260209"
+WebFetchTool20260309 = "web_fetch_20260309"
+WebFetchTool20260318 = "web_fetch_20260318"
+WebSearchTool20250305 = "web_search_20250305"
+WebSearchTool20260209 = "web_search_20260209"
+WebSearchTool20260318 = "web_search_20260318"
+
+# -- the Messages request: top-level fields --------------------------------------------------------
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "messages(\\.<UserMessageParam>(\\.(content|role))?)?"
+target = "works|partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "other"}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "messages\\.<AssistantMessageParam>(\\.(content|role))?"
+target = "works|partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "messages\\.<SystemMessageParam>(\\.(content(\\.(text|type))?|role))?"
+target = "works|partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": [{"type": "text", "text": "b"}]}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "messages\\.<SystemMessageParam>\\.clear_at(\\.=(?P<value>\\w+))?"
+target = "works|partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "next_user_message"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b"}]}'
+name = "clear_at"
+today = "ignored"
+why = "no issue"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "messages\\.<SystemMessageParam>\\.output_config(\\..*)?"
+target = "partly"
+expect = ["served", "mapped", "ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "output_config": {"effort": "low"}}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b"}]}'
+name = "output_config"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<SystemMessageParam>\.content\.<TextBlockParam>(\.(text|type))?'
+target = "works|partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": [{"type": "text", "text": "b"}]}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<SystemMessageParam>\.content\.<(?P<type>\w+)>(\..*)?'
+target = "partly|not supported"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": [{"type": "$type"}]}]}'
+name = "$type"
+says = "expected a string or text blocks"
+today = "refused"
+why = "no issue"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "messages\\.<SystemMessageParam>\\.content\\.(?P<name>cache_control|citations)(\\..*)?"
+target = "not supported"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": [{"type": "text", "text": "b", "$name": {"type": "x"}}]}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "system(\\.(text|type))?"
+target = "works|partly"
+expect = ["served"]
+send = '{"system": [{"type": "text", "text": "b"}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "system\\.(?P<name>cache_control|citations)(\\..*)?"
+target = "not supported"
+expect = ["ignored"]
+send = '{"system": [{"type": "text", "text": "b", "$name": {"type": "x"}}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "max_tokens"
+target = "partly"
+expect = ["served"]
+send = '{"max_tokens": 5}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "model"
+target = "partly"
+expect = ["mapped"]
+send = '{"model": "ragon"}'
+name = "model"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "model\\.=(?P<value>.*)"
+target = "partly"
+expect = ["mapped"]
+send = '{"model": "$value"}'
+name = "model"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "stream"
+target = "works"
+expect = ["served"]
+send = '{"stream": true}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "stop_sequences"
+target = "works"
+expect = ["served"]
+send = '{"stop_sequences": ["END"]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "metadata(\\..*)?"
+target = "partly"
+expect = ["mapped"]
+send = '{"metadata": {"user_id": "u"}}'
+name = "metadata"
+today = "ignored"
+why = "911"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "service_tier(\\.=(auto|standard_only))?"
+target = "partly"
+expect = ["ignored"]
+send = '{"service_tier": "auto"}'
+name = "service_tier"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "output_config(\\.format(\\.(schema|type))?)?"
+target = "partly"
+expect = ["mapped"]
+send = '{"output_config": {"format": {"type": "json_schema", "schema": {"type": "object"}}}}'
+name = "output_config.format"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "output_config\\.effort(\\.=(?P<value>\\w+))?"
+target = "partly"
+expect = ["mapped"]
+send = '{"output_config": {"effort": "low"}}'
+name = "output_config.effort"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "output_config\\.task_budget(\\..*)?"
+target = "partly"
+expect = ["mapped", "ignored"]
+send = '{"output_config": {"task_budget": {"type": "tokens", "total": 9}}}'
+name = "output_config.task_budget"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "thinking\\.<ThinkingConfig(?P<config>\\w+)>\\.display\\.=omitted"
+target = "not supported"
+expect = ["ignored"]
+send = '{"max_tokens": 2048, "thinking": {"type": "enabled", "budget_tokens": 1024, "display": "omitted"}}'
+name = "thinking"
+today = "mapped"
+why = "table"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "thinking\\.<ThinkingConfig(?P<config>\\w+)>\\.display(\\..*)?"
+target = "not supported"
+expect = ["ignored"]
+send = '{"max_tokens": 2048, "thinking": {"type": "enabled", "budget_tokens": 1024, "display": "summarized"}}'
+name = "thinking.display"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "thinking\\.<ThinkingConfig\\w+>\\.block_binding(\\..*)?"
+target = "partly"
+expect = ["ignored"]
+send = '{"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}}'
+name = "thinking.block_binding"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "thinking(\\..*)?"
+target = "partly"
+expect = ["mapped"]
+send = '{"max_tokens": 2048, "thinking": {"type": "enabled", "budget_tokens": 1024}}'
+name = "thinking"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "(?P<name>billing_policy|cache_control|compaction|container|context_management|diagnostics|fallback_credit_token|fallbacks|inference_geo|mcp_servers|output_format|speed|thread)(\\..*)?"
+target = "not supported"
+expect = ["ignored"]
+send = '{"$name": {}}'
+name = "$name"
+
+# -- the Messages request: blocks of a turn -------------------------------------------------------
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<TextBlockParam>\.(?P<name>cache_control|citations)(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+block = '{"type": "text", "text": "b", "$name": {"type": "x"}}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<TextBlockParam>(\.(text|type))?'
+target = "works|partly"
+expect = ["served"]
+block = '{"type": "text", "text": "b"}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.(?P<name>cache_control|citations|context)(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+block = '{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "b"}, "$name": {"type": "x"}}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.title'
+target = "partly"
+expect = ["served"]
+block = '{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "b"}, "title": "t"}'
+bare = '{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "b"}}'
+name = "title"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>(\.(type|source))?(\.<PlainTextSource>(\..*)?)?'
+target = "partly"
+expect = ["mapped"]
+block = '{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "b"}}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<Base64PDFSource>(\..*)?'
+target = "partly"
+expect = ["mapped", "ignored"]
+block = '{"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "eA=="}}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<URLPDFSource>(\..*)?'
+target = "partly"
+expect = ["ignored"]
+block = '{"type": "document", "source": {"type": "url", "url": "https://example.com/a.pdf"}}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<FileDocumentSource>(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+block = '{"type": "document", "source": {"type": "file", "file_id": "f"}}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.cache_control(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}, "cache_control": {"type": "x"}}]}}'
+name = "cache_control"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.transformations(\..*)?'
+target = "partly"
+expect = ["ignored"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}, "transformations": {"oversized_image": "error"}}]}}'
+name = "transformations"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.source\.<URLImageSource>(\..*)?'
+target = "partly"
+expect = ["refused"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}]}}'
+says = "takes images as base64 data only, not by url"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.source\.<FileImageSource>(\..*)?'
+target = "not supported"
+expect = ["refused"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "file", "file_id": "f"}}]}}'
+says = "takes images as base64 data only, not by file"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>(\..*)?'
+target = "partly"
+expect = ["served", "mapped"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}]}}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<TextBlockParam>\.(?P<name>cache_control|citations)(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "text", "text": "b", "$name": {"type": "x"}}]}}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<TextBlockParam>(\.(text|type))?'
+target = "works|partly"
+expect = ["mapped"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "text", "text": "b"}]}}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>(\.(content|type))?'
+target = "partly"
+expect = ["mapped"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "text", "text": "b"}]}}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<SearchResultBlockParam>(\.content)?\.(?P<name>cache_control|citations)(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+block = '{"type": "search_result", "source": "s", "title": "t", "content": [{"type": "text", "text": "b", "$name": {"type": "x"}}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<SearchResultBlockParam>(\.(content(\.(text|type))?|source|title|type))?'
+target = "works|partly"
+expect = ["mapped"]
+block = '{"type": "search_result", "source": "s", "title": "t", "content": [{"type": "text", "text": "b"}]}'
+name = "search_result"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.(?P<name>cache_control)(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}, "$name": {"type": "x"}}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.transformations(\..*)?'
+target = "partly"
+expect = ["ignored"]
+block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}, "transformations": {"oversized_image": "error"}}'
+name = "transformations"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<Base64ImageSource>\.media_type\.=(?P<value>.*)'
+target = "partly"
+expect = ["served"]
+block = '{"type": "image", "source": {"type": "base64", "media_type": "$value", "data": "eA=="}}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>(\.(type|source))?(\.<Base64ImageSource>(\.\w+)?)?'
+target = "partly"
+expect = ["served"]
+block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<URLImageSource>(\..*)?'
+target = "partly"
+expect = ["refused"]
+block = '{"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}'
+says = "takes images as base64 data only, not by url"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<FileImageSource>(\..*)?'
+target = "not supported"
+expect = ["refused"]
+block = '{"type": "image", "source": {"type": "file", "file_id": "f"}}'
+says = "takes images as base64 data only, not by file"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>Assistant)MessageParam>\.content\.<ImageBlockParam>(\..*)?'
+target = "partly|not supported"
+expect = ["refused"]
+block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}'
+says = "an image block is not supported in this turn"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<AssistantMessageParam>\.content\.<ToolUseBlockParam>\.cache_control(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}, "cache_control": {"type": "ephemeral"}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+name = "cache_control"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<AssistantMessageParam>\.content\.<ToolUseBlockParam>\.caller(\..*)?'
+target = "partly"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}, "caller": {"type": "direct"}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+name = "caller"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<AssistantMessageParam>\.content\.<ToolUseBlockParam>\.toolset_name'
+target = "partly"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}, "toolset_name": "s"}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+name = "toolset_name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<AssistantMessageParam>\.content\.<ToolUseBlockParam>(\.(id|input|name|type))?'
+target = "partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.cache_control(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b", "cache_control": {"type": "ephemeral"}}]}]}'
+name = "cache_control"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.is_error'
+target = "partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b", "is_error": true}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.status(\..*)?'
+target = "partly"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b", "status": "failed"}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+name = "status"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.toolset_name'
+target = "partly"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b", "toolset_name": "s"}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+name = "toolset_name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>(\.(content|tool_use_id|type))?'
+target = "partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<TextBlockParam>(\.(text|type))?'
+target = "works|partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "b"}]}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<SearchResultBlockParam>(\..*)?'
+target = "works|partly"
+expect = ["mapped"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "search_result", "source": "s", "title": "t", "content": [{"type": "text", "text": "b"}]}]}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
+name = "search_result"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>(\..*)?'
+target = "partly"
+expect = ["served", "mapped"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}]}}]}]}]}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>(\.source\.<ContentBlockSource>\.content\.<TextBlockParam>)?\.(?P<name>cache_control|citations|context)(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "b"}, "$name": {"type": "x"}}]}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<FileDocumentSource>(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "document", "source": {"type": "file", "file_id": "f"}}]}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<URLPDFSource>(\..*)?'
+target = "partly"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "document", "source": {"type": "url", "url": "https://example.com/a.pdf"}}]}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>(\..*)?'
+target = "partly|works"
+expect = ["mapped"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "b"}, "title": "t"}]}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
+name = "document"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<ImageBlockParam>(\..*)?'
+target = "partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}]}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(?P<type>\w+)>(\..*)?'
+target = "partly|not supported"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "$type"}]}]}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
+name = "$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<(?P<type>(Redacted)?ThinkingBlockParam)>(\..*)?'
+target = "partly"
+expect = ["refused"]
+block = '{"type": "$type"}'
+says = "may only be in an assistant message"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>Assistant)MessageParam>\.content\.<(?P<type>RedactedThinkingBlockParam)>(\..*)?'
+target = "partly"
+expect = ["ignored"]
+block = '{"type": "$type", "data": "x"}'
+name = "$type"
+
+# `$thought` and `$signature` are the thinking of one of the node's own answers.
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>Assistant)MessageParam>\.content\.<ThinkingBlockParam>(\..*)?'
+target = "partly"
+expect = ["served"]
+block = '{"type": "thinking", "thinking": "$thought", "signature": "$signature"}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<AssistantMessageParam>\.content\.<WebSearchToolResultBlockParam>(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "x"}}, {"type": "web_search_tool_result", "tool_use_id": "s1", "content": [{"type": "web_search_result", "url": "https://example.com/", "title": "T", "encrypted_content": "x"}], "cache_control": {"type": "ephemeral"}}]}, {"role": "user", "content": "end"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}, {"role": "user", "content": "end"}]}'
+name = "cache_control|web_search_tool_result"
+today = "served"
+why = "912"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<AssistantMessageParam>\.content\.<WebSearchToolResultBlockParam>(\..*)?'
+target = "partly"
+expect = ["served", "mapped"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "x"}}, {"type": "web_search_tool_result", "tool_use_id": "s1", "content": [{"type": "web_search_result", "url": "https://example.com/", "title": "T", "encrypted_content": "x"}]}]}, {"role": "user", "content": "end"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}, {"role": "user", "content": "end"}]}'
+name = "web_search_tool_result"
+today = "ignored"
+why = "912"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<AssistantMessageParam>\.content\.<WebFetchToolResultBlockParam>(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_fetch", "input": {"url": "https://example.com/"}}, {"type": "web_fetch_tool_result", "tool_use_id": "s1", "content": {"type": "web_fetch_result", "url": "https://example.com/", "content": {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "x"}}}, "cache_control": {"type": "ephemeral"}}]}, {"role": "user", "content": "end"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}, {"role": "user", "content": "end"}]}'
+name = "cache_control|web_fetch_tool_result"
+today = "served"
+why = "912"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<AssistantMessageParam>\.content\.<WebFetchToolResultBlockParam>(\..*)?'
+target = "partly"
+expect = ["served", "mapped"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_fetch", "input": {"url": "https://example.com/"}}, {"type": "web_fetch_tool_result", "tool_use_id": "s1", "content": {"type": "web_fetch_result", "url": "https://example.com/", "content": {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "x"}}}}]}, {"role": "user", "content": "end"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}, {"role": "user", "content": "end"}]}'
+name = "web_fetch_tool_result"
+today = "ignored"
+why = "912"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(?P<type>ServerToolUseBlockParam|Web(Search|Fetch)ToolResultBlockParam)>(\..*)?'
+target = "partly"
+expect = ["served", "mapped"]
+block = '{"type": "$type"}'
+name = "$type"
+today = "ignored"
+why = "912"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(?P<type>\w+)>(\..*)?'
+target = "partly|not supported"
+expect = ["ignored"]
+block = '{"type": "$type"}'
+name = "$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(?P<type>\w+)>(\..*)?'
+target = "works"
+expect = ["served", "mapped"]
+block = '{"type": "$type"}'
+name = "$type"
+today = "ignored"
+why = "table"
+
+# -- the Messages request: tools -------------------------------------------------------------------
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<Tool>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
+target = "not supported|partly"
+expect = ["ignored"]
+send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}, "$name": true}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<Tool>\.input_examples'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}, "input_examples": [{}]}]}'
+name = "input_examples"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools(\.<Tool>(\.(name|type|input_schema(\..*)?))?)?'
+target = "partly"
+expect = ["served"]
+send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<Tool>\.(?P<name>description|strict)'
+target = "partly"
+expect = ["served"]
+send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}, "strict": true, "description": "d"}]}'
+without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}]}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolBash)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
+target = "not supported|partly"
+expect = ["ignored"]
+send = '{"tools": [{"type": "$type", "name": "bash", "$name": true}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolBash)\w*)>\.input_examples'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"type": "$type", "name": "bash", "input_examples": [{}]}]}'
+name = "input_examples"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolBash)\w*)>(\..*)?'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"type": "$type", "name": "bash"}]}'
+name = "$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolTextEditor2024|ToolTextEditor20250124)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
+target = "not supported|partly"
+expect = ["ignored"]
+send = '{"tools": [{"type": "$type", "name": "str_replace_editor", "$name": true}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolTextEditor2024|ToolTextEditor20250124)\w*)>\.input_examples'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"type": "$type", "name": "str_replace_editor", "input_examples": [{}]}]}'
+name = "input_examples"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolTextEditor2024|ToolTextEditor20250124)\w*)>(\..*)?'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"type": "$type", "name": "str_replace_editor"}]}'
+name = "$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolTextEditor)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
+target = "not supported|partly"
+expect = ["ignored"]
+send = '{"tools": [{"type": "$type", "name": "str_replace_based_edit_tool", "$name": true}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolTextEditor)\w*)>\.input_examples'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"type": "$type", "name": "str_replace_based_edit_tool", "input_examples": [{}]}]}'
+name = "input_examples"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolTextEditor)\w*)>\.max_characters'
+target = "partly"
+expect = ["ignored"]
+send = '{"tools": [{"type": "$type", "name": "str_replace_based_edit_tool", "max_characters": 9}]}'
+name = "max_characters"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(ToolTextEditor)\w*)>(\..*)?'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"type": "$type", "name": "str_replace_based_edit_tool"}]}'
+name = "$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(MemoryTool)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
+target = "not supported|partly"
+expect = ["ignored"]
+send = '{"tools": [{"type": "$type", "name": "memory", "$name": true}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(MemoryTool)\w*)>\.input_examples'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"type": "$type", "name": "memory", "input_examples": [{}]}]}'
+name = "input_examples"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(MemoryTool)\w*)>(\..*)?'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"type": "$type", "name": "memory"}]}'
+name = "$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(WaitTool)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
+target = "not supported|partly"
+expect = ["ignored"]
+send = '{"tools": [{"type": "$type", "name": "wait", "$name": true}]}'
+name = "$name"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>(WaitTool)\w*)>(\..*)?'
+target = "partly"
+expect = ["mapped"]
+send = '{"tools": [{"type": "$type", "name": "wait"}]}'
+name = "$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>WebSearchTool\w+)>(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+send = '{"tools": [{"type": "$type", "name": "web_search", "cache_control": {"type": "ephemeral"}}]}'
+name = "cache_control|$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>WebSearchTool\w+)>(\..*)?'
+target = "partly"
+expect = ["served", "mapped"]
+send = '{"tools": [{"type": "$type", "name": "web_search"}]}'
+name = "$type"
+today = "ignored"
+why = "912"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>WebFetchTool\w+)>(\..*)?'
+target = "not supported"
+expect = ["ignored"]
+send = '{"tools": [{"type": "$type", "name": "web_fetch", "cache_control": {"type": "ephemeral"}}]}'
+name = "cache_control|$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>WebFetchTool\w+)>(\..*)?'
+target = "partly"
+expect = ["served", "mapped"]
+send = '{"tools": [{"type": "$type", "name": "web_fetch"}]}'
+name = "$type"
+today = "ignored"
+why = "912"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tools\.<(?P<type>\w+)>(\..*)?'
+target = "partly|not supported"
+expect = ["ignored"]
+send = '{"tools": [{"type": "$type"}]}'
+name = "$type"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tool_choice\.<ToolChoice\w+>\.disable_parallel_tool_use'
+target = "partly"
+expect = ["served"]
+send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "any", "disable_parallel_tool_use": true}}'
+without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "any"}}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tool_choice\.<ToolChoiceAuto>(\.type)?'
+target = "partly"
+expect = ["served"]
+send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "auto"}}'
+without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "any"}}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tool_choice(\.<ToolChoiceAny>(\.type)?)?'
+target = "partly"
+expect = ["served"]
+send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "any"}}'
+without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "auto"}}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tool_choice\.<ToolChoiceNone>(\.type)?'
+target = "partly"
+expect = ["served"]
+send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "none"}}'
+without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "auto"}}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'tool_choice\.<ToolChoiceTool>(\.(type|name))?'
+target = "partly"
+expect = ["served"]
+send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "tool", "name": "n"}}'
+without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "auto"}}'
+
+# -- versions and what each one refuses ------------------------------------------------------------
+
+[[rule]]
+scope = "messages"
+kind = "validation"
+case = '2023-06-01:(?P<name>\w+):accepted'
+target = "works"
+expect = ["served"]
+send = '{"$name": 1}'
+
+[[rule]]
+scope = "messages"
+kind = "validation"
+case = "2026-10-21:assistant_document:400"
+target = "works"
+expect = ["refused"]
+send = '{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "b"}}]}, {"role": "user", "content": "c"}]}'
+version = "2026-10-21"
+says = "a document block is not supported in this turn"
+
+[[rule]]
+scope = "messages"
+kind = "validation"
+case = "2026-10-21:user_text_citations:400"
+target = "works"
+expect = ["refused"]
+send = '{"messages": [{"role": "user", "content": [{"type": "text", "text": "b", "citations": [{"type": "char_location"}]}]}]}'
+version = "2026-10-21"
+says = "citations on a text block are not supported"
+
+[[rule]]
+scope = "messages"
+kind = "validation"
+case = "2026-10-21:user_search_result_citations:400"
+target = "works"
+expect = ["refused"]
+send = '{"messages": [{"role": "user", "content": [{"type": "search_result", "source": "s", "title": "t", "content": [{"type": "text", "text": "b"}], "citations": {"enabled": true}}]}]}'
+version = "2026-10-21"
+says = "citations on a search_result block are not supported"
+
+[[rule]]
+scope = "messages"
+kind = "validation"
+case = '2026-10-21:(?P<name>\w+):400'
+target = "works"
+expect = ["refused"]
+send = '{"$name": 1}'
+version = "2026-10-21"
+says = "not supported in version 2026-10-21"
+
+[[rule]]
+scope = "anthropic-version"
+kind = "version"
+case = "(?P<value>2023-06-01|2026-10-21)"
+target = "works"
+expect = ["answered"]
+see = "header"
+send = '{"anthropic-version": "$value"}'
+
+[[rule]]
+scope = "anthropic-version"
+kind = "version"
+case = "(?P<value>.*)"
+target = "not supported"
+expect = ["refused"]
+see = "header"
+send = '{"anthropic-version": "$value"}'
+says = "this version is not a known one"
+
+# -- headers and beta names ------------------------------------------------------------------------
+
+[[rule]]
+scope = "anthropic-beta"
+kind = "beta"
+case = "(?P<name>context-1m-.*|effort-.*|interleaved-thinking-.*|output-300k-.*|structured-outputs-.*)"
+target = "partly"
+expect = ["answered", "mapped", "ignored"]
+see = "header"
+send = '{"anthropic-beta": "$name"}'
+
+[[rule]]
+scope = "anthropic-beta"
+kind = "beta"
+case = "(?P<name>.*)"
+target = "not supported"
+expect = ["ignored"]
+see = "header"
+send = '{"anthropic-beta": "$name"}'
+
+[[rule]]
+scope = "(messages|models?|count_tokens|HTTP|anthropic-python|anthropic-typescript|claude-.*)"
+kind = "header"
+case = "(?P<head>authorization)"
+target = "works"
+expect = ["checked"]
+see = "client header"
+
+[[rule]]
+scope = "(messages|models?|count_tokens|HTTP|anthropic-python|anthropic-typescript|claude-.*)"
+kind = "header"
+case = "(?P<head>x-api-key)"
+target = "works"
+expect = ["checked"]
+see = "client header"
+
+[[rule]]
+scope = "(messages|models?|count_tokens|HTTP|anthropic-python|anthropic-typescript|claude-.*)"
+kind = "header"
+case = "(?P<head>accept|anthropic-beta|anthropic-version|content-type|x-claude-code-session-id)"
+target = "works|partly"
+expect = ["answered"]
+see = "client header"
+
+[[rule]]
+scope = "(messages|models?|count_tokens|HTTP|anthropic-python|anthropic-typescript|claude-.*)"
+kind = "header"
+case = "(?P<head>.*)"
+target = "not supported"
+expect = ["answered"]
+see = "client header"
+
+[[rule]]
+scope = "HTTP"
+kind = "response-header"
+case = "request-id"
+target = "works"
+expect = ["present"]
+see = "answer header"
+
+[[rule]]
+scope = "HTTP"
+kind = "response-header"
+case = "retry-after"
+target = "partly"
+expect = ["present"]
+see = "answer header"
+
+[[rule]]
+scope = "HTTP"
+kind = "response-header"
+case = "x-should-retry"
+target = "partly"
+expect = ["present"]
+see = "answer header"
+
+[[rule]]
+scope = "HTTP"
+kind = "response-header"
+case = ".*"
+target = "not supported"
+expect = ["absent"]
+see = "answer header"
+
+# -- errors ----------------------------------------------------------------------------------------
+
+[[rule]]
+scope = "HTTP"
+kind = "error|error-type"
+case = "(429:)?rate_limit_error"
+target = "not supported"
+expect = ["absent"]
+see = "error"
+today = "present"
+why = "table"
+
+[[rule]]
+scope = "HTTP"
+kind = "error|error-type"
+case = "(504:)?timeout_error"
+target = "partly"
+expect = ["present"]
+see = "error"
+
+[[rule]]
+scope = "HTTP"
+kind = "error|error-type"
+case = ".*"
+target = "works"
+expect = ["present"]
+see = "error"
+
+[[rule]]
+scope = "(messages|models?|count_tokens|HTTP)"
+kind = "error|error-code"
+case = "(400:)?(available_tools_limit_exceeded|image_dimensions_too_large)"
+target = "partly"
+expect = ["present"]
+see = "error"
+today = "absent"
+why = "no issue"
+
+[[rule]]
+scope = "(messages|models?|count_tokens|HTTP)"
+kind = "error|error-code|error-type"
+case = ".*"
+target = "not supported"
+expect = ["absent"]
+see = "error"
+
+[[rule]]
+scope = "HTTP error"
+kind = "response"
+case = 'error\.details(\..*)?'
+target = "partly"
+expect = ["present"]
+see = "body"
+today = "absent"
+why = "no issue"
+
+[[rule]]
+scope = "HTTP error"
+kind = "response"
+case = ".*"
+target = "works|partly"
+expect = ["present"]
+see = "body"
+
+# -- the stream ------------------------------------------------------------------------------------
+
+[[rule]]
+scope = "messages"
+kind = "event"
+case = "signature_delta|thinking_delta"
+target = "partly"
+expect = ["present"]
+see = "event"
+
+[[rule]]
+scope = "signature_delta|thinking_delta"
+kind = "event-field"
+case = ".*"
+target = "partly"
+expect = ["present"]
+see = "event"
+
+[[rule]]
+scope = "messages"
+kind = "event"
+case = ".*"
+target = "works"
+expect = ["present"]
+see = "event"
+
+[[rule]]
+scope = "messages"
+kind = "event"
+case = ".*"
+target = "not supported"
+expect = ["absent"]
+see = "event"
+
+[[rule]]
+scope = ".*"
+kind = "event-field"
+case = ".*"
+target = "works"
+expect = ["present", "null"]
+see = "event"
+
+[[rule]]
+scope = "citations_delta"
+kind = "event-field"
+case = ".*"
+target = "not supported"
+expect = ["absent"]
+see = "event"
+
+[[rule]]
+scope = "messages"
+kind = "stop-reason"
+case = "pause_turn"
+target = "partly"
+expect = ["present"]
+see = "event"
+today = "absent"
+why = "912"
+
+[[rule]]
+scope = "messages"
+kind = "stop-reason"
+case = ".*"
+target = "works|partly"
+expect = ["present"]
+see = "event"
+
+[[rule]]
+scope = "messages"
+kind = "stop-reason"
+case = ".*"
+target = "not supported"
+expect = ["absent"]
+see = "event"
+
+# -- the message -----------------------------------------------------------------------------------
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<ThinkingBlock>(\..*)?'
+target = "partly"
+expect = ["present"]
+see = "body"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<RedactedThinkingBlock>(\..*)?'
+target = "partly"
+expect = ["absent"]
+see = "body"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.<RawContentBlockDeltaEvent>\.delta\.<ThinkingDelta>\.estimated_tokens'
+target = "partly"
+expect = ["present"]
+see = "body"
+today = "absent"
+why = "no issue"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.<RawContentBlockDeltaEvent>\.delta\.<SignatureDelta>(\..*)?'
+target = "not supported"
+expect = ["absent"]
+see = "body"
+today = "present"
+why = "table"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.<RawContentBlockDeltaEvent>\.delta\.<(Thinking|Signature)Delta>(\..*)?'
+target = "works|partly"
+expect = ["present"]
+see = "body"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawMessage(Start|Delta)Event>\.(message\.|delta\.)?)?input_transformations(\..*)?'
+target = "partly"
+expect = ["present"]
+see = "body"
+today = "absent"
+why = "no issue"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<(ServerToolUseBlock|Web(Search|Fetch)ToolResultBlock)>(\..*)?'
+target = "partly"
+expect = ["present"]
+see = "body"
+today = "absent"
+why = "912"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawMessage(Start|Delta)Event>\.(message\.|delta\.)?)?usage\.server_tool_use(\..*)?'
+target = "partly"
+expect = ["present"]
+see = "body"
+today = "null"
+why = "912"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawMessage(Start|Delta)Event>\.(message\.|delta\.)?)?stop_reason\.=pause_turn'
+target = "works|partly"
+expect = ["present"]
+see = "body"
+today = "absent"
+why = "912"
+
+# The answer names the model that served it, never a Claude one (CL-15), and one service tier.
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawMessage(Start|Delta)Event>\.(message\.|delta\.)?)?(model\.=claude-.*|usage\.service_tier\.=(batch|priority))'
+target = "partly"
+expect = ["absent"]
+see = "body"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<(MCPTool\w+|AdvisorToolResultBlock|FallbackBlock|ContainerUploadBlock)>(\..*)?'
+target = "works|partly"
+expect = ["present"]
+see = "body"
+today = "absent"
+why = "table"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<ToolUseBlock>\.(caller|toolset_name)(\..*)?'
+target = "partly"
+expect = ["present"]
+see = "body"
+today = "absent"
+why = "table"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawMessage(Start|Delta)Event>\.(message\.|delta\.)?)?(usage\.fallback_credit(\..*)?|stop_reason\.=schema_enforcement_failed)'
+target = "works|partly"
+expect = ["present"]
+see = "body"
+today = "absent"
+why = "table"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>(\.<Raw\w+Event>(\.(index|delta|content_block)(\.<(TextDelta|InputJSONDelta|TextBlock|ToolUseBlock)>(\.partial_json)?)?)?)?'
+target = "not supported"
+expect = ["absent"]
+see = "body"
+today = "present"
+why = "table"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = ".*"
+target = "works"
+expect = ["present", "null"]
+see = "body"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = ".*"
+target = "partly"
+expect = ["present", "null", "no"]
+see = "body"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = ".*"
+target = "not supported"
+expect = ["absent", "null"]
+see = "body"
+
+# -- the model list --------------------------------------------------------------------------------
+
+[[rule]]
+scope = "models?"
+kind = "response"
+case = '<ModelInfo>(\.lifecycle(\.=active)?)?'
+target = "not supported"
+expect = ["absent"]
+see = "body"
+today = "present"
+why = "table"
+
+[[rule]]
+scope = "models?"
+kind = "response"
+case = 'data\.(allowed_fallback_models|line\.=.*|lifecycle\.=(deprecated|retired))'
+target = "works"
+expect = ["present"]
+see = "body"
+today = "absent"
+why = "table"
+
+[[rule]]
+scope = "models?"
+kind = "response"
+case = ".*"
+target = "works"
+expect = ["present", "null"]
+see = "body"
+
+[[rule]]
+scope = "models?"
+kind = "response"
+case = ".*"
+target = "partly"
+expect = ["present", "null", "no"]
+see = "body"
+
+[[rule]]
+scope = "models?"
+kind = "response"
+case = ".*"
+target = "not supported"
+expect = ["absent", "null", "no"]
+see = "body"
+
+[[rule]]
+scope = "models"
+kind = "query"
+case = "limit"
+target = "works"
+expect = ["served"]
+see = "query"
+send = "limit=1"
+
+[[rule]]
+scope = "models"
+kind = "query"
+case = "after_id"
+target = "works"
+expect = ["served"]
+see = "query"
+send = "after_id=ragon"
+
+[[rule]]
+scope = "models"
+kind = "query"
+case = "before_id"
+target = "works"
+expect = ["served"]
+see = "query"
+send = "before_id=ragon"
+
+[[rule]]
+scope = "models"
+kind = "query"
+case = 'before_id\.=retired'
+target = "works"
+expect = ["served"]
+see = "query"
+send = "lifecycle=retired"
+
+[[rule]]
+scope = "models"
+kind = "query"
+case = 'before_id\.=(active|deprecated)'
+target = "works"
+expect = ["served"]
+see = "query"
+send = "lifecycle=deprecated"
+
+[[rule]]
+scope = "model"
+kind = "path"
+case = "model_id"
+target = "works"
+expect = ["served"]
+see = "query"
+send = "ragon"
+
+# -- routes ----------------------------------------------------------------------------------------
+
+[[rule]]
+scope = "messages"
+kind = "route|query"
+case = ".*"
+target = "works|partly"
+expect = ["served"]
+send = '{"system": "b"}'
+
+[[rule]]
+scope = "models?"
+kind = "route"
+case = ".*"
+target = "partly"
+expect = ["answered"]
+see = "route"
+
+[[rule]]
+scope = "count_tokens"
+kind = "route"
+case = ".*"
+target = "works|partly"
+expect = ["answered"]
+see = "route"
+
+[[rule]]
+scope = "count_tokens"
+kind = "response"
+case = "<MessageTokensCount>"
+target = "not supported"
+expect = ["absent"]
+see = "body"
+today = "present"
+why = "table"
+
+[[rule]]
+scope = "count_tokens"
+kind = "response"
+case = '<MessageTokensCount>(\.input_tokens)?'
+target = "works|partly"
+expect = ["present"]
+see = "body"
+
+[[rule]]
+scope = "count_tokens"
+kind = "response"
+case = '<MessageTokensCount>\.context_management(\..*)?'
+target = "not supported"
+expect = ["absent"]
+see = "body"
+
+[[rule]]
+scope = "route"
+kind = ".*"
+case = ".*"
+target = "not supported"
+expect = ["not_found"]
+see = "route"

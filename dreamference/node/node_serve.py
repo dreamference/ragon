@@ -26,6 +26,7 @@ from dreamference.node.node_pairing import (
     INFO_OPERATION,
     KEY_COMMENT,
     MIN_KEY_FIELDS,
+    PAIRING_PREFIX,
     PAIRING_PROBE_PREFIX,
     WINDOWS_EXECUTABLE_SUFFIX,
     WIPE_TOKEN_PREFIX,
@@ -49,7 +50,8 @@ MODEL_KEY: Final[re.Pattern] = re.compile(r"[a-z0-9][a-z0-9._-]{1,80}")
 REFUSAL: Final[str] = (
     "ragon-admin node serve-job: this key may only ask for Ragon node operations "
     "(info, status, monitor-status, start, stop, set-model <key>, first-model <key>, model-receive <key>, "
-    "adapter-receive, certificate-read, certificate-install, unpair, wipe <token>, jobs, night tasks and the forge's)."
+    "adapter-receive, certificate-read, certificate-install, "
+    "cluster-leave, unpair, wipe <token>, jobs, night tasks and the forge's)."
 )
 
 # A size or an offset in a request: ASCII digits that int() takes (str.isdigit also passes "²").
@@ -72,6 +74,8 @@ SET_MODEL_OPERATION: Final[str] = "set-model"
 FIRST_MODEL_OPERATION: Final[str] = "first-model"
 UNPAIR_OPERATION: Final[str] = "unpair"
 WIPE_OPERATION: Final[str] = "wipe"
+# The primary removed this node (node_leave.py): the cluster's secrets go, the owner's data stays.
+LEAVE_OPERATION: Final[str] = "cluster-leave"
 MODEL_SYNC_VERSION: Final[str] = "model-sync-version"
 MODEL_SYNC_RECEIVE: Final[str] = "model-sync-v2"
 MODEL_RECEIVE_OPERATION: Final[str] = "model-receive"
@@ -245,7 +249,7 @@ class NodeServe:
         except ValueError as exc:
             _say(f"❌ Could not authorise this key: {exc}.")
             return False
-        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+        from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 
         if reason := NodeAdminRuntime.pairing_refusal(
             public_key, NodeIdentity.ensure(), persist_pin=not probe_only
@@ -278,6 +282,8 @@ class NodeServe:
         _say(f"✅ Authorised for Ragon node operations only ({path}).")
         if issue_wipe and not probe_only:
             _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
+            if f" {PIN_COMMENT}:" in public_key:
+                _say(f"{PAIRING_PREFIX}{NodeSettings.pairing()}")
         return True
 
     @classmethod
@@ -419,10 +425,12 @@ class NodeServe:
 
     @classmethod
     def revoke_push(cls, tag: str) -> bool:
-        """Removes the provisional push key and its wipe token, including on retry."""
+        """Removes the provisional push key and its wipe token, including on retry.
+
+        The key goes last: over it a removal that was cut off is asked for again.
+        """
         if not re.fullmatch(r"[0-9a-f]{16}", tag):
             return False
-        cls.unauthorize(tag)
         path = cls.wipe_tokens()
         if path.is_file():
             lines = path.read_text().splitlines(keepends=True)
@@ -432,6 +440,7 @@ class NodeServe:
                 staging.write_text("".join(kept))
                 staging.chmod(0o600)
                 staging.replace(path)
+        cls.unauthorize(tag)
         return True
 
     @classmethod
@@ -468,6 +477,18 @@ class NodeServe:
         return code
 
     @classmethod
+    def removal(cls, operation: str, key_tag: str) -> int:
+        """Answers the primary that removes this node; what allows it comes on standard input.
+
+        Never in the argument list, which other users of the machine can read (spec §10.5).
+        """
+        from dreamference.node.node_leave import NodeLeave
+
+        if operation == WIPE_OPERATION:
+            return cls.wipe(sys.stdin.readline().strip(), key_tag)
+        return NodeLeave.serve(sys.stdin, key_tag)
+
+    @classmethod
     def node_operation(
         cls, operation: str, arguments: list[str], key_tag: str | None
     ) -> int | None:
@@ -488,9 +509,8 @@ class NodeServe:
             return 0
         if operation == SET_MODEL_OPERATION and len(arguments) == 1:
             return cls.set_model(arguments[0])
-        if operation == WIPE_OPERATION and not arguments:
-            # The token comes on standard input, never in the argument list (spec §10.5).
-            return cls.wipe(sys.stdin.readline().strip(), key_tag or "")
+        if operation in (WIPE_OPERATION, LEAVE_OPERATION) and not arguments:
+            return cls.removal(operation, key_tag or "")
         if operation == UNPAIR_OPERATION and not arguments:
             try:
                 removed = cls.unauthorize(key_tag or "")

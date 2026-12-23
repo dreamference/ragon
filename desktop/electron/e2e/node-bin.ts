@@ -1,9 +1,10 @@
 // Stand-in programs (`ragon`, `gh`) written as Node scripts. On Linux and macOS a script with a
 // `#!/usr/bin/env node` line is the program. Windows runs no script as a program (the app starts
 // `ragon.exe` directly), so there each stand-in is an `.exe` made once by Node itself
-// (`node --build-sea`): a launcher that runs the `.js` beside it with the arguments it was given.
+// (a single executable application): a launcher that runs the `.js` beside it with the arguments it was given.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -15,14 +16,32 @@ export function binName(name: string): string {
 
 let launcher: string | null = null;
 
-/** The launcher program, built on first use and kept in the temporary folder per Node version. */
-function launcherExe(): string {
-  if (launcher) return launcher;
-  const dir = path.join(os.tmpdir(), `ragon-e2e-launcher-${process.version}`);
+function nodeAtLeast(major: number, minor: number): boolean {
+  const [here, hereMinor] = process.versions.node.split(".").map(Number);
+  return here > major || (here === major && hereMinor >= minor);
+}
+
+function runNode(args: string[]): void {
+  const run = spawnSync(process.execPath, args, { encoding: "utf8" });
+  if (run.status !== 0) throw new Error(`could not build the stand-in launcher: ${run.stderr || run.stdout}`);
+}
+
+/**
+ * The launcher program, built on first use and kept per Node version in the folder `dir`. Node 25.5 and
+ * later write it in one step (`--build-sea`); an older Node (the release builds with 22) writes the data
+ * alone, and `postject` puts it into a copy of Node.
+ */
+export function launcherExe(
+  dir = path.join(os.tmpdir(), `ragon-e2e-launcher-${process.version}`),
+  oneStep = nodeAtLeast(25, 5),
+): string {
+  if (launcher?.startsWith(dir + path.sep)) return launcher;
   const exe = path.join(dir, "launcher.exe");
   if (!fs.existsSync(exe)) {
     fs.mkdirSync(dir, { recursive: true });
-    const main = path.join(dir, "launcher.js");
+    // Test files run in several processes: each builds its own, and the last to finish names it.
+    const main = path.join(dir, `launcher-${process.pid}.js`);
+    const partial = `${exe}.${process.pid}`;
     fs.writeFileSync(
       main,
       [
@@ -34,11 +53,25 @@ function launcherExe(): string {
         "",
       ].join("\n"),
     );
-    const config = path.join(dir, "sea-config.json");
-    fs.writeFileSync(config, JSON.stringify({ main, output: `${exe}.partial`, disableExperimentalSEAWarning: true }));
-    const built = spawnSync(process.execPath, ["--build-sea", config], { encoding: "utf8" });
-    if (built.status !== 0) throw new Error(`could not build the stand-in launcher: ${built.stderr || built.stdout}`);
-    fs.renameSync(`${exe}.partial`, exe);
+    const config = path.join(dir, `sea-config-${process.pid}.json`);
+    const output = oneStep ? partial : `${partial}.blob`;
+    fs.writeFileSync(config, JSON.stringify({ main, output, disableExperimentalSEAWarning: true }));
+    if (oneStep) runNode(["--build-sea", config]);
+    else {
+      runNode(["--experimental-sea-config", config]);
+      fs.copyFileSync(process.execPath, partial);
+      // The marker Node looks for in its own binary (Node's documentation, "Single executable applications").
+      runNode([createRequire(__filename).resolve("postject/dist/cli.js"), partial, "NODE_SEA_BLOB", output,
+        "--sentinel-fuse", "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2"]);
+      fs.rmSync(output);
+    }
+    try {
+      fs.renameSync(partial, exe);
+    } catch (error) {
+      // Windows refuses to replace a program that is being copied or run: the other process's is as good.
+      if (!fs.existsSync(exe)) throw error;
+      fs.rmSync(partial, { force: true });
+    }
   }
   launcher = exe;
   return exe;
@@ -175,8 +208,11 @@ export async function readConfigFromRealAppServer(
     });
   } finally {
     reader.close();
-    if (child.exitCode === null && child.signalCode === null) {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      // Windows does not delete a running program, and the caller removes its folders next.
+      const ended = new Promise((resolve) => child.once("exit", resolve));
       child.kill();
+      await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 5_000).unref())]);
     }
   }
 }

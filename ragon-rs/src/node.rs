@@ -629,6 +629,8 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     let resolution = resolve(&inputs, &MdnsBrowser);
     let missed = browse_missed(&resolution);
     let over_overlay = matches!(resolution, Resolution::Overlay { .. });
+    // A last address or an overlay name was not advertised just now: its version may be an old one.
+    let browsed = matches!(resolution, Resolution::Found { .. } | Resolution::Choose { .. } | Resolution::Least { .. });
     // What NetBird's peer list says is told only once the remembered address has not answered (B-5).
     let mut after_silence: Option<String> = None;
     let (node, state, remember, note) = match resolution {
@@ -695,6 +697,9 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     }
     if remember {
         remember_node(&node);
+    }
+    if browsed {
+        let _ = ADVERTISED_NODE.set(node.clone());
     }
     version_notice(&node);
     let host = if over_overlay { overlay_session(&crate::auth::system_resolver, locator::codex_home().as_deref(), &node).await? } else { secured(node.model_url(), &node).await? };
@@ -878,6 +883,48 @@ async fn answers(host: &str) -> bool {
 /// The node this session picked as the least loaded of several, set once by [`resolve_host`]. It
 /// is not remembered in `node.json`; the session's commands learn it from [`with_session_node`].
 static SESSION_NODE: std::sync::OnceLock<Node> = std::sync::OnceLock::new();
+
+/// The node this process found by its advertisement, with the release it said it runs.
+static ADVERTISED_NODE: std::sync::OnceLock<Node> = std::sync::OnceLock::new();
+
+/// The Ragon release the node behind `host` advertises. A native node (the engine itself on the
+/// model port, on macOS and Windows) has no version route, but its supervisor advertises the
+/// release it runs. Browses only when this process has not already found the node that way, so call
+/// it off the async threads.
+pub fn advertised_version(host: &str) -> Option<String> {
+    if let Some(node) = ADVERTISED_NODE.get().filter(|node| node.model_url() == host.trim_end_matches('/')) {
+        return Some(node.version.clone()).filter(|version| !version.is_empty());
+    }
+    let own_id = locator::node_id_file().and_then(|path| std::fs::read_to_string(path).ok());
+    advertised_by(host, own_id.as_deref(), &MdnsBrowser)
+}
+
+/// [`advertised_version`] from a browse: on loopback the node is this machine, known by its id;
+/// anywhere else it is the one at that name or address. The port must be the advertised one, and
+/// two nodes that both fit are no answer.
+fn advertised_by(host: &str, own_id: Option<&str>, browser: &dyn Browser) -> Option<String> {
+    let name = crate::proxy::host_name(host)?;
+    let port = reqwest::Url::parse(host).ok()?.port_or_known_default()?;
+    let loopback = name.eq_ignore_ascii_case("localhost") || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let wanted = if loopback {
+        Node { node: own_id.map(str::trim).filter(|id| !id.is_empty())?.to_string(), ..Node::default() }
+    } else {
+        named(&name)
+    };
+    let found = browser.browse(Some(&wanted));
+    let mut fits = found.iter().filter(|advert| {
+        advert.node.model_port == port
+            && if loopback {
+                advert.node.node == wanted.node
+            } else {
+                matches(advert, &name) || advert.addresses.contains(&name)
+            }
+    });
+    match (fits.next(), fits.next()) {
+        (Some(advert), None) => Some(advert.node.version.clone()).filter(|version| !version.is_empty()),
+        _ => None,
+    }
+}
 
 /// How long each node took to list its model on `/v1/models`, asked of all at once; `None` for
 /// one that did not answer within two seconds. A node busy with other sessions answers later, so
@@ -2043,6 +2090,29 @@ mod tests {
 
     fn spark2() -> Advert {
         advert("spark-2", "22222222-bbbb", "192.168.50.106")
+    }
+
+    #[test]
+    fn a_native_nodes_release_is_read_from_its_advertisement() {
+        let mut mac = spark1();
+        mac.node.version = "0.9.12".to_string();
+        let browser = Fixed::new(vec![mac.clone(), spark2()]);
+        // The app on the node itself: loopback, known by this machine's id.
+        let own = |id| advertised_by("http://127.0.0.1:8000", id, &browser);
+        assert_eq!(own(Some("11111111-aaaa\n")).as_deref(), Some("0.9.12"));
+        assert_eq!(browser.asked.borrow().last(), Some(&Some("11111111-aaaa".to_string())));
+        assert_eq!(own(Some("33333333-cccc")), None);
+        // A client, by the node's address or name.
+        assert_eq!(advertised_by("http://192.168.50.105:8000", None, &browser).as_deref(), Some("0.9.12"));
+        assert_eq!(advertised_by("http://spark-1.local:8000", None, &browser).as_deref(), Some("0.9.12"));
+        // Another port is another server, and two nodes that fit are no answer.
+        assert_eq!(advertised_by("http://127.0.0.1:8001", Some("11111111-aaaa"), &browser), None);
+        let twice = Fixed::new(vec![mac.clone(), mac]);
+        assert_eq!(advertised_by("http://192.168.50.105:8000", None, &twice), None);
+        // Loopback on a machine that is no node (a tunnel) names nobody: nothing is browsed.
+        let quiet = Fixed::new(vec![spark1()]);
+        assert_eq!(advertised_by("http://localhost:8000", None, &quiet), None);
+        assert!(quiet.asked.borrow().is_empty());
     }
 
     #[test]
