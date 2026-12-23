@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import uuid
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,7 @@ class Cases:
     def __init__(self, folder: Path) -> None:
         """Open a new file; no process writes into another's."""
         self.file = (folder / f"{uuid.uuid4().hex}.jsonl").open("x", encoding="utf-8")
+        self.found: list[pytest.Item] = []
         self.write(sys.orig_argv)
 
     def write(self, line: object) -> None:
@@ -46,16 +48,27 @@ class Cases:
         self.file.write(json.dumps(line) + "\n")
         self.file.flush()
 
-    def pytest_deselected(self, items: list[pytest.Item]) -> None:
-        """A case that an option or the engine's own conftest.py leaves out is still one of its cases."""
-        for item in items:
-            self.write([*where(item), "collection", "deselected"])
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_collection_modifyitems(self, items: list[pytest.Item]):
+        """Keep the list as it was before an option or a conftest.py could change it.
 
+        This hook is the outermost, because pytest_configure registers it after the engine's conftest.py files.
+        """
+        self.found = list(items)
+        yield
+
+    @pytest.hookimpl(trylast=True)
     def pytest_collection_finish(self, session: pytest.Session) -> None:
-        """Only a listing names cases here: collected is not run."""
+        """A case that has left the list is still one of the engine's, whether or not pytest was told.
+
+        Only a listing names the others here: collected is not run.
+        """
+        kept = [tuple(where(item)) for item in session.items]
+        for case in (Counter(tuple(where(item)) for item in self.found) - Counter(kept)).elements():
+            self.write([*case, "collection", "deselected"])
         if session.config.option.collectonly:
-            for item in session.items:
-                self.write([*where(item), "collected", "passed"])
+            for case in kept:
+                self.write([*case, "collected", "passed"])
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         """Write an outcome. A passed subtest is no case; an xfail mark makes even a pass something else."""

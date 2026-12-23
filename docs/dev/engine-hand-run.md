@@ -29,6 +29,8 @@ It is never skipped, because GitHub shows a skipped job as passed. Subtests that
 
 The record does not show a second pytest that a case starts with an emptied environment, because the plugin does not reach it.
 
+Nor does it show a case that pytest never collected, for example because a `conftest.py` stops the collection of its file or of one of its parameters.
+
 A record is one person's statement. The check finds a record that is incomplete, stale or damaged. It cannot tell who ran the tests, on which machine or with which server; the reviewer of the pin vouches for that.
 
 ## Make the run

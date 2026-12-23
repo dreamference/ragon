@@ -734,25 +734,60 @@ ODD: dict[str, tuple[str, str, str, str | None]] = {
 }
 
 
-@needs_ctest
-def test_a_case_that_the_engines_own_conftest_leaves_out_is_missed(tmp_path: Path) -> None:
-    """The listing reads that conftest.py too, so it must not lose the case with the run."""
-    built = Build(tmp_path, CONTRACT)
+def leaves_out_a_case(folder: Path, conftest: str) -> None:
+    """A hand run and the workflow's check both miss the case that the engine's own `conftest` takes out."""
+    built = Build(folder, CONTRACT)
     (built.engine / "tests/server/conftest.py").write_text(
-        "def pytest_collection_modifyitems(config, items):\n"
+        "import pytest\n\n"
+        "def cut(items):\n"
         "    out = [item for item in items if item.name == 'test_contract']\n"
-        "    config.hook.pytest_deselected(items=out)\n"
         "    items[:] = [item for item in items if item not in out]\n"
+        "    return out\n\n" + conftest
     )
     git(built.engine, "add", ".")
     git(built.engine, "commit", "-qm", "conftest")
     built.commit = git(built.engine, "rev-parse", "HEAD")
     (built.build / "commit").write_text(built.commit)
     problems, gate = "\n".join(built.run()), built.gate()
+    record = json.loads((built.build / "attempt" / built.commit / "record.json").read_text())
+    assert record["ctest_exit"] == 0
     for name in CONTRACTS:
         error = f"{name}: tests/server/{name}.py::test_contract deselected in collection"
         assert error in problems and gate and error in gate
     assert not built.records.exists()
+    listed = hand_run.source_cases(built.engine, built.commit)
+    assert all(f"tests/server/{name}.py::test_contract" in listed[name] for name in CONTRACTS)
+
+
+@needs_ctest
+def test_a_case_that_the_engines_own_conftest_leaves_out_is_missed(tmp_path: Path) -> None:
+    """The listing reads that conftest.py too, so it must not lose the case with the run."""
+    leaves_out_a_case(
+        tmp_path,
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    config.hook.pytest_deselected(items=cut(items))\n",
+    )
+
+
+@needs_ctest
+@pytest.mark.parametrize(
+    "hook",
+    [
+        "def pytest_collection_modifyitems(items):\n    cut(items)\n",
+        "@pytest.hookimpl(trylast=True)\n"
+        "def pytest_collection_modifyitems(items):\n    cut(items)\n",
+        "@pytest.hookimpl(hookwrapper=True, tryfirst=True)\n"
+        "def pytest_collection_modifyitems(items):\n    cut(items)\n    yield\n",
+        "@pytest.hookimpl(trylast=True)\n"
+        "def pytest_collection_finish(session):\n    cut(session.items)\n",
+    ],
+    ids=["plain", "trylast", "outer wrapper", "after collection"],
+)
+def test_a_case_that_the_engines_own_conftest_drops_silently_is_missed(
+    tmp_path: Path, hook: str
+) -> None:
+    """Pytest leaves it to the conftest.py to say what it dropped; one that forgets loses the case all the same."""
+    leaves_out_a_case(tmp_path, hook)
 
 
 @needs_ctest
