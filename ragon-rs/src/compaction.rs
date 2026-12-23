@@ -1214,6 +1214,62 @@ mod tests {
         assert_eq!(windows_hook_line_in(SHELL, &ours, Path::new(r"C:\w\[x]")), None);
     }
 
+    /// A user's hook in a folder with brackets in its name prints and ends as the same hook does in
+    /// a plain folder, under the real Windows PowerShell.
+    #[cfg(windows)]
+    #[test]
+    fn a_users_windows_hook_keeps_its_output_and_exit_code_in_a_folder_with_brackets() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let root = tempfile::tempdir().unwrap();
+        let (plain, brackets) = (root.path().join("plain"), root.path().join("b's [x]"));
+        for folder in [&plain, &brackets] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("answer"), "deny\r\n").unwrap();
+        }
+        let run = |line: &str, folder: &Path| {
+            let mut child = Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", line])
+                .current_dir(folder)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // A hook that reads nothing may be gone before its input is written.
+            let _ = child.stdin.take().unwrap().write_all(b"{\"tool\": 1}\n");
+            let output = child.wait_with_output().unwrap();
+            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+            (output.status.code(), text(&output.stdout), text(&output.stderr))
+        };
+        for (line, code, printed) in [
+            ("findstr deny answer", 0, "deny"),
+            ("using namespace System.IO; [Path]::GetFileName('a/b'); Get-Content answer", 0, "b\r\ndeny"),
+            ("# note\nusing namespace System.IO\nfindstr absent answer", 1, ""),
+            ("using namespace System.IO; [Console]::Error.WriteLine('no'); exit 2", 2, ""),
+            ("param($a) 'ok' # note", 0, "ok"),
+            ("begin { 'first' } end { 'last' }", 0, "last"),
+            ("cmd /c exit 3", 1, ""),
+            ("cmd /c exit 3; 'ok'", 0, "ok"),
+            ("cmd /c exit 2; exit $LASTEXITCODE", 2, ""),
+            ("Get-Item absent", 1, ""),
+            ("'a'; throw 'x'", 1, "a"),
+            ("'it''s", 1, ""),
+            ("$input | findstr tool", 0, "{\"tool\": 1}"),
+            ("$inputText = [Console]::In.ReadToEnd(); $inputText", 0, "{\"tool\": 1}"),
+            ("function f { $input }; [Console]::ReadLine() | f", 0, "{\"tool\": 1}"),
+            ("findstr tool", 0, "{\"tool\": 1}"),
+        ] {
+            let sent = windows_hook_line_in("powershell.exe", line, &brackets).unwrap();
+            for (line, folder) in [(line, &plain), (sent.as_str(), &brackets)] {
+                let (status, stdout, stderr) = run(line, folder);
+                assert_eq!(status, Some(code), "{line}: {stdout}: {stderr}");
+                assert!(stdout.ends_with(printed) && stdout.is_empty() == printed.is_empty(), "{line}: {stdout}: {stderr}");
+            }
+        }
+    }
+
     #[test]
     fn posix_program_quoting_is_unchanged() {
         assert_eq!(quote_program("/opt/ragon/bin/ragon"), "/opt/ragon/bin/ragon");
