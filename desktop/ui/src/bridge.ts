@@ -3,6 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
+import type { SshConnection } from "../../shared/ssh-connection";
 import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
 import type { Transport } from "./rpc";
@@ -52,6 +53,7 @@ export interface LinkTarget extends WorkTarget {
   send?: boolean;
   /** `ragon://settings/<page>` (DESKTOP §16 B19). */
   settingsPage?: string;
+  connection?: { pane: "computer" | "devices" | "ssh"; addAlias?: string };
   /** `ragon://new?originUrl=…`: the remote whose project the new thread starts in. */
   origin?: string;
 }
@@ -225,7 +227,7 @@ export const sshProject = {
 
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
-export const workTarget = () => send<WorkTarget>({ type: "work/target" });
+export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
 export const advisorStatus = () => send<AdvisorStatus>({ type: "work/advisor-status" });
 export const advise = (question: string, cwd: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
@@ -589,6 +591,12 @@ export const nodes = {
 };
 
 export const remoteAwakeAvailable = () => send<boolean>({ type: "connections/awake-available" });
+
+export type { SshConnection };
+export const sshConnections = {
+  list: () => send<SshConnection[] | null>({ type: "ssh/list" }),
+  update: (alias: string, choice: "enabled" | "removed") => send<void>({ type: "ssh/update", alias, choice }),
+};
 
 /** Settings › Notifications and Connections: the messenger bridges' or the paired devices' own status lines. */
 export const statusText = (kind: "messengers" | "devices") => send<string>({ type: "status/text", kind });

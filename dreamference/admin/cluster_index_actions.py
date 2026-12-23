@@ -9,9 +9,9 @@ import json
 import os
 import re
 import secrets
+import ssl
 import subprocess
 import time
-import urllib.parse
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -21,6 +21,7 @@ from typing import Any, ClassVar, Final
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.fleet import Fleet
 from dreamference.admin.fleet_file import ACCOUNTS, FleetFile
+from dreamference.admin.fleet_routes import FleetRoutes
 from dreamference.admin.fleet_transport import FleetTransport
 from dreamference.config.admin_settings import SECTIONS, AdminSettings
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
@@ -601,6 +602,18 @@ class AdminClusterIndexActions:
 
     # ---- fleet.run --------------------------------------------------------------------------
 
+    @staticmethod
+    def _fleet_answer(status: int, raw: bytes) -> dict[str, Any]:
+        """What a member's HTTP answer says about its step."""
+        if status not in (http.client.OK, http.client.ACCEPTED):
+            return {"ok": False, "summary": f"HTTP {status}"}
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except ValueError:
+            return {"ok": False, "summary": "The node's answer is not readable."}
+        said = parsed.get("summary") if isinstance(parsed, Mapping) else None
+        return {"ok": True, "summary": str(said or "Done.")}
+
     @classmethod
     def _remote_fleet_step(
         cls, node_id: str, action: str, inputs: Mapping[str, Any]
@@ -608,34 +621,27 @@ class AdminClusterIndexActions:
         held = NodeApiRoute.credential(node_id)
         if held is None:
             return {"ok": False, "summary": "Node has no readable Admin API key."}
-        rest_path = Path(__file__).resolve().parents[2] / "ragon-rs" / "web" / "admin-rest.json"
-        with contextlib.suppress(OSError, ValueError):
-            ops = json.loads(rest_path.read_text(encoding="utf-8"))
-            spec = next((o for o in ops if isinstance(o, Mapping) and o.get("id") == action), None)
-            if spec is not None:
-                method = str(spec["method"])
-                quoted = urllib.parse.quote(node_id, safe="")
-                rel = str(spec["path"]).replace("{nodeId}", quoted)
-                full_path = f"/api/admin/v1{rel}"
-                is_get = method == METHOD_GET
-                headers = (
-                    {}
-                    if is_get
-                    else {"Idempotency-Key": f"00000000-0000-4000-8000-{secrets.token_hex(6)}"}
-                )
-                body = None if is_get else json.dumps(dict(inputs)).encode("utf-8")
-                status, raw = NodeApiRoute.send(
-                    held, method, full_path, body, headers, timeout=60.0
-                )
-                parsed = json.loads(raw) if raw else {}
-                ok = status in (http.client.OK, http.client.ACCEPTED)
-                summary = (
-                    str(parsed.get("summary") or "Done.")
-                    if isinstance(parsed, Mapping) and ok
-                    else f"HTTP {status}"
-                )
-                return {"ok": ok, "summary": summary}
-        return {"ok": False, "summary": "Could not dispatch action over Admin API."}
+        route = FleetRoutes.find(action, node_id)
+        if route is None:
+            return {"ok": False, "summary": f"The Admin API has no route for `{action}`."}
+        method, full_path = route
+        headers: dict[str, str] = {}
+        body = None
+        if method != METHOD_GET:
+            headers["Idempotency-Key"] = f"00000000-0000-4000-8000-{secrets.token_hex(6)}"
+            body = json.dumps(dict(inputs)).encode("utf-8")
+        try:
+            status, raw = NodeApiRoute.send(held, method, full_path, body, headers, timeout=60.0)
+        except ssl.SSLError:
+            broken = "The node's certificate does not match the pinned one."
+        except NodeApiRoute.NO_LISTENER:
+            broken = "The node is not reachable."
+        except (OSError, http.client.HTTPException) as error:
+            away = getattr(error, "errno", None) in NodeApiRoute.NO_ROUTE
+            broken = "The node is not reachable." if away else "The connection to the node broke."
+        else:
+            return cls._fleet_answer(status, raw)
+        return {"ok": False, "summary": broken}
 
     @classmethod
     def fleet_run(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -649,7 +655,13 @@ class AdminClusterIndexActions:
             if tagged_node not in known:
                 known.append(tagged_node)
         transport = cls.FLEET_TRANSPORT or cls._DefaultFleetTransport()
-        res = Fleet.run(inputs, transport, lists={NODE_LIST_NAME: known})
+        # The runner keeps the log of a failed run but not its fields: each node's reason is there.
+        res = Fleet.run(
+            inputs,
+            transport,
+            lists={NODE_LIST_NAME: known},
+            log=print,
+        )
         nodes = list(res.get("nodes") or [])
         items = [
             {**row, "id": str(row.get("node") or "")} for row in nodes if isinstance(row, Mapping)

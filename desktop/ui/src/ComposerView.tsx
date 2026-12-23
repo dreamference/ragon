@@ -105,7 +105,7 @@ export interface ComposerProps {
 const DOUBLE_ESCAPE_MS = 600;
 
 export function Composer(props: ComposerProps) {
-  const { text: desktopText, shared } = useDesktopText();
+  const { text: desktopText, shared, locale } = useDesktopText();
   const send = shared("admin.ask.send");
   const stop = shared("admin.sidecars.sidecarsText.stop");
   const text = useRef<HTMLTextAreaElement>(null);
@@ -268,19 +268,20 @@ export function Composer(props: ComposerProps) {
     if (files.length) props.onFiles(files, event.shiftKey);
   };
 
-  const sendLabel = props.running ? (props.followUp === "queue" ? "Queue" : "Steer") : "Send";
-  const enterHint = props.enterBehaviour === "ctrlEnter" || (props.enterBehaviour === "multiline" && draft.includes("\n")) ? `${keyLabel("Ctrl+Enter", "composer")}; Enter for a new line` : `Enter; ${shortcutLabel("newLine")} for a new line`;
+  const sendLabel = props.running ? desktopText(props.followUp === "queue" ? "queue" : "steer") : send;
+  const newLine = (key: string) => desktopText("forNewLine").replace("{key}", key);
+  const enterHint = props.enterBehaviour === "ctrlEnter" || (props.enterBehaviour === "multiline" && draft.includes("\n")) ? `${keyLabel("Ctrl+Enter", "composer")}; ${newLine("Enter")}` : `Enter; ${newLine(shortcutLabel("newLine"))}`;
   const menuOpen = trigger !== null && entries.length > 0;
 
   return (
     <footer className="composer">
       {props.queue.length > 0 ? (
-        <div className="queue" aria-label="Queued follow-ups">
+        <div className="queue" aria-label={desktopText("queuedFollowUps")}>
           {props.queue.map((item, index) => (
             <div key={item.id} className="queued">
               <Icon name="clock" size={14} />
               {editingQueued?.id === item.id ? (
-                <input className="queued-edit" value={editingQueued.text} aria-label="The queued message" autoFocus
+                <input className="queued-edit" value={editingQueued.text} aria-label={desktopText("queuedMessage")} autoFocus
                   onChange={(event) => setEditingQueued({ id: item.id, text: event.target.value })}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
@@ -297,12 +298,12 @@ export function Composer(props: ComposerProps) {
               ) : (
                 <span className="queued-text">{queuedText(item)}</span>
               )}
-              <button className="icon" aria-label="Edit the queued message" title="Edit (Enter keeps it, Esc leaves it as it was)" onMouseDown={(event) => event.preventDefault()}
+              <button className="icon" aria-label={desktopText("editQueued")} title={desktopText("editQueuedHint")} onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setEditingQueued(editingQueued?.id === item.id ? null : { id: item.id, text: item.input.filter((input) => input.type === "text").map((input) => (input.type === "text" ? input.text : "")).join("\n") })}><Icon name="pencil" size={13} /></button>
-              <button className="icon" aria-label="Move up" title="Earlier in the queue" disabled={index === 0} onClick={() => props.onMoveQueued(item, -1)}><Icon name="arrowUp" size={13} /></button>
-              <button className="icon" aria-label="Move down" title="Later in the queue" disabled={index === props.queue.length - 1} onClick={() => props.onMoveQueued(item, 1)}><Icon name="arrowDown" size={13} /></button>
-              <button className="link-button" onClick={() => props.onSteerQueued(item)} title="Send it into the running turn now">steer now</button>
-              <button className="icon" aria-label="Remove from the queue" onClick={() => props.onDropQueued(item)}><Icon name="x" size={14} /></button>
+              <button className="icon" aria-label={desktopText("moveUp")} title={desktopText("earlierInQueue")} disabled={index === 0} onClick={() => props.onMoveQueued(item, -1)}><Icon name="arrowUp" size={13} /></button>
+              <button className="icon" aria-label={desktopText("moveDown")} title={desktopText("laterInQueue")} disabled={index === props.queue.length - 1} onClick={() => props.onMoveQueued(item, 1)}><Icon name="arrowDown" size={13} /></button>
+              <button className="link-button" onClick={() => props.onSteerQueued(item)} title={desktopText("steerNowHint")}>{desktopText("steerNow")}</button>
+              <button className="icon" aria-label={desktopText("removeQueued")} onClick={() => props.onDropQueued(item)}><Icon name="x" size={14} /></button>
             </div>
           ))}
         </div>
@@ -351,12 +352,12 @@ export function Composer(props: ComposerProps) {
           {props.running ? <button className="round stop" onClick={props.onStop} title={`${stop} (Esc)`} aria-label={stop}><Icon name="square" size={14} /></button> : null}
           {props.running ? (
             <>
-              <button className="steer" disabled={props.sending} title={`${sendLabel} (${enterHint})`} onClick={() => props.onSend(draft, "default")}>{props.sending ? "Sending…" : sendLabel}</button>
+              <button className="steer" disabled={props.sending} title={`${sendLabel} (${enterHint})`} onClick={() => props.onSend(draft, "default")}>{props.sending ? desktopText("sending") : sendLabel}</button>
               <button className="link-button other-follow-up" disabled={props.sending} onClick={() => props.onSend(draft, props.followUp === "queue" ? "steer" : "queue")}
-                title={props.followUp === "queue" ? "Send into the running turn instead" : "Wait for the next turn instead"}>{props.followUp === "queue" ? "steer" : "queue"}</button>
+                title={desktopText(props.followUp === "queue" ? "steerInstead" : "queueInstead")}>{desktopText(props.followUp === "queue" ? "steer" : "queue").toLocaleLowerCase(locale ?? "en")}</button>
             </>
           ) : (
-            <button className="round primary send" disabled={props.sending} onClick={() => props.onSend(draft, "default")} title={`${send} (${enterHint})`} aria-label={props.sending ? "Sending…" : send}><Icon name="arrowUp" size={18} /></button>
+            <button className="round primary send" disabled={props.sending} onClick={() => props.onSend(draft, "default")} title={`${send} (${enterHint})`} aria-label={props.sending ? desktopText("sending") : send}><Icon name="arrowUp" size={18} /></button>
           )}
         </div>
       </div>

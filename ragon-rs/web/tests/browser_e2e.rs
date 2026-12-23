@@ -95,15 +95,18 @@ fn start_accounts(dir: &Path, store: &Path, port: u16) -> Accounts {
 
 /// A synthetic completion for a real Ask Admin turn. Inference is outside the sign-out check.
 async fn start_ask_fixture(server: &Server) -> tokio::task::JoinHandle<()> {
-    use axum::{Json, Router, routing::{get, post}};
+    use axum::{Router, routing::{get, post}};
+
+    // A string body with its type: the crate takes axum without the `json` feature.
+    let reply = |body: Value| ([(header::CONTENT_TYPE, "application/json")], body.to_string());
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     server.admin.set_parts(move |parts| parts.ask_model = addr);
     let router = Router::new()
-        .route("/v1/models", get(|| async { Json(json!({ "data": [{ "id": "test-model" }] })) }))
-        .route("/v1/chat/completions", post(|| async {
-            Json(json!({ "choices": [{ "message": { "content": r#"{"answer":"Use the Accounts page."}"# } }] }))
+        .route("/v1/models", get(move || async move { reply(json!({ "data": [{ "id": "test-model" }] })) }))
+        .route("/v1/chat/completions", post(move || async move {
+            reply(json!({ "choices": [{ "message": { "content": r#"{"answer":"Use the Accounts page."}"# } }] }))
         }));
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() })
 }

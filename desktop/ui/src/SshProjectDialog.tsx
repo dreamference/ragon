@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { sshProject } from "./bridge";
 import { RpcClient } from "./rpc";
+import type { FileUpdateChange } from "./protocol/v2/FileUpdateChange";
 import type { Thread } from "./protocol/v2/Thread";
+import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import type { ServerRequest } from "./protocol/ServerRequest";
 
 type Approval = Extract<ServerRequest, { method: "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" }>;
@@ -12,6 +14,17 @@ function history(thread: Thread): Array<{ label: string; text: string }> {
     if (item.type === "userMessage") return [{ label: "You", text: item.content.map((entry) => entry.type === "text" ? entry.text : "").join("\n") }];
     return [];
   }));
+}
+
+const KINDS = { add: "Create", delete: "Delete", update: "Change" } as const;
+
+/** One line for each thing a file-change approval allows; empty when the host named nothing. */
+function changeScope(grantRoot: string | null | undefined, changes: FileUpdateChange[]): string[] {
+  return [
+    ...(grantRoot ? [`Write anywhere under ${grantRoot} until this chat ends`] : []),
+    ...changes.map(({ path, kind }) =>
+      kind.type === "update" && kind.move_path ? `Move ${path} to ${kind.move_path}` : `${KINDS[kind.type]} ${path}`),
+  ];
 }
 
 export function SshProjectDialog({ onClose }: { onClose(): void }) {
@@ -29,6 +42,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [changes, setChanges] = useState<Record<string, FileUpdateChange[]>>({});
   const streamed = useRef("");
   const lifecycle = useRef(0);
 
@@ -41,10 +55,16 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     setTurnPending(false);
     setTurnId(null);
     setApprovals([]);
+    setChanges({});
     setTranscript([]);
     setDraft("");
     setBusy(false);
     streamed.current = "";
+  };
+  /** The files of a change, kept until the chat closes: its approval names the item alone. */
+  const recordChanges = (items: ThreadItem[]) => {
+    const found = items.flatMap((item) => item.type === "fileChange" ? [[item.id, item.changes] as const] : []);
+    if (found.length) setChanges((known) => ({ ...known, ...Object.fromEntries(found) }));
   };
   const failed = (reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason));
   const disconnect = () => {
@@ -68,6 +88,11 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
   }, [client]);
 
   client.onNotification = (notice) => {
+    if (notice.method === "item/started") recordChanges([notice.params.item]);
+    if (notice.method === "item/fileChange/patchUpdated") {
+      const { itemId, changes: updated } = notice.params;
+      setChanges((known) => ({ ...known, [itemId]: updated }));
+    }
     if (notice.method === "turn/started") {
       streamed.current = "";
       setTurnId(notice.params.turn.id);
@@ -133,6 +158,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
       ? await client.request("thread/resume", { threadId })
       : await client.request("thread/start", {});
     if (!active()) return;
+    recordChanges(answer.thread.turns.flatMap((turn) => turn.items));
     setThread(answer.thread);
     setTranscript(history(answer.thread));
   });
@@ -185,18 +211,29 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                 <div role="log" aria-label="Conversation">
                   {transcript.map((entry, index) => <p key={index}><strong>{entry.label}</strong><br /><span style={{ whiteSpace: "pre-wrap" }}>{entry.text}</span></p>)}
                 </div>
-                {approvals.map((approval) => (
-                  <div key={approval.id}>
-                    <strong>{approval.method === "item/commandExecution/requestApproval" ? "Run this command on the SSH host?" : "Apply changes on the SSH host?"}</strong>
-                    <pre>{approval.method === "item/commandExecution/requestApproval" ? approval.params.command : approval.params.reason}</pre>
-                    {(["accept", "decline"] as const).map((decision) => (
-                      <button key={decision} disabled={busy} onClick={() => void run(async (active) => {
-                        await client.respond(approval.id, { decision });
-                        if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
-                      })}>{decision === "accept" ? "Approve once" : "Decline"}</button>
-                    ))}
-                  </div>
-                ))}
+                {approvals.map((approval) => {
+                  const file = approval.method === "item/fileChange/requestApproval";
+                  const scope = file ? changeScope(approval.params.grantRoot, changes[approval.params.itemId] ?? []) : [];
+                  return (
+                    <div key={approval.id} role="group" aria-label="Approval">
+                      <strong>{file ? "Apply changes on the SSH host?" : "Run this command on the SSH host?"}</strong>
+                      {file ? (
+                        <>
+                          {approval.params.reason ? <p>{approval.params.reason}</p> : null}
+                          {scope.length
+                            ? <ul>{scope.map((line) => <li key={line}><code>{line}</code></li>)}</ul>
+                            : <p>The host did not say which files this changes, so it can only be declined.</p>}
+                        </>
+                      ) : <pre>{approval.params.command}</pre>}
+                      {(["accept", "decline"] as const).map((decision) => (
+                        <button key={decision} disabled={busy || (file && decision === "accept" && !scope.length)} onClick={() => void run(async (active) => {
+                          await client.respond(approval.id, { decision });
+                          if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
+                        })}>{decision === "accept" ? "Approve once" : "Decline"}</button>
+                      ))}
+                    </div>
+                  );
+                })}
                 <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
                   <label>Message<textarea rows={3} value={draft} onChange={(event) => setDraft(event.target.value)} /></label>
                   <button type="submit" className="primary" disabled={busy || turnPending || !draft.trim()}>Send</button>

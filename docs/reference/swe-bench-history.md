@@ -64,4 +64,4 @@ Spread: its 5 runs resolve 69 to 75 of 106; 3 to 6 gross flipped tasks between i
 
 ## Method
 
-Each row is one run of a task subset from SWE-bench Verified on a DGX Spark. The harness grades each task in its own container. See [Run the benchmarks yourself](../run-benchmarks.md) for reproduction steps.
+Each row is one run of a task subset from SWE-bench Verified on a DGX Spark. The harness grades each task in its own container. A timeout is a task that reached its time limit. A starved timeout is one that never received its first reply, and is counted apart. See [Run the benchmarks yourself](../run-benchmarks.md) for reproduction steps.
