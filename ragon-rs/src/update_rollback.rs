@@ -29,7 +29,7 @@ const SET_UP_USAGE: &str = "usage: ragon update --set-up-rollback";
 /// One installation: its folders, what the set-up writes down for `ragon-rescue`, and its layout.
 pub struct Here {
     folders: Folders,
-    place: Place,
+    pub(crate) place: Place,
     pub(crate) layout: Layout,
     /// What stands in for the services, the fence and the restart in a test; otherwise [`Machine`].
     pub(crate) host: Option<Box<dyn Host + Send>>,
