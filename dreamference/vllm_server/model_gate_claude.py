@@ -832,7 +832,7 @@ class ModelGateClaude:
 
     @classmethod
     def step(
-        cls, parts: list[dict[str, Any]], thoughts: list[str], calls: list[dict[str, Any]]
+        cls, parts: Iterable[Part], thoughts: list[str], calls: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
         """One message of the assistant: text, reasoning and tool calls; none for an empty one."""
         content = cls.content(parts, "")
