@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from conftest import A_RAGON_ADMIN
 
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
@@ -265,8 +266,8 @@ class PushRecording:
         self.host_line = f"[{PUSH_HOST}]:{PUSH_PORT} ssh-ed25519 AAAAhost"
         self.home = tmp_path / "secondary"
         self.authorized = self.home / ".ssh" / "authorized_keys"
-        with patch.dict(os.environ, HOME=str(self.home)):
-            NodeIdentity.path().parent.mkdir(parents=True)
+        with patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)):
+            NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
             NodeIdentity.path().write_text(NODE + "\n")
         self.events = []
         self.roles = []
@@ -323,13 +324,13 @@ class PushRecording:
         if command.endswith(("--check-primary", "--follow-primary")):
             from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
-            with patch.dict(os.environ, HOME=str(self.home)):
+            with patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)):
                 followed = NodeAdminRuntime.push_follow(
                     StringIO(kwargs["input"]), check_only=command.endswith("--check-primary")
                 )
             return answer(0 if followed else 1)
         if " node authorize --revoke-push " in command:
-            with patch.dict(os.environ, HOME=str(self.home)):
+            with patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)):
                 revoked = NodeServe.revoke_push(command.rsplit(" ", 1)[-1])
             return answer(0 if revoked else 1)
         return self.locked(command, argv)
@@ -363,7 +364,7 @@ class PushRecording:
             return answer(255)
         output, error = StringIO(), StringIO()
         with (
-            patch.dict(os.environ, HOME=str(self.home)),
+            patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
             redirect_stdout(output),
             redirect_stderr(error),
         ):
@@ -373,7 +374,10 @@ class PushRecording:
     def authorize(self, data):
         assert data == PUSH_PUBLIC_KEY + "\n"
         output = StringIO()
-        with patch.dict(os.environ, HOME=str(self.home)), redirect_stdout(output):
+        with (
+            patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+            redirect_stdout(output),
+        ):
             authorized = NodeServe.authorize(data.strip())
         return answer(0 if authorized else 1, out=output.getvalue())
 
@@ -391,14 +395,14 @@ def push_recording(tmp_path, monkeypatch):
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("fixture locked key")
     key.with_suffix(".pub").write_text(PUSH_PUBLIC_KEY)
-    NodeIdentity.path().parent.mkdir(parents=True)
+    NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
     NodeIdentity.path().write_text(PUSH_PRIMARY + "\n")
     NodeSettings.set_self_primary()
     monkeypatch.setattr(NodeSettings, "features", lambda: {NODE_PAIRING_V2: True})
     monkeypatch.setattr(
         AccountsService, "follow_role", lambda: recording.roles.append(NodeSettings.role())
     )
-    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/fixture/ragon-admin")
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
     monkeypatch.setattr(NodeServe, "info", lambda: {"node": NodeIdentity.read()})
     monkeypatch.setattr(subprocess, "run", recording.transport)
     return recording
@@ -440,7 +444,9 @@ def test_node_push_recorded_ssh(push_recording, existing_key, receiver, tmp_path
     assert commands.index("true") < commit
     assert push_recording.roles == ["secondary"]
     ca = (ModelGateTls.directory() / CA_CERT).read_bytes()
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         assert NodeSettings.role() == "secondary"
         assert NodeSettings.pinned_primary() == PUSH_PRIMARY
         assert AccountsSecondary.ca_path(PUSH_PRIMARY).read_bytes() == ca
@@ -507,7 +513,9 @@ def test_node_push_leaves_no_unverified_record_and_can_retry(push_recording, fai
     assert not saved.exists()
     assert not NodePairing.known_hosts().exists()
     assert not push_recording.authorized.read_text()
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         from dreamference.accounts.accounts_secondary import AccountsSecondary
         from dreamference.node.node_admin_hop import NodeAdminHop
         from dreamference.node.node_settings import NodeSettings
@@ -527,12 +535,16 @@ def test_node_push_refuses_a_secondary_following_another_primary(push_recording)
     from dreamference.node.node_settings import NodeSettings
 
     previous = "cccccccc-2222-4333-8444-555555555555"
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         NodeSettings.set_pinned_primary(previous)
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert not NodePairing.known_hosts().exists()
     assert not push_recording.authorized.exists()
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         assert NodeSettings.pinned_primary() == previous
 
 
@@ -734,7 +746,7 @@ def test_pairing_stops_when_ssh_keygen_cannot_make_the_key(monkeypatch, capsys):
 
 def test_a_half_written_key_pair_is_replaced_and_a_failing_ssh_keygen_is_reported(monkeypatch):
     key = NodePairing.key_path()
-    key.parent.mkdir(parents=True)
+    key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("private, without its public half", encoding="utf-8")
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: calls.append(argv) or answer(1))
@@ -810,7 +822,7 @@ def test_full_node_id_only_selects_its_own_pairing():
 
 def test_a_corrupt_or_incomplete_node_record_is_skipped(tmp_path):
     folder = NodePairing.nodes_dir()
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     (folder / "broken.json").write_text("{not json", encoding="utf-8")
     (folder / "partial.json").write_text(json.dumps({"node": "x"}), encoding="utf-8")
     (folder / "escaped.json").write_text(
@@ -870,7 +882,8 @@ def test_a_pinned_host_key_is_found_when_openssh_hashed_its_name(tmp_path):
         keys.append(" ".join(key.with_suffix(".pub").read_text().split()[:2]))
     assert NodePairing.pin_host_keys(NODE, keys[:1])
     known = NodePairing.known_hosts()
-    subprocess.run(["ssh-keygen", "-q", "-H", "-f", known], check=True, capture_output=True)
+    # Not into a pipe: the ssh-keygen of Windows never ends there with -H.
+    subprocess.run(["ssh-keygen", "-q", "-H", "-f", known], check=True, stderr=subprocess.DEVNULL)
     hashed = known.read_text()
     assert NODE not in hashed and hashed.startswith("|1|")
 
@@ -1133,7 +1146,7 @@ def test_a_record_with_an_ip_is_resolved_by_id_and_rewritten_without_the_address
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
     record = {"node": NODE, "name": "spark-1", "address": "192.0.2.7", "user": "owner"}
-    NodePairing.nodes_dir().mkdir(parents=True)
+    NodePairing.nodes_dir().mkdir(parents=True, exist_ok=True)
     NodePairing.record_path(NODE).write_text(json.dumps(record), encoding="utf-8")
     _browse_shows(monkeypatch, {"node": NODE, "name": "spark-1", "address": "192.0.2.99"})
     assert NodePairing.resolve(record) == "192.0.2.99"
@@ -1142,7 +1155,7 @@ def test_a_record_with_an_ip_is_resolved_by_id_and_rewritten_without_the_address
 
 def test_a_renamed_node_stays_paired_and_the_record_takes_its_new_name(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    NodePairing.nodes_dir().mkdir(parents=True)
+    NodePairing.nodes_dir().mkdir(parents=True, exist_ok=True)
     NodePairing.record_path(NODE).write_text(
         json.dumps({"node": NODE, "name": "old-name", "user": "owner"}), encoding="utf-8"
     )

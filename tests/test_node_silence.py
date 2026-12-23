@@ -107,7 +107,7 @@ def _exec(home: Path, node: Node, *, idle: float, network: int, deadline: float,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             timeout=deadline,
-            text=True,
+            encoding="utf-8",
             check=False,
         )
     except subprocess.TimeoutExpired as late:
