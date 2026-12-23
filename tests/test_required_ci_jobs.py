@@ -367,6 +367,8 @@ class TestRequiredCIJobs(unittest.TestCase):
         self.assertIn("build / ide-extension / vsix", expected)
         self.assertIn("build / messengers-e2e / messengers-e2e", expected)
         self.assertIn("build / web-account-e2e / account-page", expected)
+        self.assertIn("build / desktop-remote-awake / Keep-awake (macos-15)", expected)
+        self.assertIn("build / desktop-remote-awake / Keep-awake (windows-2025)", expected)
         self.assertNotIn("build / ide-extension / open-vsx", expected)
         locales = workflow("release-build.yml")["jobs"]["release-note-row"]["strategy"]["matrix"][
             "locale"
