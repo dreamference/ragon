@@ -59,6 +59,8 @@ LANDING_JOBS: Final = {
         "lint (ragon-docs-rs/eval/rustpdf)",
     ),
     "search-service-conformance.yml": ("conformance",),
+    # Green while it only warns; it goes red on a lowered number once tests/coverage/floors.toml says so.
+    "coverage-change.yml": ("Coverage of the changed code",),
 }
 DESKTOP_SIGNIN_STEP: Final = "Packaged desktop sign-in"
 # The release check's sign-in rows (tracker #862): the platform, the jobs that build it (by the start of
