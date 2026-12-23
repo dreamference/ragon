@@ -69,6 +69,9 @@ pub struct State {
     pub blocked_turns: Vec<usize>,
     /// The last stuck consult, waiting to see whether the command passed afterwards.
     pub pending: Option<(String, String, usize)>,
+    /// The session's length in items at the last search that found no node: the same failure is not
+    /// searched for again (0: none).
+    pub searched_at: usize,
 }
 
 impl State {
@@ -79,7 +82,7 @@ impl State {
             .map(|(k, c)| (k.clone(), json!({"rounds": c.rounds, "at": c.at, "advice": c.advice, "told": c.told})))
             .collect();
         json!({"head": self.head, "consult_at": self.consult_at, "diff_hash": self.diff_hash,
-            "commands": commands, "blocked_turns": self.blocked_turns,
+            "commands": commands, "blocked_turns": self.blocked_turns, "searched_at": self.searched_at,
             "pending": self.pending.as_ref().map(|(id, key, at)| json!({"call": id, "key": key, "at": at}))})
     }
 
@@ -88,6 +91,7 @@ impl State {
             head: value["head"].as_str().unwrap_or_default().into(),
             consult_at: value["consult_at"].as_u64().unwrap_or(0) as usize,
             diff_hash: value["diff_hash"].as_str().unwrap_or_default().into(),
+            searched_at: value["searched_at"].as_u64().unwrap_or(0) as usize,
             ..State::default()
         };
         if let Some(map) = value["commands"].as_object() {

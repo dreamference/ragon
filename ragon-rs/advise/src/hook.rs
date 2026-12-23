@@ -496,10 +496,20 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
 
     let mut found = env.clone();
     if let Some(find) = find {
-        find(&mut found);
-        // As in `run_hook`: with no switch and no node nothing was asked, so nothing is recorded and
+        // One failure, one search. Codex runs this hook for every tool, and writes a command's output to
+        // the transcript only after the command's own hook: the failure is first seen at a later call,
+        // and stays the last item through every call that is not a command (an MCP read). Those calls
+        // must not each pay for a search; the next command that fails is a new item.
+        let searched = event == Event::PostToolUse && state.searched_at == items.len();
+        if !searched {
+            find(&mut found);
+        }
+        // As in `run_hook`: with no switch and no node nothing was asked, so no consult is recorded and
         // the next failure asks again (ADV-N2). A retry seen above is kept, or it would count twice.
-        if found.deadline.is_none() && found.url.is_none() {
+        if searched || (found.deadline.is_none() && found.url.is_none()) {
+            if event == Event::PostToolUse {
+                state.searched_at = items.len();
+            }
             if state != initial {
                 store.save(&session, &state);
             }

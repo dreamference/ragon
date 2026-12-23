@@ -596,10 +596,10 @@ fn the_node_is_looked_for_only_when_a_consult_is_due_and_then_asked() {
     assert_eq!(searches.load(Ordering::SeqCst), 1);
 }
 
-/// ADV-N2 for the entry point the launcher uses: a search that finds no node leaves nothing behind,
-/// and the same failure is taken up once the node is there.
+/// ADV-N2 for the entry point the launcher uses: a search that finds no node counts as no consult, and
+/// the next failure is taken up once the node is there.
 #[test]
-fn a_search_that_finds_no_node_records_nothing_and_the_next_failure_asks() {
+fn a_search_that_finds_no_node_records_no_consult_and_the_next_failure_asks() {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
     let b = session_box(&stub);
     let mut unknown = b.env.clone();
@@ -609,10 +609,62 @@ fn a_search_that_finds_no_node_records_nothing_and_the_next_failure_asks() {
     let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
     let none = |_: &mut Env| {};
     assert_eq!(run_hook_finding(Event::PostToolUse, &input, &unknown, &none, &|_, _| String::new()), None);
-    assert!(!b.dir.join("advisor").exists());
+    let state = ragon_advise::store::Store::new(&b.dir.join("advisor")).load("s1").unwrap();
+    assert_eq!((state.consult_at, state.commands.len(), state.pending), (0, 0, None));
+    assert!(!b.dir.join("advisor/calls.jsonl").exists());
+    std::fs::write(&path, failing_rollout(4).join("\n")).unwrap();
     let find = |env: &mut Env| env.url = Some(stub.url());
     assert!(run_hook_finding(Event::PostToolUse, &input, &unknown, &find, &|_, _| String::new()).is_some());
     assert_eq!(stub.completions(), 1);
+}
+
+/// Codex runs the hook after every tool. The transcript then holds the call that just ran without its
+/// output, and an MCP call is no item at all, so an old failure stays the last one. With the node
+/// offline it is searched for once, however many other tools follow, and each new failure once.
+#[test]
+fn a_failure_is_searched_for_once_whatever_tools_run_after_it() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    let searches = AtomicUsize::new(0);
+    let online = std::cell::Cell::new(false);
+    let find = |env: &mut Env| {
+        searches.fetch_add(1, Ordering::SeqCst);
+        env.url = online.get().then(|| stub.url());
+    };
+    let path = b.dir.join("rollout.jsonl");
+    let after = |id: &str, name: &str, response: Value, lines: &[String]| {
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "hook_event_name": "PostToolUse",
+            "tool_name": name, "tool_use_id": id, "tool_input": {}, "tool_response": response});
+        run_hook_finding(Event::PostToolUse, &input.to_string(), &unknown, &find, &|_, _| String::new())
+    };
+    let read = |id: &str| json!({"type": "response_item", "payload": {"type": "function_call", "name": "read_page",
+        "namespace": "mcp__docs", "call_id": id, "arguments": "{\"page\":1}"}}).to_string();
+    let answer = |id: &str| json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": id, "output": "text"}}).to_string();
+
+    // The third failing run's own event: its output is not in the transcript yet.
+    let mut lines = failing_rollout(3);
+    let result = lines.pop().unwrap();
+    assert_eq!(after("c2", "Bash", json!("FAILED"), &lines), None);
+    assert_eq!(searches.load(Ordering::SeqCst), 0);
+    lines.push(result);
+    // Three reads that succeed: the failure is looked up at the first and not again.
+    for id in ["m0", "m1", "m2"] {
+        lines.push(read(id));
+        assert_eq!(after(id, "mcp__docs__read_page", json!({"isError": false}), &lines), None);
+        lines.push(answer(id));
+        assert_eq!(searches.load(Ordering::SeqCst), 1, "after {id}");
+    }
+    // The node is back. Another read still does not search; the next failing run does, and it is asked.
+    online.set(true);
+    lines.push(read("m3"));
+    assert_eq!(after("m3", "mcp__docs__read_page", json!({"isError": false}), &lines), None);
+    assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (1, 0));
+    lines.extend([answer("m3"), call("c3", "pytest tests/test_parser.py"), output("c3", 1, "FAILED"), read("m4")]);
+    assert!(after("m4", "mcp__docs__read_page", json!({"isError": false}), &lines).is_some());
+    assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (2, 1));
 }
 
 /// With the time limit on, the user is told that the advisor did not answer, node or no node.

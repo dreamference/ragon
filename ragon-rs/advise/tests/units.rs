@@ -92,6 +92,7 @@ fn the_state_file_round_trips_and_a_session_id_cannot_leave_the_directory() {
     state.commands.insert(ragon_advise::store::slot("cargo test"), CommandState { rounds: 2, at: 5, advice: "try".into(), told: true });
     state.blocked_turns = vec![1, 4];
     state.pending = Some(("call".into(), "cargo test".into(), 9));
+    state.searched_at = 11;
     store.save("../../evil/id", &state);
     assert_eq!(store.load("../../evil/id"), Some(state.clone()));
     assert_eq!(store.load("evilid"), Some(state), "the separators are dropped, the rest names the file");
