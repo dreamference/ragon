@@ -18,7 +18,7 @@ HERO_HTML = WEBSITE / "src" / "next" / "sections" / "hero.html"
 HERO_CSS = WEBSITE / "src" / "next" / "css" / "hero.css"
 HERO_EN = WEBSITE / "i18n" / "next" / "hero" / "en.json"
 OLD_EN = WEBSITE / "i18n" / "en.json"
-HEADLINE = "Frontier AI on hardware you own. Fully compatible with Claude and OpenAI."
+HEADLINE = "Match Anthropic and OpenAI on hardware you own. Fully compatible with Claude and Codex."
 CLAMP = re.compile(r"font-size:\s*clamp\(\s*48px,\s*5\.25vw,\s*75\.6px\s*\);")
 
 
@@ -39,6 +39,30 @@ def _hero_strings() -> dict[str, str]:
 def test_hero_headline_is_the_old_page_headline_under_a_new_key() -> None:
     old = json.loads(OLD_EN.read_text(encoding="utf-8"))
     assert _hero_strings()["hero.title"] == old["install.h101"] == HEADLINE
+
+
+def test_the_headline_names_the_same_four_products_in_every_language() -> None:
+    """A language left behind keeps the older headline, which said OpenAI where Codex now stands."""
+    languages = sorted((WEBSITE / "i18n").glob("*.json"))
+    assert len(languages) == 20, languages
+    wrong = []
+    for path in languages:
+        page = json.loads(path.read_text(encoding="utf-8"))
+        hero = json.loads((HERO_EN.parent / path.name).read_text(encoding="utf-8"))
+        headlines = {
+            "hero.title": hero["hero.title"],
+            **{key: page[key] for key in ("install.h101", "meta.og_title")},
+        }
+        for key, text in headlines.items():
+            wrong += [
+                f"{path.stem} {key}: no {name}"
+                for name in ("Anthropic", "OpenAI", "Claude", "Codex")
+                if name not in text
+            ]
+        for key in ("meta.description", "meta.og_description"):
+            if "Codex" not in page[key] or "OpenAI" in page[key]:
+                wrong.append(f"{path.stem} {key}: the older second sentence")
+    assert not wrong, wrong
 
 
 def test_hero_headline_h1_uses_the_title_key_and_is_the_only_h1() -> None:
