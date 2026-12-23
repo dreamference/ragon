@@ -315,6 +315,30 @@ def test_a_node_that_is_held_or_gone_costs_no_request(machines):
     second.start()
 
 
+def test_a_node_killed_in_the_middle_of_a_request_is_replaced_and_the_other_is_named(machines):
+    front, a, b = machines
+    home = front.turn("s1")
+    (first, _), (second, second_id) = ((a, NODE), (b, OTHER))[:: 1 if home == "a" else -1]
+    body = {"model": "m", "input": "hi", "stream": True}
+    first.engine.free.clear()
+    with front.send(body, "thread-id: s1") as asked:
+        front.until(lambda: first.engine.running == 1)
+        assert front.turn("s2") == second.engine.model, "the other node is there to take over"
+        before = len(second.engine.bodies)
+        first.process.kill()
+        answer = b"".join(iter(lambda: asked.recv(65536), b""))
+        front.until(lambda: first.engine.left == 1)
+    assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer, answer
+    assert set(re.findall(rb'"model": "([^"]+)"', answer)) == {second.engine.model.encode()}
+    assert len(second.engine.bodies) == before + 1
+    assert front.engine.bodies == [], "the primary's own model answered nothing"
+
+    front.until(lambda: any(row["retries"] for row in routed(front)))
+    (row,) = [row for row in routed(front) if row["retries"]]
+    assert (row["node"], row["outcome"], row["status"]) == (second_id, "finished", 200)
+    assert row["retries"] == 1
+
+
 def test_the_answers_of_a_node_have_what_the_gate_adds_to_its_own(machines):
     front, *_ = machines
     plain = front.post({"model": "m", "input": "hi"}, "X-Ragon-Job: job-1")
