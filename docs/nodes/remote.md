@@ -162,6 +162,8 @@ only into your own terminals.
 
 A new DGX Spark joined this way can then be set up from your DGX Spark over the overlay, as in
 [Setting up a node from far away](connect.md#setting-up-a-node-from-far-away).
+Ragon 0.9.12 also has [two new ways to pair a node](connect.md#pairing-by-request), off by default. A node
+that asks for the pairing itself can name the primary by its overlay name.
 
 ## Checking that a device reaches the DGX Spark {#how-do-i-check-that-a-device-reaches-the-gb10}
 
