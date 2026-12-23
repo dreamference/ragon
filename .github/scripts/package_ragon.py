@@ -18,6 +18,8 @@ from dreamference.runner.codex_branded_builder import EXE_SUFFIX, IS_WINDOWS, Co
 
 REQUIRED = ("ragon", "codex-code-mode-host")
 OPTIONAL = ("ragon-search", "ragon-fetch", "ragon-code")
+# The update rollback cannot be set up without it.
+WINDOWS_REQUIRED = ("ragon-rescue",)
 WINDOWS_ONLY = ("codex-windows-sandbox-setup", "codex-command-runner")
 
 
@@ -26,12 +28,13 @@ def main() -> None:
     os.makedirs(dist, exist_ok=True)
     target = CodexBrandedBuilder.host_target()
     bin_dir = os.path.dirname(CodexBrandedBuilder.executable_path())
-    names = list(REQUIRED) + list(OPTIONAL) + (list(WINDOWS_ONLY) if IS_WINDOWS else [])
+    required = REQUIRED + (WINDOWS_REQUIRED if IS_WINDOWS else ())
+    names = required + OPTIONAL + (WINDOWS_ONLY if IS_WINDOWS else ())
     packaged = []
     for name in names:
         binary = os.path.join(bin_dir, name + EXE_SUFFIX)
         if not os.path.isfile(binary):
-            if name in REQUIRED:
+            if name in required:
                 sys.exit(f"missing {binary}")
             print(f"skipping {name}: not built")
             continue

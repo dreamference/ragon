@@ -1143,6 +1143,7 @@ mod tests {
             "ragon-search.exe",
             "ragon-fetch.exe",
             "ragon-code.exe",
+            "ragon-rescue.exe",
             "codex-windows-sandbox-setup.exe",
             "codex-command-runner.exe",
             "ragon.exe.old",
@@ -1155,7 +1156,7 @@ mod tests {
             assert!(!is_release_file(name, &files), "{name}");
         }
         let files = release_files("");
-        for name in ["ragon", "ragon-docs", "ragon-signal", ".ragon.new", ".ragon-search.update"] {
+        for name in ["ragon", "ragon-docs", "ragon-signal", "ragon-rescue", ".ragon.new", ".ragon-search.update"] {
             assert!(is_release_file(name, &files), "{name}");
         }
         assert!(!is_release_file("VERSION", &files));

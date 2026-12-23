@@ -545,6 +545,11 @@ jobs:
             flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
             # The node's sidecars (SearXNG, speech, image search): install.ps1 and `ragon update` fetch it.
             flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
+            # The update rollback's program, new in 0.9.12.
+            flags+=(--require "ragon-rescue-x86_64-pc-windows-msvc.gz")
+          fi
+          if [[ "$BUILD_CLIENTS" == "true" ]]; then
+            flags+=(--require "ragon-rescue-aarch64-apple-darwin.gz" --require "ragon-rescue-x86_64-apple-darwin.gz")
           fi
           # install.sh and `ragon update` install the desktop app of the machine's architecture.
           # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),

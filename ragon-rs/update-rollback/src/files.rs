@@ -78,6 +78,30 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     put(path, bytes, os::publish)
 }
 
+/// The text of a file that a user can write, read as root or SYSTEM: only a plain file of at most
+/// `limit` bytes, and no link in its path is followed.
+pub(crate) fn read_foreign(path: &Path, limit: u64) -> io::Result<String> {
+    for folder in path.ancestors() {
+        if fs::symlink_metadata(folder)?.is_symlink() {
+            return Err(io::Error::other("a link in the path"));
+        }
+    }
+    let file = os::open_foreign(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a file"));
+    }
+    let mut text = String::new();
+    if file.take(limit + 1).read_to_string(&mut text)? as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(text)
+}
+
+/// As [`atomic_write`], for a program that everybody can start.
+pub(crate) fn install_program(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    put(path, bytes, os::publish_program)
+}
+
 /// As [`atomic_write`]; `rights` sets who can use the new file before it gets its name.
 fn put(path: &Path, bytes: &[u8], rights: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;

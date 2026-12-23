@@ -5,6 +5,7 @@ use crate::{Host, Result};
 use std::io::{BufRead, Write};
 
 const USAGE: &str = "usage: ragon-rescue --rollback [--yes | --check [--json] | --watchdog=<update>] | --status | --resume";
+pub(crate) const PREPARED: &str = "Update rollback is prepared. Restart this machine to finish.";
 
 pub struct Io<'a> {
     pub input: &'a mut dyn BufRead,
@@ -53,10 +54,7 @@ pub fn run<H: Host>(args: &[&str], engine: &mut Engine<H>, asked_by: &str, io: &
     };
     let (line, code) = match result {
         Ok(Outcome::Nothing) => ("Nothing was unfinished.".into(), 0),
-        Ok(Outcome::Restart) => (
-            "Update rollback is prepared. Restart this machine to finish.".into(),
-            0,
-        ),
+        Ok(Outcome::Restart) => (PREPARED.into(), 0),
         Ok(Outcome::Adopted) => ("Done: update rollback is set up.".into(), 0),
         Ok(Outcome::Done) => ("Done: the previous version is installed.".into(), 0),
         Ok(Outcome::Returned(why)) => (
