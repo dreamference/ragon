@@ -206,7 +206,6 @@ const scenarios = {
   // (expired, revoked) must give no Admin and no Admin data, no route may hand the browser the account
   // session the server holds, and a new password sign-in must bring Admin back; a signed-in non-admin
   // must not get Admin.
-  // Audit row 62 is REOPENED, a known gap for 0.9.12: the refused page shows no sign-in prompt either.
   async admin() {
     await probe("serve:ann");
     // Another browser signs in at /signin, which hands its session to the server: the account
@@ -224,8 +223,8 @@ const scenarios = {
     await page.goto("/?admin=dashboard");
     check("62 the owner's browser, signed in, opens Admin", await adminUp(page, T));
 
-    // Each case leaves the browser its node cookie and dead tokens only, so any working account
-    // session it holds or receives afterwards came from the server.
+    // Each case leaves the browser its node cookie and dead tokens only. Check for the prompt
+    // and rule out any credential handoff before entering a new password.
     const dead = "expired.token.value";
     const cases = [
       ["refused", "/ragon/v1/users/me", null],
@@ -245,8 +244,14 @@ const scenarios = {
       const watch = r => seen.push({ path: new URL(r.url()).pathname, status: r.status(), body: text(r) });
       context.on("response", watch);
       const refused = page.waitForResponse(r => new URL(r.url()).pathname === refusal && r.status() >= 400).then(() => true, () => false);
-      await page.goto("/?admin=dashboard");
+      await page.goto("/");
       check(`62 the ${what} stored token is refused`, await refused, JSON.stringify(seen.map(r => [r.path, r.status])));
+      const enterAdmin = page.getByRole("button", { name: "Admin", exact: true });
+      const prompt = page.getByRole("link", { name: "Sign in with your Ragon account" });
+      const chatVisible = await enterAdmin.waitFor({ timeout: 5000 }).then(async () => !(await prompt.isVisible()), () => false);
+      check(`62 with the ${what} stored token chat stays open outside Admin`, chatVisible);
+      if (chatVisible) await enterAdmin.click();
+      else await page.goto("/?admin=dashboard");
       check(`62 with the ${what} stored token Admin stays closed`, !(await adminUp(page, 8_000)), await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 160)));
       await page.waitForTimeout(3000); // an Admin that did open has asked for its data by now
       context.off("response", watch);
@@ -263,21 +268,24 @@ const scenarios = {
       const tokens = [held.access_token, held.refresh_token].filter(t => got.includes(t)).length +
         (got.match(/eyJ[\w-]+\.[\w-]+\.[\w-]+|"(?:access|refresh)_token"\s*:\s*"(?!expired\.token\.value)[^"]+/g) || []).length;
       check(`62 no route hands the browser the server's account session (${what})`, old.status >= 400 && tokens === 0, `browser-session=${old.status} tokens_seen=${tokens}`);
-    }
-    process.stderr.write("KNOWN GAP (0.9.12, audit row 62 reopened): the Admin page with a refused or expired stored token shows no sign-in prompt\n");
 
-    // The way back without a prompt: the Account page's own password form ("/signin" does not
-    // replace the token the UI stored).
-    await page.goto("/account");
-    await page.waitForSelector("#signin:not([hidden])");
-    await page.fill("#username", cfg.ann.name);
-    await page.fill("#password", cfg.ann.password);
-    await page.click("#signin button[type=submit], #signin input[type=submit]");
-    await page.waitForSelector("#signed-in:not([hidden])");
-    const seen = answers(page);
-    await page.goto("/?admin=dashboard");
-    const back = await adminUp(page, T);
-    check("62 after a new password sign-in Admin works again", back, `${JSON.stringify(seen)} ${await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 200))}`);
+      const offered = await prompt.waitFor({ timeout: 5000 }).then(() => true, () => false);
+      check(`62 with the ${what} stored token the page prompts for sign-in`, offered);
+      if (!offered) continue;
+      await page.getByRole("button", { name: "Back to chat" }).click();
+      check(`62 leaving Admin with the ${what} stored token returns to chat`,
+        await enterAdmin.waitFor({ timeout: 5000 }).then(async () => !(await prompt.isVisible()), () => false));
+      await enterAdmin.click();
+      await prompt.click();
+      await page.waitForURL(url => url.pathname === "/signin");
+      await page.waitForSelector("#signin:not([hidden])");
+      await signInPage(page, cfg.ann.name, cfg.ann.password);
+      await page.waitForSelector("#done:not([hidden])");
+      const replacement = await stored(page, "ragon.account.token");
+      check(`62 /signin replaces the ${what} stored token`, Boolean(replacement && replacement !== dead));
+      await page.goto("/?admin=dashboard");
+      check(`62 after /signin with the ${what} stored token Admin works again`, await adminUp(page, 8_000));
+    }
     await context.close();
     await holder.context.close();
 

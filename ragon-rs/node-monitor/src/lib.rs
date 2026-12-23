@@ -12,6 +12,8 @@ pub mod fleet_alerts;
 pub mod fleet_config;
 pub mod gate;
 pub mod gpu;
+pub mod health;
+pub mod health_pull;
 pub mod host;
 pub mod liveness;
 pub mod memory;

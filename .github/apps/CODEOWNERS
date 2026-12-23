@@ -454,6 +454,7 @@
 /desktop/ui/src/admin/navigation.ts             @dreamference/desktop
 /desktop/electron/e2e/night-shift-real.e2e.ts    @dreamference/desktop
 /desktop/electron/e2e/night-shift-run-fixture.py @dreamference/desktop
+/desktop/electron/e2e/real-app-desk.e2e.ts      @dreamference/desktop
 /desktop/electron/e2e/real-command-review.e2e.ts @dreamference/desktop
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
 /desktop/ui/src/admin/accessSignin.test.ts        @dreamference/desktop
@@ -871,6 +872,13 @@
 /ide/vscode/src/diff.ts                          @dreamference/desktop
 /scripts/jetbrains_offline_install.py            @dreamference/desktop
 /tests/test_jetbrains_offline_install.py          @dreamference/desktop
+/ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/Approvals.kt @dreamference/desktop
+/ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/UnifiedDiff.kt @dreamference/desktop
+/ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/WorkspaceFiles.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/ApprovalsTest.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/UnifiedDiffTest.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/WorkspaceFilesTest.kt @dreamference/desktop
+/ide/jetbrains/plugin/src/main/kotlin/ai/dreamference/ragon/ide/plugin/IdeSupport.kt @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
 /dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
 /tests/test_admin_ticket.py                    @dreamference/nodes @dreamference/security
@@ -1075,6 +1083,7 @@
 /desktop/electron/src/advisor.test.ts           @dreamference/desktop
 /desktop/ui/src/advisor.ts                      @dreamference/desktop
 /desktop/ui/src/advisor.test.ts                 @dreamference/desktop
+/desktop/ui/src/nighttimer.ts                   @dreamference/desktop
 /tests/test_chat_mac_gaps_0911.py               @dreamference/quality
 /tests/test_desktop_audit_launch.py             @dreamference/quality
 /tests/test_release_dry_run_remote.py            @dreamference/quality
@@ -1140,3 +1149,4 @@
 /tests/test_model_gate_openai.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_client_smokes.py                @dreamference/nodes @dreamference/models
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
+/ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers

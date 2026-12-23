@@ -9,6 +9,7 @@ export const NEEDS_LOADED: ReadonlySet<string> = new Set([
   "turn/start", "turn/steer", "turn/interrupt", "thread/compact/start", "review/start",
   "thread/goal/set", "thread/goal/clear", "thread/queue/add", "thread/queue/start", "thread/queue/delete",
   "thread/revert", "thread/memoryMode/set", "thread/settings/update",
+  "thread/backgroundTerminals/clean",
 ]);
 
 /** Which threads the server has loaded for this window, and the resume that loads one once. */

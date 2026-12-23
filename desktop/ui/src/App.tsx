@@ -261,7 +261,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [account, setAccount] = useState<AccountState | null>(null);
   const [accountPutAway, setAccountPutAway] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const [webAccount, setWebAccount] = useState<Session | null>(null);
+  const [webAccount, setWebAccount] = useState<Session | "refused" | null>(null);
   const [accountResolved, setAccountResolved] = useState(false);
   const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
   const adminOpen = readAdminRoute(adminSearch) !== null;
@@ -293,8 +293,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     window.addEventListener("storage", refresh);
     return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", refresh); };
   }, [readAccount]);
-  const adminSession = HOST === "web" ? webAccount : account;
+  const webSignInRequired = HOST === "web" && webAccount === "refused";
+  const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
   const allowed = !POPOUT && canAdmin(adminSession);
+  const canOpenAdmin = allowed || webSignInRequired;
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
   const [connectAttempt, setConnectAttempt] = useState(0);
@@ -310,10 +312,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const changed = principalChanged(previousPrincipal.current, principal);
     previousPrincipal.current = principal;
     if (changed) setConnectedAdmin(undefined);
-    if ((changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
+    if (!webSignInRequired && (changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
       navigateAdmin(null, "replace");
     }
-  }, [accountResolved, adminSearch, allowed, principal]);
+  }, [accountResolved, adminSearch, allowed, principal, webSignInRequired]);
   useEffect(() => {
     if (!adminOpen || !principal || adminPreview || !readAdminRoute(adminLocation())) return;
     let active = true;
@@ -1015,7 +1017,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!before || before.id === incognitoShown?.id) return;
     const active = stateRef.current.threads[before.id]?.activeTurnId;
     void (async () => {
-      if (active) await client.request("turn/interrupt", { threadId: before.id, turnId: active }).catch(() => {});
+      if (active) await client.interruptTurn(before.id, active).catch(() => {});
       await client.request("thread/unsubscribe", { threadId: before.id }).catch(() => {});
       await bridge.incognito.forget(before.id);
       setTabs((list) => list.filter((tab) => !(tab.kind === "file" && insideFolder(tab.path, before.cwd))));
@@ -1229,7 +1231,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const selectMode = (mode: View | "admin") => {
     if (mode === "admin") {
-      if (allowed && !adminOpen) {
+      if (canOpenAdmin && !adminOpen) {
         setConnectAttempt(attempt => attempt + 1);
         navigateAdmin({ area: "dashboard" });
       }
@@ -1725,9 +1727,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
-  const stop = () => {
+  const stop = async () => {
     if (!selected?.activeTurnId || !composerHere) return;
-    client.request("turn/interrupt", { threadId: selected.thread.id, turnId: selected.activeTurnId }).catch(notice);
+    const { thread: { id: threadId }, activeTurnId: turnId } = selected;
+    try {
+      await client.interruptTurn(threadId, turnId);
+    } catch (error) {
+      notice(error);
+    }
   };
 
   const setName = async (threadId: string, name: string) => {
@@ -2236,7 +2243,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     sideRef.current = null;
     setSide(null);
     const active = stateRef.current.threads[open.id]?.activeTurnId;
-    if (active) await client.request("turn/interrupt", { threadId: open.id, turnId: active }).catch(() => {});
+    if (active) await client.interruptTurn(open.id, active).catch(() => {});
     await client.request("thread/unsubscribe", { threadId: open.id }).catch(() => {});
     dispatch({ type: "archived", threadId: open.id });
   };
@@ -3279,6 +3286,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       })
       .catch(() => setCloudEnvs([]));
   };
+  if (adminOpen && webSignInRequired) {
+    return <main className="startup">
+      <RagonMark size={24} />
+      <h1>Sign in</h1>
+      <a href="/signin?reauth=1">Sign in with your Ragon account</a>
+      <button type="button" onClick={() => navigateAdmin(null)}>Back to chat</button>
+    </main>;
+  }
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
@@ -3291,7 +3306,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   if (state.server !== "ready" && !lost) {
     return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect}
-      modes={allowed ? <ModeSwitch view={view} admin select={selectMode} /> : null} />;
+      modes={canOpenAdmin ? <ModeSwitch view={view} admin select={selectMode} /> : null} />;
   }
 
   // The latest /review's findings, shown on their lines in the review pane (DESKTOP §16 B12).
@@ -3539,7 +3554,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <div className="sidebar-body" hidden={pageOpen}>
         <div className="sidebar-header">
           <AskWorkSwitch view={view} onPick={showView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />
-          {allowed ? <button className="admin-enter" onClick={() => selectMode("admin")}>{sharedText("mode.admin")}</button> : null}
+          {canOpenAdmin ? <button className="admin-enter" onClick={() => selectMode("admin")}>{sharedText("mode.admin")}</button> : null}
           <span className="spacer" />
           <TipButton label={desktopText(activitySide ? "hideActivity" : "viewActivity")} keys={shortcutLabel("activityView")} pressed={activitySide} icon="bell" className="bell-button" onClick={commands.activityView} />
           <TipButton label={sharedText("admin.audit.auditText.search")} keys={shortcutLabel("searchChats")} icon="search" onClick={() => setSearchOpen(true)} />
@@ -3929,7 +3944,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
             onOpen={(id) => void openThread(id)} onStop={(id) => {
               const active = state.threads[id]?.activeTurnId;
-              if (active) client.request("turn/interrupt", { threadId: id, turnId: active }).catch(notice);
+              if (active) client.interruptTurn(id, active).catch(notice);
               else notice("Open the subagent to stop it: this window has not seen its turn start.");
             }} onClose={() => setAgentsHidden(true)} />
         ) : null}

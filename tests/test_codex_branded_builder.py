@@ -341,7 +341,8 @@ def test_all_launcher_test_binaries_use_the_private_home_harness():
         integration / "sandbox_workspace_write.rs": '.env("HOME", user_home)',
     }
     for proof, sets_home in own_home.items():
-        assert sets_home in proof.read_text(encoding="utf-8"), proof
+        text = proof.read_text(encoding="utf-8")
+        assert sets_home in text and "env::var" in text and "RAGON_" in text, proof
     for target in targets:
         if target in own_home:
             continue

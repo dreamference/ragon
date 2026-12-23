@@ -1,14 +1,11 @@
-# Ragon for JetBrains IDEs (skeleton, row IX4a)
+# Ragon for JetBrains IDEs
 
-The JetBrains plugin of `specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md` (§14, rows IX4a to IX4d). This row
-is the skeleton: the tool window, finding and starting `ragon app-server`, the `initialize` handshake,
-and the policy filter. The editor context and diagnostics (IX4b), diffs, approvals and apply (IX4c)
-and packaging and the marketplace upload (IX4d) come after it. The plugin adds no protocol and no
-network code: it speaks to `ragon app-server` on this machine, as the VS Code extension does.
+The JetBrains plugin starts a project session through the shared Rust IDE bridge. The tool window
+offers the composer, diffs, approvals and undo when the JetBrains feature switch is enabled.
 
 | Module | What | Needs an IDE? |
 |---|---|---|
-| `core` | `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines to `ragon ide-bridge --stdio`, restart, an `initialize` for every spawn), `ProjectController` (one child at most, none after the project closes) | no, plain TestNG |
+| `core` | `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines to `ragon ide-bridge --stdio`, restart, an `initialize` for every spawn), `ProjectController` (one child at most, none after the project closes), `ApprovalCard` and `ApprovalsPane` (the approval cards, plain Swing) | no, plain TestNG |
 | `plugin` | the IntelliJ Platform part: tool window, settings page, project service | built against IntelliJ IDEA 2025.3, runs in 2025.3 and newer |
 
 The plug-in carries no policy code (spec §7). It starts `ragon ide-bridge --stdio` (Rust,
@@ -65,3 +62,17 @@ IntelliJ IDEA 2025.3 distribution (the `idea` artifact, which the vendor ships a
 2025.3) as the compile-time API only; none of it is copied into the plugin or redistributed.
 Test-only, never packaged: `kotlin-test-testng` (Apache-2.0) and TestNG (Apache-2.0); no JUnit
 (EPL-2.0) is declared, though Gradle's own test runner uses it internally.
+
+## Diffs, approvals and undo
+
+Add this setting to the user's Ragon `config.toml`, then restart the Ragon tool window's session.
+
+```toml
+[features]
+jetbrains_plugin = true
+```
+
+The feature is off by default. Run `ragon ide-bridge --features` to see the user setting
+the bridge reads. With the feature enabled, send a turn from the Ragon tool window to review
+changes, answer approvals and undo a turn's file changes. File approvals apply through the
+app-server. Undo uses an IDE write command and skips files it cannot restore safely.
