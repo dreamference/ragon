@@ -5973,7 +5973,7 @@ mod tests {
             "found-forged" | "found-other-id" => {
                 assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
                 assert!(holds("cluster.pem") && !own.exists(), "it was kept");
-                assert!(matches!(over_vpn().await, Err(crate::auth::OverlayProof::Failed(_))));
+                assert!(matches!(over_vpn().await, Err(crate::auth::OverlayProof::NoAnswer(_))), "it was not refused");
             }
             // First met at the door, and later at its model port: one primary, no question.
             "found-open" => {
