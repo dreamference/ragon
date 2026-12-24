@@ -157,6 +157,16 @@ impl Drop for ChildTransport {
     }
 }
 
+/// Whether `codex_home` is the user's own home, `~/.ragon`. A path through a link names the folder it
+/// leads to; a folder that is not there yet is compared by the one that would hold it.
+pub fn is_owner_home(codex_home: &Path, home: &Path) -> bool {
+    let real = |path: &Path| {
+        path.canonicalize().ok().or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))
+    };
+    let own = home.join(".ragon");
+    codex_home == own || real(codex_home).is_some_and(|path| Some(path) == real(&own))
+}
+
 /// Candidate local `ragon app-server` sockets for `codex_home`.
 ///
 /// Mirrors `ragon_web_server::app_server::socket_for`: only the machine owner's `~/.ragon` home
@@ -171,7 +181,7 @@ pub fn candidate_sockets(
     }
     #[cfg(unix)]
     {
-        let is_owner_home = home.is_some_and(|h| codex_home == h.join(".ragon"));
+        let is_owner_home = home.is_some_and(|h| is_owner_home(codex_home, h));
         let web_sock = if is_owner_home {
             match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
                 Some(dir) => PathBuf::from(dir).join("ragon/app-server.sock"),
