@@ -2087,6 +2087,12 @@ mod tests {
             as_client(true, Some("another"), Some(node())),
             (false, None)
         );
+        // Its primary has no name here, and neither has a node that was saved by address.
+        let by_address = Node {
+            node: String::new(),
+            ..node()
+        };
+        assert_eq!(as_client(true, Some(""), Some(by_address)), (false, None));
     }
 
     #[test]
@@ -2506,11 +2512,19 @@ mod tests {
             "-----BEGIN PUBLIC KEY-----\n",
             "Primary-Node: \n",
             "Primary-Node: a/b\n",
+            "Primary-Node: abc",
             "",
         ] {
             std::fs::write(&key, other).unwrap();
-            assert_eq!(own_primary_at(&home), None, "{other}");
+            // Paired, though with whom cannot be told: never a machine that serves itself.
+            assert_eq!(
+                own_primary_at(&home).as_deref(),
+                without_python.then_some(""),
+                "{other}"
+            );
         }
+        std::fs::remove_file(&key).unwrap();
+        assert_eq!(own_primary_at(&home), None, "not paired");
         std::fs::write(&file, format!("{{\"primary\": \"{pin}\"}}\n")).unwrap();
         assert_eq!(own_primary_at(&home).as_deref(), Some(pin));
 
