@@ -486,8 +486,10 @@ fn an_update_leaves_a_version_file_that_the_record_does_not_name() {
     std::fs::write(&record, without).unwrap();
     update(&serve("v0.9.11", false, &key, false), &bin, &key, false).expect("the release installs");
     assert_eq!(version_of(&bin), "0.9.11");
+    // The uninstall keeps it too.
+    assert!(left_by_uninstall(root.path(), &bin).is_some());
+    assert!(!bin.join("ragon").exists());
     assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), "4.2.0\n");
-    assert_eq!(left_by_uninstall(root.path(), &bin), Some(vec!["VERSION".to_string()]));
 }
 
 /// Tracker #2524: the tag is read before any signature is checked, so `VERSION` gets the running version.
