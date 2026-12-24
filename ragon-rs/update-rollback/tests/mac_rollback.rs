@@ -1,5 +1,6 @@
-//! A rollback of a Mac by `ragon-rescue` alone (case B8, tracker #1252): real files, locks and
-//! programs; only launchd is replaced.
+//! A rollback of a Mac by `ragon-rescue` alone (case B8, tracker #1252), and the whole way from the set-up
+//! to it (tracker #217): real files, locks and programs; only launchd is replaced, and where the set-up
+//! needs root, the fence and the restart.
 #![cfg(unix)]
 
 use ragon_update_rollback::machine::{Machine, Place};
@@ -101,8 +102,8 @@ struct Mac {
 }
 
 impl Mac {
-    /// A node of the version `NEW` that was updated from `OLD`, and whose services run.
-    fn new() -> Self {
+    /// A node whose programs and services stand where install.sh puts them.
+    fn installed(ragon: impl Fn(&Path) -> String, rescue: impl Fn(&Path) -> String) -> Self {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().canonicalize().unwrap();
         for folder in [
@@ -119,9 +120,10 @@ impl Mac {
             generations: base.join("generations"),
             state: base.join("state"),
         };
-        for program in ["node/bin/ragon", "client/ragon", "client/ragon-rescue"] {
-            script(&base.join(program), "exit 1");
+        for program in ["node/bin/ragon", "client/ragon"] {
+            script(&base.join(program), &ragon(&base));
         }
+        script(&base.join("client/ragon-rescue"), &rescue(&base));
         let config = base.join("home/.config/dreamference/config.toml");
         fs::create_dir_all(config.parent().unwrap()).unwrap();
         fs::write(&config, "[features]\nupdate_rollback = true\n").unwrap();
@@ -142,6 +144,13 @@ impl Mac {
             &[&ragon, "server", "run", "--jobs-dir", &jobs, "--", "engine"],
         );
         mac.define(SEARCH, &[&ragon, "search"]);
+        mac
+    }
+
+    /// A node of the version `NEW` that was updated from `OLD`, and whose services run.
+    fn new() -> Self {
+        let mac = Self::installed(|_| "exit 1".into(), |_| "exit 1".into());
+        let base = mac.base();
         let layout = mac.layout();
         let kept = |version: &str| {
             let source = base.join("unpacked").join(version);
@@ -202,7 +211,7 @@ impl Mac {
 
     fn layout(&self) -> Layout {
         Layout {
-            reserve_bytes: 0,
+            reserve_bytes: 4096,
             ..self.place.layout(&self.folders)
         }
     }
@@ -304,6 +313,80 @@ fn replaced(daemons: PathBuf, machine: Machine<'_>) -> Machine<'_> {
     }
 }
 
+/// The machine of a test that is not run by root: the fence and the restart are only written down.
+struct NotRoot<'a> {
+    machine: Machine<'a>,
+    boot: &'static str,
+    closed: bool,
+}
+
+impl Host for NotRoot<'_> {
+    fn can_set_up(&self) -> Result<()> {
+        Ok(())
+    }
+    fn fence(&mut self, _layout: &Layout, on: bool) -> Result<()> {
+        self.closed = on;
+        Ok(())
+    }
+    fn fenced(&self, _layout: &Layout) -> Result<()> {
+        self.closed.then_some(()).ok_or("open".into())
+    }
+    fn boot(&self) -> Result<String> {
+        Ok(self.boot.into())
+    }
+    fn free_space(&self, path: &Path) -> std::io::Result<(String, u64)> {
+        self.machine.free_space(path)
+    }
+    fn services(&self) -> Vec<String> {
+        self.machine.services()
+    }
+    fn model_loads(&self, launch: &Launch) -> bool {
+        self.machine.model_loads(launch)
+    }
+    fn needs_administrator(&self) -> bool {
+        self.machine.needs_administrator()
+    }
+    fn guards(&self) -> Result<()> {
+        self.machine.guards()
+    }
+    fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
+        self.machine.prepare_rescue(layout)
+    }
+    fn guard_starts(&mut self, on: bool) -> Result<()> {
+        self.machine.guard_starts(on)
+    }
+    fn now(&self) -> Option<u64> {
+        self.machine.now()
+    }
+    fn image_present(&self, id: &str) -> bool {
+        self.machine.image_present(id)
+    }
+    fn stores(&self) -> Result<BTreeMap<String, String>> {
+        self.machine.stores()
+    }
+    fn busy(&self) -> Result<()> {
+        self.machine.busy()
+    }
+    fn hold(&mut self) -> Result<()> {
+        self.machine.hold()
+    }
+    fn stop(&mut self) -> Result<()> {
+        self.machine.stop()
+    }
+    fn start(&mut self, folder: &Path, launch: &Launch) -> Result<()> {
+        self.machine.start(folder, launch)
+    }
+    fn healthy(&mut self) -> bool {
+        self.machine.healthy()
+    }
+    fn open(&mut self) {
+        self.machine.open();
+    }
+    fn alert(&mut self, message: &str) {
+        self.machine.alert(message);
+    }
+}
+
 /// `ragon` of a version. `dumb-<version>` is one whose node never answers, `dead-<version>` a client that
 /// cannot start.
 fn program(version: &str, base: &Path) -> String {
@@ -365,6 +448,68 @@ fn it_goes_back_when_the_launcher_cannot_start() {
     assert!(left.is_empty(), "{left:?}");
     let (code, out) = mac.ask(&BACK);
     assert!(code == 1 && out.contains("no previous version"), "{out}");
+}
+
+/// Tracker #217: two installed versions, from the first set-up to the way back.
+#[test]
+fn a_mac_is_set_up_updated_and_taken_back() {
+    // The boot job is asked by this test itself, so the one that launchd starts does nothing.
+    let rescue = |base: &Path| {
+        format!(
+            "[ \"$1\" = --resume ] && exit 0\nexec {} {} \"$@\"",
+            fixture().display(),
+            base.display()
+        )
+    };
+    let mac = Mac::installed(|base| program(OLD, base), rescue);
+    let (base, layout) = (mac.base(), mac.layout());
+    let mut host = NotRoot {
+        machine: mac.machine(),
+        boot: "before",
+        closed: false,
+    };
+    let load = || [NODE, SEARCH].map(|label| mac.load(label));
+    load();
+    mac.until(|| mac.runs() == [(NODE, OLD), (SEARCH, OLD)]);
+    let mut engine = Engine {
+        layout: &layout,
+        host: &mut host,
+        enabled: true,
+    };
+    let adopt = Adopt {
+        id: OLD,
+        version: OLD,
+        launch: Launch::default(),
+        stores: known_stores(),
+        asked_by: "test",
+    };
+    assert_eq!(engine.adopt(&adopt), Ok(Outcome::Restart));
+
+    // The restart: every service ends, the boot job runs, and the services start through their guards.
+    LAUNCHD.take();
+    engine.host.boot = "after";
+    assert_eq!(engine.resume(), Ok(Outcome::Adopted));
+    load();
+    mac.until(|| mac.runs() == [(NODE, OLD), (SEARCH, OLD)]);
+    let (code, out) = mac.ask(&BACK);
+    assert!(code == 1 && out.contains("no previous version"), "{out}");
+
+    let stage = engine.stage_update().unwrap();
+    for part in ["client/ragon", "node/ragon"] {
+        fs::remove_file(stage.folder.join(part)).unwrap();
+        script(&stage.folder.join(part), &program(NEW, &base));
+    }
+    let done = engine.install(stage, NEW, known_stores(), "test");
+    assert_eq!(done, Ok(Outcome::Done));
+    assert_eq!(mac.runs(), [(NODE, NEW), (SEARCH, NEW)]);
+    assert_eq!(mac.record().previous.unwrap().version, OLD);
+
+    assert_eq!(
+        mac.ask(&BACK),
+        (0, "Done: the previous version is installed.\n".into())
+    );
+    assert_eq!(mac.record().installed.version, OLD);
+    assert_eq!(mac.runs(), [(NODE, OLD), (SEARCH, OLD)]);
 }
 
 #[test]
