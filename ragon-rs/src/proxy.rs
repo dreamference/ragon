@@ -191,26 +191,37 @@ pub fn bound_for(url: &str, builder: reqwest::ClientBuilder) -> reqwest::ClientB
 /// and again when it moves on: the model port and the door of one primary show two authorities.
 static NODE_CA: std::sync::RwLock<Option<Trust>> = std::sync::RwLock::new(None);
 
-fn set_node_ca(trust: Trust) {
+/// What this process trusts at each gate it met, by the gate's origin: a session at a primary beside
+/// the node of the account commands meets both (tracker #2475).
+static MET: std::sync::RwLock<std::collections::BTreeMap<String, Trust>> = std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+fn origin(gate: &str) -> Option<String> {
+    reqwest::Url::parse(&crate::reachable_gate(gate.trim())).ok().map(|url| url.origin().ascii_serialization())
+}
+
+fn set_node_ca(trust: Trust, gate: &str) {
+    if let Some(origin) = origin(gate) {
+        MET.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(origin, trust.clone());
+    }
     *NODE_CA.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(trust);
 }
 
-/// What the clients of this session trust of its node; `None` before a node with a pin was met.
-pub(crate) fn session_trust() -> Option<Trust> {
-    NODE_CA.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+/// What this process trusts of the machine at `gate`, whomever it met since; `None` when it met none there.
+pub(crate) fn trust_at(gate: &str) -> Option<Trust> {
+    MET.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&origin(gate)?).cloned()
 }
 
 /// Makes every later [`direct_client`] of this process trust `pem`, the pinned CA of the session node
 /// `node_id` at `gate`, and a certificate of its cluster only when it names that node.
 pub fn trust_node_ca(pem: &[u8], node_id: Option<&str>, gate: &str) {
     let node = node_id.filter(|id| !id.is_empty()).map(str::to_string);
-    set_node_ca(Trust { pem: pem.to_vec(), node, at_door: crate::auth::pin::shows_door(gate), system: true, any_name: false });
+    set_node_ca(Trust { pem: pem.to_vec(), node, at_door: crate::auth::pin::shows_door(gate), system: true, any_name: false }, gate);
 }
 
-/// [`trust_node_ca`] for a primary proven at its door (tracker #2047): `pem`, its cluster's authority, is
+/// [`trust_node_ca`] for a primary proven at `gate`, its door (tracker #2047): `pem`, its cluster's authority, is
 /// the only one these clients trust, so nobody whom the system's store vouches for gets in between.
-pub(crate) fn trust_door_ca(pem: &[u8], node_id: &str) {
-    set_node_ca(Trust { pem: pem.to_vec(), node: Some(node_id.to_string()), at_door: true, system: false, any_name: false });
+pub(crate) fn trust_door_ca(pem: &[u8], node_id: &str, gate: &str) {
+    set_node_ca(Trust { pem: pem.to_vec(), node: Some(node_id.to_string()), at_door: true, system: false, any_name: false }, gate);
 }
 
 /// The `NO_PROXY` value: every entry of `upper` and `lower` in their order without repeats, then
