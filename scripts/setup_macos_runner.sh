@@ -23,7 +23,7 @@
 set -euo pipefail
 
 BREW_PACKAGES=(gh jq git python@3.12)
-RUNNER_DIR_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-runner"
+RUNNER_DIR_SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/ci-runner"
 
 dry=0 token="" pubkey="" overlay=none overlay_url="" runner_name="" runner_labels="" jobs=""
 while (($#)); do
