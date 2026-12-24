@@ -165,7 +165,7 @@ class NightShiftSettings:
         try:
             with Path(path).open("rb") as handle:
                 document = toml_reader.load(handle)
-        except (OSError, toml_reader.TOMLDecodeError):
+        except (OSError, UnicodeDecodeError, toml_reader.TOMLDecodeError):
             return {}
         table = document.get(section, {})
         return table if isinstance(table, dict) else {}
