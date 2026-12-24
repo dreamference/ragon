@@ -934,7 +934,7 @@ case "$verb" in
         work=$(mktemp -d)
         need_ticket update-rollback "$@"
         [ -x @RESCUE_PATH@ ] || die "this node keeps no previous version"
-        systemd-run --quiet --collect --unit=@RESCUE_UNIT@ @RESCUE_PATH@ --rollback --yes "--to=$1"
+        systemd-run --quiet --collect --unit=@RESCUE_UNIT@ @RESCUE_PATH@ --rollback --yes "--to=$1" "--job=$job"
         ;;
 esac
 """
