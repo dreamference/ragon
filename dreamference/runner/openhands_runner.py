@@ -44,7 +44,8 @@ class NoStatistics(ServerConfig):
 # browser_use, a library in the image, reports to PostHog itself and reads its own name.
 LIBRARY_OPT_OUT: Final[dict[str, str]] = {"ANONYMIZED_TELEMETRY": "false"}
 # What OpenHands gives the sandbox containers it starts through the Docker socket. The sandboxes of
-# its newer API (V1, which this image's web page does not use) take nothing from here: V1 is off.
+# its newer API (V1, which this image's web page uses only with a flag set by hand in the browser)
+# take nothing from here, so V1 is off.
 SANDBOX_ENVIRONMENT: Final[str] = json.dumps({**CONTAINER_TELEMETRY_OPT_OUT, **LIBRARY_OPT_OUT})
 # The image's own command, after the configuration class ($1) is in place.
 START_SCRIPT: Final[str] = (
