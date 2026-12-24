@@ -3063,6 +3063,9 @@ def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     assert outcomes["turn off Wi-Fi power saving"] == "manual"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the job runs as a systemd unit, which Windows has not"
+)
 def test_the_log_of_a_host_setup_job_shows_what_was_done(monkeypatch):
     import subprocess
 
@@ -3102,6 +3105,9 @@ def test_the_log_of_a_host_setup_job_shows_what_was_done(monkeypatch):
     assert "Setting up sysstat" in AdminJobs.read_log_tail(started["job"], 4096)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the job runs as a systemd unit, which Windows has not"
+)
 @pytest.mark.parametrize("fails", [False, True])
 def test_a_handler_that_prints_a_secret_leaves_nothing_in_the_jobs_log(monkeypatch, fails):
     import subprocess
