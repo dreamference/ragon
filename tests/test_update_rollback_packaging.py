@@ -117,7 +117,7 @@ def test_a_mac_or_linux_client_is_not_packaged_without_it(tmp_path, target):
 def test_a_windows_client_is_not_packaged_without_it(tmp_path, monkeypatch):
     package = _module(ROOT / ".github" / "scripts" / "package_ragon.py")
     target = "x86_64-pc-windows-msvc"
-    folder = _bin(tmp_path, CLIENT, ".exe")
+    folder = _bin(tmp_path, [*CLIENT, "ragon-automation-run-one"], ".exe")
     monkeypatch.setattr(package, "IS_WINDOWS", True)
     monkeypatch.setattr(package, "EXE_SUFFIX", ".exe")
     builder = package.CodexBrandedBuilder
