@@ -2,7 +2,6 @@ package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.AppServerSession
 import ai.dreamference.ragon.ide.ApprovalText
-import ai.dreamference.ragon.ide.Json
 import ai.dreamference.ragon.ide.Messages as M
 import ai.dreamference.ragon.ide.refusal
 import ai.dreamference.ragon.ide.AnswerResult
@@ -20,6 +19,7 @@ import ai.dreamference.ragon.ide.IdeContext
 import ai.dreamference.ragon.ide.ProjectController
 import ai.dreamference.ragon.ide.RagonState
 import ai.dreamference.ragon.ide.RagonFinder
+import ai.dreamference.ragon.ide.Transcript
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
@@ -38,7 +38,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 class RagonProjectService(private val project: Project) : Disposable {
     interface Observer {
         fun stateChanged(state: RagonState)
-        fun logLine(line: String)
+        /** More text at the end of the conversation; must not wait for the UI thread. */
+        fun logText(text: String)
         fun approvalsChanged(event: ApprovalEvent) {}
     }
 
@@ -48,7 +49,18 @@ class RagonProjectService(private val project: Project) : Disposable {
 
     private fun projectDir(): File? = project.basePath?.let(::File)
 
-    private fun log(line: String) = observers.forEach { it.logLine(line) }
+    private val transcript = Transcript { active?.conversation?.threadId }
+
+    /** Hands the text on in the order the transcript made it, whichever thread it came from. */
+    private fun show(text: Transcript.() -> String?) = synchronized(transcript) {
+        transcript.text()?.let { added -> observers.forEach { it.logText(added) } }
+    }
+
+    /** A line of the window's own in the conversation. */
+    fun log(line: String) = show { line(line) }
+
+    /** What the user is sending. */
+    fun logUser(text: String) = show { user(text) }
 
     private class Ix4c(
         val session: AppServerSession,
@@ -71,7 +83,7 @@ class RagonProjectService(private val project: Project) : Disposable {
         c.onMessage = { source, generation, message ->
             currentIx4c()?.takeIf { it.session === source && it.generation == generation }
                 ?.approvals?.handleServerMessage(message)
-            log(Json.stringify(message))
+            show { message(message) }
         }
         c.addObserver(object : ProjectController.Observer {
             override fun stateChanged(state: RagonState) {
