@@ -10,6 +10,8 @@ import re
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 WEBSITE = Path(__file__).resolve().parent.parent / "website"
 NEXT_SRC = WEBSITE / "src" / "next"
 PROOF_SECTION = NEXT_SRC / "sections" / "proof.html"
@@ -166,13 +168,64 @@ def test_readme_figures_egress_check_is_audit_egress() -> None:
     assert "audit egress" in _strings()["proof.summary"]
 
 
-def test_readme_figures_download_size_agrees_with_the_page() -> None:
+MODEL_REGISTRY = WEBSITE.parent / "dreamference" / "hardware" / "model_matrix_registry.py"
+FACTS = WEBSITE.parent / "docs" / "facts.json"
+GIGABYTES = re.compile(r"(\d+(?:[.,]\d+)*)[\s\u00a0-]*(?:GB|GiB|gigabytes)\b", re.IGNORECASE)
+WEIGHTS_WORDS = re.compile(r"\bweights?\b|\bdownload|\bmodel \(", re.IGNORECASE)
+
+
+def _weights_gigabytes() -> str:
+    """Return the weights' size the default model's registry entry gives, e.g. ``20``."""
+    stated = re.findall(
+        r"\(~(\d+) GB of weights against", MODEL_REGISTRY.read_text(encoding="utf-8")
+    )
+    assert len(stated) == 1, "the registry gives the default model's weights once"
+    return stated[0]
+
+
+def _wrong_weights_sizes(text: str, gigabytes: str) -> list[str]:
+    """Return the sentences and table rows that give the weights, or an approximate size, wrongly."""
+    wrong = []
+    for block in re.split(r"\n\s*\n|\n(?=\s*[|\-*#])", text):
+        for sentence in re.split(r"(?<=[.!?])\s+", " ".join(block.split())):
+            stated = GIGABYTES.findall(sentence) if WEIGHTS_WORDS.search(sentence) else []
+            stated += re.findall(r"~\s*(\d+(?:\.\d+)?)\s*GB", sentence)
+            if any(size != gigabytes for size in stated):
+                wrong.append(sentence)
+    return wrong
+
+
+def test_readme_figures_download_size_agrees_with_its_evidence() -> None:
+    gigabytes = _weights_gigabytes()
+    facts = json.loads(FACTS.read_text(encoding="utf-8"))["facts"]
+    fact = next(fact for fact in facts if fact["id"] == "weights_size")
+    assert fact["value"] == f"{gigabytes} GB"
+    assert WEBSITE.parent / fact["evidence"] == MODEL_REGISTRY
+    assert _wrong_weights_sizes(README.read_text(encoding="utf-8"), gigabytes) == []
+    stated = {size for value in _strings().values() for size in GIGABYTES.findall(value)}
+    assert stated <= {gigabytes}
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Model weights are 99 GB.",
+        "The weights take 99GB of disk.",
+        "It downloads 21.5 GiB on first use.",
+        "It downloads the model (~99 GB).",
+        "| Weights | 99 GB |",
+        "About 20 GB of weights, or 99 GB\nof weights unpacked.",
+    ],
+)
+def test_readme_figures_refuse_another_weights_size(claim: str) -> None:
     readme = README.read_text(encoding="utf-8")
-    assert set(re.findall(r"~(\d+ GB)", readme)) <= {"20 GB"}
-    gigabytes = set()
-    for value in _strings().values():
-        gigabytes.update(re.findall(r"~?\d+ GB", value))
-    assert gigabytes <= {"20 GB", "~20 GB"}
+    assert _wrong_weights_sizes(f"{readme}\n\n{claim}\n", _weights_gigabytes())
+
+
+def test_readme_figures_accept_the_weights_size_of_the_registry() -> None:
+    gigabytes = _weights_gigabytes()
+    claim = f"About {gigabytes} GB of weights. A DGX Spark has 128 GB of memory."
+    assert _wrong_weights_sizes(claim, gigabytes) == []
 
 
 COMPARISON_SECTION = NEXT_SRC / "sections" / "comparison.html"
