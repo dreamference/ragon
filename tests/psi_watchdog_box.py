@@ -20,8 +20,9 @@ import tempfile
 import threading
 import time
 import uuid
-from importlib.util import module_from_spec, spec_from_file_location
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 MEMORY_LIMIT = 64 * 1024**2
@@ -55,12 +56,16 @@ with open("/pressure.bin", "rb", buffering=0) as backing:
 
 
 def _load_watchdog():
-    source = Path(__file__).resolve().parents[1] / "dreamference/vllm_server/psi_watchdog.py"
-    spec = spec_from_file_location("psi_watchdog", source)
-    assert spec is not None and spec.loader is not None
-    watchdog = module_from_spec(spec)
-    spec.loader.exec_module(watchdog)
-    return watchdog
+    """Imports the watchdog from this checkout without the packages around it.
+
+    Their own imports need the product's dependencies, which a disposable host does not have.
+    """
+    root = Path(__file__).resolve().parents[1]
+    for name in ("dreamference", "dreamference.config", "dreamference.vllm_server"):
+        package = ModuleType(name)
+        package.__path__ = [str(root.joinpath(*name.split(".")))]
+        sys.modules[name] = package
+    return import_module("dreamference.vllm_server.psi_watchdog")
 
 
 def _docker(*args: str) -> str:
