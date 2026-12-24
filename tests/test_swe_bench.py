@@ -1183,8 +1183,8 @@ class FakeHost:
         return 2
 
 
-@pytest.fixture
-def _bench_clock(monkeypatch):
+def _freeze_bench_clock(monkeypatch):
+    """A function, not a fixture: other test files import `bench` alone (#2418)."""
     clock_lock = threading.Lock()
     clock_now = [time.time()]
 
@@ -1205,8 +1205,9 @@ def _bench_clock(monkeypatch):
 
 
 @pytest.fixture
-def bench(tmp_path, monkeypatch, _bench_clock):
+def bench(tmp_path, monkeypatch):
     """A machine after `setup`: dataset snapshot, image tags, runtime, and the stand-ins."""
+    _freeze_bench_clock(monkeypatch)
     docker = FakeDocker(tmp_path)
     harness = FakeHarness()
     monkeypatch.setattr(
