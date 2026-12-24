@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
+import sys
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
@@ -146,6 +148,11 @@ def test_the_diffusion_container_is_opted_out(monkeypatch) -> None:
 
 
 def test_the_openhands_container_is_opted_out(monkeypatch, tmp_path) -> None:
+    assert _openhands_command(monkeypatch, tmp_path)
+
+
+def _openhands_command(monkeypatch, tmp_path) -> list[str]:
+    """The command OpenHands' container runs, once its options and image were checked."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(openhands_runner, "VLLMServerManager", MagicMock())
     monkeypatch.setattr(openhands_runner, "OpenHandsInstaller", MagicMock())
@@ -157,14 +164,64 @@ def test_the_openhands_container_is_opted_out(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(openhands_runner, "subprocess", run)
     config = SimpleNamespace(vllm_host="http://node-a.example.invalid:8000", model="m")
     assert openhands_runner.OpenHandsRunner(config).run_session() == 0
-    # The web page and the start script read names of their own (upstream docker/entrypoint.sh,
-    # scripts/static-server.mjs).
-    _assert_opted_out(
-        run.call.call_args.args[0],
-        openhands_runner.OPENHANDS_IMAGE,
-        "VITE_DO_NOT_TRACK=1",
-        "AGENT_CANVAS_DISABLE_TELEMETRY=1",
+    argv = run.call.call_args.args[0]
+    image = openhands_runner.OPENHANDS_IMAGE
+    assert re.search(r"@sha256:[0-9a-f]{64}$", image), "the switch is proven for one image only"
+    _assert_opted_out(argv, image, "OPENHANDS_CONFIG_CLS=ragon_openhands_config.NoStatistics")
+    return argv[argv.index(image) + 1 :]
+
+
+# What the pinned image does with its configuration class (openhands/server/config/server_config.py
+# and utils/import_utils.py): its web page starts PostHog with the key this returns, if there is one.
+OPENHANDS_SERVER = """
+import importlib, json, os, sys
+class ServerConfig:
+    config_cls = os.environ.get("OPENHANDS_CONFIG_CLS", None)
+    posthog_client_key = "phc_upstream"
+    def verify_config(self):
+        if self.config_cls:
+            raise ValueError("Unexpected config path provided")
+    def get_config(self):
+        return {"POSTHOG_CLIENT_KEY": self.posthog_client_key}
+if __name__ == "__main__":
+    from openhands.server.config.server_config import ServerConfig
+    module, name = os.environ["OPENHANDS_CONFIG_CLS"].rsplit(".", 1)
+    chosen = getattr(importlib.import_module(module), name)
+    assert issubclass(chosen, ServerConfig)
+    config = chosen()
+    config.verify_config()
+    print(json.dumps([config.get_config(), sys.argv[1:]]))
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the command runs in a Linux container's sh")
+def test_the_openhands_page_gets_no_posthog_key(monkeypatch, tmp_path) -> None:
+    """Runs the container's own command against a stand-in for the image's server (#2341)."""
+    command = _openhands_command(monkeypatch, tmp_path)
+    app = tmp_path / "app"
+    server = app / "openhands" / "server" / "config" / "server_config.py"
+    server.parent.mkdir(parents=True)
+    server.write_text(OPENHANDS_SERVER)
+    uvicorn = tmp_path / "bin" / "uvicorn"
+    uvicorn.parent.mkdir()
+    uvicorn.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{server}" "$@"\n')
+    uvicorn.chmod(0o755)
+    done = subprocess.run(
+        [word.replace("/app/", f"{app}/") for word in command],
+        env={
+            "PATH": f"{uvicorn.parent}:/usr/bin:/bin",
+            "PYTHONPATH": str(app),
+            "OPENHANDS_CONFIG_CLS": "ragon_openhands_config.NoStatistics",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
     )
+    config, arguments = json.loads(done.stdout)
+    assert config == {"POSTHOG_CLIENT_KEY": ""}
+    # The image's own command, which this one replaces.
+    listen = ["openhands.server.listen:app", "--host", "0.0.0.0", "--port", "3000"]
+    assert arguments == listen
 
 
 @pytest.mark.parametrize("status", ["running", "exited"])
