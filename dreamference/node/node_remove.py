@@ -71,6 +71,9 @@ TELL_S: Final[float] = 60.0
 CERTIFICATE_SUFFIXES: Final[tuple[str, ...]] = (".crt", ".key", ".csr")
 MESSAGES: Final[dict[str, str]] = {
     "node.remove.unknown": "No paired node named {name}.",
+    "node.remove.pin_only": (
+        "The host key that was saved for {name} is removed. No pairing with it was on record here."
+    ),
     "node.remove.paired_again": (
         "{name} was paired again meanwhile. Nothing was removed; to remove the new pairing, run "
         "this command again."
@@ -434,12 +437,21 @@ class NodeRemove:
         return result
 
     @classmethod
+    def _without_record(cls, name: str, *, wipe: bool) -> dict[str, Any]:
+        """Answers for a name that nothing here knows but, maybe, the host pin of a node id."""
+        try:
+            pinned = not wipe and NodePairing.drop_left_pin(name)
+        except OSError as error:
+            return cls.answer(False, False, [], ["host-key"], f"{error}; try again.")
+        message = MESSAGES[f"node.remove.{'pin_only' if pinned else 'unknown'}"].format(name=name)
+        return cls.answer(pinned, False, ["host-key"] if pinned else [], [], message)
+
+    @classmethod
     def _not_paired(cls, name: str, *, wipe: bool, local_only: bool) -> dict[str, Any]:
         """Answers for a name that is not paired: unknown, or removed and not confirmed by the node."""
         removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
         if removal is None:
-            message = MESSAGES["node.remove.unknown"].format(name=name)
-            return cls.answer(False, False, [], [], message)
+            return cls._without_record(name, wipe=wipe)
         label, asking = str(removal["name"]), NODE in removal[STEPS]
         if wipe:
             message = MESSAGES["node.remove.wipe_later"].format(name=label)

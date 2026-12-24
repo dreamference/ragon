@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -3974,6 +3975,73 @@ def test_a_login_refused_after_an_attempt_that_was_kept_leaves_its_record(monkey
     monkeypatch.setattr(NodePairing, "authorize_on_node", lambda *_: False)
     assert not node.pair("by name")
     assert NodePairing.stored(NODE) == kept
+
+
+def _ssh_pins(monkeypatch, said):
+    """`node authorize` by name ends as `said`, and ssh saves the host key it was shown first."""
+
+    def run(argv, *given, **options):
+        if argv[0] != "ssh":
+            return subprocess_run(argv, *given, **options)
+        if not NodePairing._pinned_host_keys(NodePairing.known_hosts(), NODE):
+            assert NodePairing.pin_host_keys(NODE, ["ssh-ed25519 AAAAone"])
+        return said
+
+    subprocess_run = subprocess.run
+    monkeypatch.setattr(NodePairing, "authorize_on_node", AUTHORIZE_ON_NODE)
+    monkeypatch.setattr(node_pairing.subprocess, "run", run)
+
+
+REINSTALLED = ("ssh-ed25519 AAAAtwo",)
+needs_ssh_keygen = pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
+
+
+@needs_ssh_keygen
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("ends", ["key given back", "login refused"])
+def test_a_first_pairing_that_failed_leaves_no_host_pin_that_refuses_the_next(
+    advertised, pairing, monkeypatch, attempt, ends
+):
+    """#1962: the record went and the pin stayed, so the machine set up again was refused."""
+    refused = answer(255, "", "owner@192.0.2.7: Permission denied (publickey,password).")
+    session = Session(answer(0, f"{NODE}\nspark-1\n"), refused if ends == "login refused" else None)
+    _ssh_pins(monkeypatch, session.authorize)
+    pairing["info"] = answer(255, "", "temporarily unavailable")
+    pairing["unpair"] = answer(0, "unpaired\n")
+    by_name = attempt == "by name"
+    assert not (NodePairing.add("spark-1", user="owner") if by_name else session_pairs(session))
+    assert NodePairing.stored(NODE) is None
+    pairing["info"] = answer(0, json.dumps({"node": NODE}))
+    assert session_pairs(Session(answer(0, f"{NODE}\nspark-1\n"), host_keys=REINSTALLED))
+
+
+def session_pairs(session):
+    return NodePairing.pair_over_session(session) is not None
+
+
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_an_attempt_that_a_changed_host_key_refused_keeps_the_pin_from_before(monkeypatch):
+    """#1962: only a person may say that the other host key is right, by `node remove <id>`."""
+    assert NodePairing.pin_host_keys(NODE, ["ssh-ed25519 AAAAone"])
+    _ssh_pins(monkeypatch, answer(255, "", "Host key verification failed."))
+    assert not NodePairing.add("spark-1", user="owner")
+    assert NodePairing.stored(NODE) is None
+    assert not NodePairing.pin_host_keys(NODE, list(REINSTALLED))
+
+
+@pytest.mark.parametrize("ends", ["key given back", "login refused"])
+def test_a_pin_that_cannot_be_removed_keeps_the_record_that_names_it(
+    advertised, pairing, monkeypatch, capsys, ends
+):
+    """#1962: with the record gone, nothing would say which node the pin is of."""
+    refused = answer(255, "", "owner@192.0.2.7: Permission denied (publickey,password).")
+    session = Session(answer(0, f"{NODE}\nspark-1\n"), refused if ends == "login refused" else None)
+    pairing["info"] = answer(255, "", "temporarily unavailable")
+    pairing["unpair"] = answer(0, "unpaired\n")
+    monkeypatch.setattr(node_pairing.subprocess, "run", lambda *_, **__: answer(1))
+    assert not session_pairs(session)
+    assert NodePairing.find_on_record("spark-1")["node"] == NODE and not NodePairing.paired()
+    assert "Could not remove the node's host pin" in capsys.readouterr().out
 
 
 @pytest.mark.usefixtures("advertised", "pairing")
