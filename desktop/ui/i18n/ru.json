@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "Версии на этом узле изменились. Откат не выполнен. Проверьте обе версии и попробуйте снова.",
   "admin.updates.updatesText.disabled": "Откат обновлений на этом узле был выключен. Ничего не изменено.",
   "admin.updates.updatesText.conflict": "Обновление или откат этого узла не завершены. Ничего не изменено.",
-  "admin.updates.updatesText.failed": "Откат не начался."
+  "admin.updates.updatesText.failed": "Откат не начался.",
+  "admin.messageLog.messageLogText.title": "Журнал сообщений",
+  "admin.messageLog.messageLogText.scope": "Личные сообщения мостов KakaoTalk, WeChat и WeCom на основном узле; хранятся 30 дней.",
+  "admin.messageLog.messageLogText.columns.direction": "Направление",
+  "admin.messageLog.messageLogText.columns.sender": "Отправитель",
+  "admin.messageLog.messageLogText.columns.text": "Сообщение",
+  "admin.messageLog.messageLogText.directions.in": "Получено",
+  "admin.messageLog.messageLogText.directions.out": "Отправлено",
+  "admin.messageLog.messageLogText.none": "На этой странице нет сообщений.",
+  "admin.messageLog.messageLogText.older": "Более старые сообщения",
+  "admin.messageLog.messageLogText.newer": "Более новые сообщения",
+  "admin.messageLog.messageLogText.loading": "Чтение журнала сообщений…",
+  "admin.messageLog.messageLogText.failed": "Не удалось прочитать журнал сообщений."
 }

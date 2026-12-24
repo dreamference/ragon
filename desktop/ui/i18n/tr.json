@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "Bu düğümdeki sürümler değişti. Hiçbir şey geri alınmadı. İki sürümü kontrol edip yeniden deneyin.",
   "admin.updates.updatesText.disabled": "Güncellemeyi geri alma bu düğümde kapatıldı. Hiçbir şey değiştirilmedi.",
   "admin.updates.updatesText.conflict": "Bu düğümde bir güncelleme veya geri alma tamamlanmadı. Hiçbir şey değiştirilmedi.",
-  "admin.updates.updatesText.failed": "Geri alma başlamadı."
+  "admin.updates.updatesText.failed": "Geri alma başlamadı.",
+  "admin.messageLog.messageLogText.title": "Mesaj günlüğü",
+  "admin.messageLog.messageLogText.scope": "Birincil düğümdeki KakaoTalk, WeChat ve WeCom köprülerinin özel mesajları; 30 gün saklanır.",
+  "admin.messageLog.messageLogText.columns.direction": "Yön",
+  "admin.messageLog.messageLogText.columns.sender": "Gönderen",
+  "admin.messageLog.messageLogText.columns.text": "Mesaj",
+  "admin.messageLog.messageLogText.directions.in": "Alındı",
+  "admin.messageLog.messageLogText.directions.out": "Gönderildi",
+  "admin.messageLog.messageLogText.none": "Bu sayfada mesaj yok.",
+  "admin.messageLog.messageLogText.older": "Daha eski mesajlar",
+  "admin.messageLog.messageLogText.newer": "Daha yeni mesajlar",
+  "admin.messageLog.messageLogText.loading": "Mesaj günlüğü okunuyor…",
+  "admin.messageLog.messageLogText.failed": "Mesaj günlüğü okunamadı."
 }

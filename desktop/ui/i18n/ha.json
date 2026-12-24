@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "Sigogin da ke kan wannan node sun canza. Ba a mayar da komai baya ba. Duba sigogin biyu ka sake gwadawa.",
   "admin.updates.updatesText.disabled": "An kashe mayar da sabuntawa baya a wannan node. Ba a canza komai ba.",
   "admin.updates.updatesText.conflict": "Sabuntawa ko mayarwa baya na wannan node bai ƙare ba. Ba a canza komai ba.",
-  "admin.updates.updatesText.failed": "Mayarwa baya ba ta fara ba."
+  "admin.updates.updatesText.failed": "Mayarwa baya ba ta fara ba.",
+  "admin.messageLog.messageLogText.title": "Rajistar saƙonni",
+  "admin.messageLog.messageLogText.scope": "Saƙonnin sirri na gadojin KakaoTalk, WeChat da WeCom a babban node, ana ajiye su kwana 30.",
+  "admin.messageLog.messageLogText.columns.direction": "Alkibla",
+  "admin.messageLog.messageLogText.columns.sender": "Mai aikawa",
+  "admin.messageLog.messageLogText.columns.text": "Saƙo",
+  "admin.messageLog.messageLogText.directions.in": "An karɓa",
+  "admin.messageLog.messageLogText.directions.out": "An aika",
+  "admin.messageLog.messageLogText.none": "Babu saƙonni a wannan shafi.",
+  "admin.messageLog.messageLogText.older": "Tsofaffin saƙonni",
+  "admin.messageLog.messageLogText.newer": "Sababbin saƙonni",
+  "admin.messageLog.messageLogText.loading": "Ana karanta rajistar saƙonni…",
+  "admin.messageLog.messageLogText.failed": "Ba a iya karanta rajistar saƙonni ba."
 }

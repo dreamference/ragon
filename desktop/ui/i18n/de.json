@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "Die Versionen auf diesem Knoten haben sich geändert. Es wurde nichts zurückgesetzt. Prüfen Sie die beiden Versionen und versuchen Sie es erneut.",
   "admin.updates.updatesText.disabled": "Das Zurücksetzen von Aktualisierungen wurde auf diesem Knoten ausgeschaltet. Es wurde nichts geändert.",
   "admin.updates.updatesText.conflict": "Eine Aktualisierung oder ein Zurücksetzen dieses Knotens ist nicht abgeschlossen. Es wurde nichts geändert.",
-  "admin.updates.updatesText.failed": "Das Zurücksetzen wurde nicht gestartet."
+  "admin.updates.updatesText.failed": "Das Zurücksetzen wurde nicht gestartet.",
+  "admin.messageLog.messageLogText.title": "Nachrichtenprotokoll",
+  "admin.messageLog.messageLogText.scope": "Private Nachrichten der KakaoTalk-, WeChat- und WeCom-Brücken auf dem Primärknoten, 30 Tage lang aufbewahrt.",
+  "admin.messageLog.messageLogText.columns.direction": "Richtung",
+  "admin.messageLog.messageLogText.columns.sender": "Absender",
+  "admin.messageLog.messageLogText.columns.text": "Nachricht",
+  "admin.messageLog.messageLogText.directions.in": "Empfangen",
+  "admin.messageLog.messageLogText.directions.out": "Gesendet",
+  "admin.messageLog.messageLogText.none": "Keine Nachrichten auf dieser Seite.",
+  "admin.messageLog.messageLogText.older": "Ältere Nachrichten",
+  "admin.messageLog.messageLogText.newer": "Neuere Nachrichten",
+  "admin.messageLog.messageLogText.loading": "Das Nachrichtenprotokoll wird gelesen…",
+  "admin.messageLog.messageLogText.failed": "Das Nachrichtenprotokoll konnte nicht gelesen werden."
 }
