@@ -9,6 +9,7 @@ answers there any more; `intercepted`, and every name is shown the certificate o
 this computer's system store trusts, before the same answers.
 """
 
+import http.client
 import os
 import socket
 import ssl
@@ -59,7 +60,7 @@ def serve(tls, answers, asked, closes=False):
         timeout = 10
 
         def do_GET(self):
-            asked.append((self.path, self.headers["Authorization"]))
+            asked.append((self.path, self.headers["Authorization"], True))
             status, body = answers.get(self.path, (404, b"{}"))
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
@@ -73,9 +74,11 @@ def serve(tls, answers, asked, closes=False):
         def finish_request(self, request, client_address):
             if closes and Path("door-off").exists():
                 return
-            # A request that is not TLS ends here, on record.
+            # A request that is not TLS ends here without an answer, on record.
             if request.recv(1, socket.MSG_PEEK) not in (b"\x16", b""):
-                asked.append(("plain", None))
+                with request.makefile("rb") as sent:
+                    path = sent.readline().split()[1].decode()
+                    asked.append((path, http.client.parse_headers(sent)["Authorization"], False))
                 return
             try:
                 request = tls.wrap_socket(request, server_side=True)
@@ -142,9 +145,12 @@ def fixture(case, command, directory):
                    RAGON_TEST_DOOR_PORT=str(door_port), RAGON_TEST_MODEL_PORT=str(port),
                    SSL_CERT_FILE=str(Path("stranger.pem").resolve()), SSL_CERT_DIR=str(Path("no-store").resolve()))
         subprocess.run(command, env=env, check=True, timeout=120)
-    # Nothing but public documents is asked here, never without TLS and never with a key.
-    for path, key in at_door + at_port:
-        assert path in PUBLIC and key is None, (path, "with a key" if key else "")
+    # Nothing but public documents is asked here and never with a key; nor without TLS, but for the
+    # list of models at an open model port, which the search asks for before it knows of a gate.
+    for port, asked in (("door", at_door), ("model port", at_port)):
+        for path, key, tls in asked:
+            assert path in PUBLIC and key is None, (port, path, "with a key" if key else "")
+            assert tls or (port, path) == ("model port", "/v1/models"), (port, path, "without TLS")
 
 
 if __name__ == "__main__":
