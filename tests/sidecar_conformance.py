@@ -897,7 +897,7 @@ def _socket_key(ip: str, port: int) -> tuple[str, int]:
 
 
 def _parse_macos_netstat_listen(raw: str) -> tuple[str, int] | None:
-    """One LISTEN `(ip, port)` from BSD/macOS `netstat -an -p tcp`, or None; raises on bad lines."""
+    """One LISTEN `(ip, port)` from BSD/macOS `netstat -an -l -p tcp`, or None; raises on bad lines."""
     fields = raw.split()
     if not fields or not fields[0].startswith("tcp"):
         return None
@@ -921,7 +921,7 @@ def _parse_macos_netstat_listen(raw: str) -> tuple[str, int] | None:
 
 
 def _macos_netstat_listeners(netstat=None) -> list[tuple[str, int]]:
-    """Every listening TCP socket on macOS without root, from `netstat -an -p tcp`."""
+    """Every listening TCP socket on macOS without root, from `netstat -an -l -p tcp`."""
     if netstat is None:
         binary = shutil.which("netstat") or (
             "/usr/sbin/netstat" if Path("/usr/sbin/netstat").is_file() else None
@@ -929,7 +929,7 @@ def _macos_netstat_listeners(netstat=None) -> list[tuple[str, int]]:
         if binary is None:
             raise ValueError("cannot list listening TCP sockets without root: netstat not found")
         done = subprocess.run(
-            [binary, "-an", "-p", "tcp"],
+            [binary, "-an", "-l", "-p", "tcp"],  # -l: IPv6 addresses in full
             capture_output=True,
             text=True,
             env={**os.environ, "LC_ALL": "C"},
