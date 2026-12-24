@@ -251,6 +251,10 @@ impl Generation {
 }
 
 impl Guard for Generation {
+    fn stands(&self) -> bool {
+        self.state().ended.is_none()
+    }
+
     fn open(&self, stream: &TcpStream) -> bool {
         let mut state = self.state();
         if state.ended.is_some() {
