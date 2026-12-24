@@ -1,6 +1,9 @@
 //! The terminal of `ragon advise "<question>"`. One thread writes each text once and goes on from the
 //! byte the terminal took. The question waits until the text is written, but never past the user's skip
 //! or the time limit: a terminal that takes nothing holds up the thread, not the command.
+//!
+//! After the skip or the time limit no text of the answer is started; the one text that the system
+//! already had may still appear, whole or cut off by the end of the process.
 use crate::hook::Env;
 use std::io::{self, ErrorKind, Write};
 use std::sync::Arc;
@@ -10,8 +13,9 @@ use std::time::{Duration, Instant};
 
 /// How often a terminal without room, and the skip, are looked at.
 const TICK: Duration = Duration::from_millis(25);
-/// How long the line end of a question without an answer may hold up the end of the command.
-const LINE_END: Duration = Duration::from_millis(200);
+/// How long the last text of a command without an answer may hold up its end: enough for a busy
+/// machine to run the thread once.
+const LAST_TEXT: Duration = Duration::from_millis(300);
 
 /// A text, and where the thread says that it is written.
 type Text = (String, SyncSender<io::Result<()>>);
@@ -44,40 +48,59 @@ impl<'a> Terminal<'a> {
         result
     }
 
+    /// Why no text may be started or waited for any more: the user's skip, or `until` has passed.
+    fn over(&self, until: Option<Instant>) -> Option<io::Error> {
+        if self.env.skip_pressed() {
+            return Some(io::Error::other("skipped by the user"));
+        }
+        let late = until.is_some_and(|until| Instant::now() >= until);
+        late.then(|| io::Error::new(ErrorKind::TimedOut, "the terminal did not take the text in time"))
+    }
+
     /// Writes all of `text`, or says why its end is missing. The error is never `WouldBlock`, which
-    /// would ask for the whole text again.
+    /// would ask for the whole text again. After an error nothing more is started.
     pub fn put(&self, text: &str) -> io::Result<()> {
+        // Without a time limit of the user, an answer that came in time is still written.
+        if let Some(error) = self.over(self.env.deadline) {
+            self.given_up.store(true, Ordering::Relaxed);
+            return Err(error);
+        }
         let result = self.hand_over(text);
         let error = loop {
             match result.recv_timeout(TICK) {
                 Ok(written) => return written,
                 Err(RecvTimeoutError::Disconnected) => break io::Error::other("the terminal's writer has stopped"),
-                Err(RecvTimeoutError::Timeout) if self.env.skip_pressed() => break io::Error::other("skipped by the user"),
-                Err(RecvTimeoutError::Timeout) if Instant::now() >= self.until => {
-                    break io::Error::new(ErrorKind::TimedOut, "the terminal did not take the text in time");
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(error) = self.over(Some(self.until)) {
+                        break error;
+                    }
                 }
-                Err(RecvTimeoutError::Timeout) => {}
             }
         };
         self.given_up.store(true, Ordering::Relaxed);
         Err(error)
     }
 
-    /// Ends the line of a question that gave no answer, if the terminal takes it at once.
-    pub fn end_line(self) {
-        let _ = self.hand_over("\n").recv_timeout(LINE_END);
+    /// Writes a text that belongs to no answer, such as a line end or the reason for the failure, also
+    /// after a skip. It waits only shortly for room, and is not offered again after that.
+    pub fn last(self, text: &str) {
+        let _ = self.hand_over(text).recv_timeout(LAST_TEXT);
+        self.given_up.store(true, Ordering::Relaxed);
     }
 }
 
 /// Writes `rest`. A terminal that does not wait says `WouldBlock` while it has no room: the same bytes
-/// are offered again until it takes them or the question has given up.
+/// are offered again until it takes them. Nothing is offered once the question has given up.
 fn write_once(out: &mut impl Write, mut rest: &[u8], given_up: &AtomicBool) -> io::Result<()> {
     while !rest.is_empty() {
+        if given_up.load(Ordering::Relaxed) {
+            return Err(io::Error::other("the question has given up"));
+        }
         match out.write(rest) {
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
             Ok(count) => rest = &rest[count..],
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) if error.kind() == ErrorKind::WouldBlock && !given_up.load(Ordering::Relaxed) => std::thread::sleep(TICK),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => std::thread::sleep(TICK),
             Err(error) => return Err(error),
         }
     }

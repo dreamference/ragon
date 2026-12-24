@@ -74,6 +74,61 @@ fn a_flush_that_fails_is_an_error() {
     assert_eq!(Terminal::new(&env, Lost).put("a").unwrap_err().kind(), ErrorKind::BrokenPipe);
 }
 
+/// At its first call takes one byte, or none and is interrupted, but only once the test lets it go on.
+struct Stuck {
+    first: io::Result<usize>,
+    go_on: std::sync::mpsc::Receiver<()>,
+    calls: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl Write for Stuck {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.calls.lock().unwrap().push(data.to_vec());
+        let _ = self.go_on.recv();
+        std::mem::replace(&mut self.first, Ok(data.len()))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn after_a_skip_the_rest_of_a_text_is_not_offered_again() {
+    for first in [Ok(1), Err(ErrorKind::Interrupted.into())] {
+        let home = tempfile::tempdir().unwrap();
+        let env = env(home.path(), LONG);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (go_on, wait) = std::sync::mpsc::channel();
+        let terminal = Terminal::new(&env, Stuck { first, go_on: wait, calls: calls.clone() });
+        std::thread::scope(|scope| {
+            let put = scope.spawn(|| terminal.put("first"));
+            while calls.lock().unwrap().is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::fs::write(&env.skip_file, "").unwrap();
+            assert_eq!(put.join().unwrap().unwrap_err().to_string(), "skipped by the user");
+        });
+        drop(go_on);
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(*calls.lock().unwrap(), [b"first"]);
+    }
+}
+
+#[test]
+fn a_text_that_comes_after_the_skip_or_the_time_limit_is_not_started() {
+    let home = tempfile::tempdir().unwrap();
+    let mut limited = env(home.path(), LONG);
+    limited.set_time_limit(&"features.advisor_time_limit = true".parse().unwrap(), Instant::now() - LONG);
+    let out = Narrow { piece: 9, ..Narrow::default() };
+    assert_eq!(Terminal::new(&limited, out.clone()).put("late").unwrap_err().kind(), ErrorKind::TimedOut);
+    let env = env(home.path(), LONG);
+    std::fs::write(&env.skip_file, "").unwrap();
+    assert_eq!(Terminal::new(&env, out.clone()).put("late").unwrap_err().to_string(), "skipped by the user");
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(*out.got.lock().unwrap(), b"");
+}
+
 #[cfg(unix)]
 mod pipe {
     use super::*;
@@ -198,19 +253,46 @@ mod pipe {
     }
 
     #[test]
-    fn the_line_end_of_a_question_without_an_answer_is_written_after_a_skip_and_waits_for_no_room() {
+    fn a_second_text_is_not_started_after_a_skip_although_the_pipe_empties_at_once() {
+        for waits in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let env = env(home.path(), LONG);
+            let (read, out, filled) = full(waits);
+            let terminal = Terminal::new(&env, out);
+            std::thread::scope(|scope| {
+                let put = scope.spawn(|| terminal.put("first"));
+                std::thread::sleep(Duration::from_millis(100));
+                std::fs::write(&env.skip_file, "").unwrap();
+                assert_eq!(put.join().unwrap().unwrap_err().to_string(), "skipped by the user");
+            });
+            // The command removes the file of a skip that it has taken.
+            std::fs::remove_file(&env.skip_file).unwrap();
+            let reader = std::thread::spawn(move || after(read, filled));
+            assert!(terminal.put(" second").is_err());
+            drop(terminal);
+            // A write that waits in the system cannot be taken back: the one text still arrives.
+            assert_eq!(reader.join().unwrap(), if waits { "first" } else { "" });
+        }
+    }
+
+    #[test]
+    fn the_last_text_is_written_after_a_skip_and_waits_only_shortly_for_room() {
         for waits in [false, true] {
             let home = tempfile::tempdir().unwrap();
             let env = env(home.path(), LONG);
             std::fs::write(&env.skip_file, "").unwrap();
             let out = Narrow { piece: 1, ..Narrow::default() };
-            Terminal::new(&env, out.clone()).end_line();
+            Terminal::new(&env, out.clone()).last("\n");
             assert_eq!(*out.got.lock().unwrap(), b"\n");
 
-            let (_read, out, _) = full(waits);
+            let (read, out, filled) = full(waits);
             let start = Instant::now();
-            Terminal::new(&env, out).end_line();
+            Terminal::new(&env, out).last("\n");
             assert!(start.elapsed() < LONG / 4, "{:?}", start.elapsed());
+            if !waits {
+                std::thread::sleep(Duration::from_millis(250));
+                assert_eq!(after(read, filled), "");
+            }
         }
     }
 

@@ -269,9 +269,13 @@ pub(crate) fn consult(
                 break;
             }
         }
-        let answer = worker.join().unwrap_or(Err(Error::Failed))?;
-        // The display may have taken longer than the answer.
-        if cancelled(env) || gone.load(Ordering::Relaxed) {
+        let answer = worker.join().unwrap_or(Err(Error::Failed));
+        // The display may have taken longer than the answer. A skip counts also when the answer failed.
+        if cancelled(env) {
+            return Err(Error::Cancelled);
+        }
+        let answer = answer?;
+        if gone.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         if std::time::Instant::now() >= deadline {

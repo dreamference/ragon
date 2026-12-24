@@ -69,7 +69,9 @@ pub fn run_cli(args: &[String]) -> i32 {
             match answered {
                 Ok(()) => 0,
                 Err(reason) => {
-                    eprintln!("ragon advise: no advice: {reason}");
+                    // A stderr that nobody reads must not hold up the end of the command.
+                    ragon_advise::terminal::Terminal::new(&env, std::io::stderr())
+                        .last(&format!("ragon advise: no advice: {reason}\n"));
                     1
                 }
             }
@@ -127,7 +129,9 @@ fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: impl Write +
     let mut answer = match answer {
         Ok(answer) => answer,
         Err(reason) => {
-            if shown { terminal.end_line(); }
+            // Every shown text was written as a whole, or `failed` had returned above: the line end
+            // never lands on half a text.
+            if shown { terminal.last("\n"); }
             return Err(reason);
         }
     };
