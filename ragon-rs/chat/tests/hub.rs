@@ -2323,11 +2323,12 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
                     let answer = if path == "/api/automations/reports?after=0" {
                         json!({
                             "reports": [{ "run_id": "run-old", "stamp_ms": 1_000, "text": "**Old**\nOld\nragon://automations/run-old" }],
-                            "latest": 1_000
+                            "latest": 900,
+                            "bootstrap_latest": 1_000
                         })
                     } else if path == "/api/automations/reports?after=1000" {
                         json!({
-                            "reports": [{ "run_id": "run-2", "stamp_ms": 2_000, "text": "**Daily check** (app)\nTwo findings\nragon://automations/run-2" }],
+                            "reports": [{ "run_id": "run-2", "stamp_ms": 950, "cursor": 2_000, "text": "**Daily check** (app)\nTwo findings\nragon://automations/run-2" }],
                             "latest": 2_000
                         })
                     } else {
@@ -2349,7 +2350,7 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
     hub.on_inbound(text("matrix:!r:x", "hello")).await;
     hub.on_inbound(text(CHAT, "hello")).await;
 
-    // First look after a fresh start only notes `latest` (1000); nothing old is sent.
+    // First look after a fresh start only notes the newest place (1000), not the end of the page; nothing old is sent.
     hub.push_automation_reports().await;
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "1000");
 
