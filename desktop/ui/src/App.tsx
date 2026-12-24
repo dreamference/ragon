@@ -77,10 +77,10 @@ import { PullRequestsTab } from "./PullRequestsTab";
 import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { AutomationRunBanner } from "./AutomationRunBanner";
-import { badgeRuns, nightInScheduledOn, nightRunEnds, readBefore, resolveAutomationPermissions, scheduledViewOn, shownAsRun, type AutomationRun, type AutomationView } from "./automations";
+import { badgeRuns, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
 import { AutomationsPanel, SavedAutomationsNote } from "./AutomationsPanel";
 import { ScheduledView } from "./ScheduledView";
-import { isUnread, markRead, prunedNight } from "./nightinbox";
+import { markRead, prunedNight, unreadRuns } from "./nightinbox";
 import { SyncedView, useSynced } from "./SyncedView";
 import { ActivityView } from "./ActivityView";
 import { attentionList } from "./attention";
@@ -528,9 +528,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [reviewSettings, setReviewSettings] = useState(false);
   /** Automations in Scheduled (`[features] scheduled_view`): the switch, what a link asked for, the run shown in Work, and the unread ones. */
   const [scheduledView, setScheduledView] = useState(false);
-  /** Night Shift's results are among those runs (`[features] night_in_scheduled`), and when those runs ended, by task. */
-  const [nightInScheduled, setNightInScheduled] = useState(false);
-  const [nightAsRuns, setNightAsRuns] = useState<Record<string, number>>({});
   const [automationAsked, setAutomationAsked] = useState<{ run: string | null } | null>(null);
   const [automationRun, setAutomationRun] = useState<{ run: AutomationRun; automation: AutomationView | null } | null>(null);
   const [automationsUnread, setAutomationsUnread] = useState<readonly AutomationRun[]>([]);
@@ -542,7 +539,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const config = (answer as { config?: Record<string, unknown> }).config ?? null;
       setReviewSettings(reviewSettingsOn(config));
       setScheduledView(scheduledViewOn(config, HOST));
-      setNightInScheduled(nightInScheduledOn(config, HOST));
       return config;
     });
     configRead.current = read;
@@ -556,9 +552,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [suggestions, setSuggestions] = useState<Record<string, string[]>>({});
   const [agentsHidden, setAgentsHidden] = useState(false);
   const [memoryModes, setMemoryModes] = useState<Record<string, "enabled" | "disabled">>({});
-  /** The unread tasks of Night Shift's own inbox; one shown as a run has that run's mark instead. */
-  const [nightUnseenTasks, setNightUnseenTasks] = useState<readonly bridge.NightTask[]>([]);
-  const nightUnseen = nightUnseenTasks.filter((task) => !shownAsRun(task, nightAsRuns)).length;
+  const [nightUnseen, setNightUnseen] = useState(0);
   const [goalEditing, setGoalEditing] = useState(false);
   const [naming, setNaming] = useState<{ thread: string; name: string } | null>(null);
   const selectedRef = useRef<string | null>(null);
@@ -1033,7 +1027,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (state.server !== "ready" || !prefsIn || bridge.host() !== "electron" || POPOUT) return;
     const look = () => bridge.night.list().then((answer) => {
       const current = prefsRef.current;
-      setNightUnseenTasks(answer.tasks.filter((task) => isUnread(task, current.nightSeen, current.nightRead ?? [])));
+      setNightUnseen(unreadRuns(answer.tasks, current.nightSeen, current.nightRead ?? []));
       const pruned = prunedNight(current, answer.tasks.map((task) => task.id), Date.now());
       if (pruned) updatePrefsRef.current(pruned);
     }).catch(() => {});
@@ -1042,28 +1036,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return () => clearInterval(every);
   }, [state.server, prefsIn, prefs.nightSeen, prefs.nightRead]);
 
-  const automationRunsChanged = useCallback((runs: readonly AutomationRun[] | null) => {
-    setAutomationsUnread(badgeRuns(runs ?? [], nightInScheduled));
-    setNightAsRuns(nightInScheduled ? nightRunEnds(runs ?? []) : {});
-  }, [nightInScheduled]);
   // The unread runs of automations, on Scheduled's badge; none while `ragon web` does not answer.
   useEffect(() => {
     if (state.server !== "ready" || !scheduledView || POPOUT) return;
-    if (nightInScheduled && !prefsIn) return;
-    /** The first time Night Shift's results are runs, those read in its own inbox are marked read; never again, so Mark unread stays. */
-    const moveMarks = async (runs: AutomationRun[]) => {
-      const { nightMarksMoved, nightSeen, nightRead } = prefsRef.current;
-      if (!nightInScheduled || nightMarksMoved) return runs;
-      const marked = await Promise.allSettled(readBefore(runs, nightSeen, nightRead ?? []).map((run) => bridge.automations.mark(run.run_id, "read", true)));
-      const moved = marked.flatMap((answer) => (answer.status === "fulfilled" ? answer.value.run.run_id : []));
-      if (moved.length || !marked.length) updatePrefsRef.current({ nightMarksMoved: true });
-      return runs.map((run) => (moved.includes(run.run_id) ? { ...run, read: true } : run));
-    };
-    const look = () => bridge.automations.runs(nightInScheduled ? undefined : "inbox").then((answer) => moveMarks(answer.runs)).then(automationRunsChanged).catch(() => automationRunsChanged(null));
+    const look = () => bridge.automations.runs("inbox").then((answer) => setAutomationsUnread(badgeRuns(answer.runs))).catch(() => setAutomationsUnread([]));
     void look();
     const every = setInterval(() => void look(), 60_000);
     return () => clearInterval(every);
-  }, [state.server, scheduledView, nightInScheduled, prefsIn, automationRunsChanged]);
+  }, [state.server, scheduledView]);
+  const automationRunsChanged = useCallback((runs: readonly AutomationRun[]) => setAutomationsUnread(badgeRuns(runs)), []);
   const automationPermissions = useCallback(async (cwd: string | null) => {
     const [config, requirements] = await Promise.all([
       client.request("config/read", cwd ? { cwd } : {}),
@@ -3664,7 +3645,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const markAllRead = () => {
     // Every unread mark, and Night Shift's finished tasks counted as seen now.
     updatePrefs({ unreadThreads: [], ...(nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
-    setNightUnseenTasks([]);
+    setNightUnseen(0);
     if (automationsUnread.length) {
       setAutomationsUnread([]);
       void Promise.all(automationsUnread.map((run) => bridge.automations.mark(run.run_id, "read", true))).catch(notice);
@@ -4147,7 +4128,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             </div>
           )}
           {automationRun && view === "work" && selected?.thread.id === automationRun.run.thread_id ? (
-            <AutomationRunBanner key={automationRun.run.run_id} run={automationRun.run} automation={automationRun.automation} cwd={workFolder} notice={notice} night={nightInScheduled}
+            <AutomationRunBanner key={automationRun.run.run_id} run={automationRun.run} automation={automationRun.automation} cwd={workFolder} notice={notice}
               onRunUpdated={(run) => setAutomationRun((shown) => (shown?.run.run_id === run.run_id ? { ...shown, run } : shown))}
               onOpenScheduled={() => setScheduledOpen(true)} onDismiss={() => setAutomationRun(null)} />
           ) : null}
@@ -4467,16 +4448,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         memoryStatus={memoryStatus} resetMemories={resetMemories} /> : null}
       {scheduledOpen ? (
         <ScheduledView sidebar={pageSide} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)} defaultProject={workFolder ?? null}
-          seen={prefs.nightSeen} onSeen={(at) => { updatePrefs({ nightSeen: at, nightRead: [] }); setNightUnseenTasks([]); }}
+          seen={prefs.nightSeen} onSeen={(at) => { updatePrefs({ nightSeen: at, nightRead: [] }); setNightUnseen(0); }}
           read={prefs.nightRead} onRead={(id) => { if (!prefsRef.current.nightRead.includes(id)) updatePrefs({ nightRead: markRead(prefsRef.current.nightRead, id) }); }} onClose={() => { setScheduledOpen(false); setScheduledRun(null); }} notice={notice}
           fromThread={selected && view === "work" ? { title: workLabel(selected.thread), context: threadContext(selected) } : null}
           onOpenThread={(threadId) => { showView("work"); void openThread(threadId); }}
           automations={scheduledView ? (
             <AutomationsPanel key={automationAsked ? `asked-${automationAsked.run ?? ""}` : "panel"} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)}
               defaultProject={workFolder ?? null} openCreate={automationAsked?.run === null} openRun={automationAsked?.run}
-              permissions={automationPermissions} onOpenRun={openAutomationRun} onRuns={automationRunsChanged} night={nightInScheduled} openTask={scheduledRun} notice={notice} />
+              permissions={automationPermissions} onOpenRun={openAutomationRun} onRuns={automationRunsChanged} notice={notice} />
           ) : /Linux/.test(navigator.userAgent) ? null : <SavedAutomationsNote />}
-          shownAsRuns={nightAsRuns} openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
+          openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
       {syncedOpen && synced.status ? <SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}
       {askFilesOpen ? (

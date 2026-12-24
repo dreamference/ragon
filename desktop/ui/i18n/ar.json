@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "تغيّرت الإصدارات على هذه العقدة. لم يحدث أي تراجع. تحقق من الإصدارين وحاول مرة أخرى.",
   "admin.updates.updatesText.disabled": "أُوقف التراجع عن التحديثات على هذه العقدة. لم يتغير شيء.",
   "admin.updates.updatesText.conflict": "لم يكتمل تحديث أو تراجع على هذه العقدة. لم يتغير شيء.",
-  "admin.updates.updatesText.failed": "لم يبدأ التراجع.",
-  "admin.shell.en.serverRequests": "الطلبات الجارية",
-  "admin.shell.en.serverRequestCounts": "{active} نشط، {waiting} في الانتظار",
-  "admin.shell.en.serverRequestCountsOnly": "تعرض هذه العقدة الأعداد فقط، وليس سطرًا لكل طلب.",
-  "admin.shell.en.serverNoRequests": "لا توجد طلبات الآن.",
-  "admin.shell.en.serverRequestsMore": "تُعرض أول {shown} من الطلبات فقط.",
-  "admin.shell.en.serverRequestRow": "{id}: قُرئ {done} من {total} ({share})، من الذاكرة المؤقتة {cached}، تم توليد {generated}",
-  "admin.shell.en.serverRequestWaited": "انتظر {seconds} ث",
-  "admin.shell.en.serverRequestReasons.queue": "في قائمة الانتظار",
-  "admin.shell.en.serverRequestReasons.memory": "في انتظار الذاكرة",
-  "admin.shell.en.serverRequestReasons.session": "في انتظار جلسة",
-  "admin.shell.en.serverRequestReasons.other": "في الانتظار"
+  "admin.updates.updatesText.failed": "لم يبدأ التراجع."
 }

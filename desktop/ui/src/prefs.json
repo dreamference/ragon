@@ -287,10 +287,6 @@
       "default": [],
       "type": "strings"
     },
-    "nightMarksMoved": {
-      "default": false,
-      "type": "boolean"
-    },
     "nightRead": {
       "default": [],
       "type": "strings"

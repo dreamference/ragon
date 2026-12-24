@@ -17,7 +17,6 @@ import {
   patchTomlPreservingFormat,
   setStoreLockOptionsForTests,
   validateRrule,
-  nightInScheduledEnabled,
   scheduledViewEnabled,
   WEB_NEEDED,
 } from "./automations";
@@ -270,20 +269,6 @@ describe("desktop automations bridge", () => {
     } finally {
       closeLocalWebSession();
       await web.close();
-      cleanup();
-    }
-  });
-
-  it("has Night Shift's results as runs only with both switches on", () => {
-    const { codexHome, cleanup } = tempHome();
-    try {
-      expect(nightInScheduledEnabled(null)).toBe(false);
-      expect(nightInScheduledEnabled(codexHome)).toBe(false);
-      for (const [features, on] of [["scheduled_view = true", false], ["night_in_scheduled = true", false], ["scheduled_view = true\nnight_in_scheduled = \"true\"", false], ["scheduled_view = true\nnight_in_scheduled = true", true]] as const) {
-        fs.writeFileSync(path.join(codexHome, "config.toml"), `[features]\n${features}\n`);
-        expect(nightInScheduledEnabled(codexHome)).toBe(on);
-      }
-    } finally {
       cleanup();
     }
   });

@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "ఈ నోడ్‌లోని వెర్షన్‌లు మారాయి. ఏదీ రోల్ బ్యాక్ కాలేదు. రెండు వెర్షన్‌లను తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.",
   "admin.updates.updatesText.disabled": "ఈ నోడ్‌లో అప్‌డేట్ రోల్‌బ్యాక్ ఆఫ్ చేయబడింది. ఏదీ మారలేదు.",
   "admin.updates.updatesText.conflict": "ఈ నోడ్ అప్‌డేట్ లేదా రోల్‌బ్యాక్ పూర్తి కాలేదు. ఏదీ మారలేదు.",
-  "admin.updates.updatesText.failed": "రోల్‌బ్యాక్ ప్రారంభం కాలేదు.",
-  "admin.shell.en.serverRequests": "నడుస్తున్న అభ్యర్థనలు",
-  "admin.shell.en.serverRequestCounts": "{active} చురుకుగా, {waiting} వేచి ఉన్నాయి",
-  "admin.shell.en.serverRequestCountsOnly": "ఈ నోడ్ సంఖ్యలను మాత్రమే తెలియజేస్తుంది, ప్రతి అభ్యర్థనకు ఒక వరుసను కాదు.",
-  "admin.shell.en.serverNoRequests": "ప్రస్తుతం అభ్యర్థనలు లేవు.",
-  "admin.shell.en.serverRequestsMore": "మొదటి {shown} అభ్యర్థనలు మాత్రమే చూపబడుతున్నాయి.",
-  "admin.shell.en.serverRequestRow": "{id}: {total}లో {done} చదివింది ({share}), కాష్ నుండి {cached}, రూపొందించినవి {generated}",
-  "admin.shell.en.serverRequestWaited": "{seconds} సెకన్లు వేచి ఉంది",
-  "admin.shell.en.serverRequestReasons.queue": "క్యూలో ఉంది",
-  "admin.shell.en.serverRequestReasons.memory": "మెమొరీ కోసం వేచి ఉంది",
-  "admin.shell.en.serverRequestReasons.session": "సెషన్ కోసం వేచి ఉంది",
-  "admin.shell.en.serverRequestReasons.other": "వేచి ఉంది"
+  "admin.updates.updatesText.failed": "రోల్‌బ్యాక్ ప్రారంభం కాలేదు."
 }

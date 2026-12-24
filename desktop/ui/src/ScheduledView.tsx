@@ -10,7 +10,6 @@
 
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 
-import { shownAsRun } from "./automations";
 import * as bridge from "./bridge";
 import { type Cadence, cadenceWords, toggleDay, WEEKDAYS } from "./cadence";
 import { Icon } from "./icons";
@@ -67,8 +66,6 @@ export function ScheduledView(props: {
   sidebar?: HTMLElement | null;
   /** The automations (AutomationsPanel.tsx), with `[features] scheduled_view` on. */
   automations?: ReactNode;
-  /** When the tasks listed there as runs ended (`[features] night_in_scheduled`): the inbox here leaves them out. */
-  shownAsRuns?: Record<string, number>;
 }) {
   const { notice } = props;
   const [data, setData] = useState<{ tasks: bridge.NightTask[]; reports: { name: string; modified: number }[] } | null>(null);
@@ -104,7 +101,7 @@ export function ScheduledView(props: {
     if (props.openRun) props.onRead?.(props.openRun);
   }, [props.openRun]);
 
-  const finished = data?.tasks.filter((entry) => FINISHED.includes(entry.status) && !shownAsRun(entry, props.shownAsRuns ?? {})) ?? [];
+  const finished = data?.tasks.filter((entry) => FINISHED.includes(entry.status)) ?? [];
   const waiting = data?.tasks.filter((entry) => !FINISHED.includes(entry.status)) ?? [];
   const name = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
   const unread = finished.filter((entry) => isUnread(entry, props.seen, props.read ?? [])).length;

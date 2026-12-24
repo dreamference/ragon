@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "The versions for this node don change. Nothing go back. Check the two versions and try again.",
   "admin.updates.updatesText.disabled": "Dem don off update rollback for this node. Nothing change.",
   "admin.updates.updatesText.conflict": "One update or rollback for this node never finish. Nothing change.",
-  "admin.updates.updatesText.failed": "The rollback no start.",
-  "admin.shell.en.serverRequests": "Request wey dey run",
-  "admin.shell.en.serverRequestCounts": "{active} dey run, {waiting} dey wait",
-  "admin.shell.en.serverRequestCountsOnly": "Dis node dey give only di number, e no dey give one line for each request.",
-  "admin.shell.en.serverNoRequests": "No request dey now.",
-  "admin.shell.en.serverRequestsMore": "Na only di first {shown} request dey show.",
-  "admin.shell.en.serverRequestRow": "{id}: don read {done} out of {total} ({share}), from cache {cached}, don generate {generated}",
-  "admin.shell.en.serverRequestWaited": "don wait {seconds} s",
-  "admin.shell.en.serverRequestReasons.queue": "dey inside queue",
-  "admin.shell.en.serverRequestReasons.memory": "dey wait for memory",
-  "admin.shell.en.serverRequestReasons.session": "dey wait for session",
-  "admin.shell.en.serverRequestReasons.other": "dey wait"
+  "admin.updates.updatesText.failed": "The rollback no start."
 }

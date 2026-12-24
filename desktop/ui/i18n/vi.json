@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "Các phiên bản trên nút này đã thay đổi. Chưa khôi phục gì cả. Hãy kiểm tra hai phiên bản rồi thử lại.",
   "admin.updates.updatesText.disabled": "Tính năng khôi phục bản cập nhật đã bị tắt trên nút này. Không có gì thay đổi.",
   "admin.updates.updatesText.conflict": "Một bản cập nhật hoặc lần khôi phục của nút này chưa hoàn tất. Không có gì thay đổi.",
-  "admin.updates.updatesText.failed": "Việc khôi phục chưa bắt đầu.",
-  "admin.shell.en.serverRequests": "Yêu cầu đang chạy",
-  "admin.shell.en.serverRequestCounts": "{active} đang xử lý, {waiting} đang chờ",
-  "admin.shell.en.serverRequestCountsOnly": "Nút này chỉ báo số lượng, không có từng dòng cho mỗi yêu cầu.",
-  "admin.shell.en.serverNoRequests": "Hiện không có yêu cầu nào.",
-  "admin.shell.en.serverRequestsMore": "Chỉ hiển thị {shown} yêu cầu đầu tiên.",
-  "admin.shell.en.serverRequestRow": "{id}: đã đọc {done} trên {total} ({share}), từ bộ nhớ đệm {cached}, đã tạo {generated}",
-  "admin.shell.en.serverRequestWaited": "đã chờ {seconds} giây",
-  "admin.shell.en.serverRequestReasons.queue": "trong hàng đợi",
-  "admin.shell.en.serverRequestReasons.memory": "đang chờ bộ nhớ",
-  "admin.shell.en.serverRequestReasons.session": "đang chờ phiên",
-  "admin.shell.en.serverRequestReasons.other": "đang chờ"
+  "admin.updates.updatesText.failed": "Việc khôi phục chưa bắt đầu."
 }

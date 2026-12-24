@@ -3,8 +3,6 @@
 // filtering, 3-consecutive-skips notice detection, owner-scoped primary routing, and resolved
 // unattended permissions + upstream security advice.
 
-import { isUnread } from "./nightinbox";
-
 export type AutomationKind = "cron" | "heartbeat";
 export type AutomationStatus = "ACTIVE" | "PAUSED";
 export type RunMode = "worktree" | "local";
@@ -93,9 +91,6 @@ export interface AutomationRun {
   pinned: boolean;
   skip_reason?: string | null;
   night_task_id?: string | null;
-  /** Night Shift's: the project and the words of the task. */
-  night_repo?: string | null;
-  night_task?: string | null;
 }
 
 export interface AutomationRunsResponse {
@@ -195,27 +190,7 @@ export function sortAllRuns(runs: readonly AutomationRun[]): AutomationRun[] {
 export const unreadInboxRuns = (runs: readonly AutomationRun[]): AutomationRun[] => runs.filter((run) => isInboxRun(run) && !run.read);
 
 /** The unread runs Scheduled's badge counts: Night Shift's tasks have their own marks (nightinbox.ts). */
-export const badgeRuns = (runs: readonly AutomationRun[], withNight = false): AutomationRun[] => unreadInboxRuns(runs).filter((run) => withNight || !isNightAutomation(null, run));
-
-/** A run by its Night Shift task's first line, else its automation's name (`[features] night_in_scheduled`). */
-export const runTitle = (run: AutomationRun, automation?: AutomationView | null): string =>
-  run.night_task?.trim().split("\n")[0] || automation?.file?.name?.trim() || run.automation_id;
-
-/** Whether a run is the result of a Night Shift task. The run of an automation that queues tasks names one too, without its result. */
-export const isNightResult = (run: AutomationRun): boolean => run.automation_id === "night-shift" && Boolean(run.night_task_id);
-
-/** When the run of each Night Shift task ended, by the task's id. */
-export const nightRunEnds = (runs: readonly AutomationRun[]): Record<string, number> =>
-  Object.fromEntries(runs.filter(isNightResult).map((run) => [run.night_task_id, runStampMs(run)]));
-
-/** Whether a finished task's result is among the runs. A marked run is kept as it was, though an interrupted task goes on the next night. */
-export const shownAsRun = (task: { id: string; at: string | null }, ends: Record<string, number>): boolean =>
-  ends[task.id] !== undefined && !(Date.parse(task.at ?? "") > ends[task.id]);
-
-/** The Night Shift runs still unread that the marks of Night Shift's own inbox (nightinbox.ts) say were read; not one that goes on the next night. */
-export const readBefore = (runs: readonly AutomationRun[], seen: string | null, read: readonly string[]): AutomationRun[] =>
-  runs.filter((run) => !run.read && !run.archived && run.state !== "timed_out" && isNightResult(run)
-    && !isUnread({ id: run.night_task_id!, status: "done", at: new Date(runStampMs(run)).toISOString() }, seen, read));
+export const badgeRuns = (runs: readonly AutomationRun[]): AutomationRun[] => unreadInboxRuns(runs).filter((run) => !isNightAutomation(null, run));
 
 /** Read, unarchived Inbox runs that "Archive all read" archives (§4.6). */
 export function archivableReadRuns(runs: readonly AutomationRun[]): AutomationRun[] {
@@ -278,20 +253,13 @@ export function scheduledViewOn(config: Record<string, unknown> | null | undefin
   return host !== "ide" && (config?.features as Record<string, unknown> | undefined)?.scheduled_view === true;
 }
 
-/** Whether Night Shift's results are runs like the others (`[features] night_in_scheduled`, off by default; only with `scheduled_view`). */
-export function nightInScheduledOn(config: Record<string, unknown> | null | undefined, host: string): boolean {
-  return scheduledViewOn(config, host) && (config?.features as Record<string, unknown>).night_in_scheduled === true;
-}
-
 /**
  * The folder Apply names. None for a run with its worktree: `ragon web` applies into the checkout the
  * worktree was made from, and a folder named here could be another project of the same automation.
- * Without one, a Night Shift task's own project, else the folder on screen when it is a project of the automation.
+ * Without one, the folder on screen when it is a project of the automation.
  */
 export function applyFolder(automation: AutomationView | null | undefined, run: AutomationRun, shown: string | null | undefined): string | null {
-  if (run.worktree) return null;
-  if (run.night_repo) return run.night_repo;
-  if (!shown) return null;
+  if (run.worktree || !shown) return null;
   const plain = (folder: string) => folder.replace(/[\\/]+$/, "");
   return (automation?.file?.cwds ?? []).some((cwd) => plain(cwd) === plain(shown)) ? shown : null;
 }
