@@ -49,7 +49,7 @@ fn home_of(path: &Path) -> Option<&Path> {
     path.ancestors().nth(3)
 }
 
-fn is_node_id(id: &str) -> bool {
+pub(crate) fn is_node_id(id: &str) -> bool {
     id.len() <= NODE_ID_MAX
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
