@@ -28,6 +28,7 @@ pub use writer::Writer;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// One framed record: a 4-byte big-endian length and the JSON (provisional, §3 Storage budgets).
 pub const RECORD_MAX_BYTES: usize = 4 * 1024;
@@ -111,11 +112,24 @@ fn home() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-/// The user's `config.toml`: under `$CODEX_HOME`, else `~/.ragon`.
+static CHOSEN_HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// Names the folder of this process's `config.toml` where the environment does not: the Windows node's
+/// service reads the node's, as Admin does. Once, at the start of the process.
+pub fn use_home(codex_home: PathBuf) {
+    let _ = CHOSEN_HOME.set(codex_home);
+}
+
+/// The folder named by [`use_home`].
+pub fn chosen_home() -> Option<&'static Path> {
+    CHOSEN_HOME.get().map(PathBuf::as_path)
+}
+
+/// The user's `config.toml`: under [`chosen_home`], else `$CODEX_HOME`, else `~/.ragon`.
 pub fn default_config() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
+    chosen_home()
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("CODEX_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from))
         .or_else(|| home().map(|home| home.join(".ragon")))
         .map(|dir| dir.join("config.toml"))
 }

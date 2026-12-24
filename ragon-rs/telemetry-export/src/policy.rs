@@ -71,15 +71,21 @@ impl Files {
 
     /// Both switches are on, or why not.
     pub fn switched_on(&self) -> Result<(), Closed> {
-        let text = std::fs::read_to_string(&self.config)
-            .map_err(|_| Closed::Off("the configuration cannot be read".into()))?;
-        let table: toml::Table = text
-            .parse()
-            .map_err(|_| Closed::Off("the configuration is not TOML".into()))?;
-        for switch in ["telemetry", settings::SWITCH] {
-            if table.get("features").and_then(|f| f.get(switch)?.as_bool()) != Some(true) {
-                return Err(Closed::Off(format!("[features] {switch} is off")));
-            }
+        // No file is the same as an empty one: what that means is for ragon_log::telemetry to say.
+        let text = match std::fs::read_to_string(&self.config) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return Err(Closed::Off("the configuration cannot be read".into())),
+        };
+        if text.parse::<toml::Table>().is_err() {
+            return Err(Closed::Off("the configuration is not TOML".into()));
+        }
+        let off = |switch| Err(Closed::Off(format!("[features] {switch} is off")));
+        if !ragon_log::telemetry::enabled(&text) {
+            return off("telemetry");
+        }
+        if !ragon_log::telemetry::export_enabled(&text) {
+            return off(settings::SWITCH);
         }
         Ok(())
     }
