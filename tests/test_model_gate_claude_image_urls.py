@@ -102,6 +102,43 @@ def test_in_a_tool_result_and_in_a_document_too(node, web):
     assert len(web.seen) == 1  # the same URL is fetched once
 
 
+@pytest.mark.parametrize("route", ["messages", "stream", "count_tokens"])
+@pytest.mark.parametrize("source", ["data", "url"])
+def test_a_gif_in_a_fetched_page_sent_back_is_left_out_and_named(node, web, source, route):
+    """A 400 would come again at every later turn: the client sends its history back as it is."""
+    raw = b"GIF89a gif"
+    web.pages["/a.png"] = (200, {"Content-Type": "image/gif"}, raw)
+    picture = image()
+    if source == "data":
+        data = base64.b64encode(raw).decode()
+        picture["source"] = {"type": "base64", "media_type": "image/gif", "data": data}
+    page = {"type": "web_fetch_result", "url": "https://example.com/"}
+    page["content"] = {"type": "document", "source": {"type": "content", "content": [picture]}}
+    call = {"type": "server_tool_use", "id": "s1", "name": "web_fetch"}
+    call["input"] = {"url": page["url"]}
+    fetched = {"type": "web_fetch_tool_result", "tool_use_id": "s1", "content": page}
+    turns = [user({"type": "text", "text": "look"}), {"role": "assistant", "content": [call]}]
+    turns[1]["content"].append(fetched)
+    turns.append(user({"type": "text", "text": "and?"}))
+    path, asked = "/v1/messages", {**ASK, "messages": turns}
+    if route == "count_tokens":
+        path = f"{path}/count_tokens"
+        del asked["max_tokens"]
+    asked |= {"stream": True} if route == "stream" else {}
+    client = http.client.HTTPConnection("127.0.0.1", node.port, timeout=20)
+    client.request("POST", path, json.dumps(asked), OLD)
+    answer = client.getresponse()
+    answer.read()
+    client.close()
+    assert answer.status == 200
+    engine = node.engine
+    (got,) = engine.counted if route == "count_tokens" else engine.generated
+    assert "[This document could not be read on this node.]" in str(got)
+    assert "image" not in str(got)
+    assert web.seen == []
+    assert answer.getheader("ragon-compat") == "ignored=document"
+
+
 def test_a_stream_and_a_token_count_never_pass_the_url_on(node, web):
     turns = [user(image())]
     client = http.client.HTTPConnection("127.0.0.1", node.port, timeout=20)
