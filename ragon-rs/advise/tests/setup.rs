@@ -117,7 +117,7 @@ fn off_comes_from_the_setup_state_not_from_the_url_being_unset() {
     env.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), std::time::Instant::now());
     let rollout = d.join("rollout.jsonl");
     stuck_transcript(&rollout);
-    let stuck = json!({"session_id": "s1", "transcript_path": rollout, "cwd": d, "stop_hook_active": false}).to_string();
+    let stuck = json!({"session_id": "s1", "transcript_path": rollout, "cwd": d, "stop_hook_active": false, "tool_use_id": "c2"}).to_string();
     assert_eq!(run_hook(Event::PostToolUse, &stuck, &env, &ledger), None);
     env.set_up = true;
     env.url = None;
@@ -215,7 +215,7 @@ fn consult(d: &PathBuf, setup: Option<Setup>, url: Option<String>, ca: Option<St
     env.skip_file = d.join("skip");
     let rollout = d.join("rollout.jsonl");
     stuck_transcript(&rollout);
-    let input = json!({"session_id": "s1", "transcript_path": rollout, "cwd": d, "stop_hook_active": false});
+    let input = json!({"session_id": "s1", "transcript_path": rollout, "cwd": d, "stop_hook_active": false, "tool_use_id": "c2"});
     let mut with_home = env;
     with_home.home = d.join("advisor-home");
     (set_up, run_hook(Event::PostToolUse, &input.to_string(), &with_home, &|_, _| "ledger".to_string()))
