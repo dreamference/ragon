@@ -10,9 +10,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, RunRecord, Sidecar, SidecarKind};
-use ragon_automations_sched::engine::Machine;
-use ragon_automations_sched::host::HostMachine;
+use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, NightRole, RunRecord, Sidecar, SidecarKind};
+use ragon_automations_sched::engine::{Control, Machine, Scheduler, Settings};
+use ragon_automations_sched::host::{HostMachine, ModelHost};
 use ragon_supervisor::followed_primary::{FACT_FILE, Places, service_primary_in};
 
 const OWN: &str = "http://127.0.0.1:8000";
@@ -445,6 +445,69 @@ fn a_saved_address_inside_the_vpn_is_asked_nothing_and_is_up_while_the_overlay_i
     assert!(HostMachine::new(home, &ragon).model_up());
     assert_eq!(asked.lock().unwrap().len(), 2, "who it is, and its health");
     environment(home, &[("PATH", &path)]);
+}
+
+/// Tracker #2471: such a server counts as up, so the runs that are due must not wait for a number nobody may ask for.
+#[test]
+fn a_server_inside_the_vpn_is_not_asked_for_its_sessions_and_the_runs_start_under_max_parallel() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = own_address();
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{ip}:{}", listener.local_addr().unwrap().port());
+    let path = std::env::var("PATH").unwrap();
+    for (up, max_parallel) in [(true, 1), (true, 2), (false, 2)] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (home, ragon) = (dir.path(), dir.path().join(".ragon"));
+        std::fs::create_dir_all(&ragon).unwrap();
+        let status = format!(r#"{{"management": {{"connected": {up}}}, "netbirdIp": "{ip}/32", "fqdn": "me.vpn.example"}}"#);
+        common::script(&home.join("netbird"), 0o755, &format!("#!/bin/sh\necho '{status}'\n"));
+        environment(home, &[("PATH", &format!("{}:{path}", home.display()))]);
+
+        let store = AutomationStore::new(&ragon);
+        for id in ["first", "second", "third"] {
+            store.create(&hourly(id), None).unwrap();
+        }
+        let mut settings = Settings::new("box-a", "UTC");
+        settings.max_parallel = max_parallel;
+        let mut scheduler = Scheduler::new(store, settings);
+        let mut machine = HostMachine::new(home, &ragon)
+            .with_model_host(Some(ModelHost { url: url.clone(), saved: false }))
+            .with_session_pool(None)
+            .with_runner(vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()])
+            .with_search_path("");
+        let control = Control::default();
+        scheduler.tick(&mut machine, &control, CREATED + 10 * 60_000).unwrap();
+        let tick = scheduler.tick(&mut machine, &control, CREATED + 3_610_000).unwrap();
+        assert_eq!(tick.started.len(), if up { max_parallel } else { 0 }, "overlay up: {up}, max_parallel = {max_parallel}");
+        assert!(tick.skipped.is_empty(), "{tick:?}");
+        assert!(listener.accept().is_err(), "the server was asked before anybody proved who it is");
+    }
+    environment(Path::new("/nonexistent"), &[("PATH", &path)]);
+}
+
+/// 2026-11-30 00:00 UTC.
+const CREATED: i64 = 1_796_000_000_000 - 1_796_000_000_000 % 86_400_000;
+
+fn hourly(id: &str) -> AutomationFile {
+    AutomationFile::new(
+        AutomationCreate {
+            id: Some(id.to_string()),
+            kind: AutomationKind::Cron,
+            name: id.to_string(),
+            prompt: "Look.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=HOURLY;INTERVAL=1".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        CREATED,
+    )
+    .unwrap()
 }
 
 /// Tracker #1898: a node's own certificate is trusted under its pin, which `ragon` has and the scheduler has not.
