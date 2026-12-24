@@ -179,7 +179,7 @@ impl ServerCertVerifier for OnePrimary {
     ) -> Result<ServerCertVerified, rustls::Error> {
         let leaf = rustls::server::ParsedCertificate::try_from(end_entity)?;
         let algorithms = self.provider.signature_verification_algorithms.all;
-        let signed_under = |roots| rustls::client::verify_server_cert_signed_by_trust_anchor(&leaf, roots, intermediates, now, algorithms);
+        let signed_under = |roots: &RootCertStore| rustls::client::verify_server_cert_signed_by_trust_anchor(&leaf, roots, intermediates, now, algorithms);
         let role = has_role(end_entity);
         let verdict = |anchor: &Anchor| {
             let pinned = signed_under(&anchor.roots);
