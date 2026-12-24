@@ -430,10 +430,12 @@ fn pin_file(home: &Path) -> PathBuf {
 }
 
 /// The primary's id in the key pinned at pairing (`ragon-rs/remote-node/src/primary_pin.rs`): the
-/// file's first line. `None` for a pin from before the id was kept.
+/// file's first line. `None` for a pin from before the id was kept, and for one cut off inside that
+/// line: part of an id would name a primary that does not exist.
 pub fn pinned_primary(home: &Path) -> Option<String> {
     let text = std::fs::read_to_string(pin_file(home)).ok()?;
-    let id = text.lines().next()?.strip_prefix("Primary-Node: ")?.trim();
+    let (line, _) = text.split_once('\n')?;
+    let id = line.strip_prefix("Primary-Node: ")?.trim();
     let usable = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     usable.then(|| id.to_string())
 }
