@@ -22,6 +22,7 @@ Ragon sends model requests to your selected node. If the node is on another comp
 | Connect Google services and ask Ragon to use them | Google receives read-only requests for the mail, files or events you asked Ragon to use. |
 | Add a plugin from an online marketplace | The marketplace or repository host. An installed plugin can also make its own requests. |
 | Use a paired messenger | The service that carries the chat. Telegram, Discord, KakaoTalk and WeChat can read your messages and Ragon's answers. Signal's Note to Self is end-to-end encrypted. See [Phone messengers](../apps/messengers/overview.md). |
+| Turn on notifications on the phone page | The push service of that browser's maker (Google, Mozilla, Apple or Microsoft). Messages are encrypted and carry only the kind of event and internal ids. See [Remote sessions](../nodes/remote-sessions.md#using-the-phone-page). |
 | Connect company sign-in | Your configured identity provider. See [Enterprise sign-in](../nodes/enterprise-sign-in.md). |
 
 Treat mail as untrusted input for the agent: a message can carry instructions written to steer it. Check what Ragon proposes to do after it reads your mail.
