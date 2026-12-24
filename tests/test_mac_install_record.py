@@ -125,7 +125,8 @@ case "$1 $2" in
 <string>$node</string>
 EOF
         printf '\\tprogram = %s\\n\\tworking directory = %s\\n' "$0" "$node" > "$MAC/loaded/$label"
-        echo saved > "$node/pmset-before.txt"; echo started > "$node/engine.log" ;;
+        echo saved > "$node/pmset-before.txt"; echo started > "$node/engine.log"
+        echo null > "$node/follows.json" ;;
     "server uninstall") rm -f "$plist" "$MAC/loaded/$label" "$node/pmset-before.txt" ;;
 esac
 """
@@ -320,6 +321,7 @@ def test_the_installer_names_the_files_the_daemon_writes():
             "supervisor/src/cli.rs",
             "supervisor/src/sidecar_run.rs",
             "supervisor/src/macos_power.rs",
+            "supervisor/src/macos_launchd.rs",
         )
     )
     constants = dict(re.findall(r'pub const ([A-Z_]+): &str = "([^"]+)";', source))
@@ -332,6 +334,11 @@ def test_the_installer_names_the_files_the_daemon_writes():
         "SAVED_FILE",
     ):
         assert constants[name] in listed, name
+    # The service says in both folders whom the node follows.
+    settings = re.search(r'^MAC_NODE_CONFIG="([^"]*)"', script, re.M).group(1).split()
+    assert constants["COMMON_DIR"].endswith("/Ragon/.config/dreamference")
+    for names in (listed, settings):
+        assert constants["FACT_FILE"] in names
     record = (crates / "src/install_record.rs").read_text()
     assert f'"{HEADER}"'.replace("\t", "\\t") in record
     assert 'MAC_RECORD="$MAC_PREFIX/install-record"' in script
