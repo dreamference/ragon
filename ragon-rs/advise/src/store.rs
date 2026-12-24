@@ -71,6 +71,10 @@ pub struct CommandState {
     pub told: bool,
 }
 
+/// A stuck consult that waits to see whether its command passes: the call that asked, the [`slot`] of the
+/// command, and the item count when it asked. The call makes it unlike every other watch of the session.
+pub type Watch = (String, String, usize);
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     pub head: String,
@@ -79,7 +83,9 @@ pub struct State {
     pub commands: BTreeMap<String, CommandState>,
     pub blocked_turns: Vec<usize>,
     /// The last stuck consult, waiting to see whether the command passed afterwards.
-    pub pending: Option<(String, String, usize)>,
+    pub pending: Option<Watch>,
+    /// Every watch whose pass was recorded; [`State::take`] keeps it.
+    pub passed: Vec<Watch>,
     /// An earlier build saved no time of a consult and forgot a command once it had passed. Every consult
     /// it may have left out was over by this moment, in milliseconds since 1970; 0 when there was none.
     pub untimed_until_ms: u64,
@@ -92,7 +98,23 @@ impl State {
         self.commands.get(slot).map_or(0, |command| command.at_ms).max(self.untimed_until_ms)
     }
 
+    /// Whether the hook that saw the command of `watch` pass is the one that records it. A watch counts
+    /// once, also when a newer answer has taken its place meanwhile; that answer's own watch stays.
+    pub fn take(&mut self, watch: &Watch) -> bool {
+        let marked = self.passed.contains(watch);
+        // An earlier build took a watch it had recorded away and left no mark.
+        let unmarked = self.pending.is_none() && self.passed.is_empty();
+        if !marked {
+            self.passed.push(watch.clone());
+        }
+        if self.pending.as_ref() == Some(watch) {
+            self.pending = None;
+        }
+        !marked && !unmarked
+    }
+
     fn to_json(&self) -> Value {
+        let watch = |(call, key, at): &Watch| json!({"call": call, "key": key, "at": at});
         let commands: serde_json::Map<String, Value> = self
             .commands
             .iter()
@@ -100,7 +122,7 @@ impl State {
             .collect();
         json!({"head": self.head, "consult_at": self.consult_at, "diff_hash": self.diff_hash,
             "commands": commands, "blocked_turns": self.blocked_turns, "untimed_until_ms": self.untimed_until_ms,
-            "pending": self.pending.as_ref().map(|(id, key, at)| json!({"call": id, "key": key, "at": at}))})
+            "pending": self.pending.as_ref().map(watch), "passed": self.passed.iter().map(watch).collect::<Vec<_>>()})
     }
 
     /// `written_ms` is when the record was last written: no answer it holds can be later.
@@ -128,10 +150,9 @@ impl State {
         }
         state.blocked_turns =
             value["blocked_turns"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect()).unwrap_or_default();
-        let p = &value["pending"];
-        if let (Some(call), Some(key)) = (p["call"].as_str(), p["key"].as_str()) {
-            state.pending = Some((call.into(), key.into(), p["at"].as_u64().unwrap_or(0) as usize));
-        }
+        let watch = |v: &Value| Some((v["call"].as_str()?.into(), v["key"].as_str()?.into(), v["at"].as_u64().unwrap_or(0) as usize));
+        state.pending = watch(&value["pending"]);
+        state.passed = value["passed"].as_array().map(|a| a.iter().filter_map(watch).collect()).unwrap_or_default();
         state
     }
 }
@@ -150,21 +171,34 @@ impl Store {
         Store { root: root.to_path_buf() }
     }
 
-    pub fn load(&self, session: &str) -> Option<State> {
-        let mut file = fs::File::open(self.root.join(format!("{}.state.json", safe(session)))).ok()?;
+    /// The saved state, or why there is none: `NotFound` without a file, `InvalidData` for a file that can be
+    /// read and holds no state, and any other error for a file that is there and cannot be read.
+    pub fn load(&self, session: &str) -> io::Result<State> {
+        let mut file = fs::File::open(self.root.join(format!("{}.state.json", safe(session))))?;
         let written = file.metadata().and_then(|metadata| metadata.modified()).map_or_else(|_| now_ms(), since_1970);
         let mut text = String::new();
-        file.read_to_string(&mut text).ok()?;
-        Some(State::from_json(&serde_json::from_str(&text).ok()?, written))
+        file.read_to_string(&mut text)?;
+        let value = serde_json::from_str(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Ok(State::from_json(&value, written))
+    }
+
+    /// The saved state, or a new one that starts at `head` when nothing usable is saved. A file that cannot be
+    /// read may hold answers, so it stays an error: a new state in its place would ask about them again.
+    pub(crate) fn resume(&self, session: &str, head: impl FnOnce() -> String) -> io::Result<State> {
+        match self.load(session) {
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => Ok(State { head: head(), ..State::default() }),
+            Err(error) => Err(io::Error::other(format!("the state file cannot be read: {error}"))),
+            saved => saved,
+        }
     }
 
     /// The one way to change a session's state: load, change, save under the session's exclusive lock, so of
     /// two hooks that save at the same moment each keeps what the other one saved. `change` gets the state as
-    /// it is now (a new one that starts at `head` when there is none) and changes only what its event knows; it
-    /// must not wait for anything. `None` when nothing was saved, which the session's log then says.
+    /// it is now (see [`Store::resume`]) and changes only what its event knows; it must not wait for anything.
+    /// `None` when nothing was saved, which the session's log then says with the reason.
     pub fn update<T>(&self, session: &str, head: &str, change: impl FnOnce(&mut State) -> T) -> Option<T> {
         let saved = self.lock(session).and_then(|_held| {
-            let mut state = self.load(session).unwrap_or_else(|| State { head: head.into(), ..State::default() });
+            let mut state = self.resume(session, || head.into())?;
             let result = change(&mut state);
             self.save(session, &state).map(|()| result)
         });
@@ -320,13 +354,13 @@ mod tests {
         };
         let mut torn = 0;
         while !writer.is_finished() {
-            if store.load("s").is_none() {
+            if store.load("s").is_err() {
                 torn += 1;
             }
         }
         writer.join().unwrap();
         assert_eq!(torn, 0, "a concurrent load saw a cut-off state file");
-        assert_eq!(store.load("s"), Some(state));
+        assert_eq!(store.load("s").unwrap(), state);
         let leftovers = fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count();
         assert_eq!(leftovers, 0);
     }

@@ -105,7 +105,7 @@ fn a_long_session_id_is_cut_at_eighty_characters_and_a_second_store_sees_the_fir
     assert!(d.join(format!("{}.state.json", "a".repeat(80))).exists());
     let second = Store::new(&d);
     assert_eq!(second.load(&"a".repeat(80)).unwrap().consult_at, 4, "a restart finds the state under the cut name");
-    assert_eq!(second.load("../..").map(|s| s.consult_at), None, "an id of only separators falls back to the fixed name, which was never saved");
+    assert_eq!(second.load("../..").unwrap_err().kind(), std::io::ErrorKind::NotFound, "an id of only separators falls back to the fixed name, which was never saved");
     let _ = std::fs::remove_dir_all(&d);
 }
 

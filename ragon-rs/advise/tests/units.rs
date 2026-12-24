@@ -98,15 +98,16 @@ fn the_state_file_round_trips_and_a_session_id_cannot_leave_the_directory() {
     state.commands.insert(ragon_advise::store::slot("cargo test"), CommandState { rounds: 2, at: 5, advice: "try".into(), told: true, ..CommandState::default() });
     state.blocked_turns = vec![1, 4];
     state.pending = Some(("call".into(), "cargo test".into(), 9));
+    state.passed = vec![("earlier".into(), "make".into(), 3), ("call-2".into(), "make".into(), 6)];
     store.update("../../evil/id", "", |saved| *saved = state.clone());
-    assert_eq!(store.load("../../evil/id"), Some(state.clone()));
-    assert_eq!(store.load("evilid"), Some(state), "the separators are dropped, the rest names the file");
+    assert_eq!(store.load("../../evil/id").unwrap(), state);
+    assert_eq!(store.load("evilid").unwrap(), state, "the separators are dropped, the rest names the file");
     assert!(dir.join("evilid.state.json").exists());
-    assert_eq!(store.load("never-saved"), None);
+    assert_eq!(store.load("never-saved").unwrap_err().kind(), std::io::ErrorKind::NotFound);
     store.update("", "", |saved| *saved = State::default());
     assert!(dir.join("session.state.json").exists(), "an empty id falls back to a fixed name");
     std::fs::write(dir.join("bad.state.json"), "{not json").unwrap();
-    assert_eq!(store.load("bad"), None);
+    assert_eq!(store.load("bad").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
