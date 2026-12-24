@@ -281,8 +281,15 @@ def used(tasks, user):
     return len(json.dumps(mine))
 
 
-def test_one_members_large_prompts_leave_room_for_the_others(tmp_path):
-    tasks, env = store(tmp_path)
+@pytest.fixture
+def small_store(tmp_path, monkeypatch):
+    # Keep these tests runnable on a worker with little space for temporary files.
+    monkeypatch.setattr(mgc, "STATE_LIMIT", 32 * 1024)
+    return store(tmp_path)
+
+
+def test_one_members_large_prompts_leave_room_for_the_others(small_store):
+    tasks, env = small_store
     for _ in range(180):  # each character is six in the stored JSON
         code, made = create(tasks, env, "alice", "\x01" * (mgc.PROMPT_LIMIT - 1) + "x")
         assert code == 200, made
@@ -293,11 +300,13 @@ def test_one_members_large_prompts_leave_room_for_the_others(tmp_path):
     assert create(tasks, env, "bob")[0] == 200
 
 
-def test_one_members_large_results_leave_room_for_the_others(tmp_path):
-    tasks, env = store(tmp_path)
+def test_one_members_large_results_leave_room_for_the_others(small_store):
+    tasks, env = small_store
     for _ in range(10):
-        identifier = create(tasks, env, "alice")[1]["id"]
-        assert finish(tasks, identifier, "+" * (mgc.DIFF_LIMIT - 1))[0] == 200
+        code, made = create(tasks, env, "alice")
+        assert code == 200, made
+        code, result = finish(tasks, made["id"], "+" * (mgc.DIFF_LIMIT - 1))
+        assert code == 200, result
     assert used(tasks, "alice") <= mgc.USER_LIMIT
     assert create(tasks, env, "bob")[0] == 200
 
