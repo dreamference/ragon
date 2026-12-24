@@ -548,9 +548,7 @@ pub struct OwnRole {
 
 /// This machine's [`OwnRole`]. Both parts come from one question to the service.
 pub fn own_role() -> OwnRole {
-    own_role_beside(is_node(), home_dir().as_deref(), || {
-        SERVICE_PRIMARY.get().and_then(|ask| ask())
-    })
+    own_role_beside(is_node(), home_dir().as_deref(), service_says)
 }
 
 static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> ServiceSays> = std::sync::OnceLock::new();
@@ -560,6 +558,11 @@ static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> ServiceSays> = std::sync::On
 /// it says is read by a crate that is too large for this one (`ragon_supervisor::followed_primary`).
 pub fn set_service_primary(ask: fn() -> ServiceSays) {
     let _ = SERVICE_PRIMARY.set(ask);
+}
+
+/// What the installed node's service says; `None` also in a program that cannot ask it.
+pub fn service_says() -> ServiceSays {
+    SERVICE_PRIMARY.get().and_then(|ask| ask())
 }
 
 /// Whether this program can ask the node's service ([`set_service_primary`]).
