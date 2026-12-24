@@ -455,6 +455,22 @@ def test_the_door_proves_this_machine_at_its_own_name_on_the_vpn(door):
         ask(other)
 
 
+def test_a_client_that_first_met_the_primary_at_the_door_is_given_the_machines_own_authority(door):
+    """Tracker #2321: at the model port and over the VPN another authority signed than here."""
+    path = "/ragon/v1/machine-ca.pem"
+    assert door.ask(path)[0] == 404
+    node = NodeIdentity.read()
+    vpn = f"ragon-{node}.netbird.selfhosted"
+    own = ModelGateTls.ensure(names=["spark-1.local", "localhost", vpn]) / "ca.pem"
+    RemoteSettings.write({"dns_name": vpn, "node_peer": True, "overlay_name": vpn})
+    status, given = door.ask(path)
+    assert status == 200 and given == own.read_bytes() != door.ask("/ragon/v1/ca.pem")[1]
+    assert door.ask(path, method="HEAD") == (200, b"")
+    # What it was given is what the machine shows at its name on the VPN, and never a key.
+    assert b"PRIVATE" not in given
+    door.connect(name=vpn, trust=own).close()
+
+
 def test_only_the_user_reaches_the_gates_side_of_the_door(door):
     own = ModelGateDoor.socket_path(door.behind_folder, MODEL_PORT)
     assert stat.S_IMODE(own.stat().st_mode) == 0o600
