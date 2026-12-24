@@ -1268,6 +1268,43 @@ async fn parallel_wrong_account_codes_cannot_outrun_the_attempt_limit() {
     assert_eq!(seen.lock().unwrap().len(), 3, "exactly the allowed tries reach the primary");
 }
 
+/// An outage of the primary says nothing about a code: tries while it is down never lock out the right
+/// code once it is back.
+#[tokio::test]
+async fn an_unreachable_primary_does_not_count_as_wrong_codes() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    for n in 0..4 {
+        let down = w.say(&format!("k{n}"), "/pair ABC234", None).await;
+        assert_eq!(down.texts(), ["Something went wrong; please try again."]);
+    }
+    stand_in_primary(&w, Duration::ZERO).await;
+    let back = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(back.texts(), ["Paired. Send a message to start."], "not locked out after the outage");
+}
+
+/// A redeem that succeeds after the reply gave up is settled by its own task: the binding is saved and
+/// no wrong code is charged for it.
+#[tokio::test]
+async fn a_slow_successful_redeem_is_settled_in_its_task_and_charges_no_wrong_code() {
+    let w = world_with(|options, _| {
+        options.accounts = true;
+        options.pair_wait = Duration::from_millis(100);
+    })
+    .await;
+    let seen = stand_in_primary(&w, Duration::from_millis(400)).await;
+    let slow = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(slow.texts(), ["Something went wrong; please try again."]);
+    until("the late binding", || ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "carol").is_some()).await;
+    // The binding is on disk a moment before the task settles its try.
+    w.settle().await;
+    for n in 0..4 {
+        w.say(&format!("m{n}"), "/pair ZZZ992", None).await;
+    }
+    until("the wrong codes", || seen.lock().unwrap().len() >= 4).await;
+    w.settle().await;
+    assert_eq!(seen.lock().unwrap().len(), 4, "one success, then all three allowed wrong codes and no fourth");
+}
+
 /// A tap is exactly `/approve n`, `/decline n` or `/pick n i`: trailing words are not one.
 #[tokio::test]
 async fn an_approval_tap_with_trailing_words_is_not_a_tap() {
