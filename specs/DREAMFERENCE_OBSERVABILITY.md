@@ -73,6 +73,11 @@ or without a collector no exporter can answer, and Admin reports the air gap as 
 and the next exporter answers it before it may connect; if the policy files say off again by then, the
 question is moot. An exporter sends nothing while the policy files say on, also when
 `DREAMFERENCE_RAGON_AIRGAPPED` says off where it runs: for the export the variable can only tighten.
+The exporter's home folder may be another one than Admin's. So Admin writes the path of its policy file to
+`admin-policy` in the folder of the collector's settings at every change of the air gap, also where the
+exporter is not installed, and reports no success without it; setting a collector writes it too where
+none is and the policy file exists. Nothing removes it. The exporter reads that file beside its own policy files and sends only when all of them
+allow it; one that is missing or cannot be read counts as on.
 
 | Field | Type and scope |
 |---|---|
