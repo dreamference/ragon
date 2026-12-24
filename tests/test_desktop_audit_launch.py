@@ -20,13 +20,18 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
+# The bundled ragon, running long enough to be seen (`APP` in the workflows, `app` in the QA run).
+STARTS_RAGON = '"${APP:-$app}/Contents/Resources/ragon" &\nsleep 2\n'
+RAGON = "sleep 4\n"
 # What the packaged app's exit status says: 0 only if `ragon app-server` could reach its model server.
-ASKS_THE_SERVER = (
+ASKS_THE_SERVER = STARTS_RAGON + (
     'url="${DREAMFERENCE_VLLM_HOST:-http://127.0.0.1:9}/v1/models"\n'
     'curl -sf --noproxy "*" -m 5 "$url" >/dev/null || exit 1\n'
 )
 # A build that is broken whatever its server does.
 BROKEN = "exit 1\n"
+# A build that says all is well and never started its ragon.
+NEVER_STARTS_RAGON = "sleep 2\nexit 0\n"
 
 
 def step_run(workflow: str, name: str) -> str:
@@ -49,8 +54,9 @@ def program(path: Path, body: str) -> None:
 
 def run_step(tmp_path: Path, workflow: str, name: str, app: str) -> subprocess.CompletedProcess:
     checkout = tmp_path / "checkout"
-    (checkout / "scripts").mkdir(parents=True)
+    (checkout / "scripts").mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / "scripts" / "audit_model_server.py", checkout / "scripts")
+    shutil.copytree(ROOT / "scripts" / "macos", checkout / "scripts" / "macos")
     program(checkout / "desktop" / "electron" / "out" / "make" / "deb" / "arm64" / "ragon.deb", "")
     stubs = tmp_path / "stubs"
     program(stubs / "sudo", "exit 0\n")
@@ -58,7 +64,9 @@ def run_step(tmp_path: Path, workflow: str, name: str, app: str) -> subprocess.C
     program(stubs / "timeout", 'shift\nexec "$@"\n')
     program(stubs / "ragon-app", app)
     program(tmp_path / "Ragon.app" / "Contents" / "MacOS" / "Ragon", app)
+    program(tmp_path / "Ragon.app" / "Contents" / "Resources" / "ragon", RAGON)
     env = {
+        "BUNDLED": "true",
         "PATH": f"{stubs}{os.pathsep}{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
         "HOME": str(tmp_path),
         "TMPDIR": str(tmp_path),
@@ -92,6 +100,51 @@ def test_the_step_gives_the_app_a_model_server_that_answers(tmp_path, workflow, 
 def test_the_step_still_fails_when_the_app_does(tmp_path, workflow, name):
     done = run_step(tmp_path, workflow, name, BROKEN)
     assert done.returncode != 0, done.stdout + done.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step is bash")
+def test_the_mac_step_fails_when_no_bundled_ragon_ran(tmp_path):
+    """Row #259: an app that quits with 0 and never started its ragon used to be a warning."""
+    done = run_step(tmp_path, "mac-preview.yml", "Start the app", NEVER_STARTS_RAGON)
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert "::error::no bundled ragon process was seen" in done.stdout
+
+
+THROWN = "audit: thrown before the first render"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step is bash")
+@pytest.mark.parametrize(
+    "app,passes",
+    [
+        (f'echo "Uncaught Error: {THROWN}"\nexit 1\n', True),
+        (f'echo "Uncaught Error: {THROWN}"\n' + STARTS_RAGON, False),
+        ("echo 'another fault'\nexit 1\n", False),
+    ],
+    ids=["fails for the throw", "passes its session", "fails for another reason"],
+)
+def test_the_broken_build_must_fail_its_session_for_its_throw(tmp_path, app, passes):
+    """The step as written; `npm run package` is a stand-in that packages only a page that throws."""
+    name = "A build that throws before its first render fails the session"
+    boot = tmp_path / "checkout" / "desktop" / "ui" / "src" / "boot.tsx"
+    boot.parent.mkdir(parents=True)
+    source = (ROOT / "desktop" / "ui" / "src" / "boot.tsx").read_text()
+    boot.write_text(source)
+    program(tmp_path / "packaged", app)
+    program(
+        tmp_path / "stubs" / "npm",
+        '[[ "$*" == "run package" && "$PWD" == */desktop/electron ]] || exit 9\n'
+        f"awk '/{THROWN}/ {{ t = NR }} /createRoot\\(root\\)/ {{ r = NR }} END {{ exit !(t && t <= r) }}' "
+        "../ui/src/boot.tsx || exit 8\n"
+        '[[ ! -e "$APP" ]] || exit 7\n'
+        'mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"\n'
+        f'cp "{tmp_path}/packaged" "$APP/Contents/MacOS/Ragon"\n'
+        f'printf "#!/usr/bin/env bash\\nsleep 4\\n" > "$APP/Contents/Resources/ragon"\n'
+        'chmod +x "$APP/Contents/Resources/ragon"\n',
+    )
+    done = run_step(tmp_path, "mac-preview.yml", name, "exit 0\n")
+    assert (done.returncode == 0) is passes, done.stdout + done.stderr
+    assert boot.read_text() == source
 
 
 def test_the_windows_launch_has_the_stand_in_too():
@@ -143,6 +196,7 @@ def run_first_window(tmp_path: Path, status: int, app: str) -> tuple[str, str, i
         tmp_path / "Ragon.app" / "Contents" / "MacOS" / "Ragon",
         'echo "$DREAMFERENCE_VLLM_HOST" > "$WORK/asked"\n' + app,
     )
+    program(tmp_path / "Ragon.app" / "Contents" / "Resources" / "ragon", RAGON)
     node = ThreadingHTTPServer(("127.0.0.1", 0), type("N", (Node,), {"status": status}))
     threading.Thread(target=node.serve_forever, daemon=True).start()
     harness = (
@@ -183,6 +237,12 @@ def test_the_mac_qa_first_window_runs_while_the_node_does_not_answer(tmp_path, s
 def test_the_mac_qa_first_window_still_fails_a_broken_app_while_the_node_is_closed(tmp_path):
     verdict, _, _ = run_first_window(tmp_path, 403, BROKEN)
     assert verdict.startswith("fail|"), verdict
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the check is bash")
+def test_the_mac_qa_first_window_fails_when_no_bundled_ragon_ran(tmp_path):
+    verdict, _, _ = run_first_window(tmp_path, 403, NEVER_STARTS_RAGON)
+    assert verdict.startswith("fail|") and "no bundled ragon ran" in verdict, verdict
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the check is bash")
