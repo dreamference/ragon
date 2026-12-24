@@ -295,6 +295,10 @@ fn held_overlay_name(record: &str, node_id: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "pairing_commands_tests.rs"]
+mod pairing_commands_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
