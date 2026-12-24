@@ -206,6 +206,7 @@ the page's tests.
 `ragon content-debug on` makes `content-debug/on` in the user's Ragon home (`CODEX_HOME` or `~/.ragon`). That file is the only switch: no feature flag, level, project or imported setting turns it on. While it is there, each turn that this account's `ragon` or app-server runs makes one record `<milliseconds>-<8 hex>.jsonl` with the turn's input and each finished part of the answer. Tool results are not recorded. Directory 0700, files 0600.
 
 - **Quota:** 256 MiB for all records, separate from the ordinary diagnostics. Full, the store refuses new text, counts it and shows that at the session's start and in the list. It never evicts.
+- **Failures.** A turn that could not be recorded, or only in part, for another reason than the quota leaves a marker. The session's start and the list say it until the next `ragon content-debug on`; the store itself writes nothing to the terminal.
 - **Kept until deleted.** Turning it off or ending a session deletes nothing. `ragon content-debug` lists each record with its size; `delete <id>` and `delete --all` delete. A record deleted while its turn runs is not made again.
 - **Sinks.** The logs, the trace store, the Admin pages and the exporter do not read the directory. A support bundle skips it. `ragon-admin diag --content-record <id>` adds one named record, redacted, with its last 256 KiB; the Admin's bundle job has no such input.
 - **`logs_2.sqlite`** keeps the size of a text in place of the text, always ([codex-log-store.md](../docs/dev/codex-log-store.md)).
