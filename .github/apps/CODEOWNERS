@@ -1098,6 +1098,11 @@
 /.github/workflows/desk-macos.yml               @dreamference/release @dreamference/quality
 /.github/workflows/launcher-macos.yml           @dreamference/release @dreamference/quality
 /.github/workflows/rel11-windows-sidecars.yml   @dreamference/release @dreamference/quality
+/.github/workflows/windows-sidecars.yml          @dreamference/release @dreamference/quality
+/scripts/windows_sidecars.py                     @dreamference/release
+/tests/test_windows_sidecars.py                  @dreamference/release
+/tests/windows/sidecar-archive-proof.ps1         @dreamference/release
+/sidecars/notices/                               @dreamference/release
 /scripts/windows/ci-runner/                      @dreamference/release @dreamference/security
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /scripts/ci/node_update_container.py             @dreamference/release
