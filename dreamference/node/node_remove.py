@@ -188,7 +188,7 @@ class NodeRemove:
         """
         if local_only and wipe:
             return cls.answer(False, False, [], [], "Choose either wipe or local-only cleanup.")
-        record = NodePairing.find(name, browse=False)
+        record = NodePairing.find_on_record(name)
         if record is None:
             return cls._not_paired(name, wipe=wipe, local_only=local_only)
         node_id, label = str(record["node"]), record["name"]
@@ -346,7 +346,7 @@ class NodeRemove:
             name: The node.
             wipe: All its Ragon data goes too.
         """
-        record = NodePairing.find(name, browse=False)
+        record = NodePairing.find_on_record(name)
         if record is None:
             removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
             if removal is None or NODE not in removal[STEPS] or wipe:
