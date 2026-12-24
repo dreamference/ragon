@@ -12959,7 +12959,6 @@ dependencies = [
  "chrono",
  "iana-time-zone",
  "jiff",
- "libc",
  "rand 0.9.3",
  "serde",
  "serde_json",
