@@ -21,7 +21,10 @@ use crate::manager::Control;
 use crate::services::Entries;
 #[cfg(target_os = "linux")]
 use crate::units::{Runs, UnitFolder, Units, account_of};
-use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os, stopping};
+use crate::{
+    Entry, Folders, Host, Installed, Launch, Layout, RECORD, Result, State, fence, files, os,
+    stopping,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -210,6 +213,8 @@ pub struct Machine<'a> {
     pub patience: Duration,
     /// The version under test may start for as long as this is open.
     pub admitted: Option<fs::File>,
+    /// The services were started by this program, so they get the time to come up.
+    pub started: bool,
 }
 
 impl<'a> Machine<'a> {
@@ -249,6 +254,7 @@ impl<'a> Machine<'a> {
             tool: boot::tool,
             patience: Duration::from_secs(600),
             admitted: None,
+            started: false,
         }
     }
 
@@ -569,13 +575,18 @@ impl Machine<'_> {
         crate::stores::live(&homes, &images)
     }
 
-    /// The generation whose services run: the admitted one, or that of the record.
-    fn present(&self, layout: &Layout) -> Option<PathBuf> {
-        if self.admitted.is_some() {
-            return stopping::admitted(layout);
-        }
+    /// The version whose services run: the admitted one, or that of the record.
+    fn present(&self, layout: &Layout) -> Option<Entry> {
         let record = crate::Record::read(layout).ok()??;
-        Some(layout.generation(&record.installed.id))
+        match record.state {
+            State::Held | State::Checking if self.admitted.is_some() => {
+                stopping::admitted(layout).map(Entry::Generation)
+            }
+            State::Held | State::Checking | State::Repair => {
+                Some(Entry::Generation(layout.generation(&record.installed.id)))
+            }
+            _ => crate::entry(layout).ok(),
+        }
     }
 }
 
@@ -736,26 +747,31 @@ impl Host for Machine<'_> {
     }
     fn stop(&mut self) -> Result<()> {
         self.admitted = None;
+        self.started = false;
         self.with_services(|services| services.stop())
     }
     fn start(&mut self, folder: &Path, _launch: &Launch) -> Result<()> {
         self.admitted = Some(self.with_services(|services| services.start(folder))?);
+        self.started = true;
         Ok(())
     }
+    /// The record says that every guarded entry starts the old paths, so nothing has to be admitted.
     fn start_old(&mut self) -> Result<()> {
-        unknown()
+        self.with_services(|services| services.start_stopped())?;
+        self.started = true;
+        Ok(())
     }
     fn healthy(&mut self) -> bool {
-        let started = self.admitted.is_some();
         self.with_services(|services| {
             Ok(self
                 .present(services.layout)
-                .is_some_and(|folder| services.healthy(&folder, started)))
+                .is_some_and(|entry| services.healthy(&entry, self.started)))
         })
         .unwrap_or(false)
     }
     fn open(&mut self) {
         self.admitted = None;
+        self.started = false;
         stopping::open(&self.place.layout(self.folders));
     }
     fn alert(&mut self, message: &str) {

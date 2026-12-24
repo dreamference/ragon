@@ -105,6 +105,15 @@ impl Layout {
         self.generations.join(id)
     }
 
+    /// Where a version has its part `name`; `None` if it has no such part.
+    pub(crate) fn part(&self, entry: &Entry, name: &str) -> Option<PathBuf> {
+        let path = match entry {
+            Entry::Old => self.old.iter().find(|old| old.name == name)?.path.clone(),
+            Entry::Generation(folder) => folder.join(name),
+        };
+        path.exists().then_some(path)
+    }
+
     pub fn record(&self) -> PathBuf {
         self.state.join(RECORD)
     }

@@ -1,0 +1,116 @@
+//! The real [`Machine`] for a test that no administrator runs, in `mac_rollback.rs` and `windows_rollback.rs`.
+
+use ragon_update_rollback::machine::Machine;
+use ragon_update_rollback::*;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// The machine of a test that is not run by root: the fence and the restart are only written down.
+pub struct NotRoot<'a> {
+    machine: Machine<'a>,
+    /// Another name is another start of the machine.
+    pub boot: &'static str,
+    closed: bool,
+}
+
+impl<'a> NotRoot<'a> {
+    pub fn new(machine: Machine<'a>) -> Self {
+        Self {
+            machine,
+            boot: "before",
+            closed: false,
+        }
+    }
+}
+
+impl Host for NotRoot<'_> {
+    fn can_set_up(&self) -> Result<()> {
+        Ok(())
+    }
+    fn fence(&mut self, _layout: &Layout, on: bool) -> Result<()> {
+        self.closed = on;
+        Ok(())
+    }
+    fn fenced(&self, _layout: &Layout) -> Result<()> {
+        self.closed.then_some(()).ok_or("open".into())
+    }
+    fn boot(&self) -> Result<String> {
+        Ok(self.boot.into())
+    }
+    fn one_version(&self, _folder: &Path, _version: &str) -> Result<()> {
+        Ok(())
+    }
+    fn start_old(&mut self) -> Result<()> {
+        self.machine.start_old()
+    }
+    fn elapsed_ms(&self) -> Option<u64> {
+        self.machine.elapsed_ms()
+    }
+    fn free_space(&self, path: &Path) -> std::io::Result<(String, u64)> {
+        self.machine.free_space(path)
+    }
+    fn services(&self) -> Vec<String> {
+        self.machine.services()
+    }
+    fn model_loads(&self, launch: &Launch) -> bool {
+        self.machine.model_loads(launch)
+    }
+    fn needs_administrator(&self) -> bool {
+        self.machine.needs_administrator()
+    }
+    fn guards(&self) -> Result<()> {
+        self.machine.guards()
+    }
+    fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
+        // It closes the folders to everybody who is no administrator, on Windows to this test as well.
+        if cfg!(windows) {
+            std::fs::create_dir_all(&layout.state).map_err(|error| error.to_string())?;
+            let place =
+                serde_json::to_vec(self.machine.place).map_err(|error| error.to_string())?;
+            return atomic_write(&layout.state.join("place.json"), &place)
+                .map_err(|error| error.to_string());
+        }
+        self.machine.prepare_rescue(layout)
+    }
+    #[cfg(windows)]
+    fn open_firewall(&mut self, from: Option<&Path>, to: &Path) -> Result<()> {
+        self.machine.open_firewall(from, to)
+    }
+    #[cfg(windows)]
+    fn close_firewall(&mut self, gone: &[std::path::PathBuf], to: Option<&Path>) -> Result<()> {
+        self.machine.close_firewall(gone, to)
+    }
+    fn guard_starts(&mut self, on: bool) -> Result<()> {
+        self.machine.guard_starts(on)
+    }
+    fn now(&self) -> Option<u64> {
+        self.machine.now()
+    }
+    fn image_present(&self, id: &str) -> bool {
+        self.machine.image_present(id)
+    }
+    fn stores(&self) -> Result<BTreeMap<String, String>> {
+        self.machine.stores()
+    }
+    fn busy(&self) -> Result<()> {
+        self.machine.busy()
+    }
+    fn hold(&mut self) -> Result<()> {
+        self.machine.hold()
+    }
+    fn stop(&mut self) -> Result<()> {
+        self.machine.stop()
+    }
+    fn start(&mut self, folder: &Path, launch: &Launch) -> Result<()> {
+        self.machine.start(folder, launch)
+    }
+    fn healthy(&mut self) -> bool {
+        self.machine.healthy()
+    }
+    fn open(&mut self) {
+        self.machine.open();
+    }
+    fn alert(&mut self, message: &str) {
+        self.machine.alert(message);
+    }
+}
