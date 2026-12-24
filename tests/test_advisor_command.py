@@ -2647,7 +2647,8 @@ def closed(monkeypatch):
 def _unreadable(path: Path, closed: set[Path]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("stale")
-    path.chmod(0)
+    if os.name == "posix":
+        path.chmod(0)
     if os.name != "posix" or os.access(path, os.R_OK):
         closed.add(path)
 
