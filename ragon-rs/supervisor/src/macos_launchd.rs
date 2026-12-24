@@ -17,6 +17,9 @@ pub const STATE_DIR: &str = "/Library/Application Support/Ragon/node";
 /// (`.config/dreamference/...`) sit under `/Library/Application Support/Ragon` (§4.2), not under
 /// the role account's `/var/empty`.
 pub const NODE_HOME: &str = "/Library/Application Support/Ragon";
+/// The node id's folder in [`NODE_HOME`]: the role account's, and every account reads there. The
+/// service also says here what the others must know when they cannot enter its `--state-dir`.
+pub const COMMON_DIR: &str = "/Library/Application Support/Ragon/.config/dreamference";
 /// The directory of the system daemons' plists.
 pub const DAEMONS_DIR: &str = "/Library/LaunchDaemons";
 /// The directory of the agents every login session loads (root's, so the user cannot change it).
