@@ -207,7 +207,7 @@ fn a_record_by_the_rust_pairing_has_no_address_and_is_found_by_name_id_or_prefix
     let paired = Record::from_json(&crate::node_pairing::record_json("11111111-1111-4111-8111-111111111111", "Spark", "ragon", 2200)).expect("record");
     assert_eq!((paired.address.clone(), paired.ssh_port), (None, 2200));
     assert!(paired.named("spark") && paired.named("11111111-1111-4111-8111-111111111111") && paired.named("1111"));
-    assert!(!paired.named("111") && !paired.named("other"));
+    assert!(!paired.named("111") && !paired.named("other") && !paired.named(""));
     assert!(Record::from_json(&json!({"node": "../x", "name": "n"})).is_none());
     let old = Record::from_json(&json!({"node": "n1", "name": "box", "user": "u", "ssh_port": 22, "address": "192.0.2.9"})).expect("record");
     assert_eq!(old.address.as_deref(), Some("192.0.2.9"));
