@@ -31,6 +31,7 @@ from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import OLDER_CLIENT, RemoteEnrolment
+from dreamference.remote.remote_hooks import RECORD_KEY as HOOKS_RECORD_KEY
 from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
@@ -444,6 +445,42 @@ class RemoteAccess:
         return None
 
     @classmethod
+    def _carried(cls, existing: dict[str, Any] | None, dns_name: str) -> dict[str, Any]:
+        """What a setup rerun keeps of the old `remote.json`.
+
+        What `remote certificate` recorded survives (spec §15). A hooks name belongs to the box it
+        was opened on: a rerun on the same box keeps it; another box starts without one.
+
+        Args:
+            existing: The old record, or None.
+            dns_name: The box this run sets up.
+
+        Returns:
+            dict[str, Any]: The keys to copy into the new record.
+        """
+        old = existing or {}
+        carried = {key: old[key] for key in ("public_certificate", *RECORD_KEYS) if old.get(key)}
+        hooks_name = old.get(HOOKS_RECORD_KEY)
+        if old.get("dns_name") == dns_name and isinstance(hooks_name, str) and hooks_name:
+            carried[HOOKS_RECORD_KEY] = hooks_name
+        return carried
+
+    @classmethod
+    def _stage_hooks(cls, run: dict[str, Any]) -> bool:
+        """Puts the hooks rule back on the box and the tunnel when the rerun kept a hooks name.
+
+        Args:
+            run: The run's facts.
+
+        Returns:
+            bool: Whether no name is on, or the box and the tunnel took it again.
+        """
+        record = RemoteSettings.read()
+        if not record or not record.get(HOOKS_RECORD_KEY):
+            return True
+        return RemoteHooks.reopen(record)
+
+    @classmethod
     def _stage_tunnel(cls, run: dict[str, Any]) -> bool:
         """Starts the tunnel's user unit.
 
@@ -454,12 +491,17 @@ class RemoteAccess:
             bool: Whether systemd started it.
         """
         print("🚇 Tunnel…")
-        hooks = cls._hooks_name(run) is not None
+        hooks_name = cls._hooks_name(run)
         if not (
             RemoteTunnel.install(run["dns_name"], hooks=True)
-            if hooks
+            if hooks_name is not None
             else RemoteTunnel.install(run["dns_name"])
         ):
+            if hooks_name is not None:
+                box_record: dict[str, Any] = {"dns_name": run["dns_name"]}
+                if run.get("ssh_to"):
+                    box_record["ssh"] = run["ssh_to"]
+                RemoteHooks.rollback_reopen(box_record, hooks_name, tunnel=True)
             print(f"❌ systemd did not start {TUNNEL_UNIT}: journalctl --user -u {TUNNEL_UNIT}")
             return False
         return True
@@ -505,12 +547,7 @@ class RemoteAccess:
         }  # fmt: skip
         if run["ssh_to"]:
             record["ssh"] = run["ssh_to"]
-        # What `remote certificate` recorded survives a setup rerun (spec §15).
-        for kept in ("public_certificate", *RECORD_KEYS):
-            if (run["existing"] or {}).get(kept):
-                record[kept] = run["existing"][kept]
-        if cls._hooks_name(run):
-            record["hooks_name"] = cls._hooks_name(run)
+        record.update(cls._carried(run["existing"], dns_name))
         enrolled = RemoteSettings.enrolled_overlay_name(run["node_id"], run["existing"])
         if (
             not enrolled
@@ -698,6 +735,7 @@ class RemoteAccess:
             }
         )
         record["set_up"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        record.update(cls._carried(existing, dns_name))
         record.pop("ssh", None)
         if ssh_to:
             record["ssh"] = ssh_to
