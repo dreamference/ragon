@@ -367,15 +367,20 @@ pub fn node_address(node: &ragon_node_locator::Node) -> Option<String> {
 /// # Errors
 /// The machine at the door is not that primary.
 pub(crate) async fn reached_address(home: &Path, node: &ragon_node_locator::Node) -> anyhow::Result<Option<String>> {
+    Ok(reached_gate(home, node).await?.and_then(|gate| session_address(&gate).ok()))
+}
+
+/// [`reached_address`] as the HTTPS gate itself.
+async fn reached_gate(home: &Path, node: &ragon_node_locator::Node) -> anyhow::Result<Option<String>> {
     let url = node.model_url();
     let known = !node.node.is_empty() && crate::auth::pin::held(home, &node.node)?.is_some();
     if known
         && crate::node::silent(&url).await
         && let Some(door) = crate::auth::door_gate(&url, home, &node.node, &node.name).await?
     {
-        return Ok(session_address(&door).ok());
+        return Ok(Some(door));
     }
-    Ok(node_address(node))
+    Ok(node_gate(node))
 }
 
 /// A node's HTTPS gate, by the name its certificate covers.
@@ -383,10 +388,17 @@ fn node_gate(node: &ragon_node_locator::Node) -> Option<String> {
     crate::auth::https_gate_for(&node.model_url(), &node.name)
 }
 
-/// The HTTPS gate of the primary with this id, found as a bare `--remote` finds it. It blocks for
-/// the length of an mDNS browse when the primary is not the remembered node.
-pub(crate) fn primary_gate(id: &str) -> Option<String> {
-    node_gate(&find_primary(id)?)
+/// The HTTPS gate at which the primary with this id takes connections now, found as a bare `--remote`
+/// finds it: its model port, or its door while that is closed (tracker #2322).
+///
+/// # Errors
+/// The machine at the door is not that primary.
+pub(crate) async fn primary_gate(home: PathBuf, id: String) -> anyhow::Result<Option<String>> {
+    // The search blocks for the length of an mDNS browse: off the runtime's thread.
+    match tokio::task::spawn_blocking(move || find_primary(&id)).await? {
+        Some(node) => reached_gate(&home, &node).await,
+        None => Ok(None),
+    }
 }
 
 /// Where a bare `--remote` goes.
