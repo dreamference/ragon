@@ -3745,12 +3745,42 @@ mod tests {
         let new = || vec![("ragon".to_string(), b"new".to_vec())];
         let record = root.join(install_record::NAME);
         install_binaries(&bin, new()).unwrap();
-        assert!(!record.exists(), "an install of before the record gets none");
+        assert!(!record.exists(), "nothing shows that this folder is install.sh's");
         std::fs::write(&record, format!("{}\nfile\told\tbin/ragon\n", install_record::HEADER)).unwrap();
         install_binaries(&bin, new()).unwrap();
         let made = Record::parse(&std::fs::read_to_string(&record).unwrap()).unwrap().made(Path::new(""));
         let sum = install_record::sha256(&bin.join("ragon")).unwrap();
         assert_eq!(made[Path::new("bin/ragon")], Made::File(vec!["old".into(), sum]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A client of before the record gets one from its first update. It names the programs of the update,
+    /// and those they replace, so that an update that was cut short leaves nothing unnamed.
+    #[cfg(unix)]
+    #[test]
+    async fn the_first_update_of_an_older_client_begins_its_install_record() {
+        use crate::install_record::{self, Made, Record};
+        use std::os::unix::fs::PermissionsExt;
+        let root = install_scratch("first-record");
+        let dir = root.join("dreamference/ragon");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (file, text) in [("bin/ragon", "old"), ("bin/ragon-search", "old search"), ("VERSION", "v0.9.11\n")] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let old = install_record::sha256(&bin.join("ragon")).unwrap();
+        install_binaries(&bin, vec![("ragon".to_string(), b"new".to_vec()), ("ragon-code".to_string(), b"code".to_vec())]).unwrap();
+        let record = dir.join(install_record::NAME);
+        let begun = Record::parse(&std::fs::read_to_string(&record).expect("the update began a record")).unwrap();
+        assert!(begun.value_of("older").is_some());
+        assert_eq!(std::fs::metadata(&record).unwrap().permissions().mode() & 0o777, 0o644);
+        let sum = |file: &str| install_record::sha256(&bin.join(file)).unwrap();
+        assert_eq!(begun.made(Path::new("")), std::collections::BTreeMap::from([
+            ("bin/ragon".into(), Made::File(vec![old, sum("ragon")])),
+            ("bin/ragon-code".into(), Made::File(vec![sum("ragon-code")])),
+        ]));
+        install_binaries(&bin, vec![("ragon".to_string(), b"newer".to_vec())]).unwrap();
+        assert_eq!(std::fs::read_to_string(&record).unwrap().matches("older").count(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

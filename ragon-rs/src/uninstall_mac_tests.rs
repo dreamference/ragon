@@ -712,11 +712,18 @@ fn a_last_folder_that_cannot_be_removed_is_named_and_the_run_succeeds() {
 
 #[test]
 fn an_install_without_a_record_loses_only_what_is_provably_the_nodes() {
-    for (header, mark) in [(false, ""), (true, "older\t-\t/older\n")] {
+    // The second record is begun by the installer, the third by an update, for what that put in place.
+    for begun in ["", "installer", "update"] {
         let node = node();
         forget(&node);
-        if header {
-            write(&node.mac.record_path(), &format!("{}\n{mark}", install_record::HEADER));
+        if !begun.is_empty() {
+            let prefix = node.mac.prefix.display();
+            let mut text = format!("{}\nolder\t-\t{prefix}\nroot\tprefix\t{prefix}\n", install_record::HEADER);
+            if begun == "update" {
+                let sum = install_record::sha256(&node.mac.prefix.join("bin/ragon")).unwrap();
+                text += &format!("file\t{sum}\t{prefix}/bin/ragon\nlink\tengine-0.9.12\t{prefix}/engine\n");
+            }
+            write(&node.mac.record_path(), &text);
             std::fs::set_permissions(node.mac.record_path(), std::fs::Permissions::from_mode(0o644)).unwrap();
         }
         // An engine of before the record, and a program that does not say it is a ragon.
@@ -737,7 +744,8 @@ fn an_install_without_a_record_loses_only_what_is_provably_the_nodes() {
             assert!(path.exists() && report.kept.iter().any(|line| names_path(line, &path)), "{kept}: {report:?}");
         }
         for dir in ["node", "searxng", ".config"] {
-            assert!(report.kept.iter().any(|line| names_path(line, &node.mac.state.join(dir))), "{dir}: {report:?}");
+            let line = format!("{} (no install record says that it is the node's)", node.mac.state.join(dir).display());
+            assert!(report.kept.contains(&line), "{dir}: {report:?}");
         }
         assert_eq!(node.mac.plan(true), Vec::<String>::new());
     }

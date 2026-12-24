@@ -790,6 +790,40 @@ mod tests {
 
     /// The uninstaller goes by the record: it knows the new files after an update, and the old ones after one
     /// that was rolled back.
+    /// An install of before the record gets one from its first update, for what that puts in place.
+    #[test]
+    fn an_update_of_a_node_without_an_install_record_begins_one() {
+        use crate::install_record::{self, Made, Record};
+        use std::os::unix::fs::PermissionsExt;
+        for healthy in [true, false] {
+            let (dir, node) = node("mac-first-record");
+            let log = dir.path().join("calls.log");
+            let record = node.prefix.join(install_record::NAME);
+            put_script(&node.ragon(), script(&log, 0, "old"));
+            let updated = run_update(&node, script(&log, if healthy { 0 } else { 1 }, "new"));
+            assert_eq!(updated.is_ok(), healthy, "{updated:?}");
+            let text = std::fs::read_to_string(&record).expect("the update began a record");
+            let begun = Record::parse(&text).unwrap();
+            assert!(begun.value_of("older").is_some(), "it does not speak for the rest of the install: {text}");
+            assert_eq!(begun.path_of("root", "prefix"), Some(node.prefix.to_str().unwrap()));
+            assert_eq!(std::fs::metadata(&record).unwrap().permissions().mode() & 0o777, 0o644);
+            let made = begun.made(Path::new("/"));
+            let mut names: Vec<_> = made.keys().cloned().collect();
+            names.sort();
+            let mut wanted = vec![node.staged_ragon(), node.ragon(), node.previous_ragon(), node.engine_link()];
+            wanted.sort();
+            assert_eq!(names, wanted, "only what the update puts in place");
+            let sum = install_record::sha256(&node.ragon()).unwrap();
+            assert!(matches!(&made[&node.ragon()], Made::File(sums) if sums.contains(&sum)), "healthy: {healthy}: {text}");
+            // The next update adds to it.
+            if healthy {
+                put_script(&node.staged_ragon(), b"next".to_vec());
+                note_update(&node, "0.9.12").unwrap();
+                assert_eq!(std::fs::read_to_string(&record).unwrap().matches("older").count(), 1);
+            }
+        }
+    }
+
     #[test]
     fn an_update_and_a_rollback_leave_files_that_the_install_record_names() {
         use crate::install_record::{self, Made, Record};
