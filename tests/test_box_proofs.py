@@ -329,7 +329,7 @@ printf 'ragon-link-tests: LINK\\nbench-fixture: LINK\\nlink_tests.o: CXX\\n'
 # CMake as the engine uses it: without OpenSSL it drops the link's targets, unless OpenSSL is required.
 # `slow` is a compiler that runs on when its parent ends and does not answer a polite stop. Its shell
 # answers one by starting another such compiler and leaving it behind. `ninja` is Ninja with a rule that
-# runs such a compiler, one that leaves such a compiler behind and ends at once, and one that leaves it
+# runs such a compiler, one that leaves such a compiler behind and ends at once, and two that leave it
 # behind in a session of its own.
 NIGHTLY_CMAKE = """#!/bin/sh
 if [ "$1" = --build ]; then
@@ -340,7 +340,7 @@ if [ "$1" = --build ]; then
     sh -c "$compiler" &
     while :; do wait; done
   fi
-  [ "$ENGINE" = ninja ] && exec $REAL_NINJA "$HOME/rules"
+  [ "$ENGINE" = ninja ] && exec $REAL_NINJA "$MAC_NIGHTLY_DIR/rules"
   asked=no; case "$*" in *" bench-fixture "*) asked=yes ;; esac
   [ $asked = no ] || [ "$ENGINE" = unbuilt ] || { echo > "$2/bench-fixture"; chmod +x "$2/bench-fixture"; }
   [ "$ENGINE" = red ] && echo "$MAC_NIGHTLY_DIR/engine/tests/link_tests.cpp:1163:44: error: no SOCK_CLOEXEC" && exit 1
@@ -361,7 +361,7 @@ echo > "$4/no-link"
 # lockf for the real mac-hold, where there is only flock: `lockf -k -t SECONDS FILE COMMAND...`.
 NIGHTLY_LOCKF = """#!/bin/sh
 while [ "${1#-}" != "$1" ]; do [ "$1" = -t ] && { wait=$2; shift; }; shift; done
-exec flock -w "$wait" "$@"
+exec flock -o -w "$wait" "$@"
 """
 # Two runs in one minute; the time limit of 180 minutes comes when the slow compiler runs.
 NIGHTLY_DATE = """#!/bin/sh
@@ -377,7 +377,8 @@ esac
 
 # What Ninja does with its commands: each gets a process group of its own, and a TERM goes on to them.
 NINJA_LIKE = """import os, signal, subprocess, sys
-rules = open(sys.argv[1] + "/build.ninja").read().split("command = ")[1:]
+os.chdir(sys.argv[1])
+rules = open("build.ninja").read().split("command = ")[1:]
 runs = [subprocess.Popen(["/bin/sh", "-c", r.splitlines()[0].replace("$$", "$")], process_group=0) for r in rules]
 def stop(*_):
     for run in runs:
@@ -387,11 +388,13 @@ signal.signal(signal.SIGTERM, stop)
 while True:
     signal.pause()
 """
-# A process that opens its own session and stays the compiler's parent. Python, because macOS hides the
-# environment of its own programs.
+# A process that opens its own session. It stays the compiler's parent (Python, because macOS hides the
+# environment of its own programs), or becomes the system's shell that runs the compiler.
 OWN_SESSION = """import os, signal, subprocess, sys
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 os.setsid()
+if len(sys.argv) > 2:
+    os.execv("/bin/sh", ["/bin/sh", sys.argv[1]])
 subprocess.run(["/bin/sh", sys.argv[1]])
 """
 NINJA_RULES = """rule compile
@@ -400,9 +403,12 @@ rule leave
   command = sh -c 'sh $home/compiler >/dev/null 2>&1 &'
 rule session
   command = sh -c '$python $home/session.py $home/compiler >/dev/null 2>&1 &'
+rule detach
+  command = sh -c '$python $home/session.py $home/compiler detach >/dev/null 2>&1 &'
 build a: compile
 build b: leave
 build c: session
+build d: detach
 """
 
 
@@ -546,19 +552,22 @@ def _mac_hold(tmp_path: Path, bin_dir: Path) -> dict[str, str]:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
-@pytest.mark.parametrize("later", ["11800", "1262304000"], ids=["at the limit", "decades later"])
+@pytest.mark.parametrize(
+    "later", ["11800", "99999999999"], ids=["at the limit", "beyond any expiry"]
+)
 @pytest.mark.parametrize("build", ["slow", "ninja", "real ninja"])
 def test_the_time_limit_stops_the_compilers_before_the_hold_ends(tmp_path, build, later):
     """With the real mac-hold and its keeper: while a compiler lives, so does the hold.
 
     Also a late compiler, one in a process group of Ninja's, one whose parent ended at once, one in a
-    session of its own, and after the clock has jumped by decades.
+    session of its own, and after the clock has jumped by thousands of years.
     """
     ninja = shutil.which("ninja")
     if build == "real ninja" and not ninja:
         pytest.skip("needs ninja")
-    rules = tmp_path / "home" / "rules"
+    rules = tmp_path / "state" / "rules"
     rules.mkdir(parents=True)
+    (tmp_path / "home").mkdir()
     (tmp_path / "home" / "compiler").write_text(
         'trap "" TERM\necho $$ >> "$HOME/compilers"\nwhile :; do sleep 0.2; done\n'
     )
@@ -587,7 +596,7 @@ def test_the_time_limit_stops_the_compilers_before_the_hold_ends(tmp_path, build
             tmp_path,
             ENGINE=build.split()[-1],
             REAL_NINJA=f"{ninja} -C" if build == "real ninja" else like,
-            COMPILERS="1" if build == "slow" else "3",
+            COMPILERS="1" if build == "slow" else "4",
             LATER=later,
             **_mac_hold(tmp_path, tmp_path / "bin"),
         )
@@ -598,7 +607,7 @@ def test_the_time_limit_stops_the_compilers_before_the_hold_ends(tmp_path, build
         for pid in alive():
             os.kill(pid, signal.SIGKILL)
     started = len(compilers.read_text().split())
-    assert started == (2 if build == "slow" else 3), "a compiler did not start"
+    assert started == (2 if build == "slow" else 4), "a compiler did not start"
     assert not left, "a compiler still ran after the hold was released"
     assert any(running and held for running, held in seen), seen[-5:]
     assert not [running for running, held in seen if running and not held], (
@@ -610,25 +619,45 @@ def test_the_time_limit_stops_the_compilers_before_the_hold_ends(tmp_path, build
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
-def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path):
-    """A second run with a state folder of its own ends while the first one's compiler still runs.
+@pytest.mark.parametrize("ends", [0, 1], ids=["the first ends first", "the second ends first"])
+def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
+    """Two runs with state folders of their own: the hold and the legacy lock last until both have ended.
 
     The second folder also has the lock and the hold of a run that was killed: that hold is given back.
     """
-    one, two = tmp_path / "one", tmp_path / "two"
-    compilers, holds, first = one / "home" / "compilers", tmp_path / "mac-hold" / "holds", []
-    env = _mac_hold(tmp_path, one / "bin")
-    run = threading.Thread(
-        target=lambda: first.append(_nightly(one, ENGINE="slow", COMPILERS="2", **env))
-    )
-    run.start()
-    try:
+    folders, holds = [tmp_path / "one", tmp_path / "two"], tmp_path / "mac-hold" / "holds"
+    runs: list[threading.Thread] = []
+    done: dict[int, subprocess.CompletedProcess[str]] = {}
+    env = _mac_hold(tmp_path, folders[0] / "bin")
+    _mac_hold(tmp_path, folders[1] / "bin")
+    path = {"PATH": f"{folders[0] / 'bin'}:{os.environ['PATH']}"}
+
+    def names() -> set[str]:
+        return {path.name for path in holds.glob("*.hold")}
+
+    def start(n: int) -> str:
+        """Start run `n` and return its hold's name once its compiler runs."""
+        compilers, before = folders[n] / "home" / "compilers", names()
+        args = {"ENGINE": "slow", "COMPILERS": "2"} | env
+        runs.append(threading.Thread(target=lambda: done.update({n: _nightly(folders[n], **args)})))
+        runs[n].start()
         until = time.monotonic() + 30
         while not (compilers.exists() and compilers.read_text()) and time.monotonic() < until:
             time.sleep(0.05)
-        held = [path.name for path in holds.glob("*.hold")]
-        _mac_hold(tmp_path, two / "bin")
-        path = {"PATH": f"{two / 'bin'}:{os.environ['PATH']}"}
+        (mine,) = names() - before
+        return mine
+
+    def finish(n: int) -> None:
+        with (folders[n] / "home" / "compilers").open("a") as file:
+            file.write("the time limit\n")
+        runs[n].join()
+
+    def legacy_lock() -> int:
+        call = ["lockf", "-k", "-t", "0", env["MAC_HOLD_LEGACY"], "true"]
+        return subprocess.run(["/usr/bin/env", *call], env=path, capture_output=True).returncode
+
+    try:
+        held = [start(0)]
         killed = subprocess.run(
             [env["MAC_HOLD_BIN"], "hold", "shared", "mac-nightly-launcher", "10"],
             env=env | path,
@@ -637,19 +666,43 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path):
             timeout=30,
         )
         assert killed.returncode == 0, killed.stderr
-        killed = killed.stdout.strip()
-        (two / "state" / "lock").mkdir(parents=True)
-        (two / "state" / "lock" / "pid").write_text("99999999\n")
-        (two / "state" / "lock" / "hold").write_text(f"{killed}\n")
-        second = _nightly(two, **env)
-        after = [path.name for path in holds.glob("*.hold")]
+        (folders[1] / "state" / "lock").mkdir(parents=True)
+        (folders[1] / "state" / "lock" / "pid").write_text("99999999\n")
+        (folders[1] / "state" / "lock" / "hold").write_text(killed.stdout)
+        held.append(start(1))
+        assert names() == set(held), "the killed run kept its hold"
+        finish(ends)
+        assert names() == {held[1 - ends]}
+        assert legacy_lock() != 0, "the lock is free while the other run still builds"
+        finish(1 - ends)
     finally:
-        with compilers.open("a") as file:
-            file.write("the time limit\n")
-        run.join()
-    assert "status=pass" in second.stdout, second.stdout + second.stderr
-    assert len(held) == 1 and after == held, (
-        "the first run lost its hold, or the killed one kept it"
-    )
-    assert "time limit of 180 minutes reached" in first[0].stdout, first[0].stdout
+        for n, run in enumerate(runs):
+            if run.is_alive():
+                finish(n)
+    assert all("time limit of 180 minutes reached" in run.stdout for run in done.values())
+    assert not names() and legacy_lock() == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+def test_a_hold_until_its_owner_ends_has_no_expiry(tmp_path):
+    """mac-hold drops it when its process has ended, not when the clock is past any other hold's end."""
+    bin_dir, holds = tmp_path / "bin", tmp_path / "mac-hold" / "holds"
+    env = _mac_hold(tmp_path, bin_dir) | {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+    def mac_hold(*args: str) -> int:
+        return subprocess.run([env["MAC_HOLD_BIN"], *args], env=env, capture_output=True).returncode
+
+    owner = subprocess.Popen(["sleep", "60"])
+    try:
+        assert mac_hold("hold", "shared", "timed", "10", "--pid", str(owner.pid)) == 0
+        assert mac_hold("hold", "shared", "owned", "owner", "--pid", str(owner.pid)) == 0
+        assert mac_hold("hold", "shared", "nobody", "owner") == 2
+        (bin_dir / "date").write_text("#!/bin/sh\necho 99999999999\n")
+        (bin_dir / "date").chmod(0o755)
+        mac_hold("wanted")
+        assert [path.name.split("-")[0] for path in holds.glob("*.hold")] == ["owned"]
+    finally:
+        owner.kill()
+        owner.wait()
+    mac_hold("wanted")
     assert not list(holds.glob("*.hold"))

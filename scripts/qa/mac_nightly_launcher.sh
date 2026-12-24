@@ -147,30 +147,41 @@ if [ "${1:-}" = --build ]; then
     exit
 fi
 
-BUILD="" ID="" OURS="" PERL=/usr/bin/perl
+BUILD="" ID="" OURS="" PERL=/usr/bin/perl FOLDER="$(cd "$DIR" && pwd -P)"
 
 # Sets OURS to the live process groups of the build. The build runs in a session of its own, which every
 # process it starts is in from its first moment, whatever becomes of its parent and its process group (Ninja
 # gives each command a group). One that opens another session is known by the mark in its environment, by its
-# parent, or by a group that was the build's at the last look. This script's own group is never one.
+# parent, by a group that was the build's at the last look, or as an orphan at work in the night's folder:
+# macOS hides the environment of its own programs, but not their folder. This script's own group is never one.
 look() {
     local now
     # shellcheck disable=SC2086
     until now="$($PERL -e '
-        my ($root, $mark, $self, @known) = @ARGV;
+        my ($root, $mark, $self, $folder, @known) = @ARGV;
         my $mac = $^O eq "darwin";
-        my (%marked, %group, %mine, %out, @rows, $own, $more);
+        my (%marked, %group, %mine, %out, %at, %name, @rows, $own, $more, $asked);
         $group{$_} = 1 for @known;
         for (split /\n/, $mac ? `ps -axEww -o pid=,command=` : `ps axeww -o pid=,command=`) {
             $marked{$1} = 1 if /^\s*(\d+) .* MAC_NIGHTLY_RUN=\Q$mark\E( |$)/;
         }
-        for (split /\n/, `ps -axo pid=,ppid=,pgid=,sess=,stat=`) {
-            my ($pid, $parent, $pgid, $session, $state) = split;
+        for ($mac ? split(/\n/, `/usr/sbin/lsof -a -u $< -d cwd -Fpn 2>/dev/null`) : ()) {
+            /^p(\d+)/ ? $asked = $1 : /^n(.*)/ && ($at{$asked} = $1);
+        }
+        for (split /\n/, `ps -axo pid=,ppid=,pgid=,sess=,stat=,comm=`) {
+            my ($pid, $parent, $pgid, $session, $state, $name) = split " ", $_, 6;
+            $name{$pid} = $name;
             $own = $pgid if $pid == $self;
             next if $state =~ /^Z/;
             $session = syscall(310, $pid + 0) if $mac;   # getsid: ps on a Mac prints 0
             $mine{$pid} = 1 if $pid == $root || $session == $root || $marked{$pid} || $group{$pgid};
+            $at{$pid} = readlink "/proc/$pid/cwd" if !$mac;
             push @rows, [$pid, $parent, $pgid];
+        }
+        for (@rows) {
+            my ($pid, $parent) = @$_;
+            my $orphan = $parent == 1 || $name{$parent} eq "systemd";
+            $mine{$pid} = 1 if $orphan && index(($at{$pid} || "") . "/", "$folder/") == 0;
         }
         exit 1 unless defined $own;   # no answer from ps is not an empty list
         do {
@@ -179,7 +190,7 @@ look() {
         } while $more;
         for (@rows) { $out{$_->[2]} = 1 if $mine{$_->[0]} && $_->[2] != $own }
         print join " ", sort keys %out;
-        ' "$BUILD" "$STAMP" "$$" $OURS)"; do sleep 1; done
+        ' "$BUILD" "$STAMP" "$$" "$FOLDER" $OURS)"; do sleep 1; done
     OURS="$now"
 }
 
@@ -257,10 +268,10 @@ fi
 "$PERL" -e 'exit 0' 2>/dev/null || { result fail "$PERL is not there: a build could not be stopped"; exit 1; }
 
 # A shared mac-hold: refused (rc 75) while a timing hold lives. It ends when this script gives it back, once
-# nothing of the build is left, or when this script is gone (--pid). Never by the clock: mac-hold wants a
-# number of minutes, and a hundred years is beyond any sleep or clock jump of a Mac.
+# nothing of the build is left, or when this script is gone (owner, --pid), never by the clock. From /, as the
+# keeper it may start serves other holds too and must not look like an orphan of this folder.
 if [ -x "$HOLD" ]; then
-    ID="$("$HOLD" hold shared mac-nightly-launcher 52596000 --pid $$ --note "until its build has ended" 2>"$LOG.hold")"
+    ID="$(cd / && "$HOLD" hold shared mac-nightly-launcher owner --pid $$ --note "until its build has ended" 2>"$LOG.hold")"
     hrc=$?
     if [ $hrc -eq 75 ]; then
         result skip "the Mac holds a timing hold (mac-hold refused a shared one)"
