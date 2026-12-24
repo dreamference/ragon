@@ -20,9 +20,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.built_ragon import built_here
 from tests.remote_conform import MockModel, environment
 
-pytestmark = pytest.mark.installed_binary
+pytestmark = [pytest.mark.installed_binary, built_here(shutil.which("ragon"))]
 
 HEADERS = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
 

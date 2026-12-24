@@ -21,6 +21,7 @@ import pytest
 from conftest import profile_home
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 MODEL = "stand-in/queue-model"
@@ -32,6 +33,7 @@ DRAWN = re.compile(
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(os.name != "posix", reason="the terminal is a pty"),
 ]
 
