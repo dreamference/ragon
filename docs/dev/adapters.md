@@ -57,4 +57,6 @@ A node with an adapter installed stays on ragon-serve, the default engine, when 
 
 The pinned build lists it. ragon-serve loads only by a name inside `--lora-library` (`--lora-paths name=dir`, `lora_path` on the load route), and a snapshot's files link to `blobs` two folders up, so the library is the container's hub and `AdapterServing.link_library` makes a relative link `lora.<name>` at the hub's top for each adapter before the start. The gate's list keeps `path` for its hash check and adds `library_name` for the load.
 
+On Windows an account without the right to make symbolic links (Developer Mode off) gets no links in the hub, and nothing else there changes. The start puts each adapter's files (hard links, or copies when the hub is on another drive) into `adapter-library/lora.<name>` in the gate's own state folder, mounts that folder read-only at `/ragon-adapters` and gives it as `--lora-library`. The folder is made anew at every start under `adapter-library.lock` beside it.
+
 The gate loads, lists and unloads adapters through the engine's routes holding `engine.key` on both engines.

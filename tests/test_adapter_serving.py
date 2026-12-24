@@ -5,10 +5,13 @@ comes from a replaced `docker` call, and the engine behind the gate is a stand-i
 """
 
 import asyncio
+import errno
 import hashlib
 import json
 import os
 import pathlib
+import shutil
+import sys
 import threading
 import time
 import urllib.error
@@ -29,6 +32,7 @@ from dreamference.hardware.model_matrix_registry import (
     QWEN38_LORA_RECIPE,
     ModelMatrixRegistry,
 )
+from dreamference.vllm_server import adapter_serving
 from dreamference.vllm_server import model_gate_compat as gate_compat
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate import ModelGate
@@ -910,7 +914,233 @@ def test_prepare_for_ragon_serve_links_the_adapters_into_the_library(verified):
     assert listed["path"] == AdapterServing.container_path(entry)
 
 
-def test_a_snapshot_outside_the_hub_is_not_served_by_ragon_serve(monkeypatch, capsys):
+def start() -> bool:
+    return AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon")
+
+
+def refused(number):
+    raise OSError(number, os.strerror(number))
+
+
+def tree(folder):
+    """Every entry below a folder, with what a file holds and where a link leads."""
+    return {
+        str(path.relative_to(folder)): str(path.readlink())
+        if path.is_symlink()
+        else path.read_bytes()
+        if path.is_file()
+        else None
+        for path in folder.rglob("*")
+    }
+
+
+@pytest.fixture
+def ordinary_account(monkeypatch, request):
+    """Windows for an account without the right to make symbolic links (also stood in for)."""
+    monkeypatch.setattr(adapter_serving, "WINDOWS_OS", os.name, raising=False)
+    request.getfixturevalue("no_symlinks")
+
+
+def own_folder():
+    return AdapterServing.gate_dir() / "adapter-library"
+
+
+def launch_line():
+    return VLLMServerManager().build_launch_command(
+        model=DEFAULT_MODEL_ALIAS, engine="ragon", gate=True, serve_adapters=True
+    )
+
+
+@pytest.mark.parametrize("how", ["hard links", "copies", "read-only"])
+def test_an_account_without_the_symlink_privilege_gets_its_adapters(
+    verified, ordinary_account, monkeypatch, how
+):
+    """Bugs #1400, #1706: they are served from a folder of the gate's own, anew at each start."""
+    entry = install()
+    source = AdapterInstaller.folder_of(entry) / "adapter_model.safetensors"
+    if how == "copies":
+        monkeypatch.setattr(os, "link", lambda *_a, **_k: refused(errno.EXDEV))
+    if how == "read-only":
+        source.chmod(0o444)
+        real = os.access  # root may write it all the same
+        monkeypatch.setattr(os, "access", lambda p, m: m != os.W_OK and real(p, m))
+    install("removed")
+    assert start() is True and (own_folder() / "lora.removed").is_dir()
+    AdapterStore.drop("removed")
+    for _again in range(2):
+        assert start() is True
+        assert [path.name for path in own_folder().iterdir()] == ["lora.rust"]
+        weights = own_folder() / "lora.rust" / source.name
+        assert weights.read_bytes() == source.read_bytes()
+        assert weights.samefile(source) is (how == "hard links")
+        (own_folder() / "lora.rust" / "left").write_text("by a start that was killed")
+    cmd = launch_line()
+    assert flag(cmd, "--lora-library") == "/ragon-adapters"
+    assert flag(cmd, "--lora-paths") == "rust=lora.rust"
+    mount = cmd.index(f"{own_folder()}:/ragon-adapters:ro")
+    assert cmd[mount - 1] == "-v" and mount < cmd.index("--lora-library")
+    # The gate still hashes the hub's file and names the adapter as before.
+    listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+    assert listing["adapters"]["rust"]["library_name"] == "lora.rust"
+    assert listing["adapters"]["rust"]["path"] == AdapterServing.container_path(entry)
+    unserved = VLLMServerManager().build_launch_command(
+        model=DEFAULT_MODEL_ALIAS, engine="ragon", gate=True, serve_adapters=False
+    )
+    assert not [part for part in unserved if "ragon-adapters" in part]
+
+
+def test_a_start_without_the_symlink_privilege_changes_nothing_in_the_hub(
+    verified, monkeypatch, request
+):
+    """#2006: whatever a user keeps there, also under an adapter's name, stays as it is."""
+    install()
+    hub = ModelDownloader.get_hf_cache_dir()
+    for name in ("lora.rust", "lora.backup", ".lora.rust.backup"):
+        (hub / name).mkdir()
+        (hub / name / "notes.txt").write_text("mine")
+    if sys.platform != "win32":  # made by an administrator there
+        (hub / "lora.shortcut").symlink_to("lora.backup")
+    request.getfixturevalue("ordinary_account")
+    before = tree(hub)
+    assert start() is True and start() is True
+    monkeypatch.setattr(os, "link", lambda *_a, **_k: refused(errno.EXDEV))
+    monkeypatch.setattr(shutil, "copyfile", lambda *_a, **_k: refused(errno.ENOSPC))
+    assert start() is False
+    assert tree(hub) == before
+
+
+@pytest.mark.parametrize("listed", ["missing", "../../../../outside"])
+def test_an_adapter_that_cannot_be_placed_whole_is_not_served(
+    verified, ordinary_account, capsys, listed
+):
+    """#2007, #2008: a file of its list is missing, or is not one of the hub's."""
+    digest = "sha256:" + "0" * 64
+    install(files={"adapter_model.safetensors": digest, listed: digest})
+    (ModelDownloader.get_hf_cache_dir().parent / "outside").write_bytes(b"x")
+    assert start() is False
+    assert "not served at this start" in capsys.readouterr().out
+    assert not own_folder().exists() and AdapterServing.gate_mounts() == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the test itself needs a symbolic link")
+@pytest.mark.parametrize("where", ["blobs", "outside"])
+def test_a_snapshots_link_is_followed_to_the_hubs_blobs_only(verified, request, tmp_path, where):
+    """#2008: the snapshot's links lead to the hub's blobs, and to nowhere else."""
+    weights = AdapterInstaller.folder_of(install()) / "adapter_model.safetensors"
+    hub = ModelDownloader.get_hf_cache_dir()
+    blob = (hub / "blobs" if where == "blobs" else tmp_path / "elsewhere") / "blob"
+    blob.parent.mkdir()
+    weights.rename(blob)
+    weights.symlink_to(blob)
+    request.getfixturevalue("ordinary_account")
+    assert start() is (where == "blobs")
+    placed = own_folder() / "lora.rust" / weights.name
+    assert placed.exists() is (where == "blobs") and not placed.is_symlink()
+
+
+@pytest.mark.parametrize("step", ["lock", "file", "list"])
+def test_a_start_after_a_full_disk_serves_the_adapters_again(
+    verified, ordinary_account, monkeypatch, step
+):
+    """#2019, #2058: the base model starts alone, and what is left does not stop the next start."""
+    install()
+    with monkeypatch.context() as patch:
+        if step == "lock":
+            real = pathlib.Path.open
+
+            def full(path, *args, **kwargs):
+                return (
+                    refused(errno.ENOSPC)
+                    if path.name.endswith(".lock")
+                    else real(path, *args, **kwargs)
+                )
+
+            patch.setattr(pathlib.Path, "open", full)
+        elif step == "file":
+            patch.setattr(os, "link", lambda *_a, **_k: refused(errno.EXDEV))
+            patch.setattr(shutil, "copyfile", lambda *_a, **_k: refused(errno.ENOSPC))
+        else:
+            patch.setattr(AdapterServing, "_write", lambda *_a: refused(errno.ENOSPC))
+        assert start() is False
+    assert not own_folder().exists() and AdapterServing.gate_mounts() == []
+    assert start() is True
+    assert (own_folder() / "lora.rust" / "adapter_model.safetensors").is_file()
+
+
+@pytest.mark.parametrize("first_fails", [False, True])
+def test_two_starts_of_one_gate_take_turns(verified, ordinary_account, monkeypatch, first_fails):
+    """#2016: a start that fails late does not take the list of the one after it."""
+    install()
+    first_copies, go_on = threading.Event(), threading.Event()
+    real, results = os.link, {}
+
+    def link(*args, **kwargs):
+        if threading.current_thread().name == "first":
+            first_copies.set()
+            assert go_on.wait(10)
+            if first_fails:
+                refused(errno.EXDEV)
+        return real(*args, **kwargs)
+
+    def copy(*_args, **_kwargs):
+        refused(errno.ENOSPC)
+
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(shutil, "copyfile", copy)
+
+    def run():
+        results[threading.current_thread().name] = start()
+
+    first, second = (threading.Thread(target=run, name=name) for name in ("first", "second"))
+    first.start()
+    try:
+        assert first_copies.wait(10)
+        second.start()
+        second.join(0.5)
+        assert second.is_alive() and results == {}
+    finally:
+        go_on.set()
+        first.join(10)
+        second.join(10)
+    assert results == {"first": not first_fails, "second": True}
+    assert (AdapterServing.gate_dir() / LIST_FILE).is_file()
+    assert (own_folder() / "lora.rust" / "adapter_model.safetensors").is_file()
+
+
+def test_two_gates_on_one_hub_have_a_library_each(
+    verified, ordinary_account, monkeypatch, tmp_path
+):
+    install()
+    for gate_dir in (tmp_path / "one", tmp_path / "two"):
+        monkeypatch.setattr(AdapterServing, "gate_dir", classmethod(lambda _cls, d=gate_dir: d))
+        assert start() is True
+    for gate_dir in (tmp_path / "one", tmp_path / "two"):
+        assert (gate_dir / "adapter-library/lora.rust/adapter_model.safetensors").is_file()
+        assert (gate_dir / LIST_FILE).is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="it needs the right to make symbolic links")
+def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch):
+    install()
+    hub = ModelDownloader.get_hf_cache_dir()
+    assert start() is True
+    listing, line = (AdapterServing.gate_dir() / LIST_FILE).read_bytes(), launch_line()
+    assert {path.name for path in AdapterServing.gate_dir().iterdir()} == {LIST_FILE, KEY_FILE}
+    # The same on Windows once the right is there; a library of an earlier start goes.
+    monkeypatch.setattr(adapter_serving, "WINDOWS_OS", os.name)
+    (own_folder() / "lora.rust").mkdir(parents=True)
+    assert start() is True
+    assert (hub / "lora.rust").is_symlink() and not own_folder().exists()
+    assert (AdapterServing.gate_dir() / LIST_FILE).read_bytes() == listing
+    assert launch_line() == line and "/ragon-adapters" not in " ".join(line)
+
+
+@pytest.mark.parametrize("links", ["links", "no links"])
+def test_a_snapshot_outside_the_hub_is_not_served_by_ragon_serve(
+    monkeypatch, capsys, request, links
+):
+    if links == "no links":
+        request.getfixturevalue("ordinary_account")
     monkeypatch.setattr(
         AdapterServing,
         "launch_adapters",

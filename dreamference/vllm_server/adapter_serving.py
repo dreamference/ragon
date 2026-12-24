@@ -13,9 +13,12 @@ holds, and writes the verified list the gate loads from. Adapters need the gate:
 import json
 import os
 import secrets
+import shutil
+import time
 from pathlib import Path, PurePosixPath
-from typing import Any, ClassVar, Final
+from typing import IO, Any, ClassVar, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.hardware.adapter_installer import AdapterInstaller
 from dreamference.hardware.adapter_store import AdapterStore
 from dreamference.hardware.adapter_verifier import AdapterVerifier
@@ -24,6 +27,7 @@ from dreamference.hardware.model_matrix_registry import (
     ENGINE_FEATURE_ADAPTERS,
     ModelMatrixRegistry,
 )
+from dreamference.link_or_copy import NO_SYMLINKS
 from dreamference.vllm_server.model_gate_adapters import (
     ENGINE_FIELD,
     ENGINE_RAGON,
@@ -39,6 +43,10 @@ GIB: Final[float] = float(1024**3)
 DEFAULT_MAX_LOADED: Final[int] = 8
 LIBRARY_PREFIX: Final[str] = "lora."
 WINDOWS_OS: Final[str] = "nt"
+# Where Windows refuses symbolic links: the gate's own library, and its name in the container.
+OWN_LIBRARY: Final[str] = "adapter-library"
+CONTAINER_OWN_LIBRARY: Final[str] = "/ragon-adapters"
+LOCK_POLL_S: Final[float] = 0.1
 
 
 def say(message: str) -> None:
@@ -223,6 +231,105 @@ class AdapterServing:
             (hub / cls.library_name(entry)).symlink_to(target, target_is_directory=True)
 
     @classmethod
+    def own_library(cls) -> Path | None:
+        """The library in the gate's own folder, if the last start made one.
+
+        Returns:
+            Path | None: The folder; None where the hub is the library, as everywhere but on
+            Windows without the right to make symbolic links.
+        """
+        folder = cls.gate_dir() / OWN_LIBRARY
+        return folder if os.name == WINDOWS_OS and folder.is_dir() else None
+
+    @classmethod
+    def library_mounts(cls) -> list[str]:
+        """The engine's extra mount: the gate's own library, read-only, where there is one."""
+        own = cls.own_library()
+        return ["-v", f"{own}:{CONTAINER_OWN_LIBRARY}:ro"] if own else []
+
+    @classmethod
+    def _links_refused(cls) -> bool:
+        """Whether Windows refuses this account a symbolic link; asked in the gate's own folder."""
+        if os.name != WINDOWS_OS:
+            return False
+        cls.gate_dir().mkdir(parents=True, exist_ok=True)
+        probe = cls.gate_dir() / f".{OWN_LIBRARY}.{os.getpid()}"
+        try:
+            probe.symlink_to(OWN_LIBRARY)
+        except OSError as error:
+            return getattr(error, "winerror", None) in NO_SYMLINKS
+        probe.unlink()
+        return False
+
+    @classmethod
+    def _fill_own_library(cls, model_key: str, adapters: list[dict[str, object]]) -> None:
+        """Makes the gate's own library anew and publishes it; the hub is only read.
+
+        Args:
+            model_key: The model being launched.
+            adapters: The adapters this start serves.
+
+        Raises:
+            OSError: They cannot be served; neither the library nor the gate's list is left.
+        """
+        own = cls.gate_dir() / OWN_LIBRARY
+        lock = own.with_suffix(".lock")
+        if not lock.exists():
+            cls.clear()  # no start holds it, and it may be impossible to make
+        with lock.open("a+", encoding="utf-8") as handle:
+            cls._wait_for(handle)
+            try:
+                if own.exists():
+                    shutil.rmtree(own)
+                for entry in adapters:
+                    cls._copy_files(entry, own / cls.library_name(entry))
+                cls._publish_ragon(model_key, adapters)
+            except OSError:
+                shutil.rmtree(own, ignore_errors=True)
+                cls.clear()
+                raise
+            finally:
+                FileLock.unlock(handle)
+
+    @staticmethod
+    def _wait_for(handle: IO[str]) -> None:
+        """Takes the lock however long its holder copies; `lock()` waits ten seconds on Windows."""
+        while True:
+            try:
+                FileLock.lock(handle, wait=False)
+                return
+            except BlockingIOError:
+                time.sleep(LOCK_POLL_S)
+
+    @classmethod
+    def _copy_files(cls, entry: dict[str, object], folder: Path) -> None:
+        """Puts the files of an adapter's list into a new folder: hard links, or else copies.
+
+        Args:
+            entry: Its installed entry.
+            folder: The adapter's folder in the gate's own library.
+
+        Raises:
+            OSError: A file is missing, cannot be copied, or is not one of the hub's.
+        """
+        hub = ModelDownloader.get_hf_cache_dir().resolve()
+        snapshot = AdapterInstaller.folder_of(entry)
+        if not snapshot.resolve().is_relative_to(hub):
+            raise OSError(f"{entry['name']} is outside the hub")
+        for relative in entry.get("files") or {}:  # type: ignore[attr-defined]
+            source = (snapshot / str(relative)).resolve(strict=True)
+            target = Path(os.path.normpath(folder / str(relative)))
+            if not (source.is_relative_to(hub) and target.is_relative_to(folder)):
+                raise OSError(f"{entry['name']}: {relative} is outside the hub")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if not os.access(source, os.W_OK):
+                    raise PermissionError("Windows would not delete a read-only link again")
+                target.hardlink_to(source)
+            except OSError:
+                shutil.copyfile(source, target)
+
+    @classmethod
     def ragon_args(
         cls, model_key: str, recipe: dict[str, Any], adapters: list[dict[str, object]]
     ) -> list[str]:
@@ -247,7 +354,7 @@ class AdapterServing:
         )
         return [
             "--lora-library",
-            ModelDownloader.CONTAINER_HF_HUB_DIR,
+            CONTAINER_OWN_LIBRARY if cls.own_library() else ModelDownloader.CONTAINER_HF_HUB_DIR,
             "--lora-paths",
             at_start,
             "--api-key",
@@ -343,16 +450,22 @@ class AdapterServing:
         recipe = ModelMatrixRegistry.get_launch_overrides(model_key, engine)
         if adapters and cls.ragon_serves(recipe):
             # No patch of an image's Python: the engine serves adapters itself.
+            refused = False
             try:
-                cls.link_library(adapters)
+                refused, own = cls._links_refused(), cls.own_library()
+                if own and not refused:  # left from before the account could make links
+                    shutil.rmtree(own)
+                if refused:
+                    cls._fill_own_library(model_key, adapters)
+                else:
+                    cls.link_library(adapters)
             except OSError as error:
                 say(f"⚠️  Adapters are not served at this start: {error}.")
-                cls.clear()
+                if not refused:  # done under the lock: by now the list may be another start's
+                    cls.clear()
                 return False
-            ragon_lora = ModelMatrixRegistry.get_lora_recipe(model_key) or {}
-            cls.publish(
-                ModelMatrixRegistry.resolve_hf_repo(model_key), adapters, ragon_lora, ENGINE_RAGON
-            )
+            if not refused:
+                cls._publish_ragon(model_key, adapters)
             say(
                 f"🧩 Adapters served behind the gate: {', '.join(str(e['name']) for e in adapters)}"
             )
@@ -373,6 +486,12 @@ class AdapterServing:
         names = ", ".join(str(entry["name"]) for entry in adapters)
         say(f"🧩 Adapters served behind the gate: {names}")
         return True
+
+    @classmethod
+    def _publish_ragon(cls, model_key: str, adapters: list[dict[str, object]]) -> None:
+        """Writes the gate's list for ragon-serve."""
+        lora = ModelMatrixRegistry.get_lora_recipe(model_key) or {}
+        cls.publish(ModelMatrixRegistry.resolve_hf_repo(model_key), adapters, lora, ENGINE_RAGON)
 
     @classmethod
     def publish(

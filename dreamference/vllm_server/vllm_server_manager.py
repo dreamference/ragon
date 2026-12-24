@@ -926,6 +926,17 @@ class VLLMServerManager:
                 else []
             )
             cmd.extend(telemetry)
+            # Installed adapters, for a build that lists the feature: the key it is given guards
+            # only the load routes and only the gate holds it (the caller's key stays refused).
+            from dreamference.vllm_server.adapter_serving import AdapterServing
+
+            adapter_args = (
+                AdapterServing.ragon_args(model, recipe, AdapterServing.launch_adapters(model))
+                if gate and serve_adapters
+                else []
+            )
+            if adapter_args:
+                cmd.extend(AdapterServing.library_mounts())
             cmd.append(docker_image)
             cmd.extend(
                 RagonServeLaunchBuilder.server_args(
@@ -938,14 +949,7 @@ class VLLMServerManager:
             )
             if telemetry:
                 cmd.extend([TELEMETRY_FLAG, f"{CONTAINER_TELEMETRY_DIR}/{TELEMETRY_SOCKET}"])
-            # Installed adapters, for a build that lists the feature: the key it is given guards
-            # only the load routes and only the gate holds it (the caller's key stays refused).
-            from dreamference.vllm_server.adapter_serving import AdapterServing
-
-            if gate and serve_adapters:
-                cmd.extend(
-                    AdapterServing.ragon_args(model, recipe, AdapterServing.launch_adapters(model))
-                )
+            cmd.extend(adapter_args)
             return cmd
 
         if SGLangLaunchBuilder.is_sglang(recipe):
