@@ -499,7 +499,7 @@ impl HostMachine {
         let node = match &self.model_host {
             Some(host) if host.saved => {
                 let follows = |_: &Node| follows(&host.url, &[self.remembered().as_ref()]);
-                stands_for(&host.url, locator::own_primary().as_deref(), || self.known_primary(), is_this_machine, follows)
+                stands_for(&host.url, locator::own_role().primary.as_deref(), || self.known_primary(), is_this_machine, follows)
             }
             Some(_) => None,
             None => self.known_primary(),

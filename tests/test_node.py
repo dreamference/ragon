@@ -1119,7 +1119,7 @@ def test_every_program_that_looks_for_the_node_asks_the_nodes_service(entry):
 def test_no_other_crate_looks_for_the_node():
     # One that starts to belongs in ASKS_THE_SERVICE, by the program it is linked into.
     repo = Path(__file__).resolve().parent.parent
-    asks = re.compile(r"locator::(?:own_primary|remote_node|remote_node_beside)\(")
+    asks = re.compile(r"locator::(?:own_role|remote_node|remote_node_beside)\(")
     crates = {
         path.relative_to(repo).as_posix().split("/src/")[0]
         for folder in ("ragon-rs", "ragon-web-rs", "ragon-code-rs", "ragon-docs-rs")

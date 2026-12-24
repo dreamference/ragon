@@ -495,7 +495,7 @@ mod tests {
                 found.insert(service_primary_in(Ok(Some(places.clone())), &places));
             }
             done.store(true, Ordering::Relaxed);
-            assert!(found.contains(&Some("node-7c1e0c7a".to_string())) && !found.contains(&None), "None: follows nobody: {found:?}");
+            assert!(found.contains(&Some(Some("node-7c1e0c7a".to_string()))) && found.iter().all(|says| matches!(says, Some(Some(_)))), "None: follows nobody: {found:?}");
         });
     }
 
@@ -507,7 +507,7 @@ mod tests {
         std::os::unix::fs::symlink(state.path().join("gone"), state.path().join(primary_only::FACT_FILE)).unwrap();
         let places = Places::only(state.path());
         for installed in [Ok(Some(places.clone())), Err(Unsure::Unread("closed".into()))] {
-            assert_eq!(service_primary_in(installed, &places), Some(String::new()));
+            assert_eq!(service_primary_in(installed, &places), Some(Some(String::new())));
         }
     }
 
@@ -566,7 +566,7 @@ mod tests {
         };
         let answers = |installed: Installed, usual: &Places| {
             let home = tempfile::tempdir().unwrap();
-            let shell = service_primary_in(installed.clone(), usual).map(Ok);
+            let shell = service_primary_in(installed.clone(), usual).flatten().map(Ok);
             (word(shell), word(told(installed, home.path(), usual, true)))
         };
         let (old, new, unknown) = (Nothing("v0.9.11"), Nothing("v0.9.12"), Nothing(""));
