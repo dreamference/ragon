@@ -1613,3 +1613,5 @@
 /tests/test_cloud_task_worker.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_task_check.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_task_endings.py @dreamference/nodes @dreamference/security
+/website/src/site_readme_check.py @dreamference/docs
+/tests/test_site_readme.py @dreamference/docs
