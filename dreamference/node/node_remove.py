@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Final
 from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_certificate import FAILURES, NodeCertificate
 from dreamference.node.node_pairing import (
+    KEY_REFUSED,
     NODE_ID,
     PAIRING_REQUEST,
     UNPAIR_CONFIRMED,
@@ -440,18 +441,16 @@ class NodeRemove:
         # The token travels on stdin. The secondary drops the pairing key once the data is gone.
         done = NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n")
         said = next((line for line in (done.stdout or "").splitlines() if WIPED in line), "")
-        if done.returncode == 0 and said not in ("", WIPED):
+        confirmed = NodePairing.confirmed(done, WIPED)
+        if confirmed and said not in ("", WIPED):
             sys.stderr.write(f"⚠️  {label}: {NodePairing.node_reason(said)}\n")
-        if done.returncode != 0:
-            message = MESSAGES["node.remove.wipe_failed"].format(name=label)
-            return cls.answer(
-                False,
-                False,
-                [],
-                [],
-                f"{message} {NodePairing.node_reason(said)}"
-                f"{NodePairing.local_only_guidance(label).lstrip()}",
-            )
+        if not confirmed:
+            message = f"{MESSAGES['node.remove.wipe_failed'].format(name=label)} "
+            message += NodePairing.node_reason(said or done.stderr)
+            if NodePairing.key_refused(done):
+                message = f"{KEY_REFUSED.format(name=label)} "
+            message += NodePairing.local_only_guidance(label).lstrip()
+            return cls.answer(False, False, [], [], message)
         record[WIPE_CONFIRMED] = True
         try:
             NodePairing._update(record, WIPE_CONFIRMED)
