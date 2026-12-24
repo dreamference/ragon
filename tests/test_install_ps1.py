@@ -471,3 +471,12 @@ def test_install_ps1_verifies_the_plugin_mirror_against_sha256sums_before_instal
     ) in text
     assert '$MirrorStage = Join-Path $MirrorParent ".$MirrorName.new"' in text
     assert '$NodeMirrorDest = Join-Path $Paths.Root "plugins-mirror.tar.zst"' in text
+
+
+def test_anonymous_install_prefers_browser_download_url_and_keeps_api_url_for_tokens() -> None:
+    """Bug #2057: install.ps1 prefers browser_download_url when no token is sent."""
+    text = script()
+    assert (
+        "if (-not $Token -and $Asset.browser_download_url) "
+        "{ $Asset.browser_download_url } else { $Asset.url }"
+    ) in text
