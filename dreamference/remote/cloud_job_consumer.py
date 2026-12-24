@@ -31,6 +31,7 @@ import contextlib
 import json
 import os
 import secrets
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -38,10 +39,12 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.admin.jobs import (
+    ENDED_UNIT_STATES,
     FINAL_STATES,
     STATE_DONE,
     STATE_FAILED,
     STATE_INTERRUPTED,
+    UNIT_ACTIVE,
     UNIT_FAILED,
     UNIT_UNKNOWN,
     AdminJobs,
@@ -77,6 +80,7 @@ from dreamference.vllm_server.model_gate_cloud import (
     LOCAL_NODE,
     LOCAL_REPORTS_DIR,
     MODEL_TOKEN,
+    NO_WORKER,
     OPTIONAL_JOB_KEYS,
     PENDING,
     REPORT_BODY_LIMIT,
@@ -436,7 +440,7 @@ def _take_job(state_dir: Path, task_id: str) -> None:
 
     It may be gone from there: an earlier version took it out before the unit started.
 
-    Its hour begins with this, also when the consumer died before it saw the unit.
+    Its hour begins with this, unless the consumer has seen the unit before.
 
     Raises:
         OSError: When the job stays there; the task must then not run.
@@ -782,7 +786,9 @@ class CloudJobConsumer:
             came = None
             try:
                 came = os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime_ns
-                gone = self._given_up(task_id, came / NANOSECONDS)
+                gone = self._given_up(task_id, came / NANOSECONDS) or self._never_began(task_id)
+                if gone:
+                    self._stop_unit(task_id)
                 if gone or self._job(dfd, task_id) is None:
                     os.unlink(name, dir_fd=dfd)
                     continue
@@ -816,6 +822,44 @@ class CloudJobConsumer:
             limit = REPORT_KEEP_S if self._is_node() else WAIT_LIMIT_S
             return self.clock() - came >= limit
         return task.get("status") not in (PENDING, RUNNING)
+
+    def _never_began(self, task_id: str) -> bool:
+        """End a task whose unit is up but has not taken its job within its hour; True when it did.
+
+        One whose unit is gone, as after a restart of the machine, waits again (`recover`).
+
+        Raises:
+            OSError: When the report is not safe; the next pass tries again.
+        """
+        try:
+            over = self.gate.hour_is_over(task_id)
+        except (OSError, ValueError):
+            return False
+        claim = self.claims.one(task_id) if over else None
+        if claim is None or AdminJobs.unit_state(claim.job_id) != UNIT_ACTIVE:
+            return False
+        if not self._fail(task_id, claim.secret, NO_WORKER):
+            raise OSError("the report of a task that never began is not stored")
+        return True
+
+    def _stop_unit(self, task_id: str) -> None:
+        """Stop what was started for a task that has ended, before its job leaves the spool.
+
+        A worker that finds no job there takes it for one that an earlier version took out, and runs.
+
+        Raises:
+            OSError: When the unit may still run; the job stays for the next pass.
+        """
+        claim = self.claims.one(task_id)
+        if claim is None:
+            return
+        try:
+            asked = ["stop", "--no-block", AdminJobs.unit_name(claim.job_id)]
+            stopped = AdminJobs.systemctl(asked).returncode == 0
+        except subprocess.SubprocessError as error:
+            raise OSError(str(error)) from error
+        if not stopped and AdminJobs.unit_state(claim.job_id) not in ENDED_UNIT_STATES:
+            raise OSError("the unit of a task that has ended could not be stopped")
 
     def _is_node(self) -> bool:
         return _placement(self.state_dir)[0] == SECONDARY

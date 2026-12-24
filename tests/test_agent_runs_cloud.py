@@ -80,6 +80,8 @@ class Primary:
                 self.active.append(job)
             if self.dies:
                 raise KeyboardInterrupt  # the consumer is killed right after the unit started
+        if arguments[0] == "stop" and job in self.active:
+            self.active.remove(job)
         text = "failed" if job in self.failed else "active" if job in self.active else "inactive"
         return subprocess.CompletedProcess(
             arguments, 0, f"{text}\n" if arguments[0] == "is-active" else "", ""
@@ -643,6 +645,20 @@ def test_the_hour_of_a_nodes_job_begins_once_when_its_unit_is_up(primary: Primar
     pair.now += 1
     assert shown(pair.owner, "a") == mgc.FAILED
     assert "did not finish in time" in pair.owner.load()["tasks"]["a"]["error"]
+
+
+def test_a_unit_on_a_node_that_never_takes_its_job_is_stopped_at_its_hour(
+    primary: Primary, tmp_path: Path
+):
+    """#1597: the primary ends the task by its own clock, and the node leaves no unit behind."""
+    pair = Pair(primary, tmp_path / "owner")
+    assert pair.tick() == ["a"]
+    for _ in range(3):
+        pair.now += mgc.JOB_LIMIT_S / 4
+        assert pair.tick() == ["a"] and shown(pair.owner, "a") == mgc.RUNNING
+    pair.now += mgc.JOB_LIMIT_S / 4
+    assert pair.tick() == [] and not primary.file("a").exists()
+    assert shown(pair.owner, "a") == mgc.FAILED and primary.launched == ["a"]
 
 
 @pytest.mark.parametrize(
