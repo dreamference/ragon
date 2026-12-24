@@ -3978,6 +3978,26 @@ FIT_SH = INSTALL_SH.parent / "scripts" / "fit" / "fit.sh"
 FIT_FIXTURES = INSTALL_SH.parent / "tests" / "fixtures" / "fit"
 
 
+def test_the_installer_omits_zero_gb_for_an_8_gb_mac(tmp_path, release_server):
+    facts = tmp_path / "fit"
+    shutil.copytree(FIT_FIXTURES / "m1-16-macos26", facts)
+    (facts / "memsize").write_text("8589934592\n", encoding="utf-8")
+    (facts / "sw_vers").write_text("12.3\n", encoding="utf-8")
+    assets = binaries(target="aarch64-apple-darwin", signed=False)
+    assets["fit.sh"] = FIT_SH.read_bytes()
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        "--role",
+        "client",
+        uname_s="Darwin",
+        uname_m="arm64",
+        env_extra={"RAGON_FIT_FIXTURES": str(facts)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[0] == "🔎 fit: client only (Apple M1)"
+
+
 @pytest.mark.parametrize(
     ("uname_s", "target", "fixture", "reason"),
     [
