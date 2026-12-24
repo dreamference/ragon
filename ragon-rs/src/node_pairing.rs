@@ -337,6 +337,27 @@ pub fn promote(path: &Path, public_key: &str, follows: impl FnOnce() -> Result<O
     if text == existing { Ok(()) } else { write_private(path, &text).map_err(|e| e.to_string()) }
 }
 
+/// Looks at Ragon's lines in the file at `path` under its lock; without a file there are none.
+fn any_key(path: &Path, wanted: impl Fn(&KeyLine<'_>) -> bool) -> Result<bool, String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().filter_map(KeyLine::read).any(|key| wanted(&key))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Whether this key is authorised here, in full or staged.
+pub fn holds(path: &Path, public_key: &str) -> Result<bool, String> {
+    let tag = key_tag(public_key)?;
+    any_key(path, |key| key.tag.strip_prefix(PROBE_PREFIX).unwrap_or(key.tag) == tag)
+}
+
+/// Whether a key authorised in full here is this primary's, or may be: its line names none.
+pub fn lets_in(path: &Path, primary: &str) -> Result<bool, String> {
+    any_key(path, |key| !key.tag.starts_with(PROBE_PREFIX) && key.primary().is_none_or(|named| named == primary))
+}
+
 /// The node half of `unpair`: true when a line was removed.
 pub fn unauthorize(path: &Path, tag: &str) -> std::io::Result<bool> {
     if !is_tag(tag) {
@@ -1788,6 +1809,28 @@ mod tests {
         assert!(stage(&keys, KEY).is_err() && promote(&keys, KEY, || Ok(None)).is_err());
         assert_eq!(std::fs::read(&keys).unwrap(), unreadable);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Tracker #1559: what a pairing request asks before it says that the primary's key is gone.
+    #[test]
+    fn a_key_is_looked_for_in_full_and_staged() {
+        let d = dir("looked-for");
+        let keys = authorized_keys_path(&d);
+        let key = "ssh-ed25519 AAAAsecond ragon-admin-primary-v1:node-b:node-n:AAAA";
+        let look = || (holds(&keys, key).unwrap(), lets_in(&keys, "node-b").unwrap());
+        assert_eq!(look(), (false, false), "no file");
+        std::fs::write(&keys, "ssh-ed25519 AAAAsecond own\n").unwrap();
+        assert_eq!(look(), (false, false), "a line of the user's own");
+        stage(&keys, key).unwrap();
+        assert_eq!(look(), (true, false), "staged");
+        promote(&keys, key, || Ok(None)).unwrap();
+        assert_eq!((look(), lets_in(&keys, "node-a")), ((true, true), Ok(false)));
+        std::fs::write(&keys, "").unwrap();
+        authorize(&keys, "ssh-ed25519 AAAAlaptop c", &command).unwrap();
+        assert_eq!(look(), (false, true), "a line that names nobody may be the primary's");
+        std::fs::write(&keys, [0xff, 0xfe]).unwrap();
+        assert!(holds(&keys, key).is_err() && lets_in(&keys, "node-b").is_err());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

@@ -378,6 +378,22 @@ class NodeServe:
         return {key.tag: key.primary for line in lines if (key := KeyLine.read(line))}
 
     @classmethod
+    def holds(cls, public_key: str) -> bool:
+        """Whether this key is authorised here, in full or staged."""
+        tag = cls.key_tag(public_key)
+        with cls.keys_lock():
+            return not {tag, f"{PAIRING_PROBE_PREFIX}{tag}"}.isdisjoint(cls.paired_keys())
+
+    @classmethod
+    def lets_in(cls, primary: str) -> bool:
+        """Whether a key authorised in full here is this primary's, or may be: its line names none."""
+        with cls.keys_lock():
+            return any(
+                named in ("", primary) and not tag.startswith(PAIRING_PROBE_PREFIX)
+                for tag, named in cls.paired_keys().items()
+            )
+
+    @classmethod
     def staying_keys(cls, but: str = "") -> str:
         """Says which keys no pairing removes, since their lines name no primary, and how to do it.
 
