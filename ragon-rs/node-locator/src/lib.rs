@@ -470,7 +470,35 @@ pub fn is_node_at(path: &Path) -> bool {
 /// The id of the primary this machine follows, when it is a node of a cluster. Every client on it
 /// then uses that primary and not this machine's own services (specs/DREAMFERENCE_FRONTDOOR.md §1).
 pub fn own_primary() -> Option<String> {
-    own_primary_at(&home_dir()?)
+    own_primary_beside(home_dir().as_deref(), || {
+        SERVICE_PRIMARY.get().and_then(|ask| ask())
+    })
+}
+
+static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> Option<String>> = std::sync::OnceLock::new();
+
+/// Gives this program the way to ask whom the installed node's service follows. That service of a Mac
+/// or Windows node has an account of its own and keeps the pin itself, so no person's home has it. What
+/// it says is read by a crate that is too large for this one (`ragon_remote_node::primary_only`).
+pub fn set_service_primary(ask: fn() -> Option<String>) {
+    let _ = SERVICE_PRIMARY.set(ask);
+}
+
+/// Whether this program can ask the node's service ([`set_service_primary`]).
+pub fn asks_service() -> bool {
+    SERVICE_PRIMARY.get().is_some()
+}
+
+/// [`own_primary`] for the account whose home is `home`, on a machine whose installed `service` says
+/// whom it follows: an empty id when that cannot be told, `None` when it follows nobody or there is none.
+pub fn own_primary_beside(
+    home: Option<&Path>,
+    service: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    match home.and_then(own_primary_at) {
+        Some(id) if !id.is_empty() => Some(id),
+        own => service().or(own),
+    }
 }
 
 /// [`own_primary`] for the account whose home is `home`. A node without Python (macOS, Windows)
@@ -2492,6 +2520,24 @@ mod tests {
             ),
             "{unset}"
         );
+    }
+
+    #[test]
+    fn a_pin_of_ones_own_that_names_the_primary_is_enough_and_the_service_fills_every_gap() {
+        let home = std::env::temp_dir().join(format!("ragon-own-primary-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let settings = home.join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let beside = |service: Option<&str>| {
+            own_primary_beside(Some(&home), || service.map(str::to_string)).unwrap_or("nobody".into())
+        };
+        for said in [None, Some(""), Some("theirs")] {
+            assert_eq!(beside(said), said.unwrap_or("nobody"));
+        }
+        std::fs::write(&settings, r#"{"primary": "mine"}"#).unwrap();
+        assert_eq!(beside(Some("theirs")), "mine");
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(own_primary_beside(None, || Some("theirs".into())).as_deref(), Some("theirs"));
     }
 
     #[test]
