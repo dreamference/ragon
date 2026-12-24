@@ -49,7 +49,10 @@ pub fn run_cli(args: &[String]) -> i32 {
         // A command the supervisor names repeats what was typed, not the engine added above.
         match crate::mac_engine::options(typed, &args, proj.as_deref(), mode.as_deref()) {
             Ok(opts) if opts.command == "run" => {
-                ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
+                // Making the hooks opens the pairing socket anew, also under a daemon that runs.
+                ragon_supervisor::cli::serve_if_allowed(&opts, || {
+                    ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
+                })
             }
             Ok(opts) => {
                 let serve = || ragon_supervisor::cli::run_parsed(&opts);

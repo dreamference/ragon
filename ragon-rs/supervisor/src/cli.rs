@@ -375,6 +375,13 @@ fn run_command(opts: &Options, hooks: &mut dyn NodeHooks) -> i32 {
     supervise_with(opts, &Arc::new(AtomicBool::new(false)), hooks)
 }
 
+/// `serve`, the launcher's `server run`, unless [`serve_as`] refuses it. For hooks that take hold of the
+/// running node's files as soon as they are made: a refused run makes none (#2002).
+#[cfg(unix)]
+pub fn serve_if_allowed(opts: &Options, serve: impl FnOnce() -> i32) -> i32 {
+    serve_as(opts, am_root(), serve)
+}
+
 /// `server run`, by `root` or another account: `serve` supervises, unless this is root by hand in a
 /// folder that another account may change (#1928). The installed daemon runs as the folder's own account
 /// and passes.
