@@ -2663,6 +2663,29 @@ def test_a_peer_file_that_cannot_be_read_says_nothing_of_another_profiles_stage(
     assert windows_scm.running and env.windows_service.configuration() == other_profile
 
 
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("path", ["node unpair", "no primary", "primary", "failed confirmation"])
+def test_a_record_that_cannot_be_read_keeps_only_the_pairing_of_a_stage_that_is_here(
+    env, windows_scm, cluster, path, registered, monkeypatch
+):
+    """The paths that go by the record here and not by the peer file."""
+    if not registered:
+        windows_scm.image, windows_scm.running = None, False
+    (env.root / "state.json").chmod(0)
+    done = subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: done)
+    if path == "node unpair":
+        NodePairing.remove("stage-peer")
+    elif path == "failed confirmation":
+        NodePairing._drop_unconfirmed(NodePairing.stored("a" * 32))
+    else:
+        _removes(monkeypatch, primary=path == "primary")
+    assert (NodePairing.stored("a" * 32) is not None) == registered
+    assert windows_scm.running == registered
+    (env.root / "state.json").chmod(0o600)
+    assert AdvisorState.read(env.root).peer == "stage-peer"
+
+
 @pytest.mark.parametrize("where", ["local", "remote"])
 def test_operator_sees_recovery_command_after_successful_unpair(
     tmp_path, monkeypatch, capsys, where
