@@ -1310,9 +1310,10 @@ jobs:
           pip install -e ".[dev]" pytest pexpect pyte
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
+          export RAGON_TEST_EXEC_REGISTRY_BINARY="$bin/ragon"
           test -x "$RAGON_CONFORM_RAGON"
           junit="$(mktemp)"
-          python -m pytest tests/test_remote_conform_t*.py tests/test_remote_control_t15.py tests/test_remote_control_box_proof.py -q -rs -p no:cacheprovider --junitxml="$junit"
+          python -m pytest tests/test_remote_conform_t*.py tests/test_remote_control_t15.py tests/test_remote_control_box_proof.py tests/test_model_gate_exec_registry.py -q -rs -p no:cacheprovider --junitxml="$junit"
           python - "$junit" <<'PY'
           from pathlib import Path
           import sys

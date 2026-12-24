@@ -24,6 +24,7 @@ import errno
 import hashlib
 import hmac
 import http.client
+import inspect
 import io
 import json
 import os
@@ -33,20 +34,30 @@ import socket
 import sqlite3
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Final
 
+import conftest as conftest_module
 import pytest
 from _pytest.outcomes import Failed
-from conftest import REAL_HOME, REMOTE_CONTAINER_MARK, _throwaway_remote
+from conftest import (
+    REAL_HOME,
+    REMOTE_CONTAINER_MARK,
+    THROWAWAY_REMOTE_OWNER_LABEL,
+    RemoteRevokeFixtureLease,
+    _local_unix_docker_sockets,
+    _throwaway_remote,
+    register_remote_revoke_fixture,
+)
 
 import dreamference.remote.remote_control_plane as control_plane_module
 from dreamference.cli import main as cli_main
@@ -66,6 +77,14 @@ ENROL_CODE: Final[str] = "81516234"
 ENROL_NONCE: Final[str] = "0123456789abcdef0123456789abcdef"
 CLIENT_IMAGE: Final[str] = "python:3.12-slim"
 NETBIRD_BIN: Final[str] = "/usr/local/bin/netbird"
+NETBIRD_BIN_ENV: Final[str] = "RAGON_TEST_NETBIRD_BIN"
+
+
+def _netbird_host_binary() -> Path:
+    configured = os.environ.get(NETBIRD_BIN_ENV, "").strip()
+    return Path(configured) if configured else Path(NETBIRD_BIN)
+
+
 CONNECT_FAILURE_ERRNOS: Final[frozenset[int]] = frozenset(
     {
         errno.ECONNREFUSED,
@@ -378,8 +397,9 @@ def _container_prereqs_ready() -> tuple[bool, str]:
         return False, "set RAGON_REMOTE_CONTAINER_TESTS=1 to run the throwaway NetBird overlay"
     if shutil.which("docker") is None or shutil.which("openssl") is None:
         return False, "docker and openssl are required"
-    if not Path(NETBIRD_BIN).is_file() or not Path("/dev/net/tun").exists():
-        return False, f"{NETBIRD_BIN} and /dev/net/tun are required"
+    netbird_host = _netbird_host_binary()
+    if not netbird_host.is_file() or not Path("/dev/net/tun").exists():
+        return False, f"{netbird_host} and /dev/net/tun are required"
     for image in (SERVER_IMAGE, CLIENT_IMAGE):
         inspected = subprocess.run(
             ["docker", "image", "inspect", image],
@@ -564,35 +584,94 @@ class _LoopbackDockerProxy:
         self._thread.join(timeout=5)
 
 
-def _start_overlay_containers(
-    network: str,
-    server_c: str,
-    client_containers: tuple[str, str],
-    server_dir: Path,
-    ca_path: Path,
-) -> None:
+NETBIRD_CONTAINER_PATH: Final[str] = "/usr/local/bin/netbird"
+
+
+@dataclass
+class _RemoteRevokeResources:
+    lease: RemoteRevokeFixtureLease
+    owner_token: str
+    network_created: bool = False
+    attempted_containers: list[str] = field(default_factory=list)
+    created_containers: set[str] = field(default_factory=set)
+
+    def record_container_attempt(self, name: str) -> None:
+        if name not in self.attempted_containers:
+            self.attempted_containers.append(name)
+
+    def record_container_created(self, name: str) -> None:
+        self.record_container_attempt(name)
+        self.created_containers.add(name)
+
+
+def _docker_inspect_labels(kind: str, target: str) -> dict[str, str] | None:
+    result = subprocess.run(
+        ["docker", kind, "inspect", target],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    try:
+        items = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+        return {}
+    entry = items[0]
+    if kind == "network":
+        labels = entry.get("Labels")
+    else:
+        config = entry.get("Config")
+        labels = config.get("Labels") if isinstance(config, dict) else None
+    return {str(k): str(v) for k, v in labels.items()} if isinstance(labels, dict) else {}
+
+
+def _docker_object_exists(kind: str, target: str) -> bool:
+    return _docker_inspect_labels(kind, target) is not None
+
+
+def _owns_docker_object(kind: str, target: str, owner_token: str) -> bool:
+    labels = _docker_inspect_labels(kind, target)
+    return labels is not None and labels.get(THROWAWAY_REMOTE_OWNER_LABEL) == owner_token
+
+
+def _start_overlay_containers(resources: _RemoteRevokeResources) -> None:
+    lease = resources.lease
+    assert not _docker_object_exists("network", lease.network), (
+        f"refusing to reuse pre-existing network: {lease.network}"
+    )
     subprocess.run(
-        ["docker", "network", "create", "--internal", network],
+        ["docker", "network", "create", "--internal", "--label", lease.owner_label, lease.network],
         check=True,
         capture_output=True,
         text=True,
     )
+    resources.network_created = True
+    assert not _docker_object_exists("container", lease.server_container), (
+        f"refusing to clobber pre-existing container: {lease.server_container}"
+    )
+    resources.record_container_attempt(lease.server_container)
     subprocess.run(
         [
             "docker",
             "run",
             "-d",
             "--pull=never",
+            "--label",
+            lease.owner_label,
             "--name",
-            server_c,
+            lease.server_container,
             "--network",
-            network,
+            lease.network,
             "--network-alias",
             BOX_DNS,
             "-e",
             "NB_SETUP_PAT_ENABLED=true",
             "-v",
-            f"{server_dir}:/nb",
+            f"{lease.server_dir}:/nb",
             SERVER_IMAGE,
             "--config",
             "/nb/config.yaml",
@@ -601,36 +680,69 @@ def _start_overlay_containers(
         capture_output=True,
         text=True,
     )
-    for container_name in client_containers:
+    resources.record_container_created(lease.server_container)
+    for container_name in (lease.node_container, lease.peer_container):
+        assert not _docker_object_exists("container", container_name), (
+            f"refusing to clobber pre-existing container: {container_name}"
+        )
+        resources.record_container_attempt(container_name)
         subprocess.run(
             [
                 "docker",
                 "run",
                 "-d",
                 "--pull=never",
+                "--label",
+                lease.owner_label,
                 "--name",
                 container_name,
                 "--network",
-                network,
+                lease.network,
                 "--cap-add",
                 "NET_ADMIN",
                 "--device",
                 "/dev/net/tun",
                 "-v",
-                f"{NETBIRD_BIN}:{NETBIRD_BIN}:ro",
+                f"{lease.netbird_binary}:{NETBIRD_CONTAINER_PATH}:ro",
                 "-v",
-                f"{ca_path}:/usr/local/share/ca-certificates/ragon-node-ca.crt:ro",
+                f"{lease.ca_cert}:/usr/local/share/ca-certificates/ragon-node-ca.crt:ro",
                 CLIENT_IMAGE,
                 "sh",
                 "-c",
                 "update-ca-certificates >/dev/null 2>&1 && "
                 "mkdir -p /var/lib/netbird /var/log/netbird /var/run && "
-                f"{NETBIRD_BIN} service run --log-file /var/log/netbird/client.log & "
+                f"{NETBIRD_CONTAINER_PATH} service run --log-file /var/log/netbird/client.log & "
                 "exec sleep 600",
             ],
             check=True,
             capture_output=True,
             text=True,
+        )
+        resources.record_container_created(container_name)
+
+
+def _teardown_revoke_resources(resources: _RemoteRevokeResources) -> None:
+    lease = resources.lease
+    for container_name in reversed(resources.attempted_containers):
+        if _owns_docker_object("container", container_name, resources.owner_token):
+            subprocess.run(
+                ["docker", "rm", "-f", container_name],
+                capture_output=True,
+                check=False,
+            )
+    if resources.network_created and _owns_docker_object(
+        "network", lease.network, resources.owner_token
+    ):
+        subprocess.run(
+            ["docker", "network", "rm", lease.network],
+            capture_output=True,
+            check=False,
+        )
+    if lease.server_container in resources.attempted_containers and lease.server_dir.is_dir():
+        subprocess.run(
+            ["chmod", "-R", "u+rwX", str(lease.server_dir)],
+            capture_output=True,
+            check=False,
         )
 
 
@@ -1042,28 +1154,66 @@ class _FakeRequest:
         self.node = _FakeNode(marked=marked)
 
 
-def test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands(
-    request: pytest.FixtureRequest,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Pure argument tests for `tests/conftest.py:_throwaway_remote` allow/deny rules."""
+REMOTE_OWNER_LABEL_KEY: Final[str] = "com.dreamference.remote-revoke-test.owner"
+
+
+@dataclass(frozen=True)
+class _GuardFixturePaths:
+    server_dir: Path
+    other_server_dir: Path
+    ca_path: Path
+    other_ca_path: Path
+    netbird_bin: Path
+    other_netbird_bin: Path
+
+
+def _make_guard_fixture_paths(tmp_path: Path) -> _GuardFixturePaths:
     server_dir = tmp_path / "server"
+    other_server_dir = tmp_path / "other-server"
     server_dir.mkdir()
+    other_server_dir.mkdir()
     ca_path = tmp_path / "ca.crt"
+    other_ca_path = tmp_path / "other-ca.crt"
     ca_path.write_text("cert", encoding="utf-8")
+    other_ca_path.write_text("other-cert", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    netbird_bin = bin_dir / "netbird"
+    other_netbird_bin = bin_dir / "other-netbird"
+    for binary in (netbird_bin, other_netbird_bin):
+        binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        binary.chmod(0o755)
+    return _GuardFixturePaths(
+        server_dir=server_dir.resolve(),
+        other_server_dir=other_server_dir.resolve(),
+        ca_path=ca_path.resolve(),
+        other_ca_path=other_ca_path.resolve(),
+        netbird_bin=netbird_bin.resolve(),
+        other_netbird_bin=other_netbird_bin.resolve(),
+    )
 
-    net = "ragon-remote-test-42-net"
-    srv = "ragon-remote-test-42-server"
-    node = "ragon-remote-test-42-node"
-    peer = "ragon-remote-test-42-peer"
+
+def _build_remote_guard_commands(
+    run_id: str,
+    owner_label: str,
+    paths: _GuardFixturePaths,
+) -> tuple[tuple[list[str], ...], tuple[list[str], ...]]:
+    net, srv, node, peer = (
+        f"{run_id}-net",
+        f"{run_id}-server",
+        f"{run_id}-node",
+        f"{run_id}-peer",
+    )
+    other_id = "ragon-remote-test-89abcdef"
     ca_dest = "/usr/local/share/ca-certificates/ragon-node-ca.crt"
-
+    nb_mount = f"{paths.netbird_bin}:{NETBIRD_CONTAINER_PATH}:ro"
     server_run = [
         "docker",
         "run",
         "-d",
         "--pull=never",
+        "--label",
+        owner_label,
         "--name",
         srv,
         "--network",
@@ -1073,7 +1223,7 @@ def test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands(
         "-e",
         "NB_SETUP_PAT_ENABLED=true",
         "-v",
-        f"{server_dir}:/nb",
+        f"{paths.server_dir}:/nb",
         SERVER_IMAGE,
         "--config",
         "/nb/config.yaml",
@@ -1083,6 +1233,8 @@ def test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands(
         "run",
         "-d",
         "--pull=never",
+        "--label",
+        owner_label,
         "--name",
         node,
         "--network",
@@ -1092,16 +1244,16 @@ def test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands(
         "--device",
         "/dev/net/tun",
         "-v",
-        f"{NETBIRD_BIN}:{NETBIRD_BIN}:ro",
+        nb_mount,
         "-v",
-        f"{ca_path}:{ca_dest}:ro",
+        f"{paths.ca_path}:{ca_dest}:ro",
         CLIENT_IMAGE,
         "sh",
         "-c",
         "sleep 10",
     ]
-    allowed_commands = (
-        ["docker", "network", "create", "--internal", net],
+    allowed = (
+        ["docker", "network", "create", "--internal", "--label", owner_label, net],
         ["docker", "network", "rm", net],
         server_run,
         client_run,
@@ -1112,107 +1264,313 @@ def test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands(
         ["docker", "stop", peer, node],
         ["docker", "rm", "-f", peer, node, srv],
     )
-
-    marked_req = _FakeRequest(request.config, marked=True)
-    unmarked_req = _FakeRequest(request.config, marked=False)
-
-    # Without opt-in env var, even marked tests are denied.
-    monkeypatch.delenv("RAGON_REMOTE_CONTAINER_TESTS", raising=False)
-    for cmd in allowed_commands:
-        assert not _throwaway_remote(marked_req, cmd)
-
-    # With opt-in env var set, unmarked tests are still denied, and marked fixture commands pass.
-    monkeypatch.setenv("RAGON_REMOTE_CONTAINER_TESTS", "1")
-    for cmd in allowed_commands:
-        assert not _throwaway_remote(unmarked_req, cmd)
-        assert _throwaway_remote(marked_req, cmd), f"expected allowed: {cmd!r}"
-
-    denied_commands = (
-        # Touching production container or pulling images.
+    wrong_label = f"{REMOTE_OWNER_LABEL_KEY}={'f' * 32}"
+    denied = (
         ["docker", "rm", "-f", "dreamference-remote"],
         ["docker", "rm", "-f", peer, "dreamference-remote"],
         ["docker", "rm", "-f", peer, "unrelated-container"],
+        ["docker", "rm", "-f", f"{other_id}-peer"],
+        ["docker", "stop", f"{other_id}-node"],
+        ["docker", "logs", f"{other_id}-server"],
+        ["docker", "exec", f"{other_id}-node", "true"],
+        ["docker", "network", "create", "--internal", "--label", owner_label, f"{other_id}-net"],
+        ["docker", "network", "rm", f"{other_id}-net"],
+        ["docker", "network", "create", "--internal", net],
+        ["docker", "network", "create", "--label", owner_label, net],
+        ["docker", "network", "create", "--internal", "--label", wrong_label, net],
+        ["docker", "network", "rm", net, "bridge"],
         ["docker", "pull", SERVER_IMAGE],
         ["docker", "pull", CLIENT_IMAGE],
-        # Missing or permissive --pull on either image launch.
         [w for w in server_run if w != "--pull=never"],
         ["--pull=missing" if w == "--pull=never" else w for w in server_run],
         [w for w in client_run if w != "--pull=never"],
         ["--pull=always" if w == "--pull=never" else w for w in client_run],
-        # Network creation without --internal, non-fixture network, or multi-network rm with real net.
-        ["docker", "network", "create", net],
-        ["docker", "network", "create", "--internal", "bridge-net"],
-        ["docker", "network", "create", "--internal", net, "ragon-remote-test-42-extra-net"],
-        ["docker", "network", "rm", net, "bridge"],
-        # Prefix smuggled in trailing args while targeting another container.
-        ["docker", "exec", "other-container", "echo", node],
-        ["docker", "exec", "--privileged", node, "true"],
-        ["docker", "logs", "other-container"],
-        ["docker", "stop", node, "other-container"],
-        # Unsafe run options: host network, wrong network prefix, unpinned image, port publish, host paths.
+        [wrong_label if w == owner_label else w for w in server_run],
+        [wrong_label if w == owner_label else w for w in client_run],
+        [f"{other_id}-server" if w == srv else w for w in server_run],
+        [f"{other_id}-node" if w == node else w for w in client_run],
+        [f"{other_id}-net" if w == net else w for w in client_run],
         ["host" if w == net else w for w in client_run],
-        ["ragon-remote-test-99-net" if w == net else w for w in client_run],
         ["alpine:latest" if w == CLIENT_IMAGE else w for w in client_run],
         [CLIENT_IMAGE if w == SERVER_IMAGE else w for w in server_run],
         [*server_run[:3], "--privileged", *server_run[3:]],
         [*server_run[:3], "-p", "3100:3100", *server_run[3:]],
         ["SYS_ADMIN" if w == "NET_ADMIN" else w for w in client_run],
         ["/dev/sda" if w == "/dev/net/tun" else w for w in client_run],
-        [f"{REAL_HOME}:/nb" if w == f"{server_dir}:/nb" else w for w in server_run],
-        ["/:/nb" if w == f"{server_dir}:/nb" else w for w in server_run],
         [
-            f"{NETBIRD_BIN}:{NETBIRD_BIN}" if w == f"{NETBIRD_BIN}:{NETBIRD_BIN}:ro" else w
+            f"{paths.other_server_dir}:/nb" if w == f"{paths.server_dir}:/nb" else w
+            for w in server_run
+        ],
+        [f"{REAL_HOME}:/nb" if w == f"{paths.server_dir}:/nb" else w for w in server_run],
+        ["/:/nb" if w == f"{paths.server_dir}:/nb" else w for w in server_run],
+        [
+            f"{paths.other_ca_path}:{ca_dest}:ro" if w == f"{paths.ca_path}:{ca_dest}:ro" else w
             for w in client_run
         ],
+        [
+            f"{paths.other_netbird_bin}:{NETBIRD_CONTAINER_PATH}:ro" if w == nb_mount else w
+            for w in client_run
+        ],
+        [
+            f"{paths.netbird_bin}:{NETBIRD_CONTAINER_PATH}" if w == nb_mount else w
+            for w in client_run
+        ],
+        ["docker", "exec", "other-container", "echo", node],
+        ["docker", "exec", "--privileged", node, "true"],
+        ["docker", "logs", "other-container"],
+        ["docker", "stop", node, "other-container"],
     )
-    for bad_cmd in denied_commands:
-        assert not _throwaway_remote(marked_req, bad_cmd), f"expected denied: {bad_cmd!r}"
+    return allowed, denied
 
 
-@pytest.mark.remote_container
-def test_real_netbird_overlay_revoke_refuses_joined_peers_connection_to_node_web_port(
+def test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands(
+    request: pytest.FixtureRequest,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Real NetBird server + 2 WireGuard client containers: join by code, reach :3100, revoke, refused."""
-    ready, reason = _container_prereqs_ready()
-    if not ready:
-        if os.environ.get("RAGON_RELEASE_GATE") == "1":
-            pytest.fail(
-                f"RAGON_RELEASE_GATE=1 but NetBird container prerequisites missing: {reason}"
-            )
-        pytest.skip(reason)
+    """`tests/conftest.py:_throwaway_remote` requires an active lease bound to exact resources."""
+    paths = _make_guard_fixture_paths(tmp_path)
+    docker_cfg = (tmp_path / ".docker").resolve()
+    docker_cfg.mkdir()
+    monkeypatch.setenv("DOCKER_CONFIG", str(docker_cfg))
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
+    monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
 
-    # A random suffix per run: teardown removes these names, so no other run may share them.
-    prefix = f"ragon-remote-test-{os.getpid()}x{secrets.token_hex(4)}"
-    network, server_c, node_c, peer_c = (
-        f"{prefix}-net",
-        f"{prefix}-server",
-        f"{prefix}-node",
-        f"{prefix}-peer",
+    run_id = "ragon-remote-test-01234567"
+    owner_token = "a" * 32
+    owner_label = f"{REMOTE_OWNER_LABEL_KEY}={owner_token}"
+    allowed_commands, denied_commands = _build_remote_guard_commands(run_id, owner_label, paths)
+
+    marked_req = _FakeRequest(request.config, marked=True)
+    unmarked_req = _FakeRequest(request.config, marked=False)
+
+    # Without opt-in env var or before registering an active lease, every command is denied.
+    monkeypatch.delenv("RAGON_REMOTE_CONTAINER_TESTS", raising=False)
+    for cmd in allowed_commands:
+        assert not _throwaway_remote(marked_req, cmd)
+
+    monkeypatch.setenv("RAGON_REMOTE_CONTAINER_TESTS", "1")
+    for cmd in allowed_commands:
+        assert not _throwaway_remote(marked_req, cmd), f"expected denied before lease: {cmd!r}"
+
+    lease_cls = getattr(conftest_module, "RemoteRevokeFixtureLease", None)
+    register_fn = getattr(conftest_module, "register_remote_revoke_fixture", None)
+    check_daemon = getattr(conftest_module, "_check_remote_revoke_docker_daemon", None)
+    assert lease_cls is not None and register_fn is not None and check_daemon is not None
+
+    lease = lease_cls.create(
+        run_id=run_id,
+        mounts=(paths.server_dir, paths.ca_path, paths.netbird_bin),
+        owned_roots=(tmp_path.resolve(), Path.home().resolve()),
+        owner_token=owner_token,
     )
+    with register_fn(marked_req, lease):
+        for cmd in allowed_commands:
+            assert not _throwaway_remote(unmarked_req, cmd)
+            assert _throwaway_remote(marked_req, cmd), f"expected allowed under lease: {cmd!r}"
+        for bad_cmd in denied_commands:
+            assert not _throwaway_remote(marked_req, bad_cmd), f"expected denied: {bad_cmd!r}"
+        for bad_env in (
+            {"DOCKER_HOST": "tcp://127.0.0.1:2375", "DOCKER_CONFIG": str(docker_cfg)},
+            {"DOCKER_CONTEXT": "remote", "DOCKER_CONFIG": str(docker_cfg)},
+            {"DOCKER_TLS_VERIFY": "1", "DOCKER_CONFIG": str(docker_cfg)},
+            {"DOCKER_CONFIG": "/tmp"},
+        ):
+            with pytest.raises(AssertionError, match="local docker daemon"):
+                check_daemon(marked_req, "docker", allowed_commands[1], bad_env)
 
-    assert RemoteCertificateAuthority.ensure(BOX_DNS)
-    issued = RemoteCertificateAuthority.issue("control-plane", [BOX_DNS])
-    assert issued is not None
-    server_dir = tmp_path / "server"
-    _write_server_bundle(server_dir, issued[0], issued[1])
+    # After the lease exits, every command is denied again.
+    for cmd in allowed_commands:
+        assert not _throwaway_remote(marked_req, cmd), f"expected denied after lease exit: {cmd!r}"
 
-    proxy: _LoopbackDockerProxy | None = None
-    try:
-        _start_overlay_containers(
-            network,
-            server_c,
-            (node_c, peer_c),
-            server_dir,
-            RemoteCertificateAuthority.ca_certificate(),
+
+class _FakeRevokeDocker:
+    def __init__(
+        self,
+        *,
+        fail_stage: str,
+        partial_create_on_fail: bool = False,
+        preexisting_collision: bool = False,
+    ) -> None:
+        self.fail_stage = fail_stage
+        self.partial_create_on_fail = partial_create_on_fail
+        self.preexisting_collision = preexisting_collision
+        self.networks: dict[str, dict[str, str]] = {}
+        self.containers: dict[str, dict[str, str]] = {}
+        self.removed_containers: list[str] = []
+        self.removed_networks: list[str] = []
+        self._real_run = subprocess.run
+
+    @staticmethod
+    def _labels(words: list[str]) -> dict[str, str]:
+        labels: dict[str, str] = {}
+        for idx, word in enumerate(words[:-1]):
+            if word == "--label" and "=" in words[idx + 1]:
+                k, _, v = words[idx + 1].partition("=")
+                labels[k] = v
+        return labels
+
+    def _maybe_seed_collision(self, kind: str, target: str) -> None:
+        if not self.preexisting_collision:
+            return
+        table = self.networks if kind == "network" else self.containers
+        role = "network" if kind == "network" else target.rsplit("-", 1)[-1]
+        if role == self.fail_stage and target not in table:
+            table[target] = {REMOTE_OWNER_LABEL_KEY: "0" * 32}
+
+    def _inspect(self, kind: str, target: str) -> subprocess.CompletedProcess[str]:
+        self._maybe_seed_collision(kind, target)
+        table = self.networks if kind == "network" else self.containers
+        if target not in table:
+            return subprocess.CompletedProcess(
+                ["docker", kind, "inspect", target], 1, "", "No such object"
+            )
+        labels = table[target]
+        item = {"Labels": labels} if kind == "network" else {"Config": {"Labels": labels}}
+        return subprocess.CompletedProcess(
+            ["docker", kind, "inspect", target], 0, json.dumps([item]), ""
         )
-        proxy = _LoopbackDockerProxy(node_c)
+
+    def _network_op(self, words: list[str], check: bool) -> subprocess.CompletedProcess[str]:
+        action, target = words[2], words[-1]
+        if action == "create":
+            if self.fail_stage == "network":
+                if check:
+                    raise subprocess.CalledProcessError(1, words, stderr="network create failed")
+                return subprocess.CompletedProcess(words, 1, "", "network create failed")
+            self.networks[target] = self._labels(words)
+            return subprocess.CompletedProcess(words, 0, target, "")
+        if action == "rm":
+            self.removed_networks.append(target)
+            self.networks.pop(target, None)
+            return subprocess.CompletedProcess(words, 0, target, "")
+        raise AssertionError(f"unexpected docker network command: {words!r}")
+
+    def _run_op(self, words: list[str], check: bool) -> subprocess.CompletedProcess[str]:
+        name = words[words.index("--name") + 1]
+        role = name.rsplit("-", 1)[-1]
+        if self.fail_stage == role:
+            if self.partial_create_on_fail:
+                self.containers[name] = self._labels(words)
+            if check:
+                raise subprocess.CalledProcessError(125, words, stderr=f"{role} run failed")
+            return subprocess.CompletedProcess(words, 125, "", f"{role} run failed")
+        self.containers[name] = self._labels(words)
+        return subprocess.CompletedProcess(words, 0, name, "")
+
+    def run(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        words = [str(w) for w in argv]
+        check = bool(kwargs.get("check", False))
+        if Path(words[0]).name != "docker":
+            return self._real_run(argv, **kwargs)
+        if len(words) >= 4 and words[2] == "inspect" and words[1] in ("network", "container"):
+            return self._inspect(words[1], words[3])
+        if words[1] == "network":
+            return self._network_op(words, check)
+        if words[1] == "run":
+            return self._run_op(words, check)
+        if words[1] == "rm":
+            for target in [w for w in words[2:] if not w.startswith("-")]:
+                self.removed_containers.append(target)
+                self.containers.pop(target, None)
+            return subprocess.CompletedProcess(words, 0, "", "")
+        raise AssertionError(f"unexpected docker command: {words!r}")
+
+
+def _invoke_revoke_overlay_with_fake_docker(
+    request: pytest.FixtureRequest,
+    case_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake: _FakeRevokeDocker,
+) -> None:
+    case_dir.mkdir(parents=True, exist_ok=True)
+    standin_nb = case_dir / "standin-netbird"
+    standin_nb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    standin_nb.chmod(0o755)
+    fake_req = _FakeRequest(request.config, marked=True)
+    with monkeypatch.context() as mp:
+        mp.setenv("RAGON_REMOTE_CONTAINER_TESTS", "1")
+        mp.delenv(NETBIRD_BIN_ENV, raising=False)
+        mp.setattr(sys.modules[__name__], "NETBIRD_BIN", str(standin_nb.resolve()))
+        mp.setattr(sys.modules[__name__], "_container_prereqs_ready", lambda: (True, ""))
+        mp.setattr(subprocess, "run", fake.run)
+        params = inspect.signature(
+            test_real_netbird_overlay_revoke_refuses_joined_peers_connection_to_node_web_port
+        ).parameters
+        call_args: tuple[Any, ...] = (
+            (fake_req, case_dir, mp) if "request" in params else (case_dir, mp)
+        )
+        with pytest.raises((AssertionError, subprocess.CalledProcessError)):
+            test_real_netbird_overlay_revoke_refuses_joined_peers_connection_to_node_web_port(
+                *call_args
+            )
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_revoke_overlay_teardown_removes_only_recorded_resources(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial setup failures remove only resources created and owned by this invocation."""
+    net_fail = _FakeRevokeDocker(fail_stage="network")
+    _invoke_revoke_overlay_with_fake_docker(request, tmp_path / "c1", monkeypatch, net_fail)
+    assert net_fail.removed_containers == []
+    assert net_fail.removed_networks == []
+
+    srv_fail = _FakeRevokeDocker(fail_stage="server")
+    _invoke_revoke_overlay_with_fake_docker(request, tmp_path / "c2", monkeypatch, srv_fail)
+    assert srv_fail.removed_containers == []
+    assert len(srv_fail.removed_networks) == 1
+
+    srv_collide = _FakeRevokeDocker(fail_stage="server", preexisting_collision=True)
+    _invoke_revoke_overlay_with_fake_docker(request, tmp_path / "c2b", monkeypatch, srv_collide)
+    assert srv_collide.removed_containers == []
+    assert len(srv_collide.containers) == 1
+    assert len(srv_collide.removed_networks) == 1
+
+    peer_fail = _FakeRevokeDocker(fail_stage="peer", partial_create_on_fail=False)
+    _invoke_revoke_overlay_with_fake_docker(request, tmp_path / "c3", monkeypatch, peer_fail)
+    assert [c.rsplit("-", 1)[-1] for c in peer_fail.removed_containers] == ["node", "server"]
+    assert len(peer_fail.removed_networks) == 1
+
+    peer_partial = _FakeRevokeDocker(fail_stage="peer", partial_create_on_fail=True)
+    _invoke_revoke_overlay_with_fake_docker(request, tmp_path / "c4", monkeypatch, peer_partial)
+    assert [c.rsplit("-", 1)[-1] for c in peer_partial.removed_containers] == [
+        "peer",
+        "node",
+        "server",
+    ]
+    assert len(peer_partial.removed_networks) == 1
+
+
+def _configure_local_revoke_docker_env(owned_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    docker_host = os.environ.get("DOCKER_HOST", "").strip()
+    if docker_host and (
+        not docker_host.startswith("unix:///")
+        or Path(docker_host.removeprefix("unix://")).resolve() not in _local_unix_docker_sockets()
+    ):
+        pytest.fail(f"DOCKER_HOST must target the local unix dockerd socket, got {docker_host!r}")
+    docker_cfg = owned_root / ".docker"
+    docker_cfg.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("DOCKER_CONFIG", str(docker_cfg))
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
+    monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
+
+
+def _exercise_live_netbird_revoke(
+    lease: RemoteRevokeFixtureLease,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node_c, peer_c = lease.node_container, lease.peer_container
+    proxy = _LoopbackDockerProxy(node_c)
+    try:
         monkeypatch.setattr(control_plane_module, "CONTROL_PLANE_PORT", proxy.port)
         assert RemoteControlPlane.wait_ready(BOX_DNS, seconds=30) is True
         token = RemoteControlPlane.bootstrap(BOX_DNS, NODE_PEER_NAME)
         assert token
-
         record = {
             "dns_name": BOX_DNS,
             "overlay_name": f"{NODE_PEER_NAME}.{OVERLAY_DOMAIN}",
@@ -1240,21 +1598,50 @@ def test_real_netbird_overlay_revoke_refuses_joined_peers_connection_to_node_web
         # and fails the post-revoke cutoff assertion.
         RemoteSettings.write_private("revoked-peers.json", json.dumps(["laptop"]))
         with pytest.raises(Failed):
-            _assert_overlay_peer_cut_off(
-                peer_c,
-                node_c,
-                node_overlay_ip,
-                timeout_s=0.5,
-                poll_s=0.1,
-            )
+            _assert_overlay_peer_cut_off(peer_c, node_c, node_overlay_ip, timeout_s=0.5, poll_s=0.1)
 
         assert _cli_exit(["remote", "revoke", "laptop"]) == 0
         cutoff = _assert_overlay_peer_cut_off(peer_c, node_c, node_overlay_ip)
         assert cutoff.is_connect_failure()
     finally:
-        if proxy is not None:
-            proxy.close()
-        for container_name in (peer_c, node_c, server_c):
-            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)
-        subprocess.run(["docker", "network", "rm", network], capture_output=True, check=False)
-        subprocess.run(["chmod", "-R", "u+rwX", str(server_dir)], capture_output=True, check=False)
+        proxy.close()
+
+
+@pytest.mark.remote_container
+def test_real_netbird_overlay_revoke_refuses_joined_peers_connection_to_node_web_port(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real NetBird server + 2 WireGuard client containers: join by code, reach :3100, revoke, refused."""
+    ready, reason = _container_prereqs_ready()
+    if not ready:
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail(
+                f"RAGON_RELEASE_GATE=1 but NetBird container prerequisites missing: {reason}"
+            )
+        pytest.skip(reason)
+
+    owned_root = tmp_path.resolve()
+    _configure_local_revoke_docker_env(owned_root, monkeypatch)
+    assert RemoteCertificateAuthority.ensure(BOX_DNS)
+    issued = RemoteCertificateAuthority.issue("control-plane", [BOX_DNS])
+    assert issued is not None
+    server_dir = (owned_root / "server").resolve()
+    _write_server_bundle(server_dir, issued[0], issued[1])
+
+    run_id = f"ragon-remote-test-{secrets.token_hex(8)}"
+    owner_token = secrets.token_hex(16)
+    lease = RemoteRevokeFixtureLease.create(
+        run_id=run_id,
+        mounts=(server_dir, RemoteCertificateAuthority.ca_certificate(), _netbird_host_binary()),
+        owned_roots=(owned_root, Path.home().resolve()),
+        owner_token=owner_token,
+    )
+    resources = _RemoteRevokeResources(lease=lease, owner_token=owner_token)
+    with register_remote_revoke_fixture(request, lease):
+        try:
+            _start_overlay_containers(resources)
+            _exercise_live_netbird_revoke(lease, monkeypatch)
+        finally:
+            _teardown_revoke_resources(resources)

@@ -453,6 +453,7 @@ def _refuse_real_docker(monkeypatch, request):
             args, kwargs = _windows_call(program, args, kwargs)
             _check_overlay_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
+            _check_remote_revoke_docker_daemon(request, program, argv, kwargs.get("env"))
             if (
                 Path(str(program)).name == "docker"
                 and _changes_something(argv)
@@ -1724,22 +1725,21 @@ from dreamference.remote.remote_settings import (  # noqa: E402
 )
 
 # The throwaway NetBird overlay of tests/test_remote_revoke_wire.py (REMOTE_ACCESS §9.3): a test
-# marked `remote_container`, run only when RAGON_REMOTE_CONTAINER_TESTS=1, may start, exec into,
-# inspect and remove containers (and create/remove internal networks) of its own prefix, never
-# pulling and never touching the node's control plane (`dreamference-remote`).
+# marked `remote_container`, run only when RAGON_REMOTE_CONTAINER_TESTS=1, must register an active
+# RemoteRevokeFixtureLease binding exact container names, network, mount sources and local dockerd.
 REMOTE_CONTAINER_MARK: str = "remote_container"
 REMOTE_CONTAINER_ENV: str = "RAGON_REMOTE_CONTAINER_TESTS"
 THROWAWAY_REMOTE_PREFIX: str = "ragon-remote-test-"
+THROWAWAY_REMOTE_OWNER_LABEL: str = "com.dreamference.remote-revoke-test.owner"
+MIN_REMOTE_RUN_HEX_LEN: int = 8
+MIN_REMOTE_OWNER_HEX_LEN: int = 16
 REMOTE_CLIENT_IMAGE: str = "python:3.12-slim"
-REMOTE_NETBIRD_MOUNT: str = "/usr/local/bin/netbird:/usr/local/bin/netbird:ro"
+REMOTE_NETBIRD_CONTAINER_PATH: str = "/usr/local/bin/netbird"
 REMOTE_CA_MOUNT_DEST: str = "/usr/local/share/ca-certificates/ragon-node-ca.crt"
-_REMOTE_NETWORK_RE: re.Pattern[str] = re.compile(r"ragon-remote-test-[a-z0-9]+-net")
-_REMOTE_CONTAINER_RE: re.Pattern[str] = re.compile(
-    r"ragon-remote-test-[a-z0-9]+-(server|node|peer)"
-)
 _REMOTE_RUN_VALUE_FLAGS: frozenset[str] = frozenset(
     {
         "--pull",
+        "--label",
         "--name",
         "--network",
         "--network-alias",
@@ -1753,45 +1753,191 @@ _REMOTE_RUN_VALUE_FLAGS: frozenset[str] = frozenset(
 )
 
 
-def _is_remote_fixture_network(name: str) -> bool:
-    return _REMOTE_NETWORK_RE.fullmatch(name) is not None
+@dataclass(frozen=True)
+class RemoteRevokeFixtureLease:
+    run_id: str
+    network: str
+    server_container: str
+    node_container: str
+    peer_container: str
+    server_dir: Path
+    ca_cert: Path
+    netbird_binary: Path
+    owned_roots: tuple[Path, ...]
+    owner_label: str
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        run_id: str,
+        mounts: tuple[Path, Path, Path],
+        owned_roots: tuple[Path, ...],
+        owner_token: str,
+    ) -> "RemoteRevokeFixtureLease":
+        server_dir, ca_cert, netbird_binary = mounts
+        return cls(
+            run_id=run_id,
+            network=f"{run_id}-net",
+            server_container=f"{run_id}-server",
+            node_container=f"{run_id}-node",
+            peer_container=f"{run_id}-peer",
+            server_dir=Path(server_dir).resolve(),
+            ca_cert=Path(ca_cert).resolve(),
+            netbird_binary=Path(netbird_binary).resolve(),
+            owned_roots=tuple(Path(root).resolve() for root in owned_roots),
+            owner_label=f"{THROWAWAY_REMOTE_OWNER_LABEL}={owner_token}",
+        )
+
+    @property
+    def owned_containers(self) -> frozenset[str]:
+        return frozenset({self.server_container, self.node_container, self.peer_container})
+
+    @property
+    def client_containers(self) -> frozenset[str]:
+        return frozenset({self.node_container, self.peer_container})
 
 
-def _is_remote_fixture_container(name: str) -> bool:
-    return _REMOTE_CONTAINER_RE.fullmatch(name) is not None
+_ACTIVE_REMOTE_REVOKE_LEASES: WeakKeyDictionary[object, RemoteRevokeFixtureLease] = (
+    WeakKeyDictionary()
+)
 
 
-def _remote_temp_roots(request) -> tuple[Path, ...]:
-    roots: list[Path] = []
-    config = getattr(request, "config", None)
-    factory = getattr(config, "_tmp_path_factory", None)
-    getbasetemp = getattr(factory, "getbasetemp", None)
-    if callable(getbasetemp):
-        roots.append(Path(getbasetemp()).resolve())
-    env_home = os.environ.get("HOME", "")
-    if env_home:
-        home = Path(env_home).resolve()
-        real_home = Path(REAL_HOME).resolve()
-        system_tmp = Path(tempfile.gettempdir()).resolve()
-        if home != real_home and home.is_relative_to(system_tmp):
-            roots.append(home)
-    return tuple(roots)
-
-
-def _remote_mount_allowed(request, spec: str, *, server: bool) -> bool:
-    if not server and spec == REMOTE_NETBIRD_MOUNT:
-        return True
-    parts = spec.split(":")
-    expected = ["/nb"] if server else [REMOTE_CA_MOUNT_DEST, "ro"]
-    if len(parts) != 1 + len(expected) or not parts[0] or parts[1:] != expected:
-        return False
-    source = Path(parts[0]).resolve()
-    real_home = Path(REAL_HOME).resolve()
-    if source == real_home or real_home.is_relative_to(source):
-        return False
-    return any(
-        source == root or source.is_relative_to(root) for root in _remote_temp_roots(request)
+def _remote_revoke_enabled(request) -> bool:
+    return (
+        os.environ.get(REMOTE_CONTAINER_ENV) == "1"
+        and request.node.get_closest_marker(REMOTE_CONTAINER_MARK) is not None
     )
+
+
+def _active_remote_revoke_lease(request) -> RemoteRevokeFixtureLease | None:
+    return _ACTIVE_REMOTE_REVOKE_LEASES.get(request.node)
+
+
+def _remote_valid_run_id(value: str) -> bool:
+    return value.startswith(THROWAWAY_REMOTE_PREFIX) and _overlay_valid_hex(
+        value.removeprefix(THROWAWAY_REMOTE_PREFIX), MIN_REMOTE_RUN_HEX_LEN
+    )
+
+
+def _remote_valid_owner_label(label: str) -> bool:
+    key, sep, token = label.partition("=")
+    return (
+        key == THROWAWAY_REMOTE_OWNER_LABEL
+        and bool(sep)
+        and _overlay_valid_hex(token, MIN_REMOTE_OWNER_HEX_LEN)
+    )
+
+
+def _validate_remote_revoke_names(lease: RemoteRevokeFixtureLease) -> None:
+    expected = (
+        f"{lease.run_id}-net",
+        f"{lease.run_id}-server",
+        f"{lease.run_id}-node",
+        f"{lease.run_id}-peer",
+    )
+    actual = (
+        lease.network,
+        lease.server_container,
+        lease.node_container,
+        lease.peer_container,
+    )
+    if not _remote_valid_run_id(lease.run_id) or actual != expected:
+        raise AssertionError(f"invalid remote revoke resource names: {lease.run_id!r} {actual!r}")
+    if not _remote_valid_owner_label(lease.owner_label):
+        raise AssertionError(f"invalid remote revoke owner_label: {lease.owner_label!r}")
+
+
+def _validate_remote_revoke_mounts(request, lease: RemoteRevokeFixtureLease) -> None:
+    if not lease.owned_roots:
+        raise AssertionError("remote revoke lease requires at least one owned_root")
+    for root in lease.owned_roots:
+        _validate_overlay_owned_root(request, root)
+    if (
+        lease.server_dir != lease.server_dir.resolve()
+        or not lease.server_dir.is_dir()
+        or not _path_under_roots(str(lease.server_dir), lease.owned_roots)
+    ):
+        raise AssertionError(f"invalid remote revoke server_dir: {lease.server_dir}")
+    if (
+        lease.ca_cert != lease.ca_cert.resolve()
+        or not lease.ca_cert.is_file()
+        or not _path_under_roots(str(lease.ca_cert), lease.owned_roots)
+    ):
+        raise AssertionError(f"invalid remote revoke ca_cert: {lease.ca_cert}")
+    binary = lease.netbird_binary
+    if (
+        not binary.is_absolute()
+        or binary != binary.resolve()
+        or not binary.is_file()
+        or not os.access(binary, os.X_OK)
+        or bool(_installed_binary(str(binary)))
+    ):
+        raise AssertionError(f"invalid remote revoke netbird_binary: {binary}")
+
+
+@contextlib.contextmanager
+def register_remote_revoke_fixture(
+    request, lease: RemoteRevokeFixtureLease
+) -> Iterator[RemoteRevokeFixtureLease]:
+    if not _remote_revoke_enabled(request):
+        raise AssertionError(
+            f"remote revoke fixture requires @{REMOTE_CONTAINER_MARK} and {REMOTE_CONTAINER_ENV}=1"
+        )
+    if request.node in _ACTIVE_REMOTE_REVOKE_LEASES:
+        raise AssertionError("a remote revoke fixture lease is already active for this test")
+    _validate_remote_revoke_names(lease)
+    _validate_remote_revoke_mounts(request, lease)
+    _ACTIVE_REMOTE_REVOKE_LEASES[request.node] = lease
+    try:
+        yield lease
+    finally:
+        _ACTIVE_REMOTE_REVOKE_LEASES.pop(request.node, None)
+
+
+def _remote_local_docker_env(
+    lease: RemoteRevokeFixtureLease, env: Mapping[str, str] | None = None
+) -> bool:
+    effective = os.environ if env is None else env
+    if not isinstance(effective, Mapping):
+        return False
+    host = str(effective.get("DOCKER_HOST", "")).strip()
+    if host and (
+        not host.startswith("unix:///")
+        or Path(host.removeprefix("unix://")).resolve() not in _local_unix_docker_sockets()
+    ):
+        return False
+    context = str(effective.get("DOCKER_CONTEXT", "")).strip()
+    if (
+        context not in ("", "default")
+        or str(effective.get("DOCKER_TLS_VERIFY", "")).strip()
+        or str(effective.get("DOCKER_CERT_PATH", "")).strip()
+    ):
+        return False
+    docker_cfg = str(effective.get("DOCKER_CONFIG", "")).strip()
+    if docker_cfg:
+        return _path_under_roots(docker_cfg, lease.owned_roots)
+    return _path_under_roots(str(effective.get("HOME", "")).strip(), lease.owned_roots)
+
+
+def _remote_local_docker_invocation(
+    lease: RemoteRevokeFixtureLease, argv, env: Mapping[str, str] | None = None
+) -> bool:
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2 or str(argv[1]).startswith("-"):
+        return False
+    return _remote_local_docker_env(lease, env)
+
+
+def _check_remote_revoke_docker_daemon(
+    request, program, argv, env: Mapping[str, str] | None = None
+) -> None:
+    if Path(str(program)).name != "docker":
+        return
+    lease = _active_remote_revoke_lease(request)
+    if lease is not None and not _remote_local_docker_invocation(lease, argv, env):
+        raise AssertionError(
+            f"remote revoke fixture tried to leave the local docker daemon: {argv!r}"
+        )
 
 
 def _parse_docker_flags(
@@ -1828,7 +1974,7 @@ def _parse_docker_flags(
 
 
 def _remote_run_role_allowed(
-    request,
+    lease: RemoteRevokeFixtureLease,
     *,
     server: bool,
     image: str,
@@ -1841,22 +1987,26 @@ def _remote_run_role_allowed(
     if server:
         return (
             image == REMOTE_SERVER_IMAGE
+            and aliases in ([], ["box.test"])
             and not caps
             and not devices
-            and len(volumes) == 1
-            and _remote_mount_allowed(request, volumes[0], server=True)
+            and volumes == [f"{lease.server_dir}:/nb"]
         )
+    expected_volumes = {
+        f"{lease.netbird_binary}:{REMOTE_NETBIRD_CONTAINER_PATH}:ro",
+        f"{lease.ca_cert}:{REMOTE_CA_MOUNT_DEST}:ro",
+    }
     return (
         image == REMOTE_CLIENT_IMAGE
         and not aliases
-        and all(cap == "NET_ADMIN" for cap in caps)
-        and all(dev == "/dev/net/tun" for dev in devices)
-        and bool(volumes)
-        and all(_remote_mount_allowed(request, vol, server=False) for vol in volumes)
+        and caps == ["NET_ADMIN"]
+        and devices == ["/dev/net/tun"]
+        and len(volumes) == len(expected_volumes)
+        and set(volumes) == expected_volumes
     )
 
 
-def _remote_run_allowed(request, args: list[str]) -> bool:
+def _remote_run_allowed(lease: RemoteRevokeFixtureLease, args: list[str]) -> bool:
     parsed_pair = _parse_docker_flags(
         args,
         frozenset({"-d", "--detach"}),
@@ -1869,83 +2019,70 @@ def _remote_run_allowed(request, args: list[str]) -> bool:
     detached = bool(opts.get("-d") or opts.get("--detach"))
     names = opts.get("--name", [])
     networks = opts.get("--network", [])
+    labels = opts.get("--label", [])
     if (
         not detached
         or opts.get("--pull") != ["never"]
+        or labels != [lease.owner_label]
         or len(names) != 1
-        or len(networks) != 1
+        or networks != [lease.network]
         or not positionals
-        or not _is_remote_fixture_container(names[0])
-        or not _is_remote_fixture_network(networks[0])
+        or names[0] not in lease.owned_containers
     ):
         return False
-    if names[0].rsplit("-", 1)[0] != networks[0].removesuffix("-net"):
-        return False
     return _remote_run_role_allowed(
-        request,
-        server=names[0].endswith("-server"),
+        lease,
+        server=names[0] == lease.server_container,
         image=positionals[0],
         opts=opts,
     )
 
 
-def _remote_network_allowed(args: list[str]) -> bool:
+def _remote_network_allowed(lease: RemoteRevokeFixtureLease, args: list[str]) -> bool:
     if not args:
         return False
     action, rest = args[0], args[1:]
     if action == "create":
-        parsed = _parse_docker_flags(rest, frozenset({"--internal"}), frozenset())
+        parsed = _parse_docker_flags(rest, frozenset({"--internal"}), frozenset({"--label"}))
         return (
             parsed is not None
             and "--internal" in parsed[0]
-            and len(parsed[1]) == 1
-            and _is_remote_fixture_network(parsed[1][0])
+            and parsed[0].get("--label") == [lease.owner_label]
+            and parsed[1] == [lease.network]
         )
     if action == "rm":
         parsed = _parse_docker_flags(rest, frozenset({"-f", "--force"}), frozenset())
-        return (
-            parsed is not None
-            and bool(parsed[1])
-            and all(_is_remote_fixture_network(target) for target in parsed[1])
-        )
+        return parsed is not None and parsed[1] == [lease.network]
     return False
 
 
-def _remote_container_op_allowed(subcmd: str, args: list[str]) -> bool:
+def _remote_container_op_allowed(
+    lease: RemoteRevokeFixtureLease, subcmd: str, args: list[str]
+) -> bool:
     if subcmd == "exec":
         parsed = _parse_docker_flags(
             args, frozenset({"-i", "-d"}), frozenset(), stop_at_positional=True
         )
-        return (
-            parsed is not None
-            and len(parsed[1]) >= 2
-            and _is_remote_fixture_container(parsed[1][0])
-        )
+        return parsed is not None and len(parsed[1]) >= 2 and parsed[1][0] in lease.owned_containers
     if subcmd in ("rm", "stop"):
-        flags = frozenset({"-f", "--force"}) if subcmd == "rm" else frozenset()
+        flags = frozenset({"-f", "--force", "-v", "--volumes"}) if subcmd == "rm" else frozenset()
         parsed = _parse_docker_flags(args, flags, frozenset())
         return (
             parsed is not None
             and bool(parsed[1])
-            and all(_is_remote_fixture_container(target) for target in parsed[1])
+            and all(target in lease.owned_containers for target in parsed[1])
         )
     if subcmd == "logs":
         parsed = _parse_docker_flags(args, frozenset(), frozenset({"--tail"}))
-        return (
-            parsed is not None
-            and len(parsed[1]) == 1
-            and _is_remote_fixture_container(parsed[1][0])
-        )
+        return parsed is not None and parsed[1] == [lease.server_container]
     return False
 
 
-def _throwaway_remote(request, argv) -> bool:
-    if (
-        not request.node.get_closest_marker(REMOTE_CONTAINER_MARK)
-        or os.environ.get(REMOTE_CONTAINER_ENV) != "1"
-        or not isinstance(argv, (list, tuple))
-        or len(argv) < 2
-    ):
+def _throwaway_remote(request, argv, env: Mapping[str, str] | None = None) -> bool:
+    if not _remote_revoke_enabled(request) or not isinstance(argv, (list, tuple)):
+        return False
+    lease = _active_remote_revoke_lease(request)
+    if lease is None or not _remote_local_docker_invocation(lease, argv, env):
         return False
     words = [str(w) for w in argv]
     if Path(words[0]).name != "docker" or any(
@@ -1954,10 +2091,10 @@ def _throwaway_remote(request, argv) -> bool:
         return False
     subcmd, rest = words[1], words[2:]
     if subcmd == "run":
-        return _remote_run_allowed(request, rest)
+        return _remote_run_allowed(lease, rest)
     if subcmd == "network":
-        return _remote_network_allowed(rest)
-    return _remote_container_op_allowed(subcmd, rest)
+        return _remote_network_allowed(lease, rest)
+    return _remote_container_op_allowed(lease, subcmd, rest)
 
 
 # The throwaway overlay of tests/test_remote_overlay_live.py: a test marked `overlay_containers`, run
@@ -3256,7 +3393,10 @@ LINUX_ONLY_TESTS = {
     ),
     "test_remote_revoke_wire.py": (
         "the relay fixture runs on a local Docker daemon",
-        ("test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands",),
+        (
+            "test_revoke_overlay_teardown_removes_only_recorded_resources",
+            "test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands",
+        ),
         "darwin",
     ),
     "test_admin_backups.py": (
