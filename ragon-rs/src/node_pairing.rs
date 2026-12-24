@@ -1306,7 +1306,7 @@ mod tests {
                 scope.spawn(move || {
                     *pin.lock().unwrap() = "node-b".into();
                     authorize(path, &key("b"), &command).unwrap();
-                    saved.send(()).unwrap();
+                    let _ = saved.send(()); // nobody waits any more once the time was up
                 });
                 // It goes on when the renewal keeps the pairing waiting.
                 let _ = waited.recv_timeout(std::time::Duration::from_secs(1));
