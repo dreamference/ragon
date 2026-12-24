@@ -81,7 +81,8 @@ fn send(peer: &str, key: &str) -> Result<()> {
             continue;
         };
         let id = record["node"].as_str().unwrap_or_default();
-        if node_pairing::is_node_id(id)
+        if crate::node_records::is_paired(&record)
+            && node_pairing::is_node_id(id)
             && (peer == id
                 || record["name"]
                     .as_str()

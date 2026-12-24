@@ -976,6 +976,9 @@ fn verify_node_record(nodes_dir: &Path, node_id: &str) -> Result<Option<String>,
         if !has_node_id(&record) || !has_user(&record) {
             return Err(api_error(503, "paired node record does not match node_id"));
         }
+        if policy::unconfirmed_node(&record) {
+            return Ok(None);
+        }
         return Ok(Some(hex_sha256(&raw)));
     }
 
@@ -1000,7 +1003,7 @@ fn verify_node_record(nodes_dir: &Path, node_id: &str) -> Result<Option<String>,
         let Ok(record) = serde_json::from_slice::<Value>(&raw) else {
             continue;
         };
-        if has_node_id(&record) {
+        if has_node_id(&record) && !policy::unconfirmed_node(&record) {
             if !has_user(&record) || matched.is_some() {
                 return Err(api_error(503, "paired node records are invalid or ambiguous"));
             }
@@ -2026,5 +2029,27 @@ mod owner_wire_tests {
         assert!(!valid_owner_segment(&"a".repeat(257)));
         assert_eq!(pairing_file_name("node1").unwrap(), "node1.json");
         assert!(pairing_file_name("a/b").is_err());
+    }
+}
+
+#[cfg(test)]
+mod node_record_tests {
+    use super::*;
+
+    /// Tracker #1813: a machine that only may have the key stands for no paired owner.
+    #[test]
+    fn a_pairing_that_is_not_confirmed_authorizes_no_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "22222222-2222-4222-8222-222222222222";
+        for file in [format!("{id}.json"), "attic.json".into()] {
+            let path = dir.path().join(file);
+            let mut record = serde_json::json!({ "node": id, "user": "sample" });
+            std::fs::write(&path, record.to_string()).unwrap();
+            assert!(verify_node_record(dir.path(), id).unwrap().is_some());
+            record["unconfirmed"] = true.into();
+            std::fs::write(&path, record.to_string()).unwrap();
+            assert!(verify_node_record(dir.path(), id).unwrap().is_none());
+            std::fs::remove_file(path).unwrap();
+        }
     }
 }

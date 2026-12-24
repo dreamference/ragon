@@ -5,7 +5,7 @@
 
 use crate::node::Request;
 
-const FILES: [(&str, &str); 7] = [
+const FILES: [(&str, &str); 8] = [
     ("remote-node/src/pairing_request.rs", include_str!("../remote-node/src/pairing_request.rs")),
     ("remote-node/src/node_account.rs", include_str!("../remote-node/src/node_account.rs")),
     ("remote-node/src/cluster_certificate.rs", include_str!("../remote-node/src/cluster_certificate.rs")),
@@ -13,6 +13,7 @@ const FILES: [(&str, &str); 7] = [
     ("remote-node/src/primary_only.rs", include_str!("../remote-node/src/primary_only.rs")),
     ("src/node_request.rs", include_str!("node_request.rs")),
     ("src/node_pairing.rs", include_str!("node_pairing.rs")),
+    ("src/node_pair_ends.rs", include_str!("node_pair_ends.rs")),
 ];
 
 /// Texts with a program's name that name no command of this kind for a person to type.
