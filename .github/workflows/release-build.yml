@@ -762,6 +762,16 @@ jobs:
           python -m pytest -q -rs tests/test_ragon_privacy.py
       - name: Build ragon
         run: ragon-admin codex build --force
+      # The ordinary suite has no built ragon or task image. Make missing prerequisites fail here.
+      - name: Run a real cloud task with the built ragon
+        env:
+          RAGON_REQUIRE_CLOUD_TASK: "1"
+        run: |
+          python -m pip install pytest
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          ragon-admin cloud image
+          python -m pytest -q -rs tests/test_cloud_task_real.py
       - name: Check app-server daemon lifecycle
         run: |
           python -m pip install pytest
