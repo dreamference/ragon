@@ -531,8 +531,59 @@ pub fn is_node_at(path: &Path) -> bool {
 
 /// The id of the primary this machine follows, when it is a node of a cluster. Every client on it
 /// then uses that primary and not this machine's own services (specs/DREAMFERENCE_FRONTDOOR.md §1).
+/// The home of the account that asks comes first, then what the node's service says ([`FOLLOWS_FILE`]).
 pub fn own_primary() -> Option<String> {
-    own_primary_at(&home_dir()?)
+    let said = follows_file(std::env::consts::OS, std::env::var_os("ProgramData"));
+    own_primary_beside(&home_dir()?, said.as_deref())
+}
+
+fn own_primary_beside(home: &Path, said: Option<&Path>) -> Option<String> {
+    own_primary_at(home).or_else(|| {
+        let said = said?;
+        match node_role(home) {
+            NodeRole::Primary => None,
+            _ => said_primary(said),
+        }
+    })
+}
+
+/// The file in which the service of an installed Mac or Windows node tells every account of the
+/// machine whom the node follows (`publish` in `ragon-rs/remote-node/src/primary_only.rs`): only the
+/// service's account may read the pin. `{"primary": "<node id>"}`, null while the node is not paired.
+pub const FOLLOWS_FILE: &str = "follows.json";
+
+/// [`FOLLOWS_FILE`] where every account reaches it: beside the node's id on a Mac, whichever state
+/// folder the service has, and in the usual state folder on Windows. `None` on other systems.
+fn follows_file(os: &str, program_data: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let folder = match os {
+        "macos" => PathBuf::from("/Library/Application Support/Ragon/.config/dreamference"),
+        "windows" => windows_state_dir(program_data)?.join("node"),
+        _ => return None,
+    };
+    Some(folder.join(FOLLOWS_FILE))
+}
+
+/// The primary in [`FOLLOWS_FILE`]; empty when the node follows one but the file does not say which:
+/// the service empties a file that it cannot replace. `None` when it follows nobody, when no service
+/// wrote the file, and in a sandbox that hides it, which says nothing about the node.
+fn said_primary(file: &Path) -> Option<String> {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if matches!(error.kind(), NotFound | PermissionDenied) => return None,
+        Err(_) => return Some(String::new()),
+    };
+    if text.split_whitespace().collect::<String>() == r#"{"primary":null}"# {
+        return None;
+    }
+    let id = flat_object(&text)
+        .and_then(|fields| fields.into_iter().rfind(|(key, _)| key == "primary"))
+        .map(|(_, id)| id);
+    Some(id.filter(|id| is_id(id)).unwrap_or_default())
+}
+
+fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// [`own_primary`] for the account whose home is `home`. A node without Python (macOS, Windows)
@@ -574,8 +625,7 @@ pub fn pinned_primary(home: &Path) -> Option<String> {
     let text = std::fs::read_to_string(pin_file(home)).ok()?;
     let (line, _) = text.split_once('\n')?;
     let id = line.strip_prefix("Primary-Node: ")?.trim();
-    let usable = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    usable.then(|| id.to_string())
+    is_id(id).then(|| id.to_string())
 }
 
 /// The remembered node, if this client has one.
@@ -2757,6 +2807,60 @@ mod tests {
         std::fs::write(&settings, "{\"auth\": \"primary\"}\n").unwrap();
         assert_eq!(said(), None, "a primary");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Tracker #1404: the service keeps the pin, so an ordinary account found none and `ragon` used
+    /// this machine's own model.
+    #[test]
+    fn an_account_without_the_pin_follows_the_primary_that_the_service_names() {
+        let root = std::env::temp_dir().join(format!("ragon-follows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, file) = (root.join("home"), root.join(FOLLOWS_FILE));
+        let settings = home.join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let found = || own_primary_beside(&home, Some(&file));
+        assert_eq!(found(), None, "no service wrote it");
+
+        let id = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
+        std::fs::write(&file, format!("{{\"primary\":\"{id}\"}}")).unwrap();
+        assert_eq!(found().as_deref(), Some(id));
+        assert_eq!(as_client(true, found().as_deref(), None), (false, None));
+        assert_eq!(own_primary_beside(&home, None), None, "no such file here");
+
+        for open in ["{\"primary\":null}", "{ \"primary\": null }\n"] {
+            std::fs::write(&file, open).unwrap();
+            assert_eq!(found(), None, "{open}");
+        }
+        for unclear in ["", "{", "{}", "{\"primary\":\"\"}", "{\"primary\":\"a/b\"}"] {
+            std::fs::write(&file, unclear).unwrap();
+            assert_eq!(found().as_deref(), Some(""), "{unclear}");
+        }
+
+        // What this account's own settings say counts first.
+        std::fs::write(&file, format!("{{\"primary\":\"{id}\"}}")).unwrap();
+        std::fs::write(&settings, "{\"primary\": \"another\"}\n").unwrap();
+        assert_eq!(found().as_deref(), Some("another"));
+        std::fs::write(&settings, "{\"auth\": \"primary\"}\n").unwrap();
+        assert_eq!(found(), None, "a primary follows nobody");
+        std::fs::remove_file(&settings).unwrap();
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        // Windows refuses to open a folder as it refuses a file that is hidden.
+        let unread = if cfg!(windows) { None } else { Some("") };
+        assert_eq!(found().as_deref(), unread, "a folder in its place");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_service_names_the_primary_where_every_account_reads() {
+        assert_eq!(follows_file("linux", Some("D:/PD".into())), None);
+        assert_eq!(follows_file("windows", None), None);
+        assert_eq!(
+            follows_file("windows", Some("D:/PD".into())),
+            Some(PathBuf::from("D:/PD/Ragon/node").join(FOLLOWS_FILE))
+        );
+        assert!(follows_file("macos", None).unwrap().ends_with(FOLLOWS_FILE));
     }
 
     #[test]

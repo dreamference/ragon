@@ -5,7 +5,8 @@
 //! of its own: Windows refuses it the files, the memory and the pipe of the first one.
 //!
 //! - It may change the jobs folder and read the node's id beside it (`ragon` in a job then uses this
-//!   machine's model); it is named nowhere else. Its account has no password.
+//!   machine's model, or the primary's on a paired node); it is named nowhere else. Its account has
+//!   no password.
 //! - `server install` makes it, and so does `server start` from an elevated shell where it is
 //!   missing: every update ends with that start, run with the new program.
 //! - The node's service starts it, starts it again when it ended, and stops it when it stops itself

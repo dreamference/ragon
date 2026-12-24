@@ -1277,9 +1277,15 @@ fn uninstall(opts: &Options) -> i32 {
         let program = crate::job_service::program(&opts.name);
         match crate::windows_service::uninstall(&opts.name).and_then(|()| crate::job_service::remove(&opts.name, &program)) {
             Ok(left) => {
+                // The pairing stays in the state folder; its service says it again when it is installed again.
+                let fact = opts.state_dir.join(crate::macos_launchd::FACT_FILE);
+                let said = std::fs::remove_file(&fact).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
+                if let Err(e) = &said {
+                    eprintln!("server uninstall: cannot delete {}: {e}", fact.display());
+                }
                 left.iter().for_each(|line| println!("{line}"));
                 println!("removed service {}, its firewall rules and its Performance Monitor Users membership", opts.name);
-                if rules.is_ok() && counters.is_ok() { 0 } else { 1 }
+                if rules.is_ok() && counters.is_ok() && said.is_ok() { 0 } else { 1 }
             }
             Err(e) => {
                 eprintln!("server uninstall: {e}");
