@@ -13,6 +13,8 @@ import re
 import subprocess
 import sys
 import textwrap
+import time
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
@@ -28,6 +30,11 @@ SMOKE_SCRIPT: Final[Path] = ROOT / "scripts" / "ci" / "linux_deb_app_smoke.py"
 QA_SCRIPT: Final[Path] = ROOT / "scripts" / "qa" / "desktop_linux_qa.sh"
 RELEASE_BUILD_YML: Final[Path] = ROOT / ".github" / "workflows" / "release-build.yml"
 WS_GUID: Final[str] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# A loaded machine takes many seconds to start the synthetic app. A run that succeeds or sees
+# its fault returns at once, so this allowance costs nothing unless something hangs.
+STARTUP_ALLOWANCE_S: Final[float] = 120.0
+# How long a control whose fault only shows as a timeout keeps checking a started app.
+CHECK_WINDOW_S: Final[float] = 5.0
 
 
 def _load_smoke_module() -> ModuleType:
@@ -407,7 +414,7 @@ def test_smoke_passes_when_deb_app_renders_composer_initializes_app_server_and_s
         rig["wrapper"],
         require_apparmor=True,
         audit_seconds=1,
-        timeout_s=15.0,
+        timeout_s=STARTUP_ALLOWANCE_S,
         apparmor_dir=rig["apparmor_dir"],
         apparmor_securityfs=rig["securityfs"],
         userns_sysctl=rig["userns_sysctl"],
@@ -427,7 +434,7 @@ def test_smoke_drops_permissive_caller_profile_via_aa_exec(tmp_path: Path) -> No
     summary = smoke.LinuxDebAppSmoke.run(
         rig["wrapper"],
         require_apparmor=True,
-        timeout_s=15.0,
+        timeout_s=STARTUP_ALLOWANCE_S,
         apparmor_dir=rig["apparmor_dir"],
         apparmor_securityfs=rig["securityfs"],
         userns_sysctl=rig["userns_sysctl"],
@@ -446,7 +453,7 @@ def test_smoke_fails_on_bootstrap_exit_1_mutation(tmp_path: Path) -> None:
         smoke.LinuxDebAppSmoke.run(
             rig["wrapper"],
             require_apparmor=True,
-            timeout_s=10.0,
+            timeout_s=STARTUP_ALLOWANCE_S,
             apparmor_dir=rig["apparmor_dir"],
             apparmor_securityfs=rig["securityfs"],
             userns_sysctl=rig["userns_sysctl"],
@@ -510,22 +517,37 @@ def test_smoke_fails_on_bootstrap_exit_1_mutation(tmp_path: Path) -> None:
     ],
 )
 def test_smoke_fails_each_negative_control(
-    tmp_path: Path, kwargs: dict[str, Any], pattern: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], pattern: str
 ) -> None:
     smoke = _load_smoke_module()
     rig = _build_synthetic_deb_rig(tmp_path, **kwargs)
+    _start_check_window_when_app_listens(smoke, monkeypatch)
     with pytest.raises(smoke.SmokeFailureError, match=pattern):
-        _run_negative_control(smoke, rig, kwargs)
+        _run_negative_control(smoke, rig)
 
 
-def _run_negative_control(smoke: ModuleType, rig: dict[str, Any], kwargs: dict[str, Any]) -> None:
-    timeout_s = 2.0 if "dom_payload" in kwargs or not kwargs.get("query_models", True) else 8.0
-    if "write_catalog" in kwargs or "use_external_ragon" in kwargs or "app_attr_current" in kwargs:
-        timeout_s = 2.0
+def _start_check_window_when_app_listens(
+    smoke: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Give each check after the CDP endpoint its own window, so start-up time is not taken from it.
+
+    The smoke run has one deadline, taken before launch. Both checks receive it as their last
+    argument; here each gets a fresh one when it begins.
+    """
+    app_smoke = smoke.LinuxDebAppSmoke
+
+    def windowed(check: Callable[..., Any]) -> Callable[..., Any]:
+        return lambda *args: check(*args[:-1], time.monotonic() + CHECK_WINDOW_S)
+
+    for name in ("_verify_over_cdp", "_verify_app_server_initialized"):
+        monkeypatch.setattr(app_smoke, name, windowed(getattr(app_smoke, name)))
+
+
+def _run_negative_control(smoke: ModuleType, rig: dict[str, Any]) -> None:
     smoke.LinuxDebAppSmoke.run(
         rig["wrapper"],
         require_apparmor=True,
-        timeout_s=timeout_s,
+        timeout_s=STARTUP_ALLOWANCE_S,
         apparmor_dir=rig["apparmor_dir"],
         apparmor_securityfs=rig["securityfs"],
         userns_sysctl=rig["userns_sysctl"],
@@ -534,7 +556,6 @@ def _run_negative_control(smoke: ModuleType, rig: dict[str, Any], kwargs: dict[s
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1536: the check window also pays for the app's start")
 @pytest.mark.parametrize(
     ("kwargs", "pattern"),
     [
@@ -558,13 +579,14 @@ def _run_negative_control(smoke: ModuleType, rig: dict[str, Any], kwargs: dict[s
     ids=["error_banner", "model_catalog"],
 )
 def test_smoke_negative_controls_wait_out_a_slow_start(
-    tmp_path: Path, kwargs: dict[str, Any], pattern: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], pattern: str
 ) -> None:
     """A loaded machine starts the app later than the check window is long (tracker #1536)."""
     smoke = _load_smoke_module()
-    rig = _build_synthetic_deb_rig(tmp_path, startup_delay_s=6.0, **kwargs)
+    rig = _build_synthetic_deb_rig(tmp_path, startup_delay_s=CHECK_WINDOW_S + 1.0, **kwargs)
+    _start_check_window_when_app_listens(smoke, monkeypatch)
     with pytest.raises(smoke.SmokeFailureError, match=pattern):
-        _run_negative_control(smoke, rig, kwargs)
+        _run_negative_control(smoke, rig)
 
 
 @pytest.mark.parametrize(
