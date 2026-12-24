@@ -4,6 +4,7 @@ The door, its certificate and the cluster's authority are the real ones of `test
 Machines that only pretend to be the primary are small TLS servers that record what they are sent.
 """
 
+import contextlib
 import http.server
 import json
 import socket
@@ -324,9 +325,9 @@ def model_port(machine):
             self.end_headers()
             self.wfile.write(data)
 
-    def start(folder=machine):
+    def start(folder=machine, pair=None):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(folder / SERVER_CERT, folder / SERVER_KEY)
+        context.load_cert_chain(*(pair or (folder / SERVER_CERT, folder / SERVER_KEY)))
         server = http.server.ThreadingHTTPServer((HOST, 0), Side)
         server.seen = []
         server.handle_error = lambda *_args: None
@@ -433,3 +434,102 @@ def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, m
     monkeypatch.setattr(AccountsMigrate, "follow_role", classmethod(lambda cls: None))
     AccountsMigrate.pin(advert(own, closed))
     assert AccountsSecondary.ca_path(own).is_file() and not kept.exists()
+
+
+@pytest.fixture
+def silent_port():
+    """A TLS server with the given certificate; it answers nothing and keeps every byte it is sent."""
+    stopped = []
+
+    def start(pair):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*pair)
+        listener = socket.create_server((HOST, 0))
+        links, seen = [], []
+
+        def serve():
+            while True:
+                try:
+                    link, _ = listener.accept()
+                except OSError:
+                    return
+                links.append(link)
+                link.settimeout(5)
+                try:
+                    with context.wrap_socket(link, server_side=True) as secured:
+                        seen.append(secured.recv(65536))
+                except OSError:
+                    seen.append(b"")
+
+        worker = threading.Thread(target=serve, daemon=True)
+        worker.start()
+
+        def stop():
+            with contextlib.suppress(OSError):
+                listener.shutdown(socket.SHUT_RDWR)
+            listener.close()
+            worker.join(10)
+            return seen
+
+        stopped.append(stop)
+        return listener.getsockname()[1], stop
+
+    yield start
+    for stop in stopped:
+        stop()
+
+
+@pytest.fixture(params=["alone", "with-the-machines"])
+def cluster_pin(request, at_door, machine):
+    """The cluster's authority as this node's pin, also with the machine's own kept beside it."""
+    own = NodeIdentity.read()
+    path = pin(ClusterTls.authority_pem().encode(), own)
+    if request.param != "alone":
+        AccountsSecondary.machine_ca_path(own).write_bytes((machine / CA_CERT).read_bytes())
+    return path
+
+
+@pytest.fixture(params=["open", "closed"])
+def door_is(request, at_door, closed, monkeypatch):
+    if request.param == "closed":
+        monkeypatch.setattr(primary_door, "DOOR_PORT", closed)
+    return request.param
+
+
+@pytest.mark.parametrize("who", ["member", "former-primary"])
+def test_another_machine_of_the_cluster_at_the_model_port_is_sent_nothing(
+    at_door, cluster_pin, door_is, silent_port, tmp_path, who
+):
+    """The pinned authority signed its certificate, but for another node (tracker #2466)."""
+    own = NodeIdentity.read()
+    port, stop = silent_port(signed(tmp_path, OTHER, role=who == "former-primary"))
+    follower = AccountsSecondary(AccountsSecondary.gate_url(HOST, port), cluster_pin, node_id=own)
+    status, _, body = follower.live_check(BEARER)
+    assert stop() == [b""], "one connection, and no byte of the request on it"
+    if door_is == "open":
+        assert (status, body.get("username")) == (200, "ann")
+        assert at_door == [("/ragon/v1/users/me", "Bearer k")]
+    else:
+        assert (status, body["error"]["message"]) == (401, UNREACHABLE)
+        assert at_door == []
+
+
+@pytest.mark.parametrize("shown", ["cluster", "machine"])
+@pytest.mark.parametrize("held", ["cluster", "cluster-and-machine", "machine"])
+def test_the_pinned_primary_at_its_model_port_is_asked_there(
+    at_door, machine, model_port, tmp_path, held, shown
+):
+    """By its own certificate of the cluster's authority, or by its machine's own (tracker #2466)."""
+    own = NodeIdentity.read()
+    known = (machine / CA_CERT).read_bytes()
+    path = pin(known if held == "machine" else ClusterTls.authority_pem().encode(), own)
+    if held == "cluster-and-machine":
+        AccountsSecondary.machine_ca_path(own).write_bytes(known)
+    pair = signed(tmp_path, own, role=True) if shown == "cluster" else None
+    port = model_port(pair=pair)
+    url = AccountsSecondary.gate_url(HOST, port.server_address[1])
+    said = said_by(AccountsSecondary(url, path, node_id=own))
+    if shown in held:
+        assert said == "bea" and port.seen == ["Bearer k"] and at_door == []
+    else:
+        assert port.seen == [], "a certificate of an authority that is not known here"
