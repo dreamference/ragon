@@ -215,7 +215,8 @@ impl ThisNode for Machine {
     }
 
     fn promote(&self, key: &str) -> Result<(), String> {
-        node_pairing::promote(&node_pairing::authorized_keys_path(&self.home), key)
+        let files = self.files();
+        node_pairing::promote(&node_pairing::authorized_keys_path(&self.home), key, || files.and_then(|files| files.follows()))
     }
 
     fn unstage(&self, tag: &str) {
