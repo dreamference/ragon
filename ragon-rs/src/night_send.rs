@@ -607,7 +607,7 @@ impl Transport for Real {
     fn find(&self, name: &str) -> Result<Option<Record>, String> {
         let mut found = fitting(Real::records().into_iter(), name);
         if found.len() > 1 {
-            let nodes: Vec<String> = found.iter().map(|record| format!("{} (`{}`)", record.name, record.node)).collect();
+            let nodes: Vec<String> = found.iter().map(|record| format!("{} ({})", record.name, record.node)).collect();
             return Err(format!("{name} fits {} nodes, name one by its id: {}.", nodes.len(), nodes.join(", ")));
         }
         Ok(found.pop())

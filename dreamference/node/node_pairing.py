@@ -1562,7 +1562,7 @@ class NodePairing:
     @staticmethod
     def several(name: str, found: list[dict[str, Any]]) -> str:
         """Returns a sentence that names each of the nodes a name fits, with its id."""
-        nodes = ", ".join(f"{record['name']} (`{record['node']}`)" for record in found)
+        nodes = ", ".join(f"{record['name']} ({record['node']})" for record in found)
         return f"{name} fits {len(found)} nodes, name one by its id: {nodes}."
 
     @classmethod
