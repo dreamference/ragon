@@ -15,6 +15,9 @@ from dreamference.node.primary_trust import PrimaryTrust
 # which its model port shows, for a node whose pin is the cluster's (tracker #2330). No pin itself: it
 # counts only while there is one, and goes with it.
 MACHINE_CA: Final = "machine-ca.pem"
+# Beside the pin likewise: the cluster's authority, which the door shows, for a node whose pin is the
+# machine's own (tracker #2047).
+DOOR_CA: Final = "door-ca.pem"
 
 
 class PrimaryConnection(http.client.HTTPSConnection):
@@ -128,4 +131,4 @@ class PrimaryConnection(http.client.HTTPSConnection):
                 ModelGateTls.write_private(kept, own)
 
 
-__all__ = ["MACHINE_CA", "PrimaryConnection"]
+__all__ = ["DOOR_CA", "MACHINE_CA", "PrimaryConnection"]

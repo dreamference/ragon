@@ -1093,6 +1093,21 @@ pub fn is_overlay_name(host: &str, remembered: Option<&Node>) -> bool {
         || remembered.is_some_and(|node| !node.remote.is_empty() && same_host(&node.remote, &name))
 }
 
+/// The file with the authority that the machine pinned at `pin` shows at `host` and `port`, as the
+/// launcher's `pin::path_at`. A node first met at its door has the cluster's authority as the pin:
+/// the machine's own beside it signs what its model port shows, and any port at its VPN name; the
+/// door's beside a pin of the machine's own signs what port [`DOOR_PORT`] shows. Neither counts
+/// without the pin, and without them the pin does.
+pub fn authority_file(pin: &Path, host: &str, port: u16) -> PathBuf {
+    let door = port == DOOR_PORT && !is_overlay_name(host, None);
+    let beside = pin.with_file_name(if door { "door-ca.pem" } else { "machine-ca.pem" });
+    if pin.is_file() && beside.is_file() {
+        beside
+    } else {
+        pin.to_path_buf()
+    }
+}
+
 /// The node a peer name names: a node prefix, an id of at least eight hex digits and dashes, a
 /// dot and a domain. Known by its id and overlay name only (its address is that name, see
 /// [`Node::overlay_only`]); its ports are the defaults until the node itself says otherwise.

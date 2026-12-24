@@ -31,8 +31,10 @@ from dreamference.accounts.accounts_source import (
     NODE_KEY_HEADER,
     AccountsSource,
 )
+from dreamference.config.ports import DOOR_PORT
 from dreamference.node.join_transport import PAIRING_PATH
-from dreamference.node.primary_connection import MACHINE_CA, PrimaryConnection
+from dreamference.node.node_pairing import NodePairing
+from dreamference.node.primary_connection import DOOR_CA, MACHINE_CA, PrimaryConnection
 from dreamference.node.primary_door import PrimaryDoor
 from dreamference.node.service_key import ServiceKey
 
@@ -163,6 +165,28 @@ class AccountsSecondary:
     def machine_ca_path(cls, node_id: str) -> Path:
         """Where the authority of its model port is kept when the pin is its cluster's."""
         return cls.ca_path(node_id).with_name(MACHINE_CA)
+
+    @classmethod
+    def ca_path_at(cls, node_id: str, url: str) -> Path:
+        """The file with the authority that the port of `url` shows, as the launcher's `pin::path_at`.
+
+        The door's port (not at a VPN name) shows the cluster's authority, every other the machine's
+        own. Neither file beside the pin counts without the pin, and without them the pin does.
+
+        Args:
+            node_id: The pinned node's id.
+            url: An `https` address of it.
+
+        Returns:
+            Path: The file; it may be absent, when nothing is pinned.
+        """
+        pin = cls.ca_path(node_id)
+        parts = urllib.parse.urlsplit(url)
+        door = (parts.port or DOOR_PORT) == DOOR_PORT and not NodePairing.is_overlay_name(
+            parts.hostname or ""
+        )
+        beside = pin.with_name(DOOR_CA if door else MACHINE_CA)
+        return beside if pin.is_file() and beside.is_file() else pin
 
     @classmethod
     def fetch_ca(cls, address: str, port: str | int | None, node_id: str) -> bytes:
