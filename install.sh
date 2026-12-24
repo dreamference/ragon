@@ -361,6 +361,8 @@ MAC_SLOWER_LABEL="$MAC_OLDER_LABEL, and it serves one conversation at a time (a 
 MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
 MAC_TIGHT_GB=48         # a Mac of this size starts with the fit check's little-room warning (its warn_memory_gb)
 MAC_TIGHT_WARNING="This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
+# Said to an M5 or later below MAC_TIGHT_GB, which the fit check counts as a client (scripts/fit/fit.sh).
+MAC_CLIENT_NOTE="The fit check counts this Mac as client only, because its memory is below 48 GB. Installed as a node by hand, expect one short conversation at a time."
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
 # The model's pins: the same snapshot the GB10's server start downloads (the hardware registry; a
@@ -501,7 +503,7 @@ MAC_MODE=standard
 refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
 "; say "  ❌ $1"; }
 mac_node_checks() {
-    local value major gb cap filevault batt iface wifi_dev chip too_old=0
+    local value major gb cap filevault batt iface wifi_dev chip too_old=0 full_speed=0
     say "🔎 Checking this Mac (nothing is changed) ..."
 
     chip="$(probe sysctl -n machdep.cpu.brand_string)"
@@ -514,7 +516,7 @@ mac_node_checks() {
                 if [ "$value" -lt "$MAC_MIN_CHIP" ]; then
                     too_old=1
                     refuse_mac "$chip: a Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node"
-                elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then say "  ✅ $chip (full speed)"
+                elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then full_speed=1; say "  ✅ $chip (full speed)"
                 else MAC_SLOWER=1; say "  ✅ $chip (supported, slower: $MAC_SUPPORT_NOTE)"; fi ;;
             *) refuse_mac "the chip is unknown ('$chip'); the Metal engine runs on Apple M-series chips ($MAC_SUPPORT_NOTE)" ;;
         esac
@@ -552,6 +554,9 @@ mac_node_checks() {
         say "  ⚠️  memory: $gb GB. $MAC_TIGHT_WARNING"
     else
         say "  ✅ memory: $gb GB"
+    fi
+    if [ "$full_speed" = 1 ] && [ "$gb" -gt 0 ] && [ "$gb" -lt "$MAC_TIGHT_GB" ]; then
+        say "  ℹ️  $MAC_CLIENT_NOTE"
     fi
 
     cap="$(probe sysctl -n iogpu.wired_limit_mb)"
