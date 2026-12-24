@@ -893,6 +893,13 @@ fn handle_with(
 mod tests {
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn ragon_browser_status_is_a_command_of_its_own() {
+        // Without the dispatch the word falls through to the usage line, which exits 2.
+        assert_eq!(run_cli(&["status".to_owned()]), 0);
+    }
+
     #[test]
     fn oversized_chunked_request_aborts_before_dispatch_or_reply() {
         let wire = format!("{}{}\n", " ".repeat(1024 * 1024), r#"{"id":1,"method":"tools/list"}"#);

@@ -1634,6 +1634,7 @@
 /ragon-rs/src/browser_first_run.rs                @dreamference/agent
 /desktop/ui/src/ComposerView.test.tsx              @dreamference/desktop
 /desktop/ui/src/datesLanguage.test.tsx            @dreamference/desktop
+/desktop/ui/src/moduleNames.test.ts               @dreamference/desktop
 /tests/test_remote_public_web_cli.py @dreamference/nodes @dreamference/security
 /tests/test_egress_audit_cluster.py @dreamference/quality
 /codex-patches/0053-ragon-implicit-daemon.patch @dreamference/agent
