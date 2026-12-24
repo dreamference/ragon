@@ -2098,6 +2098,22 @@ async fn an_upload_whose_session_check_ends_after_midnight_counts_for_the_day_it
 }
 
 #[tokio::test]
+async fn a_form_still_being_read_from_the_day_before_takes_no_room_from_a_new_one() {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    // All forms of one day may hold 630 together: the day's 30 and one body of 600.
+    let form = form_of("b7", &[("Content-Disposition: form-data; name=\"a\"", 400)]);
+    let mut under_way = Box::pin(send(&app, cut_form(&ann, 600, &[form[..400].to_vec()], false)));
+    assert!(futures::future::poll_immediate(&mut under_way).await.is_none());
+    let media = "multipart/form-data; boundary=b7";
+    assert_eq!(attached(&app, &ann, media, form.clone(), true).await, 413, "one day's room is shared");
+    r.advance(86_400);
+    let ann = signed_in(&r, &app, "ann").await;
+    assert_eq!(attached(&app, &ann, media, form, true).await, 200, "the new day has its own");
+}
+
+#[tokio::test]
 async fn a_signed_in_form_that_keeps_coming_is_not_cut_at_the_body_limit() {
     use tokio::io::AsyncReadExt;
     use tokio::io::AsyncWriteExt;
