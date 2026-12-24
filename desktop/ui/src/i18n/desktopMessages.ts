@@ -1,10 +1,12 @@
 import type { AdminLocale } from ".";
+import { clientEnglish, clientMessages } from "./clientMessages";
 import { outsideEnglish, outsideMessages } from "./outsideMessages";
 import { settingsEnglish, settingsMessages } from "./settingsMessages";
 
 const english = {
   ...settingsEnglish,
   ...outsideEnglish,
+  ...clientEnglish,
   automatic: "Automatic",
   home: "Home",
   scheduled: "Scheduled",
@@ -380,6 +382,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   pt: {
     ...settingsMessages.pt,
     ...outsideMessages.pt,
+    ...clientMessages.pt,
     automatic: "Automático",
     home: "Início",
     scheduled: "Agendado",
@@ -749,6 +752,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   zh: {
     ...settingsMessages.zh,
     ...outsideMessages.zh,
+    ...clientMessages.zh,
     automatic: "自动",
     home: "主页",
     scheduled: "计划任务",
@@ -1118,6 +1122,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   hi: {
     ...settingsMessages.hi,
     ...outsideMessages.hi,
+    ...clientMessages.hi,
     automatic: "स्वचालित",
     home: "मुखपृष्ठ",
     scheduled: "निर्धारित",
@@ -1487,6 +1492,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   es: {
     ...settingsMessages.es,
     ...outsideMessages.es,
+    ...clientMessages.es,
     automatic: "Automático",
     home: "Inicio",
     scheduled: "Programadas",
@@ -1856,6 +1862,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ar: {
     ...settingsMessages.ar,
     ...outsideMessages.ar,
+    ...clientMessages.ar,
     automatic: "تلقائي",
     home: "الرئيسية",
     scheduled: "المجدولة",
@@ -2225,6 +2232,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   fr: {
     ...settingsMessages.fr,
     ...outsideMessages.fr,
+    ...clientMessages.fr,
     automatic: "Automatique",
     home: "Accueil",
     scheduled: "Planifiées",
@@ -2594,6 +2602,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   bn: {
     ...settingsMessages.bn,
     ...outsideMessages.bn,
+    ...clientMessages.bn,
     automatic: "স্বয়ংক্রিয়",
     home: "প্রধান পাতা",
     scheduled: "নির্ধারিত",
@@ -2963,6 +2972,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   id: {
     ...settingsMessages.id,
     ...outsideMessages.id,
+    ...clientMessages.id,
     automatic: "Otomatis",
     home: "Beranda",
     scheduled: "Terjadwal",
@@ -3332,6 +3342,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ur: {
     ...settingsMessages.ur,
     ...outsideMessages.ur,
+    ...clientMessages.ur,
     automatic: "خودکار",
     home: "مرکزی صفحہ",
     scheduled: "طے شدہ",
@@ -3701,6 +3712,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ru: {
     ...settingsMessages.ru,
     ...outsideMessages.ru,
+    ...clientMessages.ru,
     automatic: "Автоматически",
     home: "Главная",
     scheduled: "Запланировано",
@@ -4070,6 +4082,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   de: {
     ...settingsMessages.de,
     ...outsideMessages.de,
+    ...clientMessages.de,
     automatic: "Automatisch",
     home: "Startseite",
     scheduled: "Geplant",
@@ -4439,6 +4452,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ja: {
     ...settingsMessages.ja,
     ...outsideMessages.ja,
+    ...clientMessages.ja,
     automatic: "自動",
     home: "ホーム",
     scheduled: "予定済み",
@@ -4808,6 +4822,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   pcm: {
     ...settingsMessages.pcm,
     ...outsideMessages.pcm,
+    ...clientMessages.pcm,
     automatic: "Automatic",
     home: "Home page",
     scheduled: "Wetin don get time",
@@ -5177,6 +5192,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   mr: {
     ...settingsMessages.mr,
     ...outsideMessages.mr,
+    ...clientMessages.mr,
     automatic: "आपोआप",
     home: "मुखपृष्ठ",
     scheduled: "नियोजित",
@@ -5546,6 +5562,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   vi: {
     ...settingsMessages.vi,
     ...outsideMessages.vi,
+    ...clientMessages.vi,
     automatic: "Tự động",
     home: "Trang chủ",
     scheduled: "Đã lên lịch",
@@ -5915,6 +5932,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   te: {
     ...settingsMessages.te,
     ...outsideMessages.te,
+    ...clientMessages.te,
     automatic: "స్వయంచాలకం",
     home: "ముఖపుట",
     scheduled: "షెడ్యూల్ చేసినవి",
@@ -6284,6 +6302,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   sw: {
     ...settingsMessages.sw,
     ...outsideMessages.sw,
+    ...clientMessages.sw,
     automatic: "Otomatiki",
     home: "Mwanzo",
     scheduled: "Zilizoratibiwa",
@@ -6653,6 +6672,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ha: {
     ...settingsMessages.ha,
     ...outsideMessages.ha,
+    ...clientMessages.ha,
     automatic: "Ta atomatik",
     home: "Shafin farko",
     scheduled: "Wadanda aka tsara",
@@ -7022,6 +7042,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   tr: {
     ...settingsMessages.tr,
     ...outsideMessages.tr,
+    ...clientMessages.tr,
     automatic: "Otomatik",
     home: "Ana sayfa",
     scheduled: "Planlananlar",
