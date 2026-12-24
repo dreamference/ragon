@@ -358,7 +358,7 @@ fn adv_t2_a_skip_pressed_before_the_request_counts() {
         let press = |step: &str| if step == pressed_in { std::fs::write(&skip, "").unwrap() };
         let path = b.dir.join("rollout.jsonl");
         std::fs::write(&path, failing_rollout(3).join("\n")).unwrap();
-        let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+        let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": "c2"}).to_string();
         let find = |_: &mut Env| press("the search");
         let ledger = |_: &str, _: &Path| { press("the ledger"); String::new() };
         assert_eq!(run_hook_finding(Event::PostToolUse, &input, &b.env, &find, &ledger), None);
