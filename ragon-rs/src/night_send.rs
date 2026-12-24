@@ -513,6 +513,12 @@ impl Real {
         Some(crate::node_pairing::ssh_options(&crate::node_pairing::key_path(&home), &known, &record.node, record.ssh_port))
     }
 
+    /// The way a record names to its node: an address that was found for another way is not used again.
+    fn way(record: &Record) -> String {
+        let fixed = record.address.as_deref().filter(|_| record.address_fixed);
+        format!("{} {fixed:?} {:?}", record.node, record.overlay_name)
+    }
+
     /// Whether the node at `address` may be sent anything (`check_old_pairing`); the lost request if not.
     fn check(record: &Record, address: &str) -> Result<(), Reply> {
         let home = crate::node_pairing::home().ok_or_else(|| Reply::lost("no home folder"))?;
@@ -579,7 +585,7 @@ impl Transport for Real {
 
     fn address(&self, record: &Record) -> Option<String> {
         let mut known = self.addresses.lock().ok()?;
-        known.entry(record.node.clone()).or_insert_with(|| Real::resolve(record)).clone()
+        known.entry(Real::way(record)).or_insert_with(|| Real::resolve(record)).clone()
     }
 
     fn node(&self, record: &Record, request: &str, input: Option<&str>) -> Reply {

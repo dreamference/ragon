@@ -544,6 +544,12 @@ fn the_last_resort_is_the_name_then_its_local_form() {
     assert_eq!(last_resort_host("", false, |_| false), "");
 }
 
+/// The addresses of a sender that has found this one already.
+#[cfg(unix)]
+fn found(record: &Record) -> Mutex<HashMap<String, Option<String>>> {
+    Mutex::new(HashMap::from([(Real::way(record), Some("node.invalid".to_string()))]))
+}
+
 /// The record that 0.9.10 left of a pairing (#1871), and an `ssh` that plays its node.
 #[cfg(unix)]
 pub(crate) const NODE: &str = "11111111-1111-4111-8111-111111111111";
@@ -601,7 +607,7 @@ impl OldPairing {
 
     /// Sends the node one request; the sender has its address already.
     fn send(&self) -> Reply {
-        let real = Real { addresses: Mutex::new(HashMap::from([(NODE.to_string(), Some("node.invalid".to_string()))])) };
+        let real = Real { addresses: found(&Record { user: "anna".into(), ..record() }) };
         real.node(&Record { user: "anna".into(), ..record() }, "night-submit e30=", None)
     }
 }
@@ -617,7 +623,7 @@ fn an_older_pairing_is_asked_who_it_is_before_its_first_request_and_push() {
     let old = OldPairing::new();
     old.says(r#"{"node": "99999999-2222-4333-8444-555555555555"}"#, "");
     let (root, node) = (scratch("older"), Record { user: "anna".into(), ..record() });
-    let real = Real { addresses: Mutex::new(HashMap::from([(NODE.to_string(), Some("node.invalid".to_string()))])) };
+    let real = Real { addresses: found(&node) };
     assert!(ragon_safegit::command(&root, &["init", "--quiet"]).status().unwrap().success());
     let pushed = real.git(&root, &["ls-remote".into(), git_url(&node, "node.invalid", "repo")], Some(&node));
     assert_ne!(pushed.code, 0);
@@ -653,7 +659,7 @@ fn an_older_pairing_with_another_way_than_the_sender_chose_is_sent_nothing() {
             let mut now = before.clone();
             now[key] = value.clone();
             old.save(&now);
-            let real = Real { addresses: Mutex::new(HashMap::from([(NODE.to_string(), Some("node.invalid".to_string()))])) };
+            let real = Real { addresses: found(&chosen) };
             let answer = real.node(&chosen, "night-submit e30=", None);
             assert_eq!((answer.code, old.asked().len(), old.record()), (SSH_FAILED, 0, now), "{key}");
             old.save(&before);
@@ -661,6 +667,18 @@ fn an_older_pairing_with_another_way_than_the_sender_chose_is_sent_nothing() {
             assert_eq!(real.node(&chosen, "night-submit e30=", None).code, 0);
         }
     }
+}
+
+/// The second task of a night after the way changed: its record is read afresh, and so is the address.
+#[cfg(unix)]
+#[test]
+fn an_address_found_for_an_earlier_way_is_not_asked_for_a_later_one() {
+    let chosen = Record { user: "anna".into(), address: Some("node.invalid".into()), address_fixed: true, ..record() };
+    let real = Real { addresses: found(&chosen) };
+    assert_eq!(real.address(&chosen).as_deref(), Some("node.invalid"));
+    assert_eq!(real.address(&Record { address: Some("node.invalid".into()), name: "renamed".into(), ..chosen.clone() }).as_deref(), Some("node.invalid"));
+    let later = Record { address: Some("other.invalid".into()), ..chosen };
+    assert_eq!(real.address(&later).as_deref(), Some("other.invalid"));
 }
 
 /// A result counts for the record that was asked only.
