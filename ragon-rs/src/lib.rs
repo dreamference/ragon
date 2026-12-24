@@ -107,7 +107,9 @@ pub mod node_command;
 #[cfg(any(target_os = "macos", windows, all(test, unix)))]
 mod node_link;
 mod node_model_transfer;
+mod node_pair_ends;
 pub mod node_pairing;
+mod node_records;
 pub mod node_request;
 pub mod node_silence;
 pub mod notice;

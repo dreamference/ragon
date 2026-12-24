@@ -624,7 +624,8 @@ const USAGE: &str = "Usage: ragon node [list [--json]] | ragon node use <name|ad
                      ragon node peers [--json]   (node peers NetBird lists; none is used by itself)\n       \
                      ragon node use <overlay name> [--yes]   (adopt one, after checking it is the node)\n       \
                      ragon node remote join --code <pairing code>   (remote access, on the node's LAN)\n       \
-                     ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)";
+                     ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)\n       \
+                     ragon node unpair <node> [--local-only]   (end such a pairing; --local-only does not ask the node)";
 
 /// What a node advertises: where it is, and the records that are not kept in `node.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -2182,7 +2183,7 @@ pub enum Request {
     /// `ragon node remote …` (remote_join.rs).
     Remote(Vec<String>),
     /// `ragon node authorize | unauthorize <tag> | id | serve-job --key <tag>` (the node's half of a
-    /// pairing and its forced command) and `pair <user@host> [port]`.
+    /// pairing and its forced command), `pair <user@host> [port]` and `unpair <node> [--local-only]`.
     Pairing(Vec<String>),
     Usage,
 }
@@ -2207,18 +2208,18 @@ impl Request {
             ["remote", ..] => Request::Remote(args[1..].to_vec()),
             // Pairing and serving jobs through the forced command are the Windows and the Mac node's
             // own (Rust, no Python); a Linux node does the same through `ragon-admin node`. The sender's half,
-            // `pair`, is also every Linux client's without ragon-admin.
+            // `pair` and `unpair`, is also every Linux client's without ragon-admin.
             _ if no_python && is_pairing_words(&words) => Request::Pairing(args.to_vec()),
-            ["pair", _] | ["pair", _, _] if client => Request::Pairing(args.to_vec()),
+            ["pair", _] | ["pair", _, _] | ["unpair", _] | ["unpair", _, "--local-only"] if client => Request::Pairing(args.to_vec()),
             _ => Request::Usage,
         }
     }
 }
 
 /// Whether `args` (after `node`) are one of the pairing commands: `authorize`, `unauthorize <tag>`,
-/// `pair <user@host> [port]`, `id`, `request` (ask a primary to pair, node_request.rs) and the forced command's `serve-job ...`.
+/// `pair <user@host> [port]`, `unpair <node> [--local-only]`, `id`, `request` (ask a primary to pair, node_request.rs) and the forced command's `serve-job ...`.
 pub fn is_pairing_words(args: &[&str]) -> bool {
-    matches!(args, ["authorize"] | ["unauthorize", _] | ["pair", _] | ["pair", _, _] | ["id"] | ["request", ..] | ["serve-job", ..])
+    matches!(args, ["authorize"] | ["unauthorize", _] | ["pair", _] | ["pair", _, _] | ["unpair", _] | ["unpair", _, "--local-only"] | ["id"] | ["request", ..] | ["serve-job", ..])
 }
 
 /// Runs `ragon node …` and returns the exit code.
@@ -2226,11 +2227,16 @@ pub async fn run_cli(args: &[String]) -> i32 {
     if let Some(result) = crate::node_model_transfer::command(args) { return result; }
     if let Request::Pairing(rest) = Request::from_args(args) {
         return match rest.as_slice() {
-            [cmd, target] if cmd == "pair" => crate::node_pairing::run_pair(target, 22),
-            [cmd, target, port] if cmd == "pair" => match port.parse() {
-                Ok(port) => crate::node_pairing::run_pair(target, port),
-                Err(_) => 2,
-            },
+            [cmd, target, port @ ..] if cmd == "pair" => {
+                let Ok(port) = port.first().map_or(Ok(22), |port| port.parse()) else { return 2 };
+                let target = target.clone();
+                crate::node_pair_ends::run(move || crate::node_pairing::run_pair(&target, port)).await
+            }
+            [cmd, node, flags @ ..] if cmd == "unpair" => {
+                let Some(home) = crate::node_pairing::home() else { return 1 };
+                let (node, local_only) = (node.clone(), !flags.is_empty());
+                crate::node_pair_ends::run(move || crate::node_pair_ends::unpair(&home, &node, local_only)).await
+            }
             // Switched off it is no command here, as on Linux.
             [cmd, flags @ ..] if cmd == "request" => crate::node_request::run(flags).unwrap_or_else(|| {
                 println!("{USAGE}");
@@ -3715,15 +3721,15 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["use", "spark-2"])), Request::Use("spark-2".into()));
         assert_eq!(Request::from_args(&args(&["forget"])), Request::Forget);
         assert_eq!(Request::from_args(&args(&["use"])), Request::Usage);
-        for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"], &["pair", "u@h"], &["pair", "u@h", "22"], &["request"], &["request", "--installer"], &["serve-job", "--key", "0123456789abcdef"]] {
+        for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"], &["pair", "u@h"], &["pair", "u@h", "22"], &["unpair", "spark"], &["unpair", "spark", "--local-only"], &["request"], &["request", "--installer"], &["serve-job", "--key", "0123456789abcdef"]] {
             assert!(is_pairing_words(words), "{words:?}");
             assert_eq!(Request::from_args_on(&args(words), true, false), Request::Pairing(args(words)), "{words:?}");
             assert_eq!(Request::from_args_on(&args(words), false, false), Request::Usage, "{words:?}");
             // A Linux client (no ragon-admin) pairs; the node's own words stay the Windows and Mac node's.
-            let client = if words[0] == "pair" { Request::Pairing(args(words)) } else { Request::Usage };
+            let client = if words[0].ends_with("pair") { Request::Pairing(args(words)) } else { Request::Usage };
             assert_eq!(Request::from_args_on(&args(words), false, true), client, "{words:?}");
         }
-        assert!(!is_pairing_words(&["pair"]) && !is_pairing_words(&["list"]));
+        assert!(!is_pairing_words(&["pair"]) && !is_pairing_words(&["list"]) && !is_pairing_words(&["unpair", "spark", "--wipe"]));
         assert_eq!(Request::from_args(&args(&["enable"])), Request::Usage);
     }
 
