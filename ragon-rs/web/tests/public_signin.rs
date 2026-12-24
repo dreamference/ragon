@@ -277,7 +277,7 @@ impl Rig {
             .route("/ws", any(|| async { "socket" }))
             .route("/api/json", length.clone())
             .route("/api/upload", length.clone())
-            .route("/forge/pack", length);
+            .route("/forge/{*path}", length);
         ragon_web_server::public_signin::router(self.svc.clone(), protected).layer(axum::middleware::from_fn(
             |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
                 let ip: IpAddr = req.headers().get("x-test-addr").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or("198.51.100.1".parse().unwrap());
@@ -1511,8 +1511,15 @@ async fn a_request_refused_because_the_primary_is_silent_keeps_no_session_alive(
 // ---- the sizes of §8 are wired (tracker #1505) ----
 
 /// The status of a signed-in POST of `len` bytes, its length declared or not.
-async fn posted(app: &Router, path: &str, (id, csrf): &(String, String), len: usize, declared: bool) -> u16 {
+async fn posted(app: &Router, path: &str, session: &(String, String), len: usize, declared: bool) -> u16 {
+    posted_as(app, path, session, len, declared, None).await
+}
+
+async fn posted_as(app: &Router, path: &str, (id, csrf): &(String, String), len: usize, declared: bool, media: Option<&str>) -> u16 {
     let mut request = post_with(path, id, Some(csrf), &"x".repeat(len));
+    if let Some(media) = media {
+        request.headers_mut().insert(header::CONTENT_TYPE, media.parse().unwrap());
+    }
     if declared {
         request.headers_mut().insert(header::CONTENT_LENGTH, len.to_string().parse().unwrap());
     }
@@ -1549,4 +1556,34 @@ async fn a_body_or_an_upload_over_its_size_gets_413() {
     r.advance(86_400);
     let ann = signed_in(&r, &app, "ann").await;
     assert_eq!(posted(&app, "/api/upload", &ann, 100, false).await, 200);
+}
+
+#[tokio::test]
+async fn a_forge_attachment_counts_as_an_upload_and_a_git_push_does_not() {
+    let limits = public_limits::Config {
+        body_max: 10,
+        upload_file_max: 100,
+        upload_account_day_max: 150,
+        signin_per_addr_per_min: 10_000,
+        ..Default::default()
+    };
+    let r = rig_with(limits, public_session::Config::default(), 500);
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    let attachment = "/forge/ann/repo/issues/attachments";
+    let form = Some("multipart/form-data; boundary=b");
+    for declared in [true, false] {
+        assert_eq!(posted_as(&app, attachment, &ann, 101, declared, form).await, 413);
+        assert_eq!(posted_as(&app, attachment, &ann, 101, declared, Some("Multipart/Form-Data; boundary=b")).await, 413);
+        assert_eq!(posted_as(&app, attachment, &ann, 11, declared, Some("Application/JSON")).await, 413);
+    }
+    // One day for both kinds: 100 here and 50 there fit in 150, one more byte of either does not.
+    assert_eq!(posted_as(&app, attachment, &ann, 100, true, form).await, 200);
+    assert_eq!(posted(&app, "/api/upload", &ann, 50, true).await, 200);
+    assert_eq!(posted_as(&app, attachment, &ann, 1, false, form).await, 413);
+    assert_eq!(posted(&app, "/api/upload", &ann, 1, true).await, 413);
+    for declared in [true, false] {
+        let push = Some("application/x-git-receive-pack-request");
+        assert_eq!(posted_as(&app, "/forge/ann/repo/git-receive-pack", &ann, 1000, declared, push).await, 200);
+    }
 }

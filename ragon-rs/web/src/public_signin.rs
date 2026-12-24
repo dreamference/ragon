@@ -365,9 +365,9 @@ pub struct Service {
     /// ends here or their account opens one too many.
     sockets: Mutex<BTreeMap<u64, OpenSocket>>,
     next_socket: AtomicU64,
-    /// The threads each account (`name_key`) holds a running turn in; true once settled
-    /// ([`TurnSlots`]). The count itself is the limiter's.
-    turns: Mutex<BTreeMap<(String, String), bool>>,
+    /// The threads each account (`name_key`) holds a running turn in ([`TurnSlots`]), and since when
+    /// the app-server can be asked about it. The count itself is the limiter's.
+    turns: Mutex<BTreeMap<(String, String), u64>>,
     /// How often an idle socket is checked, in milliseconds ([`UPSTREAM_CHECK_SECS`]).
     socket_check_ms: AtomicU64,
 }
@@ -401,6 +401,10 @@ impl Drop for SocketLease {
     }
 }
 
+/// How long a turn's request may go unanswered before the app-server is asked whether the turn runs:
+/// asked at once, it could say no about a turn that is about to start.
+const TURN_ANSWER_SECS: u64 = 10;
+
 struct AccountTurns {
     svc: Arc<Service>,
     account: String,
@@ -414,12 +418,13 @@ impl AccountTurns {
 
 impl TurnSlots for AccountTurns {
     fn hold(&self, thread: &str) -> Option<bool> {
+        let ask_from = self.svc.now().saturating_add(TURN_ANSWER_SECS);
         let mut turns = lock(&self.svc.turns);
         match turns.entry(self.key(thread)) {
             std::collections::btree_map::Entry::Occupied(_) => Some(false),
             std::collections::btree_map::Entry::Vacant(place) => {
                 lock(&self.svc.limiter).turn_start(&self.account).then(|| {
-                    place.insert(false);
+                    place.insert(ask_from);
                     true
                 })
             }
@@ -433,14 +438,21 @@ impl TurnSlots for AccountTurns {
     }
 
     fn settle(&self, thread: &str) {
-        if let Some(settled) = lock(&self.svc.turns).get_mut(&self.key(thread)) {
-            *settled = true;
+        if let Some(ask_from) = lock(&self.svc.turns).get_mut(&self.key(thread)) {
+            *ask_from = 0;
         }
     }
 
-    fn settled(&self) -> Vec<String> {
-        let account = name_key(&self.account);
-        lock(&self.svc.turns).iter().filter(|((of, _), settled)| *of == account && **settled).map(|((_, thread), _)| thread.clone()).collect()
+    fn rename(&self, from: &str, thread: &str) {
+        let mut turns = lock(&self.svc.turns);
+        if turns.remove(&self.key(from)).is_some() && turns.insert(self.key(thread), 0).is_some() {
+            lock(&self.svc.limiter).turn_end(&self.account);
+        }
+    }
+
+    fn askable(&self) -> Vec<String> {
+        let (account, now) = (name_key(&self.account), self.svc.now());
+        lock(&self.svc.turns).iter().filter(|((of, _), ask_from)| *of == account && **ask_from <= now).map(|((_, thread), _)| thread.clone()).collect()
     }
 }
 
@@ -861,16 +873,18 @@ pub fn csrf_presented(headers: &HeaderMap, expected: &str, upgrade: bool) -> boo
 }
 
 /// §8's sizes for a signed-in request: an upload within one file's size and the account's day, any
-/// other body within `body_max`. `/forge/` carries git's own data: only its JSON is held to it. A
-/// body that declares no length is read up to its limit before it goes on.
+/// other body within `body_max`. Under `/forge/` a form with files (an attachment) is an upload, JSON
+/// is held to `body_max`, and git's own data is not cut. A body that declares no length is read up to
+/// its limit before it goes on.
 async fn within_size(svc: &Service, account: &str, request: Request) -> Result<Request, Response> {
     if request.body().is_end_stream() {
         return Ok(request);
     }
     let path = request.uri().path();
-    let upload = UPLOAD_PATHS.contains(&path);
-    let json = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("json"));
-    if !upload && !json && path.starts_with("/forge/") {
+    let forge = path.starts_with("/forge/");
+    let media = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
+    let upload = UPLOAD_PATHS.contains(&path) || (forge && media.trim_start().starts_with("multipart/"));
+    if forge && !upload && !media.contains("json") {
         return Ok(request);
     }
     let charge = |len: u64| {

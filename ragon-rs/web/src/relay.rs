@@ -207,12 +207,17 @@ impl PublicTurns {
         Self { slots, held: Mutex::default(), asked: Mutex::default() }
     }
 
-    /// Takes `thread`'s place for the request `id`. A full account is first cleared of places whose
-    /// thread the app-server no longer works in: their end was heard by no tab.
-    async fn take(&self, server: &Server, method: &str, thread: &str, id: Option<&Value>) -> Result<(), String> {
+    /// Takes the place of the turn that `request` starts. A detached review runs in a new thread, so it
+    /// takes one of its own, whatever its source thread holds, under a name that stands in until the
+    /// answer says the thread. A full account is first cleared of places whose thread the app-server
+    /// does not work in: their end was heard by no tab.
+    async fn take(&self, server: &Server, method: &str, thread: &str, request: &Value) -> Result<(), String> {
+        let detached = method == "review/start" && request.pointer("/params/delivery").and_then(Value::as_str) == Some("detached");
+        let own = detached.then(|| format!("detached-review-{}", NEXT_REVIEW.fetch_add(1, Ordering::Relaxed)));
+        let thread = own.as_deref().unwrap_or(thread);
         let mut taken = self.slots.hold(thread);
         if taken.is_none() {
-            for other in self.slots.settled() {
+            for other in self.slots.askable() {
                 if !thread_active(server, &other).await {
                     self.slots.release(&other);
                 }
@@ -220,8 +225,11 @@ impl PublicTurns {
             taken = self.slots.hold(thread);
         }
         let new = taken.ok_or(TURNS_FULL)?;
-        self.held.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string());
-        if new && let Some(id) = id {
+        // A stand-in name is not a thread to ask about: unanswered, its place goes after a while.
+        if !detached {
+            self.held.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string());
+        }
+        if new && let Some(id) = request.get("id") {
             self.asked.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), (thread.to_string(), method != "turn/start"));
         }
         Ok(())
@@ -237,11 +245,8 @@ impl PublicTurns {
         if let Some(review) = answer.pointer("/result/reviewThreadId").and_then(Value::as_str)
             && review != thread
         {
-            self.slots.release(&thread);
-            if self.slots.hold(review).is_some() {
-                self.held.lock().unwrap_or_else(|p| p.into_inner()).insert(review.to_string());
-                self.slots.settle(review);
-            }
+            self.slots.rename(&thread, review);
+            self.held.lock().unwrap_or_else(|p| p.into_inner()).insert(review.to_string());
         } else if settles {
             self.slots.settle(&thread);
         }
@@ -256,16 +261,22 @@ impl PublicTurns {
         }
     }
 
-    /// The tab closed: with its turns interrupted the places are free; else they stay taken until
-    /// the app-server says the thread works no more.
+    /// The tab or its connection closed, and no answer comes any more: with its turns interrupted the
+    /// places are free; else they stay taken until the app-server says the thread works no more.
     fn close(&self, interrupted: bool) {
+        self.asked.lock().unwrap_or_else(|p| p.into_inner()).clear();
         for thread in self.held.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             if interrupted { self.slots.release(&thread) } else { self.slots.settle(&thread) }
         }
     }
 }
 
-/// Whether the app-server works in `thread`; true when it cannot be asked.
+static NEXT_REVIEW: AtomicU64 = AtomicU64::new(1);
+
+/// The app-server's error code for a thread it does not have (JSON-RPC's "invalid request").
+const NO_SUCH_THREAD: i64 = -32600;
+
+/// Whether the app-server works in `thread`; true when it cannot be asked or could not say.
 async fn thread_active(server: &Server, thread: &str) -> bool {
     let asked = tokio::time::timeout(OWNER_WAIT, async {
         let (mut upstream, _) = server.app_server.connect().await.ok()?;
@@ -274,7 +285,10 @@ async fn thread_active(server: &Server, thread: &str) -> bool {
         upstream.send(UpstreamMessage::Text(json!({ "method": "initialized" }).to_string().into())).await.ok()?;
         let answer = crate::app_session::ask(&mut upstream, "ragon-web-turns-2", "thread/read", json!({ "threadId": thread })).await?;
         let _ = upstream.close(None).await;
-        Some(answer.get("error").is_some() || answer.pointer("/result/thread/status/type").and_then(Value::as_str) == Some("active"))
+        if let Some(error) = answer.get("error") {
+            return Some(error.get("code").and_then(Value::as_i64) != Some(NO_SUCH_THREAD));
+        }
+        Some(answer.pointer("/result/thread/status/type").and_then(Value::as_str) == Some("active"))
     });
     asked.await.ok().flatten().unwrap_or(true)
 }
@@ -617,10 +631,6 @@ pub async fn run_tab_held(
             }
         }
     }
-    // Nothing left to do after an interrupt: the tab holds no place any more.
-    if let Some(turns) = tab.shared.public_turns.get() {
-        turns.close(false);
-    }
     tab.close(false).await;
     stderr_task.abort();
     // The writer ends when the last sender is gone, and the tab holds one.
@@ -750,6 +760,9 @@ impl Tab {
             shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            if let Some(turns) = shared.public_turns.get() {
+                turns.close(false);
+            }
             shared.trace(TurnTraces::disconnected);
             server.forget_tab(tab);
             let _ = out.send(event("work://exit", Value::Null));
@@ -899,7 +912,7 @@ impl Tab {
             && TURN_REQUESTS.contains(&method)
             && let Some(thread) = vetted.pointer("/params/threadId").and_then(Value::as_str)
         {
-            turns.take(&self.server, method, thread, vetted.get("id")).await?;
+            turns.take(&self.server, method, thread, &vetted).await?;
         }
         // A duration, because a phone's clock is not this machine's.
         let waited = waited_ms.filter(|ms| (0.0..=WAITED_MAX_MS).contains(ms)).unwrap_or_default();
@@ -910,6 +923,9 @@ impl Tab {
         });
         upstream_tx.send(UpstreamMessage::Text(vetted.to_string().into())).map_err(|err| {
             self.shared.trace(|traces| traces.unsent(&vetted["id"]));
+            if let Some(turns) = self.shared.public_turns.get() {
+                turns.answered(&vetted["id"].to_string(), &json!({ "error": "not sent" }));
+            }
             format!("could not reach the agent's server: {err}")
         })
     }
@@ -963,6 +979,9 @@ impl Tab {
             self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            if let Some(turns) = self.shared.public_turns.get() {
+                turns.close(false);
+            }
             self.shared.trace(TurnTraces::disconnected);
             self.server.forget_tab(self.id);
             if announce {
