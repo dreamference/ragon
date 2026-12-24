@@ -66,6 +66,8 @@ export function ScheduledView(props: {
   sidebar?: HTMLElement | null;
   /** The automations (AutomationsPanel.tsx), with `[features] scheduled_view` on. */
   automations?: ReactNode;
+  /** The tasks listed there as runs (`[features] night_in_scheduled`): the inbox here leaves them out. */
+  shownAsRuns?: readonly string[];
 }) {
   const { notice } = props;
   const [data, setData] = useState<{ tasks: bridge.NightTask[]; reports: { name: string; modified: number }[] } | null>(null);
@@ -101,7 +103,7 @@ export function ScheduledView(props: {
     if (props.openRun) props.onRead?.(props.openRun);
   }, [props.openRun]);
 
-  const finished = data?.tasks.filter((entry) => FINISHED.includes(entry.status)) ?? [];
+  const finished = data?.tasks.filter((entry) => FINISHED.includes(entry.status) && !props.shownAsRuns?.includes(entry.id)) ?? [];
   const waiting = data?.tasks.filter((entry) => !FINISHED.includes(entry.status)) ?? [];
   const name = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
   const unread = finished.filter((entry) => isUnread(entry, props.seen, props.read ?? [])).length;

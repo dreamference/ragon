@@ -128,6 +128,8 @@ export interface Prefs {
   nightSeen: string | null;
   /** Night Shift's finished runs opened since the last Mark all as read (nightinbox.ts, DESKTOP §16 B41). */
   nightRead: string[];
+  /** Those marks are on the runs themselves now (`[features] night_in_scheduled`), moved once. */
+  nightMarksMoved: boolean;
   /** Where /review's findings go: into the thread, or a review thread of their own. */
   reviewDelivery: "inline" | "detached";
   /** Overrides for approval requests in new desktop Work tasks. */
