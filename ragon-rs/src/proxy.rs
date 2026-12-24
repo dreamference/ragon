@@ -87,19 +87,13 @@ fn parsed_host(url: &str) -> Option<String> {
     parsed.and_then(|url| url.host_str().map(str::to_ascii_lowercase)).or_else(|| host_name(text))
 }
 
-/// The domain NetBird gives the peers of a Ragon network (REMOTE_ACCESS §4.1).
-const OVERLAY_DOMAIN: &str = "netbird.selfhosted";
-
 /// Whether the host of `url` is a name under the overlay's domain, or a node's overlay name under
 /// another domain (`ragon-<id>.<domain>`, as the locator reads it): such a host follows the rule of
 /// REMOTE_ACCESS §16.4.1 whatever its source, TLS under the node's pin or a refusal, never a first-use
 /// pin and never plain HTTP. Only the name is judged here; an address inside NetBird's network is
 /// recognised by the destination rule's other half (row R2, D1), which needs NetBird's own report.
 pub fn is_overlay_host(url: &str) -> bool {
-    parsed_host(url).is_some_and(|host| {
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
-        host.strip_suffix(OVERLAY_DOMAIN).is_some_and(|rest| rest.ends_with('.')) || ragon_node_locator::node_peer(&host).is_some()
-    })
+    parsed_host(url).is_some_and(|host| ragon_node_locator::is_overlay_name(&host, None))
 }
 
 /// The node behind an overlay name, proven under its pin for this session: the name, the addresses

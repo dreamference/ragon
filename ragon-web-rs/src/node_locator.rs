@@ -189,7 +189,7 @@ impl Node {
     /// `ragon node use <overlay name>`, never seen on the LAN): its address is that name.
     pub fn overlay_only(&self) -> bool {
         !self.remote.is_empty()
-            && self.address.eq_ignore_ascii_case(&self.remote)
+            && same_host(&self.address, &self.remote)
             && self.overlay_name_is_its_own()
     }
 
@@ -695,7 +695,7 @@ const WHO_LIMIT: u64 = 64 * 1024;
 /// served over plain HTTP too). `None` when it follows none, does not say or does not answer; an
 /// overlay name is not asked, since nothing is sent to one before it proved itself.
 pub fn follows(node: &Node) -> Option<String> {
-    if !node.remote.is_empty() && node.address.eq_ignore_ascii_case(&node.remote) {
+    if is_overlay_name(&node.address, Some(node)) {
         return None;
     }
     let addresses = (node.address.as_str(), node.model_port)
@@ -707,11 +707,9 @@ pub fn follows(node: &Node) -> Option<String> {
     stream.set_read_timeout(Some(WHO_WAIT)).ok()?;
     stream.set_write_timeout(Some(WHO_WAIT)).ok()?;
     let host = url_host(&node.address);
-    write!(
-        stream,
-        "GET {INFO_PATH} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )
-    .ok()?;
+    // Sent in one piece, for a server that reads once.
+    let request = format!("GET {INFO_PATH} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
     let mut answer = Vec::new();
     // A server that keeps the connection open ends in a timeout, with the answer read before it.
     let _ = stream.take(WHO_LIMIT).read_to_end(&mut answer);
@@ -966,6 +964,26 @@ fn enclosing_end(text: &str, open: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Whether two host names are one: their case and a final dot say nothing.
+pub fn same_host(one: &str, other: &str) -> bool {
+    let whole = |name: &str| name.trim_end_matches('.').to_ascii_lowercase();
+    whole(one) == whole(other)
+}
+
+/// The domain NetBird gives the peers of a Ragon network
+/// (specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §4.1).
+const OVERLAY_DOMAIN: &str = ".netbird.selfhosted";
+
+/// Whether `host` is a name on the overlay: one under its domain, a node's under another domain
+/// ([`node_peer`]), or the overlay name of the `remembered` node. Nothing is asked of such a name
+/// before it proved itself. Only the name is judged, no address.
+pub fn is_overlay_name(host: &str, remembered: Option<&Node>) -> bool {
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    name.ends_with(OVERLAY_DOMAIN)
+        || node_peer(&name).is_some()
+        || remembered.is_some_and(|node| !node.remote.is_empty() && same_host(&node.remote, &name))
 }
 
 /// The node a peer name names: a node prefix, an id of at least eight hex digits and dashes, a
@@ -2255,6 +2273,39 @@ mod tests {
         }
         assert_eq!(over_tls("HTTP://h:1/a/").as_deref(), Some("https://h:1/a"));
         assert_eq!(over_tls("https://h"), None);
+    }
+
+    /// Tracker #1875. The launcher and the scheduler both judge a name by this.
+    #[test]
+    fn an_overlay_name_is_known_by_its_domain_its_form_or_the_remembered_node() {
+        let remembered = Node {
+            remote: "Box.VPN.example".to_string(),
+            ..Node::default()
+        };
+        let known = |host: &str| is_overlay_name(host, Some(&remembered));
+        for name in [
+            "box.vpn.example",
+            "BOX.vpn.example.",
+            "any.netbird.selfhosted",
+            "any.netbird.selfhosted.",
+            "ragon-0123abcd-ef01.corp.example",
+            "RAGON-0123ABCD-EF01.corp.example.",
+        ] {
+            assert!(known(name), "{name}");
+        }
+        for name in [
+            "",
+            "192.0.2.7",
+            "2001:db8::7",
+            "spark.local",
+            "box.vpn.example.org",
+            "netbird.selfhosted",
+            "ragon-nothex.corp.example",
+        ] {
+            assert!(!known(name), "{name}");
+        }
+        assert!(!is_overlay_name("box.vpn.example", None));
+        assert!(!is_overlay_name("", Some(&Node::default())), "it has none");
     }
 
     #[test]

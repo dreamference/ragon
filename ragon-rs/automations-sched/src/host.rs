@@ -472,10 +472,10 @@ impl HostMachine {
         self.model_server().0
     }
 
-    /// Whether `at` is the remembered node at its overlay name: it is asked nothing before it proved itself.
+    /// Whether `at` is a name on the overlay, or the remembered node's there: it is asked nothing before it proved itself.
     fn is_overlay_name(&self, at: &Node) -> bool {
         let remembered = locator::remembered_at(&self.codex_home.join(locator::NODE_FILE));
-        remembered.is_some_and(|node| !node.remote.is_empty() && node.remote.eq_ignore_ascii_case(&at.address))
+        locator::is_overlay_name(&at.address, remembered.as_ref())
     }
 
     /// The primary of this client: the one of the session that started the scheduler, else the one
@@ -924,7 +924,7 @@ impl Machine for HostMachine {
     fn model_up(&self) -> bool {
         // A node at its overlay name is asked nothing before `ragon` has proved it is that node.
         let (url, node) = self.model_server();
-        if node.is_some_and(|node| node.address.eq_ignore_ascii_case(&node.remote)) {
+        if node.is_some_and(|node| locator::same_host(&node.address, &node.remote)) {
             return true;
         }
         model_answers(&url, self.model_port)
@@ -1550,6 +1550,19 @@ mod tests {
         let at = |address: &str| Node { address: address.to_string(), model_port: 8000, ..Node::default() };
         assert!(is_this_machine(&at("localhost")) && is_this_machine(&at("127.0.0.1")));
         assert!(!is_this_machine(&at("192.0.2.50")) && !is_this_machine(&at("no-such-name.invalid")));
+    }
+
+    /// Tracker #1875.
+    #[test]
+    fn an_overlay_name_is_known_however_it_is_written_and_whether_it_is_remembered_or_not() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join(locator::NODE_FILE), r#"{"node": "x", "address": "192.0.2.7", "remote": "box.vpn.example"}"#).unwrap();
+        let machine = HostMachine::new(dir.path(), dir.path());
+        let known = |address: &str| machine.is_overlay_name(&Node { address: address.to_string(), ..Node::default() });
+        for name in ["box.vpn.example", "Box.vpn.example.", "ragon-0123abcd-ef01.corp.example"] {
+            assert!(known(name), "{name}");
+        }
+        assert!(!known("192.0.2.7") && !known("node.example."));
     }
 
     #[test]
