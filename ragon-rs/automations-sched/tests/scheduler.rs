@@ -1365,6 +1365,18 @@ fn a_damaged_scheduler_file_is_reported_and_the_time_off_is_still_seen() {
 }
 
 #[test]
+fn a_month_off_writes_a_bounded_number_of_records() {
+    let mut rig = rig("RRULE:FREQ=MINUTELY;INTERVAL=1");
+    rig.tick(T0 + MIN / 2);
+    let report = rig.tick(T0 + 30 * 24 * HOUR);
+    assert_eq!(report.missed + 1, 30 * 24 * 60, "every time is accounted for");
+    let records = rig.records();
+    assert_eq!(records.len(), 100 + 2, "100 missed, one for all before them, one run");
+    let earlier: Vec<_> = records.iter().filter_map(|record| record.error.as_deref()).collect();
+    assert_eq!(earlier, ["43099 earlier times missed"]);
+}
+
+#[test]
 fn runs_held_by_the_gate_all_run_after_it_opens_and_none_is_skipped_busy() {
     let mut rig = rig(HOURLY);
     create(&rig.store, "second", AutomationKind::Cron, HOURLY, T0, None);

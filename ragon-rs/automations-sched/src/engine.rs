@@ -35,6 +35,9 @@ pub const SKIP_STREAK: usize = 3;
 
 /// A clock this far behind the last tick was set back; less is ordinary drift.
 pub const CLOCK_STEP_TOLERANCE_MS: i64 = 5 * 60_000;
+/// Missed times of one automation that get a record of their own; one more record names the earlier ones.
+pub const MAX_MISSED_RECORDS: usize = 100;
+const MISSED_SUMMARY: &str = "earlier times missed";
 
 pub const REASON_BENCHMARK: &str = "benchmark running";
 /// The inbox note of a run held back by the benchmark gate (AU-7); the run itself starts when it opens.
@@ -330,8 +333,12 @@ impl Scheduler {
     /// interrupted `failed` ("interrupted"); they are never rerun (the history key blocks it).
     fn boot(&mut self, machine: &dyn Machine, now_ms: i64, report: &mut TickReport) -> Result<()> {
         self.booted = true;
+        let mut summaries: Vec<(String, i64)> = Vec::new();
         for mut record in self.store.list_runs(None, None)? {
             let id = record.automation_id.clone();
+            if record.state == RunState::Missed && record.error.as_deref().is_some_and(|text| text.contains(MISSED_SUMMARY)) {
+                summaries.push((id.clone(), record.scheduled_at_ms));
+            }
             let in_flight = matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval);
             let ours = record.machine.as_deref().is_none_or(|machine_name| machine_name == self.settings.machine);
             if in_flight && ours && !machine.run_alive(&record) {
@@ -352,6 +359,11 @@ impl Scheduler {
                 if let Some(set) = self.deferred.get_mut(&id) {
                     set.remove(&record.scheduled_at_ms);
                 }
+            }
+        }
+        for (id, last) in summaries {
+            if let Some(times) = self.deferred.get_mut(&id) {
+                times.retain(|time| *time > last);
             }
         }
         if let Ok(text) = std::fs::read_to_string(self.queue_path())
@@ -587,9 +599,7 @@ impl Scheduler {
             return Ok(());
         }
 
-        for time in older {
-            self.record_missed(&automation.id, *time, now_ms, report)?;
-        }
+        self.record_missed_times(&automation.id, older, now_ms, report)?;
         let window_ms = self.catch_up_window_ms(automation, file, anchor_ms, latest);
         let catch_up_wanted = Self::catch_up_wanted(automation);
         if late && (!catch_up_wanted || now_ms - latest > window_ms) {
@@ -648,11 +658,8 @@ impl Scheduler {
         let Some(&latest) = times.iter().next_back() else { return Ok(()) };
         let window = self.catch_up_window_ms(automation, file, anchor_ms, latest);
         let wanted = Self::catch_up_wanted(automation);
-        for time in &times {
-            if *time != latest {
-                self.record_missed(&automation.id, *time, now_ms, report)?;
-            }
-        }
+        let older: Vec<i64> = times.iter().copied().filter(|time| *time != latest).collect();
+        self.record_missed_times(&automation.id, &older, now_ms, report)?;
         if !wanted || now_ms - latest > window {
             self.record_missed(&automation.id, latest, now_ms, report)?;
         } else {
@@ -661,6 +668,22 @@ impl Scheduler {
         }
         if let Some(set) = self.deferred.get_mut(&automation.id) {
             set.clear();
+        }
+        Ok(())
+    }
+
+    /// One record for each of the newest [`MAX_MISSED_RECORDS`] times and one for all before them.
+    fn record_missed_times(&mut self, id: &str, times: &[i64], now_ms: i64, report: &mut TickReport) -> Result<()> {
+        let (earlier, newest) = times.split_at(times.len().saturating_sub(MAX_MISSED_RECORDS));
+        if let Some(&last) = earlier.last() {
+            let mut record = RunRecord::missed(make_run_id(now_ms), id, last, now_ms, Some(self.settings.machine.clone()));
+            record.error = Some(format!("{} {MISSED_SUMMARY}", earlier.len()));
+            self.store.save_run(&record)?;
+            self.seen.extend(earlier.iter().map(|time| (id.to_string(), *time)));
+            report.missed += earlier.len();
+        }
+        for time in newest {
+            self.record_missed(id, *time, now_ms, report)?;
         }
         Ok(())
     }
