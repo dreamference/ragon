@@ -396,7 +396,7 @@ fn follows(saved: &str, known: &[Option<&Node>]) -> Option<String> {
         let text = answer.and_then(|answer| read_bounded(answer, 64 * 1024));
         let Some(info) = text.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { continue };
         let Some(own) = info["node_id"].as_str().filter(|id| !id.is_empty()) else { continue };
-        return locator::followed(own, info["primary_id"].as_str(), info["follows"].as_str()).map(str::to_string);
+        return locator::followed(own, info["primary_id"].as_str(), info.get("follows").map(|said| said.as_str().unwrap_or_default())).map(str::to_string);
     }
     None
 }
