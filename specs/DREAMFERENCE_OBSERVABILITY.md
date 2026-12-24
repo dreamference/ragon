@@ -68,7 +68,9 @@ again. A file created, removed or renamed in the folder of the project's policy 
 that turn local too: a policy may have come and gone. Admin reports the air gap as on after the next
 exporter has answered that it reads it as on. A refusal is written down beside the collector's settings:
 until an exporter gives that answer or the admin sets the air gap off, Admin says "not confirmed",
-nothing is exported, and the supervisor starts an exporter only to answer a new request.
+nothing is exported, and the supervisor starts an exporter only to answer a new request. With a switch off
+or without a collector no exporter can answer, and Admin reports the air gap as on; the question is kept,
+and the next exporter answers it before it may connect.
 
 | Field | Type and scope |
 |---|---|
