@@ -2757,6 +2757,7 @@ def test_out_cannot_reach_outside_the_worktree_through_a_link(job_node, tmp_path
     home = tmp_path / "home-of-the-node"
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "id_ed25519").write_text("private\n", encoding="utf-8")
+    (tmp_path / "probe").symlink_to(home)  # The job makes the same link: skipped where refused.
     job = NodeJob.submit(
         job_request(commit=job_node["commit"], out="x/.ssh", command=["ln", "-s", str(home), "x"]),
         "/x",
