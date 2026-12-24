@@ -110,7 +110,7 @@ FILE_REPORT: Final[str] = "file"  # The first to get a thread; the lasting recor
 # How long stop() lets a trip in progress get its last kill action and its reports out. With the two
 # samples it waits first that is 14.5 s: 5 s for a socket request without an answer, up to 5 s for a
 # `docker kill` that ends within REPORT_HOLD_S, 4 s for an inbox command that hangs when the sampler
-# sends the reports itself, and 0.5 s to write. PsiGuardUnit gives `systemctl stop` 15 s.
+# sends the reports itself, and 0.5 s to write. The limits around it are in psi_guard_unit.
 STOP_WAIT_S: Final[float] = 12.5
 
 # How many times to try turning the container name into a cgroup path before settling for the
@@ -208,6 +208,7 @@ class MemoryPressureWatchdog:
             "inbox": self._report_to_inbox,
         }
         self._unsent = set(self._unclaimed)
+        # Only the sampler thread touches this, so no report is ever given two threads.
         self._report_threads: dict[str, threading.Thread] = {}
         # Set once the kill is out, or just before its last and slowest path. On that path the
         # reports then hold back for REPORT_HOLD_S, or until _hold_over.
@@ -236,8 +237,8 @@ class MemoryPressureWatchdog:
     def start(self) -> bool:
         """Starts watching, unless the kernel does not expose PSI.
 
-        The sampler comes first: it is the guard, and the reports are optional. If it cannot
-        start, the error is the caller's and no report thread is left waiting.
+        The sampler is the guard, and the reports are optional: it alone hands out their threads,
+        so if it cannot start, the error is the caller's and no report thread is left waiting.
 
         Returns:
             bool: True if the watchdog is running, False if PSI is unavailable.
@@ -250,7 +251,6 @@ class MemoryPressureWatchdog:
         except BaseException:
             self._thread = None  # Nothing for stop() to wait for.
             raise
-        self._start_reports()
         return True
 
     def stop(self) -> None:
@@ -273,7 +273,10 @@ class MemoryPressureWatchdog:
         ends the thread, and the guard is then silently absent for the rest of the load. A
         watchdog that has stopped watching is worse than one that never started, since nothing
         else reports its absence. Losing a sample to a transient error costs one second.
+
+        The report threads are handed out before the first sample, which may already trip.
         """
+        self._start_reports()
         breach_started_at: float | None = None
 
         while not self._stop.is_set():
@@ -433,8 +436,9 @@ class MemoryPressureWatchdog:
 
         One each, so that a destination that never answers holds up only itself. They start with
         the watchdog, because a new thread needs memory; one that could not start is tried again
-        once the kill is out or its last command runs. start() and a trip on the first sample may
-        both get here: the second thread for a report finds it claimed.
+        once the kill is out or its last command runs. Runs on the sampler thread only: with a
+        second caller two threads could go to one report and none to the next. Whatever keeps a
+        thread from starting, the sampler goes on without it.
         """
         for name in tuple(self._unclaimed):
             if name in self._report_threads:
@@ -444,7 +448,7 @@ class MemoryPressureWatchdog:
                     target=self._await_report, args=(name,), name="psi-report", daemon=True
                 )
                 thread.start()
-            except (RuntimeError, MemoryError):
+            except Exception:  # noqa: BLE001 - a missing report thread must not cost the guard
                 return
             self._report_threads[name] = thread
 
