@@ -2,7 +2,8 @@
 //! Its rules are those of `dreamference/config/trace_storage_budget.py`: room is made before a
 //! write, expired segments go first, then the oldest; what does not fit is dropped, not the old limit.
 
-use super::{Drops, RECORD_MAX_BYTES, reason};
+use super::context::is_producer_id;
+use super::{CONNECTIONS_MAX, Drops, RECORD_MAX_BYTES, reason};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,9 @@ use std::time::Duration;
 
 /// Records written and dropped, by reason, since the store was made.
 pub const COUNTERS_FILE: &str = "counters.json";
+/// The producers whose reports the store remembers, the last ones heard. Ones that lost nothing are
+/// not among them; one that is forgotten and still runs is counted again on its next connection.
+const REPORTS_MAX: usize = 4 * CONNECTIONS_MAX;
 const TRACES: &str = "traces";
 /// How often the diagnostics directory is measured again: others write there too.
 const MEASURE_MS: u64 = 60_000;
@@ -74,6 +78,9 @@ pub struct Store {
     measured_ms: Option<u64>,
     pub written: u64,
     pub dropped: Drops,
+    /// What each producer had dropped when it last reported, and is part of `dropped`; oldest report
+    /// first. Saved in the same step as `dropped`, so a report is counted once over a restart too.
+    reported: Vec<(String, Drops)>,
 }
 
 impl Store {
@@ -82,7 +89,8 @@ impl Store {
         let traces = dir.join(TRACES);
         fs::create_dir_all(&traces)?;
         let closed = list(&traces)?;
-        let (written, dropped) = read_counters(&dir.join(COUNTERS_FILE));
+        let counters = dir.join(COUNTERS_FILE);
+        let (written, dropped) = read_counters(&counters);
         let mut store = Store {
             dir: dir.to_path_buf(),
             limits,
@@ -92,6 +100,7 @@ impl Store {
             measured_ms: None,
             written,
             dropped,
+            reported: read_reported(&counters),
         };
         store.expire(now_ms);
         Ok(store)
@@ -100,6 +109,25 @@ impl Store {
     pub fn count(&mut self, reason: &'static str, n: u64) {
         let count = self.dropped.entry(reason).or_default();
         *count = count.saturating_add(n);
+    }
+
+    /// What of a producer's `totals` was not reported before; it is from now on.
+    pub fn new_drops(&mut self, producer: String, totals: Drops) -> Drops {
+        let at = self.reported.iter().position(|(id, _)| *id == producer);
+        let mut before = at.map_or_else(Drops::new, |at| self.reported.remove(at).1);
+        let mut new = Drops::new();
+        for (reason, total) in totals {
+            let seen = before.entry(reason).or_default();
+            if total > *seen {
+                new.insert(reason, total - *seen);
+                *seen = total;
+            }
+        }
+        self.reported.push((producer, before));
+        if self.reported.len() > REPORTS_MAX {
+            self.reported.remove(0);
+        }
+        new
     }
 
     /// Writes one line, or counts why it was dropped.
@@ -233,6 +261,7 @@ impl Store {
             "schema_version": 1,
             "written": self.written,
             "dropped": self.dropped,
+            "reported": self.reported,
         });
         let path = self.dir.join(COUNTERS_FILE);
         let new = path.with_extension("json.new");
@@ -265,6 +294,19 @@ pub(super) fn read_counters(path: &Path) -> (u64, Drops) {
         saved["written"].as_u64().unwrap_or(0),
         reason::ALL.into_iter().filter_map(count).collect(),
     )
+}
+
+fn read_reported(path: &Path) -> Vec<(String, Drops)> {
+    let text = fs::read(path).unwrap_or_default();
+    let saved: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    let one = |entry: &serde_json::Value| {
+        let id = entry[0].as_str().filter(|id| is_producer_id(id))?;
+        let count = |reason: &'static str| Some((reason, entry[1][reason].as_u64()?));
+        let drops = reason::PRODUCER.into_iter().filter_map(count).collect();
+        Some((id.to_owned(), drops))
+    };
+    let entries = saved["reported"].as_array().into_iter().flatten();
+    entries.filter_map(one).collect()
 }
 
 /// The bytes of the files below `dir`; links are not followed.
@@ -379,5 +421,29 @@ mod tests {
         fs::create_dir(dir.join(TRACES)).unwrap();
         store.append(&line(2), DAY_MS);
         assert_eq!(lines(&dir), [line(2)]);
+    }
+
+    #[test]
+    fn a_producers_totals_are_counted_once_also_over_a_restart_and_for_a_bounded_number() {
+        let home = tempfile::tempdir().unwrap();
+        let open = || Store::open(home.path(), Limits::default(), DAY_MS).unwrap();
+        let id = |n: usize| format!("{n:016x}");
+        let full = |n: u64| Drops::from([(reason::QUEUE_FULL, n)]);
+        let mut store = open();
+        assert_eq!(store.new_drops(id(1), full(3)), full(3));
+        assert_eq!(store.new_drops(id(1), full(3)), Drops::new());
+        assert_eq!(store.new_drops(id(2), full(3)), full(3));
+        store.save_counters().unwrap();
+        let mut store = open();
+        let more = Drops::from([(reason::QUEUE_FULL, 5), (reason::UNAVAILABLE, 1)]);
+        let new = Drops::from([(reason::QUEUE_FULL, 2), (reason::UNAVAILABLE, 1)]);
+        assert_eq!(store.new_drops(id(1), more), new);
+        for n in 3..=REPORTS_MAX + 1 {
+            store.new_drops(id(n), full(1));
+        }
+        assert_eq!(store.reported.len(), REPORTS_MAX);
+        // The one heard longest ago went, not the first one ever heard.
+        assert_eq!(store.new_drops(id(1), full(5)), Drops::new());
+        assert_eq!(store.new_drops(id(2), full(3)), full(3));
     }
 }

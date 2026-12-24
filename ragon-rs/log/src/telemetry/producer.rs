@@ -1,6 +1,7 @@
 //! The producer's side: a bounded queue and one thread that sends it. [`Producer::emit`] takes a
 //! lock that is never held over I/O, and returns; a full queue or an absent writer drops and counts.
 
+use super::context::producer_id;
 use super::record::Record;
 use super::{Drops, PRODUCER_QUEUE_MAX_BYTES, PRODUCER_QUEUE_MAX_RECORDS, frame, ipc, reason};
 use std::collections::VecDeque;
@@ -20,14 +21,14 @@ struct State {
     sending: bool,
     closed: bool,
     dropped: Drops,
-    /// Drops the writer has not been told of.
-    unreported: Drops,
+    /// Whether `dropped` holds more than the present connection was told.
+    untold: bool,
 }
 
 impl State {
     fn drop_record(&mut self, reason: &'static str) {
         *self.dropped.entry(reason).or_default() += 1;
-        *self.unreported.entry(reason).or_default() += 1;
+        self.untold = true;
     }
 }
 
@@ -65,9 +66,10 @@ impl Producer {
         }
         let shared = Arc::new(Shared::default());
         let (theirs, dir) = (shared.clone(), dir.to_path_buf());
+        let id = producer_id().map_err(|e| format!("telemetry: {e}"))?;
         std::thread::Builder::new()
             .name("telemetry-send".into())
-            .spawn(move || send(&theirs, component, &dir))
+            .spawn(move || send(&theirs, component, id, &dir))
             .map_err(|e| format!("telemetry: {e}"))?;
         Ok(Producer {
             component,
@@ -145,15 +147,17 @@ impl Drop for Producer {
 
 type Wire = Option<Box<dyn Write + Send>>;
 
-/// The frame that tells the writer what was dropped here.
-fn report(drops: &Drops) -> Option<Vec<u8>> {
+/// The frame that tells the writer what `producer` has dropped since its start. Totals under a name
+/// of its own, so that they can be told to each connection again: whether the last one was read, or
+/// died with them in its buffer, cannot be seen from here (tracker #1577).
+fn report(producer: &str, drops: &Drops) -> Option<Vec<u8>> {
     let known = drops.iter().filter(|(r, _)| reason::PRODUCER.contains(r));
     let counts: serde_json::Map<_, _> = known.map(|(r, n)| (r.to_string(), (*n).into())).collect();
     if counts.is_empty() {
         return None;
     }
     frame(
-        serde_json::json!({ "dropped": counts })
+        serde_json::json!({ "producer": producer, "dropped": counts })
             .to_string()
             .as_bytes(),
     )
@@ -163,6 +167,8 @@ fn report(drops: &Drops) -> Option<Vec<u8>> {
 struct Line<'a> {
     shared: &'a Shared,
     component: &'a str,
+    /// Names this producer in its reports.
+    id: String,
     dir: &'a Path,
     wire: Wire,
     retry_at: Instant,
@@ -175,6 +181,7 @@ impl Line<'_> {
         for _ in 0..2 {
             if self.wire.is_none() && Instant::now() >= self.retry_at {
                 self.wire = ipc::connect(self.dir, self.component).ok();
+                self.shared.state().untold = true;
                 self.retry_at = Instant::now() + RETRY;
             }
             match self.write(next) {
@@ -193,34 +200,30 @@ impl Line<'_> {
 
     fn write(&mut self, next: Option<&[u8]>) -> io::Result<()> {
         let out = self.wire.as_mut().ok_or(ErrorKind::NotConnected)?;
-        let drops = std::mem::take(&mut self.shared.state().unreported);
-        if let Some(frame) = report(&drops)
-            && let Err(e) = out.write_all(&frame)
-        {
+        let drops = {
             let mut state = self.shared.state();
-            for (reason, n) in drops {
-                *state.unreported.entry(reason).or_default() += n;
-            }
-            return Err(e);
+            std::mem::take(&mut state.untold).then(|| state.dropped.clone())
+        };
+        // An error costs this connection, and the next one is told everything again.
+        if let Some(frame) = drops.and_then(|drops| report(&self.id, &drops)) {
+            out.write_all(&frame)?;
         }
         next.map_or(Ok(()), |frame| out.write_all(frame))
     }
 }
 
-fn send(shared: &Shared, component: &str, dir: &Path) {
+fn send(shared: &Shared, component: &str, id: String, dir: &Path) {
     let mut line = Line {
         shared,
         component,
+        id,
         dir,
         wire: None,
         retry_at: Instant::now(),
     };
     loop {
         let mut state = shared.state();
-        while state.queue.is_empty()
-            && !state.closed
-            && (line.wire.is_none() || state.unreported.is_empty())
-        {
+        while state.queue.is_empty() && !state.closed && (line.wire.is_none() || !state.untold) {
             state = shared
                 .changed
                 .wait(state)
