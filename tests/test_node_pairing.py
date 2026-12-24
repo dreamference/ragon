@@ -4352,3 +4352,15 @@ def test_the_model_probe_has_no_address_for_an_unchecked_pairing(monkeypatch, tm
     assert NodePairing.model_probe_addresses([NODE]) == {}
     assert old.ask() == 0
     assert NodePairing.model_probe_addresses([NODE]) == {NODE: ["192.168.7.7:8000"]}
+
+
+@pytest.mark.parametrize(
+    "mark", [{"unconfirmed": True}, {"unpair_confirmed": True}, {"wipe_confirmed": True}]
+)
+def test_a_record_that_offers_no_work_is_no_paired_node(monkeypatch, tmp_path, mark):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, **mark}))
+    assert NodePairing.paired() == [] and NodePairing.find("spark-1", browse=False) is None
+    assert not NodePairing.is_member(NODE)
+    assert [record["node"] for record in NodePairing.on_record()] == [NODE]
