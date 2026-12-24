@@ -751,9 +751,13 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "ragon-install\bin"
           $program = Join-Path $dir "ragon.exe"
+          # A release's plugin mirror, beside the folder where install.ps1 puts it (#1673).
+          $mirror = Join-Path (Split-Path $dir) "plugins-mirror.tar.zst"
+          Set-Content -Path $mirror -Value "mirror"
           & $program uninstall --yes
           if ($LASTEXITCODE -ne 0) { throw "ragon uninstall failed (exit $LASTEXITCODE)" }
           $ErrorActionPreference = "Stop"
+          if (Test-Path $mirror) { throw "$mirror is still there" }
           # The detached removal waits for ragon.exe to exit, then starts a PowerShell, which can take
           # a while on a fresh runner ("Preparing modules for first use").
           for ($i = 0; $i -lt 90 -and (Test-Path $dir); $i++) { Start-Sleep -Seconds 1 }
