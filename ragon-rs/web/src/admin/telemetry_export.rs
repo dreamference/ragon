@@ -21,7 +21,8 @@ pub fn act(home: &Path, action: &str, inputs: &Value) -> Value {
 }
 
 /// Returns once no export runs and the next one has answered that it reads the air gap as on:
-/// `airgap.set` asks this after it wrote the policy (O6).
+/// `airgap.set` asks this after it wrote the policy (O6). Without the program nobody is asked; the policy
+/// file itself holds every export that a later program begins, whatever its environment says.
 pub fn ended(home: &Path) -> Result<(), String> {
     ended_with(&program(), home)
 }
