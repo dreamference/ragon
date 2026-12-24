@@ -35,33 +35,27 @@ def test_a_watchdog_that_never_started_stops_without_a_thread_to_wait_for():
     assert watchdog._stop.is_set()
 
 
-def test_trip_is_flushed_before_kill_returns(monkeypatch):
-    real_stdout = sys.stdout
+def test_the_trip_line_is_flushed_when_the_trip_returns(monkeypatch):
     buffered = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
-    monkeypatch.setattr(sys, "stdout", buffered)
     watchdog = MemoryPressureWatchdog("test-container")
-    seen = []
+    monkeypatch.setattr(watchdog, "_kill", lambda: True)
 
-    def kill():
-        seen.append(buffered.buffer.getvalue().decode())
-        return True
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sys, "stdout", buffered)
+        watchdog._trip("avg60", 27, 60)
 
-    monkeypatch.setattr(watchdog, "_kill", kill)
-    watchdog._trip("avg60", 27, 60)
-
-    monkeypatch.setattr(sys, "stdout", real_stdout)
-    assert "memory stalled 27%" in seen[0]
-    assert "test-container" in seen[0]
-    assert "kill requested" in seen[0]
+    written = buffered.buffer.getvalue().decode()
+    assert "memory stalled 27%" in written
+    assert "test-container" in written
+    assert "kill requested" in written
 
 
 def test_trip_is_appended_to_state_file(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
-    watchdog = MemoryPressureWatchdog("test-container")
-    monkeypatch.setattr(watchdog, "_kill", lambda: False)
-
-    watchdog._trip("avg60", 27, 60)
-    watchdog._trip("avg10", 75, 4)
+    for reading in (("avg60", 27, 60), ("avg10", 75, 4)):
+        watchdog = MemoryPressureWatchdog("test-container")
+        monkeypatch.setattr(watchdog, "_kill", lambda: False)
+        watchdog._trip(*reading)
 
     log = tmp_path / ".local/state/ragon/psi-trips.log"
     lines = log.read_text().splitlines()
@@ -100,7 +94,7 @@ def test_trip_inbox_is_optional(monkeypatch, present):
 
 
 @pytest.mark.parametrize("running", [False, True], ids=["stopped", "running"])
-def test_socket_kill_verifies_after_reply_timeout(monkeypatch, running):
+def test_a_lost_reply_is_checked_only_after_the_fallback_kill(monkeypatch, running):
     requests, commands = [], []
     watchdog = MemoryPressureWatchdog("test-container")
     watchdog._container_id = "container-id"
@@ -126,6 +120,8 @@ def test_socket_kill_verifies_after_reply_timeout(monkeypatch, running):
 
     def inspect(argv, **kwargs):
         commands.append(argv)
+        if argv[1] == "kill":  # A stopped container cannot be killed; this one cannot either way.
+            return SimpleNamespace(returncode=1)
         return SimpleNamespace(returncode=0, stdout=f"{str(running).lower()}\n")
 
     socket_path = "/run/test-docker.sock"
@@ -133,9 +129,10 @@ def test_socket_kill_verifies_after_reply_timeout(monkeypatch, running):
     monkeypatch.setattr("socket.socket", lambda *args: Socket())
     monkeypatch.setattr("subprocess.run", inspect)
 
-    assert watchdog._kill_via_docker_socket() is (not running)
+    assert watchdog._kill() is (not running)
     assert requests[0].startswith(b"POST /containers/container-id/kill?")
     assert commands == [
+        ["docker", "kill", "test-container"],
         [
             "docker",
             "--host",
@@ -144,7 +141,7 @@ def test_socket_kill_verifies_after_reply_timeout(monkeypatch, running):
             "--format",
             "{{.State.Running}}",
             "container-id",
-        ]
+        ],
     ]
 
 
@@ -176,7 +173,6 @@ def _trip_file(home):
 
 @linux_only
 @pytest.mark.parametrize("stalled", ["journal", "file", "inbox lookup", "inbox launch"])
-@pytest.mark.xfail(strict=True, reason="bug #1651: a stalled report holds up the kill")
 def test_a_stalled_report_does_not_hold_up_the_kill(monkeypatch, tmp_path, request, stalled):
     monkeypatch.setenv("HOME", str(tmp_path))
     log = _trip_file(tmp_path)
@@ -211,7 +207,6 @@ def test_a_stalled_report_does_not_hold_up_the_kill(monkeypatch, tmp_path, reque
 
 
 @pytest.mark.parametrize("route", ["direct", "socket"])
-@pytest.mark.xfail(strict=True, reason="bug #1652: no test pins the order of kill and reports")
 def test_every_report_starts_after_the_first_kill_action(monkeypatch, tmp_path, route):
     monkeypatch.setenv("HOME", str(tmp_path))
     log = tmp_path / ".local/state/ragon/psi-trips.log"
@@ -247,7 +242,6 @@ def test_every_report_starts_after_the_first_kill_action(monkeypatch, tmp_path, 
     assert reported() == {"journal": True, "file": True, "inbox": True}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1659: each container call has its own full timeout")
 def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypatch):
     # Every call takes almost all the time it is given; the clock only moves by those times.
     clock = [0.0]
@@ -309,7 +303,6 @@ raise SystemExit(psi_watchdog.main(["test-container"]))
 
 
 @linux_only
-@pytest.mark.xfail(strict=True, reason="bug #1651: a stalled report holds up the kill")
 def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pipe, capfd):
     # The unit's own process, with a full journal pipe, a trip file that cannot be opened, an
     # inbox command that hangs and a container service that accepts and never answers.
@@ -377,3 +370,43 @@ def test_a_full_disk_costs_only_the_reports_it_holds(monkeypatch, tmp_path):
 
     assert watchdog.killed
     assert len(launched) == 1
+
+
+def test_a_fallback_kill_that_hangs_does_not_hide_the_trip(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(psi_watchdog, "REPORT_HOLD_S", 0.1)
+    log = tmp_path / ".local/state/ragon/psi-trips.log"
+    seen = []
+
+    def hanging_kill(argv, **kwargs):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not (log.exists() and log.read_text()):
+            time.sleep(0.01)
+        seen.append(log.exists() and log.read_text())
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr("subprocess.run", hanging_kill)
+    watchdog = MemoryPressureWatchdog("test-container")
+    monkeypatch.setattr(watchdog, "_docker_api", lambda action, body=b"": False)
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 27.0))
+
+    assert watchdog.start()
+    watchdog._thread.join(timeout=20)
+
+    assert "memory stalled 27%" in seen[0]
+    assert watchdog.tripped and not watchdog.killed
+
+
+def test_the_report_threads_end_with_a_watchdog_that_never_fired(monkeypatch):
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
+    watchdog = MemoryPressureWatchdog("test-container", sample_interval_s=0.01)
+    monkeypatch.setattr(watchdog, "_ensure_cgroup_resolved", lambda: None)
+    assert watchdog.start()
+    threads = list(watchdog._report_threads)
+    assert len(threads) == 3
+
+    watchdog.stop()
+
+    for thread in threads:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
