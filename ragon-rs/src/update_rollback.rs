@@ -2,9 +2,9 @@
 //! what `ragon update` asks before it changes a file.
 //!
 //! Both read the record of `ragon-rs/update-rollback`. Only `ragon update --set-up-rollback` creates one,
-//! when the switch is on and a person at a terminal agrees. This version still refuses it before that
-//! question, because it lacks [`ragon_update_rollback::machine::MISSING`]. Without a record a
-//! rollback is refused with one line and an update works as before.
+//! when the switch is on and a person at a terminal agrees. On Linux and on Windows this version still
+//! refuses it before that question, because it lacks [`ragon_update_rollback::machine::MISSING`].
+//! Without a record a rollback is refused with one line and an update works as before.
 //!
 //! With a record, `--rollback` says why the record allows none. Where the record allows one, this
 //! version still refuses on Linux and on Windows, before the first service is held: it cannot read the
@@ -556,7 +556,8 @@ mod tests {
         for (enabled, here, version, words) in [
             (false, here(), Some(N), OFF),
             (true, here(), None, "built from source"),
-            (true, here(), Some(N), MISSING),
+            // On a Mac nothing is missing, but this test is not run by an administrator.
+            (true, here(), Some(N), if MISSING.is_empty() { "administrator" } else { MISSING }),
         ] {
             let (code, out) = asked_to_set_up(&[SET_UP], enabled, here, version);
             assert_eq!((code, out.lines().count()), (1, 1), "{out}");

@@ -24,14 +24,15 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::Duration;
 
-/// What the set-up needs on a real machine and this version does not have (§7 of the spec). An
+/// What the set-up needs on a real machine and this version does not have (§7 of the spec); empty on a
+/// Mac, which has every part. An
 /// update through the record is named where a node's update stops on a machine that is set up.
 pub const MISSING: &str = if cfg!(windows) {
     "an update through the record"
 } else if cfg!(target_os = "linux") {
     "guarded containers"
 } else {
-    "old paths that nothing but the undo opens again"
+    ""
 };
 /// Why a rollback goes no further than its checks.
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
