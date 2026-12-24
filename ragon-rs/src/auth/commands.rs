@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use base64::Engine;
+use ragon_remote_node::primary_trust::Trust;
 use serde_json::{Value, json};
 
 use super::strings::{self, Key, Lang};
@@ -324,11 +325,10 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     let mut builder = base();
     if let Some(bound) = &bound {
         builder = bound.apply(builder);
-    } else if let Some(pem) = &ca_pem
-        && let Ok(cert) = reqwest::Certificate::from_pem(pem)
-    {
-        builder = builder.tls_built_in_root_certs(false).add_root_certificate(cert);
+    } else if let Some(pem) = &ca_pem {
         verified_node_id = verified_node_id.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
+        let trust = Trust { pem: pem.clone(), node: verified_node_id.clone(), at_door: pin::shows_door(&gate), system: false, any_name: false };
+        builder = crate::proxy::trusting(builder, &trust);
     }
     if verified_node_id.is_none()
         && reqwest::Url::parse(&gate).is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))

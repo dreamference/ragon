@@ -48,6 +48,7 @@
 //! node with no Python needs too and which uses the same crates:
 //!
 //! - [`primary_pin`]: the one primary this node follows, pinned at pairing.
+//! - [`primary_trust`]: whether a certificate is that of the primary a client means.
 //! - [`cluster_certificate`]: the key, the request, and the checked and installed answer.
 //! - [`node_account`]: the same two for a node whose service runs as an account of its own, which
 //!   keeps the files and is asked over a local socket (on Windows a named pipe).
@@ -81,6 +82,7 @@ pub mod paths;
 pub mod peer;
 pub mod primary_only;
 pub mod primary_pin;
+pub mod primary_trust;
 pub mod public_cert;
 pub mod public_cert_task;
 mod served_model;

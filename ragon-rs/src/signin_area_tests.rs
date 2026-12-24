@@ -170,7 +170,7 @@ async fn the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_wit
     assert!(refused.is_err());
     assert!(started.elapsed() < Duration::from_secs(10), "the wait outlived its limit");
     // The pinned CA, trusted by the process's direct clients, makes the same address answer.
-    crate::proxy::trust_node_ca(&std::fs::read(&ca).unwrap());
+    crate::proxy::trust_node_ca(&std::fs::read(&ca).unwrap(), None, &host);
     let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert_eq!(model.id, "t-model");
 }
