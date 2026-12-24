@@ -21,6 +21,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from dreamference.chat import image_search_sidecar as image_module
+from dreamference.chat.api_sidecar import SIDECARS
+from dreamference.chat.api_sidecars import ApiSidecars
 from dreamference.chat.image_search_sidecar import SIGLIP_CONTAINER_NAME, ImageSearchSidecar
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK
 from dreamference.chat.speech_sidecar import STT_IMAGE, SpeechSidecar
@@ -34,6 +36,7 @@ PACKAGE = ROOT / "dreamference"
 SHARED_NAMES = {"CONTAINER_TELEMETRY_OPT_OUT", "TELEMETRY_OPT_OUT_ARGS"}
 
 OPTED_OUT = {
+    "chat/api_sidecars.py:run_command",
     "chat/image_search_sidecar.py:siglip_command",
     "chat/speech_sidecar.py:run_command",
     "hardware/model_downloader.py:tensorize_model",
@@ -139,6 +142,12 @@ def test_the_siglip_container_is_opted_out() -> None:
 
 def test_the_speech_container_is_opted_out() -> None:
     _assert_opted_out(SpeechSidecar.run_command(), STT_IMAGE)
+
+
+@pytest.mark.parametrize("sidecar", SIDECARS, ids=lambda sidecar: sidecar.name)
+def test_the_containers_of_the_api_are_opted_out(sidecar) -> None:
+    # They run the speech image too (#921).
+    _assert_opted_out(ApiSidecars.run_command(sidecar), STT_IMAGE)
 
 
 def test_the_diffusion_container_is_opted_out(monkeypatch) -> None:
