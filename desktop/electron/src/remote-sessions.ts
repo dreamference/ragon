@@ -277,11 +277,14 @@ export class RemoteSessions {
           if (this.opening.get(window) === attempt) this.opening.delete(window);
         }
         const ws = new WebSocket(auth.url.replace(/^https:/, "wss:"), {
-          createConnection: () => link, followRedirects: false, handshakeTimeout: TIMEOUT, maxPayload: LIMIT,
+          createConnection: () => link, followRedirects: false, maxPayload: LIMIT,
           // The device secret alone names the host; a `Ragon-Watch` beside it is refused.
           headers: { Authorization: `Bearer ${auth.token}`, "Originator": "desktop",
             "Ragon-Paired-Client": paired[host.server_id] },
         });
+        // `handshakeTimeout` has no effect on a socket that is handed in.
+        const upgrade = setTimeout(() => ws.terminate(), TIMEOUT);
+        for (const event of ["open", "close"]) ws.once(event, () => clearTimeout(upgrade));
         const connection = new RemoteConnection(ws, { id: host.server_id, name: host.name || host.server_id }, auth,
           (notification) => this.emit(window, { notification }), () => {
             if (this.connections.get(window) === connection) {
