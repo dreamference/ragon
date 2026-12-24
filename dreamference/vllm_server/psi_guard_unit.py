@@ -12,6 +12,12 @@ from typing import Final
 
 PSI_GUARD_UNIT: Final[str] = "ragon-psi-guard"
 SYSTEMD_TIMEOUT_S: Final[float] = 15.0
+# A stop during a trip: the guard itself waits up to 14.5 s for the last kill action and the reports.
+# systemd ends whatever is left of the unit after UNIT_STOP_LIMIT_S, and the caller stops waiting for
+# `systemctl stop` after STOP_CALL_LIMIT_S. The 5 s between them are for a host that is slow to
+# deliver a signal, schedule the guard or take the process down.
+UNIT_STOP_LIMIT_S: Final[float] = 20.0
+STOP_CALL_LIMIT_S: Final[float] = 25.0
 QUOTED: Final[str] = "\"'\\"
 
 
@@ -21,6 +27,9 @@ class PsiGuardUnit:
     The unit is a file in the user's systemd folder and is enabled, so it comes back at boot
     (the node's user lingers) beside the model container, which docker restarts by policy. A
     transient `systemd-run` unit did not survive a reboot.
+
+    `KillMode=mixed`: a stop signals the watchdog alone, not the `docker kill` or the inbox command
+    it may have running; those end with it, once the trip is recorded or `TimeoutStopSec` is over.
     """
 
     @staticmethod
@@ -42,7 +51,13 @@ class PsiGuardUnit:
         Returns:
             str: The unit file.
         """
-        words = [sys.executable, "-m", "dreamference.vllm_server.psi_watchdog", container_name]
+        words = [
+            sys.executable,
+            "-u",
+            "-m",
+            "dreamference.vllm_server.psi_watchdog",
+            container_name,
+        ]
         command = " ".join(
             '"' + w.replace("\\", "\\\\").replace('"', '\\"') + '"'
             if any(c.isspace() or c in QUOTED for c in w)
@@ -55,6 +70,8 @@ class PsiGuardUnit:
             "StartLimitIntervalSec=0\n\n"
             "[Service]\n"
             f"ExecStart={command}\n"
+            "KillMode=mixed\n"
+            f"TimeoutStopSec={UNIT_STOP_LIMIT_S:g}\n"
             "Restart=on-failure\n"
             "RestartSec=30\n\n"
             "[Install]\n"
@@ -62,12 +79,12 @@ class PsiGuardUnit:
         )
 
     @classmethod
-    def _systemctl(cls, *args: str) -> bool:
+    def _systemctl(cls, *args: str, limit_s: float = SYSTEMD_TIMEOUT_S) -> bool:
         try:
             result = subprocess.run(
                 ["systemctl", "--user", *args],
                 capture_output=True,
-                timeout=SYSTEMD_TIMEOUT_S,
+                timeout=limit_s,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
@@ -100,7 +117,7 @@ class PsiGuardUnit:
     @classmethod
     def stop(cls) -> None:
         """Stops and disables the unit and removes its file; a no-op when it is not there."""
-        cls._systemctl("stop", PSI_GUARD_UNIT)
+        cls._systemctl("stop", PSI_GUARD_UNIT, limit_s=STOP_CALL_LIMIT_S)
         path = cls.unit_file()
         if path.exists():
             cls._systemctl("disable", PSI_GUARD_UNIT)

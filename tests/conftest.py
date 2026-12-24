@@ -2495,7 +2495,10 @@ def _no_real_psi_guard_unit(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_leaked_watchdog():
+def _no_leaked_watchdog(monkeypatch):
+    from dreamference.vllm_server import psi_watchdog
+
+    monkeypatch.setattr(psi_watchdog, "which", lambda command: None)
     # A background `start_server` leaves its PSI watchdog running. One test did so against the
     # real /proc/pressure/memory, and the thread's `docker inspect` retries were counted by a
     # later test's fake `subprocess.run`, which then failed only when run after it.

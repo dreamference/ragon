@@ -104,6 +104,7 @@ dreamference/
 │   ├── vllm_startup_monitor.py           # VLLMStartupMonitor
 │   ├── model_loading_monitor.py          # ModelLoadingMonitor
 │   ├── psi_watchdog.py                   # MemoryPressureWatchdog
+│   ├── open_once_gate.py                 # OpenOnceGate, the watchdog's events
 │   ├── diagnostics.py                    # ContainerDiagnostics
 │   ├── host_safety_setup.py              # HostSafetySetup (ragon-admin host check|setup)
 │   ├── sandbox_prerequisite.py           # SandboxPrerequisite (bubblewrap's AppArmor profile, checked every run)
