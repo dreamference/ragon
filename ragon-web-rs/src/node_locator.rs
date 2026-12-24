@@ -1093,6 +1093,13 @@ pub fn is_overlay_name(host: &str, remembered: Option<&Node>) -> bool {
         || remembered.is_some_and(|node| !node.remote.is_empty() && same_host(&node.remote, &name))
 }
 
+/// Whether a primary shows its cluster's certificate at `host` and `port`, its own id in it. For
+/// `localhost` a door shows the model port's own, and at a VPN name every port does.
+#[must_use]
+pub fn shows_door(host: &str, port: u16) -> bool {
+    port == DOOR_PORT && !is_overlay_name(host, None) && !host.eq_ignore_ascii_case("localhost")
+}
+
 /// The file with the authority that the machine pinned at `pin` shows at `host` and `port`, as the
 /// launcher's `pin::path_at`. A node first met at its door has the cluster's authority as the pin:
 /// the machine's own beside it signs what its model port shows, and any port at its VPN name; the
