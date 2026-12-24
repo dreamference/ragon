@@ -8,7 +8,7 @@
 .palette-option { display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 31px; padding: 5px 10px; font-weight: 400; line-height: 20px; }
 .palette-option:hover { background: var(--hover); }
 .palette-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-option kbd { color: var(--faint); font: inherit; font-size: 12px; }
+.palette-option kbd { height: 18px; padding: 0 6px; border-radius: 10px; background: var(--selected); color: var(--text); font: inherit; font-size: 12px; }
 .first-steps { display: flex; flex-direction: column; margin: 8px -4px 0; padding: 12px; border-radius: 20px; background: var(--raised); box-shadow: var(--shadow-card); }
 .first-steps header { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .first-steps header strong { flex: 1; color: var(--text); font-size: 13px; font-weight: 500; }
