@@ -483,10 +483,24 @@ fn node_beside(
     remembered: Option<Node>,
     follows: impl FnOnce(&Node) -> Option<String>,
 ) -> Option<Node> {
+    // It follows a primary, and nothing here says which: neither loopback nor another node will do.
+    let named = pin.is_some_and(|pin| !pin.trim().is_empty());
+    if primary == Some("")
+        && !named
+        && session != Some(SESSION_OWN)
+        && session_node_from(session).is_none()
+    {
+        return Some(nowhere(
+            String::new(),
+            format!(
+                "primary, not known here: the file that names it is damaged or cannot be read; pair this machine again, or name the primary in {PIN_ENV}"
+            ),
+        ));
+    }
     let (is_node, remembered) = as_client(is_node, primary, remembered);
     let known = session_node_from(session).or_else(|| remembered.clone());
     let node = remote_node_in_session(pin, is_node, session, remembered)?;
-    Some(if pin.is_some_and(|pin| !pin.trim().is_empty()) {
+    Some(if named {
         its_primary(node, known, follows)
     } else {
         node
@@ -510,19 +524,26 @@ pub fn its_primary(
         return primary;
     }
     let short = short_node_id(&id);
+    let who = if node.name.is_empty() {
+        &node.address
+    } else {
+        &node.name
+    };
+    let name = format!(
+        "primary {short}, not known here yet: {who} is a node of its cluster; start ragon once, or name the primary in {PIN_ENV}"
+    );
+    nowhere(id, name)
+}
+
+/// A primary (id `node`) that nothing here can lead to; `name` says why. The request fails with that
+/// in its message, and never goes to this machine.
+fn nowhere(node: String, name: String) -> Node {
     Node {
-        name: format!(
-            "primary {short}, not known here yet: {} is a node of its cluster; start ragon once, or name the primary in {PIN_ENV}",
-            if node.name.is_empty() {
-                &node.address
-            } else {
-                &node.name
-            }
-        ),
+        name,
         address: "primary-not-known.invalid".to_string(),
         model_port: DEFAULT_MODEL_PORT,
         search_port: Some(8888),
-        node: id,
+        node,
         ..Node::default()
     }
 }
