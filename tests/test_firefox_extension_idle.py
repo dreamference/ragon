@@ -52,9 +52,10 @@ def _needs_firefox():
 # Pastes the code into the extension's own popup and presses Connect once, as the user does.
 # Firefox loads a popup in one <browser> and moves it to the panel's: on a slow machine the first one
 # found is soon gone, so each round asks the one that is there now, until the popup shows that the
-# background page took the code.
+# background page took the code, or the status given after the code.
 PAIR_JS = """
-const [id, code, done] = arguments;
+const [id, code] = arguments, done = arguments[arguments.length - 1];
+const wanted = arguments.length > 3 ? arguments[2] : null;
 let last = "no popup";
 (async () => {
   const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
@@ -75,7 +76,7 @@ let last = "no popup";
   }`;
   const script = "data:,(" + encodeURIComponent(look) + ")()";
   const heard = new WeakSet();
-  while (["no popup", "not ready", "idle"].includes(last)) {
+  while (wanted ? last !== wanted : ["no popup", "not ready", "idle"].includes(last)) {
     const b = [...document.querySelectorAll("browser")].find(inPopup);
     if (b && !heard.has(b)) {
       heard.add(b);
@@ -191,7 +192,11 @@ def _geckodriver(log: Path):
     ports = ["--port", str(port), "--marionette-port", str(_free_port())]
     with log.open("wb") as out:
         driver = subprocess.Popen(
-            ["geckodriver", *ports, "--allow-system-access"], stdout=out, stderr=out
+            ["geckodriver", *ports, "--allow-system-access"],
+            stdout=out,
+            stderr=out,
+            # Newer Firefox versions read this variable in place of the option geckodriver passes.
+            env={**os.environ, "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"},
         )
     try:
         for _ in range(60):
@@ -407,7 +412,10 @@ class BrowserMcp:
         params = {
             "name": name,
             "arguments": arguments,
-            "_meta": {"x-codex-turn-metadata": {"thread_id": "test", "turn_id": self.turn}},
+            "_meta": {
+                "threadId": "test",
+                "x-codex-turn-metadata": {"thread_id": "test", "turn_id": self.turn},
+            },
         }
         result = self.request("tools/call", params, approve=approve)
         return result["isError"], result["content"][0]["text"]
@@ -491,6 +499,8 @@ def test_real_pair_and_serve_drive_firefox_after_idle(tmp_path, built_example):
             firefox.script(PAIR_JS, code)
             _line_matching(pair_lines, r"^Paired\.")
             time.sleep(IDLE)
+            # A mistyped code is refused in the popup, and the link goes on.
+            firefox.script(PAIR_JS, "rgx1.80.nope", "refused: bad pairing code")
 
             error, message = mcp.call("browser_open", {"url": url})
             assert not error, message
