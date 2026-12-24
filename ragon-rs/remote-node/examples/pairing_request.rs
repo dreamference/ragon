@@ -1,5 +1,5 @@
 //! `ragon node request` on a node without Python, for tests/test_secondary_pairing_native.py:
-//! `pairing_request [--join] <home> <node id> <host key> [<title>|<address>|<port>|<node>]...`.
+//! `pairing_request [--join] [--ports <door>,<model>] <home> <node id> <host key> [<title>|<address>|<port>|<node>]...`.
 //! An empty node id or host key is a machine without one.
 //!
 //! The person's answers come on standard input. What the launcher does to the authorized keys is
@@ -90,6 +90,12 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let join = args.first().is_some_and(|first| first == "--join");
     args.drain(..usize::from(join));
+    let mut ports = (1, 1); // Closed: 443 and 8000 may be this machine's own.
+    if args.first().is_some_and(|first| first == "--ports") {
+        let (door, model) = args[1].split_once(',').expect("<door>,<model>");
+        ports = (door.parse().expect("a port"), model.parse().expect("a port"));
+        args.drain(..2);
+    }
     let [home, id, host_key, adverts @ ..] = &args[..] else { panic!("pairing_request <home> <node id> <host key> [advert]...") };
     let primaries = adverts
         .iter()
@@ -111,6 +117,6 @@ fn main() {
         }
     });
     let console = Console { input: &mut std::io::stdin().lock(), out: &mut std::io::stdout(), stop };
-    let flow = Flow::new(&machine, console).waiting(Duration::from_millis(100), Duration::from_secs(60));
+    let flow = Flow::new(&machine, console).waiting(Duration::from_millis(100), Duration::from_secs(60)).at_ports(ports.0, ports.1);
     std::process::exit(if join { flow.joining() } else { flow }.run(false));
 }
