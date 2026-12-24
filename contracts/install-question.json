@@ -7,6 +7,7 @@
   "choose": "Choose 1 or 2 [1]: ",
   "found": "Primaries on this network:",
   "none_found": "No primary was found on this network. A first machine is listed once its first account is made.",
+  "finish": "To finish, run this on {primary}:",
   "offer_first": "Make this the first machine instead? [Y/n] ",
   "alone_note": "It works alone for now: it can be added to a cluster, but it cannot have nodes yet.",
   "grow_note": "Add another machine to go faster"

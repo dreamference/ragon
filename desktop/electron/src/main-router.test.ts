@@ -116,7 +116,7 @@ const data = Buffer.from("sample").toString("base64");
 const relative = "fixture";
 const bounds = { x: 1, y: 2, width: 3, height: 4 };
 const site = "https://example.invalid/";
-const quick = { on: false, shortcut: DEFAULT_SHORTCUT, registered: false, problem: null };
+const quick = { on: false, shortcut: DEFAULT_SHORTCUT, registered: false, problem: null, code: null };
 const terminal = { processId: "terminal-fixture", threadId: thread, cwd: relative, title: "Test", exitCode: null };
 
 const adminTarget = { url: "https://admin.example.invalid", nodeId: "223e4567-e89b-42d3-a456-426614174111", token: "fixture" };
@@ -594,6 +594,15 @@ const cases = {
     await nodes.list(executable);
     return [{ choice: "fixture-node" }, value("selected")];
   },
+  // This box has no Mac or Windows node installed under the fixture's paths, so nothing is asked.
+  "node/install-question": ({ home }) => {
+    fs.mkdirSync(path.join(home, ".config", "dreamference"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".config", "dreamference", "install-kind"), "first\n");
+    return [{}, value({ ask: false, self: null, command: null })];
+  },
+  "node/install-kind": ({ home }) => [{ kind: "join" }, value(null, () => {
+    expect(fs.readFileSync(path.join(home, ".config", "dreamference", "install-kind"), "utf8")).toBe("join\n");
+  })],
   "ssh/list": (f) => {
     const { alias, endpoint } = sshHost(f);
     return [{}, value([{ alias, enabled: false, endpoint }])];

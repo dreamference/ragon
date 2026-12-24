@@ -179,6 +179,9 @@ export type FromView =
   /** Settings › Node (nodes.ts): the nodes on the network, by name, and the choice of one. */
   | { type: "node/list" }
   | { type: "node/use"; choice: string }
+  /** The installer's question at the first start of a Mac or Windows node (nodes.ts), and its answer. */
+  | { type: "node/install-question" }
+  | { type: "node/install-kind"; kind: "first" | "join" }
   /** Settings › Connections › SSH: local discovery and desktop-only choices. */
   | { type: "ssh/list" }
   | { type: "ssh/update"; alias: string; choice: "enabled" | "removed" | "listed" }

@@ -723,7 +723,11 @@ class NightShiftRunner:
             unit = run.current_unit
             used = cls.host.scope_memory_current(f"{unit}.scope") if unit else 0
             headroom += max(0, cap - used)
-        headroom += sum(max(0, limit - used) for limit, used in cls.host.agent_run_places())
+        try:
+            places = cls.host.agent_run_places()
+        except OSError:
+            return "the machine's other agent runs cannot be read now"
+        headroom += sum(max(0, limit - used) for limit, used in places)
         available = cls.host.mem_available_bytes() - headroom
         if available < MEMORY_RESERVE + cap:
             return (

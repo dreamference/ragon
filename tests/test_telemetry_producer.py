@@ -137,8 +137,37 @@ def test_a_missing_writer_costs_nothing_and_its_drops_are_told_to_the_next(tmp_p
     assert producer.dropped == {"unavailable": 2}
     writer = StandInWriter(tmp_path, "gate")
     assert emit(producer)
-    assert writer.wait(2)[0] == {"dropped": {"unavailable": 2}}
-    assert producer.flush(5) and not producer.dropped
+    report = writer.wait(2)[0]
+    assert re.fullmatch("[0-9a-f]{16}", report.pop("producer"))
+    assert report == {"dropped": {"unavailable": 2}}
+    # A connection is told again only when more was lost.
+    assert emit(producer) and len(writer.wait(3)) == 3
+    assert "dropped" not in writer.frames()[2]
+
+
+def test_drops_a_writer_never_read_are_told_to_the_next(tmp_path, monkeypatch):
+    monkeypatch.setattr(telemetry, "RETRY_S", 0.0)
+    producer = TelemetryProducer("gate", tmp_path)
+    assert emit(producer) and producer.flush(5)
+    path = tmp_path / "gate.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as deaf:
+        deaf.bind(str(path))
+        deaf.listen()
+        assert emit(producer) and producer.flush(5)
+        # Both frames lie in the buffer of a connection that is never accepted.
+        assert producer.wire is not None and producer.dropped == {"unavailable": 1}
+    path.unlink()
+    second = StandInWriter(tmp_path, "gate")
+    assert emit(producer)
+    told = second.wait(2)[0]
+    assert told["dropped"] == {"unavailable": 1}
+    # The next connection hears the total again under the same name, so it can be counted once.
+    producer.wire.shutdown(socket.SHUT_RDWR)
+    second.server.close()
+    path.unlink()
+    third = StandInWriter(tmp_path, "gate")
+    assert emit(producer)
+    assert third.wait(2)[0] == told
 
 
 def test_a_restarted_writer_gets_the_next_record(tmp_path, monkeypatch):

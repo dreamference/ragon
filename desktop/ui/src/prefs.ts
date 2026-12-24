@@ -93,6 +93,8 @@ export interface Prefs {
   keepInTray: boolean;
   /** The first-run page was seen (DESKTOP §16 B6). */
   welcomed: boolean;
+  /** "Add to my cluster" was chosen on the installer's question, which comes back until this machine is paired. */
+  installJoin: boolean;
   /** The first-run messages of browser use already shown, by key (browserFirstRun.ts, BU28). */
   browserFirstRunSeen: string[];
   /** Names, paths and symbols dictation should spell as written (Settings › Voice), sent to the speech-to-text service as its prompt. */
