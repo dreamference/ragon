@@ -1150,6 +1150,7 @@
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/MessagesTest.kt @dreamference/desktop
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/PanelLanguageTest.kt @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
+/tests/test_mac_scripts_keys_lock.py               @dreamference/nodes
 /dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
 /tests/test_admin_ticket.py                    @dreamference/nodes @dreamference/security
 /tests/test_admin_root.py                      @dreamference/nodes @dreamference/security
@@ -1171,6 +1172,7 @@
 /tests/test_fit_table.py                        @dreamference/release
 /tests/test_site_fit.py                         @dreamference/docs
 /ragon-rs/test_home.rs                                 @dreamference/agent
+/ragon-rs/src/test_home_tests.rs                       @dreamference/agent
 /ragon-rs/test-home-macros/Cargo.toml                  @dreamference/agent
 /ragon-rs/test-home-macros/src/lib.rs                  @dreamference/agent
 /dreamference/admin/backups.py                    @dreamference/security @dreamference/web

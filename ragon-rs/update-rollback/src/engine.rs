@@ -91,6 +91,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         let bytes = files::tree_bytes(&self.layout.generation(&installed.installed.id))?;
         self.guard_space(2 * bytes, &[], true)?;
         self.host.guards()?;
+        self.host.busy()?;
         if let Err(why) = files::stage(self.layout, &installed.installed, &folder) {
             let _ = files::remove_tree(&folder);
             return Err(format!("{why}; nothing was changed"));
@@ -102,9 +103,16 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         })
     }
 
-    /// Install what an updater made of `stage`. Engine, models and stores stay those of the installed
-    /// version, because such an updater changes programs only.
-    pub fn install(&mut self, stage: Stage, version: &str, asked_by: &str) -> Result<Outcome> {
+    /// Install what an updater made of `stage`. The launch record and the models stay those of the
+    /// installed version, because such an updater changes programs only. `stores` is what the new version
+    /// says that it reads.
+    pub fn install(
+        &mut self,
+        stage: Stage,
+        version: &str,
+        stores: BTreeMap<String, Vec<String>>,
+        asked_by: &str,
+    ) -> Result<Outcome> {
         let manifest = files::manifest(self.layout, stage.installed())?;
         // The same version again, to add a program that was missing.
         let mut id = version.to_owned();
@@ -118,7 +126,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             version,
             source: &stage.folder,
             launch: manifest.launch,
-            stores: manifest.stores,
+            stores,
             changes: Vec::new(),
             asked_by,
         };
@@ -172,7 +180,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     fn prepare_update(
-        &self,
+        &mut self,
         record: &Record,
         update: &Update,
         paths: &[PathBuf],
@@ -187,7 +195,11 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             &update.launch,
             &update.stores,
         )?;
-        self.check(&target)?;
+        self.check(&target, Some(&record.installed))?;
+        self.host.open_firewall(
+            Some(&self.layout.generation(&record.installed.id)),
+            &self.layout.generation(update.id),
+        )?;
         Ok(target)
     }
 
@@ -220,7 +232,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 record.installed.version
             ));
         };
-        let manifest = self.check(&previous)?;
+        let manifest = self.check(&previous, None)?;
         files::manifest(self.layout, &record.installed)?;
         self.guard_space(
             0,
@@ -228,6 +240,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             false,
         )?;
         self.host.guards()?;
+        self.host.busy()?;
         Ok(Plan {
             installed: record.installed,
             previous,
@@ -391,7 +404,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                     );
                 }
                 let target = target(&record);
-                if let Err(why) = self.check(&target) {
+                if let Err(why) = self.check(&target, None) {
                     return self.go_back(record, &why);
                 }
                 if record.retries == 0 {
@@ -425,7 +438,9 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             return Err(self.abandon(record, &why));
         }
         // The stores are compared again now that nothing writes to them.
-        let stopped = self.host.stop().and_then(|()| self.check_stores(&target));
+        let from = changes.map(|_| record.installed.clone());
+        let stopped = self.host.stop();
+        let stopped = stopped.and_then(|()| self.check_stores(&target, from.as_ref()));
         let manifest = match stopped {
             Ok(manifest) => manifest,
             Err(why) => return self.go_back(record, &why),
@@ -645,12 +660,16 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             }
         }
         let before = record.leftovers.len();
-        let left: Vec<String> = record
-            .leftovers
-            .iter()
-            .filter(|id| !kept(id) && files::remove_tree(&self.layout.generation(id)).is_err())
-            .cloned()
-            .collect();
+        let (_, mut left): (Vec<String>, Vec<String>) =
+            record.leftovers.iter().cloned().partition(|id| kept(id));
+        if !left.is_empty() {
+            let gone: Vec<PathBuf> = left.iter().map(|id| self.layout.generation(id)).collect();
+            let installed = self.layout.generation(&record.installed.id);
+            // The rules first: later nothing would say which ones they were.
+            if self.host.close_firewall(&gone, Some(&installed)).is_ok() {
+                left.retain(|id| files::remove_tree(&self.layout.generation(id)).is_err());
+            }
+        }
         record.leftovers = left;
         if record.leftovers.len() != before {
             let _ = self.write(record);
@@ -677,7 +696,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     /// Seal, hashes, data, images and models of a target.
-    fn check(&self, target: &Generation) -> Result<Manifest> {
+    fn check(&self, target: &Generation, from: Option<&Generation>) -> Result<Manifest> {
         let manifest = files::verify(self.layout, target)?;
         for (name, id) in &manifest.launch.images {
             if !self.host.image_present(id) {
@@ -692,14 +711,22 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             .models
             .iter()
             .try_for_each(files::check_snapshot)?;
-        self.check_stores(target)?;
+        self.check_stores(target, from)?;
         Ok(manifest)
     }
 
-    fn check_stores(&self, target: &Generation) -> Result<Manifest> {
+    /// Whether `target` reads the live data. A store that it does not list stops a rollback. An update
+    /// `from` a version that does not list it either goes on: that says nothing about the new version,
+    /// and the store was there before.
+    fn check_stores(&self, target: &Generation, from: Option<&Generation>) -> Result<Manifest> {
         let manifest = files::manifest(self.layout, target)?;
+        let before = from.map(|from| files::manifest(self.layout, from));
+        let before = before.transpose()?;
         for (name, format) in self.host.stores()? {
             match manifest.stores.get(&name) {
+                None if before
+                    .as_ref()
+                    .is_some_and(|before| !before.stores.contains_key(&name)) => {}
                 None => {
                     return Err(format!(
                         "version {} does not know the store {name}",

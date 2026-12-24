@@ -3,10 +3,11 @@
 //!
 //! The service runs as the virtual account `NT SERVICE\ragon-node`: not an administrator, no
 //! password to keep, its own SID for file permissions (the state directory is granted to it at
-//! install). Installing needs an administrator once; the installing user is then granted start,
-//! stop and query on the service itself, so day-to-day `server start|stop|status` needs no
-//! elevation. A supervisor that dies is restarted by the service manager (failure actions), and
-//! the engine dies with it through the Job Object (src/windows_job.rs).
+//! install, and nobody else but SYSTEM and the administrators may change that). Installing needs an
+//! administrator once; the installing user is then granted start, stop and query on the service
+//! itself, so day-to-day `server start|stop|status` needs no elevation. A supervisor that dies is
+//! restarted by the service manager (failure actions), and the engine dies with it through the Job
+//! Object (src/windows_job.rs).
 
 use std::ffi::OsStr;
 use std::io;
@@ -368,16 +369,7 @@ pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path) 
             }
         }
         set_security(&service, &service_sddl(&current_user_sid()?))?;
-        std::fs::create_dir_all(state_dir)?;
-        let grant = format!("{account}:(OI)(CI)M");
-        let out = std::process::Command::new("icacls").arg(state_dir).args(["/grant", &grant]).output()?;
-        if !out.status.success() {
-            return Err(io::Error::other(format!(
-                "icacls {} /grant {grant}: {}",
-                state_dir.display(),
-                String::from_utf8_lossy(&out.stdout).trim()
-            )));
-        }
+        crate::sidecar_run::close_state_dir(state_dir, account).map_err(io::Error::other)?;
         Ok(())
     };
     if let Err(e) = configure() {

@@ -85,6 +85,16 @@ fn in_child(name: &str, tag: &str) -> Option<PathBuf> {
     None
 }
 
+/// The secure server's process, ended with the test, also with one that fails.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn openssl(dir: &Path, args: &[&str]) -> bool {
     Command::new("openssl").args(args).current_dir(dir).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|done| done.success())
 }
@@ -93,8 +103,8 @@ fn openssl(dir: &Path, args: &[&str]) -> bool {
 /// certificate for `localhost` signed by it, with the `serverAuth` usage the node's gate sets
 /// (model_gate_tls.py): macOS's verifier refuses a TLS server certificate without it. It serves the model list, the node's info (id
 /// `node_id`) and its CA. A second call with the same `dir` is the node after its authority renewed
-/// its certificate. Returns the child, the address and the CA's path; `None` without openssl.
-fn secure_server(dir: &Path, node_id: &str) -> Option<(Child, String, PathBuf)> {
+/// its certificate. Returns the server, the address and the CA's path; `None` without openssl.
+fn secure_server(dir: &Path, node_id: &str) -> Option<(Server, String, PathBuf)> {
     // The CA's extensions come from a config of its own: `-addext` puts a second basicConstraints
     // beside the one of the system's openssl.cnf on OpenSSL 1.1.1 (GitHub's macOS 15), and every
     // verifier refuses such a CA. SHA-256 is named because the LibreSSL of older Macs signs with
@@ -126,6 +136,7 @@ fn secure_server(dir: &Path, node_id: &str) -> Option<(Child, String, PathBuf)> 
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
+        .map(Server)
         .ok()?;
     for _ in 0..50 {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -133,8 +144,6 @@ fn secure_server(dir: &Path, node_id: &str) -> Option<(Child, String, PathBuf)> 
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let mut child = child;
-    let _ = child.kill();
     None
 }
 
@@ -150,7 +159,7 @@ async fn the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_wit
     let Some(dir) = in_child("the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_without_it", "secure") else {
         return;
     };
-    let Some((mut server, host, ca)) = secure_server(&dir, "t-node") else {
+    let Some((_server, host, ca)) = secure_server(&dir, "t-node") else {
         eprintln!("no openssl on this machine: the secure half is not run");
         return;
     };
@@ -164,8 +173,6 @@ async fn the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_wit
     crate::proxy::trust_node_ca(&std::fs::read(&ca).unwrap());
     let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert_eq!(model.id, "t-model");
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 /// The launcher's start on an HTTPS host (prepare_args): `auth::trust_pinned_ca`, then the wait.
@@ -177,7 +184,7 @@ async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
     let Some(dir) = in_child("the_start_trusts_the_pinned_ca_before_the_readiness_wait", "pinned") else {
         return;
     };
-    let Some((mut server, host, ca)) = secure_server(&dir, "t-node") else {
+    let Some((_server, host, ca)) = secure_server(&dir, "t-node") else {
         eprintln!("no openssl on this machine: not run");
         return;
     };
@@ -187,13 +194,12 @@ async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
     assert!(wait_for_model_within(&host, Duration::from_secs(1), Duration::from_millis(200), &|| false).await.is_err());
     let pinned = pin::path(&codex_home, "t-node");
     assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await.unwrap(), Some(pinned.clone()));
-    assert_eq!(std::fs::read(&pinned).unwrap(), std::fs::read(&ca).unwrap());
+    // The pin has the lines of a PEM file; openssl on Windows ends its lines with CR LF.
+    assert_eq!(std::fs::read_to_string(&pinned).unwrap(), std::fs::read_to_string(&ca).unwrap().replace("\r\n", "\n"));
     assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await.unwrap(), Some(pinned.clone()));
     assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(pinned.into_os_string()));
     let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert_eq!(model.id, "t-model");
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 /// A node's own machine before its first pin (the first account was just made through the form):
@@ -204,7 +210,7 @@ async fn on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait() 
     let Some(dir) = in_child("on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait", "own") else {
         return;
     };
-    let Some((mut server, host, ca)) = secure_server(&dir, "t-own") else {
+    let Some((_server, host, ca)) = secure_server(&dir, "t-own") else {
         eprintln!("no openssl on this machine: not run");
         return;
     };
@@ -221,8 +227,6 @@ async fn on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait() 
     assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(own.into_os_string()));
     let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert_eq!(model.id, "t-model");
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 /// FRONTDOOR R13 and OP24 in the paths every client uses: the start of the terminal and of the
@@ -242,10 +246,6 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
         std::fs::create_dir_all(folder).unwrap();
     }
     let set = |host: &str| unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", host) };
-    let stop = |mut server: Child| {
-        let _ = server.kill();
-        let _ = server.wait();
-    };
     let Some((server, host, _)) = secure_server(&first, "t-first") else {
         eprintln!("no openssl on this machine: not run");
         return;
@@ -258,7 +258,7 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
     }
     wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     let leaf = std::fs::read(first.join("cert.pem")).unwrap();
-    stop(server);
+    drop(server);
 
     // Renewed by the same authority: another certificate, the same trust, no question.
     let (server, host, _) = secure_server(&first, "t-first").unwrap();
@@ -267,7 +267,7 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
     super::reach_primary(false, false, &codex_home).await.unwrap();
     wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert!(status_json(&host, &codex_home, Lang::En).await["replaced"].is_null());
-    stop(server);
+    drop(server);
 
     // A fresh primary under the old name: another id, another authority.
     let (server, host, ca) = secure_server(&second, "t-second").unwrap();
@@ -347,7 +347,7 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
     assert!(pin::reset(&codex_home, "t-second"));
     assert!(ask_replaced(&replaced, &codex_home, &mut "y\n".as_bytes(), &mut Vec::new()).unwrap());
     super::reach_primary(false, false, &codex_home).await.unwrap();
-    stop(server);
+    drop(server);
 }
 
 /// A plain HTTP host trusts no CA at all.

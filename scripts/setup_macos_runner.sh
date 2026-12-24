@@ -110,7 +110,17 @@ else act "turn Remote Login on" sudo systemsetup -setremotelogin on; fi
 if [[ -z $pubkey ]]; then say "no --ssh-pubkey given; authorized_keys untouched"; else
     auth="$HOME/.ssh/authorized_keys"
     if grep -qsxF "$pubkey" "$auth"; then say "key already in authorized_keys"; else
-        add_key() { mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '%s\n' "$pubkey" >> "$auth" && chmod 600 "$auth"; }
+        # Ragon replaces the whole file when it pairs. Its lock keeps this line from being lost meanwhile.
+        take_keys_lock() {
+            if command -v flock >/dev/null 2>&1; then flock -w 60 9; else
+                perl -e 'use Fcntl ":flock"; alarm 60; open(my $lock, ">&=9") or exit 1; flock($lock, LOCK_EX) or exit 1'
+            fi
+        }
+        add_key() {
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh && {
+                take_keys_lock && printf '%s\n' "$pubkey" >> "$auth" && chmod 600 "$auth"
+            } 9>>"$HOME/.ssh/.ragon-keys.lock"
+        }
         act "append the key to ~/.ssh/authorized_keys" add_key
     fi
 fi

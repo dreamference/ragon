@@ -37,7 +37,7 @@ KINDS = ("answer", "clarify", "propose")
 
 def rows(path):
     """Stream generated conversations from one corpus split."""
-    with path.open() as handle:
+    with path.open(encoding="utf-8") as handle:
         for line in handle:
             yield json.loads(line)
 
@@ -84,7 +84,7 @@ def capture(tokenizer, train_file, port, output):
             raise ValueError("the reference must come from the served base")
         logs = result["choices"][0]["logprobs"]
         records.append({"ids": ids, "top": logs["top_logprobs"][0], "chosen": logs["tokens"][0]})
-    with output.open("x") as handle:
+    with output.open("x", encoding="utf-8") as handle:
         json.dump({"model": BASE, "revision": REVISION, "records": records}, handle)
 
 
@@ -251,10 +251,10 @@ def train(args, tokenizer):
 
     if args.steps < 1 or args.output.exists():
         raise ValueError("choose a positive step count and a new output directory")
-    source = json.loads((args.base / "source.json").read_text())
+    source = json.loads((args.base / "source.json").read_text(encoding="utf-8"))
     if source != {"revision": REVISION, "digest": AdapterBaseDigest.compute(args.snapshot)}:
         raise ValueError("reconstructed base does not match the served snapshot")
-    reference = json.loads(args.reference.read_text())
+    reference = json.loads(args.reference.read_text(encoding="utf-8"))
     if reference["revision"] != REVISION or reference["model"] != BASE:
         raise ValueError("reference is for another base")
     guard()
@@ -286,7 +286,7 @@ def train(args, tokenizer):
             max_parity_error=error,
             train_sha256=hashlib.sha256(train_file.read_bytes()).hexdigest(),
         )
-        (stage / "pilot.json").write_text(json.dumps(result, indent=2))
+        (stage / "pilot.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         stage.rename(args.output)
 
 

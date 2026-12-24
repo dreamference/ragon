@@ -28,6 +28,8 @@ pub struct Machine {
     /// Whether every start asks the record, and whether the old paths are closed.
     pub guarded: bool,
     pub closed: bool,
+    /// Why the firewall takes no rule.
+    pub no_rules: Option<String>,
     pub fence: std::result::Result<(), String>,
     pub can_set_up: std::result::Result<(), String>,
     pub boots: u32,
@@ -45,6 +47,10 @@ pub struct Machine {
     /// Lose power at this effect: 0 before the first one, 1 after it, 2 before the second one...
     pub crash_at: Option<usize>,
     pub effects: usize,
+}
+
+fn id_of(generation: &Path) -> String {
+    generation.file_name().unwrap().to_str().unwrap().into()
 }
 
 pub fn release(version: &str) -> Launch {
@@ -161,6 +167,7 @@ impl Machine {
             root: root.into(),
             guarded: on("guarded"),
             closed: on("closed"),
+            no_rules: None,
             layout,
             programs: programs.iter().map(|name| (*name).into()).collect(),
             free: BTreeMap::new(),
@@ -431,6 +438,7 @@ impl Machine {
             self.log
         );
         assert!(self.open, "log: {:?}", self.log);
+        assert_eq!(self.firewall(), kept, "log: {:?}", self.log);
         assert_eq!(
             fs::read_to_string(self.root.join("bridge.json")).unwrap(),
             format!("version {version}")
@@ -447,6 +455,18 @@ impl Machine {
         assert_eq!(folders, kept);
         assert!(!self.layout.state.join("reserve").exists());
         assert!(self.record().leftovers.is_empty());
+    }
+
+    /// The generations that the firewall has rules for.
+    pub fn firewall(&self) -> Vec<String> {
+        let rules = fs::read_dir(self.root.join("firewall"));
+        let mut found: Vec<_> = rules
+            .into_iter()
+            .flatten()
+            .map(|item| id_of(&item.unwrap().path()))
+            .collect();
+        found.sort();
+        found
     }
 
     fn mark(&self, name: &str, on: bool) {
@@ -590,6 +610,24 @@ impl Host for Machine {
         self.mark("guarded", on);
         self.guarded = on;
         self.effect("guarded");
+        Ok(())
+    }
+    fn open_firewall(&mut self, from: Option<&Path>, to: &Path) -> Result<()> {
+        self.effect("firewall");
+        assert!(self.running.is_some(), "stopped before the rules were made");
+        assert!(from.is_none_or(|from| self.firewall().contains(&id_of(from))));
+        self.no_rules.clone().map_or(Ok(()), Err)?;
+        fs::create_dir_all(self.root.join("firewall").join(id_of(to))).unwrap();
+        self.effect("firewall changed");
+        Ok(())
+    }
+    fn close_firewall(&mut self, gone: &[PathBuf], to: Option<&Path>) -> Result<()> {
+        self.effect("firewall");
+        assert!(to.is_none_or(|to| self.firewall().contains(&id_of(to))));
+        for folder in gone {
+            let _ = fs::remove_dir(self.root.join("firewall").join(id_of(folder)));
+        }
+        self.effect("firewall changed");
         Ok(())
     }
     fn fence(&mut self, _layout: &Layout, on: bool) -> Result<()> {

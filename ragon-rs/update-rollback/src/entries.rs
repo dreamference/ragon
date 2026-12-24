@@ -5,6 +5,7 @@
 
 use crate::files::{self, at};
 use crate::record::{Entry, check_id, entry};
+use crate::stopping::admitted;
 use crate::{Layout, Result, os};
 use std::fs;
 use std::io::{self, Read};
@@ -22,6 +23,13 @@ pub(crate) struct Entries<'a> {
     pub rescue: &'a Path,
     /// `/Library/LaunchDaemons` and `/Library/LaunchAgents`.
     pub folders: &'a [PathBuf],
+}
+
+/// A guarded service: its own command line, and where launchd finds its definition.
+pub(crate) struct Original {
+    pub label: String,
+    pub args: Vec<String>,
+    pub file: PathBuf,
 }
 
 /// One definition file and what it would be with its guard.
@@ -106,6 +114,47 @@ impl Entries<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Every service that starts through its guard.
+    pub fn guarded(&self) -> Result<Vec<Original>> {
+        let mut found = Vec::new();
+        for (label, original) in self.originals()? {
+            let guard = self.guard_of(&label);
+            let file = self.folders.iter().find_map(|folder| {
+                let file = folder.join(format!("{label}.plist"));
+                fs::read_to_string(&file)
+                    .is_ok_and(|now| now.contains(&guard))
+                    .then_some(file)
+            });
+            let (_, args) = arguments(&original)?;
+            // One without its guard is for `verify` to name.
+            found.extend(file.map(|file| Original { label, args, file }));
+        }
+        Ok(found)
+    }
+
+    /// Where the services keep their data: the home folders of their accounts, and the folders that
+    /// image search names itself.
+    pub fn data(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let (mut homes, mut images) = (Vec::new(), Vec::new());
+        for (label, original) in self.originals()? {
+            let home = value(&original, "HOME").map(PathBuf::from);
+            let home = match (home, value(&original, "UserName")) {
+                (Some(home), _) => Some(home),
+                (None, Some(account)) => Some(
+                    os::home_of(&account)
+                        .map_err(|error| format!("the home folder of {label}: {error}"))?,
+                ),
+                // An agent runs as the user of the installation, whose home is known.
+                (None, None) => None,
+            };
+            homes.extend(home);
+            images.extend(value(&original, "RAGON_DATA_DIR").map(PathBuf::from));
+        }
+        homes.sort();
+        homes.dedup();
+        Ok((homes, images))
     }
 
     fn unguarded(&self) -> Result<Vec<Definition>> {
@@ -263,7 +312,10 @@ pub(crate) fn start(layout: &Layout, label: &str, args: &[&str]) -> String {
     let mut search = std::env::var("PATH").ok();
     if !undone {
         // Read once, so all of it is from one version.
-        let entry = match entry(layout) {
+        let entry = match entry(layout).or_else(|why| {
+            // This start is part of the update or rollback that is unfinished.
+            admitted(layout).map(Entry::Generation).ok_or(why)
+        }) {
             Ok(entry) => entry,
             Err(why) => return format!("{label} was not started: {why}"),
         };
@@ -295,13 +347,21 @@ fn take(layout: &Layout, label: &str) -> Result<fs::File> {
     let path = lock_file(&layout.state, label);
     let lock = os::open_not_followed(&path).map_err(|error| at(&path, error))?;
     // The instances of a systemd template run side by side, and hold its lock together.
-    if label.contains("@.") {
-        lock.try_lock_shared()
-    } else {
-        lock.try_lock()
+    let try_lock = || {
+        if label.contains("@.") {
+            lock.try_lock_shared()
+        } else {
+            lock.try_lock()
+        }
+    };
+    // Whoever looks whether the service runs has the lock for a moment.
+    for _ in 0..20 {
+        if try_lock().is_ok() {
+            return Ok(lock);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    .map_err(|_| format!("{label} was not started: it runs already"))?;
-    Ok(lock)
+    Err(format!("{label} was not started: it runs already"))
 }
 
 /// An old path as the same path in the installed generation, and any other word as it is.

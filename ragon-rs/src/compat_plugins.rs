@@ -285,7 +285,8 @@ pub(crate) mod tests {
             self.write(&format!("{at}/.claude-plugin/plugin.json"), r#"{"name": "tools"}"#);
             self.write(&format!("{at}/skills/lint/SKILL.md"), "---\nname: lint\ndescription: Lints.\n---\nRun ${CLAUDE_PLUGIN_ROOT}/lint.sh on $ARGUMENTS.\n");
             self.write(&format!("{at}/commands/ship.md"), "---\ndescription: Ships.\n---\nShip $ARGUMENTS with ${CLAUDE_PLUGIN_ROOT}/ship.sh.\n");
-            self.dir.path().join(at)
+            // With the system's own separators, as an installed path has them.
+            self.dir.path().join(at).components().collect()
         }
 
         pub(crate) fn install(&self, entry: Value) {

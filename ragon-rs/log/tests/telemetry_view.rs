@@ -234,6 +234,70 @@ fn a_slow_writer_costs_records_that_are_counted_when_it_works_again() {
     });
 }
 
+fn unavailable(dir: &Path) -> Value {
+    view::overview(dir, now_ms(), 1)["dropped"]["unavailable"].clone()
+}
+
+/// Tracker #1577: a report that went to a connection nobody read is told to the next writer.
+#[cfg(unix)]
+#[test]
+fn drops_told_to_a_dead_connection_are_counted_once_by_the_writer_that_comes() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("telemetry");
+    drop(Writer::start(true, &dir).unwrap());
+    let producer = Producer::start(true, "web", &dir).unwrap();
+    let emit = || {
+        assert!(producer.emit(&root(now_ms() * 1_000_000).1));
+        assert!(producer.flush(LONG));
+        producer.dropped().values().sum::<u64>()
+    };
+    let lost = emit();
+    assert_eq!(lost, 1, "no writer yet");
+    let stalled = std::os::unix::net::UnixListener::bind(dir.join("web.sock")).unwrap();
+    // The first record that is taken went behind the report, into a buffer nobody reads.
+    let mut before = lost;
+    wait_for("the dead end to be found", || {
+        let now = emit();
+        std::mem::replace(&mut before, now) == now
+    });
+    drop(stalled);
+    std::fs::remove_file(dir.join("web.sock")).unwrap();
+
+    let writer = Writer::start(true, &dir).unwrap().unwrap();
+    wait_for("a record in the new writer", || {
+        emit();
+        view::overview(&dir, now_ms(), 1)["total"].as_u64() > Some(0)
+    });
+    drop(writer);
+    assert_eq!(unavailable(&dir), json!(producer.dropped()["unavailable"]));
+}
+
+/// The other order: the first writer did read the report, so the second must not count it again.
+#[test]
+fn drops_a_stopped_writer_has_read_are_not_counted_again_by_the_next() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("telemetry");
+    let producer = Producer::start(true, "web", &dir).unwrap();
+    for _ in 0..3 {
+        producer.emit(&root(now_ms() * 1_000_000).1);
+    }
+    assert!(producer.flush(LONG));
+    for round in 1..=3 {
+        let writer = Writer::start(true, &dir).unwrap().unwrap();
+        let mut ids = Vec::new();
+        wait_for("a record in this writer", || {
+            let (id, record) = root(now_ms() * 1_000_000);
+            ids.push(id);
+            producer.emit(&record);
+            assert!(producer.flush(LONG));
+            ids.iter().any(|id| view::trace(&dir, now_ms(), id).is_some())
+        });
+        drop(writer);
+        let lost = producer.dropped()["unavailable"];
+        assert_eq!(unavailable(&dir), json!(lost), "round {round}");
+    }
+}
+
 #[test]
 fn a_restarted_writer_keeps_the_traces_and_the_counts() {
     let home = tempfile::tempdir().unwrap();

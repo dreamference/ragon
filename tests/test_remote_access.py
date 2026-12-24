@@ -622,7 +622,7 @@ def test_a_setup_key_is_one_off_one_use_ten_minutes(monkeypatch):
 
 def test_haproxy_passes_only_the_boxs_own_name_to_the_tunnel():
     config = RemoteBox.haproxy_config(BOX)
-    assert "mode tcp" in config and "bind :443" in config
+    assert "mode tcp" in config and "    bind :443\n    bind :::443 v6only\n" in config
     assert "    user haproxy" in config and "    group haproxy" in config, (
         "haproxy drops root after binding"
     )
