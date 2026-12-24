@@ -1266,26 +1266,41 @@ fn still_reads(fd: std::os::fd::RawFd) -> bool {
     family == Some(libc::AF_UNIX) && unsafe { libc::poll(&mut output, 1, 0) } == 1 && output.revents == libc::POLLOUT
 }
 
-/// Whether `fd` is a FIFO at its end. Only `select` tells: it calls it readable with nothing in it.
+/// Whether `fd` is a named FIFO at its end. `poll` is right for an anonymous pipe, which is on no device.
 /// While data is unread, macOS answers the same with and without a writer, and the client counts as there.
 #[cfg(target_os = "macos")]
 fn fifo_ended(fd: std::os::fd::RawFd) -> bool {
-    // SAFETY: valid buffers of the right types, no wait, and `fd` is standard input, below FD_SETSIZE.
-    unsafe {
+    // SAFETY: all zeroes is a valid status to write into.
+    let status = unsafe {
         let mut status: libc::stat = std::mem::zeroed();
-        if libc::fstat(fd, &mut status) != 0 || status.st_mode & libc::S_IFMT != libc::S_IFIFO {
-            return false;
-        }
-        let mut readable: libc::fd_set = std::mem::zeroed();
-        libc::FD_SET(fd, &mut readable);
-        let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
-        let none = std::ptr::null_mut();
-        // The data is counted last: what arrives in between only says that the client is there.
-        let mut unread: libc::c_int = 0;
-        libc::select(fd + 1, &mut readable, none, none, &mut now) == 1
-            && libc::ioctl(fd, libc::FIONREAD, &mut unread) == 0
-            && unread == 0
+        (libc::fstat(fd, &mut status) == 0).then_some(status)
+    };
+    if !status.is_some_and(|status| status.st_mode & libc::S_IFMT == libc::S_IFIFO && status.st_dev != 0) {
+        return false;
     }
+    let readable = || {
+        let none = std::ptr::null_mut();
+        let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
+        // SAFETY: valid buffers of the right types, no wait, and `fd` is standard input, below FD_SETSIZE.
+        unsafe {
+            let mut asked: libc::fd_set = std::mem::zeroed();
+            libc::FD_SET(fd, &mut asked);
+            libc::select(fd + 1, &mut asked, none, none, &mut now) == 1
+        }
+    };
+    let empty = || {
+        let mut unread: libc::c_int = 0;
+        // SAFETY: the count is written into a valid integer.
+        unsafe { libc::ioctl(fd, libc::FIONREAD, &mut unread) == 0 && unread == 0 }
+    };
+    at_end(readable, empty)
+}
+
+/// Whether a FIFO is at its end: `select` calls it readable with nothing in it. No call tells both at
+/// once, and another reader can take the data in between, so both have to say it twice.
+#[cfg(any(target_os = "macos", test))]
+fn at_end(mut readable: impl FnMut() -> bool, mut empty: impl FnMut() -> bool) -> bool {
+    (0..2).all(|_| readable() && empty())
 }
 
 /// Whether the other end of `fd` is closed, as `poll` tells it. Linux reports a hangup whatever it is
@@ -4832,6 +4847,37 @@ mod tests {
         assert!(input_ended(fd) && input_ended(fd), "closed, and asked again");
         let _again = writer();
         assert!(!input_ended(fd), "a new writer");
+    }
+
+    #[test]
+    async fn a_fifo_that_another_reader_empties_is_not_at_its_end() {
+        use std::cell::Cell;
+        // A FIFO of macOS: readable with data in it, or without a writer.
+        let ended = |writer: bool, unread: usize, taken: bool| {
+            let unread = Cell::new(unread);
+            let readable = || {
+                let answer = unread.get() > 0 || !writer;
+                if taken {
+                    unread.set(0);
+                }
+                answer
+            };
+            at_end(readable, || unread.get() == 0)
+        };
+        assert!(!ended(true, 7, true), "another reader took the data after select, and the writer is there");
+        assert!(!ended(true, 7, false), "open, unread data");
+        assert!(!ended(true, 0, false), "open");
+        assert!(ended(false, 0, false), "closed");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    async fn an_anonymous_pipe_is_left_to_poll() {
+        use std::os::fd::AsRawFd;
+        let (ours, theirs) = std::io::pipe().unwrap();
+        drop(theirs);
+        assert!(!fifo_ended(ours.as_raw_fd()));
+        assert!(input_ended(ours.as_raw_fd()));
     }
 
     #[test]
