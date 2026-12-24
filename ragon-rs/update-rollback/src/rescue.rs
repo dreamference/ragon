@@ -13,9 +13,7 @@ use std::path::Path;
 /// One client-only installation of several.
 const USER: &str = "--user=";
 const START: &str = "--start=";
-#[cfg(unix)]
 const WHICH: &str = "--which";
-#[cfg(unix)]
 const WHICH_USAGE: &str = "usage: ragon-rescue --which -- <program>";
 
 /// Run `ragon-rescue <args>` on this machine and return its exit code.
@@ -62,7 +60,6 @@ pub fn run_in(
             1
         });
     }
-    #[cfg(unix)]
     if let [WHICH, rest @ ..] = args {
         let ["--", program] = rest else {
             say(io, WHICH_USAGE);
@@ -155,15 +152,25 @@ fn one(
 }
 
 /// `--which -- <program>`: the command line that starts the installed version of the program at an old
-/// path, for one that a person starts: `ragon-admin` or the desktop app. It changes nothing and takes no
-/// lock. A program of no old path is its own answer, and so is every program without a record.
-#[cfg(unix)]
-fn which(
+/// path, for one that a person starts: `ragon-admin`, the desktop app or a command of
+/// [`crate::hand_over_at_start`]. It changes nothing and takes no lock. A program of no old path is its
+/// own answer, and so is every program without a record.
+///
+/// On Windows every user may create the state folder, so there a record that a user could have written
+/// does not count, as in [`crate::ignored`]. Elsewhere only root makes the folder, and it is an error.
+pub(crate) fn which(
     folders: &Folders,
     trusted: fn(&Path) -> Result<()>,
     program: &str,
 ) -> Result<Vec<String>> {
+    let foreign = |path: &Path| cfg!(windows) && trusted(path).is_err();
+    if folders.state.exists() && foreign(&folders.state) {
+        return Ok(vec![program.into()]);
+    }
     for state in folders.installations(RECORD)? {
+        if foreign(&state) || foreign(&state.join(RECORD)) {
+            continue;
+        }
         [
             state.join(RECORD),
             state.join(PLACE),
@@ -172,10 +179,13 @@ fn which(
         .iter()
         .try_for_each(|path| trusted(path))?;
         let layout = Place::read(&state)?.layout(folders);
-        if entries::below(&layout, Path::new(program)).is_none() {
+        #[cfg(unix)]
+        let command = entries::installed(&layout, program)?;
+        #[cfg(windows)]
+        let command = services::installed(&layout, program)?;
+        let Some(command) = command else {
             continue;
-        }
-        let command = entries::resolve(&layout, &crate::entry(&layout)?, &[program.into()]);
+        };
         let missing = command.iter().find(|word| {
             // The rest of a script's first line is no path.
             word.starts_with(&*folders.generations.to_string_lossy()) && !Path::new(word).is_file()

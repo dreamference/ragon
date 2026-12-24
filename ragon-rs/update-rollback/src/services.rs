@@ -266,6 +266,15 @@ fn moved(layout: &Layout, entry: &Entry, word: &str) -> Result<String> {
         .map_err(|path| format!("{} is not text", path.display()))
 }
 
+/// The command line that starts the installed version of the program at an old path, or `None` for a
+/// program of no old path.
+pub(crate) fn installed(layout: &Layout, program: &str) -> Result<Option<Vec<String>>> {
+    if old_path(layout, program).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(vec![moved(layout, &entry(layout)?, program)?]))
+}
+
 /// The part that holds the path `word`, and the path below that part. A link into a part counts as well:
 /// `C:\Ragon\bin` is one.
 fn old_path<'a>(layout: &'a Layout, word: &str) -> Option<(&'a str, String)> {

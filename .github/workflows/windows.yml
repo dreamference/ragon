@@ -1182,6 +1182,8 @@ jobs:
           cargo build --examples
           cargo test --test services -- --include-ignored --nocapture | tee services.log
           grep -q "^test result: ok. 9 passed" services.log
+          cargo test --test typed | tee typed.log
+          grep -q "^test result: ok. 3 passed" typed.log
       - name: A killed engine comes back under start, service and task
         shell: bash
         run: |

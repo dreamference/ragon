@@ -33,6 +33,7 @@ pub mod rescue;
 mod sddl;
 #[cfg(windows)]
 mod services;
+mod typed;
 #[cfg(target_os = "linux")]
 pub mod units;
 
@@ -45,6 +46,8 @@ pub use platform::{Folders, Installed};
 pub use record::{
     Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,
 };
+
+pub use typed::{hand_over_at_start, hand_over_in};
 
 use std::collections::BTreeMap;
 use std::io;
