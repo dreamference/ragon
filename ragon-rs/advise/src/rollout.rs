@@ -1,5 +1,7 @@
 //! The session's rollout (Codex's JSONL), reduced to what the gate and the packet need.
+use crate::store::CommandState;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -91,6 +93,8 @@ pub struct Rollout {
     /// The indices of the commands whose exit code is known, in the order they ended. Commands overlap,
     /// so this is not the order of their calls.
     pub ended: Vec<usize>,
+    /// When the command at an index was started, in milliseconds since 1970, where Codex recorded it.
+    pub started_ms: BTreeMap<usize, u64>,
 }
 
 impl Rollout {
@@ -103,6 +107,13 @@ impl Rollout {
     pub fn ended_by(&self, index: usize) -> Option<&[usize]> {
         let place = self.ended.iter().position(|ended| *ended == index)?;
         Some(&self.ended[..=place])
+    }
+
+    /// Whether the command at `index` was started after the last consult about it was over, so that its
+    /// result says something about the advice. The place in the history does not tell for a command run
+    /// inside code mode: it has none before it ends.
+    pub fn follows(&self, index: usize, consulted: &CommandState) -> bool {
+        index >= consulted.at && self.started_ms.get(&index).is_none_or(|started| *started > consulted.at_ms)
     }
 
     /// Gives the command at `index` a result. One that says how the command ended is not replaced by one
@@ -138,6 +149,9 @@ impl Rollout {
             }
             (None, None) => return,
         };
+        if let Some(started) = payload["started_at_ms"].as_u64() {
+            self.started_ms.insert(index, started);
+        }
         if self.items[index].exit_code().is_none() {
             let text = done["aggregated_output"].as_str().unwrap_or_default();
             self.set_output(index, format!("Process exited with code {code}\nOutput:\n{text}"));

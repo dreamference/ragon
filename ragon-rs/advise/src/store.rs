@@ -56,6 +56,8 @@ pub struct CommandState {
     pub rounds: u32,
     /// Item count when the last consult about this command ran.
     pub at: usize,
+    /// When that consult was over, in milliseconds since 1970.
+    pub at_ms: u64,
     pub advice: String,
     pub told: bool,
 }
@@ -76,7 +78,7 @@ impl State {
         let commands: serde_json::Map<String, Value> = self
             .commands
             .iter()
-            .map(|(k, c)| (k.clone(), json!({"rounds": c.rounds, "at": c.at, "advice": c.advice, "told": c.told})))
+            .map(|(k, c)| (k.clone(), json!({"rounds": c.rounds, "at": c.at, "at_ms": c.at_ms, "advice": c.advice, "told": c.told})))
             .collect();
         json!({"head": self.head, "consult_at": self.consult_at, "diff_hash": self.diff_hash,
             "commands": commands, "blocked_turns": self.blocked_turns,
@@ -97,6 +99,7 @@ impl State {
                     CommandState {
                         rounds: c["rounds"].as_u64().unwrap_or(0) as u32,
                         at: c["at"].as_u64().unwrap_or(0) as usize,
+                        at_ms: c["at_ms"].as_u64().unwrap_or(0),
                         advice: c["advice"].as_str().unwrap_or_default().into(),
                         told: c["told"].as_bool().unwrap_or(false),
                     },
@@ -207,7 +210,11 @@ impl Store {
 }
 
 pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    now_ms() / 1000
+}
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// `2026-12-19T12:00:00Z` from epoch seconds (civil-from-days, no calendar dependency).
@@ -237,7 +244,7 @@ mod tests {
         let store = std::sync::Arc::new(Store::new(&dir));
         let mut state = State::default();
         for n in 0..400 {
-            state.commands.insert(format!("pytest tests/test_{n}.py"), CommandState { rounds: 1, at: n, advice: "x".repeat(300), told: false });
+            state.commands.insert(format!("pytest tests/test_{n}.py"), CommandState { rounds: 1, at: n, at_ms: n as u64, advice: "x".repeat(300), told: false });
         }
         store.save("s", &state);
         let writer = {

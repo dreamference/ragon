@@ -1,5 +1,5 @@
 //! When to consult: the rules over the rollout (spec 3.2 and 3.3, rulings 74 and 78).
-use crate::rollout::{Item, turn_start};
+use crate::rollout::{Item, Rollout, turn_start};
 use crate::store::State;
 
 /// Only short, single lookup questions qualify for low effort. Reviews, diagnosis,
@@ -33,22 +33,22 @@ pub enum Consult {
 
 /// The command whose hook this is fails for the third time since it last passed or was consulted
 /// about; after a consult, one more failure asks for the second round; after the second, the user is
-/// told. `ended` holds the commands that had ended when it did, in that order, itself last: counted that
-/// way, commands that run at the same time each see a different number of failures, and one of them asks.
-pub fn stuck(items: &[Item], ended: &[usize], state: &State) -> Option<Consult> {
-    let own = *ended.last()?;
-    let last = items.get(own)?;
+/// told. `own` is its index. Only the commands that had ended when it did count: that way commands that
+/// run at the same time each see a different number of failures, and one of them asks.
+pub fn stuck(rollout: &Rollout, own: usize, state: &State) -> Option<Consult> {
+    let ended = rollout.ended_by(own)?;
+    let last = rollout.items.get(own)?;
     if !last.failed() {
         return None;
     }
     let key = last.key()?;
     let entry = state.commands.get(&crate::store::slot(&key)).cloned().unwrap_or_default();
-    if own < entry.at {
-        // It was started before the last consult, so it says nothing about the advice.
+    if !rollout.follows(own, &entry) {
+        // It was started before the last consult was over, so it says nothing about the advice.
         return None;
     }
     let mut failures = 0;
-    for item in ended.iter().filter(|index| **index >= entry.at).filter_map(|index| items.get(*index)) {
+    for item in ended.iter().filter(|index| rollout.follows(**index, &entry)).filter_map(|index| rollout.items.get(*index)) {
         if item.key().as_deref() == Some(key.as_str()) {
             match item.exit_code() {
                 Some(0) => failures = 0,

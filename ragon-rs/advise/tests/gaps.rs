@@ -3,13 +3,14 @@
 use ragon_advise::gate::{self, Consult};
 use ragon_advise::hook::Level;
 use ragon_advise::resolve::{hook_registration, parse_level, status, status_message, Peer, Resolved, Source};
-use ragon_advise::rollout::{Item, parse};
+use ragon_advise::rollout::{Item, Rollout, parse};
 use ragon_advise::schema::{Verdict, parse as parse_answer};
 use ragon_advise::store::{CommandState, State, Store, iso, slot};
 
 /// The gate for commands that ended in the order they were called.
 fn stuck(items: &[Item], state: &State) -> Option<Consult> {
-    gate::stuck(items, &(0..items.len()).collect::<Vec<_>>(), state)
+    let rollout = Rollout { items: items.to_vec(), ended: (0..items.len()).collect(), ..Rollout::default() };
+    gate::stuck(&rollout, items.len().checked_sub(1)?, state)
 }
 
 fn dir(name: &str) -> std::path::PathBuf {
@@ -81,7 +82,7 @@ fn a_state_file_from_an_older_shape_loads_with_defaults_and_a_new_run_resumes_it
     std::fs::write(d.join("s1.state.json"), r#"{"head":"abc","commands":{"make":{"rounds":1,"advice":"x"}},"blocked_turns":[2,"no",3]}"#).unwrap();
     let state = Store::new(&d).load("s1").unwrap();
     assert_eq!((state.head.as_str(), state.consult_at, state.diff_hash.as_str()), ("abc", 0, ""));
-    assert_eq!(state.commands["make"], CommandState { rounds: 1, at: 0, advice: "x".into(), told: false });
+    assert_eq!(state.commands["make"], CommandState { rounds: 1, at: 0, advice: "x".into(), told: false, ..CommandState::default() });
     assert_eq!(state.blocked_turns, vec![2, 3], "an entry that is not a number is skipped");
     assert_eq!(state.pending, None);
     std::fs::write(d.join("s2.state.json"), r#"{"pending":{"call":"c","key":"make"}}"#).unwrap();
@@ -130,7 +131,7 @@ fn the_log_and_the_call_record_append_across_restarts_without_content() {
 #[test]
 fn a_spent_command_is_told_once_and_a_passing_last_item_never_consults() {
     let mut state = State::default();
-    state.commands.insert(slot("make"), CommandState { rounds: 2, at: 0, advice: "a".into(), told: false });
+    state.commands.insert(slot("make"), CommandState { rounds: 2, at: 0, advice: "a".into(), told: false, ..CommandState::default() });
     let items = [cmd("make", 1)];
     assert_eq!(stuck(&items, &state), Some(Consult::Exhausted { key: "make".into() }));
     state.commands.get_mut(&slot("make")).unwrap().told = true;
@@ -138,7 +139,7 @@ fn a_spent_command_is_told_once_and_a_passing_last_item_never_consults() {
     state.commands.get_mut(&slot("make")).unwrap().told = false;
     assert_eq!(stuck(&[cmd("make", 1), cmd("make", 0)], &state), None, "the last run passed");
     let mut second = State::default();
-    second.commands.insert(slot("make"), CommandState { rounds: 1, at: 0, advice: "try X".into(), told: false });
+    second.commands.insert(slot("make"), CommandState { rounds: 1, at: 0, advice: "try X".into(), told: false, ..CommandState::default() });
     assert_eq!(
         stuck(&items, &second),
         Some(Consult::Stuck { key: "make".into(), round: 2, prior: Some("try X".into()) }),

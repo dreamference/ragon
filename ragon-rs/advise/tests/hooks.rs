@@ -855,6 +855,66 @@ fn three_failures_of_one_command_start_one_search_however_codex_records_them() {
     }
 }
 
+/// A run of the command that was started before the advice came says nothing about it, whichever way it
+/// ends; only a run started afterwards asks for the second round. Inside code mode a command has no place
+/// in the history before it ends, so there Codex's record of its start tells.
+#[test]
+fn a_run_started_before_the_advice_neither_spends_the_second_round_nor_passes_for_a_retry() {
+    let test = "cargo test";
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let end = |id: &str, code: i64, started: u64| {
+        let mut record = finished(id, test, code);
+        record["payload"]["started_at_ms"] = json!(started);
+        record["payload"]["completed_at_ms"] = json!(now() + 2);
+        record.to_string()
+    };
+    for nested in [false, true] {
+        let begin = |id: &str| if nested { cell(&format!("cell-{id}"), test) } else { call(id, test) };
+        // What the runs that end after the advice do: when each was started, how it ends, and the rounds asked by then.
+        for (name, runs, rounds, retried) in [
+            ("fails, started before", vec![(true, 1)], vec![1], false),
+            ("fails, started after", vec![(false, 1)], vec![1, 2], false),
+            ("one of each", vec![(true, 1), (false, 1)], vec![1, 2], false),
+            ("passes, started before", vec![(true, 0), (false, 1)], vec![1, 2], false),
+            ("passes, started after", vec![(false, 0), (false, 1)], vec![1], true),
+        ] {
+            let stub = Stub::start(Mode::Normal, vec![ADVICE.into(), ADVICE.into()]);
+            let b = session_box(&stub);
+            let path = b.dir.join("rollout.jsonl");
+            let after = |id: &str, lines: &[String]| {
+                std::fs::write(&path, lines.join("\n")).unwrap();
+                let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": id}).to_string();
+                run_hook(Event::PostToolUse, &input, &b.env, &|_, _| String::new())
+            };
+            let mut lines = vec![user("make the parser handle empty input"), patch("src/parser.py")];
+            let before = now();
+            for id in ["r1", "r2"] {
+                lines.extend([begin(id), end(id, 1, before)]);
+                assert_eq!(after(id, &lines), None);
+            }
+            // The third run fails while the runs of this case that were started before it are still going.
+            lines.push(begin("r3"));
+            for (n, _) in runs.iter().enumerate().filter(|(_, (early, _))| *early) {
+                lines.push(begin(&format!("late{n}")));
+            }
+            lines.push(end("r3", 1, before));
+            stuck_ok(&after("r3", &lines));
+            for (n, (early, code)) in runs.iter().enumerate() {
+                let id = format!("late{n}");
+                if !early {
+                    lines.push(begin(&id));
+                }
+                lines.push(end(&id, *code, if *early { before } else { now() + 1 }));
+                after(&id, &lines);
+            }
+            let records = calls(&b);
+            let asked: Vec<i64> = records.iter().filter_map(|record| record["round"].as_i64()).collect();
+            assert_eq!(asked, rounds, "nested {nested}: {name}");
+            assert_eq!(records.iter().any(|record| record["retry_passed"] == true), retried, "nested {nested}: {name}");
+        }
+    }
+}
+
 /// Without a sound record of the command's own end nothing says that it failed: no search, no word.
 #[test]
 fn a_record_that_is_missing_late_or_not_the_agents_failure_starts_no_search() {
