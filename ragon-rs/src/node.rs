@@ -1229,9 +1229,16 @@ pub(crate) const CLIENT_LEFT: &str = "the client of this session left while it w
 /// Whether standard input was a pipe or socket whose other end is closed.
 #[cfg(unix)]
 pub(crate) fn client_left() -> bool {
-    let mut input = libc::pollfd { fd: libc::STDIN_FILENO, events: 0, revents: 0 };
     // SAFETY: one valid pollfd, and no wait.
-    unsafe { libc::poll(&mut input, 1, 0) == 1 && input.revents & libc::POLLHUP != 0 }
+    other_end_closed(libc::STDIN_FILENO, |input| unsafe { libc::poll(input, 1, 0) })
+}
+
+/// Whether the other end of `fd` is closed, as `poll` tells it. Linux reports a hangup whatever it is
+/// asked for, macOS only to one who asks for something. Nothing is asked about data, and none is read.
+#[cfg(unix)]
+fn other_end_closed(fd: std::os::fd::RawFd, poll: impl FnOnce(&mut libc::pollfd) -> libc::c_int) -> bool {
+    let mut input = libc::pollfd { fd, events: libc::POLLHUP, revents: 0 };
+    poll(&mut input) == 1 && input.revents & libc::POLLHUP != 0
 }
 
 /// The apps end their server themselves.
@@ -4385,6 +4392,51 @@ mod tests {
         let found = Fixed::new(vec![two_clusters()[1].clone()]);
         let left = session_host_with(Inputs::default, &found, NOTHING, false, &wait).await.unwrap_err();
         assert!(left.to_string().contains("left while it waited"), "{left}");
+    }
+
+    /// What `poll` of macOS 27.2 answers for a pipe and for a socket: nothing to one who asks for nothing.
+    #[cfg(unix)]
+    fn macos_poll(closed: bool, unread: bool) -> impl Fn(&mut libc::pollfd) -> libc::c_int {
+        move |input| {
+            let data = if unread || closed { libc::POLLIN } else { 0 };
+            let hangup = if closed && input.events != 0 { libc::POLLHUP } else { 0 };
+            input.revents = (input.events & data) | hangup;
+            libc::c_int::from(input.revents != 0)
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn a_client_that_left_is_noticed_with_the_poll_of_macos() {
+        for unread in [false, true] {
+            assert!(other_end_closed(0, macos_poll(true, unread)), "closed, unread data: {unread}");
+            assert!(!other_end_closed(0, macos_poll(false, unread)), "open, unread data: {unread}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn only_a_closed_other_end_is_a_client_that_left_and_its_data_stays_unread() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        fn check(mut ours: impl Read + AsRawFd, mut theirs: impl Write, kind: &str) {
+            let fd = ours.as_raw_fd();
+            // SAFETY: the call that `client_left` makes: one valid pollfd, and no wait.
+            let left = || other_end_closed(fd, |input| unsafe { libc::poll(input, 1, 0) });
+            assert!(!left(), "{kind}: open");
+            theirs.write_all(b"request").unwrap();
+            assert!(!left(), "{kind}: open, unread data");
+            drop(theirs);
+            assert!(left(), "{kind}: closed, unread data");
+            let mut data = String::new();
+            ours.read_to_string(&mut data).unwrap();
+            assert_eq!(data, "request", "{kind}");
+            assert!(left(), "{kind}: closed");
+        }
+        let (ours, theirs) = std::io::pipe().unwrap();
+        check(ours, theirs, "pipe");
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        check(ours, theirs, "socket");
     }
 
     #[test]
