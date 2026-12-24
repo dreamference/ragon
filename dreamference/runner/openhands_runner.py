@@ -5,6 +5,7 @@ the OpenHands image, mounts workspace directory into container sandbox, configur
 and launches the OpenHands web UI.
 """
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,10 @@ from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.runner.openhands_installer import OPENHANDS_IMAGE, OpenHandsInstaller
 from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
 from dreamference.vllm_server import VLLMServerManager
-from dreamference.vllm_server.vllm_server_manager import TELEMETRY_OPT_OUT_ARGS
+from dreamference.vllm_server.vllm_server_manager import (
+    CONTAINER_TELEMETRY_OPT_OUT,
+    TELEMETRY_OPT_OUT_ARGS,
+)
 
 # Where the OpenHands web UI is published on the host: 3001.
 OPENHANDS_HOST_PORT: Final[int] = 3001
@@ -37,6 +41,11 @@ class NoStatistics(ServerConfig):
     def verify_config(self):
         pass  # The base class refuses every class but itself.
 """
+# browser_use, a library in the image, reports to PostHog itself and reads its own name.
+LIBRARY_OPT_OUT: Final[dict[str, str]] = {"ANONYMIZED_TELEMETRY": "false"}
+# What OpenHands gives the sandbox containers it starts through the Docker socket. The sandboxes of
+# its newer API (V1, which this image's web page does not use) take nothing from here: V1 is off.
+SANDBOX_ENVIRONMENT: Final[str] = json.dumps({**CONTAINER_TELEMETRY_OPT_OUT, **LIBRARY_OPT_OUT})
 # The image's own command, after the configuration class ($1) is in place.
 START_SCRIPT: Final[str] = (
     f"printf '%s' \"$1\" > /app/{CONFIG_MODULE}.py"
@@ -146,6 +155,15 @@ class OpenHandsRunner:
             f"WORKSPACE_BASE={cwd}",
             # For the libraries in it; OpenHands itself reads none of these names.
             *TELEMETRY_OPT_OUT_ARGS,
+            *(
+                word
+                for name, value in LIBRARY_OPT_OUT.items()
+                for word in ("-e", f"{name}={value}")
+            ),
+            "-e",
+            f"SANDBOX_RUNTIME_STARTUP_ENV_VARS={SANDBOX_ENVIRONMENT}",
+            "-e",
+            "ENABLE_V1=0",
             "-e",
             f"OPENHANDS_CONFIG_CLS={CONFIG_MODULE}.NoStatistics",
             "-v",
