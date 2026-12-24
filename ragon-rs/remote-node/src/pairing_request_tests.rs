@@ -278,12 +278,12 @@ fn the_list_is_numbered_and_may_not_steer_the_terminal() {
     machine.primaries = vec![primary];
     let choose = |input: &str| part(&machine, input, false, |mut flow| flow.choose(&machine.primaries).map_err(|_| ()));
     let (choice, said) = choose("1\n");
-    assert_eq!(choice, Ok(("192.0.2.7".into(), 8080, Some(PRIMARY.into()))));
+    assert_eq!(choice, Ok(("192.0.2.7".into(), vec![443, 8080], Some(PRIMARY.into()))));
     assert!(said.starts_with("  1. lab[2J (192.0.2.7)\n"), "{said:?}");
     let (choice, said) = choose("0\n2\nhttps://x\n[2001:db8::41]\n");
-    assert_eq!(choice, Ok(("2001:db8::41".into(), 8000, None)));
+    assert_eq!(choice, Ok(("2001:db8::41".into(), vec![443, 8000], None)));
     assert_eq!(said.matches("Choose a listed number or").count(), 3);
-    assert_eq!(choose("primary.example\n").0, Ok(("primary.example".into(), 8000, None)));
+    assert_eq!(choose("primary.example\n").0, Ok(("primary.example".into(), vec![443, 8000], None)));
     assert_eq!(run(&machine, "\n", false).0, 0, "Enter cancels");
 }
 
@@ -718,7 +718,7 @@ fn a_ca_kept_from_before_is_the_only_one_that_counts() {
     assert_eq!(*asked.lock().unwrap(), ["GET /ragon/v1/info HTTP/1.1"], "the CA is not fetched again");
     let (port, _) = gate(&other, &other.pem, PRIMARY, PRIMARY);
     assert!(connect(&machine, port, Some(PRIMARY), None).is_err());
-    assert_eq!(connect(&machine, port, None, None).err().unwrap().to_string(), "primary CA changed");
+    assert!(connect(&machine, port, None, None).err().unwrap().to_string().contains("not from the authority this machine remembers"));
 }
 
 #[test]
