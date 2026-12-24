@@ -1,6 +1,6 @@
 # Voice files for the Windows node archive
 
-Run `sidecars/voice/build.ps1` with an empty stage, a separate build directory, the x64 vcpkg root and the release copy of the multilingual Whisper small model. Clients request this model as `Systran/faster-whisper-small`. The script checks the model before building and checks the staged copy. The release builder combines these files with the other services before running `ragon-node-package pack`. The shared supervisor supplies `bin/sidecars/policy.json`.
+Run `sidecars/voice/build.ps1` with an empty stage, a separate build directory, the x64 vcpkg root and the release copy of the multilingual Whisper small model. Clients request this model as `Systran/faster-whisper-small`. The script checks the model before building and checks the staged copy. The release builder (`.github/workflows/windows-sidecars.yml` with `scripts/windows_sidecars.py`) combines these files with the other services before running `ragon-node-package pack`. The shared supervisor supplies `bin/sidecars/policy.json`.
 
 | Source in the voice stage | Path in the signed archive | Contents |
 | --- | --- | --- |
