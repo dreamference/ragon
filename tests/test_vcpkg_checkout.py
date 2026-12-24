@@ -55,7 +55,16 @@ class Cache:
     def run(self) -> None:
         """Run the step's script once and check the checkout it leaves."""
         done = subprocess.run(
-            [sys.executable, str(SCRIPT), "--dir", str(self.folder), "--url", str(self.source), "--baseline", self.baseline],
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--dir",
+                str(self.folder),
+                "--url",
+                str(self.source),
+                "--baseline",
+                self.baseline,
+            ],
             capture_output=True,
             text=True,
         )
