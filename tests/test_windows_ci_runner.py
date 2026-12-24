@@ -10,6 +10,7 @@ proved on the box (scratch proofs list); these tests pin its rules and the set-u
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -208,7 +209,9 @@ def test_the_voice_step_needs_nothing_set_on_the_runner() -> None:
 MODEL_BYTES = b"a stand-in for the model"
 
 
-def run_voice_inputs(tmp_path: Path, served: bytes, env: dict[str, str]) -> tuple:
+def run_voice_inputs(
+    tmp_path: Path, served: bytes, env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str], list[str]]:
     """Run the "Voice inputs" script under pwsh with the download and git replaced.
 
     Args:
@@ -231,22 +234,26 @@ def run_voice_inputs(tmp_path: Path, served: bytes, env: dict[str, str]) -> tupl
     served_file.write_bytes(served)
     log.write_text("")
     exported.write_text("")
-    stubs = f"""
-function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {{
-  Add-Content '{log}' "download"
-  Copy-Item '{served_file}' $OutFile
-}}
-function git {{
-  Add-Content '{log}' ("git " + ($args -join ' '))
-  if ($args[0] -eq 'clone') {{
+    stubs = """
+function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
+  Add-Content -LiteralPath $env:VOICE_TEST_LOG "download"
+  Copy-Item -LiteralPath $env:VOICE_TEST_SOURCE -Destination $OutFile
+}
+function git {
+  Add-Content -LiteralPath $env:VOICE_TEST_LOG ("git " + ($args -join ' '))
+  if ($args[0] -eq 'clone') {
     $dir = $args[-1]
     New-Item -ItemType Directory -Force (Join-Path $dir '.git') | Out-Null
     $boot = Join-Path $dir 'bootstrap-vcpkg.bat'
-    Set-Content $boot "#!/bin/sh`nexit 0"
-    /bin/chmod +x $boot
-  }}
+    if ($IsWindows) {
+      Set-Content -LiteralPath $boot '@exit /b 0'
+    } else {
+      Set-Content -LiteralPath $boot "#!/bin/sh`nexit 0"
+      /bin/chmod +x $boot
+    }
+  }
   $global:LASTEXITCODE = 0
-}}
+}
 """
     runner = tmp_path / "work" / "ragon"
     runner.mkdir(parents=True, exist_ok=True)
@@ -256,7 +263,10 @@ function git {{
         [pwsh, "-NoProfile", "-NonInteractive", "-File", str(file)],
         cwd=ROOT,
         env={
-            "PATH": "/usr/bin:/bin",
+            **{name: os.environ[name] for name in ("SystemRoot", "ComSpec") if name in os.environ},
+            "PATH": os.defpath,
+            "VOICE_TEST_LOG": str(log),
+            "VOICE_TEST_SOURCE": str(served_file),
             "HOME": str(tmp_path),
             "RUNNER_WORKSPACE": str(runner),
             "GITHUB_ENV": str(exported),
