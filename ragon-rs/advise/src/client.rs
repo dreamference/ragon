@@ -20,6 +20,8 @@ pub struct Endpoint {
     pub https: bool,
     /// The paired node's pinned CA, PEM. Required for `https`; `None` refuses the connection.
     pub ca_pem: Option<String>,
+    /// The id of the paired node whose CA that is, when it is known.
+    pub node: Option<String>,
 }
 
 /// `http://host:port` or `https://host:port` (a path is ignored). `None` for anything else.
@@ -45,7 +47,7 @@ pub fn parse_url(url: &str, token: Option<String>) -> Option<Endpoint> {
             None => (authority, default_port),
         }
     };
-    (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token, https, ca_pem: None })
+    (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token, https, ca_pem: None, node: None })
 }
 
 /// A loopback address literal: the one place plain `http` and a bare token are allowed, because
