@@ -5,11 +5,13 @@
 A Mac has no containers with a launchd of their own, so this Mac itself gets stand-ins for Ragon's
 services under their real names, and an installation's home on a small disk image. It refuses to start
 where a service, a folder or a port of Ragon's is there already, and it removes all that it made.
-It takes about three minutes: a web server is hung only after a minute of silence.
+It takes about seven minutes: a web server is hung only after a minute of silence, and a service that
+launchd starts again and again is dead only after a minute too.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import plistlib
@@ -31,9 +33,18 @@ SERVICES: Final = ("web", "chat", "signal", "node-monitor", "code-index")
 WATCHDOG: Final = "primary-watchdog"
 WEB_PORT: Final = 3100
 PAGE_PORT: Final = 3197
-# `ragon web serve` answers and notes each request; every other service only runs.
+# `ragon web serve` answers each request; every other service only runs. With a file `brief` beside it the
+# node monitor ends by itself with an error, late enough for launchd to start it again at once.
 STAND_IN: Final = """#!/usr/bin/python3 -S
-import socket, sys, time
+import os, socket, sys, time
+def note(word):
+    with open("/usr/local/lib/ragon/lives", "a") as lives:
+        lives.write(word + "\\n")
+if sys.argv[1] == "run" and os.path.exists("/usr/local/lib/ragon/brief"):
+    note("start")
+    time.sleep(11)
+    note("end")
+    sys.exit(1)
 if sys.argv[1] != "web":
     time.sleep(1e6)
 server = socket.create_server(("127.0.0.1", 3100))
@@ -212,6 +223,15 @@ class Fixture:
         assert not (RAGON / "ragon-primary-watchdog").exists()
 
 
+def access(path: Path, entry: str = "") -> None:
+    """Give the file or folder this one entry in its access list, or none."""
+    subprocess.run(["/bin/chmod", "-N", path], check=True)
+    if entry:
+        mode = path.stat().st_mode
+        subprocess.run(["/bin/chmod", "+a", entry, path], check=True)
+        assert path.stat().st_mode == mode, "the mode shows it"
+
+
 def installed(mac: Fixture) -> None:
     """Only the primary with the switch on gets the service; a second install takes its place."""
     mac.set_up()
@@ -225,10 +245,24 @@ def installed(mac: Fixture) -> None:
     RAGON.parent.chmod(0o777)
     mac.refuses("another account can change /usr/local/lib")
     RAGON.parent.chmod(0o755)
+    # An access list opens a folder while its mode stays as it was. One that takes rights away does not.
+    for folder, right, reason in (
+        (RAGON.parent, "add_file", "another account can change /usr/local/lib"),
+        (DAEMONS, "delete_child", f"another account can change {DAEMONS}"),
+        (STATE, "list", "another account can open the watchdog's folder"),
+        (STATE.parent, "add_subdirectory", "what leads to the watchdog's folder"),
+    ):
+        access(folder, f"everyone allow {right}")
+        try:
+            mac.refuses(reason)
+        finally:
+            access(folder)
+    access(RAGON.parent, "everyone deny delete")
     # What an install that was cut off can leave.
     plist(WATCHDOG).write_text("<plist/>", encoding="utf-8")
     first = mac.install()
     assert mac.install() != first
+    access(RAGON.parent)
     program = RAGON / "ragon-primary-watchdog"
     assert (program.stat().st_uid, program.stat().st_mode & 0o777) == (0, 0o755)
     wait("status page", 30, lambda: page() != "")
@@ -266,6 +300,45 @@ def looked(mac: Fixture) -> list[object]:
     files = [(str(path), path.stat().st_size) for path in sorted(mac.cache.rglob("*"))]
     services = [(s, shown(s).get("pid"), shown(s).get("runs")) for s in SERVICES]
     return [files, services]
+
+
+def opened(mac: Fixture) -> None:
+    """A service whose program another account can change is left alone for as long as it can."""
+    program = RAGON / "ragon-signal"
+
+    def is_left_alone() -> bool:
+        section = page().partition("Services left alone")[2].partition("</ul>")[0]
+        return "signal" in section
+
+    assert not is_left_alone(), page()
+    access(program, "everyone allow write")
+    wait("Signal left alone", 40, is_left_alone)
+    access(program)
+    wait("Signal watched again", 40, lambda: page() != "" and not is_left_alone())
+
+
+def restarts() -> int:
+    """How often the node monitor was started before it had ended by itself."""
+    noted = RAGON / "lives"
+    lives = noted.read_text(encoding="utf-8").split() if noted.exists() else []
+    return sum(pair == ("start", "start") for pair in itertools.pairwise(lives))
+
+
+def short_lives(mac: Fixture) -> None:
+    """A service that runs at every look, each time as another process, gets its one restart."""
+    # The repairs of the first part are spent, and only a new watchdog has new ones.
+    mac.set_up()
+    mac.install()
+    launchctl("bootout", f"system/{label('node-monitor')}")
+    launchctl("enable", f"system/{label('node-monitor')}")
+    wait("end of the old node monitor", 20, lambda: not shown("node-monitor"))
+    (RAGON / "brief").touch()
+    words = [str(RAGON / "ragon-node-monitor"), "run"]
+    mac.start("node-monitor", words, KeepAlive={"SuccessfulExit": False})
+    wait("restart of a service with short lives", 150, lambda: restarts() > 0)
+    # Long enough for it to count as dead again.
+    time.sleep(100)
+    assert restarts() == 1, (RAGON / "lives").read_text(encoding="utf-8")
 
 
 def main() -> None:
@@ -306,12 +379,19 @@ def main() -> None:
         ):
             assert said in text, f"{said}\n{text}"
         assert "memory pressure reading" not in text, text
+        # The switch update_rollback is off, and all of this went without the rollback's program or record.
+        for path in (RAGON.with_name("ragon-generations"), STATE.with_name("Ragon Update")):
+            assert not path.exists(), f"{path} is there"
+        opened(mac)
         assert shown(WATCHDOG)["runs"] == "2", f"the watchdog fell: {shown(WATCHDOG)}"
 
         done = mac.call("uninstall")
         assert done.returncode == 0 and STATE.exists(), done
         assert not shown(WATCHDOG) and not plist(WATCHDOG).exists()
         assert not (RAGON / "ragon-primary-watchdog").exists() and RAGON.exists()
+        done = mac.call("uninstall", "--purge")
+        assert done.returncode == 0 and not STATE.exists(), done
+        short_lives(mac)
         done = mac.call("uninstall", "--purge")
         assert done.returncode == 0 and not STATE.exists(), done
     print(
