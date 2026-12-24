@@ -18,6 +18,7 @@ use axum::http::Request;
 use axum::http::Response;
 use axum::http::header;
 use axum::routing::any;
+use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use ragon_web_server::public::ClientAddr;
 use ragon_web_server::public_limits;
@@ -277,6 +278,15 @@ impl Rig {
             .route("/ws", any(|| async { "socket" }))
             .route("/api/json", length.clone())
             .route("/api/upload", length.clone())
+            // A machine behind that refuses an upload unread, and one that gives up after a piece.
+            .route("/api/projects/file", any(|| async { axum::http::StatusCode::PAYLOAD_TOO_LARGE }))
+            .route(
+                "/api/transcribe",
+                any(|request: axum::extract::Request| async move {
+                    let _ = request.into_body().into_data_stream().next().await;
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                }),
+            )
             .route("/forge/{*path}", length);
         ragon_web_server::public_signin::router(self.svc.clone(), protected).layer(axum::middleware::from_fn(
             |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
@@ -1681,4 +1691,173 @@ async fn only_the_file_name_of_the_content_disposition_makes_a_part_a_file() {
     let three = form_of("b7", &[(files[0], 5), (fields[0], 5), (files[0], 5)]);
     assert_eq!(attached(&app, &ann, media, three.clone(), true).await, 200);
     assert_eq!(attached(&app, &ann, media, three, false).await, 413, "the day is used up");
+}
+
+// ---- the life of an upload's allowance: taken, and settled by each way an upload can end ----
+
+/// A file of 25 at most, 30 a day.
+fn upload_rig() -> Rig {
+    let limits = public_limits::Config {
+        body_max: 600,
+        upload_file_max: 25,
+        upload_account_day_max: 30,
+        signin_per_addr_per_min: 10_000,
+        ..Default::default()
+    };
+    rig_with(limits, public_session::Config::default(), 500)
+}
+
+/// A signed-in upload of which `came` arrives, piece by piece; then it breaks off, or nothing more
+/// ever comes.
+fn cut_upload(path: &str, (id, csrf): &(String, String), declared: Option<usize>, came: &[Vec<u8>], breaks: bool) -> Request<Body> {
+    let mut request = post_with(path, id, Some(csrf), "");
+    if let Some(len) = declared {
+        request.headers_mut().insert(header::CONTENT_LENGTH, len.to_string().parse().unwrap());
+    }
+    let came: Vec<Result<Vec<u8>, std::io::Error>> = came.iter().cloned().map(Ok).collect();
+    let end = futures::stream::iter(breaks.then(|| Err(std::io::ErrorKind::ConnectionReset.into())));
+    let came = futures::stream::iter(came).chain(end);
+    *request.body_mut() = if breaks { Body::from_stream(came) } else { Body::from_stream(came.chain(futures::stream::pending())) };
+    request
+}
+
+/// Exactly `left` bytes of the account's day are free: a file of 25, the rest, and not one more.
+async fn assert_left(app: &Router, session: &(String, String), left: usize, why: &str) {
+    assert_eq!(posted(app, "/api/upload", session, 25, true).await, 200, "{why}: the whole file again");
+    if left > 25 {
+        assert_eq!(posted(app, "/api/upload", session, left - 25, true).await, 200, "{why}: the rest of the day");
+    }
+    assert_eq!(posted(app, "/api/upload", session, 1, true).await, 413, "{why}: no more than the day");
+}
+
+#[tokio::test]
+async fn a_complete_upload_keeps_its_allowance() {
+    for declared in [true, false] {
+        let r = upload_rig();
+        let app = r.app();
+        let ann = signed_in(&r, &app, "ann").await;
+        assert_eq!(posted(&app, "/api/upload", &ann, 5, declared).await, 200);
+        assert_left(&app, &ann, 25, "5 came").await;
+    }
+}
+
+#[tokio::test]
+async fn an_upload_the_visitor_cuts_off_counts_only_what_came() {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    send(&app, cut_upload("/api/upload", &ann, Some(25), &[vec![b'x']], true)).await;
+    assert_left(&app, &ann, 29, "1 of 25 came").await;
+}
+
+#[tokio::test]
+async fn an_upload_the_machine_behind_refuses_counts_only_what_was_taken_of_it() {
+    for (path, status, left) in [("/api/projects/file", 413, 30), ("/api/transcribe", 503, 29)] {
+        let r = upload_rig();
+        let app = r.app();
+        let ann = signed_in(&r, &app, "ann").await;
+        let got = send(&app, cut_upload(path, &ann, Some(25), &[vec![b'x'], vec![b'x'; 24]], false)).await;
+        assert_eq!(got.status, status);
+        assert_left(&app, &ann, left, path).await;
+    }
+}
+
+#[tokio::test]
+async fn an_upload_that_takes_too_long_counts_only_what_came() {
+    use ragon_web_server::public_serve::{ServeLimits, serve};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let long = std::time::Duration::from_secs(60);
+    for (framing, came) in [("Content-Length: 25", "x"), ("Transfer-Encoding: chunked", "1\r\nx\r\n")] {
+        let r = upload_rig();
+        let app = r.app();
+        let ann = signed_in(&r, &app, "ann").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let limits = ServeLimits {
+            header: long,
+            body: std::time::Duration::from_millis(400),
+            stall: long,
+            grace: long,
+            counts: public_limits::Config::default(),
+        };
+        let page = tokio::spawn(serve(listener, app.clone(), limits, std::future::pending()));
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let head = format!(
+            "POST /api/upload HTTP/1.1\r\nHost: a\r\nCookie: __Host-ragon_session={}\r\nx-ragon-csrf: {}\r\n{framing}\r\n\r\n{came}",
+            ann.0, ann.1
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        tokio::time::timeout(long, stream.read_to_end(&mut answer)).await.expect("no answer").unwrap();
+        let answer = String::from_utf8_lossy(&answer);
+        assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+        assert_left(&app, &ann, 29, framing).await;
+        page.abort();
+    }
+}
+
+#[tokio::test]
+async fn an_upload_without_a_length_counts_what_came_unless_it_is_refused_for_its_size() {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    // Over a file's size: 413, and none of the 20 that came first counts.
+    let over = cut_upload("/api/upload", &ann, None, &[vec![b'x'; 20], vec![b'x'; 6]], true);
+    assert_eq!(send(&app, over).await.status, 413);
+    let cut = cut_upload("/api/upload", &ann, None, &[vec![b'x'; 4], vec![b'x']], true);
+    assert_eq!(send(&app, cut).await.status, 400);
+    // Over what the day has left, 25: the same.
+    assert_eq!(posted(&app, "/api/upload", &ann, 5, true).await, 200);
+    let over = cut_upload("/api/upload", &ann, None, &[vec![b'x'; 15], vec![b'x'; 6]], true);
+    assert_eq!(send(&app, over).await.status, 413);
+    assert_eq!(posted(&app, "/api/upload", &ann, 20, false).await, 200, "5 cut off and 5 whole are counted");
+    assert_eq!(posted(&app, "/api/upload", &ann, 1, false).await, 413);
+}
+
+#[tokio::test]
+async fn a_restarted_server_starts_the_day_afresh() {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    let mut under_way = Box::pin(send(&app, cut_upload("/api/upload", &ann, Some(25), &[vec![b'x']], false)));
+    assert!(futures::future::poll_immediate(&mut under_way).await.is_none());
+    // The counts are in memory only: the new server knows nothing of the upload the stop cut off.
+    let again = upload_rig();
+    let app = again.app();
+    let ann = signed_in(&again, &app, "ann").await;
+    drop(under_way);
+    assert_left(&app, &ann, 30, "after the restart").await;
+}
+
+#[tokio::test]
+async fn an_upload_cut_off_after_midnight_gives_nothing_back_to_the_new_day() {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    let mut under_way = Box::pin(send(&app, cut_upload("/api/upload", &ann, Some(25), &[vec![b'x']], false)));
+    assert!(futures::future::poll_immediate(&mut under_way).await.is_none());
+    r.advance(86_400);
+    let ann = signed_in(&r, &app, "ann").await;
+    assert_eq!(posted(&app, "/api/upload", &ann, 5, true).await, 200);
+    drop(under_way);
+    assert_left(&app, &ann, 25, "the new day's own 5").await;
+}
+
+#[tokio::test]
+async fn a_forge_attachment_that_is_cut_off_counts_the_bytes_of_its_files_that_came() {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    let file = r#"Content-Disposition: form-data; name="a"; filename="b""#;
+    let whole = form_of("b7", &[(file, 20)]);
+    // The end of the form is the file's last 19 bytes, a line end and the closing boundary.
+    let came = whole[..whole.len() - 19 - "\r\n--b7--\r\n".len()].to_vec();
+    for breaks in [true, false] {
+        let mut request = cut_upload("/forge/ann/repo/issues/attachments", &ann, Some(whole.len()), std::slice::from_ref(&came), breaks);
+        request.headers_mut().insert(header::CONTENT_TYPE, "multipart/form-data; boundary=b7".parse().unwrap());
+        let mut upload = Box::pin(send(&app, request));
+        // Broken off by the visitor, or given up by the time limit, which drops it.
+        assert_eq!(futures::future::poll_immediate(&mut upload).await.is_some(), breaks);
+    }
+    assert_left(&app, &ann, 28, "1 of 20 came, twice").await;
 }
