@@ -1721,6 +1721,16 @@ fn cut_upload(path: &str, (id, csrf): &(String, String), declared: Option<usize>
     request
 }
 
+/// An upload under way whose pieces are sent by hand; `None` ends it, an error breaks it off.
+type Pieces = futures::channel::mpsc::UnboundedSender<Result<Vec<u8>, std::io::Error>>;
+
+/// `request` with a body that comes as it is sent to the returned end.
+fn by_hand(mut request: Request<Body>) -> (Pieces, Request<Body>) {
+    let (pieces, body) = futures::channel::mpsc::unbounded();
+    *request.body_mut() = Body::from_stream(body);
+    (pieces, request)
+}
+
 /// Exactly `left` bytes of the account's day are free: a file of 25, the rest, and not one more.
 async fn assert_left(app: &Router, session: &(String, String), left: usize, why: &str) {
     assert_eq!(posted(app, "/api/upload", session, 25, true).await, 200, "{why}: the whole file again");
@@ -1925,16 +1935,135 @@ async fn an_upload_that_gives_back_leaves_what_a_form_beside_it_has_counted() {
     let ann = signed_in(&r, &app, "ann").await;
     let mut under_way = Box::pin(send(&app, cut_upload("/api/upload", &ann, Some(25), &[vec![b'x']], false)));
     assert!(futures::future::poll_immediate(&mut under_way).await.is_none());
-    // The upload holds 25 of the day's 30. A form that is cut off after 4 counts them, and so does one
-    // whose last bytes, a line that may be a boundary, are told to be the file's only when it breaks off.
+    // The upload holds 25 of the day's 30. A form that is cut off after 4 counts them; one whose
+    // last bytes are a line that may be a boundary counts none of these.
     let (len, came) = form_up_to(4);
     assert_eq!(send(&app, cut_form(&ann, len, &[came], true)).await.status, 400);
     let (len, mut came) = form_up_to(0);
     came.extend_from_slice(b"\r\n--b");
     assert_eq!(send(&app, cut_form(&ann, len, &[came], true)).await.status, 400);
     drop(under_way);
-    // 1 of the upload, 4 and 5 of the forms: 20 are left.
-    assert_eq!(posted(&app, "/api/upload", &ann, 21, true).await, 413);
-    assert_eq!(posted(&app, "/api/upload", &ann, 20, true).await, 200);
-    assert_eq!(posted(&app, "/api/upload", &ann, 1, true).await, 413);
+    // 1 of the upload and 4 of the form.
+    assert_left(&app, &ann, 25, "4 of the form").await;
+}
+
+const FILE: &str = "--b7\r\nContent-Disposition: form-data; name=\"a\"; filename=\"b\"\r\n\r\n";
+
+/// The status of a form that comes in these pieces, then ends or breaks off, and what it took of a
+/// day of 30.
+async fn form_in(pieces: Vec<Vec<u8>>, breaks: bool) -> (u16, u64) {
+    let limits = public_limits::Config { body_max: 3000, upload_file_max: 30, upload_account_day_max: 30, ..Default::default() };
+    let r = rig_with(limits, public_session::Config::default(), 500);
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    let (sender, request) = by_hand(cut_form(&ann, pieces.iter().map(Vec::len).sum(), &[], true));
+    pieces.into_iter().for_each(|piece| sender.unbounded_send(Ok(piece)).unwrap());
+    if breaks {
+        sender.unbounded_send(Err(std::io::ErrorKind::ConnectionReset.into())).unwrap();
+    }
+    drop(sender);
+    let status = send(&app, request).await.status;
+    // The most that still fits, found bit by bit: a refused upload counts nothing.
+    let mut left = 0;
+    for more in [16, 8, 4, 2, 1] {
+        if posted(&app, "/api/upload", &ann, more, true).await == 200 {
+            left += more as u64;
+        }
+    }
+    (status, 30 - left)
+}
+
+#[tokio::test]
+async fn a_form_gets_the_same_answer_and_the_same_charge_however_it_is_cut_into_pieces() {
+    let blanks = " ".repeat(1025);
+    let x = |n: usize| "x".repeat(n);
+    let mut bodies = Vec::new();
+    // Exactly the day's 30 and one byte over it.
+    for (over, status, took) in [(0, 200, 30), (1, 413, 0)] {
+        bodies.push((format!("{FILE}{}\r\n--b7--\r\n", x(30 + over)), status, took));
+        // Blanks behind the boundary between two files.
+        bodies.push((format!("{FILE}{}\r\n--b7{blanks}\r\n{}{}\r\n--b7--", x(20), &FILE[6..], x(10 + over)), status, took));
+        bodies.push((format!("{FILE}{}\r\n--b7{blanks}\r\n\r\nabc\r\n--b7--", x(30 + over)), status, took));
+        // Lines that only begin like a boundary are the file's: 2, 7, 8, 7 and 6 bytes.
+        bodies.push((format!("{FILE}\r\n--b7x\r\n--b7 x\r\n--b7-\r\n--b{}\r\n--b7--", x(3 + over)), status, took));
+    }
+    // An end in a line that may be a boundary: it is no file's.
+    bodies.push((format!("{FILE}{}\r\n--b7", x(30)), 200, 30));
+    bodies.push((format!("{FILE}{}\r\n--b7 \t", x(12)), 200, 12));
+    bodies.push((format!("{FILE}{}\r", x(12)), 200, 12));
+    for (body, status, took) in bodies {
+        let body = body.into_bytes();
+        let shown = body.escape_ascii().to_string().replace(&blanks, "[1025 blanks]");
+        for breaks in [false, true] {
+            // A form that is over a limit is refused before it breaks off.
+            let want = (if breaks && status == 200 { 400 } else { status }, took);
+            assert_eq!(form_in(vec![body.clone()], breaks).await, want, "in one piece, breaks {breaks}: {shown}");
+            assert_eq!(form_in(body.chunks(1).map(<[u8]>::to_vec).collect(), breaks).await, want, "byte by byte, breaks {breaks}: {shown}");
+            for at in 1..body.len() {
+                let pieces = vec![body[..at].to_vec(), body[at..].to_vec()];
+                assert_eq!(form_in(pieces, breaks).await, want, "cut at {at}, breaks {breaks}: {shown}");
+            }
+        }
+    }
+}
+
+/// An upload, a form or one without a length, that goes on past midnight.
+async fn past_midnight(form: bool) {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    // Of the first day's 30, 24 are held by an upload with a length and 3 by one that comes by hand.
+    let mut held = Box::pin(send(&app, cut_upload("/api/upload", &ann, Some(24), &[vec![b'x']], false)));
+    assert!(futures::future::poll_immediate(&mut held).await.is_none());
+    let begin = || by_hand(if form { cut_form(&ann, 500, &[], true) } else { cut_upload("/api/upload", &ann, None, &[], true) });
+    let head = if form { FILE } else { "" };
+    let ((first, one), (second, two)) = (begin(), begin());
+    let (mut one, mut two) = (Box::pin(send(&app, one)), Box::pin(send(&app, two)));
+    first.unbounded_send(Ok(format!("{head}xxx").into_bytes())).unwrap();
+    second.unbounded_send(Ok(head.as_bytes().to_vec())).unwrap();
+    assert!(futures::future::poll_immediate(&mut one).await.is_none());
+    assert!(futures::future::poll_immediate(&mut two).await.is_none());
+    r.advance(86_400);
+    // The check: 3 are left of the first day, before and after the new day has an upload.
+    first.unbounded_send(Ok(b"x".to_vec())).unwrap();
+    assert!(futures::future::poll_immediate(&mut one).await.is_none());
+    let ann = signed_in(&r, &app, "ann").await;
+    assert_eq!(posted(&app, "/api/upload", &ann, 5, true).await, 200);
+    second.unbounded_send(Ok(b"xxx".to_vec())).unwrap();
+    let refused = futures::future::poll_immediate(&mut two).await.expect("read on past the day it began on");
+    assert_eq!(refused.status, 413, "form {form}");
+    // The refund: the upload with a length gives 23 back to the first day.
+    drop(held);
+    first.unbounded_send(Ok(vec![b'x'; 19])).unwrap();
+    assert!(futures::future::poll_immediate(&mut one).await.is_none(), "form {form}");
+    // The charge: what comes last and breaks off leaves the new day alone.
+    first.unbounded_send(Ok(b"\r\n".to_vec())).unwrap();
+    first.unbounded_send(Err(std::io::ErrorKind::ConnectionReset.into())).unwrap();
+    assert_eq!(one.await.status, 400);
+    assert_left(&app, &ann, 25, "the new day's own 5").await;
+}
+
+#[tokio::test]
+async fn a_form_that_goes_on_past_midnight_counts_for_the_day_it_began_on() {
+    past_midnight(true).await;
+}
+
+#[tokio::test]
+async fn an_upload_without_a_length_that_goes_on_past_midnight_counts_for_the_day_it_began_on() {
+    past_midnight(false).await;
+}
+
+#[tokio::test]
+async fn a_line_end_that_came_before_midnight_is_not_counted_on_the_day_the_form_breaks_off() {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    let (_, mut came) = form_up_to(20);
+    came.extend_from_slice(b"\r\n");
+    let mut under_way = Box::pin(send(&app, cut_form(&ann, 500, &[came], false)));
+    assert!(futures::future::poll_immediate(&mut under_way).await.is_none());
+    r.advance(86_400);
+    let ann = signed_in(&r, &app, "ann").await;
+    drop(under_way);
+    assert_left(&app, &ann, 30, "the new day").await;
 }
