@@ -60,7 +60,9 @@ def _pair(name: str, node: str, *, pinned: bool = True, **fields: object) -> Non
 
     path = NodePairing.record_path(node)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"node": node, "name": name, "user": "u", **fields}))
+    path.write_text(
+        json.dumps({"node": node, "name": name, "user": "u", "old_way": False, **fields})
+    )
     if pinned:
         with NodePairing.known_hosts().open("a") as hosts:
             hosts.write(f"{NodePairing.host_alias(node)} ssh-ed25519 AAAAhost\n")
