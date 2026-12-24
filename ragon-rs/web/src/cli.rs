@@ -1186,6 +1186,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     };
     server.primary.follow(&environment.home);
     crate::admin::runtime::install(&server, &environment.home);
+    let supervised = node_dir.is_some();
     if let Some(dir) = node_dir.clone() {
         server.set_supervised(dir);
     }
@@ -1244,8 +1245,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
     let shutdown = stop.requested();
-    #[cfg(target_os = "linux")]
-    let scheduler = {
+    let scheduler = schedules_here(std::env::consts::OS, supervised).then(|| {
         let model_host = ragon_automations_sched::host::ModelHost::given(&environment.child_env);
         let (prepared, api) = ragon_automations_sched::serve::prepare(
             environment.codex_home.clone(),
@@ -1262,13 +1262,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             server.clone(),
             runner_gate,
         )
-    };
-    #[cfg(target_os = "linux")]
+    });
     let shutdown = {
-        let stop_scheduler = scheduler.stop_tx.clone();
+        let stop_scheduler = scheduler.as_ref().map(|scheduler| scheduler.stop_tx.clone());
         async move {
             shutdown.await;
-            let _ = stop_scheduler.send(true);
+            if let Some(stop) = stop_scheduler {
+                let _ = stop.send(true);
+            }
         }
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
@@ -1336,8 +1337,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             unrecorded = true;
         }
     }
-    #[cfg(target_os = "linux")]
-    scheduler.stop().await;
+    if let Some(scheduler) = scheduler {
+        scheduler.stop().await;
+    }
     remove_server_file_if_ours(&state, std::process::id());
     if result.is_ok() {
         eprintln!("Ragon web server stopped.");
@@ -1353,13 +1355,22 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Whether this server runs its user's scheduled automations. On Linux every one does. On a Mac only the
+/// one the user started: the page a node's supervisor starts (`supervised`) runs as the node's own account,
+/// which has neither the user's automations nor the right to open their projects.
+fn schedules_here(system: &str, supervised: bool) -> bool {
+    match system {
+        "linux" => true,
+        "macos" => !supervised,
+        _ => false,
+    }
+}
+
 struct GatedScheduler {
     stop_tx: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<Option<ragon_automations_sched::serve::Handle>>,
 }
 
-#[cfg(target_os = "linux")]
 impl GatedScheduler {
     async fn stop(self) {
         let _ = self.stop_tx.send(true);
@@ -1369,7 +1380,6 @@ impl GatedScheduler {
     }
 }
 
-#[cfg(target_os = "linux")]
 async fn wait_for_stop(stop_rx: &mut tokio::sync::watch::Receiver<bool>) {
     if *stop_rx.borrow() {
         return;
@@ -1398,7 +1408,6 @@ async fn close_public_route(home: &std::path::Path) {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn spawn_gated_scheduler(
     prepared: ragon_automations_sched::serve::PreparedScheduler,
     ragon: PathBuf,
@@ -2107,22 +2116,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_node_s_own_page_runs_no_automations_off_linux() {
+        assert!(schedules_here("linux", false) && schedules_here("linux", true));
+        assert!(schedules_here("macos", false) && !schedules_here("macos", true));
+        assert!(!schedules_here("windows", false) && !schedules_here("windows", true));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable() {
         check_deferred_runner_repair("deferred-runner-repair", None).await;
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires a packaged runner and a Linux systemd user manager"]
+    #[ignore = "requires a packaged runner (on Linux also a systemd user manager)"]
     async fn the_packaged_runner_completes_the_retained_occurrence_from_a_native_path() {
         let runner = std::env::var_os("RAGON_AUTOMATIONS_RUNNER_TEST_BIN")
             .expect("set RAGON_AUTOMATIONS_RUNNER_TEST_BIN to the packaged runner");
         check_deferred_runner_repair("packaged-runner-repair", Some(Path::new(&runner))).await;
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn check_deferred_runner_repair(scratch_tag: &str, packaged_runner: Option<&Path>) {
         use std::ffi::OsStr;
         use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
@@ -2131,7 +2147,8 @@ mod tests {
 
         let home = scratch(scratch_tag);
         let codex_home = home.join(".ragon");
-        let bin_dir = home.join(OsStr::from_bytes(b"bin-\xff"));
+        // A name that is no UTF-8, where the system has such names (a Mac has none).
+        let bin_dir = home.join(OsStr::from_bytes(if cfg!(target_os = "macos") { b"bin \xc3\xa4" } else { b"bin-\xff" }));
         let project_dir = home.join("project");
         std::fs::create_dir_all(&bin_dir).unwrap();
         std::fs::create_dir_all(&project_dir).unwrap();
