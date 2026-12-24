@@ -408,8 +408,10 @@ def test_the_report_threads_end_with_a_watchdog_that_never_fired(monkeypatch):
     watchdog = MemoryPressureWatchdog("test-container", sample_interval_s=0.01)
     monkeypatch.setattr(watchdog, "_ensure_cgroup_resolved", lambda: None)
     assert watchdog.start()
-    threads = list(watchdog._report_threads.values())
-    assert len(threads) == 3
+    deadline = time.monotonic() + 10
+    while len(threads := list(watchdog._report_threads.values())) < 3:
+        assert time.monotonic() < deadline, threads
+        time.sleep(0.01)
 
     watchdog.stop()
 

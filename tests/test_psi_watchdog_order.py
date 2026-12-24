@@ -22,8 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dreamference.vllm_server import psi_watchdog
-from dreamference.vllm_server.psi_guard_unit import SYSTEMD_TIMEOUT_S
+from dreamference.vllm_server import psi_guard_unit, psi_watchdog
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 
 NOTHING = {"journal": 0, "file": 0, "inbox": 0}
@@ -32,8 +31,7 @@ TARGET_PIDS = (99990001, 99990002)  # Above any pid the kernel gives out.
 FILE_ONLY = {**NOTHING, "file": 1}
 TRIP = "memory stalled 27%"
 SOON_S = 3.0
-# A stop during a trip ends before PsiGuardUnit's `systemctl stop` gives up after 15 s.
-STOP_LIMIT_S = 14.0
+STOP_LIMIT_S = 14.0  # A stop during a trip in the tests with real limits.
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="Linux processes and FIFOs")
 
@@ -71,6 +69,7 @@ class Host:
         self.release = threading.Event()
         self.children = []  # Those that do not end by themselves.
         self.pressure = threading.Event()
+        self.sampling = threading.Event()  # The sampler is at its first sample or past it.
         self.outcomes = []
         self.guard = guard = MemoryPressureWatchdog(
             "model", sample_interval_s=0.01, on_trip=lambda *trip: self.outcomes.append(trip)
@@ -90,11 +89,7 @@ class Host:
         monkeypatch.setattr(psi_watchdog.subprocess, "run", self._docker)
         monkeypatch.setattr(psi_watchdog.subprocess, "Popen", self._popen)
         monkeypatch.setattr(psi_watchdog, "which", lambda command: command)
-        monkeypatch.setattr(
-            psi_watchdog,
-            "read_memory_pressure_full",
-            lambda: (0.0, 27.0) if self.pressure.is_set() else (0.0, 0.0),
-        )
+        monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", self._read_pressure)
 
     def record(self):
         """How often each destination has the trip line."""
@@ -112,17 +107,30 @@ class Host:
     def did(self):
         return [what for what, _, _ in self.actions]
 
-    def trip(self):
+    def start(self):
+        """Starts the guard and waits until it has tried to hand out its report threads."""
         assert self.guard.start()
+        assert self.sampling.wait(10)
+
+    def trip(self):
+        self.start()
         self.pressure.set()
 
     def end(self):
         """Lets everything go on and waits for it, so that no thread meets the next stand-ins."""
         self.release.set()
+        if self.guard._thread is None:
+            return
         self.guard._stop.set()
-        for thread in filter(None, (self.guard._thread, *self.guard._report_threads.values())):
+        self.guard._thread.join(timeout=10)  # First: until it ends it may add report threads.
+        for thread in (self.guard._thread, *self.guard._report_threads.values()):
             thread.join(timeout=10)
             assert not thread.is_alive()
+
+    def _read_pressure(self):
+        if threading.current_thread().name == "psi-watchdog":
+            self.sampling.set()
+        return (0.0, 27.0) if self.pressure.is_set() else (0.0, 0.0)
 
     def _act(self, what, target):
         self.actions.append((what, target, self.record()))
@@ -263,22 +271,46 @@ def test_the_last_free_thread_goes_to_the_sampler(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_a_trip_before_the_report_threads_exist_is_reported_once(monkeypatch, host):
-    # start() is held at its first report thread until the first sample has tripped and ended.
-    start = threading.Thread.start
-    caller = threading.current_thread()
-    held = []
+def test_the_sampler_hands_out_every_report_thread_before_its_first_sample(monkeypatch, host):
+    start, handed_out, at_first_sample = threading.Thread.start, [], []
+    read = psi_watchdog.read_memory_pressure_full
 
-    def late(thread):
-        if thread.name == "psi-report" and threading.current_thread() is caller and not held:
-            held.append(thread)
-            host.guard._thread.join(timeout=10)
+    def noted(thread):
+        if thread.name == "psi-report":
+            handed_out.append(threading.current_thread().name)
         start(thread)
 
-    monkeypatch.setattr(threading.Thread, "start", late)
+    def sample():
+        if threading.current_thread().name == "psi-watchdog":
+            at_first_sample.append(len(handed_out))
+        return read()
+
+    monkeypatch.setattr(threading.Thread, "start", noted)
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", sample)
     host.pressure.set()
     assert host.guard.start()
-    held[0].join(timeout=5)
+    host.guard._thread.join(timeout=10)
+
+    assert handed_out == ["psi-watchdog"] * 3
+    assert at_first_sample == [3]
+    assert host.guard.killed
+    assert host.record() == ONCE
+    assert len(host.outcomes) == 1
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError, MemoryError])
+@pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
+def test_no_error_from_a_report_thread_costs_the_kill_or_a_report(monkeypatch, host, error):
+    start = threading.Thread.start
+
+    def broken(thread):
+        if thread.name == "psi-report":
+            raise error("stand-in")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", broken)
+    host.trip()
+    host.guard._thread.join(timeout=10)
 
     assert host.guard.killed
     assert host.record() == ONCE
@@ -304,6 +336,29 @@ def test_the_guard_stopped_without_a_trip_ends_every_thread(monkeypatch, host):
     stopper.join()
     assert _within(5, lambda: set(threading.enumerate()) <= before)
     assert host.actions == [] and host.record() == NOTHING
+
+
+def test_a_stop_signal_that_interrupts_the_wait_for_it_does_not_block(monkeypatch, host):
+    # Python runs a handler in the main thread between two steps of whatever that thread does, here
+    # while it holds the lock inside `_stop.wait()`.
+    handlers, returned = {}, threading.Event()
+    monkeypatch.setattr(psi_watchdog.signal, "signal", handlers.__setitem__)
+    monkeypatch.setattr(psi_watchdog, "MemoryPressureWatchdog", lambda *args, **kwargs: host.guard)
+
+    def interrupted():
+        with host.guard._stop._cond:
+            handlers[signal.SIGTERM]()
+        returned.set()
+
+    def start():  # As the wait begins; the guard itself never starts.
+        threading.Thread(target=interrupted, daemon=True).start()
+        in_time.append(returned.wait(2))
+        return False
+
+    in_time = []
+    monkeypatch.setattr(host.guard, "start", start)
+    psi_watchdog.main(["model"])
+    assert in_time == [True]
 
 
 # Kill, then reports, then outcome
@@ -412,7 +467,7 @@ def test_a_hanging_fallback_leaves_the_record_when_threads_fit_again(
 
     _limit_threads(monkeypatch, refuse)
     killing = host.hang("kill")
-    assert host.guard.start()
+    host.start()
     started.set()  # Every thread can start from here, before the trip.
     host.pressure.set()
     assert killing.wait(SOON_S)
@@ -462,15 +517,16 @@ def test_room_for_threads_is_used_as_soon_as_the_fallback_runs(monkeypatch, host
 
 
 @pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
-def test_a_report_thread_that_hangs_as_it_starts_holds_up_no_kill(monkeypatch, host):
-    # Thread.start() waits until the new thread runs, which a stalled host may never let it.
+def test_a_retried_report_thread_that_hangs_as_it_starts_holds_up_no_kill(monkeypatch, host):
+    # Thread.start() waits until the new thread runs, which a stalled host may never let it. Before
+    # the first sample that would hold the sampler itself; from the trip on it holds up no kill.
     start = threading.Thread.start
     starting = threading.Event()
 
     def hang(thread):
         if thread.name != "psi-report":
             return start(thread)
-        if threading.current_thread().name != "psi-watchdog":
+        if not host.actions:
             raise RuntimeError("can't start new thread")
         starting.set()
         host.release.wait(30)
@@ -738,7 +794,7 @@ def _stall(monkeypatch, host, stalled):
 
 
 def _limit_room(monkeypatch, host, room):
-    """Refuses report threads as `room` says; the caller sets the event once start() is done."""
+    """Refuses report threads as `room` says; the caller sets the event after host.start()."""
     started, fit = threading.Event(), []
 
     def refuse(thread):
@@ -803,7 +859,7 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
     _stall(monkeypatch, host, stalled)
     started = _limit_room(monkeypatch, host, room)
     try:
-        assert host.guard.start()
+        host.start()
         started.set()
         host.pressure.set()
         assert _within(SOON_S, lambda: host.did()[: len(calls)] == calls), host.did()
@@ -949,14 +1005,19 @@ def test_a_writable_file_has_the_trip_while_the_inbox_command_cannot_start(
     assert received.read_text() == "delivered\n"
 
 
-def test_a_stop_allows_for_every_limit_on_the_way_to_the_record():
+def test_every_stop_limit_leaves_room_for_the_one_inside_it():
+    # The guard's own waits, then systemd's limit for the unit, then the caller's for `systemctl
+    # stop`. The room is for what no wait covers: signals, scheduling, and the end of the process.
+    room_s = 5.0
     needed = (
         psi_watchdog.DOCKER_REQUEST_LIMIT_S
         + psi_watchdog.REPORT_HOLD_S
         + psi_watchdog.INBOX_TIMEOUT_S
     )
     allowed = 2 * psi_watchdog.PSI_SAMPLE_INTERVAL_S + psi_watchdog.STOP_WAIT_S
-    assert needed < allowed < SYSTEMD_TIMEOUT_S
+    assert needed < allowed
+    assert allowed + room_s <= psi_guard_unit.UNIT_STOP_LIMIT_S
+    assert psi_guard_unit.UNIT_STOP_LIMIT_S + room_s <= psi_guard_unit.STOP_CALL_LIMIT_S
 
 
 GUARD_PROCESS = """
@@ -1069,35 +1130,50 @@ import sys, threading
 from pathlib import Path
 from dreamference.vllm_server import psi_watchdog
 
-home, room = Path(sys.argv[1]), int(sys.argv[2])
+home, room, target = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 start, started = threading.Thread.start, []
+one, second = threading.Lock(), threading.Event()
 
 def limited(thread):
-    if thread.name == "psi-report":
+    if thread.name != "psi-report":
+        return start(thread)
+    with one:
         if len(started) >= room:
             raise RuntimeError("can't start new thread")
         started.append(thread)
+        number = len(started)
     start(thread)
+    if target and number == 1:
+        second.wait(0.5)  # Whoever else hands out threads does it now, before this one is noted.
+    elif number == 2:
+        second.set()
 
 threading.Thread.start = limited
 psi_watchdog.REPORT_HOLD_S, psi_watchdog.STOP_WAIT_S = 0.5, 2.0
 psi_watchdog.read_memory_pressure_full = lambda: (0.0, 27.0 * (home / "trip").exists())
-psi_watchdog.MemoryPressureWatchdog._ensure_cgroup_resolved = lambda guard: None
+guard_class = psi_watchdog.MemoryPressureWatchdog
+guard_class._ensure_cgroup_resolved = lambda guard: None
+if target:
+    begin = guard_class.start
+    guard_class._read_cgroup_pids = lambda guard: [target]
+    guard_class.start = lambda guard: setattr(guard, "_direct_kill_ok", True) or begin(guard)
 raise SystemExit(psi_watchdog.main(["model"]))
 """
 
 
 @linux_only
+@pytest.mark.parametrize("first_sample", [False, True], ids=["later", "first sample"])
 @pytest.mark.parametrize(
     ("room", "expected"),
     [(3, ONCE), (2, {**ONCE, "inbox": 0}), (1, FILE_ONLY)],
     ids=["three", "two", "one"],
 )
 def test_the_guard_process_stopped_while_docker_cannot_start_leaves_its_file(
-    tmp_path, room, expected
+    tmp_path, room, expected, first_sample
 ):
     # A write lease on the command makes the kernel hold the exec; the record is read after the
-    # guard's exit and before the lease is given back.
+    # guard's exit and before the lease is given back. A trip on the first sample signals the
+    # target itself, so that its report threads are due while start() may still be running.
     import fcntl
 
     docker, noticed, out = (tmp_path / name for name in ("docker", "inbox.log", "out"))
@@ -1110,10 +1186,16 @@ def test_the_guard_process_stopped_while_docker_cannot_start_leaves_its_file(
     lease = os.open(docker, os.O_RDONLY)
     try:
         fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+        if first_sample:
+            (tmp_path / "trip").touch()
         with (
             out.open("wb") as stdout,
+            subprocess.Popen(["sleep", "60"]) as target,
             subprocess.Popen(
-                [sys.executable, "-u", "-c", LAUNCH_PROCESS, str(tmp_path), str(room)],
+                [
+                    *(sys.executable, "-u", "-c", LAUNCH_PROCESS, str(tmp_path), str(room)),
+                    str(target.pid if first_sample else 0),
+                ],
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
                 env={
@@ -1127,6 +1209,7 @@ def test_the_guard_process_stopped_while_docker_cannot_start_leaves_its_file(
             try:
                 (tmp_path / "trip").touch()
                 assert _within(20, opened.is_set)
+                time.sleep(1.0)  # Past an overlap, so that every thread is handed out.
                 guard.terminate()
                 assert guard.wait(timeout=20) == 1
                 record = {
@@ -1135,6 +1218,7 @@ def test_the_guard_process_stopped_while_docker_cannot_start_leaves_its_file(
                 }
             finally:
                 guard.kill()
+                target.kill()
     finally:
         fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_UNLCK)
         os.close(lease)

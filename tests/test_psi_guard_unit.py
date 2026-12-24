@@ -57,6 +57,37 @@ def test_start_replaces_a_stale_unit_of_another_container(monkeypatch, tmp_path)
     assert "psi_watchdog new" in unit.read_text()
 
 
+def test_an_installed_unit_with_the_old_text_is_replaced_at_the_next_start(monkeypatch, tmp_path):
+    unit = _home(monkeypatch, tmp_path)
+    calls = _record(monkeypatch)
+    unit.parent.mkdir(parents=True)
+    limit = f"TimeoutStopSec={psi_guard_unit.UNIT_STOP_LIMIT_S:g}\n"
+    unit.write_text(PsiGuardUnit.unit_text("c1").replace(limit, ""))
+    assert "TimeoutStopSec" not in unit.read_text()
+
+    assert PsiGuardUnit.start("c1") is True
+
+    assert unit.read_text().count(limit) == 1
+    verbs = [call[2] for call in calls]
+    assert verbs == ["stop", "disable", "daemon-reload", "daemon-reload", "enable", "start"]
+
+
+def test_only_the_stop_call_gets_the_longer_limit(monkeypatch, tmp_path):
+    _home(monkeypatch, tmp_path)
+    limits = {}
+
+    def run(cmd, **kwargs):
+        limits.setdefault(cmd[2], set()).add(kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(psi_guard_unit.subprocess, "run", run)
+    PsiGuardUnit.start("c1")
+    PsiGuardUnit.stop()
+    assert limits.pop("stop") == {psi_guard_unit.STOP_CALL_LIMIT_S}
+    assert set(limits) == {"disable", "daemon-reload", "enable", "start"}
+    assert set().union(*limits.values()) == {psi_guard_unit.SYSTEMD_TIMEOUT_S}
+
+
 def test_start_reports_a_failed_systemctl(monkeypatch, tmp_path):
     _home(monkeypatch, tmp_path)
     _record(monkeypatch, returncode=1)
