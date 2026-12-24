@@ -520,15 +520,12 @@ mod win {
     pub fn dacl(path: &std::path::Path) -> Result<(bool, Vec<(u8, String)>), String> {
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-        use windows_sys::Win32::Security::{
-            ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION, GetAce,
-            GetAclInformation, GetSecurityDescriptorControl, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
-        };
+        use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED};
         let name = wide(&path.display().to_string());
         let mut acl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: out-pointers filled by the call; the descriptor is freed with LocalFree; ACEs are
-        // read inside the ACL the descriptor holds, by their headers' types.
+        // SAFETY: out-pointers filled by the call; the ACL lies in the descriptor, which is freed
+        // with LocalFree after the entries were read.
         unsafe {
             let code = GetNamedSecurityInfoW(
                 name.as_ptr(),
@@ -546,37 +543,110 @@ mod win {
             let mut control: u16 = 0;
             let mut revision: u32 = 0;
             let protected = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
-            // Fail closed: an entry that cannot be enumerated or whose SID cannot be read is an error,
-            // never skipped; entries of other types go to `dacl_is_private`, which refuses them.
-            let read = || -> Result<Vec<(u8, String)>, String> {
-                if acl.is_null() {
-                    return Err("no DACL (everyone admitted)".into());
-                }
-                let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
-                if GetAclInformation(acl, (&mut info as *mut ACL_SIZE_INFORMATION).cast(), std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) == 0 {
-                    return Err(format!("its DACL cannot be read: {}", std::io::Error::last_os_error()));
-                }
-                let mut aces = Vec::new();
-                for i in 0..info.AceCount {
-                    let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
-                    if GetAce(acl, i, &mut ace) == 0 || ace.is_null() {
-                        return Err(format!("entry {i} of its DACL cannot be read"));
-                    }
-                    let header = &*(ace as *const ACE_HEADER);
-                    // Allowed (0) and denied (1) entries share the layout: the SID starts at SidStart.
-                    let sid = if header.AceType <= 1 {
-                        sid_string((&(*(ace as *const ACCESS_ALLOWED_ACE)).SidStart as *const u32).cast_mut().cast())
-                            .ok_or_else(|| format!("the SID of entry {i} of its DACL cannot be read"))?
-                    } else {
-                        String::new()
-                    };
-                    aces.push((header.AceType, sid));
-                }
-                Ok(aces)
-            };
-            let aces = read();
+            let aces = aces_of(acl);
             LocalFree(sd.cast());
-            aces.map(|aces| (protected, aces)).map_err(|why| format!("{}: {why}", path.display()))
+            aces.map(|aces| (protected, aces.into_iter().map(|(kind, sid, _)| (kind, sid)).collect()))
+                .map_err(|why| format!("{}: {why}", path.display()))
+        }
+    }
+
+    /// Each entry of a DACL as `(ace_type, SID string, access mask)`. Fails closed: an entry that
+    /// cannot be enumerated or whose SID cannot be read is an error, never skipped; one of another
+    /// type than allowed (0) or denied (1) is told by its type, and the rules refuse it.
+    unsafe fn aces_of(acl: *const windows_sys::Win32::Security::ACL) -> Result<Vec<(u8, String, u32)>, String> {
+        use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, ACE_HEADER, ACL_SIZE_INFORMATION, AclSizeInformation, GetAce, GetAclInformation};
+        if acl.is_null() {
+            return Err("no DACL (everyone admitted)".into());
+        }
+        // SAFETY: the caller's ACL is valid; entries are read inside it, by their headers' types.
+        unsafe {
+            let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+            if GetAclInformation(acl, (&mut info as *mut ACL_SIZE_INFORMATION).cast(), std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) == 0 {
+                return Err(format!("its DACL cannot be read: {}", std::io::Error::last_os_error()));
+            }
+            let mut aces = Vec::new();
+            for i in 0..info.AceCount {
+                let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                if GetAce(acl, i, &mut ace) == 0 || ace.is_null() {
+                    return Err(format!("entry {i} of its DACL cannot be read"));
+                }
+                let header = &*(ace as *const ACE_HEADER);
+                // Allowed (0) and denied (1) entries share the layout: the SID starts at SidStart.
+                let (sid, mask) = if header.AceType <= 1 {
+                    let entry = &*(ace as *const ACCESS_ALLOWED_ACE);
+                    let sid = sid_string((&entry.SidStart as *const u32).cast_mut().cast())
+                        .ok_or_else(|| format!("the SID of entry {i} of its DACL cannot be read"))?;
+                    (sid, entry.Mask)
+                } else {
+                    (String::new(), 0)
+                };
+                aces.push((header.AceType, sid, mask));
+            }
+            Ok(aces)
+        }
+    }
+
+    /// Lets this process, an administrator's, open for reading what admits no administrator: the
+    /// service's own pin and keys admit the service alone (src/private_file.rs). Without the right
+    /// to it nothing changes, and the open that needs it says so.
+    pub fn enable_backup() {
+        use windows_sys::Win32::Security::{
+            AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        // SAFETY: a sized structure and a NUL-terminated name; the token is closed.
+        unsafe {
+            let mut token = 0;
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) == 0 {
+                return;
+            }
+            let mut luid = std::mem::zeroed();
+            if LookupPrivilegeValueW(std::ptr::null(), wide("SeBackupPrivilege").as_ptr(), &mut luid) != 0 {
+                let wanted = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }] };
+                AdjustTokenPrivileges(token, FALSE, &wanted, 0, std::ptr::null_mut(), std::ptr::null_mut());
+            }
+            CloseHandle(token);
+        }
+    }
+
+    /// Who owns a file or folder, and its DACL's entries as [`aces_of`] gives them; of a link, the
+    /// link's own.
+    pub fn access(path: &std::path::Path) -> Result<(String, Vec<(u8, String, u32)>), String> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{LocalFree, PSID};
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+        use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL};
+        let told = |why: String| format!("{}: its access list cannot be read: {why}", path.display());
+        let file = std::fs::OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| told(e.to_string()))?;
+        let mut sid: PSID = std::ptr::null_mut();
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: an open handle; out-pointers filled by the call; the SID and the ACL lie in the
+        // descriptor, which is freed with LocalFree after both were read.
+        unsafe {
+            let code = GetSecurityInfo(
+                file.as_raw_handle() as _,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut sid,
+                std::ptr::null_mut(),
+                &mut acl,
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            if code != 0 {
+                return Err(told(std::io::Error::from_raw_os_error(code as i32).to_string()));
+            }
+            let owner = if sid.is_null() { None } else { sid_string(sid) };
+            let aces = aces_of(acl);
+            LocalFree(sd.cast());
+            Ok((owner.ok_or_else(|| told("no owner".into()))?, aces.map_err(told)?))
         }
     }
 
@@ -766,6 +836,158 @@ pub fn dacl_is_private(protected: bool, aces: &[(u8, String)], service_sid: &str
         return Err(format!("the service ({service_sid}) is not admitted"));
     }
     Ok(())
+}
+
+/// The rights (an access mask) with which an account changes a folder, what is in it, or who may.
+const CHANGES: u32 = 0x0002 | 0x0004 | 0x0010 | 0x0040 | 0x0100 // write, append, EA, delete child, attributes
+    | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 // DELETE, WRITE_DAC, WRITE_OWNER
+    | 0x1000_0000 | 0x4000_0000; // GENERIC_ALL, GENERIC_WRITE
+
+/// Whether nobody but the accounts in `trusted` changes what has these entries
+/// (`(ace_type, SID, mask)`). Fails closed as [`dacl_is_private`] does.
+pub fn nobody_else_writes(aces: &[(u8, String, u32)], trusted: &[&str]) -> Result<(), String> {
+    if let Some((kind, ..)) = aces.iter().find(|(t, ..)| *t > 1) {
+        return Err(format!("it has an entry of type {kind}, which this check does not read"));
+    }
+    match aces.iter().find(|(kind, sid, mask)| *kind == 0 && mask & CHANGES != 0 && !trusted.contains(&sid.as_str())) {
+        Some((_, sid, _)) => Err(format!("another account ({sid}) may change it")),
+        None => Ok(()),
+    }
+}
+
+/// Whether only SYSTEM, the Administrators and the service change the state folder, and the service
+/// does. Others may read it: the job account asks for the node's status there.
+pub fn only_the_service_writes(aces: &[(u8, String, u32)], service_sid: &str) -> Result<(), String> {
+    nobody_else_writes(aces, &[SID_SYSTEM, SID_ADMINISTRATORS, service_sid])?;
+    if !aces.iter().any(|(kind, sid, mask)| *kind == 0 && sid == service_sid && mask & CHANGES != 0) {
+        return Err(format!("the service ({service_sid}) may not write in it"));
+    }
+    Ok(())
+}
+
+/// Whether what is at a path may stay where the service will believe it. `trusted` are SYSTEM, the
+/// Administrators, the service and the administrator at work: one of them owns it (an owner may
+/// always change who writes there), and nobody else may change it.
+pub fn is_trusted(owner: &str, aces: &[(u8, String, u32)], trusted: &[&str]) -> Result<(), String> {
+    let why = if trusted.contains(&owner) {
+        nobody_else_writes(aces, trusted)
+    } else {
+        Err(format!("it belongs to another account ({owner})"))
+    };
+    why.map_err(|why| format!("{why}, so it does not say which primary this node follows. Look at what is in it, delete it, then install again"))
+}
+
+/// Whether something is at `path`, and is no link.
+fn is_there(path: &Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(data) if data.file_type().is_symlink() => Err(format!("{}: it is a link", path.display())),
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Refuses a folder that is a link or lies behind one: what is done to its access list would be
+/// done elsewhere, and whoever owns the link chooses where.
+pub fn no_link_in(folder: &Path) -> Result<(), String> {
+    for part in folder.ancestors().filter(|part| !part.as_os_str().is_empty()) {
+        is_there(part).map_err(|why| format!("{why}. Give --state-dir the folder itself"))?;
+    }
+    Ok(())
+}
+
+/// What decides which primary the node follows, from the state folder in, as far as it is there:
+/// the folder itself, those of the pin and of the certificate, and what they hold
+/// (ragon-rs/remote-node `primary_pin`, `cluster_certificate`).
+///
+/// # Errors
+/// One of them is a link, or cannot be looked at.
+pub fn pin_places(state_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut places = Vec::new();
+    if is_there(state_dir)? {
+        places.push(state_dir.to_path_buf());
+    }
+    'ways: for way in [&[".config", "dreamference"][..], &[".local", "share", "dreamference", "cluster-tls"]] {
+        let mut folder = state_dir.to_path_buf();
+        for name in way {
+            folder.push(name);
+            if !is_there(&folder)? {
+                continue 'ways;
+            }
+            places.push(folder.clone());
+        }
+        let told = |e: std::io::Error| format!("{}: {e}", folder.display());
+        for entry in std::fs::read_dir(&folder).map_err(told)? {
+            let entry = entry.map_err(told)?;
+            if entry.file_type().map_err(told)?.is_symlink() {
+                return Err(format!("{}: it is a link", entry.path().display()));
+            }
+            places.push(entry.path());
+        }
+    }
+    Ok(places)
+}
+
+/// Judges each of `places` ([`pin_places`]) by its owner and entries, which `access` reads. Before
+/// the state folder is closed (`closed` false) that is where a file shows that others could change
+/// what it says: closing takes the entries away that it inherits. A folder may still admit them
+/// then; what they made in it is theirs, and refused for that.
+pub fn judge(places: &[PathBuf], closed: bool, trusted: &[&str], access: impl Fn(&Path) -> Result<(String, Vec<(u8, String, u32)>), String>) -> Result<(), String> {
+    for place in places {
+        let (owner, mut aces) = access(place)?;
+        if !closed && place.is_dir() {
+            aces.clear();
+        }
+        is_trusted(&owner, &aces, trusted).map_err(|why| format!("{}: {why}", place.display()))?;
+    }
+    Ok(())
+}
+
+/// The `icacls` arguments that close the state folder: a sidecar's private folder, and who installs
+/// the service reads the status there, as they may ask the service without elevation
+/// (`service_sddl`). SYSTEM keeps the full control it has.
+pub fn state_dir_args(state_dir: &Path, account: &str, installer: &str) -> Vec<String> {
+    let mut args = private_dir_args(state_dir, account);
+    if installer != SID_SYSTEM {
+        args.extend(["/grant:r".into(), format!("*{installer}:(OI)(CI)RX")]);
+    }
+    args
+}
+
+/// Makes the service's state folder, which holds the pin of the node's primary, one that nobody but
+/// SYSTEM, the Administrators and the service changes. A folder that others may write in (one below
+/// `ProgramData` or on a data drive inherits that) is cut from its parent as a sidecar's is; one
+/// that is closed already keeps its entries (install.ps1 lets the job account read there).
+///
+/// # Errors
+/// It is a link, it could not be closed, or something in it is another account's to change or could
+/// not be looked at.
+#[cfg(windows)]
+pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
+    let told = |why: String| format!("{}: {why}", state_dir.display());
+    let icacls = |args: &[String]| -> Result<(), String> {
+        let out = std::process::Command::new("icacls").args(args).output().map_err(|e| format!("icacls: {e}"))?;
+        if out.status.success() { Ok(()) } else { Err(told(format!("icacls: {}", String::from_utf8_lossy(&out.stdout).trim()))) }
+    };
+    let service = win::account_sid(account)?;
+    let installer = crate::windows_service::current_user_sid().map_err(|e| e.to_string())?;
+    let trusted = [SID_SYSTEM, SID_ADMINISTRATORS, &service, &installer];
+    win::enable_backup();
+    // Refused before anything is changed.
+    no_link_in(state_dir)?;
+    std::fs::create_dir_all(state_dir).map_err(|e| told(e.to_string()))?;
+    judge(&pin_places(state_dir)?, false, &trusted, win::access)?;
+    let dir = state_dir.display().to_string();
+    icacls(&[dir.clone(), "/grant".into(), format!("{account}:(OI)(CI)M")])?;
+    if only_the_service_writes(&win::access(state_dir)?.1, &service).is_err() {
+        // The administrator's own account only reads there, so it must not own it either.
+        icacls(&[dir, "/setowner".into(), format!("*{SID_ADMINISTRATORS}")])?;
+        icacls(&state_dir_args(state_dir, account, &installer))?;
+        only_the_service_writes(&win::access(state_dir)?.1, &service).map_err(told)?;
+    }
+    // After it is closed: nobody else adds to it now.
+    no_link_in(state_dir)?;
+    judge(&pin_places(state_dir)?, true, &trusted, win::access)
 }
 
 /// Makes each installed sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to
@@ -1512,6 +1734,108 @@ mod tests {
         assert_eq!(args[1..3], ["/inheritance:r", "/grant:r"]);
         assert_eq!(args.last().unwrap(), r"NT SERVICE\ragon-node:(OI)(CI)M");
         assert!(!args.iter().any(|a| a.contains("Users") || a.contains("S-1-5-32-545")));
+    }
+
+    /// Tracker #1520: what is in this folder decides which primary the node follows.
+    #[test]
+    fn only_the_service_and_administrators_may_change_the_state_folder() {
+        const SERVICE: &str = "S-1-5-80-1";
+        const USERS: &str = "S-1-5-32-545";
+        let (full, modify, read) = (0x001f_01ff, 0x0013_01bf, 0x0012_00a9);
+        let entry = |kind: u8, sid: &str, mask: u32| (kind, sid.to_string(), mask);
+        let closed = vec![entry(0, SID_SYSTEM, full), entry(0, SID_ADMINISTRATORS, full), entry(0, SERVICE, modify)];
+        let with = |more: (u8, String, u32)| only_the_service_writes(&[closed.clone(), vec![more]].concat(), SERVICE);
+        assert_eq!(only_the_service_writes(&closed, SERVICE), Ok(()));
+        assert_eq!(with(entry(0, "S-1-5-21-7-1005", read)), Ok(()), "the job account reads the status");
+        assert_eq!(with(entry(1, USERS, full)), Ok(()), "a denial");
+        // What ProgramData hands down: users make files (0x2) and folders (0x4), whoever does owns them.
+        for mask in [0x2, 0x4, 0x40, 0x0001_0000, 0x0004_0000, 0x0008_0000, 0x1000_0000, 0x4000_0000] {
+            assert!(with(entry(0, USERS, read | mask)).unwrap_err().contains(USERS), "{mask:#x}");
+        }
+        assert!(with(entry(0, "S-1-3-0", 0x1000_0000)).is_err(), "CREATOR OWNER");
+        assert!(with(entry(9, "", 0)).is_err(), "an entry that is not read");
+        assert!(only_the_service_writes(&closed[..2], SERVICE).unwrap_err().contains(SERVICE));
+
+        // What is in it: its owner, and what its own list allows whatever the folder's says.
+        let installer = "S-1-5-21-7-500";
+        let trusted = [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE, installer];
+        let own = [entry(0, SERVICE, full)];
+        for owner in trusted {
+            assert_eq!(is_trusted(owner, &own, &trusted), Ok(()), "the service's own pin admits the service alone");
+        }
+        let refused = |owner: &str, more: (u8, String, u32)| is_trusted(owner, &[own.to_vec(), vec![more]].concat(), &trusted);
+        assert!(refused("S-1-5-21-7-1001", entry(0, installer, full)).unwrap_err().contains("S-1-5-21-7-1001"));
+        assert_eq!(refused(SERVICE, entry(0, USERS, read)), Ok(()));
+        assert!(refused(SERVICE, entry(0, USERS, modify)).unwrap_err().contains(USERS), "its owner lets users write");
+        assert!(refused(SERVICE, entry(9, "", 0)).is_err());
+
+        // `/grant:r` for SYSTEM a second time would take its full control away.
+        let args = |who: &str| state_dir_args(Path::new("s"), "a", who).iter().filter(|arg| arg.contains(who)).cloned().collect::<Vec<_>>();
+        assert_eq!(args(installer), [format!("*{installer}:(OI)(CI)RX")]);
+        assert_eq!(args(SID_SYSTEM), [format!("*{SID_SYSTEM}:(OI)(CI)F")]);
+    }
+
+    #[test]
+    fn a_planted_pin_or_certificate_is_among_what_the_install_looks_at() {
+        let dir = std::env::temp_dir().join(format!("pin-places-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(pin_places(&dir), Ok(Vec::new()), "a first install");
+        // The paths of `primary_pin::path` and `cluster_certificate::directory`.
+        let (settings, tls) = (dir.join(".config").join("dreamference"), dir.join(".local").join("share").join("dreamference").join("cluster-tls"));
+        let files = [settings.join("primary-jwt.pub.pem"), settings.join("primary-jwt.withdrawn"), tls.join("node.pem")];
+        [&settings, &tls].iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+        files.iter().for_each(|file| std::fs::write(file, "x").unwrap());
+        let places = pin_places(&dir).unwrap();
+        for place in files.iter().chain([&dir, &dir.join(".config"), &settings, &dir.join(".local"), &tls]) {
+            assert_eq!(places.iter().filter(|p| *p == place).count(), 1, "{}", place.display());
+        }
+        // A folder that cannot be listed is an error, not an empty one.
+        std::fs::remove_dir_all(&tls).unwrap();
+        std::fs::write(&tls, "x").unwrap();
+        assert!(pin_places(&dir).unwrap_err().contains("cluster-tls"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_pin_others_could_write_is_refused_before_the_folder_is_closed() {
+        const USER: &str = "S-1-5-21-7-1001";
+        let dir = std::env::temp_dir().join(format!("pin-judged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings = dir.join(".config").join("dreamference");
+        std::fs::create_dir_all(&settings).unwrap();
+        let open = |_: &Path| Ok((SID_SYSTEM.to_string(), vec![(0, USER.to_string(), 0x0013_01bf)]));
+        let judged = |closed: bool| judge(&pin_places(&dir).unwrap(), closed, &[SID_SYSTEM], open);
+        assert_eq!(judged(false), Ok(()), "folders that are about to be closed");
+        assert!(judged(true).unwrap_err().contains(USER), "still open after that");
+        let pin = settings.join("primary-jwt.pub.pem");
+        std::fs::write(&pin, "x").unwrap();
+        let why = judged(false).unwrap_err();
+        assert!(why.contains(USER) && why.contains(&pin.display().to_string()), "{why}");
+        let theirs = |_: &Path| Ok((USER.to_string(), Vec::new()));
+        assert!(judge(&[dir.clone()], false, &[SID_SYSTEM], theirs).unwrap_err().contains(USER), "a folder of theirs");
+        assert_eq!(judge(&[dir.clone()], true, &[SID_SYSTEM], |_| Err("unread".into())), Err("unread".into()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_folder_or_a_pin_behind_a_link_is_refused() {
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!("pin-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (real, link) = (base.join("real"), base.join("link"));
+        std::fs::create_dir_all(real.join("state")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(no_link_in(&real.join("state")), Ok(()));
+        assert_eq!(no_link_in(&real.join("not").join("made")), Ok(()));
+        assert!(pin_places(&link).unwrap_err().contains("link"), "the folder itself");
+        for behind in [link.clone(), link.join("state"), link.join("not made")] {
+            assert!(no_link_in(&behind).unwrap_err().contains(&link.display().to_string()), "{}", behind.display());
+        }
+        let settings = real.join(".config").join("dreamference");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::os::unix::fs::symlink("gone", settings.join("primary-jwt.pub.pem")).unwrap();
+        assert!(pin_places(&real).unwrap_err().contains("primary-jwt.pub.pem"));
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
