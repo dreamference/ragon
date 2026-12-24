@@ -22,7 +22,7 @@ from pathlib import Path
 
 INFO = b'{"node_id":"fixture-id","primary_id":"fixture-id","node_name":"fixture","accounts":true}'
 MODELS = b'{"data":[{"id":"stub","max_model_len":4096}]}'
-PUBLIC = {"/ragon/v1/info", "/ragon/v1/ca.pem", "/v1/models", "/health"}
+PUBLIC = {"/ragon/v1/info", "/ragon/v1/ca.pem", "/v1/models", "/health", "/ragon-gate"}
 
 
 def openssl(*args):
@@ -110,6 +110,7 @@ def fixture(case, command, directory):
             "/ragon/v1/ca.pem": (200, Path(ca).read_bytes()),
             "/v1/models": (200, MODELS),
             "/health": (200, b"{}"),
+            "/ragon-gate": (200, b'{"gate":"ragon","state":"%s"}' % (b"closed" if case == "benchmark" else b"open")),
         }
 
     at_door, at_port = [], []

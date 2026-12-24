@@ -5861,7 +5861,7 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     async fn a_primary_is_reached_at_its_door_while_its_model_port_is_closed() {
-        const CASES: [&str; 12] = ["remembered", "replaced", "unattended", "found", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted"];
+        const CASES: [&str; 13] = ["remembered", "replaced", "unattended", "found", "benchmark", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted"];
         const DOOR: &str = "https://fixture.local";
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
@@ -5930,8 +5930,12 @@ mod tests {
                 assert_eq!(known_host().await.unwrap(), DOOR);
                 assert!(holds("machine.pem") && door_holds("cluster.pem"));
             }
+            // Its gate says at the door that a benchmark holds the model (tracker #1679).
+            "benchmark" => {
+                assert!(matches!(answer_times(&[advert]).await[..], [(Some(_), true)]), "it lists its model and refuses turns");
+            }
             "found" => {
-                assert!(answer_times(std::slice::from_ref(&advert)).await[0].0.is_some(), "it serves");
+                assert!(matches!(answer_times(std::slice::from_ref(&advert)).await[..], [(Some(_), false)]), "it serves");
                 let (model, door) = listed(&node).await;
                 let line = list_lines_at(&Inputs::default(), std::slice::from_ref(&advert), &[model], &[door]).remove(0);
                 assert!(line.starts_with("  fixture  https://fixture.local/v1  stub (4096 tokens)  Ragon "), "{line}");
