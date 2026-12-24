@@ -285,6 +285,34 @@ esac
 }
 
 
+def note_mac(mac):
+    """Write the record of the scratch node, as install.sh does; the person's files have no line."""
+    prefix, state = mac / "lib/ragon", mac / "Library/Application Support/Ragon"
+    header = "ragon-install-record\t1"
+    lines = [header, f"root\tprefix\t{prefix}", f"root\tstate\t{state}"]
+    lines += [f"root\tlibrary\t{mac}/Library", "account\t401\t_ragon", "group\t401\t_ragon"]
+    lines += [f"link\tengine-9.9.9\t{prefix}/engine"]
+    folders = ["node", "node/model", ".config", ".config/dreamference", "images"]
+    folders = [prefix, prefix / "bin", state, mac / "Library/Logs/Ragon"] + [
+        state / name for name in folders
+    ]
+    lines += [f"dir\t-\t{path}" for path in folders]
+    for name in (".config/dreamference/node-id", "node/engine.log"):
+        lines.append(f"data\t-\t{state / name}")
+    lines.append(f"data\t-\t{mac}/Library/Logs/Ragon/images.log")
+    for path in (prefix / "bin/ragon", state / "node/model/weights"):
+        lines.append(f"file\t{hashlib.sha256(path.read_bytes()).hexdigest()}\t{path}")
+    (prefix / "install-record").write_text("\n".join(lines) + "\n")
+    engine = prefix / "engine-9.9.9"
+    sha = hashlib.sha256((engine / "bin/ragon-serve").read_bytes()).hexdigest()
+    (engine / ".install-record").write_text(
+        f"{header}\ndir\t-\tbin\nfile\t{sha}\tbin/ragon-serve\n"
+    )
+    for path in (prefix / "install-record", engine / ".install-record"):
+        path.chmod(0o644)
+    engine.chmod(0o755)
+
+
 def mac_daemon(program, folder):
     """A daemon's property list, and what `launchctl print` says of it."""
     plist = (
@@ -312,7 +340,6 @@ def mac_node(tmp_path):
         state / ".config/dreamference/node-id": NODE_ID,
         state / "node/model/weights": "model",
         state / "node/engine.log": "",
-        state / "images/tokenizer.json": "",
         mac / "Library/Logs/Ragon/images.log": "",
         mac / "Users/_ragon": (
             f"IsHidden: 1\nNFSHomeDirectory: {state}/node\nUniqueID: 401\nPrimaryGroupID: 401\n"
@@ -320,10 +347,9 @@ def mac_node(tmp_path):
         mac / "Groups/_ragon": "PrimaryGroupID: 401\n",
         mac / "Users/person": "",
     }
-    for label in MAC_LABELS:
-        node = label == MAC_LABELS[0]
-        program = "bin/ragon" if node else "engine/sidecars/python/bin/python3"
-        plist, loaded = mac_daemon(mac / "lib/ragon" / program, state / "node" if node else state)
+    for label, name in zip(MAC_LABELS, ("node", "searxng", "images", "speech"), strict=True):
+        program = "bin/ragon" if name == "node" else "engine/sidecars/python/bin/python3"
+        plist, loaded = mac_daemon(mac / "lib/ragon" / program, state / name)
         files[mac / "loaded" / label] = loaded
         files[mac / f"Library/LaunchDaemons/{label}.plist"] = plist
     for path, content in files.items():
@@ -347,6 +373,8 @@ def mac_node(tmp_path):
     (home / ".local/bin/ragon").symlink_to(home / INSTALL / "bin/ragon")
     for path in (mac / "lib/ragon", mac / "lib/ragon/bin"):
         path.chmod(0o755)
+    (state / "images").mkdir()
+    note_mac(mac)
     return home, mac
 
 
@@ -396,7 +424,8 @@ def test_mac_node_uninstall_removes_the_node_then_the_client(mac_node):
 
     assert result.returncode == 0, result.stdout + result.stderr
     model = "Library/Application Support/Ragon/node/model/weights"
-    assert mac_files(mac) == {model, "lib/ragon/notes.txt", "Users/person"}
+    record = "lib/ragon/install-record"  # It names the model, for a later --purge.
+    assert mac_files(mac) == {model, record, "lib/ragon/notes.txt", "Users/person"}
     assert f"{mac}/lib/ragon/notes.txt (not the installer's)" in result.stdout
     # The list came before anything ran as root.
     for line in (
@@ -508,6 +537,7 @@ def test_mac_node_uninstall_by_the_nodes_own_ragon_can_be_run_again(mac_node):
     own = mac / "lib/ragon/bin/ragon"
     # The daemon is down already, so the real launcher can stand where the stand-in was.
     own.write_bytes((home / INSTALL / "bin/ragon").read_bytes())
+    note_mac(mac)
     for label in MAC_LABELS:
         (mac / "loaded" / label).unlink()
         (mac / f"Library/LaunchDaemons/{label}.plist").unlink()

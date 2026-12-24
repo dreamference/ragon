@@ -16,7 +16,9 @@
 //!   `~/.local/share/dreamference/ragon/bin`, its `VERSION`, the plugin mirror, and the links in `~/.local/bin`
 //!   that point there (on a Mac the desktop app install.sh put in Applications stays, as on
 //!   Windows; the installers' record of it goes once the app is gone). `install.sh` writes no PATH line into a shell's rc file, so there is none to
-//!   take out. A node's `ragon` is part of the node (Night Shift, jobs, the web UI), so a node is
+//!   take out. Which files are the installer's is in the client's install record
+//!   (`install_record.rs`); without one only the default folder of a release install is taken.
+//!   A node's `ragon` is part of the node (Night Shift, jobs, the web UI), so a node is
 //!   refused; so is a `ragon` built from a checkout (`ragon-admin codex build`, no release version),
 //!   whose files the checkout's build owns (it installs into the same folder).
 //!
@@ -557,6 +559,7 @@ mod mac;
 #[cfg(not(windows))]
 mod platform {
     use super::*;
+    use crate::install_record::{self, Made, Record};
 
     /// install.sh's client: links, binaries, `VERSION`, the folders when empty; `~/.ragon` with
     /// `--purge`.
@@ -610,15 +613,38 @@ mod platform {
         std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from)
     }
 
+    /// The client's install record, which install.sh writes beside `bin`; `None` for an install of before it.
+    fn client_record(bin: &Path) -> Result<Option<Record>, String> {
+        let path = bin.with_file_name(install_record::NAME);
+        let bad = |why: String| format!("{}: {why}", path.display());
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Ok(meta) if meta.is_file() => {
+                let text = std::fs::read_to_string(&path).map_err(|error| bad(error.to_string()))?;
+                Record::parse(&text).map(Some).map_err(bad)
+            }
+            Ok(_) => Err(bad("it is not a file".into())),
+            Err(error) => Err(bad(error.to_string())),
+        }
+    }
+
     /// Why `bin` is not install.sh's folder: a package manager's or a hand-made `bin` also holds a
-    /// release's `ragon`, beside files that are not this install's. install.sh writes `VERSION` last,
-    /// one word: the release's tag, `bundle`, or `this-` and more for a build copied from another node.
+    /// release's `ragon`, beside files that are not this install's. install.sh keeps a record of its own.
+    /// An install of before it is known by its place, which nothing else uses, and by the `VERSION` that
+    /// install.sh wrote last, one word: the release's tag, `bundle`, or `this-` and more for a build copied
+    /// from another node. Elsewhere such a `VERSION` says nothing: other packages have one too.
     pub fn not_an_install(bin: &Path) -> Option<String> {
+        match client_record(bin) {
+            Ok(Some(_)) => return None,
+            Ok(None) => {}
+            Err(why) => return Some(why),
+        }
         let version = bin.with_file_name("VERSION");
-        let ours = std::fs::symlink_metadata(&version).is_ok_and(|meta| meta.is_file())
+        let ours = bin.ends_with("dreamference/ragon/bin")
+            && std::fs::symlink_metadata(&version).is_ok_and(|meta| meta.is_file())
             && std::fs::read_to_string(&version).is_ok_and(|text| text.split_whitespace().count() == 1);
         (!ours).then(|| {
-            format!("{} was not made by install.sh (there is no {} of it); remove this ragon with what installed it", bin.display(), version.display())
+            format!("{} was not made by install.sh, as far as its files show (it has no install record); remove this ragon with what installed it, or by hand", bin.display())
         })
     }
 
@@ -628,13 +654,62 @@ mod platform {
         home.is_some_and(|home| codex_home == home.join(".ragon"))
     }
 
+    /// What of a client is install.sh's, and what has a name of a release's but is not.
+    pub struct Client {
+        /// The names in `bin` that go.
+        pub present: Vec<String>,
+        /// `VERSION` and the record, which go last: they say whose the folder is.
+        pub last: Vec<PathBuf>,
+        /// The rest, with why each stays.
+        pub kept: Vec<(PathBuf, &'static str)>,
+    }
+
+    /// The client's files by the install record: a program goes when its content is one that Ragon put there.
+    /// Without a record the folder is install.sh's own ([`not_an_install`]), and the names are enough.
+    pub fn client(bin: &Path) -> Client {
+        let version = bin.with_file_name("VERSION");
+        let files = release_files("");
+        let mut client = Client { present: Vec::new(), last: Vec::new(), kept: Vec::new() };
+        let made = client_record(bin).ok().flatten().map(|record| record.made(Path::new("")));
+        // The content of `file`, noted for the name `noted` in the install folder.
+        let ours = |file: &Path, noted: &str| match made.as_ref().map(|made| made.get(Path::new(noted))) {
+            None => Ok(()),
+            Some(Some(Made::File(sums))) if install_record::sha256(file).is_ok_and(|sum| sums.contains(&sum)) => Ok(()),
+            Some(Some(_)) => Err("changed since the install"),
+            Some(None) => Err("not in the install record"),
+        };
+        for name in release_files_in(bin, &files) {
+            // What an install or an update that was cut short staged for a program is that program's.
+            let staged = name.strip_prefix('.').and_then(|name| name.strip_suffix(".new").or_else(|| name.strip_suffix(".update")));
+            match ours(&bin.join(&name), &format!("bin/{}", staged.unwrap_or(&name))) {
+                Ok(()) => client.present.push(name),
+                Err(why) => client.kept.push((bin.join(name), why)),
+            }
+        }
+        if version.is_file() {
+            match ours(&version, "VERSION") {
+                Ok(()) => client.last.push(version),
+                Err(why) => client.kept.push((version, why)),
+            }
+        }
+        if made.is_some() {
+            client.last.push(bin.with_file_name(install_record::NAME));
+        }
+        client
+    }
+
+    /// The links to the programs that go.
+    fn client_links(link_dir: &Path, bin: &Path, client: &Client) -> Vec<PathBuf> {
+        let stays = |name: &String| client.kept.iter().any(|(path, _)| *path == bin.join(name));
+        links_into(link_dir, bin, &release_files("").into_iter().filter(|name| !stays(name)).collect::<Vec<_>>())
+    }
+
     /// The client's links and files that go, as they are now.
     pub fn client_files(home: Option<&Path>, bin: &Path) -> Vec<PathBuf> {
-        let files = release_files("");
-        let links = home.map(|home| links_into(&home.join(".local").join("bin"), bin, &files)).unwrap_or_default();
-        let record = app_record(bin).and_then(|(file, app)| app.is_none().then_some(file));
-        let present = release_files_in(bin, &files).into_iter().map(|file| bin.join(file));
-        links.into_iter().chain(present).chain(record).chain(Some(bin.with_file_name("VERSION")).filter(|file| file.is_file())).collect()
+        let client = client(bin);
+        let links = home.map(|home| client_links(&home.join(".local").join("bin"), bin, &client)).unwrap_or_default();
+        let app = app_record(bin).and_then(|(file, app)| app.is_none().then_some(file));
+        links.into_iter().chain(client.present.iter().map(|file| bin.join(file))).chain(app).chain(client.last).collect()
     }
 
     /// The services of a node, as `ragon-admin` stops them: each a best effort, since the node may be
@@ -769,13 +844,12 @@ mod platform {
         codex_home: Option<&Path>,
         paths: UninstallPaths,
     ) -> i32 {
-        let files = release_files("");
-        let present = release_files_in(bin, &files);
+        let client = client(bin);
+        let present = &client.present;
         let install_dir = bin.parent().map(Path::to_path_buf);
-        let version = install_dir.as_ref().map(|dir| dir.join("VERSION")).filter(|file| file.is_file());
         let mirror = mirror_files(bin);
         let link_dir = home.map(|home| home.join(".local").join("bin"));
-        let links = link_dir.as_ref().map(|dir| links_into(dir, bin, &files)).unwrap_or_default();
+        let links = link_dir.as_ref().map(|dir| client_links(dir, bin, &client)).unwrap_or_default();
         let record = app_record(bin);
 
         let mut plan: Vec<String> = links.iter().map(|link| format!("the link {}", link.display())).collect();
@@ -829,7 +903,10 @@ mod platform {
             println!("Kept: the model weights and caches (~/.cache/dreamference), Docker images and the host settings `ragon-admin node prepare` made.");
         }
         plan.push(format!("{} ({} file(s): {})", bin.display(), present.len(), present.join(", ")));
-        plan.extend(version.iter().chain(&mirror).map(|file| file.display().to_string()));
+        plan.extend(client.last.iter().chain(&mirror).map(|file| file.display().to_string()));
+        for (path, why) in &client.kept {
+            println!("Kept: {} ({why}).", path.display());
+        }
         match &record {
             Some((_, Some(app))) => println!("{}", kept_app_line(app)),
             Some((file, None)) => plan.push(format!("{} (the record of a desktop app that is gone)", file.display())),
@@ -906,11 +983,12 @@ mod platform {
                 left.push(format!("{}: {error}", path.display()));
             }
         }
-        // It says whose the folder is (`not_an_install`), so it stays for the next run while a file does.
-        if let Some(version) = version.filter(|_| left.len() == before)
-            && let Err(error) = std::fs::remove_file(&version)
-        {
-            left.push(format!("{}: {error}", version.display()));
+        // They say whose the folder is (`not_an_install`), so they stay for the next run while a file does.
+        let last = if left.len() == before { client.last.as_slice() } else { &[] };
+        for file in last {
+            if let Err(error) = std::fs::remove_file(file) {
+                left.push(format!("{}: {error}", file.display()));
+            }
         }
         // Each folder only once it is empty: anything else in it is not the release's.
         let _ = std::fs::remove_dir(bin);
@@ -1828,6 +1906,44 @@ mod tests {
         run_at(Some(&home), &options, &bin, None);
         assert_eq!(std::fs::read_to_string(bin.join("codex-code-mode-host")).unwrap(), "another package's");
         assert_eq!(std::fs::read_to_string(home.join("opt/tools/VERSION")).unwrap(), "4.2.0\n");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// With a record the folder can be anywhere, and only the noted content goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_with_a_record_loses_the_files_it_names() {
+        use crate::install_record;
+        use std::os::unix::fs::symlink;
+        if this_machine_trusts_a_primary() {
+            return;
+        }
+        let (home, _) = client_home("recorded");
+        let dir = home.join("opt/tools");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let files = [("bin/ragon", "client"), ("bin/ragon-search", "search"), ("bin/.ragon.update", "client"), ("bin/codex-code-mode-host", "another package's"), ("VERSION", "v0.9.12\n")];
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let sum = |file: &str| install_record::sha256(&dir.join(file)).unwrap();
+        let record = dir.join(install_record::NAME);
+        let noted: String = ["bin/ragon", "bin/ragon-search", "VERSION"].iter().map(|file| format!("file\t{}\t{file}\n", sum(file))).collect();
+        std::fs::write(&record, format!("{}\n{noted}", install_record::HEADER)).unwrap();
+        std::fs::write(bin.join("ragon-search"), "built here").unwrap();
+        std::fs::remove_file(home.join(".local/bin/ragon")).unwrap();
+        for name in ["ragon", "ragon-search"] {
+            symlink(bin.join(name), home.join(".local/bin").join(name)).unwrap();
+        }
+        assert_eq!(platform::not_an_install(&bin), None);
+        let options = Options { yes: true, ..Options::default() };
+        assert_eq!(run_at(Some(&home), &options, &bin, None), 0);
+        assert_eq!(tree(&dir), ["bin/codex-code-mode-host", "bin/ragon-search"]);
+        assert!(std::fs::symlink_metadata(home.join(".local/bin/ragon")).is_err());
+        assert!(home.join(".local/bin/ragon-search").exists(), "what stays keeps its link");
+        // One that cannot be read says nothing, so nothing goes.
+        std::fs::write(&record, "ragon-install-record\t2\n").unwrap();
+        assert!(platform::not_an_install(&bin).unwrap().contains("a newer Ragon wrote it"));
         let _ = std::fs::remove_dir_all(&home);
     }
 

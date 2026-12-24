@@ -141,6 +141,7 @@ pub mod sync;
 mod content_debug;
 pub mod turn_trace;
 mod turn_trace_hooks;
+pub mod install_record;
 pub mod uninstall;
 pub mod mac_node_update;
 pub mod node_update;

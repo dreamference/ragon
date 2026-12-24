@@ -1,0 +1,194 @@
+//! The install record: what an install put on the machine, written by the installer as it goes, so that
+//! `ragon uninstall` removes exactly that.
+//!
+//! One line per thing, `kind<TAB>value<TAB>path`, after the header. install.sh writes three of them:
+//! - a Mac node's, `install-record` in its prefix, root's: the two folders (`root`), each folder it made
+//!   (`dir`), each file with its sha256 (`file`), the files the daemon will write (`data`), links with
+//!   their target (`link`), daemons with their data folder (`daemon`), and the role account and its group
+//!   with their numbers (`account`, `group`) when it made them. `older` says that a node without a record
+//!   was there before.
+//! - an engine folder's, `.install-record` in it, with paths in the folder; the updater writes it too.
+//! - the client's, `install-record` beside `VERSION`, with paths in the install folder.
+//!
+//! A thing is noted before it is made, and only when it was not there: what a person had stays theirs. A
+//! file or a link that is replaced with each version is noted each time, so one path can have more than one
+//! sha256 or target: each is one that Ragon put there. A line that was cut short is not a line.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// The record of a Mac node and of a client.
+pub const NAME: &str = "install-record";
+/// The record in an engine's folder.
+pub const ENGINE_NAME: &str = ".install-record";
+/// The first line; a later format has another number.
+pub const HEADER: &str = "ragon-install-record\t1";
+
+/// What the record says of one path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Made {
+    /// A file with one of these sha256s.
+    File(Vec<String>),
+    /// A file whose content changes as Ragon runs.
+    Data,
+    /// A link to one of these targets.
+    Link(Vec<String>),
+    Folder,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Record {
+    lines: Vec<[String; 3]>,
+}
+
+impl Record {
+    /// The record's lines, or why it cannot be used.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut lines = text.split_inclusive('\n').filter_map(|line| line.strip_suffix('\n'));
+        match lines.next() {
+            Some(HEADER) => {}
+            Some(other) if other.starts_with("ragon-install-record\t") => {
+                return Err("a newer Ragon wrote it; uninstall with that version".into());
+            }
+            _ => return Err("it is not an install record".into()),
+        }
+        let lines = lines
+            .filter_map(|line| {
+                let mut words = line.split('\t').map(str::to_string);
+                let line = [words.next()?, words.next()?, words.next()?];
+                (words.next().is_none() && !line[2].is_empty()).then_some(line)
+            })
+            .collect();
+        Ok(Self { lines })
+    }
+
+    /// The path of the last line of this kind and value: `root state`, `daemon <label>`.
+    pub fn path_of(&self, kind: &str, value: &str) -> Option<&str> {
+        self.lines.iter().rev().find(|line| line[0] == kind && line[1] == value).map(|line| line[2].as_str())
+    }
+
+    /// The value of the last line of this kind: `account`, `group`.
+    pub fn value_of(&self, kind: &str) -> Option<&str> {
+        self.lines.iter().rev().find(|line| line[0] == kind).map(|line| line[1].as_str())
+    }
+
+    /// Everything on disk that the record names, by its path below `base` (an absolute path stays as it
+    /// is). A path with a `..` in it names nothing.
+    pub fn made(&self, base: &Path) -> BTreeMap<PathBuf, Made> {
+        let mut made = BTreeMap::new();
+        for [kind, value, path] in &self.lines {
+            let path = base.join(path);
+            if path.components().any(|part| part.as_os_str() == "..") {
+                continue;
+            }
+            let one = match kind.as_str() {
+                "file" | "link" => {
+                    let mut values = match made.remove(&path) {
+                        Some(Made::File(values)) if kind == "file" => values,
+                        Some(Made::Link(values)) if kind == "link" => values,
+                        _ => Vec::new(),
+                    };
+                    values.push(value.clone());
+                    if kind == "file" { Made::File(values) } else { Made::Link(values) }
+                }
+                "data" => Made::Data,
+                "dir" => Made::Folder,
+                _ => continue,
+            };
+            made.insert(path, one);
+        }
+        made
+    }
+
+    /// The record with only the lines `keep` wants, as text.
+    pub fn only(&self, keep: impl Fn(&str, &str) -> bool) -> String {
+        let lines = self.lines.iter().filter(|[kind, _, path]| keep(kind, path));
+        std::iter::once(HEADER.to_string()).chain(lines.map(|line| line.join("\t"))).map(|line| line + "\n").collect()
+    }
+}
+
+/// Notes files and links that are about to be put in place, as (kind, value, path), in a record that is
+/// there; without one there is none to keep, and the uninstall of such an install goes by other proof.
+pub fn note(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(record) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    // A line that was cut short is ended, so that it does not run into the next one.
+    let mut add = if text.ends_with('\n') { String::new() } else { "\n".to_string() };
+    add.extend(lines.iter().map(|(kind, value, path)| format!("{kind}\t{value}\t{path}\n")));
+    std::fs::OpenOptions::new().append(true).open(record)?.write_all(add.as_bytes())
+}
+
+/// Writes the record of an unpacked engine folder into it.
+pub fn write_engine(folder: &Path) -> std::io::Result<()> {
+    fn walk(dir: &Path, folder: &Path, out: &mut String) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let (path, kind) = entry.and_then(|entry| Ok((entry.path(), entry.file_type()?)))?;
+            let inside = path.strip_prefix(folder).unwrap_or(&path).display().to_string();
+            if kind.is_dir() {
+                out.push_str(&format!("dir\t-\t{inside}\n"));
+                walk(&path, folder, out)?;
+            } else if kind.is_file() {
+                out.push_str(&format!("file\t{}\t{inside}\n", sha256(&path)?));
+            }
+        }
+        Ok(())
+    }
+    let mut text = format!("{HEADER}\n");
+    walk(folder, folder, &mut text)?;
+    std::fs::write(folder.join(ENGINE_NAME), text)
+}
+
+/// The sha256 of a file, in hexadecimal.
+pub fn sha256(path: &Path) -> std::io::Result<String> {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_is_read_as_far_as_it_was_written() {
+        let record = Record::parse(&format!("{HEADER}\nroot\tstate\t/s\nfile\ta\t/s/f\nfile\tb\t/s/f\nodd\nmore\t1\t2\t3\ndir\t-\t/s/x/../..\ndir\t-\t/s/cut")).unwrap();
+        assert_eq!(record.path_of("root", "state"), Some("/s"));
+        assert_eq!(record.made(Path::new("/")), BTreeMap::from([("/s/f".into(), Made::File(vec!["a".into(), "b".into()]))]));
+        assert_eq!(record.only(|_, path| path == "/s"), format!("{HEADER}\nroot\tstate\t/s\n"));
+        for (text, why) in [("", "not an install record"), ("notes\n", "not an install record"), ("ragon-install-record\t2\n", "newer"), (HEADER, "not an install record")] {
+            assert!(Record::parse(text).unwrap_err().contains(why), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_update_notes_its_files_only_in_a_record_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        let new = [("file", "b".to_string(), "bin/ragon".to_string()), ("link", "engine-2".to_string(), "engine".to_string())];
+        note(&path, &new).unwrap();
+        assert!(!path.exists());
+        std::fs::write(&path, format!("{HEADER}\nfile\ta\tbin/ragon\nlink\tengine-1\tengine\nfile\tcut sh")).unwrap();
+        note(&path, &new).unwrap();
+        let record = Record::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(record.made(Path::new("")), BTreeMap::from([
+            ("bin/ragon".into(), Made::File(vec!["a".into(), "b".into()])),
+            ("engine".into(), Made::Link(vec!["engine-1".into(), "engine-2".into()])),
+        ]));
+    }
+
+    #[test]
+    fn an_engine_folders_record_names_what_is_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        std::fs::write(dir.path().join("bin/ragon-serve"), "abc").unwrap();
+        write_engine(dir.path()).unwrap();
+        let record = Record::parse(&std::fs::read_to_string(dir.path().join(ENGINE_NAME)).unwrap()).unwrap();
+        let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(record.made(Path::new("")), BTreeMap::from([("bin".into(), Made::Folder), ("bin/ragon-serve".into(), Made::File(vec![sum.into()]))]));
+    }
+}
