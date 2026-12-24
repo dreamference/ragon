@@ -358,6 +358,34 @@ async fn x14_batch3_updates_and_services_scopes() {
     }
 }
 
+/// Tracker #218, D2, D8 and D9: the node's refusals of a rollback, and who may not ask.
+#[tokio::test]
+async fn a_rollback_the_node_refuses_keeps_its_status_and_code() {
+    let env = setup("rollback").await;
+    let key = mint_key(&env, "op", "operate", &["update.rollback"], 1).await;
+    let body = json!({ "nodes": [N1], "installed": "0.9.13-b", "previous": "0.9.12-a" });
+    for (nonce, code, expected) in [
+        (20, "confirmation_required", StatusCode::PRECONDITION_REQUIRED),
+        (21, "stale_confirmation", StatusCode::CONFLICT),
+        (22, "rollback_disabled", StatusCode::CONFLICT),
+    ] {
+        *env.answer.lock().unwrap() = RunAnswer::Done {
+            result: json!({ "ok": false, "refused": code, "summary": "Nothing was changed.", "fields": {} }),
+        };
+        let (status, answer) = call(&env, "POST", "updates:rollback", &key, Some(body.clone()), Some(nonce), false).await;
+        assert_eq!((status, &answer["error"]["code"]), (expected, &json!(code)), "{answer}");
+        assert_eq!(answer["error"]["message"], "Nothing was changed.");
+    }
+    // The node gets the confirmed versions as they were sent.
+    assert_eq!(env.runs.lock().unwrap().last().unwrap().inputs, body);
+
+    let before = env.runs.lock().unwrap().len();
+    let reader = mint_key(&env, "reader", "read", &["host.check"], 2).await;
+    let (status, _) = call(&env, "POST", "updates:rollback", &reader, Some(body), Some(23), false).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(env.runs.lock().unwrap().len(), before);
+}
+
 #[tokio::test]
 async fn x14_batch3_manual_update_full_and_destructive_power_confirm() {
     let env = setup("pwr").await;
