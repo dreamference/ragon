@@ -15,6 +15,8 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
+import urllib.request
 from pathlib import Path
 from typing import Any, Final
 
@@ -1013,3 +1015,73 @@ def test_packaged_admin_fixture_runs_with_only_the_packages_its_step_installs(
         timeout=120,
     )
     assert result.returncode == 0, result.stderr[-4000:]
+
+
+ACCOUNTS_GATE_PROBE: Final = """
+import importlib.abc, runpy, sys
+
+blocked = set(sys.argv[2].split(","))
+
+class Missing(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in blocked:
+            raise ModuleNotFoundError("not installed in the accounts step: " + name, name=name)
+
+sys.meta_path.insert(0, Missing())
+sys.argv = [sys.argv[1], sys.argv[3]]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="the release runs the first-account gate test on Linux"
+)
+def test_desktop_accounts_step_installs_only_what_the_real_accounts_gate_needs(
+    tmp_path: Path,
+) -> None:
+    """Tracker #1222: the embedding stack has no place in the desktop release job."""
+    run = next(
+        step["run"]
+        for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+        if step.get("name") == "Python for the node with accounts"
+    )
+    assert run.splitlines() == [
+        "python -m pip install --no-deps -e .",
+        "python -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'",
+    ]
+    installed = set(re.findall(r"'([A-Za-z0-9_-]+)>=", run))
+    blocked = sorted(module for name, module in RUNTIME_IMPORTS.items() if name not in installed)
+    gate = ROOT / "desktop" / "electron" / "e2e" / "real-accounts-gate.py"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(ROOT),
+        "DREAMFERENCE_ACCOUNTS_ENABLED": "1",
+    }
+    # The model server is a port nothing listens on: creating an account asks no model.
+    command = [sys.executable, "-c", ACCOUNTS_GATE_PROBE, str(gate), ",".join(blocked), "9"]
+    errors = tmp_path / "gate.err"
+    with errors.open("w") as stderr:
+        process = subprocess.Popen(
+            command, cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=stderr, text=True
+        )
+        watchdog = threading.Timer(120, process.kill)
+        watchdog.start()
+        try:
+            assert process.stdout is not None
+            line = process.stdout.readline()
+            assert line.startswith("GATE http://"), errors.read_text()[-4000:]
+            body = json.dumps(
+                {"username": "ann", "password": "scratch-first-account-1", "client_id": "codex-cli"}
+            ).encode()
+            request = urllib.request.Request(
+                line.split()[1] + "/ragon/v1/users",
+                data=body,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=30) as answer:
+                assert json.load(answer)["access_token"]
+        finally:
+            watchdog.cancel()
+            process.kill()
+            process.wait()
