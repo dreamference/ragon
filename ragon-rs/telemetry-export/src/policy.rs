@@ -39,6 +39,8 @@ pub trait Policy: Send + Sync {
 pub const NO_ANSWER_YET: &str =
     "the air gap is not confirmed: no telemetry export has answered yet";
 
+const AIR_GAPPED: &str = "the machine is air-gapped";
+
 /// Why nothing is exported while only the environment says that the air gap is off. Admin shows what the
 /// file says, and whoever set it there need not have asked an export.
 pub const ONLY_THE_ENVIRONMENT: &str = "the air gap is on in the configuration, and \
@@ -112,7 +114,7 @@ impl Files {
     pub fn network_allowed(&self) -> Result<(), Closed> {
         let resolved = ragon_airgapped::resolve(&[]);
         if resolved.level != Level::Off {
-            return Err(Closed::Held("the machine is air-gapped".into()));
+            return Err(Closed::Held(AIR_GAPPED.into()));
         }
         if !resolved.invalid.is_empty() {
             return Err(Closed::Held("the air-gap policy cannot be read".into()));
@@ -158,7 +160,14 @@ impl Policy for Files {
             return Err(Closed::Held(NO_ANSWER_YET.into()));
         }
         if !self.files_allow_network() {
-            return Err(Closed::Held(ONLY_THE_ENVIRONMENT.into()));
+            // Without such a variable the files have changed since they were read above.
+            let overridden = ragon_airgapped::resolve(&[]).source == Source::Environment;
+            let why = if overridden {
+                ONLY_THE_ENVIRONMENT
+            } else {
+                AIR_GAPPED
+            };
+            return Err(Closed::Held(why.into()));
         }
         match std::fs::read_to_string(self.dir.join(settings::MOVED_FILE)) {
             Ok(approval) if approval != settings.approval => {}
