@@ -1,0 +1,509 @@
+//! The launch record (§3 of the spec): with which image, models and arguments the containers of a version
+//! run. An update may replace a container. So [`keep`] writes them down before a version is left, and
+//! [`want`] asks for them when it comes back. Then [`put_back`] makes each one again that was replaced,
+//! without a registry and without a model hub.
+
+use super::{ASK, Container, LABEL, Notes, SECONDS, STOPPED, Tool, all, read};
+use crate::files::{self, Launch, Model, at};
+use crate::{Generation, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// In the folder of the saved copies of a version. The arguments can hold a token, so only root reads it.
+const KEPT: &str = "containers.json";
+/// Beside the record: the same, from the return to that version until every container is in place.
+pub(super) const WANTED: &str = "containers.wanted";
+/// `ragon-kept/<container>:<generation>` keeps an image from the clean-up of unused ones.
+const TAGS: &str = "ragon-kept";
+const SOCKET: &str = "/var/run/docker.sock";
+/// Docker answers when the file system of the container is there.
+const TIMEOUT: Duration = Duration::from_secs(120);
+const OFFLINE: &str = "HF_HUB_OFFLINE=1";
+/// A commit or a tag of a model hub is far shorter.
+const MAX_REVISION: u64 = 128;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Kept {
+    generation: String,
+    launch: Launch,
+    containers: BTreeMap<String, Made>,
+}
+
+/// One container, as Docker can make it again.
+#[derive(Clone, Serialize, Deserialize)]
+struct Made {
+    id: String,
+    /// It ran, or Docker would have started it. The version that is left says so for both: afterwards an
+    /// update stops the containers, which looks like the stop of a person.
+    starts: bool,
+    /// The container that had its name when it was wanted back.
+    replaces: Option<String>,
+    models: Vec<Model>,
+    /// What Docker's `POST /containers/create` takes, with the local ID of the image.
+    create: Value,
+}
+
+/// Write down how the containers of the installed version run, in the folder of its saved copies.
+pub(crate) fn keep(
+    data: &Path,
+    state: &Path,
+    folder: &Path,
+    generation: &str,
+    docker: Tool,
+) -> Result<()> {
+    let notes = Notes::read(state)?;
+    let mut kept = Kept {
+        generation: generation.into(),
+        ..Kept::default()
+    };
+    for found in all(data)? {
+        if let Some(restart) = found.restart(&notes) {
+            let made = Made::of(data, &found, &restart, found.is_up(&restart, &notes))?;
+            kept.containers.insert(found.name, made);
+        }
+    }
+    // What could not be put back yet is still how this version runs.
+    if let Some(wanted) = read::<Kept>(&state.join(WANTED))? {
+        kept.containers.extend(wanted.containers);
+    }
+    for (name, made) in &kept.containers {
+        let image = made.image();
+        docker(&["tag", image, &format!("{TAGS}/{name}:{generation}")])
+            .map_err(|why| format!("the image of {name} cannot be kept: {why}"))?;
+        kept.launch.images.insert(name.clone(), image.into());
+        kept.launch.models.extend(made.models.clone());
+    }
+    write(&folder.join(KEPT), &kept)
+}
+
+/// The images and models of a version that was left; `None` if nothing was written down.
+pub(crate) fn launch(folder: &Path) -> Result<Option<Launch>> {
+    Ok(read::<Kept>(&folder.join(KEPT))?.map(|kept| kept.launch))
+}
+
+/// The version of `folder` runs its own containers from now on, and a new version those of the one that
+/// is `left`. Repeatable.
+pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Result<()> {
+    let left = read::<Kept>(&left.join(KEPT))?;
+    let Some(mut kept) = read::<Kept>(&folder.join(KEPT))?.or_else(|| left.clone()) else {
+        return Ok(());
+    };
+    for (name, last) in left.into_iter().flat_map(|left| left.containers) {
+        if let Some(made) = kept.containers.get_mut(&name) {
+            made.starts = last.starts;
+        }
+    }
+    let notes = Notes::read(state)?;
+    let mut unknown = String::new();
+    for found in all(data)? {
+        if let Some(made) = kept.containers.get_mut(&found.name) {
+            made.replaces = Some(found.id);
+        } else if found.restart(&notes).is_some() && !found.is_stopped(&notes) {
+            // The version that was left has made it, and this one does not know it. It stays down as if
+            // a person had stopped it at its last start.
+            let started = found.config.state.started_at.get(..SECONDS);
+            let line = started.map(|started| format!("{} {started}\n", found.name));
+            unknown.extend(line);
+        }
+    }
+    write(&state.join(WANTED), &kept)?;
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let path = state.join(STOPPED);
+    fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(unknown.as_bytes()))
+        .map_err(|error| at(&path, error))
+}
+
+/// Wake the service, if containers are still to be put back. At the latest the next start of Docker does.
+pub(crate) fn ask(state: &Path) {
+    if state.join(WANTED).exists() {
+        let _ = fs::write(state.join(ASK), "a version is back\n");
+    }
+}
+
+/// Start every container that [`want`] asked for, and make it first if it is not there. Returns the faults, and
+/// the names of those that are still not in place: nothing else may run under such a name.
+pub(super) fn put_back(
+    data: &Path,
+    state: &Path,
+    docker: Tool,
+    may: impl Fn() -> Result<()>,
+) -> Result<(Vec<String>, BTreeSet<String>)> {
+    let path = state.join(WANTED);
+    let Some(mut wanted) = read::<Kept>(&path)? else {
+        return Ok(Default::default());
+    };
+    let mut present: BTreeMap<String, Container> = all(data)?
+        .into_iter()
+        .map(|found| (found.name.clone(), found))
+        .collect();
+    let mut faults = Vec::new();
+    let names: Vec<String> = wanted.containers.keys().cloned().collect();
+    for name in names {
+        let made = &wanted.containers[&name];
+        let present = present.remove(&name);
+        // The same one, or one that a person has made since. What was never started is an attempt of ours.
+        let in_place = present.as_ref().is_some_and(|present| {
+            present.id == made.id
+                || present.config.has_been_started_before
+                    && made.replaces.as_ref() != Some(&present.id)
+        });
+        if in_place {
+            // What an update stopped starts again.
+            if made.starts && present.is_some_and(|present| present.id == made.id) {
+                may()?;
+                if let Err(why) = docker(&["start", &made.id]) {
+                    faults.push(format!("{name} was not started: {why}"));
+                    continue;
+                }
+            }
+        } else {
+            may()?;
+            if let Err(why) = made.check() {
+                faults.push(format!("{name} was not put back: {why}"));
+                continue;
+            }
+            if let Err(why) = made.put(&name, present.as_ref(), docker) {
+                faults.push(format!("{name} was not put back: {why}"));
+                continue;
+            }
+        }
+        wanted.containers.remove(&name);
+        write(&path, &wanted)?;
+    }
+    if wanted.containers.is_empty() {
+        files::forget(&path)?;
+    }
+    Ok((faults, wanted.containers.into_keys().collect()))
+}
+
+/// Give up the images of every version but `previous` and the one whose containers are still to be put
+/// back. What cannot be removed now is tried again after the next operation.
+pub(crate) fn forget(state: &Path, previous: Option<&Generation>, docker: Tool) -> Result<()> {
+    let wanted = read::<Kept>(&state.join(WANTED))?.map(|kept| kept.generation);
+    let previous = previous.map(|previous| previous.id.clone());
+    let filter = format!("reference={TAGS}/*");
+    let format = "{{.Repository}}:{{.Tag}}";
+    for image in docker(&["image", "ls", "--filter", &filter, "--format", format])?.lines() {
+        let tag = image.rsplit_once(':').map(|(_, tag)| tag.to_string());
+        if tag.is_some() && tag != wanted && tag != previous {
+            let _ = docker(&["image", "rm", image]);
+        }
+    }
+    Ok(())
+}
+
+impl Made {
+    fn of(data: &Path, found: &Container, restart: &str, starts: bool) -> Result<Self> {
+        let folder = data.join("containers").join(&found.id);
+        let part = |name: &str| -> Result<Value> {
+            let path = folder.join(name);
+            read(&path)?.ok_or_else(|| at(&path, "is missing"))
+        };
+        let (mut config, mut host) = (part("config.v2.json")?, part("hostconfig.json")?);
+        host["RestartPolicy"] = json!({"Name": "no", "MaximumRetryCount": 0});
+        let mut create = config["Config"].take();
+        if !create.is_object() || !config["Image"].is_string() {
+            return Err(at(&folder, "says not how the container was made"));
+        }
+        create["Image"] = config["Image"].take();
+        if !create["Labels"].is_object() {
+            create["Labels"] = json!({});
+        }
+        create["Labels"][LABEL] = restart.into();
+        // Docker's own choice, which is another one for every container.
+        let own = |name: &Value| {
+            name.as_str()
+                .is_some_and(|name| !name.is_empty() && found.id.starts_with(name))
+        };
+        let network = host["NetworkMode"].as_str().unwrap_or_default();
+        if own(&create["Hostname"]) || network == "host" || network.starts_with("container:") {
+            create["Hostname"] = "".into();
+        }
+        let mut networks = json!({});
+        for (name, old) in config["NetworkSettings"]["Networks"]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            if matches!(name.as_str(), "host" | "none" | "bridge" | "default") {
+                continue;
+            }
+            for part in ["IPAMConfig", "Links", "Aliases", "DriverOpts"] {
+                networks[name][part] = old[part].clone();
+            }
+            if let Some(aliases) = networks[name]["Aliases"].as_array_mut() {
+                aliases.retain(|alias| !own(alias));
+            }
+        }
+        create["NetworkingConfig"] = json!({"EndpointsConfig": networks});
+        create["HostConfig"] = host;
+        let models = models(&create)?;
+        if !models.is_empty() {
+            let mut env = strings(&create["Env"]);
+            env.retain(|word| !word.starts_with("HF_HUB_OFFLINE="));
+            env.push(OFFLINE.into());
+            create["Env"] = json!(env);
+        }
+        Ok(Self {
+            id: found.id.clone(),
+            starts,
+            replaces: None,
+            models,
+            create,
+        })
+    }
+
+    fn image(&self) -> &str {
+        self.create["Image"].as_str().unwrap_or_default()
+    }
+
+    /// Refuses, with its name, what Docker or the engine would otherwise make empty or look for elsewhere.
+    fn check(&self) -> Result<()> {
+        for (from, _) in binds(&self.create) {
+            fs::metadata(&from).map_err(|error| at(&from, error))?;
+        }
+        self.models.iter().try_for_each(files::check_snapshot)?;
+        let now = models(&self.create)?;
+        for model in &self.models {
+            if !now.contains(model) {
+                return Err(format!(
+                    "the model {} is not at the revision {} any more",
+                    model.name, model.revision
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn put(&self, name: &str, present: Option<&Container>, docker: Tool) -> Result<()> {
+        // Before the other one goes.
+        docker(&["image", "inspect", "--format", "{{.Id}}", self.image()])?;
+        if let Some(present) = present {
+            // Docker removes none that runs.
+            docker(&["stop", &present.id])?;
+            docker(&["rm", &present.id])?;
+        }
+        docker(&["make", name, &self.create.to_string()])?;
+        if !self.starts {
+            return Ok(());
+        }
+        docker(&["start", name]).map(|_| ())
+    }
+}
+
+/// The folders of this machine that the container sees, and where it sees them.
+fn binds(create: &Value) -> Vec<(PathBuf, String)> {
+    let host = &create["HostConfig"];
+    let short = strings(&host["Binds"]);
+    let short = short.iter().filter_map(|bind| {
+        let mut parts = bind.split(':');
+        Some((parts.next()?.to_string(), parts.next()?.to_string()))
+    });
+    let long = host["Mounts"].as_array().into_iter().flatten();
+    let long = long
+        .filter(|mount| mount["Type"] == "bind")
+        .filter_map(|mount| {
+            let part = |name: &str| mount[name].as_str().map(String::from);
+            Some((part("Source")?, part("Target")?))
+        });
+    // The rest are volumes, which Docker keeps itself.
+    short
+        .chain(long)
+        .filter(|(from, _)| from.starts_with('/'))
+        .map(|(from, to)| (from.into(), to))
+        .collect()
+}
+
+/// The models that the arguments name: by the folder of a revision, or by the name of a repository, which
+/// means the revision after `--revision` or else the one that the hub's folder calls `main`.
+fn models(create: &Value) -> Result<Vec<Model>> {
+    let binds = binds(create);
+    let words: Vec<String> = ["Entrypoint", "Cmd", "Env"]
+        .iter()
+        .flat_map(|part| strings(&create[part]))
+        .collect();
+    let mut found: Vec<Model> = Vec::new();
+    for (index, word) in words.iter().enumerate() {
+        let model = if let Some((before, rest)) = word.split_once("/models--")
+            && let Some((name, rest)) = rest.split_once("/snapshots/")
+        {
+            let revision = rest.split(['/', ',', '"']).next().unwrap_or_default();
+            // An argument or a variable can hold more than the path.
+            let hub = &before[before.rfind(['=', '"', ',']).map_or(0, |end| end + 1)..];
+            here(&binds, hub).map(|hub| model(&hub, name, revision))
+        } else if index > 0 && words[index - 1] == "--served-model-name" {
+            None
+        } else {
+            by_name(&binds, &words, word)?
+        };
+        if let Some(model) = model
+            && !found.contains(&model)
+        {
+            found.push(model);
+        }
+    }
+    Ok(found)
+}
+
+fn model(hub: &Path, name: &str, revision: &str) -> Model {
+    let folder = hub.join(format!("models--{name}")).join("snapshots");
+    Model {
+        name: name.replace("--", "/"),
+        revision: revision.into(),
+        snapshot: folder.join(revision),
+    }
+}
+
+fn by_name(binds: &[(PathBuf, String)], words: &[String], word: &str) -> Result<Option<Model>> {
+    let plain = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    let Some((owner, model_name)) = word.split_once('/') else {
+        return Ok(None);
+    };
+    if !plain(owner) || !plain(model_name) {
+        return Ok(None);
+    }
+    let name = format!("{owner}--{model_name}");
+    let hubs = binds.iter().map(|(from, _)| from);
+    let hubs = hubs.flat_map(|from| [from.clone(), from.join("hub"), from.join("huggingface/hub")]);
+    for hub in hubs {
+        let folder = hub.join(format!("models--{name}"));
+        if !folder.is_dir() {
+            continue;
+        }
+        let named = words.iter().position(|word| word == "--revision");
+        let revision = match named.and_then(|index| words.get(index + 1)) {
+            Some(revision) => revision.clone(),
+            None => {
+                // A user can write here: a short line of plain letters, or nothing.
+                let path = folder.join("refs/main");
+                let mut text = String::new();
+                let read = files::is_plain(&path)
+                    .and_then(|()| fs::File::open(&path))
+                    .and_then(|file| file.take(MAX_REVISION).read_to_string(&mut text));
+                read.map_err(|error| at(&path, error))?;
+                text.trim().to_string()
+            }
+        };
+        if !plain(&revision) {
+            return Err(at(&folder, "names no revision"));
+        }
+        return Ok(Some(model(&hub, &name, &revision)));
+    }
+    Ok(None)
+}
+
+/// The folder of this machine behind a path in the container.
+fn here(binds: &[(PathBuf, String)], path: &str) -> Option<PathBuf> {
+    let inside = |(from, to): &(PathBuf, String)| {
+        let rest = Path::new(path).strip_prefix(to).ok()?;
+        Some((to.len(), from.join(rest)))
+    };
+    let found = binds.iter().filter_map(inside);
+    found
+        .max_by_key(|(length, _)| *length)
+        .map(|(_, path)| path)
+}
+
+fn strings(list: &Value) -> Vec<String> {
+    let list = list.as_array().into_iter().flatten();
+    list.filter_map(|word| Some(word.as_str()?.to_string()))
+        .collect()
+}
+
+fn write(path: &Path, kept: &Kept) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(kept).map_err(|error| at(path, error))?;
+    files::write_private(path, &bytes).map_err(|error| at(path, error))
+}
+
+/// Make a container from a whole description, which the program `docker` cannot take. Docker answers with an
+/// error if the image is not here: only that program asks a registry.
+pub(super) fn make(name: &str, create: &str) -> Result<String> {
+    make_at(Path::new(SOCKET), name, create)
+        .map_err(|why| format!("Docker made no container: {why}"))
+}
+
+fn make_at(socket: &Path, name: &str, create: &str) -> Result<String> {
+    let mut answer = String::new();
+    let mut ask = || {
+        let mut stream = UnixStream::connect(socket)?;
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        write!(
+            stream,
+            "POST /containers/create?name={name} HTTP/1.0\r\nHost: docker\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{create}",
+            create.len()
+        )?;
+        stream.read_to_string(&mut answer)
+    };
+    ask().map_err(|error| at(socket, error))?;
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+    if head.split(' ').nth(1) == Some("201") {
+        return Ok(body.into());
+    }
+    let said: Value = serde_json::from_str(body).unwrap_or_default();
+    let why = said["message"].as_str();
+    Err(why.or(head.lines().next()).unwrap_or_default().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+
+    /// Answers one request, and returns it.
+    fn ask(answer: &'static str) -> (Result<String>, String) {
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("docker.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut asked = Vec::new();
+            let mut part = [0; 4096];
+            while !asked.ends_with(b"{\"Image\":\"sha256:one\"}") {
+                let count = stream.read(&mut part).unwrap();
+                assert_ne!(count, 0, "the request ended early");
+                asked.extend(&part[..count]);
+            }
+            stream.write_all(answer.as_bytes()).unwrap();
+            String::from_utf8(asked).unwrap()
+        });
+        let said = make_at(&socket, "dreamference-x", r#"{"Image":"sha256:one"}"#);
+        (said, server.join().unwrap())
+    }
+
+    #[test]
+    fn docker_is_asked_for_a_container_and_its_reason_is_passed_on() {
+        let (said, asked) = ask("HTTP/1.0 201 Created\r\nA: b\r\n\r\n{\"Id\":\"77\"}");
+        assert_eq!(said, Ok(r#"{"Id":"77"}"#.into()));
+        assert!(
+            asked.starts_with("POST /containers/create?name=dreamference-x HTTP/1.0\r\n")
+                && asked.contains("\r\nContent-Length: 22\r\n"),
+            "{asked}"
+        );
+        let (said, _) = ask("HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such image: one\"}");
+        assert_eq!(said, Err("No such image: one".into()));
+        let (said, _) = ask("HTTP/1.0 500 Internal Server Error\r\n\r\nno");
+        assert_eq!(said, Err("HTTP/1.0 500 Internal Server Error".into()));
+        assert!(make_at(Path::new("/nowhere"), "x", "{}").is_err());
+    }
+}
