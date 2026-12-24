@@ -23,6 +23,8 @@ extern crate ragon_test_home_macros;
 #[cfg(test)]
 #[path = "../test_home.rs"]
 mod launcher_test_home;
+#[cfg(test)]
+mod test_home_tests;
 
 use std::ffi::OsString;
 use std::io::Write;
