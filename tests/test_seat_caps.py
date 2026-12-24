@@ -84,6 +84,7 @@ class Engine:
 
     def __init__(self):
         self.lock, self.writing, self.asked, self.busy = threading.Lock(), 0, [], 0
+        self.warmed, self.wave = 0, threading.Barrier(1)
         self.answers, self.speeds, self.unlisted = dict(ANSWERS), dict(self.SPEEDS), 0
         engine = self
 
@@ -93,6 +94,9 @@ class Engine:
                     load = f"sglang:num_running_reqs {engine.busy}\nsglang:num_queue_reqs 0\n"
                     self.reply(f"{load}ragon:sessions 10\nragon:batch {engine.BATCH}\n")
                 else:
+                    with engine.lock:
+                        engine.warmed = 0
+                        engine.wave = threading.Barrier(1)
                     self.reply(json.dumps({"data": [{"id": "m", "max_model_len": 65536}]}))
 
             def do_POST(self):
@@ -124,19 +128,29 @@ class Engine:
             out.flush()
 
         if len(messages) == 1:  # the history, which nobody times
+            with self.lock:
+                self.warmed += 1
+                self.wave = threading.Barrier(self.warmed)
             line({"choices": [chunk("yes", 1)], "usage": {"completion_tokens": 1}})
             return
         with self.lock:
             self.writing += 1
             self.asked.append(messages)
-        text = next(text for word, text in self.answers.items() if word in messages[-1]["content"])
-        words = re.findall(r"\S+\s*", text)  # a word is a token here
-        for at in range(0, len(words), 20):
-            time.sleep(20 / self.speeds.get(self.writing, self.SLOW))
-            some = words[at : at + 20]
-            line({"choices": [chunk("".join(some), len(some))]})
-        with self.lock:
-            self.writing -= 1
+            wave = self.wave
+        try:
+            if wave.parties > 1:
+                wave.wait(5)
+            text = next(
+                text for word, text in self.answers.items() if word in messages[-1]["content"]
+            )
+            words = re.findall(r"\S+\s*", text)  # a word is a token here
+            for at in range(0, len(words), 20):
+                time.sleep(20 / self.speeds.get(self.writing, self.SLOW))
+                some = words[at : at + 20]
+                line({"choices": [chunk("".join(some), len(some))]})
+        finally:
+            with self.lock:
+                self.writing -= 1
         line(
             {
                 "choices": [],
@@ -242,6 +256,24 @@ def test_a_floor_that_no_number_holds_keeps_the_curve(engine, tmp_path, capsys):
     record = json.loads((tmp_path / "gb10.json").read_text())
     assert (record["seats"], record["limited_by"], record["floor_tok_s"]) == (None, "floor", 9000)
     assert [level["sessions"] for level in record["levels"]] == [1, 2, 4, 6]
+
+
+def test_a_floor_that_no_number_holds_keeps_the_curve_when_one_session_starts_late(
+    engine, tmp_path, capsys, monkeypatch
+):
+    real_write = engine.write
+    delayed = False
+
+    def write_with_one_stalled_arrival(messages, out):
+        nonlocal delayed
+        if len(messages) > 1 and not delayed and engine.writing == 1:
+            delayed = True
+            time.sleep(0.25)
+        return real_write(messages, out)
+
+    monkeypatch.setattr(engine, "write", write_with_one_stalled_arrival)
+    assert measure(engine, "--floor", "9000", "--build", "abc", "--out", str(tmp_path)) == 0
+    assert "one session misses the floor of 9000.0 tok/s: no cap" in capsys.readouterr().out
 
 
 def test_a_cap_needs_three_runs_also_without_a_record(engine, capsys):
