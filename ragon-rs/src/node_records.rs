@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::night_send::Reply;
 use crate::node_pairing::{PENDING_ALIAS, host_alias, is_node_id, pin_host_keys, pinned, without_alias};
 
 pub(crate) type Entry = Map<String, Value>;
@@ -26,12 +27,24 @@ const OTHER_ACCOUNTS: &str = "other_accounts";
 /// The record's own account gave the key back; the record stays for the others.
 const ENDED: [&str; 2] = ["unpair_confirmed", "wipe_confirmed"];
 const WIPE_TOKEN: &str = "wipe_token";
+/// In a record that says false: this release paired the node (`OldWayNodes`).
+const OLD_WAY: &str = "old_way";
+/// In the record of an older release's pairing once its node has answered through the key (#1871).
+const CHECKED: &str = "checked_after_upgrade";
 
 /// Whether the account of this record can be asked for work (`KeyAccounts.own_state` is `CONFIRMED`): the
 /// node answered through its key and did not give it back since. The web crate and the node monitor have
 /// the same rule (`policy::unpaired_record`, `scan_pairings`).
 pub(crate) fn is_paired(record: &Value) -> bool {
     record[UNCONFIRMED] != true && ENDED.iter().all(|key| record[*key] != true)
+}
+
+/// Whether an older release saved the pairing and its node has not been checked since
+/// (`KeyAccounts.unchecked`). Its record has no `membership` and no `old_way` false; this release
+/// writes those. Nothing but the check goes to such a node ([`Records::check_old`]).
+pub(crate) fn unchecked(entry: &Entry) -> bool {
+    let new = entry.contains_key(MEMBERSHIP) || entry.get(OLD_WAY).is_some_and(|value| value == false);
+    !new && entry.get(CHECKED).is_none_or(|value| value != true)
 }
 
 pub(crate) fn text<'a>(entry: &'a Entry, key: &str) -> &'a str {
@@ -277,6 +290,39 @@ impl Records {
 
     pub fn note_taken_back(&self, attempt: &Entry) -> Result<()> {
         self.note(attempt, |entry| taken_back(entry, attempt))
+    }
+
+    /// The check of an older release's pairing, before anything else goes to its node
+    /// (`NodePairing.check_old_pairing`): `ask` sends `info` over the pairing. A node that does not
+    /// answer stays paired and is asked again the next time; another machine's answer leaves the
+    /// pairing not confirmed. The reason when nothing is to be sent.
+    pub fn check_old(&self, node: &str, ask: impl FnOnce() -> Reply) -> std::result::Result<(), String> {
+        let failed = |error: Error| error.to_string();
+        let Some(before) = self.stored(node).map_err(failed)?.filter(unchecked) else { return Ok(()) };
+        let name = text(&before, "name");
+        let other = format!(
+            "the pairing of {name} is not confirmed: another machine answered through its key. Pair it again: ragon node pair {name}"
+        );
+        if before.get(UNCONFIRMED).is_some_and(|value| value == true) {
+            return Err(other);
+        }
+        let answer = ask();
+        let line = answer.stdout.lines().find(|line| line.starts_with('{')).filter(|_| answer.code == 0);
+        let info: Value = line.and_then(|line| serde_json::from_str(line).ok()).unwrap_or_default();
+        let Some(said) = info["node"].as_str().filter(|said| !said.is_empty()) else {
+            return Err(format!(
+                "{name} was paired by an older release and does not answer the check that is due before anything is sent to it: {}",
+                answer.stderr.trim()
+            ));
+        };
+        let lock = open_lock(&self.path(node).map_err(failed)?.with_file_name(format!(".{node}.lock"))).map_err(failed)?;
+        lock.lock().map_err(failed)?;
+        if let Some(mut now) = self.stored(node).map_err(failed)?.filter(|now| same_pairing(now, &before)) {
+            let mark = if said == node { CHECKED } else { UNCONFIRMED };
+            now.insert(mark.into(), true.into());
+            self.save(&now).map_err(failed)?;
+        }
+        if said == node { Ok(()) } else { Err(other) }
     }
 
     fn note(&self, attempt: &Entry, event: impl FnOnce(&mut Entry)) -> Result<()> {

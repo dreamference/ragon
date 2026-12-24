@@ -1224,6 +1224,12 @@ pub(crate) fn unpaired_record(record: &serde_json::Value) -> bool {
     ["unconfirmed", "unpair_confirmed", "wipe_confirmed"].iter().any(|key| record[*key] == true)
 }
 
+/// Whether an older release saved the pairing and its node has not been checked since
+/// (`KeyAccounts.unchecked`): it authorizes nothing until the check.
+pub(crate) fn unchecked_record(record: &serde_json::Value) -> bool {
+    record["membership"].is_null() && record["old_way"] != false && record["checked_after_upgrade"] != true
+}
+
 /// The patterned string kinds.
 fn admin_pattern_of(kind: &str) -> Option<&'static std::sync::LazyLock<regex::Regex>> {
     Some(match kind {

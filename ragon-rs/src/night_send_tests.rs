@@ -542,3 +542,35 @@ fn the_last_resort_is_the_name_then_its_local_form() {
     assert_eq!(last_resort_host("amd-box.lan", false, |_| false), "amd-box.lan");
     assert_eq!(last_resort_host("", false, |_| false), "");
 }
+
+#[test]
+fn a_pairing_of_an_older_release_is_checked_before_a_night_job_goes_to_it() {
+    let home = tempfile::tempdir().unwrap();
+    let node = "11111111-2222-4333-8444-555555555555";
+    let dir = crate::node_pairing::nodes_dir(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{node}.json"));
+    let older = serde_json::json!({"node": node, "name": "spark", "user": "anna"});
+    let asked = RefCell::new(Vec::new());
+    let send = |said: &str| {
+        let answer = Reply { code: 0, stdout: format!("{{\"node\":\"{said}\"}}\n"), stderr: String::new() };
+        checked_send(home.path(), node, "night-submit x", None, |request, _| {
+            asked.borrow_mut().push(request.to_string());
+            if said.is_empty() && request == "info" { Reply::lost("timed out") } else { answer.clone() }
+        })
+    };
+    let saved = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::write(&path, older.to_string()).unwrap();
+    // A node that does not answer stays paired and is asked again the next time.
+    assert_ne!(send("").code, 0);
+    assert_eq!((saved(), asked.take()), (older.clone(), vec!["info".to_string()]));
+    assert_eq!(send(node).code, 0);
+    assert_eq!(asked.take(), ["info", "night-submit x"]);
+    assert_eq!(send(node).code, 0);
+    assert_eq!(asked.take(), ["night-submit x"]);
+    std::fs::write(&path, older.to_string()).unwrap();
+    assert_ne!(send("99999999-2222-4333-8444-555555555555").code, 0);
+    assert_ne!(send(node).code, 0);
+    assert_eq!(asked.take(), ["info"]);
+    assert_eq!(saved()["unconfirmed"], true);
+}

@@ -976,7 +976,7 @@ fn verify_node_record(nodes_dir: &Path, node_id: &str) -> Result<Option<String>,
         if !has_node_id(&record) || !has_user(&record) {
             return Err(api_error(503, "paired node record does not match node_id"));
         }
-        if policy::unpaired_record(&record) {
+        if policy::unpaired_record(&record) || policy::unchecked_record(&record) {
             return Ok(None);
         }
         return Ok(Some(hex_sha256(&raw)));
@@ -1003,7 +1003,7 @@ fn verify_node_record(nodes_dir: &Path, node_id: &str) -> Result<Option<String>,
         let Ok(record) = serde_json::from_slice::<Value>(&raw) else {
             continue;
         };
-        if has_node_id(&record) && !policy::unpaired_record(&record) {
+        if has_node_id(&record) && !policy::unpaired_record(&record) && !policy::unchecked_record(&record) {
             if !has_user(&record) || matched.is_some() {
                 return Err(api_error(503, "paired node records are invalid or ambiguous"));
             }
@@ -2044,7 +2044,14 @@ mod node_record_tests {
         let id = "22222222-2222-4222-8222-222222222222";
         for file in [format!("{id}.json"), "attic.json".into()] {
             let path = dir.path().join(file);
-            let record = serde_json::json!({ "node": id, "user": "sample" });
+            // Paired by an older release and not checked since (tracker #1871), then checked.
+            let mut older = serde_json::json!({ "node": id, "user": "sample" });
+            std::fs::write(&path, older.to_string()).unwrap();
+            assert!(verify_node_record(dir.path(), id).unwrap().is_none());
+            older["checked_after_upgrade"] = true.into();
+            std::fs::write(&path, older.to_string()).unwrap();
+            assert!(verify_node_record(dir.path(), id).unwrap().is_some());
+            let record = serde_json::json!({ "node": id, "user": "sample", "membership": "m" });
             std::fs::write(&path, record.to_string()).unwrap();
             assert!(verify_node_record(dir.path(), id).unwrap().is_some());
             for mark in ["unconfirmed", "unpair_confirmed", "wipe_confirmed"] {

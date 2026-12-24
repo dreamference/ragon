@@ -1,6 +1,7 @@
 //! Native node model-sync entry points. Paired requests retain the established host key
 //! pin and G10 remains the only component allowed to adopt a Windows model.
 use crate::model_registry::ModelRegistry;
+use crate::night_send::{Reply, reply_of};
 use crate::node_pairing;
 use ragon_model_transfer::{HELLO, Source};
 use std::io::{self, BufRead, BufReader, Write};
@@ -92,6 +93,18 @@ fn paired_record(dir: &std::path::Path, peer: &str) -> Result<serde_json::Value>
     }
 }
 
+/// `paired_record`, once its pairing is checked (`Records::check_old`); `ask` sends `info` to it.
+fn checked_record(
+    home: &std::path::Path,
+    peer: &str,
+    ask: impl FnOnce(&serde_json::Value) -> Reply,
+) -> Result<serde_json::Value> {
+    let record = paired_record(&node_pairing::nodes_dir(home), peer)?;
+    let id = record["node"].as_str().ok_or("missing paired node id")?;
+    crate::node_records::Records::new(home).check_old(id, || ask(&record))?;
+    Ok(record)
+}
+
 fn send(peer: &str, key: &str) -> Result<()> {
     use crate::node::{Browser, MdnsBrowser};
     let jobs = ragon_supervisor::job_cli::default_jobs_dir();
@@ -99,45 +112,53 @@ fn send(peer: &str, key: &str) -> Result<()> {
     let source = Source::adopted(&models, &wanted(key)?)?;
     let home = node_pairing::home().ok_or("cannot locate the pairing records")?;
     let dir = node_pairing::nodes_dir(&home);
-    let record = paired_record(&dir, peer)?;
-    let id = record["node"].as_str().ok_or("missing paired node id")?;
-    let user = record["user"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("missing paired user")?;
-    let port = u16::try_from(record["ssh_port"].as_u64().unwrap_or(22))?;
-    let wanted = ragon_node_locator::Node {
-        node: id.into(),
-        ..Default::default()
+    let route = |record: &serde_json::Value| -> Result<(Vec<String>, String)> {
+        let id = record["node"].as_str().ok_or("missing paired node id")?;
+        let user = record["user"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing paired user")?;
+        let port = u16::try_from(record["ssh_port"].as_u64().unwrap_or(22))?;
+        let wanted = ragon_node_locator::Node {
+            node: id.into(),
+            ..Default::default()
+        };
+        let addr = MdnsBrowser
+            .browse(Some(&wanted))
+            .into_iter()
+            .find(|a| a.node.node == id)
+            .map(|a| a.node.address)
+            .or_else(|| {
+                ragon_node_locator::remembered()
+                    .filter(|n| n.node == id)
+                    .map(|n| n.address)
+            })
+            .or_else(|| record["address"].as_str().map(str::to_owned))
+            .or_else(|| record["name"].as_str().map(str::to_owned))
+            .ok_or("no address for paired node")?;
+        let options = node_pairing::ssh_options(
+            &node_pairing::key_path(&home),
+            &dir.join("known_hosts"),
+            id,
+            port,
+        );
+        Ok((options, format!("{user}@{addr}")))
     };
-    let addr = MdnsBrowser
-        .browse(Some(&wanted))
-        .into_iter()
-        .find(|a| a.node.node == id)
-        .map(|a| a.node.address)
-        .or_else(|| {
-            ragon_node_locator::remembered()
-                .filter(|n| n.node == id)
-                .map(|n| n.address)
-        })
-        .or_else(|| record["address"].as_str().map(str::to_owned))
-        .or_else(|| record["name"].as_str().map(str::to_owned))
-        .ok_or("no address for paired node")?;
-    let options = node_pairing::ssh_options(
-        &node_pairing::key_path(&home),
-        &dir.join("known_hosts"),
-        id,
-        port,
-    );
-    let ssh = |op: String, has_input: bool| {
+    let command = |(options, target): &(Vec<String>, String), op: String, has_input: bool| {
         let mut cmd = Command::new("ssh");
-        cmd.args(&options);
+        cmd.args(options);
         if !has_input {
             cmd.arg("-n");
         }
-        cmd.arg("--").arg(format!("{user}@{addr}")).arg(op);
+        cmd.arg("--").arg(target).arg(op);
         cmd
     };
+    let record = checked_record(&home, peer, |record| match route(record) {
+        Ok(route) => reply_of(command(&route, "info".into(), false).stdin(Stdio::null()).output()),
+        Err(error) => Reply::lost(&error.to_string()),
+    })?;
+    let route = route(&record)?;
+    let ssh = |op: String, has_input: bool| command(&route, op, has_input);
     let probe = ssh(format!("model-sync-version {key}"), false)
         .stdin(Stdio::null())
         .output()?;
@@ -274,6 +295,20 @@ mod tests {
             save(&record);
             assert!(paired_record(&dir, "spark").is_err() && paired_record(&dir, id).is_err(), "{mark}");
         }
+    }
+
+    #[test]
+    fn a_model_goes_to_an_older_releases_pairing_only_after_its_check() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = node_pairing::nodes_dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let record = serde_json::json!({"node": id, "name": "spark", "user": "anna"});
+        std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+        assert!(checked_record(home.path(), "spark", |_| Reply::lost("timed out")).is_err());
+        let own = Reply { code: 0, stdout: format!("{{\"node\":\"{id}\"}}"), stderr: String::new() };
+        assert!(checked_record(home.path(), "spark", |_| own).is_ok());
+        assert!(checked_record(home.path(), "spark", |_| panic!("checked already")).is_ok());
     }
 
     #[test]

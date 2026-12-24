@@ -24,11 +24,14 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node.key_accounts import (
+    CHECKED,
+    CONFIRMED,
     MEMBERSHIP,
     OTHER_ACCOUNTS,
     PAIRING_REQUEST,
@@ -47,6 +50,11 @@ if TYPE_CHECKING:
     from dreamference.node.fleet_session import FleetSession
 
 INFO_OPERATION: Final[str] = "info"
+# What may go to an unchecked node (`KeyAccounts.unchecked`): the check itself, and what takes the
+# pairing back.
+UNCHECKED_REQUESTS: Final[tuple[str, ...]] = (INFO_OPERATION, "unpair", "cluster-leave")
+CHECK_TIMEOUT: Final[int] = 60
+MONITOR_CHECK_TIMEOUT: Final[int] = 4  # the monitor gives its route program 10 s in all
 FORCED_COMMAND_REFUSAL_EXIT: Final[int] = 2
 KEY_NAME: Final[str] = "ragon-node_ed25519"
 WINDOWS_EXECUTABLE_SUFFIX: Final[str] = ".exe"
@@ -496,6 +504,7 @@ class NodePairing:
             for node in node_ids
             if (item := cls._monitor_record_with_stamp(node)) is not None
         }
+        loaded = {n: item for n, item in loaded.items() if KeyAccounts.confirmed(item[0])}
         records = {node: item[0] for node, item in loaded.items()}
         ports = {
             node: port
@@ -549,11 +558,16 @@ class NodePairing:
             dict[str, dict[str, Any]]: `options`, `user` and the numeric `hosts` by node; no hosts
             without `lookup`. A node whose record is missing or damaged is absent.
         """
+        if lookup:
+            older = [cls._monitor_record(node) for node in node_ids]
+            cls._check_for_monitor([r for r in older if r is not None and KeyAccounts.unchecked(r)])
         found = cls.model_probe_addresses(node_ids) if lookup else {}
         routes = {}
         for node in node_ids:
             record = cls._monitor_record(node)
-            if record is None or not isinstance(record.get("user"), str) or not record["user"]:
+            if record is None or not KeyAccounts.confirmed(record):
+                continue
+            if not isinstance(record.get("user"), str) or not record["user"]:
                 continue
             hosts = (item.rpartition(":")[0].strip("[]") for item in found.get(node, []))
             routes[node] = {
@@ -801,6 +815,96 @@ class NodePairing:
         cls._resolved.clear()
 
     @classmethod
+    def check_old_pairing(
+        cls, record: dict[str, Any], request: str = "", timeout: float = CHECK_TIMEOUT
+    ) -> None:
+        """Checks a pairing that an older release saved, once, before anything else goes to it.
+
+        The node is asked for its id first. One that does not answer stays paired, and is asked
+        again before the next request; another machine's answer leaves the pairing not confirmed.
+        Without a request of a user the node monitor's round asks (`monitor_ssh_routes`).
+
+        Args:
+            record: The paired node's record.
+            request: What is to be sent; empty for something that is not a `serve-job` request.
+            timeout: Seconds after which a node that says nothing counts as offline.
+
+        Raises:
+            LookupError: It is not to be sent.
+        """
+        if request.split(" ")[0] in UNCHECKED_REQUESTS:
+            return
+        stored = cls.stored(record["node"])
+        if stored is None or not KeyAccounts.unchecked(stored):
+            return
+        name = record.get("name") or record["node"]
+        if stored.get(UNCONFIRMED) is not True:
+            answer = cls.run(record, INFO_OPERATION, timeout=timeout)
+            stored = cls.stored(record["node"])
+            if stored is None or not KeyAccounts.unchecked(stored):
+                return
+            if stored.get(UNCONFIRMED) is not True:
+                raise LookupError(
+                    f"{name} was paired by an older release and does not answer the check that "
+                    f"is due before anything is sent to it: {(answer.stderr or '').strip()[-200:]}"
+                )
+        raise LookupError(
+            f"the pairing of {name} is not confirmed: another machine answered through its key. "
+            f"Pair it again: ragon-admin node add {name}"
+        )
+
+    @classmethod
+    def _settle(
+        cls, record: dict[str, Any], answer: subprocess.CompletedProcess
+    ) -> subprocess.CompletedProcess:
+        """Takes the `info` answer of an unchecked pairing as its check.
+
+        Args:
+            record: The paired node's record.
+            answer: What the node answered to `info`.
+
+        Returns:
+            subprocess.CompletedProcess: The answer; a failure when it is not the node's own, so
+            nobody acts on it.
+        """
+        node_id = record["node"]
+        stored = cls.stored(node_id)
+        if stored is None or not KeyAccounts.unchecked(stored) or stored.get(UNCONFIRMED) is True:
+            return answer
+        said = None
+        if answer.returncode == 0:
+            line = next((one for one in answer.stdout.splitlines() if one.startswith("{")), "")
+            with contextlib.suppress(ValueError):
+                said = json.loads(line).get("node")
+        if said:
+            with cls.node_lock(node_id):
+                current = cls.stored(node_id)
+                if current is not None and cls.same_pairing(current, stored):
+                    mark = CHECKED if said == node_id else UNCONFIRMED
+                    cls._save({**current, mark: True})
+        if said == node_id:
+            return answer
+        why = (answer.stderr or "").strip() or "the answer does not carry the node's id"
+        return subprocess.CompletedProcess(answer.args, 255, "", why)
+
+    @classmethod
+    def _check_for_monitor(cls, records: list[dict[str, Any]]) -> None:
+        """Checks older pairings side by side, within the time of the monitor's route program."""
+        before = cls.resolve_wait_s
+        cls.resolve_wait_s = 0.0  # a node that is off the network is not waited for
+
+        def check(record: dict[str, Any]) -> None:
+            with contextlib.suppress(LookupError, OSError):
+                cls.check_old_pairing(record, timeout=MONITOR_CHECK_TIMEOUT)
+
+        try:
+            if records:
+                with ThreadPoolExecutor(max_workers=len(records)) as pool:
+                    list(pool.map(check, records))
+        finally:
+            cls.resolve_wait_s = before
+
+    @classmethod
     def ssh_command(
         cls, record: dict[str, Any], request: str, *, known_hosts: Path | None = None
     ) -> list[str]:
@@ -815,8 +919,11 @@ class NodePairing:
             List[str]: The argv, to the address the node answers at now (`resolve`).
 
         Raises:
-            LookupError: The node is not on the network; its remembered address was not tried.
+            LookupError: The node is not on the network; its remembered address was not tried. Or
+                the request has to wait for `check_old_pairing`.
         """
+        if known_hosts is None:  # a private pin file is a pairing of now
+            cls.check_old_pairing(record, request)
         address = cls.resolve(record)
         if address is None:
             raise LookupError(
@@ -2626,8 +2733,8 @@ class NodePairing:
                 trust = PairedModelTrust.current(record)
                 info = trust.info(argv, timeout) if trust is not None else None
                 if info is not None:
-                    return info
-            return subprocess.run(
+                    return cls._settle(record, info)
+            answer = subprocess.run(
                 argv,
                 capture_output=capture,
                 text=True,
@@ -2635,6 +2742,9 @@ class NodePairing:
                 timeout=timeout,
                 check=False,
             )
+            if known_hosts is None and request == INFO_OPERATION and capture:
+                return cls._settle(record, answer)
+            return answer
         except (OSError, LookupError, subprocess.TimeoutExpired) as error:
             return subprocess.CompletedProcess([], 255, "", str(error))
 

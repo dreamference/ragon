@@ -47,6 +47,7 @@ pub const ARGUMENT_LIMIT: usize = 30_000;
 pub const SSH_FAILED: i32 = 255;
 /// The word in an older node's refusal of `night-submit -`: it decoded the `-` as the request.
 pub const OLD_NODE_WORD: &str = "base64";
+const OP_INFO: &str = "info";
 const OP_SUBMIT: &str = "night-submit";
 const STDIN_ARGUMENT: &str = "-";
 /// The statuses of a task another node holds.
@@ -549,18 +550,9 @@ pub(crate) fn reply_of(output: std::io::Result<std::process::Output>) -> Reply {
     }
 }
 
-impl Transport for Real {
-    fn find(&self, name: &str) -> Option<Record> {
-        let wanted = name.trim().to_lowercase();
-        Real::records().into_iter().find(|record| record.named(&wanted))
-    }
-
-    fn address(&self, record: &Record) -> Option<String> {
-        let mut known = self.addresses.lock().ok()?;
-        known.entry(record.node.clone()).or_insert_with(|| Real::resolve(record)).clone()
-    }
-
-    fn node(&self, record: &Record, request: &str, input: Option<&str>) -> Reply {
+impl Real {
+    /// One request over the pairing's ssh, whatever the record says.
+    fn send(&self, record: &Record, request: &str, input: Option<&str>) -> Reply {
         let (Some(address), Some(options)) = (self.address(record), Real::ssh_options(record)) else {
             return Reply::lost(&format!("{} is not on the network", record.name));
         };
@@ -594,17 +586,53 @@ impl Transport for Real {
         }
         reply_of(output)
     }
+}
+
+/// Sends a request once the pairing is checked (`Records::check_old`); `send` asks the node.
+fn checked_send(
+    home: &Path,
+    node: &str,
+    request: &str,
+    input: Option<&str>,
+    send: impl Fn(&str, Option<&str>) -> Reply,
+) -> Reply {
+    match crate::node_records::Records::new(home).check_old(node, || send(OP_INFO, None)) {
+        Ok(()) => send(request, input),
+        Err(reason) => Reply::lost(&reason),
+    }
+}
+
+impl Transport for Real {
+    fn find(&self, name: &str) -> Option<Record> {
+        let wanted = name.trim().to_lowercase();
+        Real::records().into_iter().find(|record| record.named(&wanted))
+    }
+
+    fn address(&self, record: &Record) -> Option<String> {
+        let mut known = self.addresses.lock().ok()?;
+        known.entry(record.node.clone()).or_insert_with(|| Real::resolve(record)).clone()
+    }
+
+    fn node(&self, record: &Record, request: &str, input: Option<&str>) -> Reply {
+        let Some(home) = crate::node_pairing::home() else { return Reply::lost("no home folder") };
+        checked_send(&home, &record.node, request, input, |request, input| self.send(record, request, input))
+    }
 
     fn git(&self, repo: &Path, args: &[String], remote: Option<&Record>) -> Reply {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut command = ragon_safegit::command(repo, &words);
         if let Some(record) = remote {
-            let Some(options) = Real::ssh_options(record) else { return Reply::lost("no home folder") };
+            let (Some(home), Some(options)) = (crate::node_pairing::home(), Real::ssh_options(record)) else {
+                return Reply::lost("no home folder");
+            };
+            let records = crate::node_records::Records::new(&home);
+            if let Err(reason) = records.check_old(&record.node, || self.send(record, OP_INFO, None)) {
+                return Reply::lost(&reason);
+            }
             command.env("GIT_SSH_COMMAND", git_ssh_command(&options)).env("GIT_TERMINAL_PROMPT", "0");
         }
         reply_of(ragon_safegit::run(command, GIT_TIMEOUT))
     }
-
     fn identity(&self) -> (String, String) {
         let id = ragon_node_locator::node_id_file()
             .and_then(|path| std::fs::read_to_string(path).ok())

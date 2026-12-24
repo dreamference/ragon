@@ -41,6 +41,8 @@ pub struct WatchedPairings {
     completeness: ScanCompleteness,
     pub active: Vec<String>,
     pub retained: Vec<String>,
+    /// Older releases' pairings that no check has confirmed yet; also in `retained`.
+    pub unchecked: Vec<String>,
 }
 
 impl WatchedPairings {
@@ -201,6 +203,16 @@ fn scan_pairings(host: &dyn Host, dir: &str, local: &str) -> WatchedPairings {
                 // The node did not answer through its key yet or gave it back, so it is no paired node
                 // (`KeyAccounts.own_state` in dreamference/node/key_accounts.py) and nothing of it is watched.
                 Ok(record) if ["unconfirmed", "unpair_confirmed", "wipe_confirmed"].iter().any(|key| record[*key] == true) => {}
+                // An older release's pairing that was not checked yet (`KeyAccounts.unchecked`): nothing of it
+                // is probed. The health pull still asks for its route, and that lookup makes the check.
+                Ok(record)
+                    if record["membership"].is_null()
+                        && record["old_way"] != false
+                        && record["checked_after_upgrade"] != true =>
+                {
+                    inventory.retained.push(id.to_owned());
+                    inventory.unchecked.push(id.to_owned());
+                }
                 Ok(record)
                     if record.get("node").and_then(Value::as_str) == Some(id)
                         && record
@@ -464,6 +476,7 @@ impl Fleet {
             completeness: ScanCompleteness::Complete,
             active: paired.iter().map(|node| (*node).to_owned()).collect(),
             retained: Vec::new(),
+            unchecked: Vec::new(),
         };
         self.tick_inventory(now, lookup_time, &inventory, host, store)
     }
@@ -1185,7 +1198,7 @@ mod tests {
         .file(&format!("{config}/node-id"), PAIR)
         .dir(
             &format!("{config}/nodes"),
-            &["node-a.json", "node-b.json", "ended.json", "unpaired.json", "waiting.json", "wiped.json"],
+            &["node-a.json", "node-b.json", "ended.json", "older.json", "unpaired.json", "waiting.json", "wiped.json"],
         )
         .file(
             &format!("{config}/nodes/waiting.json"),
@@ -1205,8 +1218,10 @@ mod tests {
         )
         .file(
             &format!("{config}/nodes/node-b.json"),
-            r#"{"node":"node-b","name":"paired"}"#,
+            r#"{"node":"node-b","name":"paired","old_way":false}"#,
         )
+        // Paired by an older release and not checked since (tracker #1871).
+        .file(&format!("{config}/nodes/older.json"), r#"{"node":"older","name":"older release"}"#)
         .file(
             &format!("{config}/nodes/unpaired.json"),
             r#"{"node":"other","name":"mismatch"}"#,
@@ -1217,6 +1232,10 @@ mod tests {
             "[monitor.fleet]\nenabled = true",
         );
         assert_eq!(watched_pairings(&host), [OTHER]);
+        // It gets no model probe, and the health pull still asks for its route, which checks it.
+        let inventory = scan_pairings(&host, &format!("{config}/nodes"), PAIR);
+        assert_eq!(inventory.unchecked, ["older"]);
+        assert!(inventory.retained.contains(&"older".to_string()));
         let host = host.file(
             &format!("{config}/node-advertise.json"),
             r#"{"primary":"node-b"}"#,
@@ -1239,14 +1258,14 @@ mod tests {
                 let fifo = CString::new(dir.join("fifo.json").as_os_str().as_bytes()).unwrap();
                 assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
                 let symlink_target = directory.path().join("link-target.json");
-                std::fs::write(&symlink_target, r#"{"node":"link","name":"linked"}"#).unwrap();
+                std::fs::write(&symlink_target, r#"{"node":"link","name":"linked","old_way":false}"#).unwrap();
                 symlink(symlink_target, dir.join("link.json")).unwrap();
             }
             #[cfg(not(unix))]
             std::fs::create_dir(dir.join("dir.json")).unwrap();
             std::fs::write(
                 dir.join("node-b.json"),
-                r#"{"node":"node-b","name":"paired"}"#,
+                r#"{"node":"node-b","name":"paired","old_way":false}"#,
             )
             .unwrap();
             let mut oversized = br#"{"node":"oversized","name":"large"}"#.to_vec();
@@ -1631,8 +1650,8 @@ mod tests {
         let config = "/fixture/.config/dreamference";
         let pair_file = format!("{config}/nodes/{PAIR}.json");
         let other_file = format!("{config}/nodes/{OTHER}.json");
-        let valid_pair = r#"{"node":"node-a","name":"first"}"#;
-        let valid_other = r#"{"node":"node-b","name":"second"}"#;
+        let valid_pair = r#"{"node":"node-a","name":"first","old_way":false}"#;
+        let valid_other = r#"{"node":"node-b","name":"second","old_way":false}"#;
         let mut fs_host = crate::fake::FakeHost {
             home: Some("/fixture".into()),
             ..Default::default()
@@ -1910,6 +1929,7 @@ mod tests {
                 completeness: ScanCompleteness::Complete,
                 active: vec![PAIR.into()],
                 retained: Vec::new(),
+                unchecked: Vec::new(),
             };
             let stamp_at = |seconds| LookupStamp {
                 boot: "same-boot".into(),
@@ -1979,6 +1999,7 @@ mod tests {
             completeness: ScanCompleteness::Complete,
             active: vec![PAIR.into()],
             retained: Vec::new(),
+            unchecked: Vec::new(),
         };
         let host = FakeHost {
             discovered: [(PAIR.into(), vec![endpoint(8000)])].into(),

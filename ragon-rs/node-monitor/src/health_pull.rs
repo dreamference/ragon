@@ -277,7 +277,8 @@ impl HealthPuller {
             .retained
             .iter()
             .filter(|id| self.nodes.contains_key(*id));
-        for id in known.chain(&inventory.pairings.active) {
+        let due = inventory.pairings.active.iter().chain(&inventory.pairings.unchecked);
+        for id in known.chain(due) {
             if wanted.len() < MAX_NODES {
                 wanted.insert(id);
             }
