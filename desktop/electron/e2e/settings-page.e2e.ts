@@ -88,6 +88,30 @@ test("Settings stands in the window's frame: its list and its page have the boxe
   }
 });
 
+test("a plain button of Settings has one shape on every page: 28 px, grey, no line, 13 px (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    await page.keyboard.press("ControlOrMeta+,");
+    const names = await page.locator(".settings-nav button").allTextContents();
+    const odd: string[] = [];
+    let seen = 0;
+    for (const name of names) {
+      await page.locator(".settings-nav").getByRole("button", { name, exact: true }).click();
+      await page.waitForTimeout(250);
+      const found = await page.locator(".settings-page button:not([class])").evaluateAll((all) => all.filter((el) => el.checkVisibility() && !el.closest(".segmented")).map((el) => {
+        const s = getComputedStyle(el);
+        return [el.textContent, [Math.round(el.getBoundingClientRect().height), s.borderTopColor, s.borderTopLeftRadius, s.fontSize, s.backgroundColor === "rgb(255, 255, 255)" ? "white" : "grey"].join(" ")];
+      }));
+      seen += found.length;
+      odd.push(...found.filter(([, look]) => look !== "28 rgba(0, 0, 0, 0) 12.5px 13px grey").map(([text, look]) => `${name}: ${text}: ${look}`));
+    }
+    expect(seen).toBeGreaterThan(5);
+    expect(odd).toEqual([]);
+  } finally {
+    await close();
+  }
+});
+
 test("R29: General holds the file and terminal destinations and a Notifications group; no Notifications or Project page", async () => {
   const { page, home, close } = await open();
   try {
