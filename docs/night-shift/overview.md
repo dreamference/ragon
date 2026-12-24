@@ -51,7 +51,7 @@ server. If the machine is busy for the whole window, the tasks stay queued for t
 | Windows primary | Runs tasks sent to it from another computer with `--on` |
 | Mac node | Not available yet |
 
-Scheduled automations run on Linux only for now: on Mac and Windows the desktop app saves an automation, but it does not run.
+Scheduled automations run on Linux and, once you [started the web server](scheduled-tasks.md#on-a-mac), on a Mac. Not on Windows yet: the desktop app does not save a new one there.
 
 ## Next steps
 
