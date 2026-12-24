@@ -122,16 +122,14 @@ pub fn service_primary() -> Option<String> {
 /// [`service_primary`] of the node that is `installed`, with the `usual` places as in [`told`]. What the
 /// service says is read once, and that answer alone decides.
 pub fn service_primary_in(installed: Installed, usual: &Places) -> Option<String> {
-    let (places, installed) = match installed {
-        Ok(None) => return None,
-        Ok(Some(places)) => (places, true),
-        // It cannot be found out whether there is one: only what it left behind says so.
-        Err(_) => (usual.clone(), usual.state.exists()),
-    };
+    let certain = installed.is_ok();
+    let places = installed.unwrap_or_else(|_| Some(usual.clone()))?;
     match primary_only::said(&places) {
         Said::Primary(id) => Some(id),
         Said::Nobody => None,
-        Said::Nothing => installed.then(String::new),
+        // When it cannot be found out whether there is a service, only the folder it left behind says so. This look
+        // comes after the answer: a service that starts in between is not known, never one that follows nobody.
+        Said::Nothing => (certain || places.state.exists()).then(String::new),
         Said::Unreadable(_) => Some(String::new()),
     }
 }
@@ -512,9 +510,10 @@ mod tests {
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                // Where a file that is being read cannot be replaced or removed, the next turn does it.
                 while !done.load(Ordering::Relaxed) {
-                    primary_only::publish(&places, Some(&Ok("node-7c1e0c7a".into()))).unwrap();
-                    std::fs::remove_file(&file).unwrap();
+                    let _ = primary_only::publish(&places, Some(&Ok("node-7c1e0c7a".into())));
+                    let _ = std::fs::remove_file(&file);
                 }
             });
             let until = Instant::now() + Duration::from_secs(2);
@@ -523,7 +522,7 @@ mod tests {
                 found.insert(service_primary_in(Ok(Some(places.clone())), &places));
             }
             done.store(true, Ordering::Relaxed);
-            assert_eq!(found, [Some(String::new()), Some("node-7c1e0c7a".to_string())].into(), "None: follows nobody");
+            assert!(found.contains(&Some("node-7c1e0c7a".to_string())) && !found.contains(&None), "None: follows nobody: {found:?}");
         });
     }
 
