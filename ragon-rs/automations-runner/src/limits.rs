@@ -2,7 +2,8 @@
 //!
 //! Linux: the app-server starts inside `systemd-run --user --scope` with Night Shift's memory and
 //! CPU values plus node jobs' task limit. A Mac holds the same memory, task and time values through
-//! `contain` (there is no CPU quota there; the run gets a lower priority).
+//! `contain` (there is no CPU quota there; the run gets a lower priority), Windows all of them through
+//! a Job Object.
 
 use std::ffi::OsString;
 use std::time::Duration;
@@ -11,6 +12,17 @@ use ragon_automations::{DEFAULT_MAX_MINUTES, MAX_MAX_MINUTES, MIN_MAX_MINUTES};
 
 /// `MemoryMax` when `[automations] task_memory` is not set.
 pub const DEFAULT_TASK_MEMORY: &str = "8G";
+/// What a run may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    pub memory_bytes: u64,
+    pub processes: usize,
+    /// How long the processes may exist, whatever the runner does (`RuntimeMaxSec` on Linux).
+    pub lifetime: Duration,
+}
+
+/// `CPUQuota`: percent of one processor.
+pub const CPU_PERCENT: u32 = 400;
 /// `TasksMax`: how many processes a run may have.
 pub const MAX_PROCESSES: usize = 4096;
 /// Seconds the scope outlives the runner's own deadline, so the runner records `timed_out` first.
@@ -71,10 +83,9 @@ impl Limits {
         digits.parse::<u64>().unwrap_or(u64::MAX).saturating_mul(1 << shift)
     }
 
-    /// The same limits for [`crate::contain`].
-    #[cfg(unix)]
-    pub fn caps(&self) -> crate::contain::Caps {
-        crate::contain::Caps { memory_bytes: self.memory_bytes(), processes: MAX_PROCESSES, lifetime: self.lifetime() }
+    /// The same limits for `contain`.
+    pub fn caps(&self) -> Caps {
+        Caps { memory_bytes: self.memory_bytes(), processes: MAX_PROCESSES, lifetime: self.lifetime() }
     }
 
     /// `systemd-run` arguments up to and including the `--` before the command; the scope is
@@ -89,7 +100,7 @@ impl Limits {
         for prop in [
             format!("MemoryMax={}", self.memory_max),
             "MemorySwapMax=0".to_owned(),
-            "CPUQuota=400%".to_owned(),
+            format!("CPUQuota={CPU_PERCENT}%"),
             format!("TasksMax={MAX_PROCESSES}"),
             format!("RuntimeMaxSec={runtime}"),
         ] {

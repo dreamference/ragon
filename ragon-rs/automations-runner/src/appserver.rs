@@ -69,7 +69,6 @@ pub struct ChildTransport {
     child: Child,
     stdin: ChildStdin,
     rx: Receiver<Recv>,
-    #[cfg(unix)]
     contained: Option<crate::contain::Contained>,
 }
 
@@ -116,18 +115,14 @@ impl ChildTransport {
         Self::start(argv, env, cwd, |_| {})
     }
 
-    /// As [`ChildTransport::spawn`], in a process group of its own that `caps` holds (contain.rs).
-    #[cfg(unix)]
+    /// As [`ChildTransport::spawn`], in a process group or a Job Object of its own that `caps` holds (contain.rs, contain_windows.rs).
     pub fn spawn_contained(
         argv: &[OsString],
         env: &[(String, String)],
         cwd: &std::path::Path,
         caps: crate::contain::Caps,
     ) -> std::io::Result<ChildTransport> {
-        use std::os::unix::process::CommandExt;
-        let mut started = Self::start(argv, env, cwd, |command| {
-            command.process_group(0);
-        })?;
+        let mut started = Self::start(argv, env, cwd, crate::contain::prepare)?;
         // Without its limits no run goes on: the error drops, and so kills, the app-server.
         started.contained = Some(crate::contain::Contained::hold(&started.child, caps)?);
         Ok(started)
@@ -161,14 +156,12 @@ impl ChildTransport {
             child,
             stdin,
             rx,
-            #[cfg(unix)]
             contained: None,
         })
     }
 
     /// Kills the child (by its own handle), with everything it started when it is contained, and reaps it.
     pub fn kill(&mut self) {
-        #[cfg(unix)]
         if let Some(contained) = &mut self.contained {
             contained.end();
         }
@@ -193,7 +186,6 @@ impl Transport for ChildTransport {
         }
     }
 
-    #[cfg(unix)]
     fn ended_by(&self) -> Option<String> {
         self.contained.as_ref()?.reason()
     }

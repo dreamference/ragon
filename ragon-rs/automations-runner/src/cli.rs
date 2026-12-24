@@ -251,8 +251,14 @@ fn start_limited(argv: Vec<OsString>, env: &[(String, String)], cwd: &Path, limi
     ChildTransport::spawn_contained(&nice, env, cwd, limits.caps())
 }
 
-/// Nothing holds the limits of a run on this system yet, so none starts.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// Starts the app-server on Windows in a Job Object with the limits of the Linux scope.
+#[cfg(windows)]
+fn start_limited(argv: Vec<OsString>, env: &[(String, String)], cwd: &Path, limits: &Limits) -> std::io::Result<ChildTransport> {
+    ChildTransport::spawn_contained(&argv, env, cwd, limits.caps())
+}
+
+/// Nothing holds the limits of a run on this system, so none starts.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn start_limited(_: Vec<OsString>, _: &[(String, String)], _: &Path, _: &Limits) -> std::io::Result<ChildTransport> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the limits of a run cannot be held on this system; refusing to run without them"))
 }
