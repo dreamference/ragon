@@ -79,6 +79,16 @@ def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
         name = strings["companies.paper_" + paper.replace("-", "_")]
         link = f'<a href="https://dreamference.ai/legal/{paper}/" hreflang="en">{name}</a>'
         assert link in band and link in full
+    # ragon-admin exists on Linux nodes only; a Windows node audits with ragon itself.
+    for key, command in (
+        ("page_trust_audit", "ragon-admin"),
+        ("page_trust_audit_windows", "ragon"),
+    ):
+        assert (
+            f'<p>{strings["companies." + key]}</p>\n<code class="cp-code" dir="ltr">{command} audit egress</code>'
+            in full
+        )
+    assert "Windows" not in strings["companies.page_trust_audit"]
     assert f"{BUILDER.COMPANIES_PRICE_USD} USD" in band or str(BUILDER.COMPANIES_PRICE_USD) in band
 
 
