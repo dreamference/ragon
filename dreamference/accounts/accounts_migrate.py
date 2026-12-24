@@ -75,9 +75,16 @@ class AccountsMigrate:
         """Changes the role and reports when the previous Admin pairing was cleared."""
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
+        try:
+            former = NodeAdminRuntime.followed()
+        except ValueError:
+            former = ""
         if NodeAdminRuntime.choose_primary(primary):
             remedy = f" Pair this node again from {primary}." if primary else ""
             cls._say(f"Admin pairing from the old primary is cleared.{remedy}")
+        # From here on the node follows the new one, and refuses nothing that would say this.
+        if primary and former not in ("", primary) and (key := NodeAdminRuntime.former_key(former)):
+            cls._say(key.strip())
 
     @classmethod
     def run_primary(

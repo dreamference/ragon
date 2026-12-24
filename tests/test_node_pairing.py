@@ -330,11 +330,17 @@ class PushRecording:
         if command.endswith(("--check-primary", "--follow-primary")):
             from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
-            with patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)):
+            output = StringIO()
+            with (
+                patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+                redirect_stdout(output),
+            ):
                 followed = NodeAdminRuntime.push_follow(
                     StringIO(kwargs["input"]), check_only=command.endswith("--check-primary")
                 )
-            return answer(0 if followed else 1)
+            # "follow": the connection broke after the change.
+            broke = command.endswith("--follow-primary") and self.failure == "follow"
+            return answer(255 if broke else int(not followed), output.getvalue())
         if " node authorize --revoke-push " in command:
             with patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)):
                 revoked = NodeServe.revoke_push(command.rsplit(" ", 1)[-1])
@@ -374,7 +380,7 @@ class PushRecording:
             redirect_stdout(output),
             redirect_stderr(error),
         ):
-            code = NodeServe.serve(command)
+            code = NodeServe.serve(command, key_tag=NodeServe.key_tag(PUSH_PUBLIC_KEY))
         return answer(code, output.getvalue(), error.getvalue())
 
     def authorize(self, data):
@@ -482,7 +488,7 @@ def test_node_push_recorded_ssh(push_recording, existing_key, receiver, tmp_path
         for argv, _ in push_recording.events[len(events) :]
         if argv[0] == "ssh" and "-G" not in argv
     ]
-    assert requests == ["info", "true"]
+    assert requests == ["info", "true", "certificate-read"]
     push_recording.failure = "offline"
     previous = saved.read_bytes()
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, identity)
@@ -928,8 +934,9 @@ def test_the_key_of_a_new_primary_takes_the_place_of_the_former_ones(pins, stage
     keys = NodeServe.authorized_keys()
     keys.parent.mkdir(parents=True)
     keys.write_text("ssh-ed25519 AAAAown primary=node-a ragon-node\n")
-    first, second = _primary_key("AAAAfirst", "node-a"), _primary_key("AAAAsecond", "node-b")
-    assert NodeServe.authorize("ssh-ed25519 AAAAlaptop c") and NodeServe.authorize(first)
+    laptop, first = "ssh-ed25519 AAAAlaptop c", _primary_key("AAAAfirst", "node-a")
+    second = _primary_key("AAAAsecond", "node-b")
+    assert NodeServe.authorize(laptop) and NodeServe.authorize(first)
     NodeAdminRuntime.choose_primary("node-a")
     assert NodeServe.key_tag(first) in NodeServe.wipe_tokens().read_text()
 
@@ -947,6 +954,13 @@ def test_the_key_of_a_new_primary_takes_the_place_of_the_former_ones(pins, stage
         assert NodeServe.finish_pairing(second)
     else:
         assert NodeServe.authorize(second)
+        # The new primary has not saved the pairing yet; it asks for the certificate once it has.
+        for sender in (second, laptop, first):
+            NodeServe.serve("info", key_tag=NodeServe.key_tag(sender))
+        for sender in (laptop, first):
+            NodeServe.serve("certificate-read", key_tag=NodeServe.key_tag(sender))
+        assert "AAAAfirst" in keys.read_text() and "AAAAsecond" in keys.read_text()
+        NodeServe.serve("certificate-read", key_tag=NodeServe.key_tag(second))
     text = keys.read_text()
     assert "AAAAfirst" not in text and text.endswith(" AAAAsecond primary=node-b ragon-node\n")
     assert "AAAAown" in text and "AAAAlaptop" in text and "--key probe-" not in text
@@ -955,38 +969,169 @@ def test_the_key_of_a_new_primary_takes_the_place_of_the_former_ones(pins, stage
     assert "AAAAsecond" in keys.read_text()  # a laptop takes nobody's place
 
 
+def test_a_new_key_that_cannot_be_written_leaves_the_former_one(pins, monkeypatch):
+    """#1559: the former key went first, so a full disk left the node with neither."""
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+    assert NodeServe.authorize(_primary_key("AAAAfirst", "node-a"))
+    NodeAdminRuntime.choose_primary("node-b")
+    replace = Path.replace
+
+    def full_disk(path, target):
+        if "AAAAsecond" in path.read_text(encoding="utf-8"):
+            raise OSError("No space left on device")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", full_disk)
+    with pytest.raises(OSError, match="No space"):
+        NodeServe.authorize(_primary_key("AAAAsecond", "node-b"))
+    assert "AAAAfirst" in NodeServe.authorized_keys().read_text()
+
+
 def test_a_former_key_that_names_no_primary_is_named_for_removal_by_hand(pins, capsys):
     """#1559: an earlier version wrote no name on the line, so nothing removes it."""
+    from dreamference.accounts.accounts_migrate import AccountsMigrate
     from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
     assert NodeServe.authorize("ssh-ed25519 AAAAfirst a")
     NodeAdminRuntime.choose_primary("node-a")
     capsys.readouterr()
     second = _primary_key("AAAAsecond", "node-b")
+    tag = NodeServe.key_tag("ssh-ed25519 AAAAfirst a")
+    by_hand = f"ragon-admin node authorize --revoke-push {tag}"
     assert not NodeServe.authorize(second)
-    said = " ".join(capsys.readouterr().out.split())
-    assert "The SSH key of node-a was paired by an earlier version and stays" in said
-    assert NodeServe.key_tag("ssh-ed25519 AAAAfirst a") in said
-    # The line of a primary that pairs again gets its name.
+    said = capsys.readouterr().out
+    assert f"line 1 of {NodeServe.authorized_keys()}" in said and by_hand in said
+    # The command that changes the primary says it too: afterwards nothing is refused any more.
+    AccountsMigrate.choose_primary("node-b")
+    assert by_hand in capsys.readouterr().out
+    # The line of a primary that pairs again gets its name, and keeps what was added to it.
+    assert NodeServe.authorize("ssh-ed25519 AAAAsecond a")
+    keys = NodeServe.authorized_keys()
+    first, line = keys.read_text().splitlines()
+    keys.write_text(f'{first}\nfrom="192.0.2.1",{line}\n')
+    assert NodeServe.finish_pairing(second)
+    first_after, line = keys.read_text().splitlines()
+    assert first_after == first and line.startswith('from="192.0.2.1",command="')
+    assert line.endswith(" AAAAsecond primary=node-b ragon-node")
+
+
+KEY_LINES = json.loads(
+    (
+        Path(__file__).resolve().parent.parent / "ragon-rs/tests/fixtures/node_key_lines.json"
+    ).read_text(encoding="utf-8")
+)["cases"]
+
+
+@pytest.mark.parametrize("case", KEY_LINES, ids=[case["about"] for case in KEY_LINES])
+def test_a_key_line_is_read_as_the_launcher_reads_it(pins, case):
+    """#1559: the launcher's tests read the same file (node_pairing.rs)."""
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+    keys = NodeServe.authorized_keys()
+    keys.parent.mkdir(parents=True)
+    text = f"ssh-ed25519 AAAAown me\n{case['line']}\n"
+    kept = "ssh-ed25519 AAAAown me\n"
+    before = text.replace("\r\n", "\n")
+
+    keys.write_bytes(text.encode())
+    tag = case["tag"] or "0123456789abcdef"
+    assert NodeServe.unauthorize(tag) is bool(case["tag"])
+    assert keys.read_text() == (kept if case["tag"] else before)
+
+    # Another primary's pairing takes the place of a line that names one, and of no other.
+    keys.write_bytes(text.encode())
     NodeAdminRuntime.choose_primary("node-b")
-    assert NodeServe.authorize("ssh-ed25519 AAAAsecond a") and NodeServe.finish_pairing(second)
-    assert NodeServe.paired_keys()[NodeServe.key_tag(second)] == "node-b"
+    second = _primary_key("AAAAsecond", "node-b")
+    assert NodeServe.authorize(second, probe_only=True) and NodeServe.finish_pairing(second)
+    after = keys.read_text()
+    assert after.startswith(kept if case["primary"] else before), after
+    assert after.count("ssh-ed25519") == (2 if case["primary"] or not case["line"] else 3)
 
 
-def test_a_pushed_primary_removes_the_key_of_the_former_one(push_recording):
-    """#1559: a push authorises the key first and says whose it is with the trust."""
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
-        former = NodePairing.authorized_line(
-            "ssh-ed25519 AAAAformer a",
-            "/x/ragon-admin node serve-job --key 0123456789abcdef",
-            primary="node-a",
-        )
-        push_recording.authorized.parent.mkdir(parents=True)
-        push_recording.authorized.write_text(f"ssh-ed25519 AAAAown me\n{former}\n")
+FORMER = "cccccccc-2222-4333-8444-555555555555"
+FORMER_TAG = "0123456789abcdef"
+
+
+def _former_line(primary=""):
+    """The line of a former primary's key, as a released version wrote it when it names none."""
+    command = f"/x/ragon-admin node serve-job --key {FORMER_TAG}"
+    return NodePairing.authorized_line("ssh-ed25519 AAAAformer a", command, primary=primary)
+
+
+@pytest.mark.parametrize("failure", ["", "follow", "host key", "record"])
+def test_a_pushed_primary_removes_the_key_of_the_former_one(push_recording, failure, monkeypatch):
+    """#1559: only once it has saved the pairing. A push that fails leaves the former key."""
+    push_recording.authorized.parent.mkdir(parents=True)
+    push_recording.authorized.write_text(f"ssh-ed25519 AAAAown me\n{_former_line(FORMER)}\n")
+    if failure:
+        append = NodePairing._append_host_keys
+
+        def refuse(*_args, **_kwargs):
+            raise OSError("No space left on device")
+
+        def append_to_probe_only(path, *args):
+            return append(path, *args) if path.name == "verify_known_hosts" else False
+
+        with monkeypatch.context() as broken:
+            if failure == "follow":
+                broken.setattr(push_recording, "failure", failure)
+            elif failure == "host key":
+                broken.setattr(NodePairing, "_append_host_keys", append_to_probe_only)
+            else:
+                broken.setattr(NodePairing, "publish", refuse)
+            assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+        assert not NodePairing.record_path(NODE).exists()
+        text = push_recording.authorized.read_text()
+        assert "AAAAformer" in text and "AAAAfixture" not in text
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert NodePairing.record_path(NODE).is_file()
     text = push_recording.authorized.read_text()
     assert "AAAAformer" not in text and text.startswith("ssh-ed25519 AAAAown me\n")
     assert text.endswith(f" AAAAfixture primary={PUSH_PRIMARY} ragon-node\n")
+
+
+def test_a_push_cut_off_after_its_record_is_finished_by_the_next(push_recording, monkeypatch):
+    """#1559: the former key's removal is the last step, so a repeat has to do it."""
+    push_recording.authorized.parent.mkdir(parents=True)
+    push_recording.authorized.write_text(_former_line(FORMER) + "\n")
+
+    def cut_off(_record):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as broken:
+        broken.setattr(NodePairing, "_certify", cut_off)
+        assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert NodePairing.record_path(NODE).is_file()
+    text = push_recording.authorized.read_text()
+    assert "AAAAformer" in text and "AAAAfixture" in text
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    [line] = push_recording.authorized.read_text().splitlines()
+    assert line.endswith(f" AAAAfixture primary={PUSH_PRIMARY} ragon-node")
+
+
+def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
+    """#1559: the push swallowed the node's reason, and with it the key to remove by hand."""
+    from dreamference.accounts.accounts_migrate import AccountsMigrate
+    from dreamference.node.node_settings import NodeSettings
+
+    push_recording.authorized.parent.mkdir(parents=True)
+    push_recording.authorized.write_text(_former_line() + "\n")
+    with patch.dict(os.environ, HOME=str(push_recording.home)):
+        NodeSettings.set_pinned_primary(FORMER)
+    by_hand = f"ragon-admin node authorize --revoke-push {FORMER_TAG}"
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    said = capsys.readouterr().out
+    assert said.count(f"This node follows {FORMER}.") == 1 and by_hand in said
+    assert f"ragon-admin node primary {PUSH_PRIMARY}" in said
+
+    with patch.dict(os.environ, HOME=str(push_recording.home)):
+        AccountsMigrate.choose_primary(PUSH_PRIMARY)
+    assert by_hand in capsys.readouterr().out
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    said = capsys.readouterr().out
+    assert by_hand in said and NodeServe.key_tag(PUSH_PUBLIC_KEY) not in said
+    assert "AAAAformer" in push_recording.authorized.read_text()
 
 
 def test_unpairing_through_the_forced_command_removes_only_the_connecting_keys_line(capsys):
