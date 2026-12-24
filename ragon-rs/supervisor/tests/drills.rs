@@ -24,15 +24,16 @@ use std::time::{Duration, Instant};
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
 const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
 
-/// A free port that no other drill of this program was given: the kernel can hand out the same one
-/// again before the drill that asked for it listens there.
+/// A free port that nobody else is given. The ports the kernel hands out by itself start at 32768
+/// (Linux) or 49152 (macOS, Windows): one of those can go to any other program in the moment before
+/// the drill listens there, and then answers for the drill's engine. So it is taken from below, and
+/// two runs of the drills beside each other start at different places.
 fn free_port() -> u16 {
-    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    static GIVEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     loop {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut given = GIVEN.lock().unwrap();
-        if !given.contains(&port) {
-            given.push(port);
+        let next = std::process::id() % 200 * 64 + GIVEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let port = 20_000 + (next % 12_768) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;
         }
     }
@@ -908,12 +909,13 @@ fn the_engine_moves_to_the_port_its_hooks_name_and_back() {
     let runner = std::thread::spawn(move || ragon_supervisor::cli::supervise_with(&opts, &thread_stop, &mut hooks));
     let open = |port: u16| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
 
-    wait_until(30, "the engine at its public port", || open(public));
+    let told = |states: &[bool]| *followed.lock().unwrap() == states;
+    wait_until(30, "the engine at its public port", || open(public) && told(&[false]));
     assert!(!open(private));
     port.store(private, Ordering::SeqCst);
-    wait_until(30, "the engine at the private port", || open(private) && !open(public));
+    wait_until(30, "the engine at the private port", || open(private) && !open(public) && told(&[false, true]));
     port.store(0, Ordering::SeqCst);
-    wait_until(30, "the engine back at its public port", || open(public) && !open(private));
+    wait_until(30, "the engine back at its public port", || open(public) && !open(private) && told(&[false, true, false]));
 
     stop.store(true, Ordering::SeqCst);
     assert_eq!(runner.join().unwrap(), 0);
