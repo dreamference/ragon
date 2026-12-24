@@ -369,9 +369,7 @@ def test_workflows_installers_updater_and_bundles_ship_ragon_name_off_path() -> 
 
     update_rs = (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
     assert 'pub const NAME_COMMAND: &str = "ragon-name";' in update_rs
-    linux_only = update_rs[: update_rs.index('&& !cfg!(target_os = "linux")')].rsplit(
-        "if matches!(", 1
-    )[1]
+    linux_only = update_rs[: update_rs.index('os == "linux"')].rsplit("match name {", 1)[1]
     assert "NAME_COMMAND" not in linux_only
     unlinked_rs = update_rs[update_rs.index("pub fn linked_onto_path") :].split("}", 1)[0]
     assert "NAME_COMMAND" in unlinked_rs
