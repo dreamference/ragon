@@ -1546,8 +1546,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// A client as install.sh leaves it (tracker #700): the binary, `VERSION`, its link and
-    /// `~/.ragon` with a session in it.
+    /// A client as install.sh leaves it (tracker #700): the binary, `VERSION`, the plugin mirror (and
+    /// one of a cut-off update, #1673), its link and `~/.ragon` with a session in it.
     #[cfg(unix)]
     fn client_home(name: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::symlink;
@@ -1559,6 +1559,9 @@ mod tests {
         }
         std::fs::write(bin.join("ragon"), "client").unwrap();
         std::fs::write(bin.parent().unwrap().join("VERSION"), "0.9.12\n").unwrap();
+        for mirror in ["plugins-mirror.tar.zst", ".plugins-mirror.tar.zst.new"] {
+            std::fs::write(bin.parent().unwrap().join(mirror), "m").unwrap();
+        }
         symlink(bin.join("ragon"), home.join(".local/bin/ragon")).unwrap();
         std::fs::write(home.join(".ragon/config.toml"), "c").unwrap();
         std::fs::write(home.join(".ragon/sessions/one.jsonl"), "{}").unwrap();
