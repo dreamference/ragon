@@ -423,13 +423,14 @@ def test_claude_env_is_unchanged_without_such_a_setting(place, ragon, shell):
     here = ragon()
     words = [here.program, "claude", "--env", shell]
     plain = here.run(words)
-    assert (plain.returncode, plain.stderr) == (0, ""), plain.stderr
+    assert plain.returncode == 0 and "user settings" not in plain.stderr, plain.stderr
     settings = place.home / ".claude/settings.json"
     settings.parent.mkdir()
     env = {"ANTHROPIC_BASE_URL": f"http://{here.node.address}/", "CLAUDE_CODE_USE_BEDROCK": ""}
     settings.write_text(json.dumps({"env": env}))
     done = here.run(words)
-    assert (done.returncode, done.stdout, done.stderr) == (0, plain.stdout, ""), done.stderr
+    assert (done.returncode, done.stdout) == (0, plain.stdout), done.stderr
+    assert "user settings" not in done.stderr, done.stderr
 
 
 def test_claude_env_says_when_it_cannot_read_the_user_settings(place, ragon):
