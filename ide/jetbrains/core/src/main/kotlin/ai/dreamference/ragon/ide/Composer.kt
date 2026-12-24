@@ -19,7 +19,9 @@ class Conversation(
     private val cwd: String? = null,
 ) {
     private val submitting = AtomicBoolean()
-    private var threadId: String? = null
+    /** The conversation's thread, once the first send started it. */
+    @Volatile var threadId: String? = null
+        private set
 
     /**
      * Sends [text] with [context] in front of it; the first send starts the thread. Returns null when

@@ -78,7 +78,12 @@ def python_marks(path: str, text: str) -> tuple[list[Entry], list[str]]:
     marks: list[Entry] = []
     errors: list[str] = []
     for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
-        if getattr(call.func, "attr", None) != "xfail" or not BUG.search(_said(call)):
+        if getattr(call.func, "attr", None) != "xfail":
+            continue
+        if any(kw.arg == "reason" and isinstance(kw.value, ast.Name) for kw in call.keywords):
+            errors.append(f"{path}:{call.lineno}: write the xfail reason as a string literal")
+            continue
+        if not BUG.search(_said(call)):
             continue
         number = _bug_mark(call)
         if isinstance(number, str):

@@ -48,7 +48,41 @@ server.serve_forever()
 """
 
 
-def _run(tmp_path: Path, fault: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+NETSTAT_STAND_IN = """#!{python}
+import psutil, sys
+options = sys.argv[1:]
+assert options[-2:] == ["-p", "tcp"] and set(options[:-2]) in ({{"-an"}}, {{"-an", "-l"}}), options
+def row(proto, ip, port):
+    # Like macOS, an IPv6 address is cut to 16 characters unless -l asks for all of it.
+    local = f"{{ip if '-l' in options else ip[:16]}}.{{port}}"
+    print(f"{{proto:<5}}      0      0  {{local:<45}} {{'*.*':<45}} LISTEN")
+print("Active Internet connections (including servers)")
+print("Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)")
+row("tcp4", "*", 22)
+row("tcp4", "*", 8888)
+row("tcp6", "fe80::1234:5678:9abc:def0%en0", 7000)  # another program's link-local listener
+seen = set()
+for pid in psutil.pids():
+    try:
+        conns = psutil.Process(pid).net_connections(kind="tcp")
+    except psutil.Error:
+        continue
+    for conn in conns:
+        if conn.status != "LISTEN" or (conn.laddr.ip, conn.laddr.port) in seen:
+            continue
+        seen.add((conn.laddr.ip, conn.laddr.port))
+        ip = "*" if conn.laddr.ip in ("0.0.0.0", "::") else conn.laddr.ip
+        proto = "tcp6" if ":" in conn.laddr.ip else "tcp4"
+        row(proto, ip, conn.laddr.port)
+"""
+
+
+def _run(
+    tmp_path: Path,
+    fault: str,
+    platform: str = "linux",
+    extra_env: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], Path]:
     """The driver's result over a stand-in with this fault, and the stand-in's pid file."""
     stage, pidfile = tmp_path / "stage", tmp_path / "pid"
     (stage / "forge").mkdir(parents=True)
@@ -62,9 +96,11 @@ def _run(tmp_path: Path, fault: str) -> tuple[subprocess.CompletedProcess[str], 
     if fault != "no forgejo":
         (stage / "forge" / "forgejo").touch()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RAGON_SIDECAR", "PYTEST"))}
+    if extra_env:
+        env.update(extra_env)
     command = [sys.executable, str(ROOT / "tests/forge_sidecar_live.py")]
     result = subprocess.run(
-        [*command, "--stage", str(stage), "--platform", "linux"],
+        [*command, "--stage", str(stage), "--platform", platform],
         capture_output=True,
         text=True,
         env=env,
@@ -78,6 +114,33 @@ def test_a_good_forge_passes_every_case_and_is_stopped(tmp_path):
     result, pidfile = _run(tmp_path, "")
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     count = len(driver.wanted("linux"))
+    assert f"forge conformance: {count} live tests passed" in result.stdout
+    assert "SKIPPED" not in result.stdout
+    assert not psutil.pid_exists(int(pidfile.read_text()))
+
+
+@posix_only
+def test_a_good_forge_passes_without_root_system_socket_scan(tmp_path):
+    hooks, bins = tmp_path / "hooks", tmp_path / "bin"
+    hooks.mkdir()
+    bins.mkdir()
+    (hooks / "sitecustomize.py").write_text(
+        "import psutil\n"
+        "def _needs_root(kind='inet'):\n"
+        "    raise psutil.AccessDenied(0)\n"
+        "psutil.net_connections = _needs_root\n"
+    )
+    netstat = bins / "netstat"
+    netstat.write_text(NETSTAT_STAND_IN.format(python=sys.executable))
+    netstat.chmod(0o755)
+    pythonpath = os.environ.get("PYTHONPATH", "")
+    extra_env = {
+        "PYTHONPATH": f"{hooks}{os.pathsep}{pythonpath}" if pythonpath else str(hooks),
+        "PATH": f"{bins}{os.pathsep}{os.environ.get('PATH', '')}",
+    }
+    result, pidfile = _run(tmp_path, "", platform="macos", extra_env=extra_env)
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    count = len(driver.wanted("macos"))
     assert f"forge conformance: {count} live tests passed" in result.stdout
     assert "SKIPPED" not in result.stdout
     assert not psutil.pid_exists(int(pidfile.read_text()))

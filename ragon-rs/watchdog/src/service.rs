@@ -1,7 +1,6 @@
 //! The watchdog's own native service (tracker #195): systemd, launchd and Windows SCM definitions,
 //! and the ordered steps that install and remove them. Nothing here touches the machine itself:
-//! [`Host`] does. On Linux and on a Mac the program's own `install` and `uninstall` call this; Windows
-//! has no release of it yet.
+//! [`Host`] does. The program's own `install` and `uninstall` call this.
 //!
 //! What a definition cannot promise is left to the running watchdog, which must lock its memory
 //! and report what is missing (spec W1): launchd has no setting for the kernel's memory-pressure

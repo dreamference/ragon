@@ -27,9 +27,10 @@ from test_cloud_gate_routes import (
     turn_on,
     user_call,
 )
-from test_model_gate_placement import ALICE, KEY, cluster, node_call, run
+from test_model_gate_placement import ALICE, cluster, run
 from test_model_gate_session_ws import body, status
 
+from dreamference.remote.cloud_job_consumer import default_report_sender
 from dreamference.vllm_server import model_gate_cloud as mgc
 
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
@@ -63,14 +64,16 @@ async def two_finished_attempts(c):
     assert status(made) == 200
     identifier = json.loads(body(made))["id"]
     await asyncio.gather(*c.nodes["P"]["gate"].cloud_jobs)
-    jobs = sorted(spooled(c), key=lambda job: job["task_id"] != identifier)
+    # The primary runs its cloud tasks itself: its runner leaves each result beside the store.
+    state = c.nodes["P"]["state"]
+    (state / mgc.STORE_DIR).mkdir(mode=0o700, exist_ok=True)
+    jobs = sorted(spooled(c, "P"), key=lambda job: job["task_id"] != identifier)
     assert len(jobs) == 2
     for job, text in reversed(list(zip(jobs, ANSWERS, strict=True))):
         report = {"status": "completed", "turns": [{"role": "assistant", "text": text}]}
-        done = await node_call(
-            c, "P", "POST", mgc.REPORT_PATH, report_doc(job, report), caller="S", key=KEY
-        )
-        assert status(done) == 200
+        result = {**report_doc(job, report), "created_at": time.time()}
+        assert default_report_sender(state, result) == 200
+        await c.nodes["P"]["gate"].sync_cloud_away()
 
 
 def sign_in(home):

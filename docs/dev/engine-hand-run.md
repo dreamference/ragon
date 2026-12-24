@@ -72,7 +72,10 @@ If it differs, put the pin on the new line, build the program again there, remov
 
 ## Make the run
 
-On a GB10, in a checkout of this repository whose `ragon-engine/` is at the commit to prove, with Python's `pytest` installed and the `ragon` program of the same checkout built (`ragon-admin codex build`; [codex-build.md](codex-build.md)). The tests load only the small checkpoints; a model server may stay up if 17 GB of memory is free (`tiny_memory_gate` holds 6 GB for a moment and keeps 10 GB free).
+On a GB10, in a checkout of this repository whose `ragon-engine/` is at the commit to prove, with Python's `pytest` installed and the `ragon` program of the same checkout built (`ragon-admin codex build`; [codex-build.md](codex-build.md)).
+
+The tests load small checkpoints. A model server may stay up if there is at least 23 GiB of available host memory (`MemAvailable` in `/proc/meminfo`).
+The tiny chat servers need about 6 GiB for scratch space and leave a 16 GiB host reserve.
 
 ```bash
 bash scripts/engine_server_build.sh ragon-engine ~/engine-hand-run      # no GPU; JOBS=8 for more compilers

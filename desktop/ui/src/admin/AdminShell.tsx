@@ -34,6 +34,7 @@ import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
 import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
 import { TracesPage } from "./pages/traces/TracesPage";
+import { RollbackSection } from "./pages/updates/UpdatesPage";
 import { UsagePage } from "./pages/usage/UsagePage";
 import { usageText } from "./pages/usage/text";
 import { SettingsPage } from "./pages/settings/SettingsPage";
@@ -309,6 +310,12 @@ export function AdminPage({
               : <p>{section.empty}</p>}
           </section>;
         })}
+      </>
+    : area === "updates" && actions.some(action => action.id === "update.rollback") ? <>
+        <CatalogueForms actions={actions.filter(action => action.id !== "update.rollback")} {...{ node, session, transport, openJob }} />
+        <RollbackSection key={node.id} {...{ node, session, transport, openJob }}
+          action={actions.find(action => action.id === "update.rollback")!}
+          forms={actions => <CatalogueForms {...{ actions, node, session, transport, openJob }} />} />
       </>
     : actions.length ? <CatalogueForms {...{ actions, node, session, transport, openJob }} /> : additional.length ? null : unavailable}
     {additional.length > 0 && node.state !== "offline" &&

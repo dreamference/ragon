@@ -1,5 +1,6 @@
 """Guards every change of the advisor stage, and ends the stage of a pairing that is removed."""
 
+import errno
 import os
 import subprocess
 import sys
@@ -31,6 +32,7 @@ BUSY: Final[str] = (
     "Another command is changing the Advisor stage on this node. Nothing was changed. "
     "Run the same command again when it is done."
 )
+NO_LOCK: Final[str] = "Could not take the lock for this change: {error}. Nothing was changed."
 ANOTHERS_MODEL: Final[str] = (
     "The Advisor stage on this node is another setup's, and a wipe could delete the model it uses: "
     "run `ragon-admin advisor remove` on this node first."
@@ -165,16 +167,25 @@ class LinkAuthorization:
         except FileNotFoundError:
             return False
 
-    @staticmethod
+    @classmethod
     @contextmanager
-    def or_busy(lock: AbstractContextManager[None]) -> Iterator[None]:
-        """Holds the lock of a pairing; says that another command has it when the system does not let it wait."""
+    def or_busy(cls, lock: AbstractContextManager[None]) -> Iterator[None]:
+        """Holds the lock of a pairing; says why when it cannot be taken: another command, or the disk."""
         with ExitStack() as stack:
             try:
                 stack.enter_context(lock)
             except OSError as error:
-                raise StageStopError(BUSY) from error
+                raise cls._not_taken(error) from error
             yield
+
+    @classmethod
+    def _held_elsewhere(cls, error: OSError) -> bool:
+        """Tells a lock that another command has from a failure: Windows gives up waiting with EDEADLK."""
+        return isinstance(error, BlockingIOError) or error.errno == errno.EDEADLK
+
+    @classmethod
+    def _not_taken(cls, error: OSError) -> StageStopError:
+        return StageStopError(BUSY if cls._held_elsewhere(error) else NO_LOCK.format(error=error))
 
     @staticmethod
     def _registered() -> bool:
@@ -191,6 +202,8 @@ class LinkAuthorization:
         try:
             return (WindowsServiceManager.machine_folder() / BOX_LOCK_NAME).open("a+b")
         except OSError as error:
+            if error.errno == errno.ENOSPC:
+                raise cls._not_taken(error) from error
             raise StageStopError(NOT_ALLOWED) from error
 
     @classmethod
@@ -214,8 +227,8 @@ class LinkAuthorization:
                 cls._names().discard(handle.name)
                 FileLock.unlock(handle)
 
-    @staticmethod
-    def _take(handle: IO[bytes], wait_s: float | None) -> None:
+    @classmethod
+    def _take(cls, handle: IO[bytes], wait_s: float | None) -> None:
         """Waits for `wait_s`; None: as long as the system lets it, which on Windows is 10 seconds."""
         deadline = time.monotonic() + (wait_s or 0)
         while True:
@@ -223,8 +236,9 @@ class LinkAuthorization:
                 FileLock.lock(handle, wait=wait_s is None)
                 return
             except OSError as error:
-                if wait_s is None or time.monotonic() > deadline:
-                    raise StageStopError(BUSY) from error
+                late = wait_s is None or time.monotonic() > deadline
+                if late or not cls._held_elsewhere(error):
+                    raise cls._not_taken(error) from error
             time.sleep(POLL_S)
 
     @staticmethod

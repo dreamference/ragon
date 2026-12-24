@@ -271,6 +271,10 @@ impl Fleet for LocalRuntime {
             if id == local.id {
                 return None;
             }
+            // Not a node of the fleet, and no reason to call the fleet incomplete.
+            if read_json(&path).is_some_and(|record| crate::policy::unpaired_record(&record)) {
+                continue;
+            }
             nodes.push(self.member(id)?);
         }
         nodes.push(local);
@@ -731,7 +735,7 @@ impl LocalRuntime {
             return None;
         }
         let record = read_json(&self.config().join("nodes").join(format!("{id}.json")))?;
-        if record["node"] != id || record["user"].as_str().is_none_or(str::is_empty) {
+        if crate::policy::unpaired_record(&record) || record["node"] != id || record["user"].as_str().is_none_or(str::is_empty) {
             return None;
         }
         let name = record["name"]
@@ -860,7 +864,7 @@ impl LocalRuntime {
                 Receipt::Miss => RunAnswer::Unavailable,
             },
         };
-        if matches!(result["refused"].as_str(), Some("no_source" | "intent_changed")) {
+        if result["refused"] == "no_source" || super::hop::answers_as_refused(&result) {
             return RunAnswer::Done { result };
         }
         if result["greyed"] == true
@@ -1906,6 +1910,16 @@ mod tests {
         assert_eq!(fleet.complete_nodes().unwrap().len(), 1);
         std::fs::write(records.join(format!("{peer}.json")), "{").unwrap();
         assert!(fleet.complete_nodes().is_none());
+        // Trackers #1813, #1950: a machine that only may have the key, or whose account gave it back, is no
+        // node, and hides none.
+        for mark in ["unconfirmed", "unpair_confirmed", "wipe_confirmed"] {
+            let mut record = json!({"node": peer, "name": "Attic", "user": "sample"});
+            record[mark] = json!(true);
+            std::fs::write(records.join(format!("{peer}.json")), record.to_string()).unwrap();
+            assert_eq!(fleet.complete_nodes().unwrap().len(), 1, "{mark}");
+            assert_eq!(fleet.nodes().len(), 1, "{mark}");
+            assert!(fleet.reviewed_node(peer).is_none(), "{mark}");
+        }
         std::fs::remove_dir_all(records).unwrap();
         assert!(fleet.complete_nodes().is_none());
     }
@@ -1998,6 +2012,7 @@ if [ "$*" = "admin-exec" ]; then
   case "$request" in
     *'"claim":true'*) : > claimed; printf '%s\n' '{miss}'; exit 0 ;;
     *'"changed":true'*) printf '%s\n' '{changed}'; exit 0 ;;
+    *'"action":"update.rollback"'*'"op":"job.start"'*) printf '%s\n' '{{"ok":false,"refused":"confirmation_required","summary":"name both versions"}}'; exit 0 ;;
     *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}'; exit 0 ;;
     *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
     *'"action":"node.user.stop"'*'"stepUp":true'*) printf '%s\n' '{{"ok":true,"summary":"API key revoked.","fields":{{"name":"work","last_use":null}}}}'; exit 0 ;;
@@ -2019,6 +2034,7 @@ esac
 case "$1:$request" in
   admin-action:*'"unanswered":true'*) printf '%s\n' '{"ok":false,"refused":"conflict","summary":"no answer yet"}' ;;
   'admin-job start:'*'"changedThere":true'*) printf '%s\n' 'HOP_INTENT_CHANGED' ;;
+  'admin-job start:'*'"action":"update.rollback"'*) printf '%s\n' '{"ok":false,"refused":"rollback_disabled","summary":"switched off"}' ;;
   admin-action:*'"action":"labs.list"'*) printf '%s\n' '{"ok":true,"summary":"member replied"}' ;;
   admin-action:*'"action":"dashboard.summary"'*) printf '%s\n' '{"ok":false,"refused":"update_node","summary":"This node runs 0.9.9; update it to use this page."}' ;;
   'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222","action":"server.stop"}}' ;;
@@ -2061,6 +2077,13 @@ esac
                 let again = RunRequest { node: node.into(), action: "server.stop".into(), job: true, inputs, ..request.clone() };
                 let answer = parts.runner.run(again).await;
                 assert!(matches!(answer, RunAnswer::Done { result } if result["refused"] == "intent_changed"), "{node}");
+            }
+
+            // A refused rollback keeps its code, on this node and on a member (tracker #218).
+            for (node, code) in [(primary, "confirmation_required"), (member, "rollback_disabled")] {
+                let back = RunRequest { node: node.into(), action: "update.rollback".into(), job: true, risk: "risky".into(), ..request.clone() };
+                let answer = parts.runner.run(back).await;
+                assert!(matches!(&answer, RunAnswer::Done { result } if result["refused"] == code), "{node}: {answer:?}");
             }
 
             // A member's change that has no answer yet is a conflict, not a failed node, and the

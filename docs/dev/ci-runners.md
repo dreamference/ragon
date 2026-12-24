@@ -90,6 +90,11 @@ workflow_dispatch, every ref outside `refs/heads/rel11/`, and every workflow but
 as the hidden non-administrator account `ghrunner` and takes a shared box lock. Proofs that need an administrator (services, firewall rules,
 `ProgramData`) are run over ssh, not by the runner.
 
+The archive a release ships is built elsewhere: `windows-sidecars.yml`, on GitHub's runners only, called by
+`windows.yml` for a release or a dry run. It builds the search, voice, image search and forge programs, packs
+`ragon-sidecars-<version>-windows-x86_64.zip` with their models and licences, starts all four from the zip under
+the supervisor and asks each for an answer before uploading it. The release is refused without the file.
+
 Its `forge` job starts the built `ragon-forge.exe` and `forgejo.exe` (cross-built and laid out by the
 `forge-stage` job on GitHub's Linux runner) on two free ports and runs the forge cases of
 `tests/test_sidecar_conformance.py` against them through `tests/forge_sidecar_live.py`. A skipped or

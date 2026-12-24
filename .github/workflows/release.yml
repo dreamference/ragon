@@ -390,7 +390,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
-          pattern: '!{release-note-row-*,plugins-mirror-egress}'
+          pattern: '!{release-note-row-*,plugins-mirror-egress,windows-sidecars-part-*}'
           merge-multiple: true
       - name: Require release plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
@@ -553,13 +553,9 @@ jobs:
             flags+=(--without-windows)
           else
             flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
-            # The node's sidecars (search, speech, image search, the forge). No workflow builds this
-            # archive yet, so it is not demanded (tracker #1446); install.ps1 and `ragon update` then set
-            # the node up without them. Once a release carries it, the comparison with the previous
-            # release demands it from the next one.
-            if ! find artifacts -type f -name "ragon-sidecars-${VERSION}-windows-x86_64.zip" | grep -q .; then
-              echo "::warning::This release has no ragon-sidecars-${VERSION}-windows-x86_64.zip: Windows nodes get no web search, voice, image search or forge. The release notes must say so."
-            fi
+            # The node's sidecars (search, speech, image search, the forge), new in 0.9.12: without the
+            # archive install.ps1 and `ragon update` set a Windows node up with none of them.
+            flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
             # The update rollback's program, new in 0.9.12.
             flags+=(--require "ragon-rescue-x86_64-pc-windows-msvc.gz")
           fi

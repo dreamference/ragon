@@ -39,6 +39,10 @@ from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the spool needs POSIX folders")
+asks_for_the_image = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="only Linux asks for a task's image before its turn",
+)
 
 
 class Killed(BaseException):
@@ -362,6 +366,7 @@ def test_a_claim_that_cannot_be_written(line: Line, monkeypatch: pytest.MonkeyPa
         run_out(line, "a", "b")
 
 
+@asks_for_the_image
 def test_a_missing_image_ends_a_task_only_when_its_turn_comes(line: Line):
     line.ask("a", "b")
     line.tick()
@@ -492,6 +497,7 @@ def test_a_unit_nobody_can_ask_about_is_neither_ended_nor_started_again(line: Li
     assert line.status("a") == mgc.FAILED and line.box.launched == ["a"]
 
 
+@asks_for_the_image
 def test_a_refused_task_that_stays_in_the_spool_is_not_started_after_its_report(
     line: Line, monkeypatch: pytest.MonkeyPatch
 ):

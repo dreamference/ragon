@@ -39,6 +39,10 @@ on the whole of `test_ragon_slash_commands.py`, whose point is the built `ragon`
 tests skip on their own while no server answers or the gate is closed. Mark nothing else with it
 without a reason of the same kind.
 
+A test of the built program takes the one named in `RAGON_BIN`, else the installed one, and the
+installed one only when it was built from this checkout: `tests/built_ragon.py` compares the
+`build-key` beside it with the checkout's, and another build is skipped by name.
+
 Now no test reaches the network: conftest stubs `ReleaseAssetDownloader.ensure` (answers "complete", so `server start` proceeds) and makes `download` and `_fetch` fail the test, and the socket guard above refuses any connection to an address that is not loopback. Before that, `server start` tests downloaded the ScaleSearch drafter's release assets from GitHub for real and the suite hung. A test of the downloader restores the three from the `REAL_RELEASE_*` names (`_release_server` in `test_hardware.py`).
 
 The suite's time is process start-up and the sleeps the stand-ins play out, not the machine: the

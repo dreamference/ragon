@@ -64,6 +64,10 @@ pub trait Machine {
     fn benchmark(&self) -> Option<String>;
     /// Whether the model server answers its health check.
     fn model_up(&self) -> bool;
+    /// Why a run is skipped whose model server did not answer for too long.
+    fn model_down_reason(&self) -> String {
+        REASON_MODEL_DOWN.to_string()
+    }
     /// Why the automation's project cannot be used (missing, not a directory), or `None`.
     fn project_problem(&self, file: &AutomationFile) -> Option<String>;
     /// Why the run must not start for a reason the runner knows (`/airgapped on` and full access,
@@ -642,7 +646,7 @@ impl Scheduler {
         let model_due = pending.wait != Wait::Model || now_ms >= pending.next_check_ms;
         if model_due && !machine.model_up() {
             if heartbeat || now_ms - pending.first_ms >= MODEL_WINDOW_MS {
-                return Decision::Skip(REASON_MODEL_DOWN.to_string());
+                return Decision::Skip(machine.model_down_reason());
             }
             return Decision::Wait(Wait::Model);
         }

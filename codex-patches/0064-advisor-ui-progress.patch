@@ -1,0 +1,81 @@
+diff --git a/codex-rs/app-server-transport/src/outgoing_message.rs b/codex-rs/app-server-transport/src/outgoing_message.rs
+--- a/codex-rs/app-server-transport/src/outgoing_message.rs
++++ b/codex-rs/app-server-transport/src/outgoing_message.rs
+@@ -4,2 +4,3 @@ use codex_app_server_protocol::ClientResponsePayload;
+ use codex_app_server_protocol::JSONRPCErrorError;
++use codex_app_server_protocol::JSONRPCNotification;
+ use codex_app_server_protocol::RequestId;
+@@ -29,2 +30,3 @@ pub enum OutgoingMessage {
+     AppServerNotification(ServerNotificationEnvelope),
++    RawNotification(JSONRPCNotification),
+     Response(OutgoingResponse),
+diff --git a/codex-rs/app-server/src/in_process.rs b/codex-rs/app-server/src/in_process.rs
+--- a/codex-rs/app-server/src/in_process.rs
++++ b/codex-rs/app-server/src/in_process.rs
+@@ -740,2 +740,3 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
+                         }
++                        OutgoingMessage::RawNotification(_) => {}
+                         OutgoingMessage::AppServerNotification(envelope) => {
+diff --git a/codex-rs/app-server/src/outgoing_message.rs b/codex-rs/app-server/src/outgoing_message.rs
+--- a/codex-rs/app-server/src/outgoing_message.rs
++++ b/codex-rs/app-server/src/outgoing_message.rs
+@@ -12,2 +12,3 @@ use codex_app_server_protocol::ClientResponsePayload;
+ use codex_app_server_protocol::JSONRPCErrorError;
++use codex_app_server_protocol::JSONRPCNotification;
+ use codex_app_server_protocol::RequestId;
+@@ -761 +762,17 @@ impl OutgoingMessageSender {
++    pub(crate) async fn send_raw_notification(
++        &self,
++        connections: Vec<ConnectionId>,
++        notification: JSONRPCNotification,
++    ) {
++        for connection_id in connections {
++            if let Err(error) = self.sender.send(OutgoingEnvelope::ToConnection {
++                connection_id,
++                message: OutgoingMessage::RawNotification(notification.clone()),
++                write_complete_tx: None,
++            }).await {
++                warn!("raw notification: {error}");
++            }
++        }
++    }
++
+     pub(crate) async fn send_server_notification_to_connections(
+diff --git a/codex-rs/app-server/src/request_processors/thread_lifecycle.rs b/codex-rs/app-server/src/request_processors/thread_lifecycle.rs
+--- a/codex-rs/app-server/src/request_processors/thread_lifecycle.rs
++++ b/codex-rs/app-server/src/request_processors/thread_lifecycle.rs
+@@ -277,2 +277,5 @@ pub(super) async fn ensure_listener_task_running(
+     tokio::spawn(async move {
++        let mut advisor = None;
++        let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
++        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+         loop {
+@@ -320 +323,2 @@ pub(super) async fn ensure_listener_task_running(
++                    ragon_launcher::advise::track_hook_preview(&mut advisor, &event.msg, config.cwd.as_path());
+                     // Track the event before emitting any typed translations
+@@ -362,2 +366,16 @@ pub(super) async fn ensure_listener_task_running(
+                 }
++                _ = tick.tick(), if advisor.is_some() => {
++                    if let Some((turn_id, run_id, text)) = advisor.as_mut().and_then(|p| p.next(conversation_id)) {
++                        let connections = thread_state_manager.subscribed_connection_ids(conversation_id).await;
++                        outgoing_for_task.send_raw_notification(connections, codex_app_server_protocol::JSONRPCNotification {
++                            method: "advisor/progress".into(),
++                            params: Some(serde_json::json!({
++                                "threadId": conversation_id.to_string(),
++                                "turnId": turn_id,
++                                "runId": run_id,
++                                "text": text,
++                            })),
++                        }).await;
++                    }
++                }
+                 unloading_watchers_open = unloading_state.wait_for_unloading_trigger() => {
+diff --git a/codex-rs/app-server/src/transport.rs b/codex-rs/app-server/src/transport.rs
+--- a/codex-rs/app-server/src/transport.rs
++++ b/codex-rs/app-server/src/transport.rs
+@@ -113,2 +113,5 @@ fn should_skip_notification_for_connection(
+     match message {
++        OutgoingMessage::RawNotification(notification) => {
++            opted_out_notification_methods.contains(notification.method.as_str())
++        }
+         OutgoingMessage::AppServerNotification(envelope) => {

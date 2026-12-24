@@ -1292,7 +1292,11 @@ class CloudJobConsumer:
             if not held:
                 return {"started": 0, "delivered": 0}
             # First: a report that this pass delivers still waits here, and its diff's time starts now.
-            KeptDiffs(self.state_dir).prune(self.clock(), REPORT_KEEP_S, self._report_waits)
+            store = CloudTasks(str(self.state_dir)).store_dir()
+            for folder in {self.state_dir, store}:
+                KeptDiffs(self.state_dir, store=folder).prune(
+                    self.clock(), REPORT_KEEP_S, self._report_waits
+                )
             delivered = self.flush_reports()
             self.recover()
             started = self.claim_spool()

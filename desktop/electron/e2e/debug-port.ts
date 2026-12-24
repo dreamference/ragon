@@ -23,7 +23,7 @@ export function installedAppCandidates(platform: NodeJS.Platform = process.platf
     return [path.win32.join(local, "Programs", "Ragon", "App", "Ragon.exe")];
   }
   if (platform === "darwin") {
-    return ["/Applications/Ragon.app/Contents/MacOS/Ragon", path.join(env.HOME ?? os.homedir(), "Applications", "Ragon.app", "Contents", "MacOS", "Ragon")];
+    return ["/Applications/Ragon.app/Contents/MacOS/Ragon", path.posix.join(env.HOME ?? os.homedir(), "Applications", "Ragon.app", "Contents", "MacOS", "Ragon")];
   }
   return [];
 }

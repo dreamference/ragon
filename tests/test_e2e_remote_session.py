@@ -9,14 +9,17 @@ Run with RAGON_E2E_RAGON=<built ragon>; skips without it, fails when RAGON_E2E_R
 """
 
 import base64
+import json
 import os
 import secrets
 import select
 import socket
 import struct
 import subprocess
+import threading
 import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
 
@@ -53,20 +56,51 @@ def _wait_for_server(port, log):
     pytest.fail("the app-server never became ready: " + log.read_text()[-600:])
 
 
+class _Models(BaseHTTPRequestHandler):
+    """The model server the app-server asks for its model; no test here sends a turn."""
+
+    def do_GET(self):
+        found = self.path.startswith("/v1/models")
+        model = {"id": "fixture", "object": "model", "owned_by": "ragon", "max_model_len": 32768}
+        body = json.dumps({"object": "list", "data": [model]} if found else {}).encode()
+        self.send_response(200 if found else 404)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
 @pytest.fixture()
-def server(tmp_path):
+def model_server():
+    with ThreadingHTTPServer((LOOPBACK, 0), _Models) as models:
+        threading.Thread(target=models.serve_forever, daemon=True).start()
+        yield f"http://{LOOPBACK}:{models.server_port}"
+        models.shutdown()
+
+
+@pytest.fixture()
+def server(tmp_path, model_server):
     if not RAGON or not Path(RAGON).is_file():
         if os.environ.get("RAGON_E2E_REQUIRE") == "1":
             pytest.fail("RAGON_E2E_RAGON does not name a built ragon")
         pytest.skip("RAGON_E2E_RAGON does not name a built ragon")
     home = tmp_path / "home"
-    home.mkdir()
+    # The launcher refuses a CODEX_HOME that is named and not there.
+    (home / ".ragon").mkdir(parents=True)
     token_file = tmp_path / "token"
     token = _write_token(token_file)
     with socket.socket() as s:
         s.bind((LOOPBACK, 0))
         port = s.getsockname()[1]
-    env = {**os.environ, "HOME": str(home), "CODEX_HOME": str(home / ".ragon"), "TERM": "xterm"}
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "CODEX_HOME": str(home / ".ragon"),
+        "DREAMFERENCE_VLLM_HOST": model_server,
+        "TERM": "xterm",
+    }
     log_path = tmp_path / "server.log"
     command = [
         RAGON,

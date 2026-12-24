@@ -12,55 +12,21 @@
 use std::fs;
 use std::io;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
-use ragon_supervisor::json::{self, Value};
+pub use ragon_supervisor::followed_primary::{FACT_FILE, LOOKUP, Places, Said, said};
+use ragon_supervisor::followed_primary::{FACT_KEY, said_in};
+use ragon_supervisor::json::Value;
 use ragon_supervisor::private_file;
 
 use crate::cluster_certificate::{NODE_FILE, TRUST_FILE, directory};
-use crate::primary_pin::{self, Pin, is_node_id};
+use crate::primary_pin::{self, Pin};
 
 pub const PRIMARY_ONLY_CODE: &str = "primary_only";
 /// What another machine is told; `{primary}` is the primary's name.
 pub const PRIMARY_ONLY: &str = "This machine is a node of a Ragon cluster and serves only its primary, {primary}. \
     Use {primary} instead: update Ragon on this computer, or set its address to that of {primary}.";
-/// The public file in the service's [`Places`]: `{"primary": "<node id>"}`, an empty id when the
-/// pin does not say which, null while the node is not paired. It holds no secret; the node
-/// announces the same id on the network.
-pub const FACT_FILE: &str = ragon_supervisor::macos_launchd::FACT_FILE;
-const FACT_KEY: &str = "primary";
-/// How long a program may go by what it found out about which node is installed here.
-pub const LOOKUP: Duration = Duration::from_secs(5);
-
-/// Where the service says it ([`FACT_FILE`]). The first folder decides wherever an account reaches
-/// it. The administrator may have put it below a folder that only the service enters; a reader
-/// cannot tell what it says then, so the service says it in the second one too.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Places {
-    /// The service's state folder.
-    pub state: PathBuf,
-    /// A folder that every account reaches, where the system has one.
-    pub common: Option<PathBuf>,
-}
-
-impl Places {
-    /// Those of the installed service with the state folder `state`.
-    pub fn installed(state: &Path) -> Places {
-        let common = cfg!(target_os = "macos").then(|| PathBuf::from(ragon_supervisor::macos_launchd::COMMON_DIR));
-        Places { state: state.into(), common }
-    }
-
-    /// The state folder alone.
-    pub fn only(state: &Path) -> Places {
-        Places { state: state.into(), common: None }
-    }
-
-    fn files(&self) -> impl Iterator<Item = PathBuf> {
-        [Some(&self.state), self.common.as_ref()].into_iter().flatten().map(|folder| folder.join(FACT_FILE))
-    }
-}
 
 /// Whether every account of this machine may go through all folders down to `folder`. Windows lets
 /// everybody pass by default, so only the file's own list counts there.
@@ -126,7 +92,7 @@ pub(crate) fn tell(home: &Path, places: &Places) -> Result<(), String> {
     let primary = primary(home);
     publish(places, primary.as_ref()).inspect_err(|_| {
         if primary.is_some() {
-            places.files().filter(|file| published_in(file) == Ok(None)).for_each(|file| drop(fs::File::create(file)));
+            places.files().filter(|file| matches!(said_in(file), Said::Nobody | Said::Nothing)).for_each(|file| drop(fs::File::create(file)));
         }
     })
 }
@@ -153,39 +119,13 @@ pub fn publish(places: &Places, primary: Option<&Result<String, String>>) -> Res
     if every_account_reaches(&places.state) { Ok(()) } else { common }
 }
 
-/// [`primary`] of the node whose service says it in `places`, as it said it last ([`publish`]):
-///
-/// - The state folder is reached: its file decides. A missing one, or one that says so, means a node
-///   that is not paired; one that is damaged or may not be read is no answer, and closes.
-/// - The state folder is not reached, which says nothing about the node: the common folder's file
-///   decides. When that one is missing too it is not known, and that closes: the service writes it
-///   whether the node is paired or not.
+/// [`primary`] of the node whose service says it in `places` ([`said`]). A service that has said nothing
+/// is taken for one of a node that is not paired; who may not guess asks [`said`].
 pub fn published(places: &Places) -> Option<Result<String, String>> {
-    let file = places.state.join(FACT_FILE);
-    let unreached = fs::symlink_metadata(&file).is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
-    let said = match places.common.as_ref().filter(|_| unreached) {
-        None => published_in(&file),
-        Some(common) => {
-            let common = common.join(FACT_FILE);
-            let known = published_in(&common).and_then(|said| if said.is_none() && !common.exists() { Err(format!("{} is missing", common.display())) } else { Ok(said) });
-            known.map_err(|reason| format!("this account cannot reach {}, and {reason}; run Ragon's installer for this node once more, it makes a folder that every account reaches", file.display()))
-        }
-    };
-    said.transpose()
-}
-
-/// What one file says; None: not paired, or no such file.
-fn published_in(file: &Path) -> Result<Option<String>, String> {
-    let text = match fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}, which names its primary, cannot be read: {error}", file.display())),
-    };
-    let said = json::parse(&text).ok().and_then(|said| said.get(FACT_KEY).cloned());
-    match said {
-        Some(Value::Null) => Ok(None),
-        Some(Value::String(id)) if id.is_empty() || is_node_id(&id) => Ok(Some(id)),
-        _ => Err(format!("{}, which names its primary, is damaged", file.display())),
+    match said(places) {
+        Said::Primary(id) => Some(Ok(id)),
+        Said::Nobody | Said::Nothing => None,
+        Said::Unreadable(reason) => Some(Err(reason)),
     }
 }
 
@@ -222,6 +162,45 @@ mod tests {
         assert!(own("::ffff:127.0.0.1", "::ffff:127.0.0.1"));
         assert!(!own("192.0.2.8", "192.0.2.7"));
         assert!(!own("192.0.2.8", "127.0.0.1"));
+    }
+
+    /// Tracker #1744: a Mac whose `ragon update` replaced the client and not the node. Another account
+    /// does not reach the service's folder, and the old service wrote nothing beside the node's id.
+    #[cfg(unix)]
+    #[test]
+    fn a_mac_whose_service_is_older_than_the_client_follows_nobody() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("ragon-older-service-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (state, common, prefix) = (root.join("node"), root.join("common"), root.join("lib"));
+        for folder in [&state, &common, &prefix.join("bin")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let places = Places { state: state.clone(), common: Some(common.clone()), program: None };
+        let reads = |places: &Places, mode| {
+            fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+            let (closed, said) = (fs::read_dir(&state).is_err(), said(places));
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+            // An administrator reaches every folder.
+            (closed || mode != 0).then_some(said)
+        };
+        let run = places.clone().run_by(&prefix.join("bin/ragon"));
+        assert_eq!(reads(&run, 0o700), Some(Said::Nothing), "nothing says which release it is");
+        for (release, nobody) in [("0.9.11", true), ("0.9.12", false)] {
+            let _ = fs::remove_file(prefix.join("engine"));
+            symlink(format!("engine-{release}"), prefix.join("engine")).unwrap();
+            assert_eq!(reads(&run, 0o700) == Some(Said::Nobody), nobody, "{release}");
+            assert!(reads(&run, 0).is_none_or(|said| (said == Said::Nobody) == nobody), "{release}, out of reach");
+            assert_ne!(reads(&places, 0o700), Some(Said::Nobody), "its program is not known");
+        }
+        // One that was paired and went back to the older release still says whom it follows.
+        symlink("engine-0.9.11", root.join("again")).unwrap();
+        fs::rename(root.join("again"), prefix.join("engine")).unwrap();
+        publish(&run, Some(&Ok("node-7c1e0c7a".into()))).unwrap();
+        for mode in [0o700, 0] {
+            assert!(reads(&run, mode).is_none_or(|said| said == Said::Primary("node-7c1e0c7a".into())), "{mode:o}");
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

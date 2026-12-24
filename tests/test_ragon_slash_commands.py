@@ -47,6 +47,7 @@ from dreamference.runner.codex_branded_builder import (
     CODEX_SUBMODULE_DIR,
     CodexBrandedBuilder,
 )
+from tests.built_ragon import other_build
 
 ROWS, COLS = 60, 200
 SLASH_SOURCE = Path(CODEX_SUBMODULE_DIR) / "codex-rs" / "tui" / "src" / "slash_command.rs"
@@ -102,9 +103,10 @@ pytestmark = pytest.mark.installed_binary
 needs_source = pytest.mark.skipif(
     not SLASH_SOURCE.is_file(), reason="codex submodule not checked out"
 )
+ANOTHER_BUILD = other_build(RAGON)
 needs_ragon = pytest.mark.skipif(
-    not os.access(RAGON, os.X_OK),
-    reason=f"{RAGON} is not built; run `ragon-admin codex build`",
+    ANOTHER_BUILD is not None or not os.access(RAGON, os.X_OK),
+    reason=ANOTHER_BUILD or f"{RAGON} is not built; run `ragon-admin codex build`",
 )
 needs_server = pytest.mark.skipif(
     SERVED_MODEL is None,
@@ -725,6 +727,8 @@ def test_usage_shows_the_tokens_the_model_server_counted(
     skipping under the release gate. The session's figures are twice one request's, so the two
     blocks `/usage` prints cannot be taken for each other.
     """
+    if ANOTHER_BUILD:
+        pytest.skip(ANOTHER_BUILD)
     if not os.access(RAGON, os.X_OK) or pexpect is None:
         reason = f"needs a built ragon at {RAGON}, with pexpect and pyte installed"
         if os.environ.get("RAGON_RELEASE_GATE") == "1":

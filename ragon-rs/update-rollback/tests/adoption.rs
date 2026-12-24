@@ -518,6 +518,15 @@ fn c5_the_switch_turned_off_before_the_restart_undoes_the_set_up() {
     assert_eq!(code, 1);
     assert!(line.contains("switch was turned off"), "{line}");
     assert_untouched(&machine);
+    // The containers come after the record. One that cannot be given back is told, and the undo stands.
+    assert_eq!(machine.log.iter().filter(|line| *line == "left").count(), 1);
+    machine.alerts.clear();
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    machine.restart();
+    machine.containers_left = Err("Docker says no".into());
+    machine.cli(false, &["--resume"], None);
+    assert!(machine.alerts.concat().contains("Docker says no"));
+    assert_untouched(&machine);
 }
 
 #[test]
@@ -552,6 +561,8 @@ fn the_undo_takes_everything_back_and_can_be_repeated() {
             assert!(code == 1 && out.contains(words), "{kind}: {out}");
         }
         assert!(machine.files() == before && machine.closed && machine.guarded);
+        let answer = machine.layout.state.join("rollback-answer.json");
+        fs::write(&answer, "{}").unwrap();
         // The switch may be off by now.
         let (code, out) = machine.cli(false, &["--undo", "--yes"], None);
         assert!(
@@ -562,6 +573,7 @@ fn the_undo_takes_everything_back_and_can_be_repeated() {
         for kept in [
             &machine.layout.generation(N1),
             &machine.layout.state.join("saved"),
+            &answer,
         ] {
             assert!(!kept.exists(), "{kind}: {}", kept.display());
         }

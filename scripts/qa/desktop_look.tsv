@@ -232,8 +232,8 @@ L013	scheduled	.page-hero-icon	w	48	54; the glyph of a 48 px emoji is 54 px wide
 L013	scheduled	.page-hero p	h	20
 V190,V200	scheduled	.page-hero button	count	0
 V205	customize	.review-scopes button	h	36
-V205,V211	customize	.review-scopes button	fontSize	14px
-V205,V211	customize	.review-scopes button	fontWeight	400
+L027	customize	.review-scopes button	fontSize	13px
+L027	customize	.review-scopes button	fontWeight	500
 V211	customize	.review-scopes .selected	backgroundColor	rgb(240, 240, 240)
 # settings
 V109	settings-general	.title-row	count	1
@@ -351,7 +351,7 @@ V001	ask-home	.title-menus button	color	rgba(26, 28, 31, 0.49)	rgb(97, 99, 102);
 V005	dark-ask-home	.rail	backgroundColor	rgb(20, 20, 20)
 V006,V041	ask-home	.rail-button @2	x	8
 V006,V041	ask-home	.rail-button @2	y	88
-V040	ask-home	.rail-button.active	backgroundColor	rgb(232, 232, 232)
+V040	ask-home	.rail-button.active	backgroundColor	rgb(232, 232, 232)	rgba(26, 28, 31, 0.067); 232 over the window's grey frame
 V006,V041	ask-home	.rail-button	w	36
 N012	ask-home	.rail-button @2	color	rgba(26, 28, 31, 0.494)	rgb(109, 111, 114); the 4.5:1 contrast rule
 N012	ask-home	[aria-label=Back]	color	rgba(26, 28, 31, 0.494)	rgb(109, 111, 114); the 4.5:1 contrast rule
@@ -369,9 +369,9 @@ N022	work-thread-done	.item.user	fontSize	16px
 N074	work-thread-done	.item.user	lineHeight	24px
 N023	work-thread-done	.item.user	w	515
 V095	account-menu	.avatar-menu .menu-anchor button	line	none
-V095	account-menu	.avatar-menu .menu-anchor button	x	20
+V095	account-menu	.avatar-menu .menu-anchor button	x	53
 N046,V107	account-menu	.avatar-menu	line	none
-V103	account-menu	.avatar-menu	x	16
+V103	account-menu	.avatar-menu	x	49
 V098	account-menu	.account-head .avatar	w	16
 V098	account-menu	.account-name	fontSize	14px
 N034,V101,V105	account-menu	.avatar-menu button	h	28
@@ -436,7 +436,7 @@ V031	ask-home	textarea	placeholder-text	~Ask anything
 V032	ask-home	.model-chip	x	>=894
 V033,V055	ask-home	.model-chip .model-name	fontSize	13px
 V055,V033	ask-home	.model-chip .model-name	color	rgb(26, 28, 31)
-N033	ask-home	.model-chip	w	152
+N033	ask-home	.model-chip	w	152	155; own model's name, shown whole
 N072	ask-home	.model-chip	pad	0px 8px 0px 8px
 V054	ask-home	.mic	h	28
 V036	ask-home	.mic svg	w	18

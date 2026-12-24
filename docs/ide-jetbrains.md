@@ -41,7 +41,7 @@ The file is in `plugin/build/distributions`. Choose **Install Plugin from Disk**
 
 1. Open a project, then open the **Ragon** tool window on the right. It says **Connected to** and the path of the Ragon it found.
 2. Check the line above the message box. It shows what goes with your message: the active file, selection, open tabs and problems. Clear **Editor context** to send only your text.
-3. Type a message and choose **Send**. Answers appear in a plain log, between the technical messages Ragon sends to the editor, not as a formatted chat.
+3. Type a message and choose **Send**. Your message, Ragon's answer, the commands it runs and the files it changes appear as plain text, not as a formatted chat.
 
 ## Review and undo changes
 

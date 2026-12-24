@@ -771,6 +771,19 @@ main > section {
   max-width: 100%;
   height: auto;
 }
+
+/* A phone: three plates to a line, so five logos take two rows; every mark shrinks by the same factor. */
+@media (max-width: 600px) {
+  .machines-logos .maker {
+    flex-basis: 30%;
+    min-height: 72px;
+    padding: 16px 8px;
+  }
+
+  .machines-logos .maker-logo {
+    zoom: 0.72;
+  }
+}
 #hero {
   display: grid;
   grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);

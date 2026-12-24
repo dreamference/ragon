@@ -358,6 +358,7 @@ export async function main(options: MainOptions): Promise<void> {
   let quitting = false;
   app.on("before-quit", () => {
     quitting = true;
+    handoff.appCloses();
     session.freeze();
   });
   const actions = {
@@ -1291,6 +1292,10 @@ export function createMessageHandler({
         return worktree.createBranch(await git.checkRoot(message.checkout), message.name);
       case "handoff/enabled":
         return handoff.enabled(codexHome());
+      case "handoff/interrupted": {
+        const home = codexHome();
+        return home && !startupAudit && !handoffInProgress ? handoff.interrupted(home) : [];
+      }
       case "handoff/send":
       case "handoff/receive": {
         const home = codexHome();

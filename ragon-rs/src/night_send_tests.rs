@@ -173,7 +173,7 @@ fn the_request_has_the_keys_the_python_sender_sends_and_the_node_accepts_it() {
 fn git_reaches_the_node_through_a_command_sh_can_read_with_a_path_that_has_a_space() {
     let key = Path::new("C:\\Users\\a b\\.ssh\\ragon-node_ed25519");
     let known = Path::new("C:\\Users\\a b\\.config\\dreamference\\nodes\\known_hosts");
-    let command = git_ssh_command(&crate::node_pairing::ssh_options(key, known, "n1", 2222, false));
+    let command = git_ssh_command(&crate::node_pairing::ssh_options(key, known, "n1", 2222));
     assert!(command.starts_with("ssh '-i' 'C:/Users/a b/.ssh/ragon-node_ed25519' "), "{command}");
     assert!(command.contains("'UserKnownHostsFile=C:/Users/a b/.config/dreamference/nodes/known_hosts'"), "{command}");
     assert!(command.contains("'HostKeyAlias=ragon-node-n1'") && command.contains("'StrictHostKeyChecking=yes'"), "{command}");
@@ -207,7 +207,7 @@ fn a_record_by_the_rust_pairing_has_no_address_and_is_found_by_name_id_or_prefix
     let paired = Record::from_json(&crate::node_pairing::record_json("11111111-1111-4111-8111-111111111111", "Spark", "ragon", 2200)).expect("record");
     assert_eq!((paired.address.clone(), paired.ssh_port), (None, 2200));
     assert!(paired.named("spark") && paired.named("11111111-1111-4111-8111-111111111111") && paired.named("1111"));
-    assert!(!paired.named("111") && !paired.named("other"));
+    assert!(!paired.named("111") && !paired.named("other") && !paired.named(""));
     assert!(Record::from_json(&json!({"node": "../x", "name": "n"})).is_none());
     let old = Record::from_json(&json!({"node": "n1", "name": "box", "user": "u", "ssh_port": 22, "address": "192.0.2.9"})).expect("record");
     assert_eq!(old.address.as_deref(), Some("192.0.2.9"));

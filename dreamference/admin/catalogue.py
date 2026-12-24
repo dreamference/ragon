@@ -356,11 +356,13 @@ def _pick_why(kind: str, value: str, context: Context) -> str | None:
 def _key_may_hold(action: Mapping[str, Any]) -> bool:
     """Whether an admin API key may carry the action: no `noKey`, no `when` rule, no `inherit`.
 
-    A `when` rule or `inherit` can raise the class to danger, which a key never holds.
+    A `when` rule or `inherit` can raise the class to danger, which a key never holds. A rule with
+    `keyRefused` stands in no key's way: the call that it raises is refused to every key instead.
     """
     if action["risk"] == _DANGER or action.get("noKey"):
         return False
-    return not action.get("when") and action.get("inherit") is None
+    free = all(rule.get("keyRefused") for rule in action.get("when", []))
+    return free and action.get("inherit") is None
 
 
 def _action_why(kind: str, value: str, context: Context) -> str | None:

@@ -2,6 +2,7 @@
 // from Chromium's DevToolsActivePort file, the installed app's place per platform, the result file.
 import { chromium, expect, test } from "@playwright/test";
 import fs from "node:fs";
+import Module, { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { endpointFromActivePort, inUseNodeProblem, installedAppCandidates, nodesTableInUseProblem, servingProblem, versionLine, writeResult } from "./debug-port";
@@ -30,6 +31,47 @@ test("the installed app is looked for where each platform's installer puts it", 
     "/Users/u/Applications/Ragon.app/Contents/MacOS/Ragon",
   ]);
   expect(installedAppCandidates("linux", {})).toEqual([]);
+});
+
+function candidatesWithHostPath(hostPath: typeof path.posix, platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
+  const req = createRequire(__filename);
+  const resolved = req.resolve("./debug-port");
+  const loader = Module as unknown as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+  const realLoad = loader._load;
+  const saved = req.cache[resolved];
+  delete req.cache[resolved];
+  loader._load = (request, parent, isMain) =>
+    (request === "node:path" || request === "path") && (parent as { filename?: string } | null)?.filename === resolved
+      ? { ...hostPath, posix: path.posix, win32: path.win32 }
+      : realLoad.call(Module, request, parent, isMain);
+  try {
+    return (req("./debug-port") as typeof import("./debug-port")).installedAppCandidates(platform, env);
+  } finally {
+    loader._load = realLoad;
+    if (saved) req.cache[resolved] = saved;
+    else delete req.cache[resolved];
+  }
+}
+
+// #1512: on Windows `path.join` uses backslashes, which turned the Mac candidate into `\Users\u\...`.
+test("the installed app paths keep each target platform's separators on Windows and POSIX hosts", () => {
+  for (const hostPath of [path.win32, path.posix]) {
+    expect(candidatesWithHostPath(hostPath, "win32", { LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" })).toEqual([
+      "C:\\Users\\u\\AppData\\Local\\Programs\\Ragon\\App\\Ragon.exe",
+    ]);
+    expect(candidatesWithHostPath(hostPath, "win32", { USERPROFILE: "C:\\Users\\u" })).toEqual([
+      "C:\\Users\\u\\AppData\\Local\\Programs\\Ragon\\App\\Ragon.exe",
+    ]);
+    expect(candidatesWithHostPath(hostPath, "darwin", { HOME: "/Users/u" })).toEqual([
+      "/Applications/Ragon.app/Contents/MacOS/Ragon",
+      "/Users/u/Applications/Ragon.app/Contents/MacOS/Ragon",
+    ]);
+    expect(candidatesWithHostPath(hostPath, "darwin", { HOME: "/Users/u/" })).toEqual([
+      "/Applications/Ragon.app/Contents/MacOS/Ragon",
+      "/Users/u/Applications/Ragon.app/Contents/MacOS/Ragon",
+    ]);
+    expect(candidatesWithHostPath(hostPath, "linux", {})).toEqual([]);
+  }
 });
 
 test("the result file records the build and every assertion, and fails when one did", () => {

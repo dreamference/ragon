@@ -14,6 +14,7 @@ holding as many tasks as its own KV pool allows. A task queued with `--on <node>
 at all: it is handed to that node, whose own runner works it (`NightShiftRemote`).
 """
 
+import contextlib
 import os
 import re
 import threading
@@ -43,7 +44,7 @@ MEMORY_RESERVE: Final[int] = 8 * GIB
 
 POLL_S: Final[float] = 5.0
 MARK_POLL_S: Final[float] = 0.01
-MARK_POLLS: Final[int] = 500
+OTHER_RUNS_UNREADABLE: Final[str] = "the machine's other agent runs cannot be read now"
 # A code index refresh is skipped when less than this many seconds of its budget remain.
 MIN_INDEX_BUDGET_S: Final[float] = 60.0
 IDLE_POLL_S: Final[float] = 30.0
@@ -564,7 +565,11 @@ class NightShiftRunner:
             tuple[bool, str | None, str | None]: Whether a task started, else the blocker's reason
             or the quiet hours'.
         """
-        with cls.host.agent_runs_still():
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(cls.host.agent_runs_still())
+            except OSError:
+                return False, OTHER_RUNS_UNREADABLE, None
             lane, reason = cls._pick_lane(free, ragon_bin, active, settings)
             if lane is None:
                 return False, reason, None
@@ -606,14 +611,19 @@ class NightShiftRunner:
 
     @staticmethod
     def _until_marked(night_dir: Path, task_id: str, thread: threading.Thread) -> None:
-        """Waits, seconds at most, until the started task says in the queue that it runs."""
-        for _ in range(MARK_POLLS):
+        """Waits until the started task says in the queue that it runs, or is over.
+
+        It marks itself first of all, or ends. A record that cannot be read now says neither: until
+        the mark is seen, no other agent run may take the task's place.
+        """
+        while thread.is_alive():
             record = NightShiftQueue.read(night_dir, task_id)
-            if record is None or record.get("status") not in RUNNABLE_STATUSES:
+            if record is None:
+                if NightShiftQueue.is_gone(night_dir, task_id):
+                    return
+            elif record.get("status") not in RUNNABLE_STATUSES:
                 return
             thread.join(MARK_POLL_S)
-            if not thread.is_alive():
-                return
 
     @classmethod
     def _pick_lane(
@@ -726,7 +736,7 @@ class NightShiftRunner:
         try:
             places = cls.host.agent_run_places()
         except OSError:
-            return "the machine's other agent runs cannot be read now"
+            return OTHER_RUNS_UNREADABLE
         headroom += sum(max(0, limit - used) for limit, used in places)
         available = cls.host.mem_available_bytes() - headroom
         if available < MEMORY_RESERVE + cap:

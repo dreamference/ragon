@@ -30,6 +30,10 @@ Version 4 turns `google cse` off. From this machine's address it refused every r
 a request that would be refused. It stays a switch, not a removal: `DREAMFERENCE_SEARXNG_GOOGLE_CSE=1`
 in the environment of `ragon-admin searxng start` renders it on again, for an address Google
 still answers.
+
+Version 5 turns `gmx` off (#1346): it answered every request of the same survey, and every search
+of the release check, with a CAPTCHA. `DREAMFERENCE_SEARXNG_GMX=1` in the environment of
+`ragon-admin searxng start` turns it on, and it stays on at later starts until the variable is 0.
 """
 
 import os
@@ -40,7 +44,7 @@ from pathlib import Path
 from typing import Final
 
 # Bumped whenever the rendered file changes, so an installed file is rewritten on the next start.
-SETTINGS_VERSION: Final[int] = 4
+SETTINGS_VERSION: Final[int] = 5
 
 # The first line of a file this module wrote.
 MANAGED_MARKER: Final[str] = "# ragon-admin searxng settings, version "
@@ -95,6 +99,12 @@ REMOVED_ENGINES: Final[tuple[str, ...]] = (
 # The environment variable that turns `google cse` back on.
 GOOGLE_CSE_ENV: Final[str] = "DREAMFERENCE_SEARXNG_GOOGLE_CSE"
 
+# The environment variable that turns `gmx` on, or off again.
+GMX_ENV: Final[str] = "DREAMFERENCE_SEARXNG_GMX"
+
+# The first version whose file has `gmx` on only where the owner turned it on.
+GMX_OFF_VERSION: Final[int] = 5
+
 # Each engine this file changes, with what it sets. `disabled: False` turns on an engine SearXNG
 # ships off; `categories` keeps an engine out of `general` that SearXNG puts there; `weight` below
 # 1 lets a local or small engine add results without outranking the large ones.
@@ -106,7 +116,8 @@ ENGINE_OVERRIDES: Final[dict[str, dict[str, object]]] = {
     "mwmbl": {"disabled": False, "weight": 0.6},
     "yep": {"disabled": False},
     "seznam": {"disabled": False},
-    "gmx": {"disabled": False, "categories": ["general", "web"], "weight": 0.5},
+    # Off (version 5); see GMX_ENV.
+    "gmx": {"disabled": True, "categories": ["general", "web"], "weight": 0.5},
     "searchch": {"disabled": False, "categories": ["general", "web"], "weight": 0.5},
     # Forum posts: in general they outranked the answer to a French question.
     "boardreader": {"disabled": False, "categories": ["social media"]},
@@ -241,6 +252,7 @@ search:
 engines:
 {engines}"""
 
+_GMX_ON = re.compile(r'^  - name: "gmx"\n    disabled: false$', re.MULTILINE)
 _SECRET_KEY = re.compile(r'^\s*secret_key:\s*["\']?([^"\'\s#]+)["\']?', re.MULTILINE)
 
 
@@ -248,23 +260,55 @@ class SearxngSettings:
     """Writes and upgrades `settings.yml` in SearXNG's configuration folder."""
 
     @classmethod
-    def render(cls, secret_key: str) -> str:
+    def render(cls, secret_key: str, existing: str = "") -> str:
         """Returns the settings file of this version.
 
         Args:
             secret_key (str): The instance's `server.secret_key`.
+            existing (str): The file that this one replaces, if any.
 
         Returns:
             str: The file's text.
         """
         removed = "\n".join(f'      - "{name}"' for name in REMOVED_ENGINES)
         overrides = dict(ENGINE_OVERRIDES)
-        if os.environ.get(GOOGLE_CSE_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
+        if cls.is_yes(os.environ.get(GOOGLE_CSE_ENV, "")):
             overrides["google cse"] = {"disabled": False}
+        if cls.wants_gmx(existing):
+            overrides["gmx"] = {**overrides["gmx"], "disabled": False}
         engines = "".join(cls.engine_yaml(name, fields) for name, fields in overrides.items())
         return SETTINGS_HEADER.format(
             version=SETTINGS_VERSION, secret_key=secret_key, removed=removed, engines=engines
         )
+
+    @staticmethod
+    def is_yes(value: str) -> bool:
+        """Says whether an environment variable's value turns something on.
+
+        Args:
+            value (str): The variable's value.
+
+        Returns:
+            bool: True for 1, true, yes and on.
+        """
+        return value.strip().lower() in ("1", "true", "yes", "on")
+
+    @classmethod
+    def wants_gmx(cls, existing: str) -> bool:
+        """Says whether the owner of this node turned `gmx` on.
+
+        Args:
+            existing (str): The settings file so far, empty when there is none.
+
+        Returns:
+            bool: What `GMX_ENV` says; without it, what the file says, unless its version had
+            `gmx` on for everyone.
+        """
+        said = os.environ.get(GMX_ENV, "").strip()
+        if said:
+            return cls.is_yes(said)
+        version = cls.version_of(existing) or 0
+        return version >= GMX_OFF_VERSION and _GMX_ON.search(existing) is not None
 
     @classmethod
     def engine_yaml(cls, name: str, fields: dict[str, object]) -> str:
@@ -348,7 +392,7 @@ class SearxngSettings:
                 return OWN
             if version > SETTINGS_VERSION:
                 return CURRENT
-        wanted = cls.render(cls.secret_key_of(existing) or secrets.token_urlsafe(32))
+        wanted = cls.render(cls.secret_key_of(existing) or secrets.token_urlsafe(32), existing)
         if existing == wanted:
             return CURRENT
         try:
