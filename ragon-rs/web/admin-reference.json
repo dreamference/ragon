@@ -7644,7 +7644,7 @@
    "flags": {
     "long": false,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "helper"
    },
    "pages": [],
@@ -9504,7 +9504,7 @@
      "kind": "timeRange",
      "optional": true,
      "pageOnly": false,
-     "help": "HH:MM-HH:MM (default: [night] window, 01:00-07:00)",
+     "help": "HH:MM-HH:MM (defaults to the configured Night Shift window)",
      "helpKey": "night.enable.window"
     }
    },
@@ -10498,6 +10498,141 @@
    "notProposable": "read-only: the box explains or links, there is nothing to confirm"
   },
   {
+   "id": "telemetry.export.status",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "telemetry.export.status",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/telemetry-export",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "telemetry.export.status",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "telemetry.export.set",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "telemetry.export.set",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/telemetry-export:set",
+    "scope": null,
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "collector": {
+     "kind": "text",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "telemetry.export.set.collector"
+    },
+    "token": {
+     "kind": "secret",
+     "optional": false,
+     "pageOnly": true,
+     "help": "",
+     "helpKey": "telemetry.export.set.token"
+    },
+    "authority": {
+     "kind": "upload:pem:65536",
+     "optional": true,
+     "pageOnly": true,
+     "help": "",
+     "helpKey": "telemetry.export.set.authority"
+    },
+    "ownCollector": {
+     "kind": "bool",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "telemetry.export.set.ownCollector"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none",
+    "noKey": true
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "telemetry.export.set",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "telemetry.export.off",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "telemetry.export.off",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/telemetry-export:off",
+    "scope": null,
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none",
+    "noKey": true
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "telemetry.export.off",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
    "id": "airgap.status",
    "cli": null,
    "help": "",
@@ -10807,7 +10942,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -10926,7 +11061,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -11219,7 +11354,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -11662,7 +11797,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -11954,7 +12089,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -12062,7 +12197,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -16160,7 +16295,7 @@
   },
   {
    "path": "browser install",
-   "help": "Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin",
+   "help": "Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin. On macOS the browser runs without the sandbox confinement other platforms add",
    "options": [
     {
      "name": "--from",
@@ -16257,7 +16392,7 @@
     {
      "name": "--window",
      "dest": "window",
-     "help": "HH:MM-HH:MM (default: [night] window, 01:00-07:00)"
+     "help": "HH:MM-HH:MM (defaults to the configured Night Shift window)"
     }
    ],
    "action": "night.enable"
@@ -19175,6 +19310,12 @@
    "help": "Show the containers, the store and whether the tool is offered",
    "options": [],
    "action": "images.status"
+  },
+  {
+   "path": "images renew",
+   "help": "Replace a SigLIP container of an older version, which sends usage statistics",
+   "options": [],
+   "action": null
   },
   {
    "path": "images mcp",

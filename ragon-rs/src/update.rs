@@ -107,6 +107,10 @@ pub const DOCS_COMMAND: &str = "ragon-docs";
 /// `ragon signal …`.
 pub const SIGNAL_COMMAND: &str = "ragon-signal";
 
+/// The delegation plugin's server (`ragon-rs/delegate/`, Linux only). The plugin runs it by its name, so
+/// it is linked onto PATH.
+pub const DELEGATE_COMMAND: &str = "ragon-delegate";
+
 /// The node monitor (`ragon-rs/node-monitor/`, Linux only). `ragon-node-monitor.service` runs the
 /// installed copy, and `ragon-admin monitor`, `ragon web` and the public-web notices run it from
 /// `~/.local/bin`, so it is linked onto PATH.
@@ -131,20 +135,26 @@ pub const RESCUE_COMMAND: &str = "ragon-rescue";
 /// for its service; run again after an update, it copies the new one. Never linked onto PATH.
 pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
 
+/// The exporter of telemetry to the admin's own collector (`ragon-rs/telemetry-export/`), started by
+/// the node's supervisor. In the Mac and Windows releases only.
+pub const EXPORT_COMMAND: &str = "ragon-telemetry-export";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 10] {
+pub fn optional_commands() -> [&'static str; 12] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
         CODE_COMMAND,
         DOCS_COMMAND,
         SIGNAL_COMMAND,
+        DELEGATE_COMMAND,
         MONITOR_COMMAND,
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
         RESCUE_COMMAND,
         WATCHDOG_COMMAND,
+        EXPORT_COMMAND,
     ]
 }
 
@@ -153,9 +163,14 @@ pub fn optional_commands() -> [&'static str; 10] {
 fn optional_on(os: &str) -> Vec<&'static str> {
     let mut names = optional_commands().to_vec();
     names.retain(|&name| match name {
-        DOCS_COMMAND | SIGNAL_COMMAND | MONITOR_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND => {
-            os == "linux"
-        }
+        DOCS_COMMAND
+        | SIGNAL_COMMAND
+        | DELEGATE_COMMAND
+        | MONITOR_COMMAND
+        | AUTOMATIONS_RUNNER_COMMAND
+        | AUTOMATIONS_CLI_COMMAND => os == "linux",
+        // Linux releases do not carry it.
+        EXPORT_COMMAND => os != "linux",
         _ => true,
     });
     if os == "windows" {
@@ -173,6 +188,7 @@ pub fn linked_onto_path(name: &str) -> bool {
             | AUTOMATIONS_CLI_COMMAND
             | RESCUE_COMMAND
             | WATCHDOG_COMMAND
+            | EXPORT_COMMAND
     )
 }
 
@@ -462,7 +478,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 10] {
+pub fn optional_asset_names(target: &str) -> [String; 12] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -889,6 +905,8 @@ struct ReleaseSource {
     running: Option<&'static str>,
     /// The installation and its record of update rollback (update_rollback.rs).
     here: Option<crate::update_rollback::Here>,
+    /// Whether the installed desktop app is running; production asks the machine ([`app_is_running`]).
+    app_running: fn() -> bool,
 }
 
 impl ReleaseSource {
@@ -900,6 +918,7 @@ impl ReleaseSource {
             offer_prerelease: false,
             running: RAGON_VERSION,
             here: crate::update_rollback::here_for_update()?,
+            app_running: app_is_running,
         })
     }
 }
@@ -919,6 +938,20 @@ async fn update_release_from(mut source: ReleaseSource) -> anyhow::Result<()> {
     }
     let _update_lock = here.before_update()?;
     install_release(&source, None).await.map(|_| ())
+}
+
+/// Picks the asset URL to download from: `browser_download_url` on github.com when no token is
+/// sent (so anonymous updates use only one `api.github.com` call, `/releases/latest`), and the
+/// REST asset `url` when authenticated (private repositories require Bearer auth on the API host,
+/// and `sends_token` never sends a token elsewhere) or when a stand-in omits
+/// `browser_download_url`.
+fn asset_download_url(asset: &serde_json::Value, authenticated: bool) -> Option<&str> {
+    let non_empty = |key: &str| asset[key].as_str().filter(|url| !url.is_empty());
+    if authenticated {
+        non_empty("url")
+    } else {
+        non_empty("browser_download_url").or_else(|| non_empty("url"))
+    }
 }
 
 /// Brings the installation to the latest release and returns that version, or `None` if nothing was due.
@@ -1031,6 +1064,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
     let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing;
     let version_decision = decide(source.running, latest);
+    if stage.is_none() && version_decision == Decision::UpToDate {
+        // An updater from before `record_version` left the file at the release it replaced.
+        record_version(install_dir, tag);
+    }
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
@@ -1065,7 +1102,12 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|asset| Some((asset["name"].as_str()?, asset["url"].as_str()?)))
+        .filter_map(|asset| {
+            Some((
+                asset["name"].as_str()?,
+                asset_download_url(asset, token.is_some())?,
+            ))
+        })
         .collect();
     if !assets.contains_key(sums_asset.as_str()) {
         bail!("release {tag} has no {sums_asset}; it carries no ragon build for {target}");
@@ -1165,7 +1207,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         let asset = desktop_app_asset(assets.keys().copied(), std::env::consts::OS, std::env::consts::ARCH);
         match asset {
             None => println!("ℹ️  release {tag} carries no desktop app for this machine; keeping the installed one"),
-            Some(_) if app_is_running() => println!(
+            Some(_) if (source.app_running)() => println!(
                 "⚠️  The desktop app is running, so it was not updated: quit Ragon, then run `ragon update` again"
             ),
             Some(asset) => {
@@ -1296,11 +1338,30 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
     if stage.is_none() {
+        record_version(install_dir, tag);
         println!("✅ Ragon {latest} installed in {}", install_dir.display());
     }
     let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
     finish_app(staged_app, &work, tag)?;
     node_result.map(|()| Some(latest.into()))
+}
+
+/// Names the installed release in the `VERSION` file that `install.sh` leaves beside the install folder.
+/// An install without the file (install.ps1 writes none) gets none. The programs are in place by now, so
+/// a failure is only said.
+fn record_version(install_dir: &Path, tag: &str) {
+    let Some(file) = install_dir.parent().map(|root| root.join("VERSION")).filter(|file| file.is_file()) else {
+        return;
+    };
+    let line = format!("{tag}\n");
+    if std::fs::read_to_string(&file).is_ok_and(|current| current == line) {
+        return;
+    }
+    let stage = file.with_file_name(".VERSION.new");
+    if let Err(error) = std::fs::write(&stage, line).and_then(|()| std::fs::rename(&stage, &file)) {
+        let _ = std::fs::remove_file(&stage);
+        println!("⚠️  {} still names the previous release: {error}", file.display());
+    }
 }
 
 /// The release asset with the plugin mirror the primary serves (V18, S26).
@@ -1487,11 +1548,32 @@ fn is_running_executable(_destination: &Path) -> bool {
     false
 }
 
+/// Notes the new programs in the client's install record, by which `ragon uninstall` knows them. An
+/// install.sh client of before the record gets one here, which also names the programs that are replaced:
+/// an update that is cut short leaves some of them. Another folder, and one on Windows, has none.
+fn note_installed(bin: &Path, binaries: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
+    let record = bin.with_file_name(crate::install_record::NAME);
+    let lines: Vec<_> = binaries.iter().map(|(name, binary)| ("file", hex_sha256(binary), format!("bin/{name}"))).collect();
+    #[cfg(not(windows))]
+    let begun = if crate::uninstall::not_an_install(bin).is_none() && !record.exists() {
+        let replaced = binaries.iter().filter_map(|(name, _)| Some(("file", crate::install_record::sha256(&bin.join(name)).ok()?, format!("bin/{name}"))));
+        crate::install_record::begin(&record, &std::iter::once(("older", "-".to_string(), "bin".to_string())).chain(replaced).collect::<Vec<_>>())
+    } else {
+        Ok(())
+    };
+    #[cfg(windows)]
+    let begun = Ok(());
+    begun
+        .and_then(|()| crate::install_record::note(&record, &lines))
+        .with_context(|| format!("could not write the install record {}; nothing was installed", record.display()))
+}
+
 fn install_binaries_locked(
     install_dir: &Path,
     binaries: Vec<(String, Vec<u8>)>,
     links: bool,
 ) -> anyhow::Result<()> {
+    note_installed(install_dir, &binaries)?;
     for (installed, binary) in binaries {
         replace(install_dir, &installed, &binary)?;
         if links
@@ -2012,7 +2094,12 @@ async fn fetch_and_install_missing_sibling(
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|asset| Some((asset["name"].as_str()?, asset["url"].as_str()?)))
+        .filter_map(|asset| {
+            Some((
+                asset["name"].as_str()?,
+                asset_download_url(asset, token.is_some())?,
+            ))
+        })
         .collect();
     let download = |name: String| {
         let request = assets.get(name.as_str()).map(|&url| {
@@ -2117,7 +2204,9 @@ where
         let _lock = acquire_destination_lock(&dir)?;
         ensure_installed_launcher_matches(&dir, &launcher, &tag_owned)?;
         if sibling_missing_beside(&dir, &cmd_owned) {
-            replace(&dir, &installed_name(&cmd_owned), &binary)?;
+            let sibling = [(installed_name(&cmd_owned), binary)];
+            note_installed(&dir, &sibling)?;
+            replace(&dir, &sibling[0].0, &sibling[0].1)?;
             eprintln!(
                 "✅ Installed {cmd_owned} ({tag_owned}) in {}",
                 dir.display()
@@ -2396,6 +2485,29 @@ mod tests {
         std::fs::write(keg.path().join(".ragon-homebrew-managed"), b"").unwrap();
         let err = ensure_self_update_allowed(keg.path()).unwrap_err();
         assert!(err.to_string().contains("brew upgrade dreamference/tap/ragon"));
+    }
+
+    #[test]
+    fn anonymous_downloads_prefer_browser_download_url_and_authenticated_ones_keep_the_api_url() {
+        let both = serde_json::json!({
+            "name": "ragon.gz",
+            "url": "https://api.github.com/repos/dreamference/ragon/releases/assets/42",
+            "browser_download_url": "https://github.com/dreamference/ragon/releases/download/v0.9.12/ragon.gz",
+        });
+        assert_eq!(
+            asset_download_url(&both, false),
+            Some("https://github.com/dreamference/ragon/releases/download/v0.9.12/ragon.gz")
+        );
+        assert_eq!(
+            asset_download_url(&both, true),
+            Some("https://api.github.com/repos/dreamference/ragon/releases/assets/42")
+        );
+        let api_only = serde_json::json!({
+            "name": "ragon.gz",
+            "url": "http://127.0.0.1:9000/assets/0",
+        });
+        assert_eq!(asset_download_url(&api_only, false), Some("http://127.0.0.1:9000/assets/0"));
+        assert_eq!(asset_download_url(&api_only, true), Some("http://127.0.0.1:9000/assets/0"));
     }
 
     #[test]
@@ -2883,19 +2995,29 @@ mod tests {
     /// As install.sh and install.ps1 have them (tests/test_update_rollback_packaging.py compares the lists).
     #[test]
     fn an_update_brings_every_program_that_an_installer_puts_there() {
-        const MAC: [&str; 5] = ["ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog"];
-        const WINDOWS: [&str; 7] = [
+        const MAC: [&str; 6] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
             "ragon-rescue",
             "ragon-primary-watchdog",
+            "ragon-telemetry-export",
+        ];
+        const WINDOWS: [&str; 8] = [
+            "ragon-search",
+            "ragon-fetch",
+            "ragon-code",
+            "ragon-rescue",
+            "ragon-primary-watchdog",
+            "ragon-telemetry-export",
             "codex-windows-sandbox-setup",
             "codex-command-runner",
         ];
         assert_eq!(optional_on("macos"), MAC);
         assert_eq!(optional_on("windows"), WINDOWS);
-        assert_eq!(optional_on("linux"), optional_commands());
+        let mut linux = optional_commands().to_vec();
+        linux.retain(|&name| name != EXPORT_COMMAND);
+        assert_eq!(optional_on("linux"), linux);
     }
 
     #[test]
@@ -2913,11 +3035,13 @@ mod tests {
                 "ragon-code-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-docs-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-delegate-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-telemetry-export-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
         // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
@@ -2929,13 +3053,32 @@ mod tests {
         assert!(!linked_onto_path("ragon-automation-run-one"));
         assert!(!linked_onto_path("ragon-rescue"));
         assert!(!linked_onto_path("ragon-primary-watchdog"));
+        assert!(!linked_onto_path("ragon-telemetry-export"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
+        assert!(linked_onto_path("ragon-delegate"));
         assert!(!linked_onto_path("ragon-automations"));
         // The launcher finds the router and the file index by these names beside `ragon`
         // (code_index::binary, docs_index::binary).
         assert!(optional_commands().contains(&"ragon-code"));
         assert!(optional_commands().contains(&"ragon-docs"));
+    }
+
+    /// tests/test_shipped_programs.py compares this list with the installer and the packages.
+    #[test]
+    fn an_update_on_linux_brings_the_programs_that_only_linux_has() {
+        const LINUX_ONLY: [&str; 6] = [
+            "ragon-docs",
+            "ragon-signal",
+            "ragon-delegate",
+            "ragon-node-monitor",
+            "ragon-automation-run-one",
+            "ragon-automations",
+        ];
+        let elsewhere = [optional_on("macos"), optional_on("windows")].concat();
+        let mut only = optional_on("linux");
+        only.retain(|name| !elsewhere.contains(name));
+        assert_eq!(only, LINUX_ONLY);
     }
 
     #[test]
@@ -3628,6 +3771,75 @@ mod tests {
         assert!(format!("{error:#}").contains("missing ragon-automation-run-one-x.gz"));
         assert!(!dir.join(AUTOMATIONS_RUNNER_COMMAND).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `ragon uninstall` goes by the client's install record, so an update adds its programs to it.
+    #[test]
+    async fn an_update_notes_its_programs_in_the_install_record() {
+        use crate::install_record::{self, Made, Record};
+        let root = install_scratch("install-record");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let new = || vec![("ragon".to_string(), b"new".to_vec())];
+        let record = root.join(install_record::NAME);
+        install_binaries(&bin, new()).unwrap();
+        assert!(!record.exists(), "nothing shows that this folder is install.sh's");
+        std::fs::write(&record, format!("{}\nfile\told\tbin/ragon\n", install_record::HEADER)).unwrap();
+        install_binaries(&bin, new()).unwrap();
+        let made = Record::parse(&std::fs::read_to_string(&record).unwrap()).unwrap().made(Path::new(""));
+        let sum = install_record::sha256(&bin.join("ragon")).unwrap();
+        assert_eq!(made[Path::new("bin/ragon")], Made::File(vec!["old".into(), sum]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review 3 of #269, point 5: in a shared folder a file of that name can be another package's.
+    #[test]
+    async fn an_update_leaves_a_record_of_another_package_alone() {
+        for name in ["install-record", crate::install_record::NAME] {
+            let root = install_scratch("foreign-record");
+            let bin = root.join("dreamference/ragon/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.with_file_name("VERSION"), "v0.9.11\n").unwrap();
+            std::fs::write(bin.with_file_name(name), "another package's\n").unwrap();
+            install_binaries(&bin, vec![("ragon".to_string(), b"new".to_vec())]).unwrap();
+            assert_eq!(std::fs::read(bin.join("ragon")).unwrap(), b"new");
+            assert_eq!(std::fs::read_to_string(bin.with_file_name(name)).unwrap(), "another package's\n", "{name}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A client of before the record gets one from its first update. It names the programs of the update,
+    /// and those they replace, so that an update that was cut short leaves nothing unnamed.
+    #[cfg(unix)]
+    #[test]
+    async fn the_first_update_of_an_older_client_begins_its_install_record() {
+        use crate::install_record::{self, Made, Record};
+        use std::os::unix::fs::PermissionsExt;
+        let root = install_scratch("first-record");
+        let dir = root.join("dreamference/ragon");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (file, text) in [("bin/ragon", "old"), ("bin/ragon-search", "old search"), ("VERSION", "v0.9.11\n")] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let old = install_record::sha256(&bin.join("ragon")).unwrap();
+        // Review 4 of #269: the folder may be shared, and this file somebody else's.
+        let beside = dir.join("ragon-install-record.new");
+        std::fs::write(&beside, "a person's").unwrap();
+        install_binaries(&bin, vec![("ragon".to_string(), b"new".to_vec()), ("ragon-code".to_string(), b"code".to_vec())]).unwrap();
+        let record = dir.join(install_record::NAME);
+        let begun = Record::parse(&std::fs::read_to_string(&record).expect("the update began a record")).unwrap();
+        assert!(begun.value_of("older").is_some());
+        assert_eq!(std::fs::read_to_string(&beside).unwrap(), "a person's");
+        assert_eq!(std::fs::metadata(&record).unwrap().permissions().mode() & 0o777, 0o644);
+        let sum = |file: &str| install_record::sha256(&bin.join(file)).unwrap();
+        assert_eq!(begun.made(Path::new("")), std::collections::BTreeMap::from([
+            ("bin/ragon".into(), Made::File(vec![old, sum("ragon")])),
+            ("bin/ragon-code".into(), Made::File(vec![sum("ragon-code")])),
+        ]));
+        install_binaries(&bin, vec![("ragon".to_string(), b"newer".to_vec())]).unwrap();
+        assert_eq!(std::fs::read_to_string(&record).unwrap().matches("older").count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "linux")]

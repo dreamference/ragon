@@ -10,6 +10,7 @@ reaches the disk) and check every one of them; only then record it. The files st
 model's are, as a snapshot of the Hugging Face hub cache at the pinned commit.
 """
 
+import dataclasses
 import datetime
 import shutil
 from collections.abc import Callable
@@ -221,15 +222,14 @@ class AdapterInstaller:
             cache = scan_cache_dir(ModelDownloader.get_hf_cache_dir())
         except (ImportError, OSError, ValueError):
             return
-        revisions = [
-            revision.commit_hash
-            for cached in cache.repos
-            if cached.repo_id == repo
-            for revision in cached.revisions
-            if revision.commit_hash == commit
-        ]
-        if revisions:
-            cache.delete_revisions(*revisions).execute()
+        for cached in cache.repos:
+            if (cached.repo_type, cached.repo_id) != ("model", repo):
+                continue
+            if any(revision.commit_hash == commit for revision in cached.revisions):
+                # The library finds a revision by its hash alone, in whichever repository comes
+                # first, and a copied repository keeps its hashes: show it this one only.
+                only = dataclasses.replace(cache, repos=frozenset({cached}))
+                only.delete_revisions(commit).execute()
 
     @classmethod
     def free_space_problem(cls, size: int) -> str | None:

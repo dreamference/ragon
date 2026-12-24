@@ -383,7 +383,7 @@ export function renderSidecarCard({
       if (stop) plain("stop", stop, c.stopLabel);
       if (start && stop) stopThenStart(start, stop, c);
       if (start) commandOf(start);
-      if (id === "google" && airgapped) blocked("net");
+      if (id !== "codex" && airgapped) blocked("net");
       break;
     }
     case "images": {
@@ -399,6 +399,7 @@ export function renderSidecarCard({
       if (stop) plain("stop", stop, c.stopLabel);
       if (start) relabelled(start, c.restartLabel, startInputs, c.restartEffect);
       if (start) commandOf(start, startInputs);
+      if (airgapped) blocked("net");
       break;
     }
     case "code": case "docs": {

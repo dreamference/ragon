@@ -15,9 +15,11 @@ At import it uses the standard library only and nothing of Ragon, so the gate's 
 this one file beside `model_gate_tls.py`.
 """
 
+import contextlib
 import os
 import ssl
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final, TypedDict
 
@@ -29,6 +31,10 @@ MAC_SERVICE_DIRECTORY: Final[str] = (
 NODE_FILE: Final[str] = "node.pem"
 PRIMARY_FILE: Final[str] = "primary.pem"
 TRUST_FILE: Final[str] = "trust.pem"
+# The model port's own certificate (`ModelGateTls`) and the name it is shown for at the door.
+GATE_CERTIFICATE: Final[str] = "server.pem"
+GATE_KEY: Final[str] = "server.key"
+GATE_PROOF_NAME: Final[str] = "localhost"
 # The name in a node's certificate is made from its id, not from its address, which may change.
 NODE_SUFFIX: Final[str] = ".node.ragon.internal"
 MAX_LABEL: Final[int] = 63
@@ -134,17 +140,31 @@ class ClusterTls:
         return cls._context(False, home / PRIMARY_FILE, home / TRUST_FILE)
 
     @classmethod
-    def door_server_context(cls, folder: Path | None = None) -> ssl.SSLContext:
+    def door_server_context(
+        cls,
+        folder: Path | None = None,
+        gate: Path | None = None,
+        vpn_name: Callable[[], str | None] = lambda: None,
+    ) -> ssl.SSLContext:
         """Makes the context of the primary's door: HTTPS for every client, asking for no certificate.
 
         It is live like the node port's: a certificate issued or renewed later is used from the
         next handshake on. Until there is one every handshake ends with an alert.
 
+        A client that asks for the name `localhost`, which no certificate of the cluster has, is
+        shown the model port's own certificate: from before the door it may know that authority
+        alone, and with the model port closed (tracker #2047) it can prove this machine only here.
+        So is one that asks for this machine's own name on the VPN: there a client holds the
+        machine against that authority alone (tracker #2186).
+
         Args:
             folder: The certificates' folder; `directory()` unless named.
+            gate: The folder of the model port's certificate; without one it is never shown.
+            vpn_name: Says this machine's name on the VPN, asked when a client names a machine
+                there; None while it has none.
         """
         path = (folder or cls.directory()) / PRIMARY_FILE
-        generation: Generation | None = None
+        held: dict[Path, tuple[Generation, ssl.SSLContext]] = {}
 
         def fresh() -> ssl.SSLContext:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -153,24 +173,28 @@ class ClusterTls:
             context.set_alpn_protocols(["http/1.1"])
             return context
 
-        first = fresh()
-        current = first
+        def live(certificate: Path, key: Path | None = None) -> ssl.SSLContext:
+            found = cls._generation((certificate, key or certificate))
+            if certificate not in held or held[certificate][0] != found:
+                loaded = fresh()
+                loaded.load_cert_chain(certificate, key)
+                held[certificate] = found, loaded
+            return held[certificate][1]
 
         def select(
-            connection: ssl.SSLObject | ssl.SSLSocket, _name: str | None, _context: ssl.SSLContext
+            connection: ssl.SSLObject | ssl.SSLSocket, name: str | None, _context: ssl.SSLContext
         ) -> int | None:
-            nonlocal current, generation
+            if gate and name and name in (GATE_PROOF_NAME, vpn_name()):
+                with contextlib.suppress(ClusterTlsError, OSError):
+                    connection.context = live(gate / GATE_CERTIFICATE, gate / GATE_KEY)
+                    return None
             try:
-                found = cls._generation((path,))
-                if found != generation:
-                    loaded = fresh()
-                    loaded.load_cert_chain(path)
-                    current, generation = loaded, found
+                connection.context = live(path)
             except (ClusterTlsError, OSError):
                 return ssl.ALERT_DESCRIPTION_INTERNAL_ERROR
-            connection.context = current
             return None
 
+        first = fresh()
         first.sni_callback = select
         return first
 

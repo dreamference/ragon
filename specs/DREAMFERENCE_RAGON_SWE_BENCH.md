@@ -563,7 +563,7 @@ The gate is a **container of its own**, `dreamference-gate-<port>`, started by `
 - **In the engine's image**, which carries a Python, so nothing is pulled for it (as the diffusion sidecar's service runs in the main model's image), with `--user` the user's, 256 MiB, two CPUs, and its state mounted read-only.
 - **Python, standard library only** (`model_gate_service.py`, plus `model_gate_adapters.py` and `model_gate_guard.py`, asyncio). It needs no change to `codex-patches/`, whose series stands at 42,741 of its 43,000 bytes. The files are copied beside the gate's state (`~/.local/state/dreamference/model-gate/`) at every start (with `AdapterServing.gate_mounts()` added when adapters are served), so the container never mounts a path inside an installation an upgrade removes.
 
-If the gate cannot start, or started but does not answer its probe within 10 seconds (the port held, say), it is removed and the engine serves the public port itself, as before, and `server start` says so; `--no-gate` does the same on purpose and removes a gate an earlier start left.
+If the gate cannot start, or started but does not answer its probe within 10 seconds (the port held, say), it is removed and the engine serves the public port itself, as before, and `server start` says so (with `[node] auth_enforce` on, the start ends instead and no engine runs); `--no-gate` does the same on purpose and removes a gate an earlier start left.
 
 ### 18.2 What passes
 

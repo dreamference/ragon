@@ -43,7 +43,7 @@ There is no `chat` subcommand. The interactive agent is `ragon`. The other agent
 - **Measurement and checks:** `swe-bench {setup,build-images,smoke,run,eval,report,status,clean,shard,merge}`, `audit {egress}`
 - **Model server and fleet:** `server {start,stop,remove,logs}`, `logs [server|mcp]`, `endpoints`, `profile`, `node {enable,disable,status,id,list,add,remove,set,start,stop,sync-model,power-cycle,power-config,run,jobs,logs,cancel,fetch,provision,prepare}` (plus `authorize`, `serve-job`, `job-exec` and `askpass`, which a person does not type, §4.25), `forge {status,on,off,move,promote,backup,restore,key,github-mirror,password,import,archive,mirrors}` (plus `run` and `tick`, §4.30), `remote {setup,status,remove,code,peers,revoke,certificate}` (§4.31)
 - **Web UI, desktop and messengers:** `desktop {install,run,build,status}`, `matrix {start,stop,status,add-user,push,remove}`; `ragon web` itself is the launcher's
-- **Agent tools:** `gmail {search,read,status}`, `google {start,stop,status}`, `images {start,stop,status,mcp}`, `voice {start,stop,status}`, `searxng {start,status}`, `code setup`; search and fetch are commands of their own, `ragon-search` and `ragon-fetch` (§4.16), and so is the code index, `ragon-code` (§4.22)
+- **Agent tools:** `gmail {search,read,status}`, `google {start,stop,status}`, `images {start,stop,status,renew,mcp}`, `voice {start,stop,status}`, `searxng {start,status}`, `code setup`; search and fetch are commands of their own, `ragon-search` and `ragon-fetch` (§4.16), and so is the code index, `ragon-code` (§4.22)
 - **Context and IDE:** `index`, `mcp`, `web`, `status`
 
 ---
@@ -95,7 +95,7 @@ These options come before the subcommand (`ragon-admin --agent cline run "…"`)
 | **`audit egress`** | Trace one real `ragon` session (or the TUI, the desktop app, `ragon web`, the document index, `ragon sync`) and list every network destination and process, with a verdict | `[--tui \| --app \| --web \| --docs \| --sync \| --compat claude] [--prompt P] [--json]`; see §4.24 |
 | **`node …`** | Advertise this machine on the local network so clients find it with no address typed; list other nodes and, once paired over SSH, manage them, copy a model to them and run jobs on them | `enable [--no-web] [--yes] [--no-forge]`, `disable`, `status [NAME]`, `id`, `list`, `add NAME`, `remove NAME`, `set NAME --model M`, `start NAME`, `stop NAME`, `sync-model NAME MODEL`, `power-cycle NAME`, `power-config {plug,node,show}`, `run NAME [--gpu] … -- CMD`, `jobs`, `logs`, `cancel`, `fetch`, `provision [HOST…]`, `prepare`; see §4.25 |
 | **`host …`** | The host settings a model load is refused without: report them, or apply them with sudo | `check`, `setup [--yes]`; also Wi-Fi power saving, which blocks no load; see §4.26 |
-| **`images …`** | Image search: the sidecar and the `image_search` tool's MCP server | `start [--no-siglip]`, `stop`, `status`, `mcp`; see §4.19 |
+| **`images …`** | Image search: the sidecar and the `image_search` tool's MCP server | `start [--no-siglip]`, `stop`, `status`, `renew`, `mcp`; see §4.19 |
 | **`voice …`** | Speech-to-text for the microphone in the app and `ragon web` | `start`, `stop`, `status`; see §4.19 |
 | **`desktop …`** | The Electron desktop app (`ragon-app`) | `install`, `run`, `build`, `status` |
 | **`docs setup`** | Fetch what `ragon-docs` loads: PDFium, ONNX Runtime, the embedding model and OCR's models and libraries, pinned | — |
@@ -172,6 +172,7 @@ ragon-admin run "PROMPT" [--model MODEL] [--draft-model DRAFT_MODEL] [--agent �
 1. **NVIDIA GB10 Hardware Status:** GB10 qualification, GPU name, driver version, total / used / available unified memory, architecture.
 2. **vLLM & Agent Status:**
    - vLLM health and served models;
+   - while a server runs (also one that is loading or too busy for the health check), its engine in the words of `main-model inspect`: ragon-serve with the ragon-engine commit, SGLang or vLLM with the image; read from the running container, and `unknown (...)` with the reason when that cannot be read or the server is on another machine;
    - active agent runner (default CODEX), configured model, tensorize status, draft model;
    - HF token presence;
    - prefix caching / chunked prefill, multi-step scheduling, KV cache dtype (`from model recipe` unless overridden), tool-call parser;
@@ -384,7 +385,7 @@ Containers write parts of these caches as root, which `rmtree` cannot remove as 
 ### 4.19. `ragon-admin images` and `voice`
 
 ```bash
-ragon-admin images start [--no-siglip] | stop | status | mcp
+ragon-admin images start [--no-siglip] | stop | status | renew | mcp
 ragon-admin voice start | stop | status
 ```
 

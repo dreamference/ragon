@@ -180,12 +180,15 @@ impl Linux {
     }
 
     /// The restart policy that Docker has written down.
+    /// With its names in order: a build together with Codex keeps them as they were written.
     fn policy(&self, id: &str) -> String {
         let host = json(
             &self.base().join("docker/containers").join(id),
             "hostconfig.json",
         );
-        host["RestartPolicy"].to_string()
+        let policy = host["RestartPolicy"].as_object().unwrap();
+        let ordered: std::collections::BTreeMap<_, _> = policy.iter().collect();
+        serde_json::to_string(&ordered).unwrap()
     }
 
     /// What the containers' service starts now, and what it says. It is the public command, so it finds the

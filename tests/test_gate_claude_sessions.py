@@ -39,7 +39,7 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 HERE = Path(__file__).parent
 SESSIONS = tomllib.loads((HERE / "claude_sessions/sessions.toml").read_text())
 SYSCALLS = "connect,sendto,sendmsg,sendmmsg,execve,write,writev"
-RUN_TEST = "python3 test_calc.py"
+RUN_TEST = "python3 -B test_calc.py"  # -B: a cached calc.py could hide an edit of the same second
 ALLOWED = f"Bash({RUN_TEST})"
 ASIDE = "Say what the function in calc.py returns."  # the subagent's prompt
 SEEN = "It returns the sum."
@@ -175,6 +175,17 @@ def place(tmp_path, monkeypatch):
     yield here
     for node in here.nodes:
         node.stop()
+
+
+def test_the_scripted_test_sees_an_edit_of_the_same_second(tmp_path):
+    """Python's cache knows a file by its size and the second it changed; the edit keeps both."""
+    calc = tmp_path / "calc.py"
+    (tmp_path / "test_calc.py").write_text(CHECK)
+    for source, green in ((BROKEN, False), (FIXED, True)):
+        calc.write_text(source)
+        os.utime(calc, (1_700_000_000, 1_700_000_000))
+        done = run(shlex.split(RUN_TEST), tmp_path, tmp_path)
+        assert (GREEN in done.stdout) is green, done.stdout + done.stderr
 
 
 def one_prompt(place, task=TASK):
@@ -393,10 +404,44 @@ def test_claude_env_never_leads_a_client_to_the_users_other_provider(place, rago
     assert settings.read_text() == original
 
 
+@pytest.mark.parametrize("how", ["bedrock", "address"])
+def test_claude_env_stops_a_caller_that_evals_without_checking_status(place, ragon, other, how):
+    """`eval "$(ragon claude --env)" && claude` fails before starting the client (#1850)."""
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = json.dumps({"env": other.chosen_by(how)})
+    settings.write_text(original)
+    export = shlex.join([here.program, "claude", "--env", "sh"])
+    script = f'eval "$({export})" && echo STARTED && exec "$@"'
+    done = here.run(["bash", "-c", script, "bash", *one_prompt(place)])
+    output = (done.stdout + done.stderr)[-3000:]
+    assert "STARTED" not in done.stdout and other.requests == [], output
+    assert done.returncode != 0 and here.node.prompts == [], output
+    assert settings.read_text() == original
+
+
+def test_claude_env_refuses_another_auth_token_in_user_settings(place, ragon):
+    """A user-settings ANTHROPIC_AUTH_TOKEN other than this node's key is named and refused (#1850)."""
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-other-provider-token"}})
+    settings.write_text(original)
+    export = shlex.join([here.program, "claude", "--env", "sh"])
+    script = f'eval "$({export})" && exec "$@"'
+    done = here.run(["bash", "-c", script, "bash", *one_prompt(place)])
+    output = (done.stdout + done.stderr)[-3000:]
+    assert done.returncode != 0 and here.node.prompts == [], output
+    assert "ANTHROPIC_AUTH_TOKEN" in done.stderr
+    assert "sk-other-provider-token" not in output
+    assert settings.read_text() == original
+
+
 @pytest.mark.parametrize("shell", ["sh", "powershell"])
 @pytest.mark.parametrize(
     "name",
-    ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"],
+    ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"],
 )
 def test_claude_env_prints_nothing_over_a_user_setting(place, ragon, shell, name):
     here = ragon()
@@ -412,7 +457,8 @@ def test_claude_env_prints_nothing_over_a_user_setting(place, ragon, shell, name
     settings.write_text(original, encoding="utf-8")
     done = here.run([here.program, "claude", "--env", shell])
     assert done.returncode == 1, done.stderr
-    assert done.stdout == ""
+    expected = "false\n" if shell == "sh" else "throw 'ragon claude --env failed'\n"
+    assert done.stdout == expected
     for words in (name, "`ragon claude`", "take the setting out", str(settings)):
         assert words in done.stderr
     assert "fixture-value" not in done.stderr and "UNRELATED" not in done.stderr
@@ -461,14 +507,20 @@ def test_claude_env_serves_a_user_who_turned_the_providers_off(place, ragon, she
 
 @pytest.mark.parametrize("shell", ["sh", "powershell"])
 def test_claude_env_is_unchanged_without_such_a_setting(place, ragon, shell):
-    """Also over the file `ragon claude --settings` leaves: this node's address, the rest empty."""
+    """Also over the file `ragon claude --settings` leaves: this node's address and key, the rest empty."""
     here = ragon()
     words = [here.program, "claude", "--env", shell]
     plain = here.run(words)
     assert plain.returncode == 0 and "user settings" not in plain.stderr, plain.stderr
+    (saved,) = (place.home / ".ragon/claude-code").glob("*.json")
+    node_key = json.loads(saved.read_text())["env"]["ANTHROPIC_AUTH_TOKEN"]
     settings = place.home / ".claude/settings.json"
     settings.parent.mkdir()
-    env = {"ANTHROPIC_BASE_URL": f"http://{here.node.address}/", "CLAUDE_CODE_USE_BEDROCK": ""}
+    env = {
+        "ANTHROPIC_BASE_URL": f"http://{here.node.address}/",
+        "ANTHROPIC_AUTH_TOKEN": node_key,
+        "CLAUDE_CODE_USE_BEDROCK": "",
+    }
     settings.write_text(json.dumps({"env": env}))
     done = here.run(words)
     assert (done.returncode, done.stdout) == (0, plain.stdout), done.stderr

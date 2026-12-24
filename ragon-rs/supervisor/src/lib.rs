@@ -48,6 +48,7 @@ pub mod seatbelt;
 #[cfg(unix)]
 pub mod state_folder;
 pub mod telemetry;
+pub mod telemetry_export;
 #[cfg(windows)]
 pub mod windows_job;
 #[cfg(windows)]

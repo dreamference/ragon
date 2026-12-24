@@ -15,10 +15,15 @@ export function carry(path: string, from: string, to: string): string {
   return insideFolder(path, base) ? `${to.replace(/[\\/]+$/, "")}${path.slice(base.length)}` : path;
 }
 
+/** A Windows path with one separator, for comparing; any other path as it is (a backslash can be part of its name). */
+const oneSeparator = (path: string) => (/^([A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("/", "\\") : path);
+
 /** The repository `folder` is in, from the roots `git.repos` answers for it, or null when it is in none. */
 export function repoRoot(folder: string, roots: string[]): string | null {
   const [root] = roots;
-  return root && (folder === root || insideFolder(folder, root)) ? root : null;
+  if (!root) return null;
+  const [inner, outer] = [oneSeparator(folder), oneSeparator(root)];
+  return inner === outer || insideFolder(inner, outer) ? root : null;
 }
 
 /** The folder a thread's next turn runs in: its worktree folder, or the same folder in the local checkout after a hand-off. */

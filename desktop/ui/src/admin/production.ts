@@ -952,10 +952,15 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     knownAt.set(job.id, Math.max(at, knownAt.get(job.id) ?? 0));
   };
   const newerThan = (id: string, asked: number) => (knownAt.get(id) ?? 0) > asked;
-  // An answer asked for before the page knew that the job had ended cannot make it run again.
+  const cancelsUnanswered = new Set<string>();
+  // A stale answer cannot change a cancelling state or make an ended job run again.
   const outdated = (answer: Job, asked: number) => {
     const held = jobs.get(answer.id);
-    return held !== undefined && newerThan(held.id, asked) && isJobActive(answer.state) && !isJobActive(held.state);
+    // Until the node answers the cancel, a job it still lists as waiting or running is being cancelled.
+    if (cancelsUnanswered.has(answer.id) && (answer.state === "queued" || answer.state === "running")) return true;
+    if (!held || !newerThan(held.id, asked)) return false;
+    if (held.state === "cancelling") return answer.state !== "cancelling";
+    return isJobActive(answer.state) && !isJobActive(held.state);
   };
   // `asked`: the number taken when the list was asked for.
   const ingestJobs = (rawList: unknown, scopedNode: string, asked: number) => {
@@ -1181,9 +1186,10 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     const current = jobs.get(id);
     if (!current) throw new Error(en.failed);
     const priorState: JobState = current.state === "cancelling" ? "running" : current.state;
-    jobs.set(id, { ...current, state: "cancelling", cancelError: undefined });
+    know({ ...current, state: "cancelling", cancelError: undefined });
     notifyJobs();
     let reply: Answer;
+    cancelsUnanswered.add(id);
     try {
       reply = await call({ type: "admin/v1/cancel", node: current.node, job: id, nonce: nonce() });
     } catch (err) {
@@ -1192,6 +1198,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       jobs.set(id, { ...latest, state: priorState, cancelError: reason });
       notifyJobs();
       throw new Error(reason);
+    } finally {
+      cancelsUnanswered.delete(id);
     }
     const isOk =
       reply.status >= 200 &&

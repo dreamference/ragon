@@ -50,6 +50,8 @@ const OFFER_FIRST: &str = "Make this the first machine instead? [Y/n] ";
 const NOT_ALONE: &str = "Pairing requires an installed node without a primary or its own accounts.";
 const NO_NODE_ID: &str = "This machine has no node id, by which a primary finds it: --no-advertise leaves it out. \
                           To add it to a cluster, run the installer again without --no-advertise.";
+/// The other client says the same (secondary_pairing.py, AT_THE_PRIMARY; a test compares them).
+const AT_THE_PRIMARY: &str = "On the primary, `ragon-admin node door` shows whether its door is open, and `ragon-admin node door --install` opens it. Then run `ragon node request --switched-on` again.";
 const RUN_AGAIN: &str = "run `ragon node request --switched-on` again to finish it.";
 /// How a node that has a primary gets its certificate.
 pub(crate) const CERTIFICATE_COMES: &str = "the primary sends one within a day; at once with: ragon-admin node certificates --renew (on the primary)";
@@ -267,6 +269,8 @@ pub struct Flow<'a> {
     console: Console<'a>,
     poll: Duration,
     pending_ttl: Duration,
+    /// A primary's door, and the model port that one without a door answers at.
+    ports: (u16, u16),
     joining: bool,
     /// Why this node did not take the certificate that a finished pairing gave it.
     declined: Option<String>,
@@ -276,7 +280,7 @@ pub struct Flow<'a> {
 
 impl<'a> Flow<'a> {
     pub fn new(node: &'a dyn ThisNode, console: Console<'a>) -> Flow<'a> {
-        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL, declined: None, key_gone: false, joining: false }
+        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL, ports: (wire::DOOR_PORT, wire::DEFAULT_PORT), declined: None, key_gone: false, joining: false }
     }
 
     fn files(&self) -> Result<&NodeFiles, String> {
@@ -291,6 +295,11 @@ impl<'a> Flow<'a> {
     /// The same flow with other waits (tests).
     pub fn waiting(self, poll: Duration, pending_ttl: Duration) -> Flow<'a> {
         Flow { poll, pending_ttl, ..self }
+    }
+
+    /// The same flow with a primary's door and model port elsewhere (tests).
+    pub fn at_ports(self, door: u16, model: u16) -> Flow<'a> {
+        Flow { ports: (door, model), ..self }
     }
 
     /// The installer was answered "Add to my cluster": with no primary found this offers to make the
@@ -319,7 +328,7 @@ impl<'a> Flow<'a> {
             Ok((link, record)) => self.request(&link, record),
             Err(Ending::Exit(code)) => code,
             Err(Ending::Stopped) => self.console.said("\nPairing cancelled.", STOPPED),
-            Err(Ending::Failed) => self.console.said("Could not verify the primary or prepare this machine's pairing key.", 1),
+            Err(Ending::Failed) => self.console.said("Could not prepare this machine's pairing key.", 1),
         }
     }
 
@@ -361,8 +370,8 @@ impl<'a> Flow<'a> {
             return Err(Ending::Exit(self.console.said(&missing, 1)));
         };
         let primaries = primaries.unwrap_or_else(|| self.node.primaries());
-        let (address, port, expected) = self.choose(&primaries)?;
-        let link = PrimaryLink::connect(&address, port, expected.as_deref(), None, &|id| self.node.pinned_ca(id), &self.console.stop)?;
+        let (address, ports, expected) = self.choose(&primaries)?;
+        let (link, port) = self.reach(&address, &ports, expected.as_deref())?;
         let (public_key, _) = self.node.key().ok_or(Ending::Failed)?;
         let record = Record {
             address,
@@ -381,7 +390,30 @@ impl<'a> Flow<'a> {
         Ok((link, record))
     }
 
-    fn choose(&mut self, primaries: &[Primary]) -> Result<(String, u16, Option<String>), Ending> {
+    /// Verifies the primary at the first of `ports` where it can be; says why when at none. Each port
+    /// has to pass the whole check by itself, so a failed one makes no other weaker.
+    fn reach(&mut self, address: &str, ports: &[u16], expected: Option<&str>) -> Result<(PrimaryLink, u16), Ending> {
+        let mut causes = String::new();
+        for (index, &port) in ports.iter().enumerate() {
+            if ports[..index].contains(&port) {
+                continue;
+            }
+            match PrimaryLink::connect(address, port, expected, None, &|id| self.node.pinned_ca(id), &self.console.stop) {
+                Ok(link) => return Ok((link, port)),
+                Err(Fault::Stopped) => return Err(Ending::Stopped),
+                Err(fault) => {
+                    let door = if port == self.ports.0 { " (its door)" } else { "" };
+                    causes.push_str(&format!("  port {port}{door}: {}\n", printable(&fault.to_string())));
+                }
+            }
+        }
+        let said = format!("Could not verify the primary at {address}.\n{causes}{AT_THE_PRIMARY}");
+        Err(Ending::Exit(self.console.said(&said, 1)))
+    }
+
+    /// The primary to ask: its address, the ports to ask it at, and its id when it is a listed one.
+    fn choose(&mut self, primaries: &[Primary]) -> Result<(String, Vec<u16>, Option<String>), Ending> {
+        let (door, model) = self.ports;
         if self.joining && !primaries.is_empty() {
             self.console.say(FOUND);
         }
@@ -400,13 +432,11 @@ impl<'a> Flow<'a> {
             if choice.len() <= 6 && choice.bytes().all(|b| b.is_ascii_digit()) {
                 let picked = choice.parse::<usize>().ok().and_then(|number| primaries.get(number.checked_sub(1)?));
                 if let Some(primary) = picked {
-                    return Ok((primary.address.clone(), primary.port, Some(primary.node.clone())));
+                    return Ok((primary.address.clone(), vec![door, primary.port], Some(primary.node.clone())));
                 }
-            } else {
-                let address = choice.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(&choice);
-                if wire::is_address(address) {
-                    return Ok((address.into(), wire::DEFAULT_PORT, None));
-                }
+            } else if let Some((address, port)) = wire::typed(&choice) {
+                // One without a door, from before 0.9.12, answers at the model port.
+                return Ok((address.into(), port.map_or_else(|| vec![door, model], |port| vec![port]), None));
             }
             self.console.say("Choose a listed number or enter a host name or IP address.");
         }
@@ -528,10 +558,12 @@ impl<'a> Flow<'a> {
         let (link, (status, answer)) = match asked {
             Ok(asked) => asked,
             Err(Fault::Stopped) => return Some(self.console.said(&format!("\nStopped. The request stays open: {RUN_AGAIN}"), STOPPED)),
-            Err(_) => {
+            Err(fault) => {
                 let path = Record::path(self.node.home());
                 let message = format!(
-                    "The primary did not answer as before. When it is back, {RUN_AGAIN} To start over instead, delete {}.",
+                    "The primary did not answer as before (port {}: {}). When it is back, {RUN_AGAIN} To start over instead, delete {}.",
+                    record.port,
+                    printable(&fault.to_string()),
                     path.display()
                 );
                 return Some(self.console.said(&message, 1));

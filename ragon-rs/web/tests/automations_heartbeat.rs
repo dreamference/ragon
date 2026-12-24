@@ -146,7 +146,7 @@ case "$3" in --start=*) echo start; read -r started ;; esac
     let model_task = tokio::spawn(async move {
         while let Ok((mut stream, _)) = model.accept().await {
             let _ = stream.read(&mut [0u8; 512]).await;
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"session_pool\":3}").await;
         }
     });
     let environment = Environment {
@@ -495,7 +495,7 @@ run_file.write_text(json.dumps(rec))
             let mut b = [0u8; 256];
             let _ = s.read(&mut b).await;
             let _ = s
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"session_pool\":3}")
                 .await;
         }
     });

@@ -318,6 +318,9 @@
     "info"
    ],
    "swe-bench.status": "local",
+   "telemetry.export.off": "no-cli",
+   "telemetry.export.set": "no-cli",
+   "telemetry.export.status": "no-cli",
    "update.check": "no-cli",
    "update.full": "no-cli",
    "update.restart": "no-cli",

@@ -36,7 +36,7 @@ use tokio::sync::Semaphore;
 use tokio_rustls::rustls;
 
 use crate::proxy::OverlayBinding;
-use crate::remote_attach::{Host, Pin, load_pin, parse_target};
+use crate::remote_attach::{Host, Pin, load_pin_at, parse_target};
 
 /// The default loopback port of `ragon relay-forward`.
 pub const DEFAULT_PORT: u16 = 18321;
@@ -326,7 +326,7 @@ async fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
 /// whose CA the forwarder trusts.
 async fn proven_overlay(host: &str, url: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     let home = ragon_node_locator::codex_home().ok_or("cannot find the Ragon home")?;
-    let (primary, pin) = primary_pin(&home)?;
+    let (primary, pin) = primary_pin(&home, url)?;
     let bound = overlay_primary(&crate::auth::system_resolver, &home, url, (&primary, &pin)).await?.ok_or_else(|| format!("{host} was not proven"))?;
     Ok(bound.addresses.iter().map(|address| SocketAddr::new(address.ip(), port)).collect())
 }
@@ -360,18 +360,18 @@ pub(crate) async fn overlay_primary(resolver: crate::auth::Resolver<'_>, home: &
     Ok(Some(bound))
 }
 
-/// The pinned primary's id and its CA (`<ragon home>/nodes/<id>/ca.pem`, read by [`load_pin`]: one
-/// certificate, never trust on first use).
-fn primary_pin(home: &Path) -> Result<(String, Pin), String> {
+/// The pinned primary's id and its CA for a connection to `url` (`<ragon home>/nodes/<id>/ca.pem`, or
+/// what is kept of its door, read by [`load_pin_at`]: one certificate, never trust on first use).
+fn primary_pin(home: &Path, url: &str) -> Result<(String, Pin), String> {
     let (id, _) = crate::remote_join::pinned_primary(home).ok_or("No CA is pinned for the primary yet: run ragon login first.")?;
-    let pin = load_pin(Host::current().map_err(|refusal| refusal.to_string())?, home, &id).map_err(|refusal| refusal.to_string())?;
+    let pin = load_pin_at(Host::current().map_err(|refusal| refusal.to_string())?, home, &id, url).map_err(|refusal| refusal.to_string())?;
     Ok((id, pin))
 }
 
-/// The pinned primary's CA as a TLS configuration, and the primary's id.
-fn primary_tls() -> Result<(String, Arc<rustls::ClientConfig>), String> {
+/// The pinned primary's CA for a connection to `url` as a TLS configuration, and the primary's id.
+fn primary_tls(url: &str) -> Result<(String, Arc<rustls::ClientConfig>), String> {
     let home = crate::auth::local::ragon_home().ok_or("cannot find the Ragon home")?;
-    let (id, pin) = primary_pin(&home)?;
+    let (id, pin) = primary_pin(&home, url)?;
     Ok((id, tls_config(&pin.pem)?))
 }
 
@@ -395,7 +395,7 @@ pub async fn watch_through_loopback(mut args: Vec<OsString>, id: &str) -> Result
     }
     let (index, address) = remote_value(&args).ok_or("`--watch` needs `--remote <address>`.")?;
     let target = parse_target(&address).map_err(|refusal| refusal.to_string())?;
-    let tls = if target.secure { Some(primary_tls()?.1) } else { None };
+    let tls = if target.secure { Some(primary_tls(&target.http_url())?.1) } else { None };
     let upstream = Upstream { addresses: addresses(&target.host, target.port).await?, host: target.host, tls };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.map_err(|error| error.to_string())?;
     let port = listener.local_addr().map_err(|error| error.to_string())?.port();
@@ -460,7 +460,7 @@ async fn run(port: u16, to: Option<String>) -> Result<(), String> {
     }
     let host = url.host_str().ok_or("the gate has no host")?.trim_start_matches('[').trim_end_matches(']').to_string();
     let upstream_port = url.port_or_known_default().unwrap_or(443);
-    let (id, tls) = primary_tls()?;
+    let (id, tls) = primary_tls(url.as_str())?;
     let upstream = Upstream { addresses: addresses(&host, upstream_port).await?, host, tls: Some(tls) };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.map_err(|error| format!("cannot listen on 127.0.0.1:{port}: {error}"))?;
     println!("Forwarding 127.0.0.1:{port} to {gate} under the pinned CA of the primary {id}.");

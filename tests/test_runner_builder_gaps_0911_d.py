@@ -131,6 +131,7 @@ def _extras(monkeypatch, *, signal, delegate, windows, target, **more):
     monkeypatch.setattr(cbb, "BUILDS_MONITOR", more.get("monitor", False))
     monkeypatch.setattr(cbb, "BUILDS_RESCUE", more.get("rescue", False))
     monkeypatch.setattr(cbb, "BUILDS_WATCHDOG", more.get("watchdog", False))
+    monkeypatch.setattr(cbb, "BUILDS_EXPORT", False)
     monkeypatch.setattr(Builder, "host_target", classmethod(lambda cls: target))
     command: list[str] = []
     names: list[tuple[str, str]] = []

@@ -36,6 +36,9 @@ _SIDECAR_NETWORK = "dreamference-sidecars"
 _INSPECT_NETWORK = ["docker", "network", "inspect", _SIDECAR_NETWORK, "--format", "{{.Name}}"]
 
 
+_OPT_OUT = ["-e", "VLLM_NO_USAGE_STATS=1", "-e", "DO_NOT_TRACK=1"]
+
+
 def _inspect(container, field):
     return ["docker", "inspect", container, "--format", field]
 
@@ -87,6 +90,7 @@ def test_voice_cli_lifecycle(monkeypatch, capsys):
                 "127.0.0.1:8100:8000",
                 "-v",
                 f"{container}-cache:/home/ubuntu/.cache/huggingface",
+                *_OPT_OUT,
                 speech_sidecar.STT_IMAGE,
             ],
             0,
@@ -174,6 +178,8 @@ def test_images_cli_lifecycle(monkeypatch, capsys, image_http, with_siglip):
     from conftest import REAL_IMAGE_SEARCH_START
 
     monkeypatch.setattr(sys, "platform", "linux")
+    # The script below answers every subprocess, the air-gap reader's too.
+    monkeypatch.setattr(Cli, "_is_airgapped", lambda: False)
     monkeypatch.setattr(ImageSearchSidecar, "start", REAL_IMAGE_SEARCH_START)
     port, requests, _ = image_http
     config = argparse.Namespace(vllm_host=f"http://127.0.0.1:{port}", model="configured")
@@ -190,7 +196,12 @@ def test_images_cli_lifecycle(monkeypatch, capsys, image_http, with_siglip):
         f"{siglip}-cache:/app/.cache",
         "-p",
         "127.0.0.1:9100:9100",
+        *_OPT_OUT,
+        "--entrypoint",
+        "python",
         image_search_sidecar.SIGLIP_IMAGE,
+        "-c",
+        image_search_sidecar.SIGLIP_BOOT_SCRIPT,
         "v2",
         "--engine",
         "torch",
@@ -199,7 +210,7 @@ def test_images_cli_lifecycle(monkeypatch, capsys, image_http, with_siglip):
         "--port",
         "9100",
     ]
-    siglip_start = [(siglip_network, 1, ""), (siglip_state, 1, ""), (siglip_command, 0, "")]
+    siglip_start = [(siglip_state, 1, ""), (siglip_command, 0, "")]
     siglip_status = (
         [(siglip_state, 0, "running"), (siglip_network, 0, _SIDECAR_NETWORK)]
         if with_siglip

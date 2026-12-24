@@ -829,3 +829,33 @@ fn the_complete_ladder_fits_the_durable_ledger() {
     );
     assert_eq!(calls.borrow().len(), 6);
 }
+
+/// Look 4 of tracker #269: the program is what the next try runs, so it goes last, and only when the rest went.
+#[test]
+fn an_uninstall_that_left_something_can_be_run_again() {
+    use std::io::{Error, ErrorKind};
+    let scratch = tempfile::tempdir().unwrap();
+    let program = scratch.path().join("program");
+    let folder = scratch.path().join("folder");
+    std::fs::write(&program, "").unwrap();
+    let remove = || std::fs::remove_file(&program);
+    // A file in its place cannot be removed as a folder, by root neither.
+    std::fs::write(&folder, "").unwrap();
+    let left = crate::take_back(Ok(()), Some(&folder), remove).unwrap_err();
+    assert_eq!(left.kind(), ErrorKind::NotADirectory);
+    assert!(program.exists(), "with the folder still there");
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("key"), "").unwrap();
+    let service = Err(Error::other("bootout failed"));
+    assert!(crate::take_back(service, Some(&folder), remove).is_err());
+    assert!(program.exists(), "with the service still there");
+    assert!(!folder.exists(), "all of it is tried");
+    crate::take_back(Ok(()), Some(&folder), remove).unwrap();
+    assert!(!program.exists());
+    // Without --purge the folder stays, and does not keep the program.
+    std::fs::write(&program, "").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    crate::take_back(Ok(()), None, remove).unwrap();
+    assert!(!program.exists() && folder.exists());
+}

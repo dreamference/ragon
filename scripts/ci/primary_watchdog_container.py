@@ -40,9 +40,13 @@ RUN useradd -m -u {USER} user && mkdir -p /var/lib/systemd/linger && touch /var/
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 """
-# `ragon web serve` answers and notes each request; every other service only runs.
+# `ragon web serve` answers and notes each request; every other service only runs, or ends by itself with
+# an error where a file `brief` is.
 STAND_IN: Final = f"""#!/usr/bin/python3 -S
-import socket, sys, time
+import os, socket, sys, time
+if sys.argv[1] != "web" and os.path.exists("{HOME}/brief"):
+    time.sleep(6)
+    sys.exit(1)
 if sys.argv[1] != "web":
     time.sleep(1e6)
 server = socket.create_server(("127.0.0.1", 3100))
@@ -244,8 +248,75 @@ def killed_and_hung(programs: Path) -> str:
         page = node.page()
         assert "Services left alone" in page and "code index" in page, page
         assert "safety check of the model start" in page, page
+        # The switch update_rollback is off, and all of this went without the rollback's program or record.
+        rollback = (
+            "ls -d /usr/local/lib/ragon-generations /var/lib/ragon-update 2>&1 | grep -v 'No such'"
+        )
+        assert not node.run(["sh", "-c", rollback], check=False), (
+            "something of the rollback is there"
+        )
         node.within_its_memory()
     return "killed and hung services came back; an off and a foreign one were left alone"
+
+
+class Restarts:
+    """When a service was restarted by somebody else than its own manager.
+
+    systemd counts its own starts, and from zero again after one that was asked for.
+    """
+
+    def __init__(self, ask: Callable[..., str], unit: str) -> None:
+        """Begin to count."""
+        self.ask, self.unit = ask, unit
+        self.begin = time.monotonic()
+        self.own = 0
+        self.at: list[int] = []
+
+    def look(self) -> None:
+        """Note a restart since the last look."""
+        assert self.ask("is-failed", self.unit) != "failed", f"systemd gave up on {self.unit}"
+        own = int(self.ask("show", "-P", "NRestarts", self.unit) or 0)
+        if own < self.own:
+            self.at.append(round(time.monotonic() - self.begin))
+        self.own = own
+
+
+def short_life(programs: Path, unit: str) -> str:
+    """A service that systemd starts again and again, too slowly to give up, gets one restart."""
+    with Computer(programs) as node:
+        for name in ("web", "chat"):
+            node.unit(
+                UNITS, f"ragon-{name}.service", f"{PROGRAMS}/ragon {name} serve", "default.target"
+            )
+        signal = f"{SIGNAL} serve --state /var/lib/ragon-signal --runtime /run/ragon-signal"
+        node.unit("/etc/systemd/system", "ragon-signal.service", signal, "multi-user.target")
+        node.user("daemon-reload")
+        node.system("daemon-reload")
+        node.user("enable", "--now", "ragon-web")
+        node.set_up()
+        node.switch(True)
+        node.run([BROUGHT, "install"])
+        node.write(f"{HOME}/brief", "")
+        ask = node.system if unit == "ragon-signal" else node.user
+        ask("enable", "--now", unit)
+        restarts = Restarts(ask, unit)
+        # Long enough for it to count as dead again after the first one.
+        while time.monotonic() < restarts.begin + 270:
+            restarts.look()
+            time.sleep(1)
+        assert len(restarts.at) == 1, f"{unit}: {restarts.at}\n{node.page()}"
+        node.within_its_memory()
+    return f"one restart, after {restarts.at[0]} s"
+
+
+def short_life_chat(programs: Path) -> str:
+    """A service of the account."""
+    return short_life(programs, "ragon-chat")
+
+
+def short_life_signal(programs: Path) -> str:
+    """The one service of the computer."""
+    return short_life(programs, "ragon-signal")
 
 
 def off_then_on(programs: Path) -> str:
@@ -343,7 +414,13 @@ def installed_and_removed(programs: Path) -> str:
     return "refused while off and on a secondary; installed, renewed, and removed without a trace"
 
 
-CASES: Final = (killed_and_hung, off_then_on, installed_and_removed)
+CASES: Final = (
+    killed_and_hung,
+    short_life_chat,
+    short_life_signal,
+    off_then_on,
+    installed_and_removed,
+)
 
 
 def main() -> int:

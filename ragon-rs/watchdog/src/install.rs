@@ -87,6 +87,8 @@ mod manager {
     use std::time::Instant;
 
     pub const PLATFORM: Platform = Platform::MacOs;
+    /// Where launchd reads its services.
+    pub const FOLDER: &str = "/Library/LaunchDaemons";
 
     /// Whether launchd has the service, or `None` without an answer.
     fn is_loaded() -> Option<bool> {
@@ -137,6 +139,11 @@ pub fn install(settings: Settings, role: Role) -> io::Result<()> {
             "this node is not the primary, so nothing was installed",
         ));
     }
+    // Who can write there can put another service in the place of this one.
+    #[cfg(target_os = "macos")]
+    for folder in Path::new(manager::FOLDER).ancestors() {
+        only_roots(folder)?;
+    }
     let program = Path::new(PROGRAM);
     copy_to(program)?;
     let done = remove_service().and_then(|()| {
@@ -149,16 +156,15 @@ pub fn install(settings: Settings, role: Role) -> io::Result<()> {
 }
 
 /// Remove the service and the program, whatever the switch says; with `folder` the watchdog's own
-/// folder too. All of it is tried, and the first failure is reported.
+/// folder too. The first failure is reported, and the program stays then, to be run again.
 ///
 /// # Errors
 /// Something could not be removed.
 pub fn uninstall(folder: Option<&Path>) -> io::Result<()> {
     require_root()?;
-    let service = remove_service();
-    let program = remove_program(Path::new(PROGRAM));
-    let folder = folder.map_or(Ok(()), |folder| gone(fs::remove_dir_all(folder)));
-    service.and(program).and(folder)
+    crate::take_back(remove_service(), folder, || {
+        remove_program(Path::new(PROGRAM))
+    })
 }
 
 fn require_root() -> io::Result<()> {

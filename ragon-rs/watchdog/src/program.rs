@@ -40,7 +40,7 @@ const STEP: Duration = Duration::from_secs(5);
 const INPUT_LIMIT: u64 = 64 * 1024;
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 #[cfg(target_os = "macos")]
-const FOLDER: &str = "/Library/Application Support/ragon-primary-watchdog";
+const FOLDER: &str = crate::service::MAC_FOLDER;
 #[cfg(all(unix, not(target_os = "macos")))]
 const FOLDER: &str = "/var/lib/ragon-primary-watchdog";
 
@@ -100,6 +100,10 @@ impl Folder {
     fn install(&self) -> io::Result<Install> {
         #[cfg(windows)]
         crate::windows::install::check(&self.0)?;
+        #[cfg(unix)]
+        if self.0.exists() {
+            self.check()?;
+        }
         read_private(&self.file("install.json")).map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -111,14 +115,37 @@ impl Folder {
     /// Create the folder, or refuse one that another account can open.
     #[cfg(unix)]
     fn protect(&self) -> io::Result<()> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::DirBuilderExt;
+        #[cfg(target_os = "macos")]
+        self.check_above()?;
         match fs::DirBuilder::new().mode(0o700).create(&self.0) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             _ => {}
         }
+        self.check()
+    }
+
+    #[cfg(unix)]
+    fn check(&self) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        self.check_above()?;
         let metadata = fs::symlink_metadata(&self.0)?;
-        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        if !metadata.is_dir() || !crate::local::is_private(&self.0, &metadata) {
             return Err(invalid("another account can open the watchdog's folder"));
+        }
+        Ok(())
+    }
+
+    /// Nobody may put another folder in the place of the service's own one.
+    #[cfg(target_os = "macos")]
+    fn check_above(&self) -> io::Result<()> {
+        let above = Path::new(FOLDER)
+            .parent()
+            .filter(|_| self.0 == Path::new(FOLDER));
+        if above.is_some_and(|above| !crate::local::is_protected(above)) {
+            return Err(invalid(
+                "another account can change what leads to the watchdog's folder",
+            ));
         }
         Ok(())
     }

@@ -283,9 +283,17 @@ fn kakao_images_enabled(text: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The hub's settings: the defaults, with the user's `[chat]` values over them.
+/// The hub's settings: the defaults, with the user's `[chat]` values over them and `desk_work`
+/// from `<codex_home>/config.toml`.
 pub fn hub_config(environment: &Environment) -> HubConfig {
-    hub_config_in(&environment.user_config(), &environment.dir())
+    let mut config = hub_config_in(&environment.user_config(), &environment.dir());
+    config.browser_home = Some(environment.codex_home.clone());
+    config.settings.desk_work = ragon_web_server::chat_settings::ChatSettings::load_for(
+        Some(&environment.codex_home),
+        None,
+    )
+    .desk_work;
+    config
 }
 
 /// [`hub_config`] reading `[chat]` settings from `user_config_path` and storing thread/cursor state in `dir`.
@@ -835,6 +843,11 @@ pub async fn serve_with_dirs(
     let events_for_users = events_tx.clone();
     let mut settings = hub_config_in(&user_config, &dir);
     settings.browser_home = Some(web_home.clone());
+    settings.settings.desk_work = ragon_web_server::chat_settings::ChatSettings::load_for(
+        Some(&web_home),
+        None,
+    )
+    .desk_work;
     let airgapped_fn: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = if supervised_node {
         let watch = crate::sidecar::AirgapWatch::new(dirs.node_dir.as_deref(), &environment.home);
         std::sync::Arc::new(move || watch.is_airgapped())
@@ -2458,12 +2471,18 @@ mod tests {
         }
         std::fs::remove_file(role).unwrap();
         std::fs::write(cfg.join("config.toml"), r#"ragon_airgapped = "on"
+[features]
+desk_work = true
 [chat]
 approval_timeout_s = 81
 "#).unwrap();
         let scoped = env.clone().for_command(&bridge).unwrap();
         assert_eq!(scoped.codex_home, node.join(".ragon"));
         assert_eq!(hub_config(&scoped).approval_timeout, Duration::from_secs(81));
+        assert!(!hub_config(&scoped).settings.desk_work);
+        std::fs::create_dir_all(&scoped.codex_home).unwrap();
+        std::fs::write(scoped.codex_home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+        assert!(hub_config(&scoped).settings.desk_work);
         if std::env::var_os(ragon_airgapped::ENV_VAR).is_none() {
             assert!(user_airgapped(&scoped.user_config()));
         }

@@ -389,6 +389,8 @@ NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
         "second-step.remove",
         "node.user.second-step.reset",
         AIRGAP_SET,
+        "telemetry.export.set",
+        "telemetry.export.off",
         CERT_LIST,
         CERT_RENEW,
         CERT_REVOKE,
@@ -538,6 +540,7 @@ class AdminRunner:
             or AdminEnterprise.runner_handlers().get(action)
             or AdminLocalReads.runner_handlers().get(action)
             or cls._cluster_index_handlers().get(action)
+            or cls._telemetry_export_handlers().get(action)
             or cls._chat_handlers().get(action)
         )
 
@@ -6202,6 +6205,12 @@ class AdminRunner:
         sink.write(json.dumps(answer, ensure_ascii=False) + "\n")
         sink.flush()
         return 0
+
+    @staticmethod
+    def _telemetry_export_handlers() -> dict[str, Handler]:
+        from dreamference.admin.telemetry_export_actions import TelemetryExportActions
+
+        return TelemetryExportActions.runner_handlers()
 
     @staticmethod
     def _cluster_index_handlers() -> dict[str, Handler]:

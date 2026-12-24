@@ -20,9 +20,9 @@ use std::process::Command;
 
 pub use env::{Env, SumsVerifier};
 
-/// Reads the desk switch from the primary user's configuration.
-pub fn desk_work_enabled(home: &Path) -> bool {
-    std::fs::read_to_string(home.join(".config/dreamference/config.toml"))
+/// Reads the desk switch from `<codex_home>/config.toml`.
+pub fn desk_work_enabled(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
         .ok()
         .and_then(|text| text.trim_start_matches('\u{feff}').parse::<toml::Table>().ok())
         .and_then(|config| config.get("features")?.get("desk_work")?.as_bool())
@@ -362,5 +362,31 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn desk_work_enabled_reads_codex_home_config_toml_not_dreamference_user_config() {
+        let root = tempfile::TempDir::new().unwrap();
+        let codex_home = root.path().join(".ragon");
+        let user_cfg = root.path().join(".config/dreamference/config.toml");
+        fs::create_dir_all(&codex_home).unwrap();
+        fs::create_dir_all(user_cfg.parent().unwrap()).unwrap();
+
+        assert!(!desk_work_enabled(&codex_home));
+        fs::write(&user_cfg, "[features]\ndesk_work = true\n").unwrap();
+        assert!(!desk_work_enabled(&codex_home));
+        assert!(!desk_work_enabled(root.path()));
+
+        for (contents, expected) in [
+            ("[features]\ndesk_work = true\n", true),
+            ("\u{feff}[features]\ndesk_work = true\n", true),
+            ("[features]\ndesk_work = false\n", false),
+            ("[features]\ndesk_work = \"true\"\n", false),
+            ("[features]\ndesk_work = 1\n", false),
+            ("[features\n", false),
+        ] {
+            fs::write(codex_home.join("config.toml"), contents).unwrap();
+            assert_eq!(desk_work_enabled(&codex_home), expected, "{contents:?}");
+        }
     }
 }

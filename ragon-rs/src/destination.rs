@@ -11,6 +11,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Network {
@@ -110,11 +111,18 @@ impl Network {
             }
             return Ok(None);
         };
-        let mut command = std::process::Command::new(program);
-        command.args(["status", "--json"]);
-        let status = locator::output_within(command, std::time::Duration::from_secs(2))
-            .and_then(|text| serde_json::from_str(&text).ok());
-        Self::network_for_status(path, status.as_ref())
+        Self::ask(path, |limit| {
+            let mut command = std::process::Command::new(&program);
+            command.args(["status", "--json"]);
+            locator::output_within(command, limit).and_then(|text| serde_json::from_str(&text).ok())
+        })
+    }
+
+    /// The VPN's network from its status, else the recorded one. A new home has none recorded: there
+    /// a busy machine's slow answer is asked for again, with more time, before the command ends.
+    fn ask(path: &Path, mut status: impl FnMut(Duration) -> Option<Value>) -> Result<Option<Self>> {
+        Self::network_for_status(path, status(Duration::from_secs(2)).as_ref())
+            .or_else(|_| Self::network_for_status(path, status(Duration::from_secs(15)).as_ref()))
     }
 
     fn network_for_status(path: &Path, status: Option<&Value>) -> Result<Option<Self>> {
@@ -215,7 +223,7 @@ fn netbird_on_path() -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn routed_by(ip: IpAddr, devices: &[if_addrs::Interface]) -> Result<bool> {
-    use std::{process::Command, time::Duration};
+    use std::process::Command;
     #[cfg(target_os = "linux")]
     let command = {
         let mut command = Command::new(if Path::new("/usr/sbin/ip").is_file() {
@@ -769,6 +777,42 @@ mod tests {
         );
         assert_eq!(Network::remember_at(&path, None).unwrap(), Some(state));
         assert_eq!(locator::remembered_at(&path).unwrap().node, "chosen");
+    }
+
+    #[test]
+    fn a_slow_first_status_is_asked_for_again_when_no_network_is_recorded() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(locator::NODE_FILE);
+        let local = Ipv4Addr::new(100, 96, 7, 1);
+        let slow = |asked: &mut Vec<Duration>, limit: Duration| {
+            asked.push(limit);
+            (limit > Duration::from_secs(5)).then(|| {
+                serde_json::json!({"netbirdIp": format!("{local}/16"), "fqdn": "peer.overlay.invalid"})
+            })
+        };
+        let mut asked = Vec::new();
+        let network = Network::ask(&path, |limit| slow(&mut asked, limit)).unwrap();
+        assert!(network.is_some_and(|network| network.covers_name("peer.overlay.invalid")));
+        assert_eq!(asked.len(), 2);
+        // Now it is recorded: a slow answer costs one short question.
+        asked.clear();
+        assert!(
+            Network::ask(&path, |limit| slow(&mut asked, limit))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(asked, [Duration::from_secs(2)]);
+        // No answer at all still ends the command.
+        let empty = temp.path().join("empty.json");
+        let mut times = 0;
+        assert!(
+            Network::ask(&empty, |_| {
+                times += 1;
+                None
+            })
+            .is_err()
+        );
+        assert_eq!(times, 2);
     }
 
     #[test]

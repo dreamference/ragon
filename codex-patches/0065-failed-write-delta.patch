@@ -1,0 +1,85 @@
+diff --git a/codex-rs/apply-patch/Cargo.toml b/codex-rs/apply-patch/Cargo.toml
+--- a/codex-rs/apply-patch/Cargo.toml
++++ b/codex-rs/apply-patch/Cargo.toml
+@@ -25,3 +25,3 @@ similar = { workspace = true }
+ thiserror = { workspace = true }
+-tokio = { workspace = true, features = ["macros", "rt"] }
++tokio = { workspace = true, features = ["macros", "rt", "time"] }
+ tree-sitter = { workspace = true }
+diff --git a/codex-rs/apply-patch/src/lib.rs b/codex-rs/apply-patch/src/lib.rs
+--- a/codex-rs/apply-patch/src/lib.rs
++++ b/codex-rs/apply-patch/src/lib.rs
+@@ -490,5 +490,5 @@ async fn apply_hunks_to_files(
+     // error (for example by truncating before ENOSPC), so the accumulated
+-    // delta is no longer exact when a write fails.
++    // delta stays exact only when the target still reads as it did before.
+     macro_rules! try_write {
+-        ($result:expr) => {
++        ($result:expr, $path:expr, $before:expr) => {
+             match $result {
+@@ -496,3 +496,5 @@ async fn apply_hunks_to_files(
+                 Err(error) => {
+-                    delta.exact = false;
++                    delta.exact &=
++                        failure_was_side_effect_free($path, $before, fs, follow_symlinks, sandbox)
++                            .await;
+                     return Err(anyhow::Error::from(error));
+@@ -524,3 +526,5 @@ async fn apply_hunks_to_files(
+                     )
+-                    .await
++                    .await,
++                    &path_uri,
++                    overwritten_content.as_deref()
+                 );
+@@ -577,3 +581,3 @@ async fn apply_hunks_to_files(
+                 {
+-                    delta.exact &= remove_failure_was_side_effect_free(
++                    delta.exact &= failure_was_side_effect_free(
+                         &path_uri,
+@@ -636,3 +640,5 @@ async fn apply_hunks_to_files(
+                         )
+-                        .await
++                        .await,
++                        &dest_uri,
++                        overwritten_move_content.as_deref()
+                     );
+@@ -672,3 +678,3 @@ async fn apply_hunks_to_files(
+                     {
+-                        delta.exact &= remove_failure_was_side_effect_free(
++                        delta.exact &= failure_was_side_effect_free(
+                             &path_uri,
+@@ -704,3 +710,5 @@ async fn apply_hunks_to_files(
+                             path_uri.inferred_native_path_string()
+-                        ))
++                        )),
++                        &path_uri,
++                        Some(&original_contents)
+                     );
+@@ -745,3 +753,4 @@ async fn ensure_not_directory(
+ 
+-async fn remove_failure_was_side_effect_free(
++/// `None` as the expected content means that there was no file.
++async fn failure_was_side_effect_free(
+     path: &PathUri,
+@@ -752,8 +761,11 @@ async fn remove_failure_was_side_effect_free(
+ ) -> bool {
++    // A read on a lost connection waits for its recovery (up to 25 s); an approval must not.
++    let limit = std::time::Duration::from_secs(2);
++    let read = fs.read_file_text(path, ReadFileOptions { follow_symlinks }, sandbox);
++    let Ok(content) = tokio::time::timeout(limit, read).await else {
++        return false;
++    };
+     match expected_content {
+-        Some(expected_content) => fs
+-            .read_file_text(path, ReadFileOptions { follow_symlinks }, sandbox)
+-            .await
+-            .is_ok_and(|content| content == expected_content),
+-        None => false,
++        Some(expected_content) => content.is_ok_and(|content| content == expected_content),
++        None => content.is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+     }
+@@ -1386,3 +1398,3 @@ mod tests {
+ 
+-        assert!(!failure.delta().is_exact());
++        assert!(failure.delta().is_exact());
+     }

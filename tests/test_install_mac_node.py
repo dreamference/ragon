@@ -889,8 +889,8 @@ def test_mac_node_installer_propagates_packed_sidecar_install_failure(
     assert state.read_text() == "off\n"
     assert not calls.exists()
     args = (tmp_path / "sidecars.args").read_text().split()
-    assert args[:4] == ["-I", "-m", "dreamference.chat.mac_sidecars", "install"]
-    assert args[4:] == ["--bundle", str(tmp_path / "mac/lib/engine/sidecars")]
+    assert args[:5] == ["-I", "-B", "-m", "dreamference.chat.mac_sidecars", "install"]
+    assert args[5:] == ["--bundle", str(tmp_path / "mac/lib/engine/sidecars")]
 
 
 def test_a_mac_node_payload_without_sidecars_fails_loudly(tmp_path, release_server):
@@ -947,7 +947,7 @@ def test_the_release_packed_engine_with_sidecars_installs_them(tmp_path, release
     )
     assert result.returncode == 0, result.stdout + result.stderr
     args = ((tmp_path / "home") / "sidecars.args").read_text().split()
-    assert args[:4] == ["-I", "-m", "dreamference.chat.mac_sidecars", "install"]
+    assert args[:5] == ["-I", "-B", "-m", "dreamference.chat.mac_sidecars", "install"]
 
 
 @pytest.fixture

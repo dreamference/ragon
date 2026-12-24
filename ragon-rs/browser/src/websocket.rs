@@ -147,9 +147,28 @@ impl WebSocket {
     /// `deadline`. A browser waiting for a person's consent keeps the handshake pending, so the
     /// caller's deadline is the consent deadline.
     pub fn connect(port: u16, path: &str, deadline: Instant) -> io::Result<Self> {
+        let stream = Self::dial(port, remaining(deadline)?)?;
+        Self::upgrade(stream, port, path, deadline)
+    }
+
+    /// Opens the loopback TCP connection to `127.0.0.1:<port>` within `timeout`.
+    pub(crate) fn dial(port: u16, timeout: Duration) -> io::Result<TcpStream> {
+        if timeout.is_zero() {
+            return Err(timed_out());
+        }
         let address = SocketAddr::from(([127, 0, 0, 1], port));
-        let stream = TcpStream::connect_timeout(&address, remaining(deadline)?)?;
+        let stream = TcpStream::connect_timeout(&address, timeout)?;
         stream.set_nodelay(true)?;
+        Ok(stream)
+    }
+
+    /// Performs the WebSocket opening handshake on an already connected loopback stream.
+    pub(crate) fn upgrade(
+        stream: TcpStream,
+        port: u16,
+        path: &str,
+        deadline: Instant,
+    ) -> io::Result<Self> {
         let mut socket = Self {
             stream,
             buffer: Vec::new(),

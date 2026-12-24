@@ -5,18 +5,41 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from dreamference.night_shift import NightShiftHost, NightShiftRecurring
+from dreamference.night_shift.night_shift_automations import NightShiftAutomations
 from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_task_run import NightShiftTaskRun
 
 if sys.platform != "win32":
     import fcntl
+
+_ZONES = [
+    pytest.param("PST8", "+00:00", id="west-of-utc"),
+    pytest.param("JST-9", "+14:00", id="east-of-utc"),
+]
+
+
+@pytest.fixture
+def forced_zone(monkeypatch):
+    """Sets the process's local zone for one test (POSIX zone strings, so no tzdata is needed)."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset is POSIX-only")
+
+    def force(zone: str) -> None:
+        monkeypatch.setenv("TZ", zone)
+        time.tzset()
+
+    yield force
+    monkeypatch.undo()
+    time.tzset()
+
 
 _POSIX_LOCK = pytest.mark.skipif(sys.platform == "win32", reason="fcntl.flock is POSIX-only")
 
@@ -70,19 +93,62 @@ def test_runner_holder_on_a_denied_read_names_a_run_off_windows(
     assert NightShiftQueue.runner_holder(tmp_path) == "a run"
 
 
-def test_a_new_template_is_stamped_after_every_existing_one(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("zone", "offset"), _ZONES)
+def test_a_new_template_is_stamped_after_every_existing_one(
+    tmp_path: Path, forced_zone, zone: str, offset: str
+) -> None:
+    forced_zone(zone)
     night = tmp_path / "night"
     repo = tmp_path / "repo"
     repo.mkdir()
     first = NightShiftRecurring.add(night, repo, "one", "daily")
     path = next(NightShiftRecurring.folder(night).iterdir())
     record = json.loads(path.read_text(encoding="utf-8"))
-    record["created"] = "2999-01-01T00:00:00.000000+00:00"
+    record["created"] = f"2999-01-01T00:00:00.000000{offset}"
     path.write_text(json.dumps(record), encoding="utf-8")
     second = NightShiftRecurring.add(night, repo, "two", "daily")
     assert first["created"] < "2999"
     assert datetime.fromisoformat(second["created"]) > datetime.fromisoformat(record["created"])
     assert [t["task"] for t in NightShiftRecurring.templates(night)] == ["one", "two"]
+
+
+def _write_templates(night: Path, stamps: list[object]) -> None:
+    folder = NightShiftRecurring.folder(night)
+    folder.mkdir(parents=True)
+    for number, created in enumerate(stamps):
+        record = {"id": f"r{number:012}", "task": str(number), "created": created}
+        (folder / f"{record['id']}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_templates_sort_by_the_moment_and_keep_every_entry(tmp_path: Path, forced_zone) -> None:
+    forced_zone("PST8")
+    stamps: list[object] = [
+        "2030-01-01T21:00:00+00:00",  # 0: latest
+        "2030-01-01T12:00:00",  # 1: no offset, local time, so 20:00 UTC
+        "not a date",  # 2: unreadable, first
+        "2030-01-01T23:00:00+09:00",  # 3: 14:00 UTC
+        "2030-01-01T06:00:00-08:00",  # 4: the same moment as 3
+        None,  # 5: missing, first
+        12345,  # 6: not text, first
+        "2030-01-01T19:00:00+00:00",  # 7
+    ]
+    _write_templates(tmp_path, stamps)
+    order = [t["task"] for t in NightShiftRecurring.templates(tmp_path)]
+    assert order == ["2", "5", "6", "3", "4", "7", "1", "0"]
+
+
+def test_automation_templates_sort_by_the_moment_across_both_stores(tmp_path: Path) -> None:
+    night = tmp_path / "night"
+    _write_templates(night, ["2030-01-01T23:00:00+09:00", "2030-01-01T13:00:00-08:00"])
+    NightShiftAutomations.add_template(
+        tmp_path,
+        tmp_path,
+        "registry",
+        "daily",
+        created_iso="2030-01-01T18:00:00+00:00",
+    )
+    order = [t["task"] for t in NightShiftAutomations.list_templates(tmp_path)]
+    assert order == ["0", "registry", "1"]
 
 
 def test_a_template_with_a_bad_stamp_does_not_break_stamping(tmp_path: Path) -> None:

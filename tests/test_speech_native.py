@@ -241,6 +241,7 @@ def test_linux_launch_arguments_are_unchanged():
         "--restart", "unless-stopped", "--network", "dreamference-sidecars",
         "-p", "127.0.0.1:8100:8000",
         "-v", "dreamference-stt-cache:/home/ubuntu/.cache/huggingface",
+        "-e", "VLLM_NO_USAGE_STATS=1", "-e", "DO_NOT_TRACK=1",
         "ghcr.io/speaches-ai/speaches:latest-cpu",
     ]  # fmt: skip
 

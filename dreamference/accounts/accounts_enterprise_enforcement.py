@@ -21,10 +21,15 @@ from dreamference.accounts.accounts_enterprise_store import (
 from dreamference.accounts.accounts_store import ROLE_ADMIN, AccountsStore
 
 USE_COMPANY: Final[str] = "Use company sign-in."
+SUSPENDED: Final[str] = (
+    "Your company sign-in suspended this account: sign in with the company account, or ask your"
+    " admin."
+)
 USE_COMPANY_TO_APPROVE: Final[str] = "Use company sign-in to approve."
 CREATION_REFUSED_CODE: Final[str] = "company_sign_in_required"
 APPROVAL_REFUSED_CODE: Final[str] = "access_denied"
 AUDIT_EVENT: Final[str] = "oidc-required"
+SUSPENDED_EVENT: Final[str] = "oidc-suspended"
 # The `enterprise_state` row with the time of the last step back (seconds since the epoch).
 STEPPED_BACK_AT: Final[str] = "stepped_back_at"
 
@@ -92,11 +97,24 @@ class AccountsEnterpriseEnforcement:
         return True
 
     @classmethod
-    def password_refused(cls, store: AccountsStore, user: dict[str, Any], client: str) -> bool:
-        """Whether a verified password sign-in of this person is refused (and audited)."""
-        if cls.exempt(user) or not cls.required(store):
-            return False
-        return cls.refuse(store, "password", str(user.get("username") or "-"), client)
+    def password_refused(
+        cls, store: AccountsStore, user: dict[str, Any], client: str
+    ) -> str | None:
+        """Why a verified password sign-in of this person is refused (and audited), or None.
+
+        A person the provider suspended is refused in every mode (spec §4.2, tracker #2236);
+        Required refuses everyone who is not a local admin.
+        """
+        if cls.exempt(user):
+            return None
+        username = str(user.get("username") or "-")
+        if store.provider_suspended(str(user["user_id"])):
+            store.audit(SUSPENDED_EVENT, username, client or "-", "refused-password")
+            return SUSPENDED
+        if not cls.required(store):
+            return None
+        cls.refuse(store, "password", username, client)
+        return USE_COMPANY
 
     @classmethod
     def creation_refused(cls, store: AccountsStore, username: str, client: str) -> bool:

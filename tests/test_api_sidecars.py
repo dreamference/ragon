@@ -1,0 +1,252 @@
+"""The node starts its embedding and text-to-speech services (RAGON_CLAUDE_API CL-60, row CA17).
+
+Only the `docker` executable is a stand-in: `server start`'s own step, the settings, the gate's
+`node.json` and the memory check's allowance are the shipped code.
+"""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dreamference.chat.sidecar_network import SIDECAR_NETWORK
+from dreamference.chat.speech_sidecar import STT_IMAGE
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
+from dreamference.node.node_settings import NodeSettings
+from dreamference.runner import docs_index_setup
+from dreamference.vllm_server import VLLMServerManager, model_gate
+from tests.fake_docker import FakeDocker
+
+EMBEDDINGS, TTS = "dreamference-embeddings", "dreamference-tts"
+ON = "[features]\nclaude_api = true\n"
+OWN = "[api_services]\nembeddings_port = 9001\nspeech_port = 9002\n"
+CAP_GB = 2048 * 2**20 / 1e9
+
+
+class Machine:
+    """A Linux node with a settings file, the document index's model and a stand-in docker."""
+
+    model = "m"
+    vllm_host = "http://127.0.0.1:1"
+
+    def __init__(self, tmp_path, docker):
+        self.settings = tmp_path / ".config" / "dreamference" / "config.toml"
+        self.settings.parent.mkdir(parents=True)
+        self.settings.write_text(ON)
+        self.model_folder = tmp_path / "docs-model"
+        self.model_folder.mkdir()
+        for name in ("model.onnx", "tokenizer.json"):
+            (self.model_folder / name).write_text("x")
+        self.docker = docker
+
+    def start(self):
+        Cli._ensure_node_sidecars(self, "m")
+
+    def runs(self):
+        """The `docker run` of each container created so far."""
+        argvs = [argv for argv in self.docker.argv() if argv[0] == "run"]
+        return {argv[argv.index("--name") + 1]: argv for argv in argvs}
+
+    def running(self):
+        return set(self.docker.containers())
+
+
+@pytest.fixture
+def node(tmp_path, monkeypatch):
+    from dreamference.chat.google_service import GoogleService
+    from dreamference.chat.image_search_sidecar import ImageSearchSidecar
+    from dreamference.chat.speech_sidecar import SpeechSidecar
+    from dreamference.node.node_identity import NodeIdentity
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node-1"))
+    for other in (GoogleService, ImageSearchSidecar, SpeechSidecar):
+        monkeypatch.setattr(other, "ensure_on_node", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(ImageSearchSidecar, "renew_siglip", classmethod(lambda cls: None))
+    machine = Machine(tmp_path, FakeDocker.install(tmp_path / "docker", monkeypatch))
+    monkeypatch.setattr(docs_index_setup, "DOCS_MODEL_DIR", str(machine.model_folder))
+    return machine
+
+
+def value(argv, option):
+    return argv[argv.index(option) + 1]
+
+
+def test_a_node_start_serves_both_ports_that_the_gate_is_told(node, capsys):
+    node.start()
+    told = model_gate.ModelGate.node_info()["api_services"]
+    runs = node.runs()
+    assert {name: value(argv, "-p") for name, argv in runs.items()} == {
+        EMBEDDINGS: f"127.0.0.1:{told['embeddings']['port']}:8000",
+        TTS: f"127.0.0.1:{told['speech']['port']}:8000",
+    }
+    assert told["embeddings"] == {"port": 8201, "model": "Snowflake/snowflake-arctic-embed-m-v2.0"}
+    assert told["speech"] == {"port": 8202, "model": "speaches-ai/Kokoro-82M-v1.0-ONNX"}
+    assert node.running() == {EMBEDDINGS, TTS}
+    assert capsys.readouterr().out == ""
+
+
+def test_each_service_has_a_hard_cap_that_the_model_load_sets_aside(node, monkeypatch):
+    from dreamference.forge.forge_service import ForgeService
+
+    monkeypatch.setattr(ForgeService, "memory_allowance_gb", classmethod(lambda cls: 0.0))
+    assert VLLMServerManager.side_service_allowance() == []  # nothing runs yet
+    node.start()
+    for argv in node.runs().values():
+        assert value(argv, "--memory") == value(argv, "--memory-swap") == "2048m"
+        assert (value(argv, "--cpus"), value(argv, "--network")) == ("4", SIDECAR_NETWORK)
+        assert "--gpus" not in argv
+    assert VLLMServerManager.side_service_allowance() == [
+        (f"the embedding service, {EMBEDDINGS}", CAP_GB),
+        (f"the text-to-speech service, {TTS}", CAP_GB),
+    ]
+
+
+def test_the_embedding_service_runs_this_versions_file_on_the_docs_model(node):
+    from dreamference.chat import embedding
+
+    node.start()
+    argv = node.runs()[EMBEDDINGS]
+    mounts = [argv[at + 1] for at, word in enumerate(argv) if word == "-v"]
+    assert mounts == [
+        f"{node.model_folder}:/model:ro",
+        f"{Path(embedding.__file__).resolve().parent}:/service/embedding:ro",
+    ]
+    python = "/home/ubuntu/speaches/.venv/bin/python"
+    assert argv[-7:] == ["-w", "/service", STT_IMAGE, python, "-m", "embedding", "/model"]
+
+
+def test_text_to_speech_fetches_its_model_in_the_background(node):
+    node.start()
+    (fetch,) = [argv for argv in node.docker.argv() if argv[0] == "exec"]
+    assert fetch[:3] == ["exec", "-d", TTS]
+    assert fetch[-1].endswith("/v1/models/speaches-ai/Kokoro-82M-v1.0-ONNX")
+    assert "dreamference-tts-cache:/home/ubuntu/.cache/huggingface" in node.runs()[TTS]
+
+
+def test_a_second_start_creates_them_anew(node):
+    node.start()
+    node.start()
+    made = [argv for argv in node.docker.argv() if argv[0] == "run"]
+    assert len(made) == 4 and node.running() == {EMBEDDINGS, TTS}
+
+
+# -- on an air-gapped node ---------------------------------------------------------------------------
+
+
+def test_an_air_gapped_node_starts_the_embedding_service_and_refuses_text_to_speech(
+    node, monkeypatch, capsys
+):
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    node.start()
+    assert node.running() == {EMBEDDINGS}
+    assert value(node.runs()[EMBEDDINGS], "--pull") == "never"
+    assert [argv for argv in node.docker.argv() if argv[0] == "exec"] == []  # no model is fetched
+    (warning,) = [line for line in capsys.readouterr().out.splitlines() if "⚠️" in line]
+    assert "text-to-speech service was not started" in warning and "air-gapped" in warning
+
+
+def test_an_air_gapped_node_keeps_the_text_to_speech_service_that_runs(node, monkeypatch, capsys):
+    node.start()
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    node.start()
+    made = [value(argv, "--name") for argv in node.docker.argv() if argv[0] == "run"]
+    assert made == [EMBEDDINGS, TTS, EMBEDDINGS] and node.running() == {EMBEDDINGS, TTS}
+    assert "⚠️" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("settings", ["", ON + OWN])
+def test_an_air_gapped_node_still_removes_what_is_switched_off(node, monkeypatch, settings):
+    node.start()
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    node.settings.write_text(settings)
+    node.start()
+    assert node.running() == set()
+
+
+# -- when Ragon's own service does not run -----------------------------------------------------------
+
+
+def test_with_the_switch_off_nothing_starts_and_nothing_is_set_aside(node, monkeypatch):
+    from dreamference.forge.forge_service import ForgeService
+
+    monkeypatch.setattr(ForgeService, "memory_allowance_gb", classmethod(lambda cls: 0.0))
+    node.settings.write_text("")
+    node.start()
+    assert node.runs() == {}
+    asked = len(node.docker.argv())
+    assert VLLMServerManager.side_service_allowance() == []
+    assert len(node.docker.argv()) == asked  # docker is not even asked
+    assert "api_services" not in model_gate.ModelGate.node_info()
+
+
+@pytest.mark.parametrize("settings", ["", ON + OWN])
+def test_a_switch_turned_off_or_an_own_port_removes_what_an_earlier_start_left(node, settings):
+    node.start()
+    node.settings.write_text(settings)
+    node.start()
+    assert node.running() == set() and len(node.runs()) == 2
+
+
+def test_an_owners_port_is_the_owners_service(node):
+    node.settings.write_text(ON + "[api_services]\nspeech_port = 9002\n")
+    node.start()
+    assert node.running() == {EMBEDDINGS}
+    assert NodeSettings.api_services()["speech"] == {"port": 9002}
+
+
+def test_a_machine_that_is_no_node_starts_none(node, monkeypatch):
+    from dreamference.node.node_identity import NodeIdentity
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: None))
+    for settings in (ON, ""):
+        node.settings.write_text(settings)
+        node.start()
+    assert node.docker.argv() == []  # docker is not even asked
+
+
+@pytest.mark.parametrize(("platform", "named"), [("darwin", "macOS"), ("win32", "Windows")])
+def test_another_platform_is_named_instead_of_a_port(node, monkeypatch, platform, named):
+    monkeypatch.setattr("sys.platform", platform)
+    node.start()
+    assert node.docker.argv() == []
+    told = NodeSettings.api_services()
+    assert told["embeddings"] == told["speech"] == {"platform": named}
+
+
+# -- a start that fails ------------------------------------------------------------------------------
+
+
+def test_without_its_model_the_embedding_service_says_what_fetches_it(node, capsys):
+    (node.model_folder / "model.onnx").unlink()
+    node.start()
+    assert node.running() == {TTS}
+    said = capsys.readouterr().out
+    assert "embedding service was not started" in said and "ragon-admin docs setup" in said
+
+
+def test_a_port_that_is_taken_is_said_and_leaves_no_container(node, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_DOCKER_RUN_FAILS", "port is already allocated")
+    node.start()
+    assert capsys.readouterr().out.count("port is already allocated") == 2
+    assert node.running() == set()
+
+
+def test_a_machine_without_docker_still_starts_the_model(node, monkeypatch, capsys):
+    def absent(*_, **__):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(subprocess, "run", absent)
+    node.start()
+    assert capsys.readouterr().out.count("The model starts anyway") == 2
+    assert VLLMServerManager.side_service_allowance() == []
+
+
+def test_the_gate_reads_what_the_node_writes(node, tmp_path, monkeypatch):
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate")
+    (tmp_path / "gate").mkdir()
+    model_gate.ModelGate.write_node_info()
+    kept = json.loads((tmp_path / "gate" / "node.json").read_text())
+    assert (kept["api_services"]["embeddings"]["port"], kept["claude_api"]) == (8201, True)

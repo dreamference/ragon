@@ -1,10 +1,12 @@
 """The macOS image-search embedder (SC7): the Infinity-shaped interface, on stand-ins, no network."""
 
 import base64
+import http.client
 import io
 import json
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -265,14 +267,21 @@ def test_body_limit_and_transfer_encoding_refused(server_url, monkeypatch):
     from dreamference.chat import siglip_onnx_server
 
     monkeypatch.setattr(siglip_onnx_server, "MAX_BODY_BYTES", 8)
-    for headers, body, expected in [
-        ({}, b'{"input":"x"}', 413),
-        ({"Transfer-Encoding": "chunked"}, b"{}", 400),
+    address = urllib.parse.urlsplit(server_url)
+    for header, value, expected in [
+        ("Content-Length", "13", 413),
+        ("Transfer-Encoding", "chunked", 400),
     ]:
-        request = urllib.request.Request(f"{server_url}/embeddings", data=body, headers=headers)
-        with pytest.raises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(request, timeout=3)
-        assert caught.value.code == expected
+        # The headers decide the refusal, and the server closes without reading a body: a body
+        # still being sent then breaks the pipe before the client reads the answer.
+        connection = http.client.HTTPConnection(address.hostname, address.port, timeout=3)
+        try:
+            connection.putrequest("POST", "/embeddings")
+            connection.putheader(header, value)
+            connection.endheaders()
+            assert connection.getresponse().status == expected
+        finally:
+            connection.close()
 
 
 def test_idle_connection_expires(monkeypatch):
