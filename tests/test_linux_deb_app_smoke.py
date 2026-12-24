@@ -585,8 +585,11 @@ def test_smoke_negative_controls_wait_out_a_slow_start(
     smoke = _load_smoke_module()
     rig = _build_synthetic_deb_rig(tmp_path, startup_delay_s=CHECK_WINDOW_S + 1.0, **kwargs)
     _start_check_window_when_app_listens(smoke, monkeypatch)
+    began = time.monotonic()
     with pytest.raises(smoke.SmokeFailureError, match=pattern):
         _run_negative_control(smoke, rig)
+    # A control whose fault shows only as a timeout ends with its window, not the start allowance.
+    assert time.monotonic() - began < STARTUP_ALLOWANCE_S / 2
 
 
 @pytest.mark.parametrize(
