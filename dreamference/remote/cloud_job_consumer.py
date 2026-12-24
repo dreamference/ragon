@@ -493,7 +493,7 @@ def _task_has_ended(state_dir: Path, task_id: str, secret: str, waited: float) -
 
     The machine that keeps the task says so, by its own clock. For a node that is its primary, whose
     hour for the task begins with this question unless it has begun before. `waited` is how long the
-    worker has been asking.
+    worker has been asking. A store that cannot be read now says nothing: the worker asks again.
     """
     gate = CloudTasks(str(state_dir))
     primary = _placement(state_dir)[0] == PRIMARY
@@ -501,7 +501,7 @@ def _task_has_ended(state_dir: Path, task_id: str, secret: str, waited: float) -
         if primary or gate.job_task(task_id) is not None:
             return gate.hour_is_over(task_id)
     except (OSError, ValueError):
-        return False if primary else None
+        return None
     tell = _UNIT_REPORT_SENDER or default_report_sender
     status = tell(state_dir, _start_word(task_id, secret, STARTED, time.time()))
     if status == HTTP_BAD and waited < EARLIER_HAND_OVER_S:

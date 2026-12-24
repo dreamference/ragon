@@ -435,12 +435,11 @@ def test_the_time_a_waiting_tasks_clock_stood_does_not_lengthen_its_hour(primary
     primary.file("a").unlink()  # its worker has it
     # The gate is back 100 seconds after the start, and the primary was down for 300 more later on.
     task.update(paused_s=1200.0 + 1100.0 + 300.0, paused_at=None)
+    tasks.save(state)
     clock[0] = 6000.0 + 400.0 + mgc.JOB_LIMIT_S - 1
-    tasks.expire(state)
-    assert task["status"] == mgc.RUNNING
+    assert shown(tasks, "a") == mgc.RUNNING
     clock[0] += 1
-    tasks.expire(state)
-    assert task["status"] == mgc.FAILED and "in time" in task["error"]
+    assert shown(tasks, "a") == mgc.FAILED and "in time" in tasks.load()["tasks"]["a"]["error"]
 
 
 def test_the_note_of_a_start_outlives_the_hour_of_a_task_whose_clock_stood(primary: Primary):
@@ -671,6 +670,7 @@ def test_a_task_without_a_known_start_is_not_said_to_have_run(
     placed(gate, "a", mgc.LOCAL_NODE, mgc.time.time() - mgc.JOB_LIMIT_S)
     state = gate.load()
     state["tasks"]["a"]["status"] = status
+    gate.save(state)
     gate.expire(state)
     assert state["tasks"]["a"]["status"] == mgc.FAILED
     assert state["tasks"]["a"]["error"] == error
