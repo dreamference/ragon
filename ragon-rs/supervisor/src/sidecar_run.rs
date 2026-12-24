@@ -1433,7 +1433,7 @@ pub fn prepare_step(
     let plans = plans.map_err(|e| one_line(&format!("sidecar descriptors: {e}")))?;
     let account = match account(name) {
         Ok(Some(account)) => service_account_name(&account),
-        Ok(None) => return Err(format!("service {name} is not installed: run `ragon server install` first")),
+        Ok(None) => return Err(format!("service {name} is not installed: run `ragon server install{}` first", crate::cli::name_flag(name))),
         Err(e) => return Err(one_line(&format!("service {name}: its account cannot be read: {e}"))),
     };
     let mut lines = Vec::new();
@@ -2223,6 +2223,8 @@ mod tests {
         asked.borrow_mut().clear();
         let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(None), dirs, no_apply).unwrap_err();
         assert_eq!(err, "service ragon-node is not installed: run `ragon server install` first");
+        let named = prepare_step("my-node", state, Ok(plans.clone()), |_| Ok(None), dirs, no_apply).unwrap_err();
+        assert_eq!(named, "service my-node is not installed: run `ragon server install --name my-node` first");
         assert!(asked.borrow().is_empty());
         let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Err("OpenService ragon-node:\r\n Access is denied.".into()), dirs, no_apply).unwrap_err();
         assert_eq!(err, "service ragon-node: its account cannot be read: OpenService ragon-node: Access is denied.");

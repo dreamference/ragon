@@ -443,7 +443,7 @@ fn spawn_jobs<'scope>(
             if opts.service {
                 crate::job_service::hold(&opts.name, &jobs_dir, stop, &log);
             } else {
-                crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(), stop, &log);
+                crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(&opts.name), stop, &log);
             }
         }))
     }
@@ -907,7 +907,102 @@ pub fn status_report(
 }
 
 fn read_status_file(opts: &Options) -> Option<String> {
-    std::fs::read_to_string(opts.state_dir.join(STATUS_FILE)).ok()
+    read_in_state(&opts.state_dir.join(STATUS_FILE))
+}
+
+/// A file of the state folder, as text.
+fn read_in_state(path: &Path) -> Option<String> {
+    // Root reads it too (`start`, `stop`), and the folder is the service account's: no link there
+    // is followed, and no pipe waited for.
+    #[cfg(unix)]
+    {
+        std::io::read_to_string(crate::state_folder::open_unfollowed(path).ok()?.0).ok()
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::read_to_string(path).ok()
+    }
+}
+
+/// Asks the supervisor that was started by hand to stop.
+fn ask_stop(state_dir: &Path) -> std::io::Result<()> {
+    let file = state_dir.join(STOP_FILE);
+    // A new file in one rename: a link at the name is replaced, never written through.
+    #[cfg(unix)]
+    {
+        crate::private_file::write_public(&file, b"stop\n")
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(file, b"stop\n")
+    }
+}
+
+/// The account that owns the state folder, when `me` is root and it is another's.
+#[cfg(unix)]
+fn others_folder(state_dir: &Path, me: u32) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    if me != 0 {
+        return None;
+    }
+    std::fs::metadata(state_dir).ok().map(|folder| folder.uid()).filter(|&owner| owner != 0)
+}
+
+/// What an ordinary account is told where only root can do `verb`; `label` names the installed daemon.
+#[cfg_attr(not(any(target_os = "macos", all(test, unix))), allow(dead_code))]
+fn only_root(opts: &Options, verb: &str, label: &str) -> String {
+    let command = server_command(opts, verb);
+    match verb {
+        "install" | "uninstall" => format!("needs root: sudo {command}"),
+        _ => format!("the {label} daemon is installed and only root can {verb} it: sudo {command}"),
+    }
+}
+
+/// ` --name X` for a service that is not the default one, so that a command we name acts on it.
+pub(crate) fn name_flag(name: &str) -> String {
+    if name == DEFAULT_SERVICE_NAME { String::new() } else { format!(" --name {name}") }
+}
+
+/// A word as a shell takes it back.
+fn shell_word(word: &str) -> String {
+    if !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b)) {
+        return word.to_string();
+    }
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// `ragon server <verb>` as it is to be typed to act on what `opts` asked for.
+fn server_command(opts: &Options, verb: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let mut add = |flag: &str, value: String| words.extend([flag.to_string(), shell_word(&value)]);
+    if opts.state_dir != default_state_dir() {
+        add("--state-dir", opts.state_dir.display().to_string());
+    }
+    if verb == "install" {
+        if opts.host != DEFAULT_HOST {
+            add("--host", opts.host.clone());
+        }
+        if opts.port != DEFAULT_PORT {
+            add("--port", opts.port.to_string());
+        }
+        if let Some(seconds) = opts.start_timeout_s {
+            add("--start-timeout", seconds.to_string());
+        }
+        for (flag, value) in [("--account", &opts.account), ("--launchd", &opts.launchd), ("--advertise", &opts.advertise)] {
+            if let Some(value) = value {
+                add(flag, value.clone());
+            }
+        }
+        for (flag, folder) in [("--jobs-dir", &opts.jobs_dir), ("--sidecars-dir", &opts.sidecars_dir)] {
+            if let Some(folder) = folder {
+                add(flag, folder.display().to_string());
+            }
+        }
+        words.push("--".into());
+        words.extend(opts.engine.iter().map(|word| shell_word(word)));
+    }
+    let flags: String = words.iter().map(|word| format!(" {word}")).collect();
+    format!("ragon server {verb}{}{flags}", name_flag(&opts.name))
 }
 
 fn service_state(opts: &Options) -> String {
@@ -950,7 +1045,7 @@ fn status(opts: &Options) -> i32 {
         status_report(&opts.name, &service_state(opts), file.as_deref(), unix_now(), live.status_code(), &probe.url());
     print!("{text}");
     // One line per sidecar, as the running supervisor last wrote them (src/fleet.rs).
-    if let Ok(lines) = std::fs::read_to_string(opts.state_dir.join(crate::sidecar_run::STATUS_LINES)) {
+    if let Some(lines) = read_in_state(&opts.state_dir.join(crate::sidecar_run::STATUS_LINES)) {
         for line in lines.lines().filter(|l| !l.is_empty()) {
             println!("sidecar: {line}");
         }
@@ -1009,7 +1104,7 @@ fn wait_for(secs: u64, mut done: impl FnMut() -> bool) -> bool {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn start_service(name: &str, doors: impl FnOnce(&str) -> Result<(), String>, start: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
     if let Err(e) = doors(name) {
-        eprintln!("server start: the paired node's {e} (run `ragon server start` once as an administrator)");
+        eprintln!("server start: the paired node's {e} (run `ragon server start{}` once as an administrator)", name_flag(name));
     }
     start(name)
 }
@@ -1041,6 +1136,21 @@ fn start(opts: &Options) -> i32 {
         if opts.engine.is_empty() {
             eprintln!("server start: the {} service is not installed; give the engine after `--`", opts.name);
             return 2;
+        }
+        #[cfg(unix)]
+        {
+            unsafe extern "C" {
+                fn geteuid() -> u32;
+            }
+            // SAFETY: a plain system call.
+            if let Some(owner) = others_folder(&opts.state_dir, unsafe { geteuid() }) {
+                eprintln!(
+                    "server start: {} belongs to uid {owner}, and root starts no server by hand in another account's folder: sudo {}",
+                    opts.state_dir.display(),
+                    server_command(opts, "install")
+                );
+                return 1;
+            }
         }
         if let Err(e) = spawn_detached(opts) {
             eprintln!("server start: {e}");
@@ -1123,7 +1233,7 @@ fn stop(opts: &Options) -> i32 {
             status(opts);
             return 0;
         }
-        if let Err(e) = std::fs::write(opts.state_dir.join(STOP_FILE), b"stop\n") {
+        if let Err(e) = ask_stop(&opts.state_dir) {
             eprintln!("server stop: {e}");
             return 1;
         }
@@ -1448,10 +1558,7 @@ mod mac {
         if me == 0 || kind == Kind::Agent(me) {
             return Ok(());
         }
-        Err(format!(
-            "the {} daemon is installed and only root can {what} it: sudo ragon server {what}",
-            launchd::label_for(&opts.name)
-        ))
+        Err(super::only_root(opts, what, &launchd::label_for(&opts.name)))
     }
 
     /// `server start` with the daemon installed: load it (RunAtLoad starts it), or start a loaded one.
@@ -1511,7 +1618,7 @@ mod mac {
 
     fn install_steps(opts: &Options) -> Result<(), String> {
         if !is_root() {
-            return Err("needs root: sudo ragon server install -- <engine> [args...]".into());
+            return Err(super::only_root(opts, "install", ""));
         }
         // MN4 (a): the role account, never a person's (the installer creates it, a hidden system
         // user). MN4 (b): the login account whose session runs the agent (automatic login).
@@ -1524,7 +1631,6 @@ mod mac {
         };
         let kind = launchd::kind_to_install(opts.launchd.as_deref(), Some(uid))?;
         let state = &opts.state_dir;
-        let fail = |what: &str, e: std::io::Error| format!("{what} {}: {e}", state.display());
         // First: a refusal leaves the installed node and the power settings as they are.
         let before = match installed(opts) {
             Some(Kind::Agent(uid)) => Some(uid),
@@ -1539,12 +1645,7 @@ mod mac {
         }
         // The mains settings from before the first install, kept (root's file) for the uninstall;
         // a reinstall keeps the original values.
-        let saved = state.join(power::SAVED_FILE);
-        if !saved.exists() {
-            let current = output("pmset", &["-g".into(), "custom".into()]).ok_or("pmset -g custom failed")?;
-            std::fs::write(&saved, power::saved_text(&power::parse_custom_ac(&current)))
-                .map_err(|e| fail("cannot save the power settings in", e))?;
-        }
+        power::keep_saved(state, 0, || output("pmset", &["-g".into(), "custom".into()]).ok_or("pmset -g custom failed".into()))?;
         run("pmset", &power::set_args())?;
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
         let mut words = vec![exe.display().to_string()];
@@ -1599,7 +1700,7 @@ mod mac {
 
     fn uninstall_steps(opts: &Options) -> Result<(), String> {
         if !is_root() {
-            return Err("needs root: sudo ragon server uninstall".into());
+            return Err(super::only_root(opts, "uninstall", ""));
         }
         // Whichever kind is installed (MN4 a or b); the saved power settings are restored either way.
         if let Some(kind) = installed(opts) {
@@ -1610,13 +1711,20 @@ mod mac {
             std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
         }
         let saved = opts.state_dir.join(power::SAVED_FILE);
-        if let Ok(text) = std::fs::read_to_string(&saved) {
-            if let Some(args) = power::restore_args(&power::parse_saved(&text)) {
-                run("pmset", &args)?;
-                println!("power on mains restored: pmset {}", args.join(" "));
+        match power::read_saved(&opts.state_dir, 0).map_err(|e| format!("cannot read {}: {e}", saved.display()))? {
+            Some(values) => {
+                if let Some(args) = power::restore_args(&values) {
+                    run("pmset", &args)?;
+                    println!("power on mains restored: pmset {}", args.join(" "));
+                }
             }
-            let _ = std::fs::remove_file(&saved);
+            None if saved.symlink_metadata().is_ok() => {
+                println!("power settings not restored: {} is not the file the install wrote", saved.display());
+            }
+            None => {}
         }
+        // The name goes, whatever is at it: a link itself, not what it leads to.
+        let _ = std::fs::remove_file(&saved);
         // The pairing stays in the state folder; its service says it again when it is installed again.
         common_folder::forget(Path::new(launchd::NODE_HOME))
             .map_err(|e| format!("cannot delete {} in {}: {e}", launchd::FACT_FILE, launchd::COMMON_DIR))?;
@@ -2033,5 +2141,81 @@ mod tests {
             assert!(line.starts_with("server run: writer ") && line.ends_with(" end") && line.matches("server run").count() == 1, "{line}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of the test's own with a file outside of it that no one is to change.
+    #[cfg(unix)]
+    fn state_and_outside(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("ragon-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let state = base.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let outside = base.join("outside");
+        std::fs::write(&outside, "theirs\nstate: healthy\n").unwrap();
+        (base, state, outside)
+    }
+
+    /// #1827: root reads the status in `stop` and `start`, and writes the stop file, in a folder
+    /// that the service's account owns.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_state_folder_is_neither_read_nor_written_through() {
+        use std::os::unix::fs::symlink;
+        let (base, state, outside) = state_and_outside("links");
+        symlink(&outside, state.join(STATUS_FILE)).unwrap();
+        assert_eq!(read_in_state(&state.join(STATUS_FILE)), None);
+        symlink(&outside, state.join(STOP_FILE)).unwrap();
+        ask_stop(&state).unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "theirs\nstate: healthy\n");
+        assert_eq!(read_in_state(&state.join(STOP_FILE)).as_deref(), Some("stop\n"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #1827: root starts no supervisor by hand in a folder another account owns. No root here:
+    /// the account that asks is given.
+    #[cfg(unix)]
+    #[test]
+    fn root_starts_nothing_in_another_accounts_state_folder() {
+        use std::os::unix::fs::MetadataExt;
+        let (base, state, _) = state_and_outside("owner");
+        let mut owner = std::fs::metadata(&state).unwrap().uid();
+        if owner == 0 {
+            std::os::unix::fs::chown(&state, Some(4242), None).unwrap();
+            owner = 4242;
+        }
+        assert_eq!(others_folder(&state, 0), Some(owner));
+        assert_eq!(others_folder(&state, owner), None, "its own");
+        assert_eq!(others_folder(&base.join("not-there"), 0), None, "root makes it");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #1891: what is told to run works as printed, on the service it was asked for.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_names_its_command_whole() {
+        let lines = [
+            args(&["stop", "--name", "my-node"]),
+            args(&["start", "--name", "my-node", "--state-dir", "/tmp/a b"]),
+            args(&["uninstall", "--name", "my-node"]),
+            args(&["install", "--name", "my-node", "--state-dir", "/tmp/it's here", "--account", "me", "--launchd", "agent",
+                   "--port", "4100", "--", "/opt/ragon serve", "--model", "q"]),
+            args(&["stop"]),
+        ];
+        for line in lines {
+            let asked = parse(&line).unwrap();
+            let told = only_root(&asked, &asked.command, "ai.dreamference.x");
+            let command = told.rsplit_once("sudo ragon server ").map(|(_, command)| command).unwrap();
+            // As the shell the administrator pastes it into reads it.
+            let words = std::process::Command::new("sh").args(["-c", &format!("printf '%s\\0' {command}")]).output().unwrap();
+            assert!(words.status.success(), "{command}");
+            let words: Vec<String> = String::from_utf8(words.stdout).unwrap().split_terminator('\0').map(String::from).collect();
+            let again = parse(&words).unwrap_or_else(|e| panic!("{command}: {e}"));
+            assert_eq!(
+                (&again.command, &again.name, &again.state_dir, &again.account, &again.launchd, again.port, &again.engine),
+                (&asked.command, &asked.name, &asked.state_dir, &asked.account, &asked.launchd, asked.port, &asked.engine),
+                "{command}"
+            );
+            assert_eq!(told.contains("--name"), asked.name != DEFAULT_SERVICE_NAME, "{told}");
+        }
     }
 }

@@ -649,3 +649,24 @@ fn a_pin_that_really_is_another_accounts_is_refused_as_root() {
     give(&node.base, 4242);
     refusal(close(&node.state, SERVICE, None), &node.base, &["it belongs to another account (uid 4242)", "in place of"]);
 }
+
+/// #1827: root closes the folder, and where it lies below a folder of the service's account, that
+/// account may put a link in its place between the look and the change.
+#[test]
+fn a_state_folder_exchanged_for_a_link_while_it_is_closed_changes_nothing_behind_it() {
+    let node = empty("exchanged");
+    let (elsewhere, aside) = (node.base.join("elsewhere"), node.base.join("aside"));
+    std::fs::create_dir(&elsewhere).unwrap();
+    mode(&elsewhere, 0o700);
+    let swapped = Cell::new(false);
+    let result = close_with(&node.state, me(), None, |path, above| {
+        let seen = look(path, above);
+        if !above && path == node.state && !swapped.replace(true) {
+            std::fs::rename(&node.state, &aside).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &node.state).unwrap();
+        }
+        seen
+    });
+    assert!(swapped.get() && result.is_err(), "{result:?}");
+    assert_eq!(mode_of(&elsewhere), 0o700);
+}
