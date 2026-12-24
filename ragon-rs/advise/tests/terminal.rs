@@ -79,7 +79,7 @@ mod pipe {
     use super::*;
     use std::fs::File;
     use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::fd::{AsFd, FromRawFd};
 
     /// A pipe filled up, whose writing end waits for room or says `WouldBlock`.
     fn full(waits: bool) -> (File, File, usize) {
@@ -90,7 +90,7 @@ mod pipe {
             (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
         };
         // SAFETY: a flag of a descriptor that is open here.
-        let set = |flags| assert_eq!(unsafe { libc::fcntl(ends[1], libc::F_SETFL, flags) }, 0);
+        let set = |flags: libc::c_int| assert_eq!(unsafe { libc::fcntl(ends[1], libc::F_SETFL, flags) }, 0);
         set(libc::O_NONBLOCK);
         let mut filled = 0;
         for piece in [4096, 1] {
@@ -120,7 +120,7 @@ mod pipe {
             let (mut read, out, filled) = full(waits);
             // All but the last 24 bytes stay unread: less room than poll asks for.
             read.read_exact(&mut vec![0; filled]).unwrap();
-            let mut held = File::from(std::os::fd::AsFd::as_fd(&out).try_clone_to_owned().unwrap());
+            let mut held = File::from(out.as_fd().try_clone_to_owned().unwrap());
             held.write_all(&vec![b'X'; filled - 24]).unwrap();
             drop(held);
             let terminal = Terminal::new(&env, out);
