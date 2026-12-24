@@ -3388,6 +3388,23 @@ mod tests {
         assert!(any.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://127.0.0.1:8000/v1\""), "{any:?}");
     }
 
+    /// Codex can read the command line without `config.toml`: when the file has `[permissions]` and no
+    /// `default_permissions`, `exec -s workspace-write` did, and refused a provider without a name.
+    #[test]
+    fn the_provider_on_the_command_line_has_a_name() {
+        let named = |list: &[&str]| -> Vec<String> {
+            with_endpoint_args(list.iter().map(OsString::from).collect(), "http://one:8000")
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .filter(|arg| arg.starts_with("model_providers.ragon.name"))
+                .collect()
+        };
+        assert_eq!(named(&["ragon", "exec", "hi"]), ["model_providers.ragon.name=\"one\""]);
+        // Their own name is left alone, and a base URL of their own needs one too.
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.name=mine"]), ["model_providers.ragon.name=mine"]);
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.base_url=\"http://m/v1\""]).len(), 1);
+    }
+
     #[test]
     fn local_model_args_go_before_the_users_own() {
         let args: Vec<OsString> = ["ragon", "exec", "hi"].iter().map(OsString::from).collect();
