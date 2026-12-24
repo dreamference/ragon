@@ -317,13 +317,13 @@ def check(
     named: str | None,
     digest: str | None,
     engine: Path,
-    since: str | None = None,
+    since: Iterable[str] = (),
 ) -> list[str]:
     """What keeps the recorded hand run from standing for `pin`; `named` and `digest` come from a manual start.
 
     The cases that pytest itself recorded are compared one for one with those of `engine`, a checkout of `pin`.
-    The program must be this checkout's only when the pin or its record changed after `since`, or without `since`:
-    the launcher changes many times a day under a pin that has landed.
+    The program must be this checkout's unless a commit of `since` has this pin and record already: the launcher
+    changes many times a day under a pin that has landed.
     """
     if named is not None and named != pin:
         return [f"stale: the hand run named is of engine {named!r}, this commit pins {pin}"]
@@ -356,12 +356,10 @@ def check(
     if commit != pin:
         problems.append(f"stale: the record is of engine {commit}, this commit pins {pin}")
     if stale := program_problem(built):
-        if since is None or record_moved(since, pin, records):
+        if all(record_moved(earlier, pin, records) for earlier in since):
             problems.append(stale)
         else:
-            sys.stdout.write(
-                f"No fault, this change moves neither the pin nor its record: {stale}\n"
-            )
+            sys.stdout.write(f"No fault, the pin and its record have landed before: {stale}\n")
     actual = checksum(results, pytests, built, program)
     if recorded != actual:
         problems.append(
@@ -504,7 +502,9 @@ def main(argv: list[str] | None = None) -> int:
     checking.add_argument("--sha256", help="the results checksum a manual start names")
     checking.add_argument(
         "--since",
-        help="the commit before the change under check: the program is compared only if the pin or its record moved",
+        action="append",
+        default=[],
+        help="a commit before the change under check: if one has this pin and record, the program is not compared",
     )
     checking.set_defaults(
         action=lambda args: check(
