@@ -1064,9 +1064,7 @@ class ModelGate:
         """Writes `auth.json`, the gate's copy of `[node] auth_enforce` (read on every request)."""
         from dreamference.node.node_settings import NodeSettings
 
-        (GATE_DIR / AUTH_FILE).write_text(
-            json.dumps({"enforce": NodeSettings.auth_enforce()}) + "\n"
-        )
+        cls._write(GATE_DIR / AUTH_FILE, {"enforce": NodeSettings.auth_enforce()})
 
     @classmethod
     def stop(cls, port: int) -> None:

@@ -16,6 +16,7 @@ import base64
 import hashlib
 import hmac
 import json
+import sys
 import time
 import urllib.parse
 from pathlib import Path
@@ -110,16 +111,43 @@ class ModelGateAuth:
         # When a key id the kept set lacked last made a re-read (monotonic seconds).
         self.unknown_kid_at = float("-inf")
         self.unauthenticated: dict[tuple[str, str, str], int] = {}
+        # The last `enforce` read from `auth.json`; None while none was.
+        self.enforced: bool | None = None
+        self.damage_logged = False
 
     # -- the rules -----------------------------------------------------------------------------
 
     def enforce(self) -> bool:
-        """Whether a request with no credential is refused (`[node] auth_enforce`, default false)."""
+        """Whether a request with no credential is refused (`[node] auth_enforce`, default false).
+
+        Read on every request. A file that is there and does not say keeps the last value read, and
+        enforces when there is none; without a file it is off, unless it was read as on before.
+        """
+        path = Path(self.state_dir) / AUTH_FILE
+        data = None
         try:
-            data = json.loads((Path(self.state_dir) / AUTH_FILE).read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if not path.is_symlink():  # A link to nowhere is a damaged file, not an absent one.
+                return self.enforced is True
         except (OSError, ValueError, RecursionError):
-            return False
-        return isinstance(data, dict) and data.get("enforce") is True
+            pass
+        value = data.get("enforce") if isinstance(data, dict) else None
+        if isinstance(value, bool):
+            self.enforced = value
+            self.damage_logged = False
+            return value
+        enforced = self.enforced is not False
+        if not self.damage_logged:
+            self.damage_logged = True
+            print(  # noqa: T201 - the container's log on stderr
+                f"model gate: {AUTH_FILE} cannot be read; requests without a credential are "
+                f"{'refused' if enforced else 'served, as before'}. `ragon-admin server start` "
+                "writes it again.",
+                file=sys.stderr,
+                flush=True,
+            )
+        return enforced
 
     @classmethod
     def gated(cls, method: str, path: str) -> bool:
