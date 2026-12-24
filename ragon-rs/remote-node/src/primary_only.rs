@@ -4,21 +4,31 @@
 //! `NodePrimaryOnly.on`, dreamference/vllm_server/model_gate_service.py `PRIMARY_ONLY`): a node is
 //! paired when it follows a primary and holds the certificate of its cluster. One that was paired
 //! before 0.9.12 has no certificate and stays as it is until it gets one (R57).
+//!
+//! The pin and the certificate of an installed node are its service's own, and no other account may
+//! read them. So the service says in a file of its state folder that every account may read
+//! ([`FACT_FILE`]) whom it serves alone, and a program of another account asks [`published`].
 
 use std::fs;
 use std::io;
 use std::net::IpAddr;
 use std::path::Path;
 
-use ragon_supervisor::json::Value;
+use ragon_supervisor::json::{self, Value};
+use ragon_supervisor::private_file;
 
 use crate::cluster_certificate::{NODE_FILE, TRUST_FILE, directory};
-use crate::primary_pin::{self, Pin};
+use crate::primary_pin::{self, Pin, is_node_id};
 
 pub const PRIMARY_ONLY_CODE: &str = "primary_only";
 /// What another machine is told; `{primary}` is the primary's name.
 pub const PRIMARY_ONLY: &str = "This machine is a node of a Ragon cluster and serves only its primary, {primary}. \
     Use {primary} instead: update Ragon on this computer, or set its address to that of {primary}.";
+/// The public file in the service's state folder: `{"primary": "<node id>"}`, an empty id when the
+/// pin does not say which, null while the node is not paired. It holds no secret; the node
+/// announces the same id on the network.
+pub const FACT_FILE: &str = "follows.json";
+const FACT_KEY: &str = "primary";
 /// The name of a primary whose pin holds no id, or cannot be read.
 const UNNAMED: &str = "the primary";
 const SHORT_ID: usize = 8;
@@ -49,6 +59,39 @@ pub fn paired(home: &Path) -> Option<String> {
         Some(short) => format!("node-{short}"),
         None => UNNAMED.to_string(),
     })
+}
+
+/// Says in the service's state folder `state` which primary the node serves alone: what [`primary`]
+/// answered. It is written also while the node is not paired, so that a file that may not be read
+/// never stands for that. A file that says it already is left alone.
+///
+/// # Errors
+/// The file could not be written.
+pub fn publish(state: &Path, primary: Option<&Result<String, String>>) -> Result<(), String> {
+    let id = primary.map(|id| id.as_deref().unwrap_or_default());
+    let text = object([(FACT_KEY, Value::opt_str(id))]).to_json();
+    let file = state.join(FACT_FILE);
+    if fs::read_to_string(&file).is_ok_and(|held| held == text) {
+        return Ok(());
+    }
+    private_file::write_public(&file, text.as_bytes()).map_err(|error| format!("{} could not be written: {error}", file.display()))
+}
+
+/// [`primary`] of the node whose service has the state folder `state`, as the service said it last
+/// ([`publish`]). Only a file that is missing, or that says so, means a node that is not paired.
+pub fn published(state: &Path) -> Option<Result<String, String>> {
+    let file = state.join(FACT_FILE);
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => return Some(Err(format!("{}, which names its primary, cannot be read: {error}", file.display()))),
+    };
+    let said = json::parse(&text).ok().and_then(|said| said.get(FACT_KEY).cloned());
+    match said {
+        Some(Value::Null) => None,
+        Some(Value::String(id)) if id.is_empty() || is_node_id(&id) => Some(Ok(id)),
+        _ => Some(Err(format!("{}, which names its primary, is damaged", file.display()))),
+    }
 }
 
 /// The body of the refusal, in the shape both kinds of client show.
