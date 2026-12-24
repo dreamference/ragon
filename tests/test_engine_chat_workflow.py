@@ -11,6 +11,7 @@ import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -688,6 +689,45 @@ def test_a_merge_of_a_pin_that_has_not_landed_needs_the_key(
     old = merge_of_the_pin(recorded, elsewhere)
     output = recorded.gate(before=old, line=line)
     assert output and "::error::stale: the ragon program" in output
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        ("takes_over", "push", False),
+        ("takes_over", "pull_request", False),
+        ("takes_over", "push", True),
+        ("takes_over", "pull_request", True),
+        ("not_landed", "push", False),
+    ],
+)
+def test_merge_pin_onto_main_runs_without_bash4_mapfile(
+    recorded: HandRun,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: tuple[str, str, bool],
+) -> None:
+    case, event, moved_on = scenario
+    bash32 = tmp_path / "bash32.sh"
+    bash32.write_text("enable -n mapfile readarray\n", encoding="utf-8")
+    real_run = subprocess.run
+
+    def run_without_mapfile(*args: Any, **kwargs: Any) -> Any:
+        if args and isinstance(args[0], list) and args[0][:1] == ["bash"]:
+            env = dict(kwargs.get("env") or {})
+            env["BASH_ENV"] = str(bash32)
+            kwargs = {**kwargs, "env": env}
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_without_mapfile)
+    if case == "takes_over":
+        test_a_merge_that_takes_over_a_landed_pin_does_not_need_the_key(
+            recorded, "main", moved_on, event
+        )
+    else:
+        test_a_merge_of_a_pin_that_has_not_landed_needs_the_key(
+            recorded, "main, an area line has it"
+        )
 
 
 def test_an_area_line_with_another_record_of_the_landed_pin_needs_the_key(
