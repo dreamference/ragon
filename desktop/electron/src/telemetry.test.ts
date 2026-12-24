@@ -304,6 +304,27 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
     }
   });
 
+  it("tells a connection the shared drop reports", async () => {
+    const reports = read("drop-reports.json").totals as { producer: string; dropped: Record<string, number> }[];
+    expect(reports.length).toBeGreaterThan(0);
+    for (const [number, wanted] of reports.entries()) {
+      const where = path.join(dir, `w${number}`);
+      const writer = await new StandInWriter().listen(where);
+      const producer = new Producer(endpoint(where, "app"));
+      Object.assign(producer, { id: wanted.producer, dropped: { ...wanted.dropped } });
+      const traces = new TurnTraces((span) => producer.emit(span));
+      try {
+        traces.begin(start(1), undefined);
+        traces.unsent(1);
+        await until(() => writer.got.length > 1);
+        expect(writer.got[0]).toEqual(wanted);
+      } finally {
+        producer.close();
+        writer.close();
+      }
+    }
+  });
+
   it("tells the next writer the drops that the last one never read", async () => {
     const where = path.join(dir, "w");
     const producer = new Producer(endpoint(where, "app"));
