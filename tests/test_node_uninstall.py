@@ -136,13 +136,17 @@ def node_home(tmp_path, release_server, node_assets):
     return home
 
 
-def uninstall(home, *args, **env):
-    """Invoke the installed CLI in an isolated filesystem and network namespace."""
+def uninstall(home, *args, as_root=False, ragon=None, **env):
+    """Invoke the installed CLI in an isolated filesystem and network namespace.
+
+    `as_root` maps the test's user to root in there, so the test's files are root's.
+    """
     # Keep the scratch home outside TMPDIR so arg0 would use ~/.ragon if it ran.
     temp_dir = home.parent / "tmp"
     temp_dir.mkdir(exist_ok=True)
     sandbox = [
         "bwrap",
+        *(("--unshare-user", "--uid", "0", "--gid", "0") if as_root else ()),
         "--unshare-net",
         "--ro-bind",
         "/",
@@ -161,7 +165,15 @@ def uninstall(home, *args, **env):
         if Path(store).is_dir():
             sandbox.extend(("--tmpfs", store))
     return subprocess.run(
-        [*sandbox, "--", str(home / ".local/bin/ragon"), "uninstall", "--node", "--yes", *args],
+        [
+            *sandbox,
+            "--",
+            str(ragon or home / ".local/bin/ragon"),
+            "uninstall",
+            "--node",
+            "--yes",
+            *args,
+        ],
         cwd=home,
         env={
             "HOME": str(home),
@@ -244,24 +256,34 @@ MAC_LABELS = (
 )
 SWITCH = "[features]\nnode_uninstall = true\n"
 MAC_TOOLS = {
-    # As root's, the command runs as the test's user; whatever changes the machine is only noted.
-    "sudo": """[ "$1" != -n ] || shift
-echo "$*" >> "$MAC/sudo.log"
+    # The run is root's in its sandbox, so nothing goes through sudo; what removes is written down.
+    "rm": """echo "rm $*" >> "$MAC/root.log"
 case "$*" in *"${FAILS:-nothing fails}"*) echo "no can do" >&2; exit 1 ;; esac
-[ "$1" = chown ] || exec "$@"
+exec /usr/bin/rm "$@"
 """,
-    "launchctl": """case "$1" in
-    print) [ -e "$MAC/loaded/${2#system/}" ] || exit 113 ;;
-    bootout) rm "$MAC/loaded/${2#system/}" ;;
+    "launchctl": """[ "$1" = print ] || echo "launchctl $*" >> "$MAC/root.log"
+case "$1" in
+    print) cat "$MAC/loaded/${2#system/}" 2>/dev/null || exit 113 ;;
+    bootout) /usr/bin/rm "$MAC/loaded/${2#system/}" ;;
 esac
 """,
     "dscl": """case "$2" in
     -list) ls "$MAC$3" ;;
-    -read) grep "^$4:" "$MAC$3" ;;
-    -delete) rm "$MAC$3" ;;
+    -read) grep "^$4:" "$MAC$3" || echo "No such key: $4" ;;
+    -delete) /usr/bin/rm "$MAC$3" ;;
 esac
 """,
 }
+
+
+def mac_daemon(program, folder):
+    """A daemon's property list, and what `launchctl print` says of it."""
+    plist = (
+        f"<key>ProgramArguments</key>\n<array>\n<string>{program}</string>\n</array>\n"
+        f"<key>UserName</key>\n<string>_ragon</string>\n"
+        f"<key>WorkingDirectory</key>\n<string>{folder}</string>\n"
+    )
+    return plist, f"\tprogram = {program}\n\tworking directory = {folder}\n"
 
 
 @pytest.fixture
@@ -280,16 +302,21 @@ def mac_node(tmp_path):
         mac / "lib/ragon/notes.txt": "a person's",
         state / ".config/dreamference/node-id": NODE_ID,
         state / "node/model/weights": "model",
-        state / "node/logs/node.log": "",
-        state / "images/secret": "",
+        state / "node/engine.log": "",
+        state / "images/tokenizer.json": "",
         mac / "Library/Logs/Ragon/images.log": "",
-        mac / "Users/_ragon": f"IsHidden: 1\nNFSHomeDirectory: {state}/node\n",
-        mac / "Groups/_ragon": "",
+        mac / "Users/_ragon": (
+            f"IsHidden: 1\nNFSHomeDirectory: {state}/node\nUniqueID: 401\nPrimaryGroupID: 401\n"
+        ),
+        mac / "Groups/_ragon": "PrimaryGroupID: 401\n",
         mac / "Users/person": "",
     }
     for label in MAC_LABELS:
-        files[mac / "loaded" / label] = ""
-        files[mac / f"Library/LaunchDaemons/{label}.plist"] = "<string>_ragon</string>"
+        node = label == MAC_LABELS[0]
+        program = "bin/ragon" if node else "engine/sidecars/python/bin/python3"
+        plist, loaded = mac_daemon(mac / "lib/ragon" / program, state / "node" if node else state)
+        files[mac / "loaded" / label] = loaded
+        files[mac / f"Library/LaunchDaemons/{label}.plist"] = plist
     for path, content in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
@@ -297,7 +324,7 @@ def mac_node(tmp_path):
     tools = {f"{tmp_path}/fakebin/{name}": text for name, text in MAC_TOOLS.items()}
     # The node's own ragon, of which the uninstall uses `server uninstall`.
     tools[f"{mac}/lib/ragon/bin/ragon"] = (
-        f'rm "$MAC/loaded/{MAC_LABELS[0]}" "$MAC/Library/LaunchDaemons/{MAC_LABELS[0]}.plist"\n'
+        f'/usr/bin/rm "$MAC/loaded/{MAC_LABELS[0]}" "$MAC/Library/LaunchDaemons/{MAC_LABELS[0]}.plist"\n'
     )
     for name, text in tools.items():
         path = Path(name)
@@ -309,6 +336,8 @@ def mac_node(tmp_path):
     (home / INSTALL / "bin/ragon").write_bytes(Path(binary).read_bytes())
     (home / INSTALL / "bin/ragon").chmod(0o755)
     (home / ".local/bin/ragon").symlink_to(home / INSTALL / "bin/ragon")
+    for path in (mac / "lib/ragon", mac / "lib/ragon/bin"):
+        path.chmod(0o755)
     return home, mac
 
 
@@ -317,10 +346,13 @@ def uninstall_mac(home, mac, *args, **env):
     return uninstall(
         home,
         *args,
-        RAGON_MAC_PREFIX=str(mac / "lib/ragon"),
-        RAGON_MAC_STATE=str(mac / "Library/Application Support/Ragon"),
-        RAGON_MAC_LIBRARY=str(mac / "Library"),
-        **env,
+        as_root=True,
+        **{
+            "RAGON_MAC_PREFIX": str(mac / "lib/ragon"),
+            "RAGON_MAC_STATE": str(mac / "Library/Application Support/Ragon"),
+            "RAGON_MAC_LIBRARY": str(mac / "Library"),
+            **env,
+        },
     )
 
 
@@ -329,12 +361,12 @@ def mac_files(mac):
     return {
         str(path.relative_to(mac))
         for path in mac.rglob("*")
-        if path.is_file() and path.name != "sudo.log"
+        if path.is_file() and path.name != "root.log"
     }
 
 
 def test_mac_node_uninstall_rejects_disabled_switch(mac_node):
-    """Without the switch nothing of a Mac node is touched, and sudo is not asked."""
+    """Without the switch nothing of a Mac node is touched."""
     home, mac = mac_node
     (home / ".config/dreamference/config.toml").unlink()
     before = mac_files(mac), home_tree(home)
@@ -344,7 +376,7 @@ def test_mac_node_uninstall_rejects_disabled_switch(mac_node):
     assert result.returncode == 2, result.stdout + result.stderr
     assert "--node is disabled" in result.stderr
     assert (mac_files(mac), home_tree(home)) == before
-    assert not (mac / "sudo.log").exists()
+    assert not (mac / "root.log").exists()
 
 
 def test_mac_node_uninstall_removes_the_node_then_the_client(mac_node):
@@ -361,7 +393,7 @@ def test_mac_node_uninstall_removes_the_node_then_the_client(mac_node):
     for line in (
         "the daemon ai.dreamference.ragon-node",
         "engine-9.9.9",
-        "account and group _ragon",
+        "the hidden account _ragon and its group",
     ):
         assert line in result.stdout.split("Kept: " + str(mac / "lib"))[0]
     assert not (home / INSTALL).exists()
@@ -389,15 +421,93 @@ def test_a_second_mac_node_uninstall_is_clean(mac_node):
     home, mac = mac_node
     ragon = (home / INSTALL / "bin/ragon").read_bytes()
     assert uninstall_mac(home, mac).returncode == 0
-    log = (mac / "sudo.log").read_text()
+    log = (mac / "root.log").read_text()
     # Another user's ragon, or a fresh client.
-    for path in (home / INSTALL / "bin/ragon", home / ".local/bin/ragon"):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(ragon)
-        path.chmod(0o755)
+    again = home / INSTALL / "bin/ragon"
+    again.parent.mkdir(parents=True, exist_ok=True)
+    again.write_bytes(ragon)
+    again.chmod(0o755)
+    (home / INSTALL / "VERSION").write_text("9.9.9\n")
+    (home / ".local/bin").mkdir(parents=True, exist_ok=True)
+    (home / ".local/bin/ragon").symlink_to(again)
 
     result = uninstall_mac(home, mac)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no Ragon node is left" in result.stdout
-    assert (mac / "sudo.log").read_text() == log
+    assert (mac / "root.log").read_text() == log
+
+
+def refused_mac(home, mac, *args, **env):
+    """The run ends with 1 and leaves every file, link and daemon where it was."""
+    before = mac_files(mac), home_tree(home)
+    result = uninstall_mac(home, mac, *args, **env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (mac_files(mac), home_tree(home)) == before
+    assert not (mac / "root.log").exists()
+    return result.stderr
+
+
+def test_mac_node_uninstall_refuses_a_relative_or_linked_folder(mac_node):
+    """A folder that may lead elsewhere ends the run before a daemon is stopped."""
+    home, mac = mac_node
+    prefix = os.path.relpath(mac / "lib/ragon", home)
+    assert "not a full path" in refused_mac(home, mac, RAGON_MAC_PREFIX=prefix)
+
+    (mac / "Library/Logs").rename(mac / "sentinel")
+    (mac / "Library/Logs").symlink_to(mac / "sentinel")
+    assert f"{mac}/Library/Logs: a link" in refused_mac(home, mac)
+
+
+def test_mac_node_uninstall_leaves_the_daemon_of_another_install(mac_node):
+    """A half-installed second prefix does not stop the node that works."""
+    home, mac = mac_node
+    plist, loaded = mac_daemon("/opt/ragon/bin/ragon", "/srv/ragon/node")
+    (mac / "Library/LaunchDaemons" / f"{MAC_LABELS[0]}.plist").write_text(plist)
+    (mac / "loaded" / MAC_LABELS[0]).write_text(loaded)
+
+    assert "runs /opt/ragon/bin/ragon, which is not of this install" in refused_mac(home, mac)
+
+
+def test_mac_node_uninstall_purge_keeps_a_codex_home_of_others(mac_node):
+    """`--purge` takes `~/.ragon` only; the list names every file of the client."""
+    home, mac = mac_node
+    (home / ".codex").mkdir()
+    (home / ".codex/auth.json").write_text("codex")
+
+    result = uninstall_mac(home, mac, "--purge", CODEX_HOME=str(home / ".codex"))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (home / ".codex/auth.json").read_text() == "codex"
+    assert f"Kept: {home}/.codex (CODEX_HOME names it" in result.stdout
+    for path in (".local/bin/ragon", INSTALL / "bin/ragon", INSTALL / "VERSION"):
+        assert f"  {home / path} (this user's client)" in result.stdout
+
+
+def test_mac_node_uninstall_leaves_a_package_managers_ragon(mac_node):
+    """A `bin` that install.sh did not make keeps its files, and the node stays with it."""
+    home, mac = mac_node
+    (home / INSTALL / "VERSION").unlink()
+    (home / INSTALL / "bin/codex-code-mode-host").write_text("installed separately")
+
+    assert "was not made by install.sh" in refused_mac(home, mac)
+
+
+def test_mac_node_uninstall_by_the_nodes_own_ragon_can_be_run_again(mac_node):
+    """With the client gone, a failed run keeps the ragon that runs it."""
+    home, mac = mac_node
+    own = mac / "lib/ragon/bin/ragon"
+    # The daemon is down already, so the real launcher can stand where the stand-in was.
+    own.write_bytes((home / INSTALL / "bin/ragon").read_bytes())
+    for label in MAC_LABELS:
+        (mac / "loaded" / label).unlink()
+        (mac / f"Library/LaunchDaemons/{label}.plist").unlink()
+    (home / ".local/bin/ragon").unlink()
+
+    failed = uninstall_mac(home, mac, ragon=own, FAILS="images.log")
+
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert f"run this again: {own} uninstall --node" in failed.stderr
+    again = uninstall_mac(home, mac, ragon=own)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert not own.exists()

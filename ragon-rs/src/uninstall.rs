@@ -1676,6 +1676,24 @@ mod tests {
         }
     }
 
+    /// Review of #269, point 4: a `CODEX_HOME` that is Codex's own, or shared, is not Ragon's to purge.
+    #[cfg(unix)]
+    #[test]
+    fn purge_keeps_a_home_that_only_the_variable_names() {
+        if this_machine_trusts_a_primary() {
+            return;
+        }
+        let (home, bin) = client_home("purge-elsewhere");
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(codex.join("auth.json"), "codex").unwrap();
+        let options = Options { purge: true, yes: true, ..Options::default() };
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&codex)), 0);
+        assert!(!bin.join("ragon").exists(), "the client goes");
+        assert_eq!(std::fs::read_to_string(codex.join("auth.json")).unwrap(), "codex");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[cfg(unix)]
     #[test]
     fn with_nobody_to_ask_and_no_yes_nothing_is_removed() {
