@@ -76,19 +76,25 @@ pub fn machine_name(home: &Path) -> String {
     std::fs::read_to_string(home.join(".config/dreamference/node-id")).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).unwrap_or_else(|| "local".to_string())
 }
 
-/// Why a node of `primary` starts no automation and takes no new one.
+/// Why a node of `primary` starts no automation and takes no new one. The id is empty when it is not
+/// known which primary that is.
 pub fn node_refusal(primary: &str) -> String {
-    format!("an automation cannot run on a node: nodes only compute the model, and automations run on the primary, {primary}, or on your own computer; create it there")
+    let primary = if primary.is_empty() { String::new() } else { format!(" {primary},") };
+    format!("an automation cannot run on a node: nodes only compute the model, and automations run on the primary,{primary} or on your own computer; create it there")
 }
 
-/// The id of the primary this machine is a node of (`primary` in its `node-advertise.json`). None on
-/// a user's own computer, on the primary and when the file cannot be read.
+/// The id of the primary this machine is a node of: what the account of `home` knows of it
+/// (`primary` in its `node-advertise.json`), else what the installed node's service says, which keeps
+/// the pin of a Mac or Windows node in a home of its own (tracker #2003). Empty when the machine is a
+/// node and it cannot be told of whom. None on a user's own computer, on the primary, and when the
+/// file cannot be read and no service is installed.
 pub fn primary_of_node(home: &Path) -> Option<String> {
-    std::fs::read(home.join(".config/dreamference/node-advertise.json"))
+    let named = std::fs::read(home.join(".config/dreamference/node-advertise.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|role| role["primary"].as_str().map(|primary| primary.trim().to_string()))
-        .filter(|primary| !primary.is_empty())
+        .filter(|primary| !primary.is_empty());
+    named.or_else(|| locator::service_says().flatten())
 }
 
 /// The IANA zone of the machine, `UTC` when it cannot be read.
@@ -406,7 +412,7 @@ fn follows(saved: &str, known: &[Option<&Node>]) -> Option<String> {
         let text = answer.and_then(|answer| read_bounded(answer, 64 * 1024));
         let Some(info) = text.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { continue };
         let Some(own) = info["node_id"].as_str().filter(|id| !id.is_empty()) else { continue };
-        return locator::followed(own, info["primary_id"].as_str(), info["follows"].as_str()).map(str::to_string);
+        return locator::followed(own, info["primary_id"].as_str(), info.get("follows").map(|said| said.as_str().unwrap_or_default())).map(str::to_string);
     }
     None
 }

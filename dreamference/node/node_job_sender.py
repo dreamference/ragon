@@ -95,6 +95,7 @@ class NodeJobSender:
             str: The URL git pushes to and fetches from; the node's `serve-job` maps it to its
             job repository.
         """
+        NodePairing.check_old_pairing(record)  # git goes to the node without `ssh_command`
         address = NodePairing.resolve(record)
         if address is None:
             raise LookupError(

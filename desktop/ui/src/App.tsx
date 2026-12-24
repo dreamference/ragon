@@ -51,6 +51,8 @@ import type { Project } from "./protocol/v2/Project";
 import {
   contextUse, initialState, isWorking, pauseLine, permissionChoices, projects, reduce, rowMark, SERVER_EXITED, subagents, workingCount,
   type PendingRequest, type ThreadView, type TurnView,
+  keepStops,
+  readStops,
 } from "./store";
 import { BottomPanel, EnvironmentEditor, appendOutput, type TaskView } from "./BottomPanel";
 import { CommandMenu } from "./CommandMenu";
@@ -246,7 +248,8 @@ const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)$/i;
 const NAME_THE_FOLDER = "Name the project folder for the new chat.";
 
 export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
-  const [state, dispatch] = useReducer(reduce, initialState);
+  const [state, dispatch] = useReducer(reduce, initialState, (initial) => ({ ...initial, stops: readStops() }));
+  useEffect(() => keepStops(state.stops), [state.stops]);
   const client = useMemo(() => new RpcClient(bridge.bridgeTransport), []);
   const [servedModel, setServedModel] = useState<string | null>(null);
   const servedModelRef = useRef(servedModel);
@@ -4756,7 +4759,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     <section className={`turn turn-${turn.status}`}>
       {shown}
       <AdvisorAnswers entries={turn.advisor} />
-      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting} /> : null}
+      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting ?? turn.quiet} /> : null}
       {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
         <div key={id} className="turn-note" role="status">
           {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}

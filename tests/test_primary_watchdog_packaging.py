@@ -92,7 +92,7 @@ def test_a_windows_build_runs_the_packed_one_against_the_service_manager():
 
 def test_an_update_brings_it_on_every_system():
     text = (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
-    linux_only = text[: text.index('&& !cfg!(target_os = "linux")')].rsplit("if matches!(", 1)[1]
+    linux_only = text[: text.index('os == "linux"')].rsplit("match name {", 1)[1]
     assert "MONITOR_COMMAND" in linux_only and "WATCHDOG_COMMAND" not in linux_only
 
 

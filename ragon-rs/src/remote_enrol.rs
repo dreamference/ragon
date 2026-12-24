@@ -329,13 +329,16 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Reque
 
 async fn send(stream: &mut (impl AsyncWrite + Unpin), status: &str, body: Value) -> io::Result<()> {
     let body = body.to_string();
-    let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    stream.write_all(header.as_bytes()).await?;
-    stream.write_all(body.as_bytes()).await?;
-    stream.shutdown().await
+    stream.write_all(response.as_bytes()).await?;
+    stream.flush().await?;
+    // Once the whole Content-Length response is flushed, a client that closes as soon as it reads
+    // the answer (before reading TLS close_notify) resets the socket on Windows.
+    let _ = stream.shutdown().await;
+    Ok(())
 }
 
 fn valid_nonce<'a>(code: &str, request: &'a Value) -> Option<&'a str> {
@@ -750,7 +753,12 @@ mod tests {
             !server.is_finished(),
             "the node answered a request that must not arrive"
         );
-        exchange(&full, node, "fixture", "laptop").await.unwrap();
+        let (digits, nonce, answer) = exchange(&full, node, "fixture", "laptop").await.unwrap();
+        let answer = answer.json::<Value>().await.unwrap();
+        assert_eq!(
+            answer["mac"],
+            server_mac(&digits, &nonce, answer["bundle"].as_str().unwrap())
+        );
         assert!(server.await.unwrap().is_ok());
 
         // The window is closed: the answer names the command, not an update.
@@ -887,5 +895,96 @@ mod tests {
             valid_nonce(code, &json!({"nonce": 7, "proof": proof})),
             None
         );
+    }
+
+    #[test]
+    async fn peer_closing_once_headers_or_body_arrive_does_not_fail_bundle_delivery() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        struct ClientClosesOnHeadersOrBeforeShutdown {
+            sent: Vec<u8>,
+            headers_flushed_in_prior_write: bool,
+            fail_before_flush: bool,
+        }
+
+        impl AsyncWrite for ClientClosesOnHeadersOrBeforeShutdown {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                if self.fail_before_flush || self.headers_flushed_in_prior_write {
+                    return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+                }
+                self.sent.extend_from_slice(buf);
+                if holds(&self.sent, "\r\n\r\n") {
+                    self.headers_flushed_in_prior_write = true;
+                }
+                Poll::Ready(Ok(buf.len()))
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                if self.fail_before_flush {
+                    return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+                }
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                // On Windows, a client that drops its socket as soon as it reads the
+                // Content-Length response resets the socket before TLS close_notify completes.
+                Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+            }
+        }
+
+        let payload = json!({"mac": "ab", "bundle": "{\"node\":\"fixture\"}"});
+        let mut peer = ClientClosesOnHeadersOrBeforeShutdown {
+            sent: Vec::new(),
+            headers_flushed_in_prior_write: false,
+            fail_before_flush: false,
+        };
+        send(&mut peer, "200 OK", payload.clone())
+            .await
+            .expect("delivery succeeds once headers and body are flushed in one write");
+        let wire = String::from_utf8(peer.sent).unwrap();
+        let (_, body) = wire.split_once("\r\n\r\n").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), payload);
+
+        let mut lost = ClientClosesOnHeadersOrBeforeShutdown {
+            sent: Vec::new(),
+            headers_flushed_in_prior_write: false,
+            fail_before_flush: true,
+        };
+        assert!(
+            send(&mut lost, "200 OK", payload).await.is_err(),
+            "a reset before flushing the response must still fail delivery"
+        );
+
+        // End-to-end through real `serve` and `exchange`: a bundle larger than the socket send
+        // buffer blocks `serve` in `send` until the client reads the body (just as OS scheduling on
+        // a busy Windows runner pauses `serve` between writes). Reading the JSON body completes
+        // delivery cleanly instead of resetting the connection after headers arrive.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tls, fingerprint) = new_tls().unwrap();
+        let code = new_code();
+        let full = format!("{code}.{fingerprint}");
+        let server = tokio::task::spawn_blocking(move || {
+            serve(
+                &Handle::current(),
+                listener,
+                &code,
+                tls,
+                Instant::now() + REQUEST_TIMEOUT,
+                || true,
+                |_| Some(json!({"node": "fixture", "pad": "x".repeat(512 * 1024)})),
+            )
+        });
+        let (digits, nonce, answer) = exchange(&full, address, "fixture", "laptop").await.unwrap();
+        let answer = answer.json::<Value>().await.unwrap();
+        let bundle = answer["bundle"].as_str().unwrap();
+        assert_eq!(answer["mac"], server_mac(&digits, &nonce, bundle));
+        assert!(server.await.unwrap().is_ok());
     }
 }

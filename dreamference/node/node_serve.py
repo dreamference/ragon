@@ -20,7 +20,7 @@ import socket
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -67,6 +67,7 @@ REFUSAL: Final[str] = (
 
 # A size or an offset in a request: ASCII digits that int() takes (str.isdigit also passes "²").
 COUNT: Final[re.Pattern] = re.compile(r"[0-9]{1,19}")
+MAX_NAMED: Final[int] = 10  # paths that a wipe names as left, before it counts the others
 GIT_RECEIVE: Final[str] = "git-receive-pack"
 # The two git services a job's push and fetch ask for, and the only path shape they may name.
 GIT_SERVICES: Final[tuple] = (GIT_RECEIVE, "git-upload-pack")
@@ -550,7 +551,6 @@ class NodeServe:
         # What the request needs to arrive and be accepted a second time, and the lock held here.
         lock = Path.home() / STATE_REL / LOCK_NAME
         keep = [cls.wipe_tokens(), Path(sys.prefix), Path(sys.base_prefix), lock]
-        elsewhere = NodeRemove.linked_elsewhere()
         beyond = NodeRemove.links_beyond(keep)
         note = f"; left, for links led to it: {', '.join(beyond)}" if beyond else ""
         try:
@@ -558,9 +558,14 @@ class NodeServe:
         except OSError:
             wiped = False
         if not wiped:
-            why = "some of the data could not be deleted"
-            if elsewhere:
-                why = f"{', '.join(elsewhere)}: not a folder of Ragon alone, delete it or the link"
+            reasons = []
+            if elsewhere := NodeRemove.linked_elsewhere():
+                reasons.append(
+                    f"{', '.join(elsewhere)}: not a folder of Ragon alone, delete it or the link"
+                )
+            if left := NodeRemove.left_behind(keep):
+                reasons.append(f"could not delete {cls._named(left)}")
+            why = "; ".join(reasons) or "some of the data could not be deleted"
             _say(f"not wiped: {why}; retry wipe{note}")
             return 1
         try:
@@ -575,10 +580,27 @@ class NodeServe:
         except OSError:
             deleted = False
         if not deleted:
-            left = ", ".join(str(path) for path in NodeRemove.data_folders() if path.exists())
-            note = f"; delete by hand on it: {left}{note}"
+            left = NodeRemove.left_behind()
+            folders = [
+                folder
+                for folder in NodeRemove.data_folders()
+                if any(
+                    path.is_relative_to(at)
+                    for path in left
+                    for at in (folder, os.path.realpath(folder))
+                )
+            ]
+            note = f"; delete by hand on it: {cls._named(folders or left)}{note}"
         _say(f"wiped{note}")
         return 0
+
+    @staticmethod
+    def _named(paths: Sequence[Path]) -> str:
+        """Names the first `MAX_NAMED` of some paths, fit for one line, and how many more there are."""
+        shown = ", ".join(str(path) for path in paths[:MAX_NAMED])
+        line = "".join(char if char.isprintable() else "?" for char in shown)
+        more = len(paths) - MAX_NAMED
+        return f"{line} and {more} more" if more > 0 else line
 
     @classmethod
     def issue_wipe_token(cls, tag: str) -> str:

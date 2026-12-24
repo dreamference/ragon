@@ -183,7 +183,7 @@ pub fn parse_info(text: &str) -> Option<Info> {
         primary_id: primary_id.to_string(),
         primary_name: field("primary_name").unwrap_or(primary_id).to_string(),
         accounts: json.get("accounts").is_some_and(|v| v.as_bool().unwrap_or(!v.is_null())),
-        follows: ragon_node_locator::followed(node_id, field("primary_id"), field("follows")).map(str::to_string),
+        follows: ragon_node_locator::followed(node_id, field("primary_id"), json.get("follows").map(|said| said.as_str().unwrap_or_default())).map(str::to_string),
     })
 }
 
@@ -1198,6 +1198,13 @@ mod tests {
     async fn a_machine_is_asked_who_it_is_below_the_path_of_its_address_and_gets_no_password() {
         use wiremock::matchers::{method, path};
         let server = wiremock::MockServer::start().await;
+        // Tracker #1873: a node older than `follows` names its primary; one that says nobody has none.
+        let said = |text: &str| parse_info(text).and_then(|info| info.follows);
+        assert_eq!(said(r#"{"node_id": "b", "primary_id": "a"}"#).as_deref(), Some("a"));
+        for nobody in [r#""""#, "null"] {
+            let text = format!(r#"{{"node_id": "b", "primary_id": "a", "follows": {nobody}}}"#);
+            assert_eq!(said(&text), None, "{text}");
+        }
         let info = serde_json::json!({"node_id": "secondary-id", "follows": "primary-id"});
         wiremock::Mock::given(method("GET"))
             .and(path("/team/ragon/v1/info"))

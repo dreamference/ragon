@@ -23,6 +23,7 @@ of one that is listed only `sent` is known here.
 Nothing in this module reads or writes a file: each event returns the new entry.
 """
 
+import uuid
 from typing import Any, Final
 
 PAIRING_REQUEST: Final[str] = "pairing_request"
@@ -39,6 +40,12 @@ STEPS: Final[str] = "open"  # in a removal entry: the steps that are not done ye
 NODE: Final[str] = "node"  # the step that ends with the key of the entry's own account
 PIN: Final[str] = "pin"  # the step that forgets the node's host key
 
+# In a record that says false: this release paired the node (`OldWayNodes`).
+OLD_WAY: Final[str] = "old_way"
+# In the record of an older release's pairing once its node has answered through the key (#1871).
+CHECKED: Final[str] = "checked_after_upgrade"
+
+DEFAULT_SSH_PORT: Final[int] = 22
 TOKEN: Final[str] = "wipe_token"  # each time the node takes the key it gives a new one
 
 SENT: Final[str] = "sent"
@@ -73,6 +80,45 @@ class KeyAccounts:
         if ended or any(entry.get(key) is True for key in (UNPAIR_CONFIRMED, WIPE_CONFIRMED)):
             return TAKEN_BACK
         return SENT if entry.get(UNCONFIRMED) is True else CONFIRMED
+
+    @staticmethod
+    def unchecked(entry: Entry) -> bool:
+        """Tells whether an older release saved the pairing and its node has not been checked since.
+
+        That release saved a pairing before the node had answered through the key, and nothing once
+        it had. Its record has no `membership` and no `old_way` false; this release writes those.
+        """
+        new = MEMBERSHIP in entry or entry.get(OLD_WAY) is False
+        return not new and entry.get(CHECKED) is not True
+
+    @staticmethod
+    def another_machine(said: object, node_id: str) -> bool:
+        """Tells whether an `info` answer proves that another machine than `node_id` gave it.
+
+        Only an id as a node writes it is proof (`NodeIdentity`); anything else says nothing.
+        """
+        if not isinstance(said, str) or said == node_id:
+            return False
+        try:
+            return str(uuid.UUID(said)) == said
+        except ValueError:
+            return False
+
+    @classmethod
+    def same_way(cls, one: Entry | None, other: Entry | None) -> bool:
+        """Tells whether two records of one pairing name the same account and the same way to it.
+
+        The name and an address that is not fixed are looked up afresh, so they do not count.
+        """
+        if one is None or other is None or not cls.same_pairing(one, other):
+            return False
+        return cls._way(one) == cls._way(other)
+
+    @staticmethod
+    def _way(entry: Entry) -> tuple[Any, ...]:
+        fixed = entry.get("address") if entry.get("address_fixed") else None
+        port = entry.get("ssh_port") or DEFAULT_SSH_PORT
+        return entry.get("user") or "", port, fixed, entry.get("overlay_name") or None
 
     @classmethod
     def state(cls, entry: Entry, user: str) -> str | None:

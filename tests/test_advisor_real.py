@@ -555,7 +555,7 @@ def _far_half_1(folder: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
     path = NodePairing.record_path("a" * 32)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"node": "a" * 32, "name": "peer", "user": "u"}))
+    path.write_text(json.dumps({"node": "a" * 32, "name": "peer", "user": "u", "old_way": False}))
     NodePairing.known_hosts().parent.mkdir(parents=True, exist_ok=True)
     with NodePairing.known_hosts().open("a") as hosts:
         hosts.write(f"{NodePairing.host_alias('a' * 32)} ssh-ed25519 AAAAhost\n")

@@ -10,7 +10,9 @@ puts the browser tools behind it; `ext_broker.rs` and `ext_pair.rs` connect `rag
 `[features] browser_firefox = true` in Ragon's `config.toml` turns on `ragon browser pair` and the
 Firefox route of `ragon browser serve`. It is off by default. A managed `browser_firefox = false`
 wins, a managed `true` alone turns nothing on, `browser_use = false` and the air gap still apply.
-The package is not published in any store.
+The extension is unsigned and unpublished. In regular Firefox, load the package as a temporary
+add-on from `about:debugging` under **This Firefox**. Firefox removes it when you quit. Load it
+again and pair with a new code after each restart.
 
 ## Shape
 
@@ -70,7 +72,16 @@ ext_bridge` (on the build host), `python scripts/build_firefox_extension.py --ou
 then a deterministic zip and its hash; no store submission). `pytest
 tests/test_firefox_extension_idle.py` pairs the extension in a real headless Firefox and waits
 longer than Firefox's limit; it needs `firefox` and `geckodriver` and skips without them
-(`RAGON_REQUIRE_FIREFOX=1` makes that a failure).
+(`RAGON_REQUIRE_FIREFOX=1` makes that a failure). The full Linux integration test uses the freshly
+built launcher for both `ragon browser pair` and `ragon browser serve`. Run the following in the
+patched Cargo export, with Firefox and geckodriver on `PATH`:
+
+```bash
+RAGON_BIN=/absolute/path/to/built/ragon \
+RAGON_TEST_SOURCE=/absolute/path/to/checkout \
+RAGON_TEST_PYTHON=/absolute/path/to/test/venv/bin/python \
+cargo test -p ragon-browser --test browser_serve browser_serve_drives_headless_firefox -- --ignored
+```
 
 ## The tools over the extension (BX1b)
 
@@ -85,7 +96,9 @@ it answers `None` for a conversation that is not on it.
   pairing does not move one to another browser (it gets a fixed error and must start anew). A
   socket directory or file that is not private to the user is an error, never a fallback. While
   the pairing still waits for its code, a call answers "paste the pairing code first" and picks
-  nothing, so the next call chooses again.
+  nothing, so the next call chooses again. The server remembers up to 64 conversation choices
+  for its lifetime. New conversations use the native browser once that table fills, and existing
+  conversations keep their choice.
 - **At most 64 conversations at a time** use one pairing. One whose server has closed makes room
   for the next; the 65th open one is told the limit and the others go on.
 - **Checks kept in the server:** `validate_navigation_url` and the origin gate before every open,

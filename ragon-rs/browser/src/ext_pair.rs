@@ -347,8 +347,10 @@ impl ExtensionRoute {
         if !crate::ext_bridge::valid_thread(&thread) {
             return Some(ToolOutput::error("invalid browser conversation"));
         }
+        // The table never evicts a choice. Overflow threads keep using the native browser,
+        // while existing threads retain their original route and security checks.
         if first_call && picks.len() >= 64 {
-            return Some(ToolOutput::error("browser conversation limit reached"));
+            return None;
         }
         if matches!(picks.get(&thread), Some(Pick::Other)) {
             return None;
@@ -1197,31 +1199,28 @@ mod tests {
     }
 
     #[test]
-    fn a_full_route_table_refuses_a_new_thread_without_selecting_any_browser() {
+    fn a_full_route_table_lets_new_threads_keep_using_the_native_browser() {
         let home = tempfile::tempdir().unwrap();
         let route = enabled_route(home.path())
             .with_situation(true, true, BrowserSetting::User)
             .with_airgap(|_| false);
-        for n in 0..64 {
-            route
-                .picks
-                .lock()
-                .unwrap()
-                .insert(format!("existing-{n}"), Pick::Other);
+        let env = Env::new();
+        let gate = TestGate::default();
+        for n in 0..128 {
+            let (response, _) = run_call(
+                &env,
+                &format!("thread-{n}"),
+                "browser_open",
+                json!({"url": "about:blank"}),
+                |_| json!({}),
+                |name, args, call| {
+                    route
+                        .dispatch(&gate, name, args, call)
+                        .unwrap_or_else(|| ToolOutput::error("native browser"))
+                },
+            );
+            assert_eq!(text_of(&response), "native browser", "conversation {n}");
         }
-        let (r, _) = run_call(
-            &Env::new(),
-            "thr-1",
-            "browser_open",
-            json!({"url": "about:blank"}),
-            |_| json!({}),
-            |n, a, c| {
-                route
-                    .dispatch(&TestGate::default(), n, a, c)
-                    .unwrap_or_else(|| ToolOutput::error("fallback"))
-            },
-        );
-        assert!(text_of(&r).contains("conversation limit"));
         assert_eq!(route.picks.lock().unwrap().len(), 64);
     }
 }

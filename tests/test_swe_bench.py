@@ -6764,6 +6764,39 @@ def test_merged_shards_report_as_one_run(bench):
     )
 
 
+def test_merged_shards_link_scratch_without_the_symlink_privilege(bench, monkeypatch, no_symlinks):
+    from dreamference import link_or_copy as link_module
+
+    junctions: list[tuple[Path, Path]] = []
+    if sys.platform != "win32":
+        monkeypatch.setattr(
+            link_module,
+            "_junction",
+            lambda source, link: (junctions.append((source, link)), shutil.copytree(source, link)),
+        )
+
+    assert run(bench, name="s1", shard="1/2") == 0
+    assert run(bench, name="s2", shard="2/2") == 0
+    assert SweBenchShardMerge.merge("m", ["s1", "s2"]) == 0
+
+    merged, s1, s2 = (SweBenchRunStore(name) for name in ("m", "s1", "s2"))
+    manifest = merged.manifest()
+    assert manifest is not None
+    for instance in manifest["instances"]:
+        owner = s1 if instance in s1.manifest()["instances"] else s2
+        linked = merged.directory / "scratch" / instance
+        expected = owner.directory / "scratch" / instance
+        if sys.platform == "win32":
+            assert link_module.is_junction(linked)
+            assert linked.resolve() == expected.resolve()
+        else:
+            assert (expected.resolve(), linked) in junctions
+    assert (
+        SweBenchReport.summary(merged)["resolved"]
+        == SweBenchReport.summary(s1)["resolved"] + SweBenchReport.summary(s2)["resolved"]
+    )
+
+
 def test_shards_that_measured_different_things_or_overlap_are_not_merged(bench, capsys):
     assert run(bench, name="s1", shard="1/2") == 0
     assert run(bench, name="s2", shard="2/2", task_rules=["tests-v2"]) == 0

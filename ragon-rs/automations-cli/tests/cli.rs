@@ -19,6 +19,61 @@ use tempfile::TempDir;
 
 const UPSTREAM_FIXTURE: &str = include_str!("../../vectors/automations/automation.toml");
 
+// The integration test executable doubles as the editor and runner on every host.
+fn fixture_command(action: &str, args: &[&str]) -> Vec<String> {
+    let executable = std::env::current_exe().unwrap();
+    [
+        executable.to_str().unwrap(),
+        "--exact",
+        "fixture_subprocess",
+        "--",
+        action,
+    ]
+    .into_iter()
+    .chain(args.iter().copied())
+    .map(str::to_owned)
+    .collect()
+}
+
+fn replacing_editor(replacements: &[(&str, &str)]) -> Vec<String> {
+    let args: Vec<&str> = replacements.iter().flat_map(|&(from, to)| [from, to]).collect();
+    fixture_command("replace", &args)
+}
+
+#[test]
+fn fixture_subprocess() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [exact, test, separator, action, rest @ ..] = args.as_slice() else {
+        return;
+    };
+    if exact != "--exact" || test != "fixture_subprocess" || separator != "--" {
+        return;
+    }
+
+    match (action.to_str().unwrap(), rest) {
+        ("replace", [replacements @ .., path]) => {
+            let mut pairs = replacements.chunks_exact(2);
+            assert!(!replacements.is_empty() && pairs.remainder().is_empty());
+            let mut text = std::fs::read_to_string(path).unwrap();
+            for pair in &mut pairs {
+                let from = pair[0].to_str().unwrap();
+                let to = pair[1].to_str().unwrap();
+                assert!(text.contains(from), "editor fixture could not find {from:?}");
+                text = text.replacen(from, to, 1);
+            }
+            std::fs::write(path, text).unwrap();
+        }
+        ("fail", [path]) => {
+            std::fs::write(path, "corrupt\n").unwrap();
+            std::process::exit(1);
+        }
+        ("mark", [path, ..]) => {
+            std::fs::write(path, "runner invoked\n").unwrap();
+        }
+        _ => panic!("invalid subprocess fixture arguments"),
+    }
+}
+
 struct Harness {
     _tmp: TempDir,
     pub env: Environment,
@@ -46,7 +101,7 @@ impl Harness {
             machine: "node-alpha".to_string(),
             timezone: "UTC".to_string(),
             now_ms: Utc.with_ymd_and_hms(2026, 11, 30, 2, 40, 0).unwrap().timestamp_millis(),
-            editor: vec!["true".to_string()],
+            editor: Vec::new(),
             primary_api_url: None,
             local_web_port: 1, // closed port unless a test starts a listener
             api_cookie: None,
@@ -64,17 +119,6 @@ impl Harness {
     fn run(&self, args: &[&str]) -> Output {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         run_with_env(&owned, &self.env)
-    }
-
-    fn write_script(&self, name: &str, body: &str) -> PathBuf {
-        let path = self._tmp.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        path
     }
 }
 
@@ -309,21 +353,21 @@ fn round_trip_edit_preserves_comments_order_and_unknown_keys_byte_for_byte() {
     let dir = h.store().automation_dir(id);
     std::fs::create_dir_all(&dir).unwrap();
     let toml_path = h.store().automation_toml_path(id);
-    std::fs::write(&toml_path, UPSTREAM_FIXTURE).unwrap();
+    let original = UPSTREAM_FIXTURE.replace("\r\n", "\n");
+    std::fs::write(&toml_path, &original).unwrap();
 
     // Step 1 (§6.3): edit `name` through `$EDITOR` (`ragon automations edit`).
-    let editor_script = h.write_script(
-        "edit-name.sh",
-        "#!/bin/sh\nsed 's/name = \"Nightly dependency audit\"/name = \"Morning dependency audit\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![editor_script.to_string_lossy().into_owned()];
+    h.env.editor = replacing_editor(&[(
+        "name = \"Nightly dependency audit\"",
+        "name = \"Morning dependency audit\"",
+    )]);
     h.env.now_ms = 1_796_111_222_333;
 
     let edit_out = h.run(&["edit", id]);
     assert_eq!(edit_out.exit_code, 0, "stderr: {}", edit_out.stderr);
 
     let after_name = std::fs::read_to_string(&toml_path).unwrap();
-    let expected_after_name = UPSTREAM_FIXTURE
+    let expected_after_name = original
         .replace(
             "name = \"Nightly dependency audit\"",
             "name = \"Morning dependency audit\"",
@@ -350,11 +394,10 @@ fn round_trip_edit_preserves_comments_order_and_unknown_keys_byte_for_byte() {
     assert!(!h.store().sidecar_toml_path(id).exists(), "no sidecar created while worktree stays default");
 
     // Step 3: switching `execution_environment` to `"local"` on a sidecar-less file syncs sidecar `run_in`.
-    let edit_local = h.write_script(
-        "edit-local.sh",
-        "#!/bin/sh\nsed 's/execution_environment = \"worktree\"/execution_environment = \"local\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![edit_local.to_string_lossy().into_owned()];
+    h.env.editor = replacing_editor(&[(
+        "execution_environment = \"worktree\"",
+        "execution_environment = \"local\"",
+    )]);
     h.env.now_ms = 1_796_333_444_555;
     assert_eq!(h.run(&["edit", id]).exit_code, 0);
     assert_eq!(h.store().load(id).unwrap().sidecar.run_in, Some(RunMode::Local));
@@ -387,11 +430,13 @@ fn reported_upstream_bugs_stay_fixed_and_failed_edits_leave_disk_untouched() {
 
     // #39899 & #24007: editing prompt + execution_environment writes the new prompt immediately,
     // keeps custom model id, and syncs sidecar `run_in`.
-    let edit_prompt = h.write_script(
-        "edit-prompt.sh",
-        "#!/bin/sh\nsed -e 's/initial prompt v1/updated prompt v2/' -e 's/execution_environment = \"worktree\"/execution_environment = \"local\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![edit_prompt.to_string_lossy().into_owned()];
+    h.env.editor = replacing_editor(&[
+        ("initial prompt v1", "updated prompt v2"),
+        (
+            "execution_environment = \"worktree\"",
+            "execution_environment = \"local\"",
+        ),
+    ]);
     h.env.now_ms += 1_000;
     assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 0);
 
@@ -420,45 +465,46 @@ fn reported_upstream_bugs_stay_fixed_and_failed_edits_leave_disk_untouched() {
     let snapshot_bytes = std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap();
 
     // Non-zero editor exit leaves disk untouched.
-    let fail_editor = h.write_script("fail-edit.sh", "#!/bin/sh\necho 'corrupt' > \"$1\"\nexit 1\n");
-    h.env.editor = vec![fail_editor.to_string_lossy().into_owned()];
-    assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 1);
+    h.env.editor = fixture_command("fail", &[]);
+    let rejected = h.run(&["edit", "probe-bugs"]);
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stderr.contains("exited with"), "{}", rejected.stderr);
     assert_eq!(
         std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap(),
         snapshot_bytes
     );
 
     // Invalid RRULE written in editor leaves disk untouched.
-    let bad_rrule_editor = h.write_script(
-        "bad-rrule.sh",
-        "#!/bin/sh\nsed 's/FREQ=DAILY;BYHOUR=8;BYMINUTE=30/FREQ=WEEKLY;BYDAY=MON/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![bad_rrule_editor.to_string_lossy().into_owned()];
-    assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 1);
+    h.env.editor = replacing_editor(&[(
+        "FREQ=DAILY;BYHOUR=8;BYMINUTE=30",
+        "FREQ=WEEKLY;BYDAY=MON",
+    )]);
+    let rejected = h.run(&["edit", "probe-bugs"]);
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stderr.contains("validation failed"), "{}", rejected.stderr);
     assert_eq!(
         std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap(),
         snapshot_bytes
     );
 
     // Mutating `id` in editor is refused and leaves disk untouched.
-    let rename_id_editor = h.write_script(
-        "rename-id.sh",
-        "#!/bin/sh\nsed 's/id = \"probe-bugs\"/id = \"different-id\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![rename_id_editor.to_string_lossy().into_owned()];
-    assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 1);
+    h.env.editor = replacing_editor(&[("id = \"probe-bugs\"", "id = \"different-id\"")]);
+    let rejected = h.run(&["edit", "probe-bugs"]);
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stderr.contains("`id` cannot be changed"), "{}", rejected.stderr);
     assert_eq!(
         std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap(),
         snapshot_bytes
     );
 
     // Invalid `execution_environment` value in editor is refused and leaves disk untouched.
-    let bad_env_editor = h.write_script(
-        "bad-exec-env.sh",
-        "#!/bin/sh\nsed 's/execution_environment = \"local\"/execution_environment = \"remote-cloud\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![bad_env_editor.to_string_lossy().into_owned()];
-    assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 1);
+    h.env.editor = replacing_editor(&[(
+        "execution_environment = \"local\"",
+        "execution_environment = \"remote-cloud\"",
+    )]);
+    let rejected = h.run(&["edit", "probe-bugs"]);
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stderr.contains("execution_environment must be"), "{}", rejected.stderr);
     assert_eq!(
         std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap(),
         snapshot_bytes
@@ -705,14 +751,6 @@ fn spawn_http_fixture(
 fn manual_run_requires_a_single_scheduler_admission() {
     let mut h = Harness::new();
     let marker = h._tmp.path().join("runner-invoked.txt");
-    let runner_script = h.write_script(
-        "fake-runner.sh",
-        &format!(
-            "#!/bin/sh\necho \"$1|$RAGON_AUTOMATION_ID|$CODEX_HOME\" > \"{m}.tmp\" && mv \"{m}.tmp\" \"{m}\"\n",
-            m = marker.display()
-        ),
-    );
-
     assert_eq!(
         h.run(&[
             "add",
@@ -731,7 +769,7 @@ fn manual_run_requires_a_single_scheduler_admission() {
         0
     );
 
-    h.env.runner_argv = Some(vec![runner_script.to_string_lossy().into_owned()]);
+    h.env.runner_argv = Some(fixture_command("mark", &[marker.to_str().unwrap()]));
     // Nothing listens on port 1 and no test beside this one can be given it, so nobody admitted this request.
     let loopback = std::net::Ipv4Addr::LOCALHOST;
     h.env.local_web_port = 1;
@@ -1127,11 +1165,7 @@ fn exercise_foreign_owner(third_machine: bool) {
         "ACTIVE"
     );
 
-    let edit_remote_script = client.write_script(
-        "edit-remote.sh",
-        "#!/bin/sh\nsed 's/check server/check server deeply/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    client.env.editor = vec![edit_remote_script.to_string_lossy().into_owned()];
+    client.env.editor = replacing_editor(&[("check server", "check server deeply")]);
     let edit_remote_out = client.run(&["edit", "srv-task"]);
     assert_eq!(edit_remote_out.exit_code, 0, "stderr: {}", edit_remote_out.stderr);
     assert_eq!(

@@ -737,14 +737,29 @@ class ModelGateClaudeWeb:
             return f"Error: {said if isinstance(said, str) else SENTENCES.get(code, code)}"
         document = content.get("content")
         document = document if isinstance(document, dict) else {}
-        source = document.get("source")
-        source = source if isinstance(source, dict) else {}
-        data = source.get("data")
-        if not isinstance(data, str) or source.get("type") != TEXT:
+        data = cls.page(document)
+        if data is None:
             data = "[This document could not be read on this node.]"
         title = document.get("title")
         heading = f"<title>{title}</title>\n" if isinstance(title, str) and title else ""
         return f"<document>\n<source>{content.get('url')}</source>\n{heading}{data}\n</document>"
+
+    @classmethod
+    def page(cls, document: dict[str, Any]) -> str | None:
+        """A fetched document's text; None for a PDF or a picture, which another server fetched."""
+        source = document.get("source")
+        source = source if isinstance(source, dict) else {}
+        data = source.get("data")
+        return data if isinstance(data, str) and source.get("type") == TEXT else None
+
+    @classmethod
+    def unread(cls, block: dict[str, Any]) -> bool:
+        """Whether a result block holds a document that `text` leaves out."""
+        content = block.get("content")
+        if not isinstance(content, dict) or content.get("type") != FETCHED:
+            return False
+        document = content.get("content")
+        return cls.page(document if isinstance(document, dict) else {}) is None
 
     @classmethod
     def dated(cls, row: dict[str, Any]) -> str:

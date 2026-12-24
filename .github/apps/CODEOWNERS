@@ -55,6 +55,7 @@
 /specs/DREAMFERENCE_PRIMARY_WATCHDOG.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md @dreamference/docs
 /tests/admin_placement_driver.js @dreamference/quality
+/tests/test_absent_tools.py @dreamference/quality
 /tests/test_admin_placement_browser.py @dreamference/quality
 /tests/admin_host_driver.js @dreamference/quality
 /tests/test_admin_host_browser.py @dreamference/quality
