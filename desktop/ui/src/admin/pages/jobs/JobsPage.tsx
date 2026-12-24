@@ -31,7 +31,7 @@ export function jobsSnapshotKey(transport: AdminTransport): string {
   return transport.nodes
     .flatMap(item => transport.jobs(item.id))
     .map(job =>
-      `${job.id}:${job.state}:${job.progress ?? ""}:${job.stage ?? ""}:${job.summary ?? ""}:${job.cancelError ?? ""}:${logDigest(job.log)}`,
+      `${job.id}:${job.state}:${job.progress ?? ""}:${job.stage ?? ""}:${job.summary ?? ""}:${job.cancelError ?? ""}:${logDigest(job.log)}:${job.wholeLog ?? ""}`,
     )
     .join("|");
 }
@@ -349,7 +349,7 @@ export function JobDrawer({ job, node, session, transport, close, openJob }: {
       )}
       {showNoCancel && <p>{t.noCancelReason}</p>}
       <h4>{t.logHeading}</h4>
-      <pre data-admin-control="job-log">{job.log.length ? job.log.join("\n") : t.noLogYet}</pre>
+      <pre data-admin-control="job-log">{job.log.length ? job.log.join("\n") : job.wholeLog ? t.noLogKept : t.noLogYet}</pre>
       {retryError && <p role="alert" data-admin-control="job-retry-error">{retryError}</p>}
       <div className="admin-job-actions">
         {canCancel && !job.cancelError && (

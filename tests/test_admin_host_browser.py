@@ -4,8 +4,7 @@ Tracker #759. The built `ragon` serves the page, and the installed `ragon-admin`
 through the root helper it renders itself. Only the system's own commands are stand-ins, in one
 folder: `sudo`, `id`, `apt-get`, `sed`, `systemctl` and `sar`, the program whose absence is the fault.
 `sudo` runs the helper as this user and for no verb but `probe` and `sysstat`, so whatever else is
-wrong with the machine that runs the test stays as it is. The log in the job's details is empty for
-now (bug #1401, with its own test in tests/test_admin_exec.py). Gated like
+wrong with the machine that runs the test stays as it is. Gated like
 tests/test_accounts_page_browser.py; Linux only, as the root helper is.
 """
 
@@ -133,6 +132,7 @@ def test_host_page_fixes_a_failed_check_and_shows_the_job_and_the_new_result(
     assert "Fix automated checks on box" in seen["drawer"], seen
     assert "Completed" in seen["drawer"], seen
     assert RESULT in seen["drawer"], seen
+    assert "Setting up sysstat" in seen["drawer"], seen
     assert seen["after"]["state"] == "ok", seen
     assert "sar is installed" in seen["after"]["text"], seen
 

@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Matokeo ya kumbukumbu",
   "admin.jobs.jobsText.noLogYet": "Hakuna kumbukumbu iliyorekodiwa bado.",
+  "admin.jobs.jobsText.noLogKept": "Hakuna kumbukumbu inayohifadhiwa kwa kazi hii.",
   "admin.jobs.jobsText.loadingDetails": "Inapakia maelezo ya kazi…",
   "admin.jobs.jobsText.cancellingNotice": "Inaghairi… inasubiri nodi isimamishe kitengo cha kazi.",
   "admin.jobs.jobsText.cancelFailed": "Kazi haikuweza kughairiwa.",

@@ -188,6 +188,7 @@ export function parseJobRecord(
     ...(admin !== undefined ? { admin } : {}),
     ...(inputs !== undefined ? { inputs } : {}),
     log,
+    ...(previous?.wholeLog ? { wholeLog: true } : {}),
   };
 }
 

@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Đầu ra nhật ký",
   "admin.jobs.jobsText.noLogYet": "Chưa có đầu ra nhật ký nào.",
+  "admin.jobs.jobsText.noLogKept": "Không lưu nhật ký cho công việc này.",
   "admin.jobs.jobsText.loadingDetails": "Đang tải chi tiết công việc…",
   "admin.jobs.jobsText.cancellingNotice": "Đang hủy… chờ nút dừng đơn vị công việc.",
   "admin.jobs.jobsText.cancelFailed": "Không thể hủy công việc.",

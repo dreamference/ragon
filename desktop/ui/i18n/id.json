@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Keluaran log",
   "admin.jobs.jobsText.noLogYet": "Belum ada keluaran log yang tercatat.",
+  "admin.jobs.jobsText.noLogKept": "Tidak ada log yang disimpan untuk tugas ini.",
   "admin.jobs.jobsText.loadingDetails": "Memuat detail tugas…",
   "admin.jobs.jobsText.cancellingNotice": "Membatalkan… menunggu node menghentikan unit tugas.",
   "admin.jobs.jobsText.cancelFailed": "Tugas tidak dapat dibatalkan.",

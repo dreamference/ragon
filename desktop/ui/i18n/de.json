@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Protokollausgabe",
   "admin.jobs.jobsText.noLogYet": "Noch keine Protokollausgabe aufgezeichnet.",
+  "admin.jobs.jobsText.noLogKept": "Für diesen Auftrag wird kein Protokoll aufbewahrt.",
   "admin.jobs.jobsText.loadingDetails": "Auftragsdetails werden geladen…",
   "admin.jobs.jobsText.cancellingNotice": "Wird abgebrochen… warte darauf, dass der Knoten die Auftragseinheit stoppt.",
   "admin.jobs.jobsText.cancelFailed": "Der Auftrag konnte nicht abgebrochen werden.",
