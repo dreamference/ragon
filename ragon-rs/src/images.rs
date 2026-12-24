@@ -287,6 +287,15 @@ mod tests {
         // An isolated child can exercise offered() without changing other tests' environment.
         const CHILD: &str = "RAGON_TEST_IMAGE_REGISTRATION";
         if std::env::var_os(CHILD).is_some() {
+            #[cfg(not(windows))]
+            {
+                let case = PathBuf::from(std::env::var_os("RAGON_TEST_CASE_FILE").unwrap());
+                let executable = std::env::current_exe().unwrap();
+                assert!(
+                    !crate::launcher_test_home::inside(&executable, case.parent().unwrap()),
+                    "the platform marker case must run the launcher test binary outside its fixture"
+                );
+            }
             let home = ragon_node_locator::home_dir().unwrap();
             let marker = ragon_node_locator::node_id_file().unwrap();
             assert!(offered(false, true).is_none());
