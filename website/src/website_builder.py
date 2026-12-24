@@ -881,7 +881,7 @@ class WebsiteBuilder:
             "[[dir]]": language["dir"],
             "[[canonical]]": f"{SITE_URL}{path}",
             "[[og_image]]": f"{SITE_URL}{cls.og_image_path()}",
-            "[[alternates]]": cls.alternates(languages),
+            "[[alternates]]": cls.alternates(languages, tail),
             "[[langmenu]]": cls.lang_menu(
                 language, languages, strings.get("top.lang_label", "Language"), tail
             ),
