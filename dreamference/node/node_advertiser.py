@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT, WEB_PORT
@@ -439,17 +440,24 @@ class NodeAdvertiser:
         stays stopped. A failure is said and changes nothing else. Nothing goes to standard output:
         the primary reads it during a pairing.
         """
+        cls.restart_running_web()
+        cls._follow("search service", cls._move_search)
+
+    @classmethod
+    def restart_running_web(cls) -> None:
+        """Restarts a running web page; a failure is said on the standard error."""
+        cls._follow("web page", cls._restart_web)
+
+    @staticmethod
+    def _follow(service: str, step: Callable[[], str]) -> None:
+        """Runs one step for a service that runs here, and says when it did not work."""
         with contextlib.redirect_stdout(sys.stderr):
-            for service, step in (
-                ("web page", cls._restart_web),
-                ("search service", cls._move_search),
-            ):
-                try:
-                    problem = step()
-                except (OSError, subprocess.SubprocessError) as error:
-                    problem = str(error)
-                if problem:
-                    _say(f"⚠️  The {service} that runs here did not follow: {problem}")
+            try:
+                problem = step()
+            except (OSError, subprocess.SubprocessError) as error:
+                problem = str(error)
+            if problem:
+                _say(f"⚠️  The {service} that runs here did not follow: {problem}")
 
     @classmethod
     def _restart_web(cls) -> str:

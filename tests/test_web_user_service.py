@@ -95,9 +95,16 @@ def user(tmp_path):
         RAGON_ACCOUNTS_URL=f"http://127.0.0.1:{accounts.server_address[1]}",
     )
     log = (tmp_path / "manager.log").open("w")
+    # A manager needs a control group it may write to, which a login session or a service does not
+    # have: the machine's own user manager gives it one. A scope is this very process, so its signals
+    # and its exit are the manager's.
+    machine = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes"]
+    inner = [f"{name}={env[name]}" for name in ("XDG_RUNTIME_DIR", "SYSTEMD_UNIT_PATH")]
+    own = [str(MANAGER), "--user", "--unit=basic.target", "--log-target=console"]
     manager = subprocess.Popen(
-        [str(MANAGER), "--user", "--unit=basic.target", "--log-target=console"],
-        env=env,
+        [*scope, "env", *inner, *own],
+        env={**env, "XDG_RUNTIME_DIR": machine},
         stdout=log,
         stderr=log,
     )
@@ -129,6 +136,10 @@ def user(tmp_path):
             manager.wait()
         log.close()
         accounts.shutdown()
+        # The manager keeps a folder nobody may open there, which would keep the rest from going.
+        closed = runtime / "systemd" / "inaccessible" / "dir"
+        if closed.is_dir():
+            closed.chmod(0o700)
         shutil.rmtree(runtime, ignore_errors=True)
 
 

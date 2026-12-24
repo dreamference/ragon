@@ -58,6 +58,8 @@ STARTING_DIFF_OFF: Final[str] = (
     "off on the primary. Commit and push them, or submit without CODEX_STARTING_DIFF."
 )
 STORE_DIR: Final[str] = "cloud-store"
+DIFFS_DIR: Final[str] = "cloud-diffs"
+DIFF_SUFFIX: Final[str] = ".diff"
 STATE_FILE: Final[str] = "cloud-state.json"
 NOTICES_FILE: Final[str] = "cloud-notices.json"
 NOTICES_MAX: Final[int] = 200
@@ -1202,7 +1204,7 @@ class CloudTasks:
     def forget_start(self, directory: int, identifier: str) -> None:
         """Take back the claim of a start that did not happen: the job waits again."""
         with contextlib.suppress(OSError), self._starts(wait=True):
-            self._write_marker(directory, identifier, "")
+            self._write_private_text(directory, identifier + SEEN, "")
 
     @classmethod
     def _write_start(
@@ -1218,18 +1220,20 @@ class CloudTasks:
         paused = float(task.get("paused_s", 0.0)) if task else 0.0
         if task and task.get("paused_at") is not None:
             paused += max(0.0, now - float(task["paused_at"]))
-        cls._write_marker(directory, identifier, f"{now!r} {paused!r}" + f" {UNIT_UP}" * up)
+        cls._write_private_text(
+            directory, identifier + SEEN, f"{now!r} {paused!r}" + f" {UNIT_UP}" * up
+        )
 
     @staticmethod
-    def _write_marker(directory: int, identifier: str, text: str) -> None:
-        """Replace a marker in one step: a failed write leaves the one that was there."""
+    def _write_private_text(directory: int, name: str, text: str) -> None:
+        """Publish an owner-only file in one step after a successful write."""
         temp = f".{secrets.token_hex(16)}.tmp"
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
         descriptor = os.open(temp, flags, 0o600, dir_fd=directory)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 handle.write(text)
-            os.replace(temp, identifier + SEEN, src_dir_fd=directory, dst_dir_fd=directory)
+            os.replace(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
         except OSError:
             with contextlib.suppress(OSError):
                 os.unlink(temp, dir_fd=directory)
@@ -1409,18 +1413,43 @@ class CloudTasks:
         status, turns, diff, error = checked
         now = self.clock()
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=now)
-        if not self.fit(task["user"], state, task["id"]):
-            # Accepted, so the node stops resending a result that can never be stored.
-            error = "The result is larger than your cloud task storage limit."
-            task.update(status=FAILED, turns=[], diff="", error=error)
         try:
+            if not self.fit(task["user"], state, task["id"]):
+                self._compact_report(state, task, diff)
             self.save(state)
         except (OSError, ValueError):
-            return 503, {
+            return HTTP_UNAVAILABLE, {
                 "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
             }
         self.record_notice(task, now)
         return HTTP_OK, {"ok": True}
+
+    def _compact_report(self, state: dict[str, Any], task: dict[str, Any], diff: str) -> None:
+        """Keep the original outcome and put an out-of-quota diff in the primary's writable store."""
+        folder = self.store_dir() / DIFFS_DIR
+        name = task["id"] + DIFF_SUFFIX
+        error = "The result is larger than your cloud task storage limit."
+        if diff:
+            kept = (folder / name).relative_to(self.state_dir)
+            error += f" The primary kept the diff in its gate state folder as {kept}."
+        task.update(turns=[], diff="", error=error if diff else task["error"] or error)
+        if not self.fit(task["user"], state, task["id"]):
+            raise ValueError(error)
+        if diff:
+            self._keep_report_diff(folder, name, diff)
+
+    @classmethod
+    def _keep_report_diff(cls, folder: Path, name: str, diff: str) -> None:
+        """Keep a diff in a private directory without following directory or file links."""
+        folder.mkdir(mode=0o700, exist_ok=True)
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(directory)
+            if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                raise PermissionError("The cloud diff directory must be private.")
+            cls._write_private_text(directory, name, diff)
+        finally:
+            os.close(directory)
 
     def load_notices(self) -> dict[str, Any]:
         """Read the bounded notice outbox; absent or unreadable starts fresh without failing a report."""

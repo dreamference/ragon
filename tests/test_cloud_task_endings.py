@@ -349,6 +349,40 @@ def test_a_finished_diff_is_kept_until_its_report_is_stored(primary, monkeypatch
     assert not (primary.spaces / task_id).exists()
 
 
+@pytest.mark.parametrize("blocked_write", [False, True])
+def test_a_finished_diff_survives_the_members_storage_limit(primary, monkeypatch, blocked_write):
+    store = primary.state / mgc.STORE_DIR
+    store.mkdir(mode=0o700)
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    other = primary.send()
+    state = primary.tasks.load()
+    occupied = sum(len(json.dumps(task)) for task in state["tasks"].values())
+    monkeypatch.setattr(mgc, "USER_LIMIT", occupied + 1024)
+    diff = DIFF + "+" + "x" * 4096 + "\n"
+    (primary.folder / "diff").write_text(diff)
+
+    folder = store / "cloud-diffs"
+    kept = folder / f"{task_id}.diff"
+    if blocked_write:
+        folder.touch()
+    assert AdminRunner.execute_job(primary.units.pop()) == 0
+    if blocked_write:
+        assert primary.record(task_id)["status"] == mgc.RUNNING
+        assert (store / cjc.REPORTS_DIR / f"{task_id}.json").is_file()
+        folder.unlink()
+
+    ended = primary.record(task_id)
+    assert ended["status"] == "completed"
+    assert f"{mgc.STORE_DIR}/cloud-diffs/{task_id}.diff" in ended["error"]
+    assert kept.read_text() == diff and kept.stat().st_mode & 0o777 == 0o600
+    assert not (store / cjc.REPORTS_DIR / f"{task_id}.json").exists()
+    assert primary.record(other)["status"] == mgc.RUNNING
+    primary.consumer.clock = lambda: time.time() + cjc.REPORT_KEEP_S + 60
+    primary.consumer.tick()
+    assert not kept.exists()
+
+
 def no_room(monkeypatch):
     """A disk on which no file can be made any more, in the folders of the gate."""
     real = os.open

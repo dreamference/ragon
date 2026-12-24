@@ -15,6 +15,8 @@
 //! - `ragon exec`, where nobody may be watching, also ends when the node could not be reached for
 //!   [`NETWORK_WAIT_ENV`] / `ragon_network_wait_seconds` (10 minutes; `0` is no limit). Elsewhere
 //!   Codex shows that it waits for the network, and ending that stays with the person.
+//! - A connection that is taken and then cut is no refusal: Codex gives up after its few retries. When
+//!   none of them brought an answer, `ragon exec` ends that turn with the same line (tracker #1948).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -45,6 +47,7 @@ use codex_extension_api::TurnErrorInput;
 use codex_extension_api::TurnLifecycleContributor;
 use codex_extension_api::TurnStopInput;
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::Op;
 use futures::StreamExt;
 use tokio::time::Instant;
@@ -95,6 +98,8 @@ struct Wait {
     heard: Instant,
     /// The first of the failures in a row that no answer has ended.
     failing: Option<Instant>,
+    /// Tries in a row that ended before an answer's head.
+    unanswered: u32,
     noticed: bool,
     ticked: Instant,
 }
@@ -105,6 +110,7 @@ impl Wait {
             phase: Phase::Idle,
             heard: now,
             failing: None,
+            unanswered: 0,
             noticed: false,
             ticked: now,
         }
@@ -113,12 +119,13 @@ impl Wait {
     /// A request goes out: the first since a rest, or one more try.
     fn sent(&mut self, now: Instant) {
         if self.phase == Phase::Idle {
-            (self.heard, self.ticked, self.failing) = (now, now, None);
+            (self.heard, self.ticked, self.failing, self.unanswered) = (now, now, None, 0);
         }
         self.phase = Phase::Sent(now);
     }
 
     fn failed(&mut self, now: Instant) {
+        self.unanswered = if matches!(self.phase, Phase::Sent(_)) { self.unanswered + 1 } else { 0 };
         self.phase = Phase::Failed;
         self.failing.get_or_insert(now);
     }
@@ -126,6 +133,22 @@ impl Wait {
     fn answering(&mut self) {
         self.phase = Phase::Answering;
         self.failing = None;
+        self.unanswered = 0;
+    }
+
+    /// How long the node has been away when Codex gives the turn up with `error`; `None` when the node
+    /// may have said why, which Codex then shows. What a node rejects is not tried again, so one failed
+    /// try is no lost node; `Other` is also Codex's kind for a connection that was cut.
+    fn given_up(&self, now: Instant, error: &CodexErrorInfo) -> Option<Duration> {
+        let lost = matches!(
+            error,
+            CodexErrorInfo::Other
+                | CodexErrorInfo::HttpConnectionFailed { http_status_code: None }
+                | CodexErrorInfo::ResponseStreamConnectionFailed { http_status_code: None }
+                | CodexErrorInfo::ResponseStreamDisconnected { http_status_code: None }
+        );
+        (lost && self.phase == Phase::Failed && self.unanswered >= 2)
+            .then(|| now.saturating_duration_since(self.heard))
     }
 
     fn event(&mut self, now: Instant, last: bool) {
@@ -306,6 +329,15 @@ impl Silence {
         Some((due, node, session, members))
     }
 
+    /// The last line for a turn of `ragon exec` that Codex gives up because the node never answered. A
+    /// sub-agent's lost turn is its parent's to handle, and the parent asks the same node next.
+    fn given_up(&self, thread: &str, error: &CodexErrorInfo) -> Option<String> {
+        let threads = locked(&self.threads);
+        let entry = threads.get(thread).filter(|entry| is_exec() && entry.session == thread)?;
+        let time = entry.wait.given_up(Instant::now(), error)?;
+        Some(line(Due::Unreachable(time), &entry.node, &entry.session))
+    }
+
     /// Looks once a second until the thread asks nothing of the node any more.
     async fn watch(self: Arc<Self>, thread: String) {
         loop {
@@ -411,8 +443,24 @@ impl TurnLifecycleContributor for Silence {
     }
 
     fn on_turn_error<'a>(&'a self, input: TurnErrorInput<'a>) -> ExtensionFuture<'a, ()> {
-        self.rest(input.thread_store.level_id());
-        Box::pin(async {})
+        let thread = input.thread_store.level_id();
+        let message = self.given_up(thread, &input.error);
+        self.rest(thread);
+        Box::pin(async move {
+            let Some(message) = message else { return };
+            self.sink.emit_warning(ExtensionWarning {
+                message,
+                thread_id: thread.to_string(),
+                turn_id: None,
+            });
+            // Codex would print its own error twice after this line. A program reading `--json` gets
+            // the failed turn it knows.
+            if !json_output() {
+                interrupt().await;
+                // The interrupt ends this turn here; should it not, Codex's error follows after all.
+                tokio::time::sleep(TICK * 5).await;
+            }
+        })
     }
 }
 
@@ -590,6 +638,25 @@ mod tests {
             }
             assert_eq!(seen, expected);
         }
+    }
+
+    #[test]
+    fn a_turn_given_up_after_unanswered_tries_only_is_a_lost_node() {
+        let start = Instant::now();
+        let cut = CodexErrorInfo::Other;
+        let mut wait = Wait::new(start);
+        wait.sent(start);
+        wait.failed(start + secs(1));
+        assert_eq!(wait.given_up(start + secs(1), &cut), None, "a rejected request is not tried again");
+        wait.sent(start + secs(2));
+        wait.failed(start + secs(3));
+        assert_eq!(wait.given_up(start + secs(3), &cut), Some(secs(3)));
+        let status = CodexErrorInfo::HttpConnectionFailed { http_status_code: Some(502) };
+        assert_eq!(wait.given_up(start + secs(3), &status), None, "the node's own answer is shown");
+        wait.sent(start + secs(4));
+        wait.answering();
+        wait.failed(start + secs(5));
+        assert_eq!(wait.given_up(start + secs(5), &cut), None, "the last try was answered");
     }
 
     #[test]

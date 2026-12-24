@@ -471,7 +471,11 @@ def _refuse_real_docker(monkeypatch, request):
             # `server start` stops the code index's scopes before its host-safety pre-flight
             # (specs/DREAMFERENCE_RAGON_CODE_INDEX.md §9.2): a test must never stop, freeze or
             # start a unit of the user's own systemd.
-            if Path(str(program)).name in ("systemctl", "systemd-run") and _changes_systemd(argv):
+            if (
+                Path(str(program)).name in ("systemctl", "systemd-run")
+                and _changes_systemd(argv)
+                and not _throwaway_user_manager(request, argv)
+            ):
                 raise AssertionError(
                     f"a test tried to run a real systemd command: {argv!r}; mock it"
                 )
@@ -2384,6 +2388,27 @@ def _changes_systemd(argv) -> bool:
         return True
     verbs = [w for w in words if not w.startswith("-")]
     return bool(verbs) and verbs[0] not in READ_ONLY_SYSTEMCTL
+
+
+# The one systemd command a test may run: tests/test_web_user_service.py starts a user manager of its
+# own, in a scope that ends with it. The words name no unit of the machine's, and the manager's
+# runtime folder is one the test made.
+USER_MANAGER_SCOPE: tuple = (
+    *("systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes", "env"),
+    *(r"XDG_RUNTIME_DIR=/tmp/rws-[A-Za-z0-9_]+", r"SYSTEMD_UNIT_PATH=/[^:]+/home/[^:]+:/[^:]+"),
+    *("/usr/lib/systemd/systemd", "--user", "--unit=basic.target", "--log-target=console"),
+)
+
+
+def _throwaway_user_manager(request, argv) -> bool:
+    import re
+
+    if request.node.path.name != "test_web_user_service.py" or not isinstance(argv, (list, tuple)):
+        return False
+    return len(argv) == len(USER_MANAGER_SCOPE) and all(
+        re.fullmatch(pattern, str(word))
+        for pattern, word in zip(USER_MANAGER_SCOPE, argv, strict=True)
+    )
 
 
 # launchctl verbs that only read.

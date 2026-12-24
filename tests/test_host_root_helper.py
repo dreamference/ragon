@@ -86,6 +86,10 @@ def test_the_helper_is_a_plain_shell_script_with_its_own_path(tmp_path):
         ["sysctl", "vm.min_free_kbytes=1"],
         ["docker-group", "root"],
         ["bwrap-profile", "/tmp/x"],
+        ["update-rollback"],
+        ["update-rollback", "../0.9.12"],
+        ["update-rollback", "--check"],
+        ["update-rollback", "0.9.12-a", "--force"],
     ],
 )
 def test_the_helper_refuses_what_it_does_not_know_before_it_asks_for_root(helper, argv):
@@ -106,6 +110,7 @@ def test_every_verb_it_knows_needs_root(helper, verb):
         "power": ["reboot"],
         "overlay-client": ["install", "0" * 64],
         "primary-key": ["set", "ssh-ed25519 AAAA"],
+        "update-rollback": ["0.9.12-a"],
     }
     result = helper(verb, *sample.get(verb, []))
     assert result.returncode == 1 and "must run as root" in result.stderr, result.stderr

@@ -62,6 +62,67 @@ test("R17: the rail stays beside Settings, its menu opens over the page, and a t
   }
 });
 
+test("Settings stands in the window's frame: its list and its page have the boxes of the chats and the pane (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    const drawn = (selector: string) => page.locator(selector).evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      const { backgroundColor, borderTopColor, borderTopWidth, borderTopLeftRadius, borderBottomRightRadius } = getComputedStyle(el);
+      return { box: [x, y, width, height].map(Math.round), backgroundColor, borderTopColor, borderTopWidth, borderTopLeftRadius, borderBottomRightRadius };
+    });
+    const chats = await drawn(".sidebar > .sidebar-body");
+    const pane = await drawn(".thread-pane");
+    expect(pane.borderTopLeftRadius).toBe("10px");
+    await page.keyboard.press("ControlOrMeta+,");
+    await expect(page.locator(".settings-view")).toBeVisible();
+    expect(await drawn(".settings-sidebar")).toEqual(chats);
+    expect(await drawn(".settings-page")).toEqual(pane);
+    // The search field is a grey pill without a line, and a group's name is as large as its pages.
+    const field = await page.locator(".settings-search input").evaluate((el) => { const s = getComputedStyle(el); return [s.borderTopColor, s.backgroundColor]; });
+    expect(field[0]).toBe("rgba(0, 0, 0, 0)");
+    expect(field[1]).not.toBe("rgb(255, 255, 255)");
+    expect(await page.locator(".settings-group-name").first().evaluate((el) => getComputedStyle(el).fontSize)).toBe("14px");
+    expect(await page.locator(".settings-nav button:not(.selected)").first().evaluate((el) => getComputedStyle(el).color)).toBe(await page.locator(".settings-nav button.selected").evaluate((el) => getComputedStyle(el).color));
+  } finally {
+    await close();
+  }
+});
+
+test("every page of Settings starts 40 px under its heading, and its plain buttons have one shape and stand apart (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    await page.keyboard.press("ControlOrMeta+,");
+    const names = await page.locator(".settings-nav button").allTextContents();
+    const odd: string[] = [];
+    let seen = 0;
+    for (const name of names) {
+      await page.locator(".settings-nav").getByRole("button", { name, exact: true }).click();
+      await page.waitForTimeout(250);
+      const found = await page.locator(".settings-page button:not([class])").evaluateAll((all) => all.filter((el) => el.checkVisibility() && !el.closest(".segmented")).map((el) => {
+        const s = getComputedStyle(el);
+        return [el.textContent, [Math.round(el.getBoundingClientRect().height), s.borderTopColor, s.borderTopLeftRadius, s.fontSize, s.backgroundColor === "rgb(255, 255, 255)" ? "white" : "grey"].join(" ")];
+      }));
+      seen += found.length;
+      // Under the heading, or under the line of help which belongs to it, the first block starts at one distance.
+      const gap = await page.locator(".settings-page").evaluate((el) => {
+        const flat = [...el.children].flatMap((child) => child.matches(".extensions-embedded") ? [...child.children] : [child]).filter((child) => (child as HTMLElement).checkVisibility());
+        const head = flat.findIndex((child) => child.matches("h3"));
+        if (head < 0) return 40;
+        const last = flat[head + 1]?.matches("p, .page-subtitle") ? head + 1 : head;
+        return Math.round(flat[last + 1].getBoundingClientRect().top - flat[last].getBoundingClientRect().bottom);
+      });
+      if (gap !== 40) odd.push(`${name}: the first block is ${gap} px under the heading`);
+      const near = await page.locator(".settings-page button:not([class]) + button:not([class])").evaluateAll((all) => all.filter((el) => el.checkVisibility() && !el.closest(".segmented") && el.getBoundingClientRect().left - el.previousElementSibling!.getBoundingClientRect().right < 6 && el.getBoundingClientRect().top === el.previousElementSibling!.getBoundingClientRect().top).map((el) => el.textContent));
+      odd.push(...near.map((text) => `${name}: ${text} touches the button before it`));
+      odd.push(...found.filter(([, look]) => look !== "28 rgba(0, 0, 0, 0) 12.5px 13px grey").map(([text, look]) => `${name}: ${text}: ${look}`));
+    }
+    expect(seen).toBeGreaterThan(5);
+    expect(odd).toEqual([]);
+  } finally {
+    await close();
+  }
+});
+
 test("R29: General holds the file and terminal destinations and a Notifications group; no Notifications or Project page", async () => {
   const { page, home, close } = await open();
   try {

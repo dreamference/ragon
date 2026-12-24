@@ -18,6 +18,7 @@ fn main() {
     let mut pid_file = None;
     let mut exit_code = 1i32;
     let mut exit_after_ms = None;
+    let mut hold_file = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let value = it.clone().next().cloned().unwrap_or_default();
@@ -25,6 +26,7 @@ fn main() {
             "--port" => port = value.parse().expect("--port needs a number"),
             "--host" => host = value,
             "--pid-file" => pid_file = Some(value),
+            "--hold-file" => hold_file = Some(value),
             "--exit-code" => exit_code = value.parse().expect("--exit-code needs a number"),
             "--exit-after-ms" => exit_after_ms = Some(value.parse::<u64>().expect("--exit-after-ms needs a number")),
             "--print" => {
@@ -48,6 +50,13 @@ fn main() {
             std::thread::sleep(Duration::from_millis(ms));
             std::process::exit(exit_code);
         });
+    }
+    if let Some(path) = hold_file {
+        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        while std::fs::exists(&path).expect("read the hold file") {
+            assert!(std::time::Instant::now() < deadline, "the drill did not release the engine");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
     let listener = TcpListener::bind((host.as_str(), port)).expect("bind");
     eprintln!("standin: listening on {} pid {}", listener.local_addr().unwrap(), std::process::id());

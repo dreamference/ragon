@@ -168,6 +168,8 @@ impl Provision {
     /// # Errors
     /// Not in that form, or the sender would not use it now.
     pub fn read(text: &[u8], now: u64) -> io::Result<Self> {
+        // Windows PowerShell puts a byte order mark in front of what it pipes to a program.
+        let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
         // The parser's message could quote the token.
         let given: Given = serde_json::from_slice(text)
             .map_err(|_| refused("the input is not a sender and a recipient list"))?;

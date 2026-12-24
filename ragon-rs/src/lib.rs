@@ -107,7 +107,9 @@ pub mod node_command;
 #[cfg(any(target_os = "macos", windows, all(test, unix)))]
 mod node_link;
 mod node_model_transfer;
+mod node_pair_ends;
 pub mod node_pairing;
+mod node_records;
 pub mod node_request;
 pub mod node_silence;
 pub mod notice;
@@ -509,6 +511,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if no_new_privs::starts_agents(&args) {
         no_new_privs::set().map_err(anyhow::Error::msg)?;
     }
+    // Before anything asks whom this machine follows (#1744).
+    ragon_node_locator::set_service_primary(ragon_web_server::primary_only::service_primary);
     // The environment as the terminal gave it, before anything below changes it (#885).
     daemon_env::note();
     // `--refine`/`--no-refine` are Ragon's (refine.rs), already turned into its variable.
@@ -3038,6 +3042,13 @@ mod tests {
         let out: Vec<String> =
             with_configured_model(flagged, "served").iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(&out[1..3], &strings(&["-c", "model=\"mine\""])[..]);
+    }
+
+    /// Tracker #1744: a shell of another account than the service's learns its primary from there.
+    #[test]
+    async fn every_start_can_ask_the_nodes_service_whom_it_follows() {
+        prepare_args(&codex_like(), ["ragon", "--version"].iter().map(OsString::from).collect()).await.unwrap();
+        assert!(ragon_node_locator::asks_service());
     }
 
     #[test]

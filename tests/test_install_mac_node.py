@@ -779,6 +779,15 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     assert 'self.home.join(".config/dreamference/node-id")' in supervisor
 
 
+def test_a_manual_run_opens_the_pairing_socket_only_once_it_is_allowed():
+    """A refused `sudo ragon server run` leaves the running daemon's socket alone (tracker #2002)."""
+    supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
+    makes_the_hooks = "mac::MacNode::new(&opts)"
+    assert supervisor.count(makes_the_hooks) == 1
+    allowed = r"serve_if_allowed\(&opts, \|\| \{\s*ragon_supervisor::cli::run_with\(&args, &mut "
+    assert re.search(allowed + re.escape(makes_the_hooks), supervisor)
+
+
 def test_no_advertise_writes_no_node_id(tmp_path, release_server):
     result = installed(tmp_path, release_server, "--no-model", "--no-advertise")
     assert result.returncode == 0, result.stdout + result.stderr

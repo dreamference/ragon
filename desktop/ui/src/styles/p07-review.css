@@ -1,6 +1,6 @@
 /* The review pane (DESKTOP_PARITY §2.5): a column beside the thread, Ctrl+Shift+G. */
 .work.review-open { grid-template-columns: var(--sidebar) minmax(360px, 1fr) minmax(420px, 48%); }
-.bar-action.active { color: var(--accent-text); background: var(--accent-soft); }
+.bar-action.active { color: var(--text); background: var(--selected); }
 .work.tabs-full { grid-template-columns: var(--sidebar) 0 1fr; }
 .work.tabs-full.sidebar-hidden { grid-template-columns: var(--rail) 0 1fr; }
 .work.tabs-full .thread-pane { visibility: hidden; overflow: hidden; }

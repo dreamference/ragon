@@ -234,6 +234,13 @@ pub fn firewall_command(dirs: &[PathBuf]) -> String {
     )
 }
 
+/// The PowerShell with which the primary's watchdog removes its own service and this program of it, which
+/// only administrators can change. One line, to paste.
+pub fn watchdog_command(program: &Path, purge: bool) -> String {
+    let purge = if purge { " --purge" } else { "" };
+    format!("& {} uninstall{purge}; if ($LASTEXITCODE) {{ throw 'it was not removed' }}", quoted(&program.to_string_lossy()))
+}
+
 /// What `powershell.exe -EncodedCommand` takes: the script in UTF-16LE, in base64. No quoting of
 /// a command line can then go wrong.
 pub fn encoded(script: &str) -> String {
@@ -916,6 +923,10 @@ mod platform {
             format!("its entry in your Path ({})", bin.display()),
             format!("the mDNS firewall rules of {} (an Administrator step)", rule_dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(" and ")),
         ];
+        let watchdog = ragon_primary_watchdog::installed_program().ok().filter(|program| program.is_file());
+        if let Some(program) = &watchdog {
+            plan.push(format!("the primary's watchdog and its service ({} uninstall, an Administrator step)", program.display()));
+        }
         if let Some(file) = &stale_record {
             plan.push(format!("{} (the record of a desktop app that is gone)", file.display()));
         }
@@ -933,7 +944,14 @@ mod platform {
         }
 
         let mut left = Vec::new();
-        // The firewall first: it is the step that may need someone at the screen.
+        // The steps that may need someone at the screen come first.
+        if let Some(program) = &watchdog {
+            let command = watchdog_command(program, options.purge);
+            match run_elevated(&command) {
+                Ok(()) => println!("✅ The primary's watchdog removed."),
+                Err(why) => left.push(format!("the primary's watchdog: {why}; an administrator removes it with, in PowerShell: {command}")),
+            }
+        }
         let command = firewall_command(&rule_dirs);
         match run_elevated(&command) {
             Ok(()) => println!("✅ Firewall: this install's mDNS rules removed."),
@@ -1221,6 +1239,7 @@ mod tests {
             "ragon-fetch.exe",
             "ragon-code.exe",
             "ragon-rescue.exe",
+            "ragon-primary-watchdog.exe",
             "codex-windows-sandbox-setup.exe",
             "codex-command-runner.exe",
             "ragon.exe.old",
@@ -1247,6 +1266,15 @@ mod tests {
         assert!(command.contains("$Program.StartsWith($_, 'OrdinalIgnoreCase')"));
         assert!(command.ends_with("Remove-NetFirewallRule -ErrorAction Stop"));
         assert!(!command.contains('\n'), "one line, to paste");
+    }
+
+    #[test]
+    fn the_watchdog_command_quotes_the_program_and_fails_when_it_does() {
+        let program = Path::new(r"C:\Program Files\O'Brien\ragon-primary-watchdog.exe");
+        let line = r"& 'C:\Program Files\O''Brien\ragon-primary-watchdog.exe' uninstall";
+        let fails = "; if ($LASTEXITCODE) { throw 'it was not removed' }";
+        assert_eq!(watchdog_command(program, false), format!("{line}{fails}"));
+        assert_eq!(watchdog_command(program, true), format!("{line} --purge{fails}"));
     }
 
     #[test]

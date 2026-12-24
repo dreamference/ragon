@@ -343,6 +343,16 @@ describe("every Settings group is the one card", () => {
     }
   });
 
+  it.each([
+    ["pt", /celular.*nome de usuário e uma senha do Ragon/],
+    ["ha", /node da ke wani wuri a intanet/],
+  ] as const)("Devices uses the expected pairing terminology in %s", async (locale, wording) => {
+    await show("connections", { connection: { pane: "devices" } }, locale);
+    const card = [...main().querySelectorAll("fieldset")]
+      .find((item) => item.getAttribute("aria-label") === desktopLabel("pairingAndRemote", locale));
+    expect(card?.querySelector(".setting-row .setting-note")?.textContent).toMatch(wording);
+  });
+
   it("with memories off the three switches under it wait", async () => {
     await show("personalization", { readConfig: async () => ({}) });
     expect(box("Memories")?.disabled).toBe(false);

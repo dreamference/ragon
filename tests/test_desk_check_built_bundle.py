@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import other_build
 from tests.test_desk_check_real_tools import CASES, DESK, _need
 
 RAGON = Path(os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path())
@@ -39,6 +40,8 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def desk(tmp_path_factory):
     """Runs `ragon desk` in a home of its own, with the built bundle installed there."""
+    if reason := other_build(RAGON):
+        pytest.skip(reason)
     ragon = _need(str(RAGON) if RAGON.is_file() else None, f"the built ragon ({RAGON})")
     docs = RAGON.with_name("ragon-docs")
     docs = _need(str(docs) if docs.is_file() else None, f"ragon-docs beside {RAGON}")

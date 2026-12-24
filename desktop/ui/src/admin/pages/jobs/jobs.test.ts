@@ -360,6 +360,18 @@ describe("parseJobRecord carry-over", () => {
   });
 });
 
+// Tracker #1913: such a job failed, and the version on the node is another one all the same.
+describe("a failed rollback says what is installed", () => {
+  const line = "The previous version is installed, but version 0.9.12 failed its health check.";
+  it.each([
+    ["the job record", { state: "failed", result: { ok: false, summary: line, fields: { changed: true } } }],
+    ["the v1 operation", { state: "failed", result: { summary: line, changed: true }, error: { code: "operation_failed", message: line } }],
+  ])("from %s", (_name, raw) => {
+    const job = parseJobRecord({ id: "j1", node: "n1", action: "update.rollback", ...raw }, id => id);
+    expect([job?.state, job?.summary, job?.error]).toEqual(["failed", line, line]);
+  });
+});
+
 describe("a failed cancel is only shown while the job can still be cancelled", () => {
   const previous = { id: "j1", node: "primary", label: "Backup", state: "running" as const, log: [], cancelError: "The cancel did not reach the node." };
   it.each(["done", "failed", "cancelled", "interrupted"] as const)("drops the cancel error once the job is %s", state => {

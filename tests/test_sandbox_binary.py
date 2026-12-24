@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 GATE = os.environ.get("RAGON_RELEASE_GATE") == "1"
@@ -23,6 +24,7 @@ WORKSPACE_WRITE = ("-c", 'sandbox_mode="workspace-write"')
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(sys.platform != "linux", reason="the Linux sandbox"),
     pytest.mark.skipif(not GATE and not Path(RAGON).is_file(), reason=f"no ragon at {RAGON}"),
 ]

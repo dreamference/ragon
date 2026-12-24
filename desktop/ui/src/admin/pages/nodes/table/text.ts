@@ -60,5 +60,5 @@ export const tableText = localized({
   userCapNone: "The most sessions one user can run at the same time, on all nodes together. Empty: no cap, because the cluster has no nodes.",
   saved: "Saved.",
   notSaved: "The change was not saved.",
-  secretsLeft: (node: string) => msg("{node} was removed, but the cluster's secrets are still on it. Switch it on and connect it, so that the primary can delete them.", { node }),
+  secretsLeft: (node: string) => msg("{node} was removed, but has not confirmed that it deleted the cluster's secrets. Switch it on and connect it, so that the primary can ask it again.", { node }),
 });

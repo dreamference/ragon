@@ -186,6 +186,7 @@ impl Environment {
 
 /// Runs `ragon automations <args>` with the process environment, printing to stdout/stderr.
 pub fn run(args: &[String]) -> i32 {
+    ragon_automations_sched::ask_the_nodes_service();
     if matches!(args.first().map(String::as_str), Some("help" | "--help" | "-h")) {
         print!("{}", args::USAGE);
         return 0;

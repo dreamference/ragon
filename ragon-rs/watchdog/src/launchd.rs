@@ -6,9 +6,9 @@
 //! left alone.
 //!
 //! launchd starts a service that fails again and again, and never says that it gave up. One that has
-//! not stayed up for [`GIVEN_UP`] is dead here.
+//! not stayed up for a minute is dead here.
 
-use crate::local::{LOOK, RESCUE, RESTART, Tries, WEB_PORT, Web};
+use crate::local::{Failing, LOOK, RESCUE, RESTART, Tries, WEB_PORT, Web};
 use crate::repair::{Turn, Unit};
 use crate::service::Platform;
 use crate::{RequestResult, SERVICES, Service, manifest};
@@ -22,11 +22,6 @@ const AGENTS: &str = "Library/LaunchAgents";
 const PROGRAMS: &str = "/usr/local/lib/ragon";
 /// `launchctl print` of a service that launchd does not have.
 pub const NOT_LOADED: i32 = 113;
-
-/// Longer than six of launchd's own tries, which come ten seconds apart.
-const GIVEN_UP: Duration = Duration::from_secs(60);
-/// A service that failed is well again once one process of it has lived this long.
-const STEADY: Duration = Duration::from_secs(30);
 
 /// The system's own commands and files. The tests have recorded ones.
 pub trait System {
@@ -118,41 +113,6 @@ impl Job {
         match words.iter().position(|word| word == "--port") {
             Some(index) => words.get(index + 1)?.parse().ok(),
             None => Some(WEB_PORT),
-        }
-    }
-}
-
-/// How long a service has not stayed up.
-#[derive(Default)]
-struct Failing {
-    since: Option<Instant>,
-    /// The process that runs now, and since when.
-    up: Option<(u32, Instant)>,
-}
-
-impl Failing {
-    fn note(&mut self, pid: Option<u32>, now: Instant) -> Unit {
-        match (pid, self.since) {
-            (Some(_), None) => Unit::Passing,
-            (Some(pid), Some(_)) => {
-                let (_, up) = *self
-                    .up
-                    .insert(self.up.filter(|(old, _)| *old == pid).unwrap_or((pid, now)));
-                if now.duration_since(up) >= STEADY {
-                    *self = Self::default();
-                    return Unit::Passing;
-                }
-                Unit::Starting
-            }
-            (None, _) => {
-                self.up = None;
-                let since = *self.since.get_or_insert(now);
-                if now.duration_since(since) >= GIVEN_UP {
-                    Unit::Dead
-                } else {
-                    Unit::Starting
-                }
-            }
         }
     }
 }
