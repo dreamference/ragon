@@ -298,6 +298,57 @@ async fn sixty_requests_a_minute_per_name_then_the_429() {
     assert_eq!(w.relay.totals(&config.name).refusals, 1);
 }
 
+// Red-team D2: requests that fail the secret check must not use up the name's per-minute allowance: the
+// name is public (it is in the hooks URL and the certificate log), the secret is not.
+#[tokio::test]
+async fn junk_requests_to_a_public_name_do_not_starve_the_real_ones() {
+    let root = scratch("junk");
+    let w = world(root.path(), None).await;
+    let config = opt_in(&w).await;
+    let (handler, calls, _) = counting(b"{}");
+    let _t = relay_client::run(config.clone(), handler, w.client_tls.clone());
+    wait_for("the tunnel", || w.relay.tunnel_up(&config.name)).await;
+    let sni = format!("{}.{DOMAIN}", config.name);
+    for n in 0..(relay::RATE_PER_MINUTE + 5) {
+        let _ = kakao(&w, &sni, &post(&format!("/kakao/wrong-{n}"), b"{}")).await;
+    }
+    let real = kakao(&w, &sni, &post(&format!("/kakao/{}", config.secret), b"{}")).await;
+    assert!(
+        status_line(&real).contains("200"),
+        "after {} junk requests the real one got {:?}; node calls {}",
+        relay::RATE_PER_MINUTE + 5,
+        status_line(&real),
+        calls.load(Ordering::SeqCst),
+    );
+}
+
+#[test]
+fn a_window_gives_back_a_refunded_event_and_reports_full_without_counting() {
+    let mut w: relay::Window<String> = relay::Window::new();
+    let (t0, span, key) = (Instant::now(), Duration::from_secs(60), "n".to_string());
+    assert!(!w.is_full(&key, t0, 2, span));
+    assert!(w.allow(&key, t0, 2, span, 10) && w.allow(&key, t0, 2, span, 10));
+    assert!(w.is_full(&key, t0, 2, span));
+    w.refund(&key);
+    assert!(!w.is_full(&key, t0, 2, span));
+    assert!(w.allow(&key, t0, 2, span, 10));
+}
+
+#[test]
+fn sources_in_one_ipv6_slash_64_or_mapped_v4_share_one_key() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let a = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0xaaaa, 0, 0, 1));
+    let b = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0xbbbb, 0xcccc, 0xdddd, 0xeeee));
+    let other = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 3, 0, 0, 0, 1));
+    assert_eq!(relay::source_key(a), relay::source_key(b));
+    assert_ne!(relay::source_key(a), relay::source_key(other));
+    assert_eq!(relay::source_key(IpAddr::V4(Ipv4Addr::LOCALHOST)), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert_eq!(
+        relay::source_key(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped())),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    );
+}
+
 #[tokio::test]
 async fn a_body_over_the_limit_is_refused_before_it_is_read() {
     let root = scratch("size");
