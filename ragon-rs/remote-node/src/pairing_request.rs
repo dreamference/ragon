@@ -51,7 +51,7 @@ const NOT_ALONE: &str = "Pairing requires an installed node without a primary or
 const NO_NODE_ID: &str = "This machine has no node id, by which a primary finds it: --no-advertise leaves it out. \
                           To add it to a cluster, run the installer again without --no-advertise.";
 /// The other client says the same (secondary_pairing.py, AT_THE_PRIMARY; a test compares them).
-const AT_THE_PRIMARY: &str = "On the primary, `ragon-admin node door` shows whether its door is open, and `ragon-admin node door --install` opens it.";
+const AT_THE_PRIMARY: &str = "On the primary, `ragon-admin node door` shows whether its door is open, and `ragon-admin node door --install` opens it. Then run `ragon node request --switched-on` again.";
 const RUN_AGAIN: &str = "run `ragon node request --switched-on` again to finish it.";
 /// How a node that has a primary gets its certificate.
 pub(crate) const CERTIFICATE_COMES: &str = "the primary sends one within a day; at once with: ragon-admin node certificates --renew (on the primary)";
@@ -407,7 +407,7 @@ impl<'a> Flow<'a> {
                 }
             }
         }
-        let said = format!("Could not verify the primary at {address}.\n{causes}{AT_THE_PRIMARY} Then run `{COMMAND}` again.");
+        let said = format!("Could not verify the primary at {address}.\n{causes}{AT_THE_PRIMARY}");
         Err(Ending::Exit(self.console.said(&said, 1)))
     }
 
