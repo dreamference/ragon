@@ -671,6 +671,29 @@ def test_live_scan_without_root_refuses_unreadable_netstat_output(bad):
         live.listening("forge", process=proc, system=system)
 
 
+def test_live_scan_without_root_reads_whole_ipv6_addresses(monkeypatch, recwarn):
+    """Without `-l`, netstat on macOS cuts an IPv6 address to 16 characters."""
+    linked, routed = "fe80::1234:5678:9abc:def0%en0", "2001:db8::1234:5678"
+    owned = {500: [(sc.LOOPBACK, HTTP_PORT), (routed, SSH_PORT)]}
+    system, proc = _macos_unprivileged_node([], owned)
+    delattr(system, "netstat")
+
+    def netstat(command, **_):
+        rows = ["Proto Recv-Q Send-Q  Local Address  Foreign Address  (state)"]
+        for ip, port in [*owned[500], (linked, 7000)]:
+            shown = ip if "-l" in command else ip[:16]
+            rows.append(f"tcp{6 if ':' in ip else 4} 0 0 {shown}.{port} *.* LISTEN")
+        return subprocess.CompletedProcess(command, 0, "\n".join(rows) + "\n", "")
+
+    monkeypatch.setattr(sc.shutil, "which", lambda name: name)
+    monkeypatch.setattr(sc.subprocess, "run", netstat)
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    assert live.listening("forge", process=proc, system=system) == owned[500]
+    assert [str(w.message) for w in recwarn.list] == [
+        f"listening sockets whose owner cannot be told: {linked} port 7000"
+    ]
+
+
 def test_live_scan_without_root_refuses_missing_or_failing_netstat(monkeypatch, tmp_path):
     system, proc = _macos_unprivileged_node([], {500: [(sc.LOOPBACK, HTTP_PORT)]})
     delattr(system, "netstat")
