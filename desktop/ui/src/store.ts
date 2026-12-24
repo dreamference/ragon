@@ -46,6 +46,8 @@ export interface TurnView {
   approvalReviews?: Record<string, Pick<ItemGuardianApprovalReviewCompletedNotification, "action" | "review">>;
   /** The turn's place in the primary's queue while all seats are taken (`queueLine`); any other news of the turn ends it. */
   waiting?: string | null;
+  /** Why Ragon stopped the turn when its model node fell silent, and how to go on (`NODE_SILENT`). */
+  stopped?: string | null;
 }
 
 /** One consult's answer, or its preview. Every Stop consult of a turn has the same hook run id. */
@@ -55,6 +57,9 @@ export interface AdvisorEntry {
   text: string;
   complete: boolean;
 }
+
+/** How the launcher's line begins when it stops a turn (`STOPPED` in ragon-rs/src/node_silence.rs). */
+export const NODE_SILENT = "The turn was stopped: ";
 
 const ADVISOR_FINDING = "Advisor finding about your task. Check it against the code; you may reject it.\n";
 
@@ -206,6 +211,7 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
       advisor: before.advisor?.filter((entry) => entry.complete || turn.status === "inProgress"),
       advisorInterrupted: before.advisorInterrupted,
       advisorEnded: before.advisorEnded,
+      stopped: before.stopped,
       approvalReviews: turn.approvalReviews ?? before.approvalReviews,
     };
   });
@@ -405,6 +411,14 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     }
     case "error":
       return onError(state, notification.params);
+    case "warning": {
+      // It names no turn: it is sent as the running one is ended, and may arrive after that end.
+      const { threadId, message } = notification.params;
+      const view = threadId ? state.threads[threadId] : undefined;
+      const turnId = view?.activeTurnId ?? view?.turns.at(-1)?.id;
+      if (!threadId || !turnId || !message.startsWith(NODE_SILENT)) return state;
+      return withThread(state, threadId, (known) => withTurn(known, turnId, (turn) => ({ ...turn, stopped: message })));
+    }
     case "hook/started": {
       const { threadId, turnId, run } = notification.params;
       if (!isAdvisorHook(run.statusMessage)) return state;

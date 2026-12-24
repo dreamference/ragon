@@ -85,10 +85,11 @@ ROUTE_MARK: Final[str] = "ragon-public-route"
 MAX_PORT: Final[int] = 0xFFFF
 
 # Both listeners share one allowance per source, including control and hooks on 443.
-# Tracking already counts the incoming connection, so reject only above the cap.
+# Tracking already counts the incoming connection, so reject only above the cap. A source is one
+# IPv4 address or one IPv6 /64, which a single client usually holds whole (tracker #1774).
 _SOURCE_TABLE: Final[str] = "per_source"
 _SOURCE_LIMITS: Final[tuple[str, ...]] = (
-    f"    tcp-request connection track-sc0 src table {_SOURCE_TABLE}",
+    f"    tcp-request connection track-sc0 src,ipmask(32,64) table {_SOURCE_TABLE}",
     "    tcp-request connection reject if { sc0_conn_cur gt 50 }",
     "    tcp-request connection reject if { sc0_conn_rate gt 100 }",
 )
@@ -311,6 +312,7 @@ class RemotePublicRoute:
                 "    timeout server 1h",
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
+                f"    bind :::{BOX_PUBLIC_PORT} v6only",
                 f"    unique-id-format {secret}",
                 *_SOURCE_LIMITS,
                 "    tcp-request inspect-delay 5s",
@@ -321,6 +323,7 @@ class RemotePublicRoute:
                 "    default_backend refuse",
                 "frontend ragon_http",
                 f"    bind :{BOX_HTTP_PORT}",
+                f"    bind :::{BOX_HTTP_PORT} v6only",
                 f"    unique-id-format {secret}",
                 *_SOURCE_LIMITS,
                 "    timeout client 30s",
@@ -412,6 +415,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage"
 rm -rf {shlex.quote(folder)}
+{RemoteBox.ipv4_only_step()}
 if [ ! -d "$state" ]; then mkdir -m 0700 "$state"; fi
 if ! command -v haproxy >/dev/null; then
     touch "$state/package"
@@ -664,6 +668,7 @@ echo {PUBLIC_REMOVED_MARK}
                 f"{(done.stderr or done.stdout).replace(secret, '[redacted]').strip()[-800:]}"
             )
             return False
+        RemoteBox.report_ipv6(done)
         # The node learns the secret only after the box runs with it; if this write fails the box
         # and the node disagree and the listener refuses every connection (fail closed).
         if not cls.write_route_secret(secret):

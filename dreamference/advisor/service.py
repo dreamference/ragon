@@ -1,22 +1,38 @@
 """Advisor setup, status, remove and the text-only switch."""
 
 import subprocess
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
 from dreamference.advisor.env import AdvisorEnv
+from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
+from dreamference.advisor.link_authorization import LEFT_OVER, LinkAuthorization
+from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
 from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.registered_stage import RegisteredStage
+from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.state import PEER_RE, AdvisorState
-from dreamference.advisor.store import ModelStore
+from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.system import TEXT_TARGET
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 
 WINDOWS_DISABLED: Final = "Enable [features] advisor_windows_pair for Windows Advisor Preview."
 _STOP: Final = "stop"
 WITHOUT_ADVICE: Final = "Sessions can continue without advice."
 
 OFF_HINT = "ragon-admin advisor text-only off"
+REMOVE_HINT = "ragon-admin advisor remove"
+REMOVE_FIRST: Final = (
+    "Remove the current Advisor stage before changing its half, peer, or model directory."
+)
+PEER_CHANGED: Final = "the pairing with that node changed while this setup ran; run the setup again"
+KEYS_FAILED: Final = "❌ The pair link keys could not be set up: {error}. Nothing was switched."
+READINGS: Final = 2  # a service that was replaced during a reading is read once more
+STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
 
 
 PREVIEW_NOTE = (
@@ -42,7 +58,7 @@ class AdvisorService:
         *,
         service_executable: Path | None = None,
     ) -> int:
-        """Measures the link, fetches this half, switches to text-only, loads the engine.
+        """Measures the link, fetches the model, switches to text-only, loads the engine.
 
         Args:
             half: The local model stage.
@@ -51,98 +67,137 @@ class AdvisorService:
             service_executable: The provisioned Windows SCM-aware stage host for a new installation.
 
         Returns:
-            0 on success, or 1 when a step failed.
+            int: 0 once this box's half listens; 1 when a step failed, with the boot target, the
+                pairing's files and an earlier setup put back.
         """
-        state = AdvisorState.read(self.env.root)
         if self.env.windows:
-            try:
-                self._windows_setup_executable(half, peer, service_executable)
-            except (OSError, ValueError) as error:
-                self.say(f"❌ {error} {WITHOUT_ADVICE}")
+            return self._windows_setup(half, peer, service_executable)
+        missing = self.env.engine.unavailable()
+        if missing:
+            self.say(
+                f"❌ The Advisor is not available on this box: {missing}. Nothing was changed."
+            )
+            return 1
+        prepared = self._fetch(half, peer)
+        if prepared is None:
+            return 1
+        link, fetched = prepared
+        try:  # the peer is asked before the lock is taken
+            peer_node = self._peer_node(peer)
+            peer_key = self.env.keys.peer_public(peer_node or peer)
+        except RuntimeError as error:
+            self.say(KEYS_FAILED.format(error=error))
+            return 1
+        with LinkAuthorization.lock(self.env.root):
+            if not self._unchanged():
                 return 1
+            state = AdvisorState.read(self.env.root)
+            state.begin_setup(half, peer, peer_node, link)
+            return self._start(state, peer_key, keep_desktop, fetched)
+
+    def _peer_node(self, peer: str) -> str:
+        """The id of the paired node `peer`; asked again under the lock, as pairings change.
+
+        Raises:
+            RuntimeError: It is not paired, or no host key is pinned for it.
+        """
+        return self.env.peer_id(peer) if self.env.peer_id else ""
+
+    def _fetch(self, half: int, peer: str) -> tuple[str, int] | None:
+        """The measured link and the number of files fetched; None when a step refused."""
         reading = self.env.probe.measure(peer)
         refusal = LinkMeasure.refusal(reading)
         if refusal:
             self.say(f"❌ The link to {peer} is not good enough for the Advisor: {refusal}.")
-            return 1
-        link = f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s"
+            return None
         try:
-            fetched = self.store.fetch(self.env.source, half)
+            fetched = self.store.fetch(self.env.source, half, self.say)
         except ModelHashError as error:
             self.say(f"❌ Model download refused: {error}. Nothing was kept.")
-            return 1
-        what = f"fetched {len(fetched)} file(s)" if fetched else "already here, hashes match"
+            return None
+        except STEP_ERRORS as error:
+            self.say(f"❌ The model could not be fetched: {error}. Nothing was switched.")
+            return None
+        return f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s", len(fetched)
+
+    def _unchanged(self) -> bool:
+        """Whether the fetched files are still here; asked under the lock that a purge takes too."""
+        if self.store.intact():
+            return True
+        self.say(f"❌ Advisor setup failed: {CHANGED}. Nothing was switched.")
+        return False
+
+    def _say_model(self, half: int, fetched: int) -> None:
+        what = f"fetched {fetched} file(s)" if fetched else "already here, hashes match"
         self.say(f"Model half {half}: {what}.")
-        state.half, state.peer, state.link = half, peer, link
-        if self.env.windows:
-            if self._start_windows_setup(state, service_executable, half, peer):
+
+    def _start(self, state: AdvisorState, peer_key: str, keep_desktop: bool, fetched: int) -> int:
+        try:
+            if self._peer_node(state.peer) != state.peer_node:
+                raise RuntimeError(PEER_CHANGED)
+            own = self.env.keys.private_key().read_bytes()
+        except RuntimeError as error:
+            self.say(KEYS_FAILED.format(error=error))
+            return 1
+        self._say_model(state.half or 0, fetched)
+        before = SetupSnapshot.take(self.env.root, None if keep_desktop else self.env.system)
+        state.installed = False  # until this half listens
+        state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
+        state.build, state.split = self.env.engine.identity()
+        try:
+            self._bring_up(state, own, peer_key, keep_desktop)
+        except BaseException as error:
+            self._undo(before, error)
+            if isinstance(error, STEP_ERRORS):
                 return 1
-        else:
-            if keep_desktop:
-                self.say("The desktop stays loaded; the Advisor has less memory to work with.")
-            else:
-                self._text_only(state, on=True)
-            self.env.engine.load(self.store.dir, half)
-        state.installed = True
-        state.write(self.env.root)
-        self.say(f"✅ Advisor is set up (half {half}, link {link}).")
+            raise
+        self.say(f"✅ Advisor is set up (half {state.half}, link {state.link}).")
         self.say(PREVIEW_NOTE)
         return 0
 
-    def _windows_setup_executable(
-        self, half: int, peer: str, executable: Path | None
-    ) -> Path | None:
-        manager = self.env.windows_service
-        if not self.env.windows_pair_enabled or manager is None:
-            raise ValueError(WINDOWS_DISABLED)
-        if not PEER_RE.fullmatch(peer):
-            raise ValueError("Invalid Advisor peer name.")
-        if manager.exists():
-            if manager.configuration() != (half, peer, self.store.dir.resolve()):
-                raise ValueError(
-                    "Remove the current Advisor stage before changing its half, peer, or model directory."
-                )
-            return None
-        if executable is None:
-            raise ValueError("Supply the provisioned Advisor stage host with --service-executable.")
-        return executable
+    def _bring_up(self, state: AdvisorState, own: bytes, peer_key: str, keep_desktop: bool) -> None:
+        """Every step that changes this box; `_undo` reverses them."""
+        root, engine = self.env.root, self.env.engine
+        # A running stage keeps its old pin in memory. Stop it before replacing that pin.
+        engine.unload()
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        SetupSnapshot.write_private(root / KEY_NAME, own)
+        SetupSnapshot.write_private(root / PEERS_NAME, f"{peer_key}\n".encode())
+        if keep_desktop:
+            self.say("The desktop stays loaded; the Advisor has less memory to work with.")
+        else:
+            self._text_only(state, on=True)
+        state.write(root)  # the engine reads the peer from here
+        self.say("Starting this half; loading the model can take some minutes.")
+        engine.load(self.store.dir, state.half or 0)
+        state.url, state.ca_file = engine.endpoint()
+        LinkBinding.write(root, state.peer, state.url, state.ca_file)
+        state.installed = True
+        state.write(root)
 
-    def _start_windows_setup(
-        self, state: AdvisorState, executable: Path | None, half: int, peer: str
-    ) -> int:
-        manager = self.env.windows_service
-        assert manager is not None
-        try:
-            # Fetching can take a while. Check the registration again before changing it.
-            install = self._windows_setup_executable(half, peer, executable)
-            if install is not None:
-                manager.install(install, self.store.dir, half, peer)
-            manager.grant_model_access(self.store.dir.resolve())
-            state.installed = True
-            state.write(self.env.root)
-        except (OSError, ValueError) as error:
-            self.say(f"❌ {error} {WITHOUT_ADVICE}")
-            return 1
-        return self.windows_control("start")
-
-    def windows_control(self, operation: str) -> int:
-        """Run a local Windows service action, allowing stop with the preview disabled."""
-        manager = self.env.windows_service
-        if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
-            self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
-            return 1
-        state = AdvisorState.read(self.env.root)
-        actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
-        try:
-            if not manager.exists() or (operation != _STOP and not state.installed):
-                self.say(f"Set up the Windows Advisor stage first. {WITHOUT_ADVICE}")
-                return 1
-            actions[operation]()
-        except OSError as error:
-            self.say(f"❌ {error} {WITHOUT_ADVICE}")
-            return 1
-        self.say(f"Windows Advisor stage: {operation} complete.")
-        return 0
+    def _undo(self, before: SetupSnapshot, error: BaseException) -> None:
+        """Puts this box back as it was before a setup that failed, an earlier engine included."""
+        self.say(f"❌ Advisor setup failed: {str(error) or type(error).__name__}.")
+        steps: list[Callable[[], None]] = [
+            self.env.engine.unload,
+            before.restore_files,
+            lambda: before.restore_target(self.env.system),
+        ]
+        half = before.state.half
+        if before.state.installed and half is not None:
+            steps.append(lambda: self.env.engine.load(self.store.dir, half))
+        clean = True
+        for step in steps:
+            try:
+                step()
+            except STEP_ERRORS as problem:
+                clean = False
+                self.say(f"❌ Not everything could be put back: {problem}. Run: {REMOVE_HINT}")
+        if clean:
+            self.say(
+                "The boot target, the pairing files and any earlier setup are as they were before. "
+                "The downloaded model is kept."
+            )
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
         system = self.env.system
@@ -177,71 +232,75 @@ class AdvisorService:
         if self.env.windows:
             self.say("The Advisor text-only setting is available on systemd hosts.")
             return 1
-        state = AdvisorState.read(self.env.root)
-        self._text_only(state, on=on)
-        state.write(self.env.root)
+        with LinkAuthorization.lock(self.env.root):  # a setup or remove writes the same record
+            state = AdvisorState.read(self.env.root)
+            self._text_only(state, on=on)
+            state.write(self.env.root)
         return 0
 
     def status(self) -> int:
-        """Prints the state. 0 healthy, 1 set up but not answering, 3 not set up."""
-        state = AdvisorState.read(self.env.root)
+        """Prints the state. 0 healthy, 1 not answering or the model not whole, 3 not set up."""
         if self.env.windows:
-            return self._windows_status(state)
+            return self._windows_status()
+        state = AdvisorState.read(self.env.root)
         if not state.installed:
-            return self._not_set_up()
+            return self._not_set_up(self.env.engine.unavailable())
         healthy = self.env.engine.healthy()
+        lost = "" if healthy else self.env.engine.unavailable()
         try:
             text_only: bool | None = self.env.system.default_target() == TEXT_TARGET
         except (OSError, subprocess.SubprocessError):
             text_only = None  # status must not need systemctl
         self.say(f"Advisor (Preview): half {state.half}, peer {state.peer}, link {state.link}")
-        self.say(f"engine: {'answering' if healthy else 'NOT answering'}")
-        self.say(
-            f"model: {'present' if self.store.present() else 'missing'} ({self.store.size_bytes()} bytes)"
-        )
+        self.say(f"engine: {'answering' if healthy else 'NOT answering'}{lost and f': {lost}'}")
+        whole = self._say_files(state)
         self.say(
             f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}"
         )
-        return 0 if healthy else 1
+        return 0 if healthy and whole else 1
 
-    def _not_set_up(self) -> int:
+    def _say_files(self, state: AdvisorState) -> bool:
+        """Says whether the model files that setup recorded are here, whole, and what to do if not."""
+        whole = self.store.holds(state.files)
+        model = "present" if whole else "incomplete" if self.store.present() else "missing"
+        self.say(f"model: {model} ({self.store.size_bytes()} bytes)")
+        if foreign := self.store.foreign(state.files):
+            self.say(f"Move what is not the model's out of {self.store.dir}: {', '.join(foreign)}")
+        elif not whole:
+            self.say("Run the setup again: it downloads only what is missing.")
+        return whole
+
+    def _not_set_up(self, missing: str = "") -> int:
         self.say(
-            "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+            f"Advisor (Preview): not available on this box: {missing}."
+            if missing
+            else "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
         )
         if self.store.present():
             self.say("model: present (kept from an earlier setup)")
+        if OwnStage(self.env.root, self.env.windows_service).left_over():
+            self.say(LEFT_OVER)
         return 3
-
-    def _windows_status(self, state: AdvisorState) -> int:
-        manager = self.env.windows_service
-        assert manager is not None
-        try:
-            if not manager.exists():
-                return self._not_set_up()
-            healthy = manager.healthy()
-        except OSError as error:
-            self.say(f"❌ {error} {WITHOUT_ADVICE}")
-            return 1
-        if state.installed:
-            self.say(f"Advisor (Preview): stage {state.half}, peer {state.peer}, link {state.link}")
-        self.say(f"Windows service: {'running' if healthy else 'unavailable'}.")
-        if not healthy:
-            self.say(WITHOUT_ADVICE)
-        return 0 if healthy else 1
 
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
+        with LinkAuthorization.lock(self.env.root) as box_held:
+            return self._remove(purge, box_held=box_held)
+
+    def _remove(self, purge: bool, *, box_held: bool) -> int:
         state = AdvisorState.read(self.env.root)
         if self.env.windows:
-            manager = self.env.windows_service
-            assert manager is not None
-            manager.uninstall(self.store.dir.resolve())
-        else:
-            self.env.engine.unload()
-        if not self.env.windows and state.previous_target:
+            return self._windows_remove(state, purge, box_held=box_held)
+        self.env.engine.unload()
+        if state.previous_target:
             self._text_only(state, on=False)
-        state.installed = False
-        state.half = None
+        return self._forget(state, purge)
+
+    def _forget(self, state: AdvisorState, purge: bool) -> int:
+        """Records that nothing is set up here; deletes the model with `purge`."""
+        for name in LINK_FILES:
+            (self.env.root / name).unlink(missing_ok=True)
+        state.forget_setup()
         state.write(self.env.root)
         if purge:
             self.store.purge()
@@ -249,3 +308,196 @@ class AdvisorService:
         else:
             self.say("✅ Advisor removed; the model is kept (delete it with --purge).")
         return 0
+
+    def _windows_setup(self, half: int, peer: str, executable: Path | None) -> int:
+        """Setup of a Windows stage: the service manager runs it, not this program's engine.
+
+        What may refuse is asked first, then the peer and the download without the lock, and then
+        all of it again under the lock that lasts until the stage has started.
+        """
+        root = self.env.root
+        try:
+            manager = self._windows_manager(peer)
+            with LinkAuthorization.lock(root, installing=True):
+                peer_node, _ = self._windows_setup_allowed(manager, half, peer, executable)
+            prepared = self._fetch(half, peer)
+            if prepared is None:
+                return 1
+            link, fetched = prepared
+            peer_key = self.env.keys.peer_public(peer_node or peer)
+            with LinkAuthorization.lock(root, installing=True):
+                if not self._unchanged():
+                    return 1
+                self._say_model(half, fetched)
+                now, install = self._windows_setup_allowed(manager, half, peer, executable)
+                if now != peer_node:
+                    raise ValueError(PEER_CHANGED)
+                state = AdvisorState.read(root)
+                state.begin_setup(half, peer, peer_node, link)
+                state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
+                self._register_windows_stage(manager, state, peer_key, install)
+                if self.windows_control("start"):
+                    return 1
+        except (RuntimeError, OSError, ValueError) as error:
+            self.say(f"❌ {error} {WITHOUT_ADVICE}")
+            return 1
+        self.say(f"✅ Advisor is set up (half {half}, link {link}).")
+        self.say(PREVIEW_NOTE)
+        return 0
+
+    def _windows_manager(self, peer: str) -> WindowsServiceManager:
+        """The service manager, once all that needs no look at the box allows a setup.
+
+        Raises:
+            ValueError: The preview is off, or `peer` is no name.
+        """
+        manager = self.env.windows_service
+        if not self.env.windows_pair_enabled or manager is None:
+            raise ValueError(WINDOWS_DISABLED)
+        if not PEER_RE.fullmatch(peer):
+            raise ValueError("Invalid Advisor peer name.")
+        return manager
+
+    def _windows_setup_allowed(
+        self, manager: WindowsServiceManager, half: int, peer: str, executable: Path | None
+    ) -> tuple[str, Path | None]:
+        """Checks the registration and the pairing; the caller holds the lock.
+
+        Returns:
+            tuple[str, Path | None]: The peer's node id, and the program to register; None when this
+                profile's own stage is registered already.
+
+        Raises:
+            RuntimeError: The peer is not paired.
+            OSError: The service manager did not answer, or there is no such program.
+            ValueError: The registered stage is not this setup's, or the program is none.
+        """
+        stage = OwnStage(self.env.root, manager)
+        if stage.registered and not stage.ours():
+            raise ValueError(self._not_ours(stage))
+        install = None
+        if not stage.registered:
+            if executable is None:
+                raise ValueError(
+                    "Supply the provisioned Advisor stage host with --service-executable."
+                )
+            manager.check_program(executable)
+            install = executable
+        node = self._peer_node(peer)
+        if stage.registered:
+            wanted = (half, peer, node, stage.model)  # it may read another folder than ours
+            state = stage.state
+            if wanted != (state.half, state.peer, state.peer_node, stage.registered.model):
+                raise ValueError(REMOVE_FIRST)
+        return node, install
+
+    def _register_windows_stage(
+        self,
+        manager: WindowsServiceManager,
+        state: AdvisorState,
+        peer_key: str,
+        install: Path | None,
+    ) -> None:
+        """Records how a removal finds the stage, and then registers it if it is a new one.
+
+        The record has the setup's id and the peer's id and key before the service exists.
+
+        Raises:
+            OSError: A step failed.
+        """
+        root, model = self.env.root, self.store.dir
+        if install is not None:
+            state.program, state.setup_id = str(install), uuid.uuid4().hex
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        SetupSnapshot.write_private(root / PEERS_NAME, f"{peer_key}\n".encode())
+        state.write(root)
+        if install is not None:
+            manager.install(install, model, state.half or 0, state.peer, state.setup_id)
+        manager.grant_model_access(model.resolve())
+        state.build = InstalledStage(root, state.program).build()
+        if not state.build:
+            raise OSError(f"The Advisor stage program {state.program} is missing.")
+        state.installed = True
+        state.write(root)
+
+    def windows_control(self, operation: str) -> int:
+        """Run a local Windows service action, allowing stop with the preview disabled."""
+        manager = self.env.windows_service
+        if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
+            self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
+            return 1
+        actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
+        try:
+            with LinkAuthorization.lock(self.env.root):
+                stage = OwnStage(self.env.root, manager)
+                refusal = self._not_ours(stage) if stage.registered and not stage.ours() else ""
+                if not stage.registered or (
+                    operation != _STOP and not refusal and not stage.state.installed
+                ):
+                    refusal = "Set up the Windows Advisor stage first."
+                if refusal:
+                    self.say(f"{refusal} {WITHOUT_ADVICE}")
+                    return 1
+                actions[operation]()
+        except OSError as error:
+            self.say(f"❌ {error} {WITHOUT_ADVICE}")
+            return 1
+        self.say(f"Windows Advisor stage: {operation} complete.")
+        return 0
+
+    @staticmethod
+    def _not_ours(stage: OwnStage) -> str:
+        """Why the registered service is left alone, and what replaces it."""
+        why = (
+            "was set up from another profile"
+            if stage.anothers()
+            else "has no matching record in this profile"
+        )
+        return (
+            f"The registered Windows Advisor stage {why}, so it was left as it is. To replace it, run "
+            f"{REMOVE_HINT} and then the setup again."
+        )
+
+    def _windows_status(self) -> int:
+        manager = self.env.windows_service
+        assert manager is not None
+        try:
+            for _ in range(READINGS):
+                stage = OwnStage(self.env.root, manager)
+                if not stage.registered:
+                    return self._not_set_up()
+                if not stage.ours():
+                    self.say(f"{self._not_ours(stage)} {WITHOUT_ADVICE}")
+                    return 1
+                running = manager.healthy()
+                whole = InstalledStage(self.env.root, str(stage.registered.program)).record()
+                if OwnStage(self.env.root, manager).registered == stage.registered:
+                    return self._say_windows(stage.state, running=running, whole=whole is not None)
+        except OSError as error:
+            self.say(f"❌ {error} {WITHOUT_ADVICE}")
+            return 1
+        self.say(f"The Windows Advisor stage was replaced meanwhile. Ask again. {WITHOUT_ADVICE}")
+        return 1
+
+    def _say_windows(self, state: AdvisorState, *, running: bool, whole: bool) -> int:
+        """Says how this profile's own stage is; 0 when it runs and is whole."""
+        if state.installed:
+            self.say(f"Advisor (Preview): stage {state.half}, peer {state.peer}, link {state.link}")
+        self.say(f"Windows service: {'running' if running else 'unavailable'}.")
+        if self._say_files(state) and not whole:
+            self.say(
+                "The stage program is missing or is not the one that setup recorded. Run the setup again."
+            )
+        if running and whole:
+            return 0
+        self.say(WITHOUT_ADVICE)
+        return 1
+
+    def _windows_remove(self, state: AdvisorState, purge: bool, *, box_held: bool) -> int:
+        manager = self.env.windows_service
+        assert manager is not None
+        # The one command that needs no proof: a person asked for the stage of this box to go. Without
+        # the lock of the box none was registered, so one that is by now is another setup's.
+        setup_id = None if box_held else state.setup_id
+        manager.uninstall(RegisteredStage(setup_id, self.store.dir.resolve(), Path(state.program)))
+        return self._forget(state, purge)

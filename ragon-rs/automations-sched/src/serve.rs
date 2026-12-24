@@ -239,8 +239,13 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    #[tokio::test]
-    async fn a_service_stop_releases_the_instance_lock_before_returning() {
+    #[test]
+    fn a_service_stop_releases_the_instance_lock_before_returning() {
+        let _alone = crate::starts_programs();
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(stop_releases_the_lock());
+    }
+
+    async fn stop_releases_the_lock() {
         let home = tempfile::TempDir::new().unwrap();
         let codex = home.path().join(".ragon");
         let runner = tempfile::NamedTempFile::new_in(home.path()).unwrap();

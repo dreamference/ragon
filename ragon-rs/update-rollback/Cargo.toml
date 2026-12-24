@@ -2,7 +2,7 @@
 # (trackers #216 and #217). A crate of its own with no path dependency: `ragon-rescue` must work without
 # the launcher, Python or a web service. src/bin/ragon-rescue.rs is that program; every
 # release brings it beside `ragon` (tracker #1252). The launcher uses the crate too (src/update_rollback.rs
-# there). The set-up still refuses on a real machine, so only the fixtures under tests/ and examples/
+# there). The set-up still refuses on Linux, so there only the fixtures under tests/ and examples/
 # create a record.
 [package]
 name = "ragon-update-rollback"
@@ -26,6 +26,7 @@ windows-sys = { version = "0.52", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_EventLog",
     "Win32_System_JobObjects",
@@ -39,4 +40,4 @@ windows-sys = { version = "0.52", features = [
 tempfile = "3.23.0"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.52", features = ["Win32_System_Services", "Win32_System_Threading"] }
+windows-sys = { version = "0.52", features = ["Win32_Storage_FileSystem", "Win32_System_Services", "Win32_System_Threading"] }

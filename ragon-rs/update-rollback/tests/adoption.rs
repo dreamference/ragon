@@ -4,7 +4,9 @@
 
 mod support;
 
-use ragon_update_rollback::{Folders, Installed, Layout, Outcome, State, hand_over, program};
+use ragon_update_rollback::{
+    Folders, Installed, Layout, NOT_SET_UP, Operation, Outcome, State, hand_over, program,
+};
 use std::fs;
 use std::path::Path;
 use support::{Machine, N, N1, N2, at_every_point, version_of};
@@ -139,7 +141,23 @@ fn windows_client(root: &Path) -> Machine {
     at(root, Layout::windows, &installed, &programs)
 }
 
+/// The model of a sidecar in the node's model store, and a large model beside it.
+const MODEL: &str = "Ragon/models/whisper/ggml-small.bin";
+const LARGE: &str = "Ragon/models/large.safetensors";
+
 fn windows_node(root: &Path) -> Machine {
+    for (file, content) in [
+        (MODEL, "the model of N"),
+        (LARGE, "no sidecar names it"),
+        (
+            "Program Files/Ragon/current/bin/sidecars/voice.json",
+            r#"{"id":"voice","argv":["{bin}/voice.exe","-m","{models}/whisper/ggml-small.bin","{models}/none"]}"#,
+        ),
+    ] {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
     let installed = Installed {
         node: Some(root.join("Program Files/Ragon")),
         ..Installed::default()
@@ -181,7 +199,7 @@ fn assert_starts(machine: &Machine, version: &str) {
 
 /// Rollback was never set up, or all of it is gone again.
 fn assert_untouched(machine: &Machine) {
-    assert!(!machine.guarded && !machine.closed);
+    assert!(!machine.guarded && !machine.closed && machine.firewall().is_empty());
     assert!(!machine.layout.record().exists());
     assert!(!machine.layout.state.join("reserve").exists());
     assert!(!machine.layout.generation(N).exists());
@@ -206,6 +224,63 @@ fn c1_every_layout_updates_and_rolls_back() {
         machine.restart();
         machine.assert_installed(N, &[N]);
         assert_starts(&machine, N);
+    }
+}
+
+#[test]
+fn a_firewall_that_takes_no_rule_stops_the_set_up_and_an_update_and_nothing_else() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = windows_node(root.path());
+    machine.no_rules = Some("the firewall is off".into());
+    let outcome = machine.adopt(true);
+    let said = format!("{outcome:?}");
+    assert!(said.contains("the firewall is off"), "{said}");
+    assert_untouched(&machine);
+
+    machine.no_rules = None;
+    machine.set_up();
+    machine.no_rules = Some("the firewall is off".into());
+    let why = machine.update(true, N1).unwrap_err();
+    assert!(why.contains("the firewall is off"), "{why}");
+    let stopped = machine.log.iter().any(|step| step == "stop");
+    assert!(!stopped, "{:?}", machine.log);
+}
+
+#[test]
+fn a_windows_node_keeps_the_models_that_its_sidecars_name() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = windows_node(root.path());
+    machine.set_up();
+    let store = root.path().join(MODEL);
+    // A later version brings another one into the store.
+    fs::write(&store, "a newer model").unwrap();
+    let models = machine.layout.generation(N).join("sidecar-models");
+    let kept = models.join("whisper/ggml-small.bin");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "the model of N");
+    assert_eq!(fs::read_dir(&models).unwrap().count(), 1);
+    machine.assert_installed(N, &[N]);
+
+    // A kept version with another model than its own is no way back.
+    assert_eq!(machine.update(true, N1), Ok(Outcome::Done));
+    fs::remove_file(&kept).unwrap();
+    fs::write(&kept, "damaged").unwrap();
+    let why = machine.rollback().unwrap_err();
+    assert!(why.contains("ggml-small.bin"), "{why}");
+    assert_eq!(fs::read_to_string(&store).unwrap(), "a newer model");
+}
+
+#[test]
+fn the_undo_of_a_windows_node_leaves_its_model_store() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = windows_node(root.path());
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    machine.restart();
+    // Somebody replaced the model after it was copied.
+    fs::write(root.path().join(MODEL), "a newer model").unwrap();
+    assert!(matches!(machine.resume(), Ok(Outcome::Returned(_))));
+    assert_untouched(&machine);
+    for (file, content) in [(MODEL, "a newer model"), (LARGE, "no sidecar names it")] {
+        assert_eq!(fs::read_to_string(root.path().join(file)).unwrap(), content);
     }
 }
 
@@ -460,6 +535,93 @@ fn c5_an_undo_that_cannot_finish_says_so_and_is_tried_again() {
     assert_eq!(machine.running.as_deref(), Some(N));
     assert!(matches!(machine.resume(), Ok(Outcome::Returned(_))));
     assert_untouched(&machine);
+}
+
+/// Before Ragon is removed: afterwards the uninstallers of every version work, because nothing is closed
+/// and nothing starts from the kept versions.
+#[test]
+fn the_undo_takes_everything_back_and_can_be_repeated() {
+    for (kind, prepare) in KINDS {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = prepare(root.path());
+        machine.set_up();
+        machine.update(true, N1).unwrap();
+        let before = machine.files();
+        for (answer, words) in [(None, "no terminal"), (Some("n\n"), "Nothing was changed")] {
+            let (code, out) = machine.cli(true, &["--undo"], answer);
+            assert!(code == 1 && out.contains(words), "{kind}: {out}");
+        }
+        assert!(machine.files() == before && machine.closed && machine.guarded);
+        // The switch may be off by now.
+        let (code, out) = machine.cli(false, &["--undo", "--yes"], None);
+        assert!(
+            code == 0 && out.contains("no longer set up"),
+            "{kind}: {out}"
+        );
+        assert_untouched(&machine);
+        for kept in [
+            &machine.layout.generation(N1),
+            &machine.layout.state.join("saved"),
+        ] {
+            assert!(!kept.exists(), "{kind}: {}", kept.display());
+        }
+        assert!(machine.old_versions().iter().all(|version| version == N));
+        machine.old_updater(N2, 1).unwrap();
+        let (code, out) = machine.cli(true, &["--undo", "--yes"], None);
+        assert_eq!((code, out), (1, format!("{NOT_SET_UP}\n")), "{kind}");
+    }
+}
+
+#[test]
+fn an_undo_waits_for_an_unfinished_operation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = mac_node(root.path());
+    machine.set_up();
+    let mut unfinished = machine.record();
+    unfinished.state = State::Held;
+    unfinished.operation = Some(Operation::Update);
+    unfinished.target = Some(unfinished.installed.clone());
+    let held = serde_json::to_string(&unfinished).unwrap();
+    fs::write(machine.layout.record(), &held).unwrap();
+    let (code, out) = machine.cli(true, &["--undo", "--yes"], None);
+    assert!(code == 1 && out.contains("unfinished"), "{out}");
+    assert_eq!(fs::read_to_string(machine.layout.record()).unwrap(), held);
+}
+
+#[test]
+fn an_undo_that_loses_power_anywhere_is_finished_by_the_boot_job() {
+    let prepared = |root: &Path| {
+        let mut machine = mac_node(root);
+        machine.set_up();
+        machine.update(true, N1).unwrap();
+        machine
+    };
+    let points = at_every_point(
+        prepared,
+        |machine| match machine.cli(true, &["--undo", "--yes"], None) {
+            (0, _) => Ok(Outcome::Nothing),
+            (_, out) => panic!("{out}"),
+        },
+        |machine, point| {
+            machine.restart();
+            match machine.resume() {
+                // The power went before the first write: nothing was undone.
+                Ok(Outcome::Nothing) => {
+                    assert_eq!(point, 0);
+                    assert!(machine.guarded && machine.closed);
+                }
+                outcome => {
+                    let last = outcome
+                        .as_ref()
+                        .is_err_and(|why| why.contains("not set up"));
+                    assert!(last || matches!(outcome, Ok(Outcome::Returned(_))));
+                    assert_untouched(machine);
+                    assert!(!machine.layout.generation(N1).exists());
+                }
+            }
+        },
+    );
+    assert!(points > 4, "only {points} points");
 }
 
 #[test]

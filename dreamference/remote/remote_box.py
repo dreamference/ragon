@@ -60,6 +60,7 @@ APT: Final[str] = "apt"
 # What the box's scripts print last, so a script that stopped half-way is not taken for done.
 READY_MARK: Final[str] = "ragon-box-ready"
 REMOVED_MARK: Final[str] = "ragon-box-removed"
+NO_IPV6_MARK: Final[str] = "ragon-box-no-ipv6"
 # The outcomes of one TLS handshake with the box's public port (`_handshake`).
 UNREACHABLE: Final[str] = "unreachable"
 VERIFIED: Final[str] = "verified"
@@ -218,6 +219,7 @@ class RemoteBox:
                 "    timeout server 1h",
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
+                f"    bind :::{BOX_PUBLIC_PORT} v6only",
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
                 f"    use_backend node if {{ req.ssl_sni -i {dns_name} }}",
@@ -321,6 +323,30 @@ class RemoteBox:
         """
         return f"umask 077; mkdir {shlex.quote(folder)} && cat > {shlex.quote(folder)}/stage.tgz"
 
+    @staticmethod
+    def ipv4_only_step() -> str:
+        """The line of a box script, run before the staged configuration is checked or installed.
+
+        On a relay whose kernel has no IPv6 (`ipv6.disable=1`) haproxy cannot open a `:::` listener
+        and does not start at all, IPv4 included (tracker #1775). Only the relay knows, so the script
+        takes those lines out there and prints `NO_IPV6_MARK`.
+
+        Returns:
+            str: Shell for `"$stage"/haproxy.cfg`; `/proc/net/if_inet6` exists with AF_INET6 only.
+        """
+        return (
+            "if [ ! -e /proc/net/if_inet6 ]; then "
+            f"sed -i '/^    bind :::/d' \"$stage\"/haproxy.cfg; echo {NO_IPV6_MARK}; fi"
+        )
+
+    @staticmethod
+    def report_ipv6(done: subprocess.CompletedProcess) -> None:
+        """Says in one line that the box's script left the relay on IPv4 only."""
+        if NO_IPV6_MARK in done.stdout:
+            print(  # noqa: T201 - console output of the setup commands
+                "⚠️  The box has no IPv6: haproxy there listens on IPv4 only."
+            )
+
     @classmethod
     def install_script(
         cls, arch: str, packages: str, folder: str, config_mode: str = "0644"
@@ -365,6 +391,7 @@ class RemoteBox:
                 f"  {install_haproxy}",
                 "  echo 'haproxy=installed' >> \"$manifest\"",
                 "fi",
+                cls.ipv4_only_step(),
                 f"[ -f {HAPROXY_CONFIG}.ragon-orig ] || cp {HAPROXY_CONFIG} {HAPROXY_CONFIG}.ragon-orig "
                 "2>/dev/null || true",
                 f'install -m {config_mode} "$stage"/haproxy.cfg {HAPROXY_CONFIG}',
@@ -554,6 +581,7 @@ class RemoteBox:
                 f"❌ Installing on {dns_name} failed:\n{(installed.stderr or installed.stdout).strip()[-800:]}"
             )
             return False
+        cls.report_ipv6(installed)
         return True
 
     @classmethod

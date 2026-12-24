@@ -1,10 +1,13 @@
 name: Pinned server chat
+# The landing check counts a run by this title (`landing_title` in scripts/required_ci_jobs.py).
+run-name: ${{ github.event_name }} ${{ github.event.pull_request.number || 'none' }} ${{ github.sha }}
 
 # GitHub's runners have no GB10. They build the pinned server, compare its contracts with the required set and check
 # the record of the run a person made on a GB10 (docs/dev/engine-hand-run.md). Nothing here waits for another runner.
 on:
   push:
     branches: [main, "next/**"]
+    # The same list as ENGINE_PATHS in scripts/required_ci_jobs.py, which a test compares.
     paths:
       - ragon-engine
       - .gitmodules
@@ -13,16 +16,12 @@ on:
       - scripts/engine_hand_run.py
       - scripts/engine_hand_run_plugin/**
       - scripts/engine_server_build.sh
-  # A pull request that moves the pin or adds a record shows here whether the two belong together.
+      - scripts/required_ci_jobs.py
+  # Every pull request and merge group starts this; `select` skips the jobs of one that leaves the engine alone.
   pull_request:
-    paths:
-      - ragon-engine
-      - .gitmodules
-      - .github/engine-hand-runs/**
-      - .github/workflows/engine-chat.yml
-      - scripts/engine_hand_run.py
-      - scripts/engine_hand_run_plugin/**
-      - scripts/engine_server_build.sh
+  merge_group:
+    branches: ["next/0.9.12"]
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       engine_commit:
@@ -43,11 +42,37 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: /scripts/required_ci_jobs.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # A push passed the path filter above and a manual run is meant: neither has a base, so both run.
+      - id: paths
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 scripts/required_ci_jobs.py select --workflow engine-chat.yml --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
   server-build:
     name: Pinned server build and contract list (no GPU)
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.run != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Require a successful selection
+        if: ${{ needs.select.result != 'success' || needs.select.outputs.run != 'true' }}
+        run: |
+          echo "::error::Server chat selection failed or returned an invalid result."
+          exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -63,12 +88,20 @@ jobs:
       - name: Require the engine to register exactly the required contracts
         run: python3 scripts/engine_hand_run.py list "$RUNNER_TEMP/engine/registered.json"
 
-  # No condition and no `needs`: GitHub shows a skipped job as passed. Without a record of this pin the job is red.
+  # GitHub shows a skipped job as passed, so the landing check makes the same choice itself and refuses a skip it
+  # does not agree with. Without a record of this pin the job is red.
   gpu-hand-run:
     name: Recorded GB10 run of the pinned server
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.run != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Require a successful selection
+        if: ${{ needs.select.result != 'success' || needs.select.outputs.run != 'true' }}
+        run: |
+          echo "::error::Server chat selection failed or returned an invalid result."
+          exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2 # a pull request's merge commit and the line it goes to

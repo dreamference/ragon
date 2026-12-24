@@ -176,6 +176,21 @@ describe("a thread from another device, live", () => {
     expect(view.turns[0].items).toEqual([]);
   });
 
+  it("keeps why Ragon stopped a turn, whichever comes first, until the next turn starts", () => {
+    const reason = "The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume t1";
+    const warning = (message: string) => ev({ method: "warning", params: { threadId: T, message } });
+    for (const events of [[warning(reason), completed("u")], [completed("u"), warning(reason)], [warning(reason), warning(reason), completed("u")]]) {
+      const view = foldLive(emptyLive([]), [started("u"), ...events], 1000);
+      expect(view.stopped).toBe(reason);
+      // The rollout does not have the line: it stays when the transcript takes the turn over.
+      expect(settleLive(view, [turnEnd], 1100)).toMatchObject({ turns: [], stopped: reason });
+      expect(foldLive(view, [started("v")]).stopped).toBeNull();
+      // A page that opens the thread afterwards reads it from the hub's buffer.
+      expect(foldLive(emptyLive([turnEnd]), [started("u"), ...events], 1000, true)).toMatchObject({ turns: [], stopped: reason });
+    }
+    expect(foldLive(emptyLive([]), [started("u"), warning("Skill descriptions were shortened")]).stopped).toBeNull();
+  });
+
   it("says where the thread runs, or since when its device has been away", () => {
     const live = { owner: "lap", owner_name: "the laptop", online: true, running: false, last_seen: 1000 };
     expect(banner(live, 1010)).toBe("Running on the laptop");

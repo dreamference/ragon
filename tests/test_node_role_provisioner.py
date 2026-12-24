@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +26,7 @@ from dreamference.node.node_role_provisioner import (
     SUDOERS_PATH,
     NodeRoleProvisioner,
 )
+from dreamference.node.node_serve import NodeServe
 from dreamference.vllm_server.host_root_helper import (
     DESKTOP_RELEASE_PROFILE,
     HELPER_PATH,
@@ -399,6 +401,29 @@ def test_the_key_is_appended_on_a_line_of_its_own_when_the_file_has_no_final_new
         "ssh-ed25519 AAAAmine owner@laptop",
         PUBLIC_KEY,
     ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the command of a POSIX machine")
+def test_the_key_is_appended_only_while_nobody_else_changes_the_file(role_fleet):
+    """#1443: a pairing there that read the file before wrote it back without the role's key."""
+    machine = FakeSession.machines["new-node"] = StandIn()
+    assert provision() == 0
+    append = next(c for c in machine.commands if "cat >> ~/.ssh/authorized_keys" in c)
+    keys = NodeServe.authorized_keys()
+    keys.parent.mkdir(mode=0o700, exist_ok=True)
+    keys.write_text("", encoding="utf-8")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home())}
+    with NodeServe.keys_lock():
+        running = subprocess.Popen(
+            ["/bin/sh", "-c", append], stdin=subprocess.PIPE, env=env, text=True
+        )
+        running.stdin.write(PUBLIC_KEY + "\n")
+        running.stdin.close()
+        with pytest.raises(subprocess.TimeoutExpired):
+            running.wait(0.7)
+        assert keys.read_text(encoding="utf-8") == ""
+    assert running.wait(20) == 0
+    assert keys.read_text(encoding="utf-8") == PUBLIC_KEY + "\n"
 
 
 @pytest.mark.parametrize(

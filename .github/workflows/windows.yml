@@ -702,8 +702,8 @@ jobs:
           icacls $work /grant "${name}:(OI)(CI)F" | Out-Null
           icacls $env:GITHUB_WORKSPACE /grant "${name}:(OI)(CI)RX" | Out-Null
           icacls (Split-Path $python) /grant "${name}:(OI)(CI)RX" | Out-Null
-          # Start-Process with -Credential gives the child the other user's environment, not this
-          # step's, so the settings travel in the program that user starts.
+          # The task below has that user's environment, not this step's, so the settings travel in
+          # the program it starts.
           $start = Join-Path $work "start.py"
           @(
             "import os, runpy, sys"
@@ -715,17 +715,30 @@ jobs:
           try {
             $log = Join-Path $work "pytest.log"
             $tests = @("an_update_hands_a_stopped_daemon_over", "a_primary_that_refuses", "with_the_switch_off", "an_idle_daemon_is_restarted") -join " or "
-            $words = "`"$start`" tests/test_daemon_update.py -q -rs -p no:cacheprovider --basetemp `"$work\pytest`" -k `"$tests`""
-            $run = Start-Process -FilePath $python -ArgumentList $words -WorkingDirectory $env:GITHUB_WORKSPACE `
-              -Credential (New-Object Management.Automation.PSCredential(".\$name", $password)) -LoadUserProfile `
-              -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
-            $null = $run.Handle
-            if (-not $run.WaitForExit(600000)) { $run.Kill(); throw "the tests did not end in 10 minutes" }
-            Get-Content $log, "$log.err" | Write-Host
-            if ($run.ExitCode -ne 0) { throw "the tests failed (exit $($run.ExitCode))" }
+            $words = "`"$start`" tests/test_daemon_update.py -q -rs -p no:cacheprovider -o faulthandler_timeout=120 --basetemp `"$work\pytest`" -k `"$tests`""
+            # A scheduled task: what Start-Process starts as another user is in a job no process may
+            # outlive, and the daemon must. Performance Log Users may log on for a task; the group
+            # makes nobody an administrator.
+            Add-LocalGroupMember -SID S-1-5-32-559 -Member $name
+            $command = "/d /c `"`"$python`" $words >`"$log`" 2>&1`""
+            Register-ScheduledTask -TaskName $name -User $name -Password $plain `
+              -Action (New-ScheduledTaskAction -Execute $env:ComSpec -Argument $command -WorkingDirectory $env:GITHUB_WORKSPACE) `
+              -Settings (New-ScheduledTaskSettingsSet -Priority 4 -AllowStartIfOnBatteries) | Out-Null
+            Start-ScheduledTask $name
+            $until = (Get-Date).AddMinutes(10)
+            # The task is ready, running or queued.
+            do {
+              Start-Sleep -Seconds 1
+              $code = (Get-ScheduledTaskInfo $name).LastTaskResult
+            } while ($code -in 0x41303, 0x41301, 0x41325 -and (Get-Date) -lt $until)
+            if (Test-Path $log) { Get-Content $log | Write-Host }
+            if ($code -eq 0x41301) { throw "the tests did not end in 10 minutes" }
+            if ($code -ne 0) { throw "the tests failed (exit $code)" }
             # 3 selections, 2 with 3 refusals, 2 switch states, 3 selections of a running daemon.
             if (-not (Select-String -Path $log -Pattern "^14 passed" -Quiet)) { throw "not every test ran" }
           } finally {
+            Stop-ScheduledTask $name -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask $name -Confirm:$false -ErrorAction SilentlyContinue
             Remove-LocalUser -Name $name
           }
       # `ragon uninstall` (WINDOWS_ARM section 16.4) on what install.ps1 installed: the folder (the
@@ -1172,7 +1185,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
       # Without the launcher's manifest above it, each crate builds alone (as in job `tools`).
-      - name: A guarded service starts the version that the update record names
+      - name: The guarded services run, update and go back as the update record says
         shell: bash
         run: |
           set -euo pipefail
@@ -1182,8 +1195,12 @@ jobs:
           cargo build --examples
           cargo test --test services -- --include-ignored --nocapture | tee services.log
           grep -q "^test result: ok. 9 passed" services.log
+          cargo test --test windows_rollback -- --include-ignored --nocapture | tee rollback.log
+          grep -q "^test result: ok. 8 passed" rollback.log
           cargo test --test typed | tee typed.log
           grep -q "^test result: ok. 3 passed" typed.log
+          cargo test --test firewall -- --include-ignored --nocapture | tee firewall.log
+          grep -q "^test result: ok. 1 passed" firewall.log
       - name: A killed engine comes back under start, service and task
         shell: bash
         run: |
@@ -1192,6 +1209,7 @@ jobs:
           cd ragon-rs/supervisor
           for drill in a_started_server_comes_back_after_a_kill_and_answers \
             registered::a_service_brings_a_killed_engine_back_and_status_says_so \
+            registered::an_install_closes_its_state_folder_and_refuses_what_another_account_put_there \
             registered::a_job_of_the_service_reads_none_of_its_keys \
             registered::a_service_of_another_program_with_the_job_services_name_is_left_alone \
             registered::a_scheduled_task_brings_a_killed_engine_back_and_status_says_so; do

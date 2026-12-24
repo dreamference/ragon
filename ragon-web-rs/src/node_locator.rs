@@ -399,24 +399,44 @@ pub fn own_primary() -> Option<String> {
 }
 
 /// [`own_primary`] for the account whose home is `home`. A node without Python (macOS, Windows)
-/// keeps its primary only with the key it pinned at pairing.
+/// keeps its primary only with the key it pinned at pairing. The id is empty when that pin is there
+/// but names nobody ([`announced_primary`]): it follows a primary then, though not which.
 pub fn own_primary_at(home: &Path) -> Option<String> {
     match node_role(home) {
         NodeRole::Secondary { primary_id } => Some(primary_id),
-        NodeRole::Single if cfg!(any(windows, target_os = "macos")) => pinned_primary(home),
+        NodeRole::Single if cfg!(any(windows, target_os = "macos")) => announced_primary(home),
         NodeRole::Single | NodeRole::Primary => None,
     }
 }
 
-/// The primary's id in the key pinned at pairing (`ragon-rs/remote-node/src/primary_pin.rs`): the
-/// file's first line. `None` for a pin from before the id was kept.
-pub fn pinned_primary(home: &Path) -> Option<String> {
-    let path = home
-        .join(".config")
+/// What a node without Python (macOS, Windows) announces about its primary, from the settings under
+/// `home`: the primary's id, and an empty one when the pin is there but names nobody (it is damaged,
+/// may not be read, or is from before the id was kept). `None` only for a machine without a pin: it
+/// follows nobody and serves clients itself.
+pub fn announced_primary(home: &Path) -> Option<String> {
+    match node_role(home) {
+        NodeRole::Secondary { primary_id } => Some(primary_id),
+        NodeRole::Single => match std::fs::read_to_string(pin_file(home)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some(pinned_primary(home).unwrap_or_default()),
+        },
+        NodeRole::Primary => None,
+    }
+}
+
+fn pin_file(home: &Path) -> PathBuf {
+    home.join(".config")
         .join("dreamference")
-        .join("primary-jwt.pub.pem");
-    let text = std::fs::read_to_string(path).ok()?;
-    let id = text.lines().next()?.strip_prefix("Primary-Node: ")?.trim();
+        .join("primary-jwt.pub.pem")
+}
+
+/// The primary's id in the key pinned at pairing (`ragon-rs/remote-node/src/primary_pin.rs`): the
+/// file's first line. `None` for a pin from before the id was kept, and for one cut off inside that
+/// line: part of an id would name a primary that does not exist.
+pub fn pinned_primary(home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(pin_file(home)).ok()?;
+    let (line, _) = text.split_once('\n')?;
+    let id = line.strip_prefix("Primary-Node: ")?.trim();
     let usable = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     usable.then(|| id.to_string())
 }
@@ -443,17 +463,48 @@ pub fn remote_node() -> Option<Node> {
 /// [`remote_node`] for a program that keeps its own Ragon home: `remembered` is the node noted
 /// there ([`remembered_at`]).
 pub fn remote_node_beside(remembered: Option<Node>) -> Option<Node> {
-    let pin = std::env::var(PIN_ENV).ok();
-    let session = std::env::var(SESSION_ENV).ok();
-    let (is_node, remembered) = as_client(is_node(), own_primary().as_deref(), remembered);
-    let known = session_node_from(session.as_deref()).or_else(|| remembered.clone());
-    let node = remote_node_in_session(pin.as_deref(), is_node, session.as_deref(), remembered)?;
-    let node = if pin.is_some_and(|pin| !pin.trim().is_empty()) {
+    let node = node_beside(
+        std::env::var(PIN_ENV).ok().as_deref(),
+        std::env::var(SESSION_ENV).ok().as_deref(),
+        is_node(),
+        own_primary().as_deref(),
+        remembered,
+        follows,
+    )?;
+    Some(reachable(node, lan_answers, overlay_up))
+}
+
+/// [`remote_node_beside`]'s choice, with what the environment and the files say given.
+fn node_beside(
+    pin: Option<&str>,
+    session: Option<&str>,
+    is_node: bool,
+    primary: Option<&str>,
+    remembered: Option<Node>,
+    follows: impl FnOnce(&Node) -> Option<String>,
+) -> Option<Node> {
+    // It follows a primary, and nothing here says which: neither loopback nor another node will do.
+    let named = pin.is_some_and(|pin| !pin.trim().is_empty());
+    if primary == Some("")
+        && !named
+        && session != Some(SESSION_OWN)
+        && session_node_from(session).is_none()
+    {
+        return Some(nowhere(
+            String::new(),
+            format!(
+                "primary, not known here: the file that names it is damaged or cannot be read; pair this machine again, or name the primary in {PIN_ENV}"
+            ),
+        ));
+    }
+    let (is_node, remembered) = as_client(is_node, primary, remembered);
+    let known = session_node_from(session).or_else(|| remembered.clone());
+    let node = remote_node_in_session(pin, is_node, session, remembered)?;
+    Some(if named {
         its_primary(node, known, follows)
     } else {
         node
-    };
-    Some(reachable(node, lan_answers, overlay_up))
+    })
 }
 
 /// The machine a pinned `node` stands for, as in the launcher: a node of a cluster, which
@@ -473,19 +524,26 @@ pub fn its_primary(
         return primary;
     }
     let short = short_node_id(&id);
+    let who = if node.name.is_empty() {
+        &node.address
+    } else {
+        &node.name
+    };
+    let name = format!(
+        "primary {short}, not known here yet: {who} is a node of its cluster; start ragon once, or name the primary in {PIN_ENV}"
+    );
+    nowhere(id, name)
+}
+
+/// A primary (id `node`) that nothing here can lead to; `name` says why. The request fails with that
+/// in its message, and never goes to this machine.
+fn nowhere(node: String, name: String) -> Node {
     Node {
-        name: format!(
-            "primary {short}, not known here yet: {} is a node of its cluster; start ragon once, or name the primary in {PIN_ENV}",
-            if node.name.is_empty() {
-                &node.address
-            } else {
-                &node.name
-            }
-        ),
+        name,
         address: "primary-not-known.invalid".to_string(),
         model_port: DEFAULT_MODEL_PORT,
         search_port: Some(8888),
-        node: id,
+        node,
         ..Node::default()
     }
 }
@@ -548,7 +606,10 @@ pub fn as_client(
 ) -> (bool, Option<Node>) {
     match primary {
         None => (is_node, remembered),
-        Some(id) => (false, remembered.filter(|node| node.node == id)),
+        Some(id) => (
+            false,
+            remembered.filter(|node| !id.is_empty() && node.node == id),
+        ),
     }
 }
 
@@ -658,7 +719,8 @@ pub fn reachable(node: Node, lan_answers: fn(&Node) -> bool, overlay_up: fn() ->
 }
 
 /// `node`, known here by its overlay name, while the overlay is down: it leads nowhere and says why.
-/// Its ports stay, so that a program does not take this machine's own service instead.
+/// Its ports stay, and it has one for search also where its advert named none (tracker #1603), so
+/// that a program does not take this machine's own service instead.
 fn not_over_the_vpn(node: Node) -> Node {
     let who = if node.name.is_empty() {
         short_node_id(&node.node)
@@ -670,6 +732,7 @@ fn not_over_the_vpn(node: Node) -> Node {
             "{who}, reached over the VPN, which is not connected here: see `netbird status`"
         ),
         address: "vpn-not-connected.invalid".to_string(),
+        search_port: node.search_port.or(Some(8888)),
         remote: String::new(),
         ..node
     }
@@ -1160,8 +1223,13 @@ pub fn node_role(home: &Path) -> NodeRole {
 /// The home of a Windows node's service, `%ProgramData%\Ragon\web` (`C:\ProgramData` when unset),
 /// where that node keeps its role; an administrator's profile has no copy. `None` on other systems.
 pub fn service_home(windows: bool, program_data: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    let program_data = program_data.filter(|dir| !dir.is_empty()).unwrap_or_else(|| r"C:\ProgramData".into());
-    windows.then(|| windows_state_dir(Some(program_data))).flatten().map(|dir| dir.join("web"))
+    let program_data = program_data
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| r"C:\ProgramData".into());
+    windows
+        .then(|| windows_state_dir(Some(program_data)))
+        .flatten()
+        .map(|dir| dir.join("web"))
 }
 
 /// [`service_home`] of this machine.
@@ -1179,14 +1247,20 @@ pub fn bridge_refusal(
     browse: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Option<String> {
     // Either place saying this box is paired is enough, also when the caller has no profile.
-    let primary_id = [home, service].into_iter().flatten().find_map(|home| match node_role(home) {
-        NodeRole::Secondary { primary_id } => Some(primary_id),
-        NodeRole::Single | NodeRole::Primary => None,
-    })?;
+    let primary_id =
+        [home, service]
+            .into_iter()
+            .flatten()
+            .find_map(|home| match node_role(home) {
+                NodeRole::Secondary { primary_id } => Some(primary_id),
+                NodeRole::Single | NodeRole::Primary => None,
+            })?;
     let name = browse(&primary_id)
         .and_then(|raw| clean_display_node_name(&raw))
         .unwrap_or_else(|| short_node_id(&primary_id));
-    Some(format!("Phone bridges run only on the primary node, {name}; run `{command}` there."))
+    Some(format!(
+        "Phone bridges run only on the primary node, {name}; run `{command}` there."
+    ))
 }
 
 /// [`bridge_refusal`] for the words after `ragon signal`: `setup` and `start` turn the bridge on;
@@ -1200,7 +1274,12 @@ pub fn signal_refusal(
     if !matches!(args.first().map(String::as_str), Some("setup" | "start")) {
         return None;
     }
-    bridge_refusal(home, service, &format!("ragon signal {}", args.join(" ")), browse)
+    bridge_refusal(
+        home,
+        service,
+        &format!("ragon signal {}", args.join(" ")),
+        browse,
+    )
 }
 
 /// Short display form of a node id (`node-` + 8 hex characters) when no browse answers.
@@ -1715,6 +1794,24 @@ mod tests {
     }
 
     #[test]
+    fn a_node_that_named_no_search_port_leads_nowhere_too_while_the_vpn_is_down() {
+        // tracker #1603: without a port a search would take this machine's own.
+        let unshared = Node {
+            search_port: None,
+            ..enrolled().via_overlay()
+        };
+        let down = reachable(unshared.clone(), |_| panic!("probed"), || false);
+        let url = down.search_url().expect("an address to fail at");
+        assert!(
+            url.starts_with("http://vpn-not-connected.invalid:"),
+            "{url}"
+        );
+        // Reached, it says of itself that it does not share its search.
+        let up = reachable(unshared, |_| panic!("probed"), || true);
+        assert_eq!(up.search_url(), None);
+    }
+
+    #[test]
     fn management_connected_is_read_from_its_own_object() {
         let up = r#"{"peers": {"total": 2, "connected": 0}, "management": {"url": "https://b:443", "connected": true, "error": ""}}"#;
         assert!(management_connected(up));
@@ -2048,6 +2145,46 @@ mod tests {
             as_client(true, Some("another"), Some(node())),
             (false, None)
         );
+        // Its primary has no name here, and neither has a node that was saved by address.
+        let by_address = Node {
+            node: String::new(),
+            ..node()
+        };
+        assert_eq!(as_client(true, Some(""), Some(by_address)), (false, None));
+    }
+
+    /// Tracker #1742: search and the scheduler run without the launcher, which refuses here.
+    #[test]
+    fn a_program_on_a_machine_whose_primary_cannot_be_told_never_uses_this_machine() {
+        let beside =
+            |pin, session| node_beside(pin, session, true, Some(""), Some(node()), |_| None);
+        for session in [None, Some(""), Some("not a node")] {
+            let nowhere = beside(None, session).expect("never loopback");
+            assert!(nowhere.address.ends_with(".invalid"), "{nowhere:?}");
+            assert!(
+                nowhere.name.contains("pair this machine again"),
+                "{nowhere:?}"
+            );
+            assert!(nowhere.search_port.is_some());
+        }
+        // Whoever says where to go is followed: one command's name, or the launcher's session.
+        assert_eq!(
+            beside(Some("192.0.2.9"), None).unwrap().address,
+            "192.0.2.9"
+        );
+        let session = node().render_line();
+        assert_eq!(beside(None, Some(&session)), Some(node()));
+        assert_eq!(beside(None, Some(SESSION_OWN)), None);
+        // A primary that is known by its id, and a machine that follows nobody, as before.
+        let id = node().node;
+        assert_eq!(
+            node_beside(None, None, true, Some(&id), Some(node()), |_| None),
+            Some(node())
+        );
+        assert_eq!(
+            node_beside(None, None, true, None, Some(node()), |_| None),
+            None
+        );
     }
 
     #[test]
@@ -2350,8 +2487,49 @@ mod tests {
     #[test]
     fn a_windows_node_service_home_is_under_program_data() {
         assert_eq!(service_home(false, Some("D:/PD".into())), None);
-        assert_eq!(service_home(true, Some("D:/PD".into())), Some(PathBuf::from("D:/PD").join("Ragon").join("web")));
-        assert!(service_home(true, None).unwrap().starts_with(r"C:\ProgramData"));
+        assert_eq!(
+            service_home(true, Some("D:/PD".into())),
+            Some(PathBuf::from("D:/PD").join("Ragon").join("web"))
+        );
+        assert!(
+            service_home(true, None)
+                .unwrap()
+                .starts_with(r"C:\ProgramData")
+        );
+    }
+
+    /// Tracker #1558. Clients take a machine without `role=node` for one that serves them.
+    #[test]
+    fn a_pin_that_names_nobody_is_announced_as_a_node_of_an_unnamed_primary() {
+        let home = std::env::temp_dir().join(format!("ragon-announced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let pin = home.join(".config/dreamference/primary-jwt.pub.pem");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        let said = || announced_primary(&home);
+        assert_eq!(said(), None, "no pin: it serves clients itself");
+
+        std::fs::write(&pin, "Primary-Node: node-a\n-----BEGIN PUBLIC KEY-----\n").unwrap();
+        assert_eq!(said().as_deref(), Some("node-a"));
+        for broken in [
+            "",
+            "Primary-Node: a/b\n",
+            "Primary-Node: abc", // cut off inside the id: whose it was cannot be told
+            "-----BEGIN PUBLIC KEY-----\n",
+        ] {
+            std::fs::write(&pin, broken).unwrap();
+            assert_eq!(said().as_deref(), Some(""), "{broken}");
+        }
+        std::fs::write(&pin, [0xff, 0xfe]).unwrap();
+        assert_eq!(said().as_deref(), Some(""), "not text");
+        // A folder in its place cannot be read, not even by root.
+        std::fs::remove_file(&pin).unwrap();
+        std::fs::create_dir(&pin).unwrap();
+        assert_eq!(said().as_deref(), Some(""), "unreadable");
+
+        let settings = home.join(".config/dreamference/node-advertise.json");
+        std::fs::write(&settings, "{\"auth\": \"primary\"}\n").unwrap();
+        assert_eq!(said(), None, "a primary");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -2429,11 +2607,19 @@ mod tests {
             "-----BEGIN PUBLIC KEY-----\n",
             "Primary-Node: \n",
             "Primary-Node: a/b\n",
+            "Primary-Node: abc",
             "",
         ] {
             std::fs::write(&key, other).unwrap();
-            assert_eq!(own_primary_at(&home), None, "{other}");
+            // Paired, though with whom cannot be told: never a machine that serves itself.
+            assert_eq!(
+                own_primary_at(&home).as_deref(),
+                without_python.then_some(""),
+                "{other}"
+            );
         }
+        std::fs::remove_file(&key).unwrap();
+        assert_eq!(own_primary_at(&home), None, "not paired");
         std::fs::write(&file, format!("{{\"primary\": \"{pin}\"}}\n")).unwrap();
         assert_eq!(own_primary_at(&home).as_deref(), Some(pin));
 

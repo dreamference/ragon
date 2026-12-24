@@ -152,7 +152,7 @@ fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_or_their_viewer()
     let place = home.path().join("t");
     let config = home.path().join("config.toml");
     std::fs::write(&config, "[features]\ntelemetry = true\n").unwrap();
-    let _writer = ragon_log::telemetry::Writer::start(true, &place).unwrap();
+    let writer = ragon_log::telemetry::Writer::start(true, &place).unwrap();
     let tracer: &'static Tracer = Box::leak(Box::new(Tracer::new(Some((config, place.clone())))));
     let store = Store::new(home.path());
     store.switch(true).unwrap();
@@ -175,6 +175,9 @@ fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_or_their_viewer()
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(stored(), "the turn was traced");
+    // The writer keeps its lock file locked, and Windows lets nobody read a locked file. Ended, it has
+    // also stored everything that arrived.
+    drop(writer);
     let held = holding(home.path());
     assert_eq!(held.len(), 1, "{held:?}");
     assert!(held[0].starts_with(store.dir()));
@@ -237,14 +240,14 @@ fn a_failed_record_start_is_reported_after_the_store_is_reopened() {
     let reopened = Store::new(home.path());
     let (code, listed) = run(&reopened, &["list"]);
     assert_eq!(code, 0);
-    assert!(listed.contains("A turn could not be recorded."), "{listed}");
+    assert!(listed.contains("A turn could not be recorded in full."), "{listed}");
     assert!(!listed.contains("Full:"), "{listed}");
 
     assert_eq!(run(&reopened, &["on"]).0, 0);
     begin(&registry(&reopened, None), "t2");
     let (_, listed) = run(&reopened, &["list"]);
     assert!(listed.contains("1 records,"), "{listed}");
-    assert!(!listed.contains("A turn could not be recorded."), "{listed}");
+    assert!(!listed.contains("A turn could not be recorded in full."), "{listed}");
 }
 
 #[test]

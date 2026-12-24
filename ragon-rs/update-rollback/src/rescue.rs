@@ -12,6 +12,8 @@ use std::path::Path;
 
 /// One client-only installation of several.
 const USER: &str = "--user=";
+/// Which stores this version reads, and in which formats.
+const STORES: &str = "--stores";
 const START: &str = "--start=";
 const WHICH: &str = "--which";
 const WHICH_USAGE: &str = "usage: ragon-rescue --which -- <program>";
@@ -52,6 +54,17 @@ pub fn run_in(
     args: &[&str],
     io: &mut Io,
 ) -> i32 {
+    run_on(folders, trusted, &|machine| machine, args, io)
+}
+
+/// [`run_in`], on a machine whose services a test has replaced.
+pub fn run_on(
+    folders: &Folders,
+    trusted: fn(&Path) -> Result<()>,
+    replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
+    args: &[&str],
+    io: &mut Io,
+) -> i32 {
     if let [first, "--", command @ ..] = args
         && let Some(service) = first.strip_prefix(START)
     {
@@ -59,6 +72,11 @@ pub fn run_in(
             say(io, &why);
             1
         });
+    }
+    // An updater asks the program of the new release this.
+    if args == [STORES] {
+        say(io, &serde_json::json!(crate::known_stores()).to_string());
+        return 0;
     }
     if let [WHICH, rest @ ..] = args {
         let ["--", program] = rest else {
@@ -122,7 +140,7 @@ pub fn run_in(
         .try_for_each(|path| trusted(path))
         .and_then(|()| Place::read(&state));
         code = code.max(match read {
-            Ok(place) => one(folders, trusted, &place, &args, io),
+            Ok(place) => one(folders, trusted, replace, &place, &args, io),
             Err(why) => {
                 say(io, &why);
                 1
@@ -135,6 +153,7 @@ pub fn run_in(
 fn one(
     folders: &Folders,
     trusted: fn(&Path) -> Result<()>,
+    replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
     place: &Place,
     args: &[&str],
     io: &mut Io,
@@ -142,10 +161,10 @@ fn one(
     let layout = place.layout(folders);
     let mut engine = Engine {
         layout: &layout,
-        host: &mut Machine {
+        host: &mut replace(Machine {
             trusted,
             ..Machine::new(folders, place)
-        },
+        }),
         enabled: place.enabled(),
     };
     cli::run(args, &mut engine, "ragon-rescue", io)

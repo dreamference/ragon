@@ -1,23 +1,36 @@
-"""The own-half model store: hash-verified fetch from an injected source (rulings 41, 42, 93, 94)."""
+"""The model store: hash-verified fetch from an injected source (rulings 41, 42, 93, 94)."""
 
 import hashlib
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
 from dreamference.advisor.manifest_entry import ManifestEntry
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.model_source import ModelSource
 
+GB: Final[float] = 1e9
+WEIGHTS: Final[str] = "*.safetensors"
+CHANGED: Final[str] = (
+    "the model files were deleted or changed while this setup ran; run the setup again"
+)
+
 
 class ModelStore:
-    """Holds only this box's half under `<root>/model`."""
+    """Holds the files this box's half needs under `<root>/model`.
+
+    Files are fetched whole. A weight file with tensors of both halves goes to both boxes, and in
+    the pinned release every weight file is one, so each box holds the whole model.
+    """
 
     def __init__(self, root: Path, manifest_sha256: str | None = None) -> None:
         """Points at `<root>/model`; `manifest_sha256` is the manifest digest pinned in the build."""
         self.dir = root / "model"
         self._trusted = manifest_sha256
+        self._verified: dict[Path, tuple[int, int, int]] = {}  # each file as its hash was checked
 
     @staticmethod
     def manifest_digest(entries: list[ManifestEntry]) -> str:
@@ -54,12 +67,46 @@ class ModelStore:
         """The manifest entries this half needs."""
         return [e for e in self._authentic(source) if e.half in (None, half)]
 
+    @staticmethod
+    def _mark(path: Path) -> tuple[int, int, int]:
+        """What changes when a file is replaced or rewritten."""
+        stat = path.stat()
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    def _verify(self, entry: ManifestEntry) -> bool:
+        """Whether the file is here with its hash; remembers it as it was read."""
+        path = self._path(entry)
+        if not path.is_file():
+            return False
+        mark = self._mark(path)
+        if self._sha256(path) != entry.sha256:
+            return False
+        self._verified[path] = mark
+        return True
+
     def is_complete(self, source: ModelSource, half: int) -> bool:
         """True when every file of this half is here with its hash."""
-        return all(
-            (p := self._path(e)).is_file() and self._sha256(p) == e.sha256
-            for e in self.wanted(source, half)
-        )
+        return all(self._verify(entry) for entry in self.wanted(source, half))
+
+    def intact(self) -> bool:
+        """Whether every file the last `fetch` verified is still that very file.
+
+        The fetch takes hours and holds no lock, so a purge can run beside it. This reads no
+        contents, so it is cheap enough to ask under the lock, just before the start.
+        """
+        try:
+            return all(self._mark(path) == mark for path, mark in self._verified.items())
+        except OSError:
+            return False
+
+    def _need_space(self, size: int) -> None:
+        folder = next(path for path in (self.dir, *self.dir.parents) if path.is_dir())
+        free = shutil.disk_usage(folder).free
+        if size > free:
+            raise RuntimeError(
+                f"{size / GB:.1f} GB are still to download, and the disk of {folder} "
+                f"has {free / GB:.1f} GB free"
+            )
 
     def _download(self, source: ModelSource, entry: ManifestEntry, path: Path) -> None:
         """Writes one file through a temporary name; a wrong hash keeps nothing."""
@@ -75,24 +122,71 @@ class ModelStore:
                     out.write(chunk)
             if digest.hexdigest() != entry.sha256:
                 raise ModelHashError(f"hash mismatch for {entry.name}")
+            mark = self._mark(tmp)
             tmp.replace(path)
+            self._verified[path] = mark
         finally:
             tmp.unlink(missing_ok=True)
 
-    def fetch(self, source: ModelSource, half: int) -> list[str]:
+    def fetch(
+        self, source: ModelSource, half: int, say: Callable[[str], None] = lambda line: None
+    ) -> list[str]:
         """Fetches each missing or damaged file of this half; a bad hash keeps nothing of it.
+
+        Args:
+            source (ModelSource): Where the files come from.
+            half (int): This box's half.
+            say (Callable): Gets the size of the model and of the download before it starts.
 
         Returns:
             list[str]: The names fetched.
+
+        Raises:
+            RuntimeError: The disk has no room for the download (nothing was fetched), or files
+                verified before were deleted meanwhile.
         """
-        fetched: list[str] = []
-        for entry in self.wanted(source, half):
-            path = self._path(entry)
-            if path.is_file() and self._sha256(path) == entry.sha256:
-                continue
-            self._download(source, entry, path)
-            fetched.append(entry.name)
-        return fetched
+        self._verified = {}
+        wanted = self.wanted(source, half)
+        missing = [entry for entry in wanted if not self._verify(entry)]
+        size = sum(entry.size for entry in missing)
+        if missing:
+            total = sum(entry.size for entry in wanted)
+            say(f"The model takes {total / GB:.1f} GB on this box; {size / GB:.1f} GB to download.")
+            self._need_space(size)
+        for entry in missing:
+            if not self.intact():
+                raise RuntimeError(CHANGED)
+            self._download(source, entry, self._path(entry))
+        return [entry.name for entry in missing]
+
+    def inventory(self) -> dict[str, int]:
+        """The name and the size of every file the last `fetch` verified, as they were hashed."""
+        root = self.dir.resolve()
+        return {
+            path.relative_to(root).as_posix(): size for path, (_, size, _) in self._verified.items()
+        }
+
+    def foreign(self, files: dict[str, int]) -> list[str]:
+        """The weight files here that the inventory `files` does not list.
+
+        The engine counts every weight file in the folder into the model's identity, so one more
+        makes it another model.
+        """
+        return sorted(path.name for path in self.dir.glob(WEIGHTS) if path.name not in files)
+
+    def holds(self, files: dict[str, int]) -> bool:
+        """Whether every file of the inventory `files` is here with its size, and no foreign one.
+
+        It reads no contents: 44 files take well under a millisecond.
+        """
+        try:
+            return (
+                bool(files)
+                and all((self.dir / name).stat().st_size == size for name, size in files.items())
+                and not self.foreign(files)
+            )
+        except OSError:
+            return False
 
     def present(self) -> bool:
         """True when any model file is stored."""

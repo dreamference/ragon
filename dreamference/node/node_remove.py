@@ -22,7 +22,8 @@ import os
 import shutil
 import sqlite3
 import stat
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
 
 WIPE_OPERATION: Final[str] = "wipe"
 WIPE_CONFIRMED: Final[str] = "wipe_confirmed"
+WIPED: Final[str] = "wiped"  # the node's answer, "not wiped: ..." and "wiped; ..." included
 OWNER_PAIRING: Final[str] = "automation-owner-pairing"
 PAIRING_APPROVAL: Final[str] = "pairing-approval"
 MAX_OWNER_PAIRING_BYTES: Final[int] = 32 * 1024
@@ -136,6 +138,11 @@ MESSAGES: Final[dict[str, str]] = {
 }
 
 
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or the junction that Windows has beside it."""
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
 class NodeRemove:
     """Detaches a paired node, optionally wiping its Ragon data."""
 
@@ -178,15 +185,28 @@ class NodeRemove:
                 gone = "unknown" if now is None else "paired_again"
                 message = MESSAGES[f"node.remove.{gone}"].format(name=label)
                 return cls.answer(False, False, [], [], message)
-            if (
-                wipe
-                and now.get(WIPE_CONFIRMED) is not True
-                and (failure := cls._confirm_wipe(now, label))
-            ):
-                return failure
-            result, removal = cls._take_out(now, store, local_only=local_only)
+            result, removal = cls._remove_member(now, store, wipe=wipe, local_only=local_only)
         # The node is told and the others get the list without the lock: each takes it itself.
         return result if removal is None else cls._follow_up(removal, label, result)
+
+    @classmethod
+    def _remove_member(
+        cls, record: dict[str, Any], store: "AccountsStore", *, wipe: bool, local_only: bool
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """The part of `remove` under the node's `member_lock`; returns what `_take_out` does."""
+        wiped = record.get(WIPE_CONFIRMED) is True
+        try:  # before a wipe or a revocation: neither can be taken back
+            stopped = NodePairing.stop_stage(record)
+        except OSError as error:
+            return cls.answer(False, wiped, [], ["pairing"], str(error)), None
+        failure = cls._confirm_wipe(record, record["name"]) if wipe and not wiped else None
+        if failure:
+            result, removal = failure, None
+        else:
+            result, removal = cls._take_out(record, store, local_only=local_only)
+        if not result["removed"]:
+            result["message"] += stopped
+        return result, removal
 
     @classmethod
     def _take_out(
@@ -194,34 +214,52 @@ class NodeRemove:
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Revokes what a node has and ends its pairing; `remove` has wiped it if that was asked.
 
+        The stage was free to start again while the node was asked. So it is stopped once more, and
+        nobody can start it until all is revoked here.
+
         Returns:
             tuple[dict[str, Any], dict[str, Any] | None]: The answer so far, and the removal that
             goes on without the lock; None when the answer is final.
         """
-        node_id, label = str(record["node"]), record["name"]
-        wiped = record.get(WIPE_CONFIRMED) is True
-        removal = None
+        label, wiped = record["name"], record.get(WIPE_CONFIRMED) is True
         told = not (wiped or local_only)
-        if NodeCertificate.is_primary():
-            try:
-                removal = RemovedNodes.begin(record, ask_node=told)
-            except FAILURES as error:
-                why = str(error) or type(error).__name__
-                message = MESSAGES["node.remove.not_revoked"].format(name=label, why=why)
-                return cls.answer(False, wiped, [], [CLUSTER_CERTIFICATE], message), None
-        revoked, failed = cls._revoke(node_id, store)
-        if not cls._end_approval(record, store):
-            failed.append(PAIRING_APPROVAL)
-        if removal is not None:
-            revoked.insert(0, CLUSTER_CERTIFICATE)
+        try:
+            with NodePairing.stage_stopped(record):
+                removal, revoked, failed, why = cls._revoke_here(record, store, ask_node=told)
+        except OSError as error:
+            return cls.answer(False, wiped, [], ["pairing"], str(error)), None
         if failed:
-            message = MESSAGES["node.remove.failed"].format(name=label)
-            return cls.answer(False, wiped, revoked, failed, message), None
+            return cls.answer(False, wiped, revoked, failed, why), None
         if removal is not None and told:
             result = cls._leave(removal, label, revoked)
         else:
             result = cls.finish(record, label, wiped, revoked, local_only=local_only)
         return result, removal if result["removed"] else None
+
+    @classmethod
+    def _revoke_here(
+        cls, record: dict[str, Any], store: "AccountsStore", *, ask_node: bool
+    ) -> tuple[dict[str, Any] | None, list[str], list[str], str]:
+        """Revokes all that this machine gave a node, and asks no other machine.
+
+        Returns:
+            tuple[dict[str, Any] | None, list[str], list[str], str]: The removal, on a primary; what
+            was revoked; what failed; and the message for a failure.
+        """
+        label, removal = record["name"], None
+        if NodeCertificate.is_primary():
+            try:
+                removal = RemovedNodes.begin(record, ask_node=ask_node)
+            except FAILURES as error:
+                why = str(error) or type(error).__name__
+                message = MESSAGES["node.remove.not_revoked"].format(name=label, why=why)
+                return None, [], [CLUSTER_CERTIFICATE], message
+        revoked, failed = cls._revoke(str(record["node"]), store)
+        if not cls._end_approval(record, store):
+            failed.append(PAIRING_APPROVAL)
+        if removal is not None:
+            revoked.insert(0, CLUSTER_CERTIFICATE)
+        return removal, revoked, failed, MESSAGES["node.remove.failed"].format(name=label)
 
     @classmethod
     def _follow_up(
@@ -399,15 +437,24 @@ class NodeRemove:
             return cls.answer(
                 False, False, [], [], MESSAGES["node.remove.no_token"].format(name=label)
             )
-        # The token travels on stdin. The secondary drops the pairing key before wiping.
-        if NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n").returncode != 0:
+        # The token travels on stdin. The secondary drops the pairing key once the data is gone.
+        done = NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n")
+        said = next((line for line in (done.stdout or "").splitlines() if WIPED in line), "")
+        if done.returncode == 0 and said not in ("", WIPED):
+            sys.stderr.write(f"⚠️  {label}: {NodePairing.node_reason(said)}\n")
+        if done.returncode != 0:
             message = MESSAGES["node.remove.wipe_failed"].format(name=label)
             return cls.answer(
-                False, False, [], [], f"{message}{NodePairing.local_only_guidance(label)}"
+                False,
+                False,
+                [],
+                [],
+                f"{message} {NodePairing.node_reason(said)}"
+                f"{NodePairing.local_only_guidance(label).lstrip()}",
             )
         record[WIPE_CONFIRMED] = True
         try:
-            NodePairing._save(record)
+            NodePairing._update(record)
         except OSError:
             return cls.answer(
                 False,
@@ -504,8 +551,12 @@ class NodeRemove:
 
         Registration rechecks the fleet pairing after saving, so one more sweep finds them all.
         """
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+
         try:
-            if cls.remove_owner_pairings(node_id) and OWNER_PAIRING not in result["revoked"]:
+            with LinkAuthorization.lock(Path.home() / STATE_REL):
+                found = cls.remove_owner_pairings(node_id)
+            if found and OWNER_PAIRING not in result["revoked"]:
                 result["revoked"].append(OWNER_PAIRING)
         except OSError:
             result["failed"].append(OWNER_PAIRING)
@@ -586,23 +637,127 @@ class NodeRemove:
                 found = True
         return found
 
+    @staticmethod
+    def data_folders(home: Path | None = None) -> list[Path]:
+        """Returns where a home folder, by default the user's own, holds Ragon's data."""
+        base = home if home is not None else Path.home()
+        return [base / folder.removeprefix("~/") for folder in DATA_FOLDERS]
+
     @classmethod
-    def wipe_here(cls, home: Path | None = None) -> bool:
+    def linked_elsewhere(cls, home: Path | None = None) -> list[str]:
+        """Names the data folders that are links to what a wipe does not delete, and where to."""
+        places = cls._places(home)
+        return [f"{at} leads to {os.path.realpath(at)}" for at, real in places if real is None]
+
+    @classmethod
+    def _places(cls, home: Path | None) -> list[tuple[Path, Path | None]]:
+        """Returns each data folder with what a wipe empties for it.
+
+        That is the folder itself, or what it leads to as a link, when that is Ragon's own; else
+        None. It is Ragon's own when it lies in what is emptied anyway, or as `_own` says.
+        """
+        reals = [(at, Path(os.path.realpath(at))) for at in cls.data_folders(home)]
+        around = {Path(os.path.realpath(at.parent)) for at, _ in reals}
+        emptied = [real for at, real in reals if not _is_link(at) or cls._own(at, real, around)]
+        return [
+            (at, real if any(real.is_relative_to(each) for each in emptied) else None)
+            for at, real in reals
+        ]
+
+    @classmethod
+    def _own(cls, link: Path, real: Path, around: set[Path]) -> bool:
+        """Tells whether what a linked data folder leads to was made for Ragon alone.
+
+        It bears the link's name (the dot aside) and is the account's. No git work tree holds it
+        but one that holds the links too, and it holds none of the places `around` where Ragon's
+        data is looked for. What cannot be read, or is not there, may be on a disk that is away: it
+        is not taken for deleted.
+        """
+
+        def outer(folder: Path) -> bool:
+            return any(place.is_relative_to(folder) for place in around)
+
+        try:
+            return (
+                cls._mine(real)
+                and real.name.lstrip(".") == link.name.lstrip(".")
+                and not outer(real)
+                and not any((at / ".git").exists() for at in (real, *real.parents) if not outer(at))
+            )
+        except OSError:
+            return False
+
+    @classmethod
+    def links_beyond(cls, keep: Sequence[Path] = (), home: Path | None = None) -> list[str]:
+        """Names what links inside the data folders lead to outside them: a wipe leaves it.
+
+        Not named: what is another account's, as the system's files are, and what lies in `keep`.
+        """
+        inside = [Path(os.path.realpath(folder)) for folder in cls.data_folders(home)]
+        known = [*inside, *(Path(os.path.realpath(path)) for path in keep)]
+        entries = (
+            Path(at, name)
+            for root in inside
+            for at, folders, files in os.walk(root)
+            for name in (*folders, *files)
+        )
+        targets = {Path(os.path.realpath(path)) for path in entries if _is_link(path)}
+        return sorted(
+            str(real)
+            for real in targets
+            if cls._mine(real) and not any(real.is_relative_to(each) for each in known)
+        )
+
+    @staticmethod
+    def _mine(path: Path) -> bool:
+        """Tells whether something is there and the account's (Windows names no owner)."""
+        try:
+            owner = path.stat().st_uid
+            return not hasattr(os, "getuid") or owner == os.getuid()
+        except OSError:
+            return False
+
+    @classmethod
+    def wipe_here(cls, home: Path | None = None, keep: Sequence[Path] = ()) -> bool:
         """Deletes this machine's Ragon data (runs on the removed node).
+
+        A data folder that is a link goes with what it leads to, when that is Ragon's own; else
+        both stay (`linked_elsewhere`).
 
         Args:
             home: The home folder (tests pass a mocked one); the user's own by default.
+            keep: What a repeat of the wipe needs; it stays, and so does a link that leads to it.
 
         Returns:
-            bool: True once no Ragon data folder remains.
+            bool: True once nothing but `keep` remains in the Ragon data folders.
         """
-        base = home if home is not None else Path.home()
-        for folder in DATA_FOLDERS:
-            target = base / folder.removeprefix("~/")
-            if target.is_symlink() or target.is_file():
+        needed = [Path(os.path.realpath(path)) for path in keep if path.exists()]
+        gone = True
+        for at, real in cls._places(home):
+            # The link goes last: while it is there, a repeat finds what it leads to.
+            if real is None or not cls._delete(real if _is_link(at) else at, needed):
+                gone = False
+            elif _is_link(at) and not any(path.is_relative_to(real) for path in needed):
+                at.unlink()
+        return gone
+
+    @classmethod
+    def _delete(cls, target: Path, needed: list[Path]) -> bool:
+        """Deletes all of `target` but what is `needed`; True once nothing else is left."""
+        real = Path(os.path.realpath(target))
+        holds = any(path.is_relative_to(real) for path in needed)
+        if _is_link(target):
+            if not holds:
                 target.unlink()
-            elif target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-        with contextlib.suppress(OSError):
-            return not any((base / f.removeprefix("~/")).exists() for f in DATA_FOLDERS)
-        return False
+        elif real in needed:
+            return True
+        elif holds and target.is_dir():
+            gone = [cls._delete(each, needed) for each in sorted(target.iterdir())]
+            return all(gone)
+        elif target.is_file():
+            target.unlink()
+        elif target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+            # The root of a disk, or a folder in one that is not the account's, stays, empty.
+            return not target.exists() or not any(target.iterdir())
+        return holds or not os.path.lexists(target)

@@ -10,24 +10,33 @@ use crate::containers;
 #[cfg(unix)]
 use crate::entries::Entries;
 #[cfg(windows)]
+use crate::firewall::Firewall;
+#[cfg(windows)]
+pub use crate::firewall::{Rule, Rules, Step};
+#[cfg(unix)]
+use crate::launchd::Services as Control;
+#[cfg(windows)]
+use crate::manager::Control;
+#[cfg(windows)]
 use crate::services::Entries;
 #[cfg(target_os = "linux")]
 use crate::units::{UnitFolder, Units, account_of};
-use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os};
+use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os, stopping};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-/// What the set-up needs on a real machine and this version does not have (§7 of the spec). An
-/// update through the record is named where an update stops on a machine that is set up.
+/// What the set-up needs on a real machine and this version does not have (§7 of the spec); empty on a
+/// Mac and on Windows, which have every part.
 pub const MISSING: &str = if cfg!(target_os = "linux") {
     "guarded containers"
 } else {
-    "an update through the record"
+    ""
 };
-/// Why a rollback goes no further than its checks.
+/// Why a rollback of Linux goes no further than its checks.
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
 
 pub(crate) const PLACE: &str = "place.json";
@@ -37,6 +46,8 @@ const NO_GUARDS: &str = "It is not known where the services of this machine are 
 const PLACE_FORMAT: u32 = 1;
 /// No real configuration file comes near this.
 const MAX_CONFIG: u64 = 1 << 20;
+/// Where the configuration file is in the home folder of its user.
+const CONFIG: &str = ".config/dreamference/config.toml";
 
 /// Where one installation is, and the configuration file with its owner's switch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +141,22 @@ pub struct Service {
     pub account: String,
     /// No other service runs in its program.
     pub alone: bool,
+    /// Nothing can start it.
+    pub disabled: bool,
+}
+
+/// What a service of Windows does now.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Running {
+    /// Never started since the machine was, or stopped by somebody.
+    No,
+    /// It ended with an error or did not come up. The service manager may start it again.
+    Failed,
+    /// It starts or stops.
+    Changing,
+    /// In this process.
+    Yes(u32),
 }
 
 /// The service manager of Windows, or a stand-in.
@@ -138,11 +165,18 @@ pub trait Services {
     fn all(&self) -> Result<Vec<Service>>;
     /// Change the command line and nothing else. Returns only when that survives loss of power.
     fn set(&self, name: &str, command: &str) -> Result<()>;
+    fn running(&self, name: &str) -> Result<Running>;
+    /// Returns when it starts, and also when it runs already.
+    fn start(&self, name: &str) -> Result<()>;
+    /// Asks for the stop and does not wait for the end.
+    fn stop(&self, name: &str) -> Result<()>;
+    /// The home folder of an account; `None` as long as it never had one.
+    fn home(&self, account: &str) -> Result<Option<PathBuf>>;
 }
 
 /// This machine, as far as this version knows it. The engine asks for [`Host::stores`] and
-/// [`Host::guards`] before every rollback. Both refuse, so nothing that would change the machine is
-/// reached.
+/// [`Host::guards`] before every rollback. On Linux one of them refuses, so nothing that would change the
+/// machine is reached.
 pub struct Machine<'a> {
     pub folders: &'a Folders,
     pub place: &'a Place,
@@ -158,8 +192,14 @@ pub struct Machine<'a> {
     pub docker: Option<PathBuf>,
     #[cfg(windows)]
     pub services: &'a dyn Services,
+    #[cfg(windows)]
+    pub rules: &'a dyn Rules,
     /// `systemctl`, `launchctl` or `schtasks`.
     pub tool: Tool,
+    /// How long a service may take to stop, and a version to answer.
+    pub patience: Duration,
+    /// The version under test may start for as long as this is open.
+    pub admitted: Option<fs::File>,
 }
 
 impl<'a> Machine<'a> {
@@ -190,7 +230,11 @@ impl<'a> Machine<'a> {
                 .and_then(|_| containers::data_folder()),
             #[cfg(windows)]
             services: &os::ServiceManager,
+            #[cfg(windows)]
+            rules: &crate::firewall::Defender,
             tool: boot::tool,
+            patience: Duration::from_secs(600),
+            admitted: None,
         }
     }
 
@@ -298,17 +342,112 @@ impl Machine<'_> {
 #[cfg(windows)]
 impl Machine<'_> {
     fn starts(&self, what: Starts) -> Result<()> {
-        let entries = Entries {
-            layout: &self.place.layout(self.folders),
-            rescue: &self.folders.rescue(),
-            services: self.services,
-        };
+        let layout = &self.place.layout(self.folders);
+        let rescue = &self.folders.rescue();
+        let entries = self.entries(layout, rescue);
         match what {
             Starts::Check => entries.check(),
             Starts::Guard => entries.guard(),
             Starts::Restore => entries.restore(),
             Starts::Verify => entries.verify(),
         }
+    }
+}
+
+#[cfg(windows)]
+impl Machine<'_> {
+    fn entries<'a>(&'a self, layout: &'a Layout, rescue: &'a Path) -> Entries<'a> {
+        Entries {
+            layout,
+            rescue,
+            services: self.services,
+        }
+    }
+
+    /// Whether this version can stop and start the services here.
+    #[expect(clippy::unused_self, reason = "elsewhere it depends on the machine")]
+    fn has_control(&self) -> bool {
+        true
+    }
+
+    /// Work with the services.
+    fn with_services<T>(&self, work: impl FnOnce(&Control) -> Result<T>) -> Result<T> {
+        let layout = &self.place.layout(self.folders);
+        work(&Control {
+            layout,
+            entries: self.entries(layout, &self.folders.rescue()),
+            patience: self.patience,
+        })
+    }
+
+    /// Where the services keep their data: the home folders of their accounts, and the one that the node
+    /// gives its web server.
+    fn data(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let layout = &self.place.layout(self.folders);
+        let mut homes = self.entries(layout, &self.folders.rescue()).homes()?;
+        homes.push(self.folders.state.with_file_name("Ragon").join("web"));
+        Ok((homes, Vec::new()))
+    }
+}
+
+#[cfg(unix)]
+impl Machine<'_> {
+    /// Whether this version can stop and start the services here: those of launchd, and not yet those of
+    /// systemd.
+    fn has_control(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// Work with the services.
+    fn with_services<T>(&self, work: impl FnOnce(&Control) -> Result<T>) -> Result<T> {
+        if !self.has_control() {
+            return unknown();
+        }
+        let layout = &self.place.layout(self.folders);
+        work(&Control {
+            layout,
+            entries: Entries {
+                layout,
+                rescue: &self.folders.rescue(),
+                folders: &self.entries,
+            },
+            tool: self.tool,
+            session: os::signed_in(),
+            patience: self.patience,
+        })
+    }
+
+    /// Where the services keep their data.
+    fn data(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let entries = Entries {
+            layout: &self.place.layout(self.folders),
+            rescue: &self.folders.rescue(),
+            folders: &self.entries,
+        };
+        entries.data()
+    }
+}
+
+impl Machine<'_> {
+    /// The data of the user, and of the accounts of the services.
+    fn live_stores(&self) -> Result<BTreeMap<String, String>> {
+        let config = self.place.config.as_deref();
+        let home = config
+            .filter(|path| path.ends_with(CONFIG))
+            .and_then(|path| path.ancestors().nth(Path::new(CONFIG).iter().count()))
+            .ok_or("It is not known where the data of this installation is.")?;
+        let (mut homes, images) = self.data()?;
+        homes.push(home.to_path_buf());
+        crate::stores::live(&homes, &images)
+    }
+
+    /// The generation whose services run: the admitted one, or that of the record.
+    fn present(&self, layout: &Layout) -> Option<PathBuf> {
+        if self.admitted.is_some() {
+            return stopping::admitted(layout);
+        }
+        let record = crate::Record::read(layout).ok()??;
+        Some(layout.generation(&record.installed.id))
     }
 }
 
@@ -321,10 +460,13 @@ impl Host for Machine<'_> {
         Ok((path.display().to_string(), os::free_bytes(path)?))
     }
     fn services(&self) -> Vec<String> {
-        Vec::new()
+        self.with_services(|services| services.loaded())
+            .unwrap_or_default()
     }
+    /// Where it cannot be told, it may.
     fn model_loads(&self, _launch: &Launch) -> bool {
-        true
+        self.with_services(|services| services.model())
+            .unwrap_or(true)
     }
     fn needs_administrator(&self) -> bool {
         true
@@ -350,7 +492,11 @@ impl Host for Machine<'_> {
         self.boot()?;
         fence::check(&self.place.layout(self.folders)).map_err(|why| {
             format!("Update rollback cannot be set up here: {why}. Nothing was changed.")
-        })
+        })?;
+        // Last, because it takes a second or two.
+        #[cfg(windows)]
+        self.rules.all()?;
+        Ok(())
     }
     fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
         // Whoever can write here decides what runs at boot with every right.
@@ -381,6 +527,18 @@ impl Host for Machine<'_> {
         self.starts(Starts::Restore)?;
         self.remove_job()
     }
+    #[cfg(windows)]
+    fn open_firewall(&mut self, from: Option<&Path>, to: &Path) -> Result<()> {
+        let layout = &self.place.layout(self.folders);
+        let rules = self.rules;
+        Firewall { layout, rules }.open(from, to)
+    }
+    #[cfg(windows)]
+    fn close_firewall(&mut self, gone: &[PathBuf], to: Option<&Path>) -> Result<()> {
+        let layout = &self.place.layout(self.folders);
+        let rules = self.rules;
+        Firewall { layout, rules }.close(gone, to)
+    }
     fn fence(&mut self, layout: &Layout, on: bool) -> Result<()> {
         fence::set(layout, os::FENCE, on)
     }
@@ -398,21 +556,46 @@ impl Host for Machine<'_> {
         true
     }
     fn stores(&self) -> Result<BTreeMap<String, String>> {
-        unknown()
+        if !self.has_control() {
+            return unknown();
+        }
+        self.live_stores()
     }
+    fn busy(&self) -> Result<()> {
+        // Without services there is no way back yet, and `stores` says so.
+        if !self.has_control() {
+            return Ok(());
+        }
+        self.with_services(|services| services.busy())
+    }
+    /// The record is held already, so no guarded entry and no program at an old path starts.
     fn hold(&mut self) -> Result<()> {
-        unknown()
+        self.with_services(|services| {
+            services.busy()?;
+            services.can_return()
+        })
     }
     fn stop(&mut self) -> Result<()> {
-        unknown()
+        self.admitted = None;
+        self.with_services(|services| services.stop())
     }
-    fn start(&mut self, _folder: &Path, _launch: &Launch) -> Result<()> {
-        unknown()
+    fn start(&mut self, folder: &Path, _launch: &Launch) -> Result<()> {
+        self.admitted = Some(self.with_services(|services| services.start(folder))?);
+        Ok(())
     }
     fn healthy(&mut self) -> bool {
-        false
+        let started = self.admitted.is_some();
+        self.with_services(|services| {
+            Ok(self
+                .present(services.layout)
+                .is_some_and(|folder| services.healthy(&folder, started)))
+        })
+        .unwrap_or(false)
     }
-    fn open(&mut self) {}
+    fn open(&mut self) {
+        self.admitted = None;
+        stopping::open(&self.place.layout(self.folders));
+    }
     fn alert(&mut self, message: &str) {
         eprintln!("⚠️  {message}");
     }

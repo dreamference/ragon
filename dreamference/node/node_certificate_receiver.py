@@ -207,8 +207,16 @@ class NodeCertificateReceiver:
             raise ClusterTlsError("the revocation list is older than the one in use")
 
     @classmethod
-    def serve(cls, operation: str, source: TextIO) -> int:
+    def serve(cls, operation: str, source: TextIO, key_tag: str = "") -> int:
         """Answers one of the two operations over the pairing's SSH connection.
+
+        An empty certificate and trust detach this node, so the advisor stage that was set up with
+        the caller stops before the certificate goes.
+
+        Args:
+            operation: The operation's name.
+            source: The signed answer.
+            key_tag: The connecting key's tag.
 
         Returns:
             int: 0 when done, 1 when refused (the reason is on standard error).
@@ -219,7 +227,13 @@ class NodeCertificateReceiver:
                 return 0
             sent = json.loads(source.read(MAX_BYTES))
             certificate, trust = cls._authorised(sent)
-            cls.install(certificate, trust)
+            if certificate or trust:
+                cls.install(certificate, trust)
+            else:
+                from dreamference.node.node_serve import NodeServe
+
+                with NodeServe.stage_stopped(key_tag):
+                    cls.install(certificate, trust)
         except (ClusterTlsError, OSError, ValueError) as error:
             sys.stderr.write(f"The certificate was not installed: {error}\n")
             return 1

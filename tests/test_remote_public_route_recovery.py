@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from dreamference.remote import RemoteBox, RemotePublicRoute
+from dreamference.remote.remote_box import NO_IPV6_MARK
+from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_public_route import PUBLIC_READY_MARK, PUBLIC_REMOVED_MARK
 from tests.test_remote_public_route import linux_box_userland
 
@@ -167,3 +169,56 @@ def test_a_failure_leaves_the_haproxy_that_was_running_as_it_was(box: Box) -> No
         assert now["etc/haproxy/haproxy.cfg"] == "their own" and "active" in now, fault
         assert now["etc/ssh/sshd_config.d/ragon-tunnel.conf"] == "their drop-in"
         assert now["rules"] == "443/tcp\n"
+
+
+@pytest.mark.parametrize("ipv6", [True, False], ids=["ipv6", "no-ipv6"])
+def test_the_relay_gets_the_ipv6_lines_only_when_its_kernel_has_ipv6(
+    tmp_path: Path, ipv6: bool
+) -> None:
+    """Tracker #1775: without AF_INET6 haproxy cannot start on a `:::` line, IPv4 included."""
+    if not linux_box_userland():
+        pytest.skip("the relay box scripts need util-linux flock and GNU mv -T: Linux only")
+    box = Box(tmp_path, bare=True)
+    probe = box.root / "if_inet6"  # the box's /proc/net/if_inet6
+    if ipv6:
+        probe.touch()
+    config = RemotePublicRoute.haproxy_config(
+        "relay.example.org", "home.example.net", box_log=False, route_secret="0123456789abcdef" * 4
+    )
+    files = {"haproxy.cfg": config.encode(), "sshd-tunnel.conf": b"", "authorized_keys": b"key"}
+    (box.upload / "stage.tgz").write_bytes(RemoteBox.stage(files))
+    script = RemotePublicRoute.setup_script(str(box.upload))
+
+    done = box._run(script.replace("/proc/net/if_inet6", str(probe)))
+
+    assert done.returncode == 0, done.stderr
+    written = (box.root / "etc/haproxy/haproxy.cfg").read_text(encoding="utf-8")
+    ipv4_only = "".join(
+        line for line in config.splitlines(True) if not line.startswith("    bind :::")
+    )
+    assert written == (config if ipv6 else ipv4_only)
+    assert (NO_IPV6_MARK in done.stdout) is not ipv6
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        lambda: RemoteBox.install_script("amd64", "apt", "folder"),
+        lambda: RemotePublicRoute.setup_script("folder"),
+        lambda: RemoteHooks.box_script("folder"),
+    ],
+    ids=["remote-setup", "public-setup", "hooks"],
+)
+def test_every_script_that_writes_the_configuration_asks_the_relay_first(script) -> None:
+    text = script()
+    step = RemoteBox.ipv4_only_step()
+    assert text.count(step) == 1
+    assert text.index(step) < text.index('"$stage"/haproxy.cfg', text.index(step) + len(step))
+
+
+@pytest.mark.parametrize("ipv6", [True, False], ids=["ipv6", "no-ipv6"])
+def test_setup_says_in_one_line_that_the_relay_has_no_ipv6(capsys, ipv6: bool) -> None:
+    mark = "" if ipv6 else f"{NO_IPV6_MARK}\n"
+    RemoteBox.report_ipv6(subprocess.CompletedProcess([], 0, f"{mark}{PUBLIC_READY_MARK}\n", ""))
+    said = capsys.readouterr().out.splitlines()
+    assert said == [] if ipv6 else len(said) == 1 and "IPv4 only" in said[0]

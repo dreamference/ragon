@@ -1,5 +1,7 @@
 //! The real machine's probes.
 
+mod common;
+
 use ragon_automations_sched::host;
 
 #[cfg(target_os = "linux")]
@@ -14,13 +16,7 @@ fn a_held_lock_is_seen_without_taking_it() {
     assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
     assert_eq!(host::lock_held(&path), Some(true));
     drop(file);
-    // A sibling test thread may fork between our flock and drop; that child holds the shared lock
-    // until its exec closes the descriptor, so the release is awaited briefly.
-    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while host::lock_held(&path) != Some(false) && std::time::Instant::now() < give_up {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(host::lock_held(&path), Some(false));
+    assert!(common::soon(|| host::lock_held(&path) == Some(false)));
 }
 
 #[cfg(unix)]
@@ -31,7 +27,7 @@ fn only_one_scheduler_holds_a_store() {
     let first = host::acquire_instance_lock(&path).expect("the first takes it");
     assert!(host::acquire_instance_lock(&path).is_none(), "a second loop on the store waits");
     drop(first);
-    assert!(host::acquire_instance_lock(&path).is_some());
+    assert!(common::soon(|| host::acquire_instance_lock(&path).is_some()));
 }
 
 #[test]
@@ -148,18 +144,13 @@ updated_at = {created}
     let scheduler_binary = dir.path().join("ragon-automations-serve");
     std::fs::copy(env!("CARGO_BIN_EXE_ragon-automations-serve"), &scheduler_binary).unwrap();
     let runner = dir.path().join(host::RUNNER_NAME);
-    std::fs::write(
-        &runner,
-        r#"#!/bin/sh
+    common::script(&runner, 0o644, r#"#!/bin/sh
 set -eu
 printf '%s' "$DREAMFERENCE_VLLM_HOST" > "$CODEX_HOME/called"
 run_file="$CODEX_HOME/ragon-automations/$RAGON_AUTOMATION_ID/runs/$1.json"
 sed 's/"state"[[:space:]]*:[[:space:]]*"starting"/"state": "done"/' "$run_file" > "$run_file.tmp"
 mv "$run_file.tmp" "$run_file"
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o644)).unwrap();
+"#);
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -290,7 +281,6 @@ fn a_missing_project_is_named() {
 #[cfg(unix)]
 #[test]
 fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slot() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     use ragon_automations::{
@@ -306,32 +296,21 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
 
     let ragon_stub = dir.path().join("ragon-stub");
     let ragon_log = dir.path().join("ragon-calls.log");
-    std::fs::write(
-        &ragon_stub,
-        format!(
+    common::script(&ragon_stub, 0o755, &format!(
             "#!/bin/sh\nset -eu\nprintf '%s|' \"$(pwd)\" >> '{}'\nprintf '%s\\n' \"$*\" >> '{}'\necho 'Queued 20261205-0100-abc on branch night/20261205-0100-abc, from deadbeef.'\n",
             ragon_log.display(),
             ragon_log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&ragon_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
 
     let admin_stub = dir.path().join("admin-stub");
     let admin_log = dir.path().join("admin-calls.log");
-    std::fs::write(
-        &admin_stub,
-        format!(
+    common::script(&admin_stub, 0o755, &format!(
             "#!/bin/sh\nset -eu\nprintf '%s|%s|%s\\n' \"$*\" \"${{RAGON_AUTOMATION_ID:-}}\" \"${{RAGON_AUTOMATION_RUN_ID:-}}\" > '{}'\nsleep 0.2\n",
             admin_log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&admin_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
 
     let cron_runner = dir.path().join("cron-stub");
-    std::fs::write(&cron_runner, "#!/bin/sh\nsleep 0.2\n").unwrap();
-    std::fs::set_permissions(&cron_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(&cron_runner, 0o755, "#!/bin/sh\nsleep 0.2\n");
 
     let mut machine = host::HostMachine::new(dir.path(), &codex_home)
         .with_runner(vec![cron_runner.into_os_string()])
@@ -473,7 +452,6 @@ fn a_bounded_read_keeps_a_body_at_the_limit_and_refuses_one_past_it() {
 #[test]
 fn host_machine_heartbeat_admission_checks_mid_turn_owner_remote_session_and_thread_slot() {
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Mutex};
 
@@ -636,8 +614,7 @@ fn host_machine_heartbeat_admission_checks_mid_turn_owner_remote_session_and_thr
     });
 
     let runner_stub = dir.path().join("hb-runner");
-    std::fs::write(&runner_stub, "#!/bin/sh\nsleep 0.25\n").unwrap();
-    std::fs::set_permissions(&runner_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(&runner_stub, 0o755, "#!/bin/sh\nsleep 0.25\n");
 
     let mut machine = host::HostMachine::new(&home, &codex_home)
         .with_app_server_socket(Some(sock_path))
@@ -896,13 +873,11 @@ fn a_node_of_a_primary_starts_no_automation_and_still_works_off_its_night_window
 /// `ragon-admin node agent-run` as a script: it writes down what it is asked and what it is told.
 #[cfg(target_os = "linux")]
 fn place_rig(answer: &str) -> (tempfile::TempDir, host::HostMachine, ragon_automations::AutomationFile, impl Fn() -> String) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("log");
     let script = |name: &str, text: String| {
         let path = dir.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::script(&path, 0o755, &format!("#!/bin/sh\n{text}\n"));
         path.into_os_string()
     };
     let told = format!("said=closed; read -r said; echo \"told $said\" >> '{}'", log.display());
@@ -977,13 +952,11 @@ fn a_client_without_ragon_admin_has_no_queue() {
 #[test]
 fn a_ragon_admin_that_is_only_on_the_path_keeps_the_queue() {
     use ragon_automations_sched::{engine::Machine, place::Place};
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().unwrap();
     let folder = dir.path().join("opt/bin");
     std::fs::create_dir_all(&folder).unwrap();
     let admin = folder.join("ragon-admin");
-    std::fs::write(&admin, "#!/bin/sh\necho wait\n").unwrap();
-    std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(&admin, 0o755, "#!/bin/sh\necho wait\n");
     let path = std::env::join_paths([dir.path().join("empty"), folder]).unwrap();
     let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
     assert_eq!(machine.place("run-1"), Place::Wait);
@@ -993,14 +966,12 @@ fn a_ragon_admin_that_is_only_on_the_path_keeps_the_queue() {
 #[test]
 fn a_file_on_the_path_that_cannot_run_does_not_hide_the_ragon_admin_behind_it() {
     use ragon_automations_sched::{engine::Machine, place::Place};
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().unwrap();
     let folders = ["first", "second"].map(|name| dir.path().join(name));
     for (folder, mode) in folders.iter().zip([0o644, 0o755]) {
         std::fs::create_dir_all(folder).unwrap();
         let admin = folder.join("ragon-admin");
-        std::fs::write(&admin, "#!/bin/sh\necho wait\n").unwrap();
-        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(mode)).unwrap();
+        common::script(&admin, mode, "#!/bin/sh\necho wait\n");
     }
     let path = std::env::join_paths(&folders).unwrap();
     let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
@@ -1013,15 +984,13 @@ fn a_file_on_the_path_that_cannot_run_does_not_hide_the_ragon_admin_behind_it() 
 fn night_window_with_two_admins(first: &str, second: &str) -> String {
     use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, RunRecord, Sidecar, SidecarKind};
     use ragon_automations_sched::engine::Machine;
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("log");
     let folders = [first, second].map(|name| dir.path().join(name));
     for (folder, mode) in folders.iter().zip([0o644, 0o755]) {
         std::fs::create_dir_all(folder).unwrap();
         let admin = folder.join("ragon-admin");
-        std::fs::write(&admin, format!("#!/bin/sh\necho \"$*\" > '{}'\n", log.display())).unwrap();
-        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(mode)).unwrap();
+        common::script(&admin, mode, &format!("#!/bin/sh\necho \"$*\" > '{}'\n", log.display()));
         assert_eq!(host::runner_is_executable(&admin), mode == 0o755);
     }
     let path = std::env::join_paths(&folders).unwrap();

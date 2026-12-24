@@ -113,10 +113,7 @@ impl Job<'_> {
             };
         }
         let off = (self.tool)(&["print-disabled", "system"])?;
-        let name = format!("\"{}\"", self.name);
-        let line = off.lines().find(|line| line.trim().starts_with(&name));
-        // Older versions of macOS print `true` for a job that is off.
-        if line.is_some_and(|line| line.ends_with("disabled") || line.ends_with("true")) {
+        if is_off(&off, self.name) {
             return Err("is switched off".into());
         }
         Ok(())
@@ -163,6 +160,15 @@ impl Job<'_> {
             escaped(self.rescue)
         )
     }
+}
+
+/// Whether `launchctl print-disabled` names this job as switched off.
+#[cfg(unix)]
+pub(crate) fn is_off(list: &str, name: &str) -> bool {
+    let name = format!("\"{name}\"");
+    let line = list.lines().find(|line| line.trim().starts_with(&name));
+    // Older versions of macOS print `true` for a job that is off.
+    line.is_some_and(|line| line.ends_with("disabled") || line.ends_with("true"))
 }
 
 #[cfg(windows)]

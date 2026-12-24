@@ -1,10 +1,15 @@
 name: Pinned engine host tests
+# The landing check counts a run by this title (`landing_title` in scripts/required_ci_jobs.py).
+run-name: ${{ github.event_name }} ${{ github.event.pull_request.number || 'none' }} ${{ github.sha }}
 
 on:
   # A feature head gets one required check, using the full pull-request diff.
   push:
     branches: [main, "next/**"]
   pull_request:
+  merge_group:
+    branches: ["next/0.9.12"]
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -27,7 +32,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-          sparse-checkout: .github/workflows
+          sparse-checkout: /scripts/required_ci_jobs.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       # A push may have replaced a waiting run whose changes nobody tested, so compare with the last
       # push that passed on this branch, not with the previous one. With none, the tests run.
@@ -42,21 +48,10 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: paths
         env:
-          BASE: ${{ github.event.pull_request.base.sha || steps.green.outputs.sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || steps.green.outputs.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          paths=(ragon-engine dreamference/hardware/model_matrix_registry.py .gitmodules
-                 .github/release-engine-{windows,macos}.json
-                 .github/workflows/engine-ctest.yml scripts/engine_host_ctest.sh
-                 scripts/engine_ctest_classes scripts/engine_ctest_classes.py)
-          range="$BASE..$HEAD_SHA"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then range="$BASE...$HEAD_SHA"; fi
-          run=true
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && -n "$BASE" && "$BASE" != 0000000000000000000000000000000000000000 ]] &&
-             git diff --quiet --ignore-submodules=none "$range" -- "${paths[@]}"; then
-            run=false
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
+          python3 scripts/required_ci_jobs.py select --workflow engine-ctest.yml --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
   engine-ctest:
     needs: select

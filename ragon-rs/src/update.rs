@@ -127,7 +127,7 @@ pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 /// copies it to its fixed path.
 pub const RESCUE_COMMAND: &str = "ragon-rescue";
 
-/// The primary's watchdog (`ragon-rs/watchdog/`, Linux only). Its own `install`, run as root, copies it
+/// The primary's watchdog (`ragon-rs/watchdog/`, Linux and macOS). Its own `install`, run as root, copies it
 /// for its service; run again after an update, it copies the new one. Never linked onto PATH.
 pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
 
@@ -798,6 +798,12 @@ pub async fn run() -> anyhow::Result<()> {
     let (install_dir, _) = resolve_launcher_exe()?;
     ensure_self_update_allowed(&install_dir)?;
     update_release().await?;
+    // Last, when every program is the new one. Also on a release that was current already, for
+    // the web servers that an updater without this step left behind.
+    if cfg!(target_os = "macos") && crate::mac_node_update::installed().is_some() {
+        let lines = run_blocking("the web servers were not looked at", || Ok(ragon_web_server::old_servers::restart_replaced())).await;
+        lines.unwrap_or_else(|error| vec![format!("⚠️  {error:#}")]).iter().for_each(|line| println!("{line}"));
+    }
     // An already-current release must also retry a deferred or failed migration.
     #[cfg(target_os = "linux")]
     if let Some(admin) = crate::node_command::admin_path()
@@ -910,12 +916,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             std::env::consts::OS
         );
     };
-    let installed_node = || {
-        source.install_dir.is_none().then(crate::node_update::installed).flatten()
-    };
-    let installed_mac = || {
-        source.install_dir.is_none().then(crate::mac_node_update::installed).flatten()
-    };
+    // With `stage` the installed node is in the copy, and its old folder stays as it is.
+    let live = source.install_dir.is_none() && stage.is_none();
+    let installed_node = || live.then(crate::node_update::installed).flatten();
+    let installed_mac = || live.then(crate::mac_node_update::installed).flatten();
     // On a Windows node, `ragon` in a new shell is the node's own copy (C:\Ragon\bin is on the
     // machine PATH); it must not update itself, so it stops before anything is downloaded.
     if let Some(node) = installed_node() {
@@ -1183,7 +1187,9 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         Vec::new()
     };
     // The node stages the release's own ragon.exe, whatever the client's file is called.
-    let node_binaries: Vec<(String, Vec<u8>)> = if has_node(&node) {
+    // A node in the copy is part of the same version.
+    let node_copy = stage.and_then(Path::parent).filter(|copy| binaries_due && copy.join("node").is_dir());
+    let node_binaries: Vec<(String, Vec<u8>)> = if has_node(&node) || node_copy.is_some() {
         binaries
             .iter()
             .enumerate()
@@ -1236,6 +1242,15 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             (None, false) => None,
         }
     };
+    if let (Some(copy), Some((_, ragon))) = (node_copy, binaries.first()) {
+        if cfg!(windows) {
+            let live = crate::node_update::installed().context("the record of this node is missing; nothing was installed")?;
+            crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &node_binaries).await?;
+        } else {
+            let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
+            crate::mac_node_update::put_into_copy(copy, ragon, &engine)?;
+        }
+    }
     let staged_mirror = match stage_plugin_mirror(install_dir, plugin_mirror) {
         Ok(staged) => staged,
         Err(error) => {

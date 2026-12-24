@@ -762,6 +762,16 @@ jobs:
           python -m pytest -q -rs tests/test_ragon_privacy.py
       - name: Build ragon
         run: ragon-admin codex build --force
+      # The ordinary suite has no built ragon or task image. Make missing prerequisites fail here.
+      - name: Run a real cloud task with the built ragon
+        env:
+          RAGON_REQUIRE_CLOUD_TASK: "1"
+        run: |
+          python -m pip install pytest
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          ragon-admin cloud image
+          python -m pytest -q -rs tests/test_cloud_task_real.py
       - name: Check app-server daemon lifecycle
         run: |
           python -m pip install pytest
@@ -816,9 +826,10 @@ jobs:
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_night_shift_compaction_audit_real_ledger.py
-      # Tracker #1260: `ragon exec` ends a turn whose node refuses, falls silent or never answers.
-      - name: Check exec ends when its model node goes away
+      # Tracker #1260: a turn whose node falls silent or never answers ends, in `ragon exec` and in the apps.
+      - name: Check a turn ends when its model node goes away
         run: |
+          python -m pip install pexpect pyte
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_silence.py
@@ -1063,7 +1074,7 @@ jobs:
           set -o pipefail
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_heartbeat_real_app_server.py 2>&1 | tee "$RUNNER_TEMP/heartbeat.log"
-          grep -q '^1 passed in ' "$RUNNER_TEMP/heartbeat.log" || { echo "::error::the heartbeat test did not run"; exit 1; }
+          grep -q '^7 passed in ' "$RUNNER_TEMP/heartbeat.log" || { echo "::error::not all seven heartbeat tests ran"; exit 1; }
       # Tracker #1230: a phone starts turns and answers approvals on another machine, through the real hub,
       # sync agent and app-server. Without a built ragon the test returns ok having run nothing; the
       # release gate turns that into a failure, and a filter that matches no test fails on the count.

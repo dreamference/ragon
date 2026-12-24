@@ -630,6 +630,9 @@ def test_the_patches_stay_small():
     # Tracker #1356: 0061 lets the launcher send Windows PowerShell to a hook's folder when its name
     # has brackets. Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0061-hooks-in-bracket-folders.patch") <= 939
+    # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
+    # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
+    assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 

@@ -23,18 +23,7 @@ pub fn private(path: &Path, bytes: &[u8]) {
 /// Owned by this account, which alone stands in the access list.
 #[cfg(windows)]
 pub fn private(path: &Path, bytes: &[u8]) {
-    let run = |program: &str, args: &[&str]| {
-        let done = std::process::Command::new(program).args(args).output().unwrap();
-        let said = String::from_utf8_lossy(&done.stdout).into_owned();
-        assert!(done.status.success(), "{program} {args:?}: {said}");
-        said
-    };
-    std::fs::write(path, bytes).unwrap();
-    let said = run("whoami", &["/user", "/fo", "csv", "/nh"]);
-    let me = format!("*{}", said.trim().rsplit('"').nth(1).unwrap());
-    let file = path.to_str().unwrap();
-    run("icacls", &[file, "/setowner", &me]);
-    run("icacls", &[file, "/inheritance:r", "/grant:r", &format!("{me}:F")]);
+    ragon_supervisor::private_file::write(path, bytes).unwrap();
 }
 
 /// A test authority and the staging pair it signs for NAME, written where `ragon-admin web public

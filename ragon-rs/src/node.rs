@@ -266,7 +266,7 @@ fn still(started: &Inputs, now: Inputs, waited: &Down) -> Inputs {
     let newer = now.remembered.as_ref().is_some_and(|node| same_machine(node, &waited.node));
     let instead = now.remembered.clone().filter(|_| !newer && !same(started.remembered.as_ref(), now.remembered.as_ref()));
     let remembered = if instead.is_some() || now.remembered.is_none() { started.remembered.clone() } else { now.remembered.clone() };
-    let kept = Inputs { remembered, instead, ..started.clone() };
+    let kept = Inputs { remembered, instead, own: now.own, ..started.clone() };
     // Whether the VPN is up was asked for the machine that is remembered now.
     if same(kept.remembered.as_ref(), now.remembered.as_ref()) && now.configured == kept.configured && now.primary == kept.primary {
         Inputs { overlay: now.overlay, netbird_connected: now.netbird_connected, network_error: now.network_error, ..kept }
@@ -354,7 +354,7 @@ fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resoluti
         };
         return arrive(&found, advert, remember, note);
     }
-    let places: Vec<Place> = places.into_iter().filter(|place| now_a_nodes(&found, &place.node).is_none()).collect();
+    let places: Vec<Place> = places.into_iter().filter(|place| now_a_nodes(&found, &place.node, inputs).is_none()).collect();
     if places.is_empty() { Resolution::Down(waited.clone()) } else { Resolution::Places(places) }
 }
 
@@ -441,14 +441,19 @@ fn arrive(found: &[Advert], advert: Advert, remember: bool, note: Option<String>
     }
 }
 
-/// Why the last address of `silent` is not tried: it now belongs to a node of a cluster.
-fn now_a_nodes(found: &[Advert], silent: &Node) -> Option<Down> {
-    let node = found.iter().find(|advert| advert.follows.is_some() && advert.addresses.contains(&silent.address))?;
+/// Why the last address of `silent` is not tried: it now belongs to a node of a cluster, which may be
+/// this machine.
+fn now_a_nodes(found: &[Advert], silent: &Node, inputs: &Inputs) -> Option<Down> {
+    let node = if inputs.is_here(&silent.address) {
+        "this machine"
+    } else {
+        label(&found.iter().find(|advert| advert.follows.is_some() && advert.addresses.contains(&silent.address))?.node)
+    };
     let text = format!(
         "{} did not answer a browse of this network, and its last address, {}, is now that of {}, a node of a cluster.\n{ONLY_THE_PRIMARY}",
         label(silent),
         silent.address,
-        label(&node.node)
+        node
     );
     Some(Down::known(silent, text))
 }
@@ -478,7 +483,7 @@ fn primary_of(who: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Re
             checked(primary.clone(), inputs.instead.is_none(), note)
         }
         Ok(None) => match known.filter(|node| !node.address.is_empty() && !node.overlay_only()) {
-            Some(node) => now_a_nodes(&found, node).map_or_else(
+            Some(node) => now_a_nodes(&found, node, inputs).map_or_else(
                 || Resolution::LastAddress {
                     node: node.clone(),
                     note: Some(format!(
@@ -496,6 +501,11 @@ fn primary_of(who: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Re
 
 /// [`primary_of`] for a machine that is a node itself.
 fn own_primary(id: &str, inputs: &Inputs, browser: &dyn Browser) -> Resolution {
+    if id.is_empty() {
+        return Resolution::Refused(format!(
+            "This machine is a node of a cluster, but the file that names its primary is damaged or cannot be read. Pair this machine again on the primary, or name the primary for one command with {PIN_ENV}."
+        ));
+    }
     primary_of("This machine", id, inputs, browser)
 }
 
@@ -515,7 +525,7 @@ fn is_at(advert: &Advert, host: &str) -> bool {
 /// A saved address (`vllm_host`) on a machine that follows the primary `id`. Where it is this
 /// machine's or another node's, it leads to the primary; any other is used as it is saved.
 fn saved_host(host: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Resolution {
-    if crate::host_is_local(host) {
+    if crate::host_is_local(host) || host_name_of(host).is_some_and(|name| inputs.is_here(&name)) {
         return own_primary(id, inputs, browser);
     }
     let Some(name) = host_name_of(host) else { return Resolution::Host(host.to_string()) };
@@ -591,6 +601,9 @@ fn followed(mut inputs: Inputs, every: &[Advert]) -> Inputs {
         (None, None) => return inputs,
     };
     let known = inputs.remembered.take().filter(|node| node.node == id);
+    if id.is_empty() {
+        return inputs;
+    }
     let seen = the_primary(every, &id, known.as_ref().map(|node| node.address.as_str())).ok().flatten();
     inputs.remembered = seen.map(|advert| advert.node.clone()).or(known).or_else(|| {
         Some(Node { name: format!("primary {}", locator::short_node_id(&id)), node: id, ..Node::default() })
@@ -610,7 +623,7 @@ const USAGE: &str = "Usage: ragon node [list [--json]] | ragon node use <name|ad
                      ragon node sync-model <paired-node> <model-key>   (send an adopted Windows model)\n       \
                      ragon node peers [--json]   (node peers NetBird lists; none is used by itself)\n       \
                      ragon node use <overlay name> [--yes]   (adopt one, after checking it is the node)\n       \
-                     ragon node remote join --code <8 digits>   (remote access, on the node's LAN)\n       \
+                     ragon node remote join --code <pairing code>   (remote access, on the node's LAN)\n       \
                      ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)";
 
 /// What a node advertises: where it is, and the records that are not kept in `node.json`.
@@ -660,6 +673,8 @@ pub struct Inputs {
     /// `RAGON_NODE`.
     pub pinned: Option<String>,
     pub is_node: bool,
+    /// This machine's own id, when it is a node.
+    pub own_id: Option<String>,
     /// The id of the primary this machine follows, when it is a node of a cluster.
     pub primary: Option<String>,
     pub remembered: Option<Node>,
@@ -675,9 +690,22 @@ pub struct Inputs {
     /// remembered node has its own overlay name, like `overlay`; it says why the overlay was silent.
     pub netbird_connected: bool,
     pub network_error: Option<String>,
+    /// This machine's addresses, and the saved name when it leads to them. Read only when it follows a primary.
+    pub own: Vec<String>,
 }
 
 impl Inputs {
+    /// Whether `host`, a name or an address without a port, is this machine, as the machine itself
+    /// knows it. A browse can miss its advert.
+    fn is_here(&self, host: &str) -> bool {
+        let address = |text: &str| text.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
+        match address(host) {
+            // Any loopback address, however it is written, on a machine whose own are read.
+            Some(ip) => self.own.iter().any(|own| address(own) == Some(ip)) || (ip.is_loopback() && !self.own.is_empty()),
+            None => self.own.iter().any(|own| own.eq_ignore_ascii_case(host.trim_end_matches('.'))),
+        }
+    }
+
     /// Whether this machine works with its own model server: a node that follows no primary.
     pub fn serves_itself(&self) -> bool {
         self.is_node && self.primary.is_none()
@@ -724,13 +752,19 @@ pub enum Resolution {
 
 /// Runs the tiers.
 pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
+    let pinned = inputs.pinned.as_deref().filter(|name| !name.trim().is_empty());
     if let Some(host) = inputs.configured.as_deref().filter(|host| !host.trim().is_empty()) {
-        return match &inputs.primary {
+        let resolution = match &inputs.primary {
             Some(id) if inputs.saved => saved_host(host, id, inputs, browser),
-            _ => Resolution::Host(host.to_string()),
+            _ => return Resolution::Host(host.to_string()),
         };
+        // It leads to a primary that cannot be told: the name typed for this command is the way out.
+        let way_out = pinned.is_some() && inputs.primary.as_deref() == Some("");
+        if !(way_out && matches!(resolution, Resolution::Refused(_))) {
+            return resolution;
+        }
     }
-    if let Some(name) = inputs.pinned.as_deref().filter(|name| !name.trim().is_empty()) {
+    if let Some(name) = pinned {
         let found = browser.browse(Some(&named(name)));
         return match the_one(&found, name) {
             Ok(Some(advert)) => arrive(&found, advert.clone(), false, None),
@@ -803,7 +837,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
                 // With this machine's own VPN client up, it is the primary that is away.
                 return if inputs.netbird_connected { Resolution::Down(Down::known(remembered, text)) } else { Resolution::Refused(text) };
             }
-            if let Some(down) = now_a_nodes(&every, remembered) {
+            if let Some(down) = now_a_nodes(&every, remembered, inputs) {
                 return Resolution::Down(down);
             }
             let enrolled = if remembered.overlay_name_is_its_own() {
@@ -1112,8 +1146,28 @@ pub fn inputs() -> Inputs {
     let primary = locator::own_primary();
     let remembered = locator::remembered();
     let session = locator::session_node_from(std::env::var(locator::SESSION_ENV).ok().as_deref());
+    let own_id = locator::node_id_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|id| id.trim().to_string());
     let pinned = std::env::var(PIN_ENV).ok();
-    over_the_vpn(Inputs { configured, saved, pinned, is_node, primary, remembered, session, ..Inputs::default() })
+    let own = if primary.is_some() { own_names(configured.as_deref().filter(|_| saved)) } else { Vec::new() };
+    over_the_vpn(Inputs { configured, saved, pinned, is_node, own_id, primary, remembered, session, own, ..Inputs::default() })
+}
+
+/// This machine's addresses on its networks, and the name in `saved` when it leads here ([`Inputs::own`]).
+/// Names are not compared: another machine may have the same one in another domain (tracker #1704).
+fn own_names(saved: Option<&str>) -> Vec<String> {
+    let own: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap_or_default().iter().map(|interface| interface.ip().to_canonical()).collect();
+    // Looked up as it is written: a final dot keeps the resolver from trying its search domains.
+    let written = saved.and_then(|saved| Some(reqwest::Url::parse(saved.trim()).ok()?.host_str()?.to_string()));
+    let looked_up = written.is_some_and(|name| name.trim_matches(['[', ']']).parse::<IpAddr>().is_err() && leads_here(&name, &own));
+    let name = saved.and_then(host_name_of).filter(|_| looked_up);
+    own.iter().map(IpAddr::to_string).chain(name).collect()
+}
+
+/// Whether `name` is this machine's: every address it has is one of `own` or a loopback one.
+fn leads_here(name: &str, own: &[IpAddr]) -> bool {
+    let found = std::net::ToSocketAddrs::to_socket_addrs(&(name, locator::DEFAULT_MODEL_PORT));
+    let found: Vec<IpAddr> = found.map(|found| found.map(|at| at.ip().to_canonical()).collect()).unwrap_or_default();
+    !found.is_empty() && found.iter().all(|ip| ip.is_loopback() || own.contains(ip))
 }
 
 /// `inputs` with whether the remembered node answers at its overlay name. Asked only when it can
@@ -1229,9 +1283,86 @@ pub(crate) const CLIENT_LEFT: &str = "the client of this session left while it w
 /// Whether standard input was a pipe or socket whose other end is closed.
 #[cfg(unix)]
 pub(crate) fn client_left() -> bool {
-    let mut input = libc::pollfd { fd: libc::STDIN_FILENO, events: 0, revents: 0 };
+    input_ended(libc::STDIN_FILENO)
+}
+
+/// Whether nobody is at the other end of `fd`. No wait, and no data is read.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn input_ended(fd: std::os::fd::RawFd) -> bool {
     // SAFETY: one valid pollfd, and no wait.
-    unsafe { libc::poll(&mut input, 1, 0) == 1 && input.revents & libc::POLLHUP != 0 }
+    other_end_closed(fd, |input| unsafe { libc::poll(input, 1, 0) })
+}
+
+/// The same on macOS, whose `poll` is wrong in two cases: it reports a hangup for a client that only
+/// finished sending and still reads, and none for a named FIFO without a writer.
+#[cfg(target_os = "macos")]
+fn input_ended(fd: std::os::fd::RawFd) -> bool {
+    // SAFETY: one valid pollfd, and no wait.
+    if other_end_closed(fd, |input| unsafe { libc::poll(input, 1, 0) }) {
+        return !still_reads(fd);
+    }
+    fifo_ended(fd)
+}
+
+/// Whether `fd` is a Unix socket that can still be written to: its client waits for the answer. TCP
+/// tells no difference between a client that finished sending and one that left.
+#[cfg(target_os = "macos")]
+fn still_reads(fd: std::os::fd::RawFd) -> bool {
+    // SAFETY: all zeroes is a valid address, and its size is given with it.
+    let family = unsafe {
+        let mut address: libc::sockaddr_storage = std::mem::zeroed();
+        let mut size = size_of_val(&address) as libc::socklen_t;
+        let named = libc::getsockname(fd, (&raw mut address).cast(), &mut size) == 0;
+        named.then_some(libc::c_int::from(address.ss_family))
+    };
+    let mut output = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+    // SAFETY: one valid pollfd, and no wait.
+    family == Some(libc::AF_UNIX) && unsafe { libc::poll(&mut output, 1, 0) } == 1 && output.revents == libc::POLLOUT
+}
+
+/// Whether `fd` is a named FIFO at its end. `poll` is right for an anonymous pipe, which is on no device.
+/// While data is unread, macOS answers the same with and without a writer, and the client counts as there.
+#[cfg(target_os = "macos")]
+fn fifo_ended(fd: std::os::fd::RawFd) -> bool {
+    // SAFETY: all zeroes is a valid status to write into.
+    let status = unsafe {
+        let mut status: libc::stat = std::mem::zeroed();
+        (libc::fstat(fd, &mut status) == 0).then_some(status)
+    };
+    if !status.is_some_and(|status| status.st_mode & libc::S_IFMT == libc::S_IFIFO && status.st_dev != 0) {
+        return false;
+    }
+    let readable = || {
+        let none = std::ptr::null_mut();
+        let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
+        // SAFETY: valid buffers of the right types, no wait, and `fd` is standard input, below FD_SETSIZE.
+        unsafe {
+            let mut asked: libc::fd_set = std::mem::zeroed();
+            libc::FD_SET(fd, &mut asked);
+            libc::select(fd + 1, &mut asked, none, none, &mut now) == 1
+        }
+    };
+    let empty = || {
+        let mut unread: libc::c_int = 0;
+        // SAFETY: the count is written into a valid integer.
+        unsafe { libc::ioctl(fd, libc::FIONREAD, &mut unread) == 0 && unread == 0 }
+    };
+    at_end(readable, empty)
+}
+
+/// Whether a FIFO is at its end: `select` calls it readable with nothing in it. No call tells both at
+/// once, and another reader can take the data in between, so both have to say it twice.
+#[cfg(any(target_os = "macos", test))]
+fn at_end(mut readable: impl FnMut() -> bool, mut empty: impl FnMut() -> bool) -> bool {
+    (0..2).all(|_| readable() && empty())
+}
+
+/// Whether the other end of `fd` is closed, as `poll` tells it. Linux reports a hangup whatever it is
+/// asked for, macOS only to one who asks for something. Nothing is asked about data, and none is read.
+#[cfg(unix)]
+fn other_end_closed(fd: std::os::fd::RawFd, poll: impl FnOnce(&mut libc::pollfd) -> libc::c_int) -> bool {
+    let mut input = libc::pollfd { fd, events: libc::POLLHUP, revents: 0 };
+    poll(&mut input) == 1 && input.revents & libc::POLLHUP != 0
 }
 
 /// The apps end their server themselves.
@@ -1358,9 +1489,12 @@ async fn reach<B: Browser>(
                 tell(Some((node, &secured)));
                 return Ok(secured);
             }
-            // Its own server, also where it was started from a session with another machine.
-            if inputs.serves_itself() && crate::host_is_local(&host) {
-                tell(None);
+            if session.is_some() && crate::host_is_local(&host) {
+                match behind_loopback(&host, inputs).await {
+                    Behind::Here => tell(None),
+                    Behind::Known(node) => tell(Some((node, &host))),
+                    Behind::Unknown => {}
+                }
             }
             return Ok(host);
         }
@@ -1468,6 +1602,38 @@ async fn reach<B: Browser>(
     // window at any time, and this session stays where it is.
     tell(Some((&went, &host)));
     Ok(host)
+}
+
+/// Whose server a loopback address leads to.
+enum Behind<'a> {
+    /// This machine's own.
+    Here,
+    /// That of a node known here, through a forwarded port.
+    Known(&'a Node),
+    /// Not to be told: the session's commands stay with the primary they have.
+    Unknown,
+}
+
+/// Whose server answers at `host`, a loopback address that no known node has. Only a session started
+/// from one with another machine has a primary to lose, so only then is the server asked who it is: a
+/// forwarded port leads to a machine with an id that is not this one's, and a server here says this
+/// machine's id or none (tracker #1604). None is no proof where the outer primary is known by its
+/// address alone, for it may have none to tell either, and a refusal never is one (tracker #1665): the
+/// session's commands then stay with that primary. A tunnel whose far end is down says nothing at all.
+async fn behind_loopback<'a>(host: &str, inputs: &'a Inputs) -> Behind<'a> {
+    use crate::auth::Answer;
+    let own = if inputs.serves_itself() { Behind::Here } else { Behind::Unknown };
+    let (Some(outer), Some(home)) = (&inputs.session, locator::codex_home()) else { return own };
+    let who = match crate::auth::ask_who(host, &home).await {
+        Answer::Holder(who) => who,
+        Answer::NoId if !outer.node.is_empty() => return Behind::Here,
+        Answer::NoId | Answer::Refused => return Behind::Unknown,
+        Answer::Silent => return own,
+    };
+    if inputs.own_id.as_ref() == Some(&who.node_id) {
+        return Behind::Here;
+    }
+    [Some(outer), inputs.remembered.as_ref()].into_iter().flatten().find(|node| node.node == who.node_id).map_or(Behind::Unknown, Behind::Known)
 }
 
 /// `node` at the address a session reached it at, `host` being what the session uses: its overlay
@@ -2932,10 +3098,9 @@ mod tests {
         assert!(!on_own_port(&Inputs::default()));
     }
 
-    /// A loopback address nothing listens on: a port the kernel just gave out and took back.
+    /// A loopback address nothing listens on, for as long as the test runs.
     fn nothing_listens() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
+        format!("http://127.0.0.1:{}", free_port())
     }
 
     #[test]
@@ -3791,6 +3956,7 @@ mod tests {
                 let Some(path) = std::str::from_utf8(&request[..read]).ok().and_then(|text| text.split_whitespace().nth(1)) else { continue };
                 log.lock().unwrap().push(path.to_string());
                 let (status, body) = match path {
+                    "/ragon/v1/info" if info == "refused" => ("403 Forbidden", "{}".to_string()),
                     "/ragon/v1/info" if !info.is_null() => ("200 OK", info.to_string()),
                     "/v1/models" => ("200 OK", r#"{"data":[{"id":"m","max_model_len":32768}]}"#.to_string()),
                     _ => ("404 Not Found", "{}".to_string()),
@@ -3800,6 +3966,31 @@ mod tests {
             }
         });
         (Node { address: "127.0.0.1".into(), model_port: port, ..Node::default() }, asked)
+    }
+
+    /// Tracker #1741: the pin of a paired Mac or Windows node is damaged. Its own model server is no way out.
+    #[test]
+    fn a_paired_machine_whose_primary_cannot_be_told_is_refused_and_told_what_helps() {
+        let by_address = Node { address: "192.0.2.77".into(), ..Node::default() };
+        for remembered in [None, Some(by_address)] {
+            let inputs = Inputs { is_node: true, primary: Some(String::new()), remembered, ..Inputs::default() };
+            let why = refusal(resolve(&inputs, &Fixed::new(Vec::new())));
+            assert!(why.contains("damaged") && why.contains("Pair this machine again") && why.contains(PIN_ENV), "{why}");
+            assert!(!why.contains("node use"), "a remembered node does not count here: {why}");
+            assert_eq!(followed(inputs, &[]).remembered, None);
+        }
+    }
+
+    /// Tracker #1743: the refusal names `RAGON_NODE`, so it must help beside a saved address too.
+    #[test]
+    fn the_way_out_of_a_damaged_pin_works_beside_a_saved_address() {
+        let saved = Inputs { configured: Some(crate::DEFAULT_VLLM_HOST.into()), saved: true, is_node: true, primary: Some(String::new()), ..Inputs::default() };
+        assert!(refusal(resolve(&saved, &Fixed::new(vec![spark1()]))).contains(PIN_ENV));
+        let named = Inputs { pinned: Some(spark1().node.name), ..saved.clone() };
+        assert_eq!(used(resolve(&named, &Fixed::new(vec![spark1()]))), spark1().node.node);
+        // A saved address that leads somewhere else, and a primary that is known, stay as they were.
+        let elsewhere = Inputs { configured: Some("http://192.0.2.50:8000".into()), ..named.clone() };
+        assert!(matches!(resolve(&elsewhere, &Fixed::new(vec![spark1()])), Resolution::Host(host) if host == "http://192.0.2.50:8000"));
     }
 
     #[test]
@@ -3897,7 +4088,7 @@ mod tests {
         let (node, asked) = machine(serde_json::Value::Null).await;
         every[1].node = Node { address: node.address.clone(), model_port: node.model_port, ..every[1].node.clone() };
         let (gone, _) = machine_at(0, serde_json::Value::Null);
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let free = free_port();
         let primary = Node { model_port: free, address: gone.address, ..every[0].node.clone() };
         let client = Inputs { remembered: Some(primary.clone()), ..Inputs::default() };
         let back = || drop(machine_at(free, serde_json::json!({"node_id": OFFICE, "follows": null})));
@@ -3946,7 +4137,7 @@ mod tests {
         let (at, _) = machine(serde_json::Value::Null).await;
         let up = Advert { node: Node { address: at.address.clone(), model_port: at.model_port, ..spark1().node }, addresses: vec![at.address.clone()], ..spark1() };
         let mut off = up.clone();
-        off.node.model_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        off.node.model_port = free_port();
         let inputs = Inputs { remembered: Some(spark1().node), ..Inputs::default() };
         let browses = vec![vec![stopped(off.clone())], vec![stopped(off.clone())], vec![Advert { state: "loading".into(), ..off.clone() }], vec![up]];
         let (host, said) = session(&inputs, browses, NOTHING, || {}).await;
@@ -3968,7 +4159,7 @@ mod tests {
         let (office, lab) = (every[0].clone(), every[2].clone());
         let labs_node = Advert { follows: Some(lab.node.node.clone()), ..every[1].clone() };
         let mut off = office.clone();
-        off.node.model_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        off.node.model_port = free_port();
         let browses = vec![vec![stopped(off.clone())], vec![lab.clone()], vec![labs_node], vec![stopped(off), lab.clone()], vec![lab, office]];
         let (host, said) = session(&Inputs::default(), browses, NOTHING, || {}).await;
         assert_eq!(host.unwrap(), at.model_url());
@@ -3986,7 +4177,7 @@ mod tests {
         let node = Node { address: at.address.clone(), model_port: at.model_port, ..advert.node.clone() };
         let up = Advert { addresses: vec![at.address.clone()], node, ..advert.clone() };
         let mut off = stopped(up.clone());
-        off.node.model_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        off.node.model_port = free_port();
         (up, off)
     }
 
@@ -4086,6 +4277,71 @@ mod tests {
             assert_eq!(host.unwrap(), own.model_url());
             assert_eq!(command_goes_to(HANDED_ON.take().last(), &inputs, Some(&away)), None, "{inputs:?}");
         }
+    }
+
+    /// Where the commands of a session with `inputs` go, which was pointed at `at`.
+    async fn commands_of(inputs: &Inputs, at: &Node) -> Option<(String, Option<String>)> {
+        HANDED_ON.take();
+        let (host, _) = session(inputs, vec![vec![]], NOTHING, || {}).await;
+        assert_eq!(host.unwrap(), at.model_url());
+        command_goes_to(HANDED_ON.take().last(), inputs, inputs.remembered.as_ref())
+    }
+
+    #[test]
+    async fn a_nested_session_on_this_machines_own_server_searches_here() {
+        // tracker #1604: with a node id or without one, and as a node of a cluster.
+        let outer = Node { search_port: Some(8899), ..spark1().node };
+        let nested = |at: &Node| Inputs { session: Some(outer.clone()), remembered: Some(outer.clone()), configured: Some(at.model_url()), ..Inputs::default() };
+        // A plain model server, and a gate that has no id to tell.
+        for info in [serde_json::Value::Null, serde_json::json!({"node_id": null, "name": "laptop"})] {
+            let (at, _) = machine(info.clone()).await;
+            assert_eq!(commands_of(&nested(&at), &at).await, None, "{info}");
+            assert_eq!(commands_of(&Inputs { is_node: true, ..nested(&at) }, &at).await, None, "{info}, on a node");
+        }
+        let (at, _) = machine(serde_json::json!({"node_id": OFFICE, "name": "own"})).await;
+        for primary in [None, Some(outer.node.clone())] {
+            let inputs = Inputs { is_node: true, own_id: Some(OFFICE.into()), primary, ..nested(&at) };
+            assert_eq!(commands_of(&inputs, &at).await, None, "{inputs:?}");
+        }
+    }
+
+    #[test]
+    async fn a_forwarded_port_keeps_the_primary_that_answers_through_it() {
+        // tracker #1604: such a port is on loopback too, and the machine behind it has another id.
+        let id = "11111111-1111-4111-8111-111111111111";
+        let far = Node { node: id.into(), search_port: Some(8899), ..spark1().node };
+        let other = Node { node: "22222222-2222-4222-8222-222222222222".into(), search_port: Some(8877), ..spark2().node };
+        let goes = |node: &Node| Some((node.model_url(), node.search_url()));
+        let (at, _) = machine(serde_json::json!({"node_id": id, "name": "spark-1"})).await;
+        for (is_node, own_id) in [(false, None), (true, Some("99999999-9999-4999-8999-999999999999".to_string()))] {
+            let nested = |session: &Node, remembered: &Node| Inputs {
+                is_node,
+                own_id: own_id.clone(),
+                session: Some(session.clone()),
+                remembered: Some(remembered.clone()),
+                configured: Some(at.model_url()),
+                ..Inputs::default()
+            };
+            assert_eq!(commands_of(&nested(&far, &other), &at).await, goes(&far), "the outer session's");
+            assert_eq!(commands_of(&nested(&other, &far), &at).await, goes(&far), "the remembered one");
+            // The same port with a server that lists its models and says no id: it may be that primary.
+            let (plain, _) = machine(serde_json::Value::Null).await;
+            let typed = Node { node: String::new(), ..far.clone() };
+            let inputs = Inputs { configured: Some(plain.model_url()), ..nested(&typed, &typed) };
+            assert_eq!(commands_of(&inputs, &plain).await, goes(&typed), "no id on either side, on a node: {is_node}");
+            // A primary known by its id that would not say it, and still lists its models.
+            let (refuses, _) = machine(serde_json::json!("refused")).await;
+            let inputs = Inputs { configured: Some(refuses.model_url()), ..nested(&far, &far) };
+            assert_eq!(commands_of(&inputs, &refuses).await, goes(&far), "a refusal, on a node: {is_node}");
+            // Known here by its address alone, so its id says nothing: the outer session's stays.
+            assert_eq!(commands_of(&nested(&typed, &typed), &at).await, goes(&typed), "without an id");
+        }
+        // The tunnel stands and its far end is down: nobody says that this is another server.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = Node { address: "127.0.0.1".into(), model_port: listener.local_addr().unwrap().port(), ..Node::default() };
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        let inputs = Inputs { session: Some(far.clone()), configured: Some(at.model_url()), ..Inputs::default() };
+        assert_eq!(commands_of(&inputs, &at).await, goes(&far), "a dead tunnel");
     }
 
     #[test]
@@ -4215,8 +4471,23 @@ mod tests {
         assert_eq!((home.remote_management.as_str(), &home.address), ("vpn.example", &saved.address));
     }
 
+    /// A port that refuses connections until the test listens there, and that no test beside this
+    /// one can get: it stays taken, until the test's thread ends, by one end of a connection whose
+    /// listener is closed. (A port that is only bound answers nothing at all on macOS.)
     fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        thread_local! {
+            static HELD: RefCell<Vec<(std::net::TcpStream, std::net::TcpStream)>> = const { RefCell::new(Vec::new()) };
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // Windows lets nobody listen on a port that is still in use: there it is only given back.
+        if cfg!(windows) {
+            return address.port();
+        }
+        let near = std::net::TcpStream::connect(address).unwrap();
+        let far = listener.accept().unwrap().0;
+        HELD.with_borrow_mut(|held| held.push((near, far)));
+        address.port()
     }
 
     /// `advert` without its id.
@@ -4674,6 +4945,135 @@ mod tests {
         assert!(left.to_string().contains("left while it waited"), "{left}");
     }
 
+    /// What `poll` of macOS 27.2 answers for a pipe and for a socket: nothing to one who asks for nothing.
+    #[cfg(unix)]
+    fn macos_poll(closed: bool, unread: bool) -> impl Fn(&mut libc::pollfd) -> libc::c_int {
+        move |input| {
+            let data = if unread || closed { libc::POLLIN } else { 0 };
+            let hangup = if closed && input.events != 0 { libc::POLLHUP } else { 0 };
+            input.revents = (input.events & data) | hangup;
+            libc::c_int::from(input.revents != 0)
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn a_client_that_left_is_noticed_with_the_poll_of_macos() {
+        for unread in [false, true] {
+            assert!(other_end_closed(0, macos_poll(true, unread)), "closed, unread data: {unread}");
+            assert!(!other_end_closed(0, macos_poll(false, unread)), "open, unread data: {unread}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn only_a_closed_other_end_is_a_client_that_left_and_its_data_stays_unread() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        fn check(mut ours: impl Read + AsRawFd, mut theirs: impl Write, kind: &str) {
+            let fd = ours.as_raw_fd();
+            let left = || input_ended(fd);
+            assert!(!left(), "{kind}: open");
+            theirs.write_all(b"request").unwrap();
+            assert!(!left(), "{kind}: open, unread data");
+            drop(theirs);
+            assert!(left(), "{kind}: closed, unread data");
+            let mut data = String::new();
+            ours.read_to_string(&mut data).unwrap();
+            assert_eq!(data, "request", "{kind}");
+            assert!(left(), "{kind}: closed");
+        }
+        let (ours, theirs) = std::io::pipe().unwrap();
+        check(ours, theirs, "pipe");
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        check(ours, theirs, "socket");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn a_client_that_finished_sending_and_still_reads_has_not_left() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        for request in ["", "request"] {
+            let (mut ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            theirs.write_all(request.as_bytes()).unwrap();
+            theirs.shutdown(std::net::Shutdown::Write).unwrap();
+            assert!(!input_ended(ours.as_raw_fd()), "it waits for its answer, sent: {request:?}");
+            ours.write_all(b"answer").unwrap();
+            let mut answer = [0; 6];
+            theirs.read_exact(&mut answer).unwrap();
+            assert_eq!(&answer, b"answer");
+            drop(theirs);
+            assert!(input_ended(ours.as_raw_fd()), "closed, sent: {request:?}");
+            let mut data = String::new();
+            ours.read_to_string(&mut data).unwrap();
+            assert_eq!(data, request);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn a_fifo_whose_last_writer_closed_is_a_client_that_left() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input");
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid path that ends in a zero byte.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut ours = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path).unwrap();
+        let fd = ours.as_raw_fd();
+        let writer = || std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let (mut theirs, other) = (writer(), writer());
+        assert!(!input_ended(fd), "open");
+        drop(other);
+        assert!(!input_ended(fd), "one writer is left");
+        theirs.write_all(b"request").unwrap();
+        assert!(!input_ended(fd), "open, unread data");
+        drop(theirs);
+        // macOS has no call that tells this one from an open FIFO.
+        assert_eq!(input_ended(fd), !cfg!(target_os = "macos"), "closed, unread data");
+        // The data alone: macOS forgets the end of a FIFO once a read has returned it.
+        let mut data = [0; 7];
+        ours.read_exact(&mut data).unwrap();
+        assert_eq!(&data, b"request");
+        assert!(input_ended(fd) && input_ended(fd), "closed, and asked again");
+        let _again = writer();
+        assert!(!input_ended(fd), "a new writer");
+    }
+
+    #[test]
+    async fn a_fifo_that_another_reader_empties_is_not_at_its_end() {
+        use std::cell::Cell;
+        // A FIFO of macOS: readable with data in it, or without a writer.
+        let ended = |writer: bool, unread: usize, taken: bool| {
+            let unread = Cell::new(unread);
+            let readable = || {
+                let answer = unread.get() > 0 || !writer;
+                if taken {
+                    unread.set(0);
+                }
+                answer
+            };
+            at_end(readable, || unread.get() == 0)
+        };
+        assert!(!ended(true, 7, true), "another reader took the data after select, and the writer is there");
+        assert!(!ended(true, 7, false), "open, unread data");
+        assert!(!ended(true, 0, false), "open");
+        assert!(ended(false, 0, false), "closed");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    async fn an_anonymous_pipe_is_left_to_poll() {
+        use std::os::fd::AsRawFd;
+        let (ours, theirs) = std::io::pipe().unwrap();
+        drop(theirs);
+        assert!(!fifo_ended(ours.as_raw_fd()));
+        assert!(input_ended(ours.as_raw_fd()));
+    }
+
     #[test]
     async fn a_saved_address_of_a_node_leads_to_the_primary_and_a_typed_one_stays() {
         let every = two_clusters();
@@ -4705,6 +5105,50 @@ mod tests {
         let client = Inputs { is_node: false, primary: None, ..paired("http://192.168.50.2:8000", true) };
         let silent = Fixed::new(every);
         assert!(matches!(resolve(&client, &silent), Resolution::Host(_)) && silent.asked.borrow().is_empty());
+    }
+
+    /// Tracker #1649: the node's own advert was not among those a browse returned, and its own saved
+    /// address was then used as another machine's.
+    #[test]
+    async fn a_node_knows_its_own_saved_address_without_its_advert() {
+        let every = two_clusters();
+        let own: Vec<String> = ["192.168.50.2", "fd00::2", "spark-2.local"].map(String::from).into();
+        let paired = |host: &str| Inputs { configured: Some(host.into()), saved: true, is_node: true, primary: Some(OFFICE.into()), own: own.clone(), ..Inputs::default() };
+        for host in ["http://192.168.50.2:8000", "http://[fd00::2]:8000", "http://[::ffff:192.168.50.2]:8000", "http://[::ffff:127.0.0.2]:8000", "http://Spark-2.local:8000", "http://spark-2.local.:8000"] {
+            assert_eq!(used(resolve(&paired(host), &Fixed::new(vec![every[0].clone()]))), OFFICE, "{host}");
+            assert!(refusal(resolve(&paired(host), &Fixed::new(Vec::new()))).contains(ONLY_THE_PRIMARY), "{host}");
+        }
+        // The last one is another machine of the same first label (tracker #1704).
+        for host in ["http://192.168.50.20:8000", "http://spark-20.local:8000", "http://spark-2.west.example:8000"] {
+            assert_eq!(resolve(&paired(host), &Fixed::new(Vec::new())), Resolution::Host(host.into()));
+        }
+        // Another advert at the address ends the browse before the node's own is in.
+        let first = Advert { addresses: vec!["192.168.50.2".into()], node: Node { address: "192.168.50.2".into(), ..every[3].node.clone() }, ..every[3].clone() };
+        assert_eq!(after_answer(Some(&named("192.168.50.2")), std::slice::from_ref(&first)), Listen::Stop);
+        assert!(refusal(resolve(&paired("http://192.168.50.2:8000"), &Fixed::new(vec![first]))).contains(ONLY_THE_PRIMARY));
+    }
+
+    #[test]
+    fn a_saved_name_is_this_machines_only_when_it_leads_here() {
+        let named = |saved: &str| own_names(Some(saved)).into_iter().any(|own| own == "localhost");
+        assert!(named("http://localhost.:8000") && named("http://LocalHost:8000"));
+        assert!(!own_names(Some("http://192.0.2.1:8000")).contains(&"192.0.2.1".to_string()), "an address is no name");
+        // tracker #1704: another machine of the same first label. No name is looked up here but an address.
+        assert!(leads_here("192.0.2.1", &["192.0.2.1".parse().unwrap()]));
+        assert!(!leads_here("192.0.2.1", &["192.0.2.2".parse().unwrap()]));
+    }
+
+    #[test]
+    async fn a_node_that_has_its_primarys_last_address_does_not_ask_itself() {
+        let (primary, _) = machine(serde_json::Value::Null).await;
+        let (own, asked) = machine(serde_json::Value::Null).await;
+        let (office, _) = up_and_off(&two_clusters()[0], &primary);
+        let last = Node { address: own.address.clone(), model_port: own.model_port, ..office.node.clone() };
+        let inputs = Inputs { is_node: true, primary: Some(OFFICE.into()), remembered: Some(last), own: vec![own.address.clone()], ..Inputs::default() };
+        let (host, said) = session(&inputs, vec![vec![], vec![], vec![office]], &own.model_url(), || {}).await;
+        assert_eq!(host.unwrap(), primary.model_url());
+        assert_eq!(said[0], waits_for("spark-1", AWAY));
+        assert!(asked.lock().unwrap().is_empty(), "the node asked itself: {asked:?}");
     }
 
     #[test]

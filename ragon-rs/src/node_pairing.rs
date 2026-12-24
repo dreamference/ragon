@@ -8,10 +8,14 @@
 //! the file is `<profile>\.ssh\authorized_keys`, and its ACL is cut down to that user, SYSTEM and
 //! the administrators, which `StrictModes` demands.
 
+use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
+use std::time::Duration;
+use std::time::Instant;
 
 use base64::Engine;
 use hmac::Mac;
@@ -29,6 +33,8 @@ pub const KEY_COMMENT: &str = "ragon-node";
 /// is `%USERPROFILE%`; the path does not come from the state layout (that is the service's
 /// ProgramData tree) but from what OpenSSH reads for a non-administrator account.
 pub const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
+/// The lock of that file, beside it.
+const KEYS_LOCK: &str = ".ragon-keys.lock";
 
 /// The name a node's host key is stored under until the node has said its id.
 const PENDING_ALIAS: &str = "ragon-node-pending";
@@ -185,8 +191,25 @@ fn restrict(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Held from reading `authorized_keys` to replacing it, so that two changes cannot undo each other.
+/// The file is the one of `NodeServe.keys_lock` (node_serve.py), which every other writer takes.
+fn keys_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    // Windows locks no file that is open only for appending.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join(KEYS_LOCK))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// The node half of `authorize`: puts the restricted line for `public_key` into `path`.
 pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<(), String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     let text = with_authorised(&existing, public_key, serve_command_for)?;
     write_private(path, &text).map_err(|e| e.to_string())
@@ -194,6 +217,7 @@ pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str)
 
 /// Authorises a primary's key for its first proof only: which node this is ([`with_probe`]).
 pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     // A file that is there but cannot be read holds somebody's keys: it is not written over.
     let existing = match std::fs::read_to_string(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
@@ -207,6 +231,7 @@ pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
 
 /// Authorises a staged key in full, once its primary confirmed the membership.
 pub fn promote(path: &Path, public_key: &str) -> Result<(), String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     let existing = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let text = with_probe_promoted(&existing, public_key, &serve_command)?.ok_or("the primary's key is no longer staged here")?;
     if text == existing { Ok(()) } else { write_private(path, &text).map_err(|e| e.to_string()) }
@@ -217,6 +242,7 @@ pub fn unauthorize(path: &Path, tag: &str) -> std::io::Result<bool> {
     if !is_tag(tag) {
         return Ok(false);
     }
+    let _lock = keys_lock(path)?;
     let existing = match std::fs::read_to_string(path) {
         Ok(existing) => existing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -736,13 +762,87 @@ pub(crate) fn node_files() -> Result<NodeFiles, String> {
 }
 
 fn serve_certificate(operation: &str) -> i32 {
+    let began = Instant::now();
     match node_files() {
-        Ok(files) => files.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr()),
+        Ok(files) => {
+            let (mut source, mut out, mut err) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+            serve_and_name(operation, &files, began, &mut source, &mut out, &mut err, still_open)
+        }
         Err(reason) => {
             eprintln!("{reason}");
             1
         }
     }
+}
+
+/// The primary gives the whole command 60 s (`NODE_TIMEOUT_S`, dreamference/node/node_certificate.py).
+const PRIMARY_WAITS: Duration = Duration::from_secs(50);
+/// For everything that follows an installed certificate, together: it only says which web servers to
+/// restart. A closed server looks for its primary on the network before it answers.
+const AFTERWARDS: Duration = Duration::from_secs(12);
+
+/// Answers the certificate operation, and after an installed certificate names the web servers that
+/// did not close: the primary passes these lines on to the person who pairs. `open` gets the time that
+/// is left for it since the command `began`. Whether the node is paired now is what the primary sent:
+/// asking the service again could take longer than the primary waits, for a pairing that worked.
+fn serve_and_name(
+    operation: &str,
+    files: &NodeFiles,
+    began: Instant,
+    source: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    open: impl FnOnce(Duration) -> Vec<String>,
+) -> i32 {
+    if operation != cluster_certificate::INSTALL_OPERATION {
+        return files.serve(operation, source, out, err);
+    }
+    let mut sent = Vec::new();
+    if let Err(error) = source.take(cluster_certificate::MAX_BYTES).read_to_end(&mut sent) {
+        let _ = writeln!(err, "The certificate was not installed: {error}");
+        return 1;
+    }
+    let code = files.serve(operation, &mut sent.as_slice(), out, err);
+    if code == 0 && brings_a_certificate(&sent) {
+        for line in open(PRIMARY_WAITS.saturating_sub(began.elapsed()).min(AFTERWARDS)) {
+            let _ = writeln!(err, "{line}");
+        }
+    }
+    code
+}
+
+/// Whether this installation pairs the node; the primary takes a certificate back with an empty one.
+fn brings_a_certificate(sent: &[u8]) -> bool {
+    let sent: serde_json::Value = serde_json::from_slice(sent).unwrap_or_default();
+    sent["certificate"].as_str().is_some_and(|certificate| !certificate.is_empty())
+}
+
+/// After a request that ended well: what `open` says of this machine's web servers when the node is
+/// paired. The question whether it is and `open` share one limit. `joined`: the primary's key was let
+/// in just now, so a service that fails to say it is told to the person too.
+pub(crate) fn open_when_paired(files: &NodeFiles, joined: bool, within: Duration, open: impl FnOnce(Duration) -> Vec<String>) -> Vec<String> {
+    let until = Instant::now() + within;
+    let files = files.clone();
+    let (tell, told) = std::sync::mpsc::channel();
+    // Not waited for: one that hangs ends with the command.
+    std::thread::spawn(move || tell.send(files.certified()));
+    match told.recv_timeout(within) {
+        Ok(Ok(true)) => open(until.saturating_duration_since(Instant::now())),
+        Ok(Ok(false)) => Vec::new(),
+        Ok(Err(_)) if !joined => Vec::new(),
+        _ => vec!["⚠️ The node's service did not say whether this node is paired, so its web servers were not checked. If it is paired, restart each `ragon web` that was started before the last update.".into()],
+    }
+}
+
+/// The same for [`still_open`], within the time for everything that follows a pairing.
+pub(crate) fn still_open_when_paired(files: &NodeFiles, joined: bool) -> Vec<String> {
+    open_when_paired(files, joined, AFTERWARDS, still_open)
+}
+
+/// A line for each web server of this machine that did not close ([`ragon_web_server::old_servers`]).
+fn still_open(within: Duration) -> Vec<String> {
+    let home = ragon_airgapped::codex_home().unwrap_or_default();
+    ragon_web_server::old_servers::open_here(&ragon_web_server::auth::state_dir(&home), within)
 }
 
 /// `model-receive <key> <bytes>`: the copy on standard input, into the service's models folder
@@ -987,6 +1087,105 @@ mod tests {
 
     const KEY: &str = "ssh-ed25519 AAAAfirst a";
 
+    /// A node whose service answers `quick` operations with success and nothing else at all.
+    #[cfg(unix)]
+    fn stalled_service(name: &str, quick: &'static str) -> (PathBuf, NodeFiles) {
+        use ragon_remote_node::node_account::{SOCKET_NAME, ServiceNode};
+        // Short: a socket's address is.
+        let state = Path::new("/tmp").join(format!("ragon-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(state.join(SOCKET_NAME)).unwrap();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line).unwrap();
+                if line.split(' ').next() == Some(quick) {
+                    stream.write_all(b"0  \n").unwrap();
+                }
+                held.push(stream);
+            }
+        });
+        let files = NodeFiles::Service(ServiceNode::new(&state));
+        (state, files)
+    }
+
+    /// What `work` returns, and how long it took; it fails when that is longer than a test waits.
+    #[cfg(unix)]
+    fn timed<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> (T, Duration) {
+        let began = Instant::now();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(work()));
+        (told.recv_timeout(Duration::from_secs(10)).expect("the command ends in time"), began.elapsed())
+    }
+
+    const PAIRS: &str = r#"{"token": "t", "certificate": "c", "trust": "t"}"#;
+
+    /// #1486: a web server that was started before an update does not read that the node is paired. A
+    /// service that installs the certificate and then says nothing more does not hold the answer up.
+    #[cfg(unix)]
+    #[test]
+    fn a_pairing_names_the_web_servers_that_stay_open_whatever_the_service_does_afterwards() {
+        let (state, files) = stalled_service("install", "certificate-install");
+        let said = |sent: &'static str, ago: u64| {
+            let files = files.clone();
+            let (answer, took) = timed(move || {
+                let began = Instant::now().checked_sub(Duration::from_secs(ago)).unwrap();
+                let mut err = Vec::new();
+                let open = |within: Duration| vec![format!("⚠️ an open server, {} s", within.as_secs_f32().ceil())];
+                let code = serve_and_name("certificate-install", &files, began, &mut sent.as_bytes(), &mut Vec::new(), &mut err, open);
+                (code, String::from_utf8(err).unwrap())
+            });
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            answer
+        };
+        assert_eq!(said(PAIRS, 0), (0, "⚠️ an open server, 12 s\n".into()));
+        assert_eq!(said(PAIRS, 45), (0, "⚠️ an open server, 5 s\n".into()), "what came before is off the limit");
+        assert_eq!(said(PAIRS, 70), (0, "⚠️ an open server, 0 s\n".into()));
+        let taken_back = r#"{"token": "t", "certificate": "", "trust": ""}"#;
+        assert_eq!(said(taken_back, 0), (0, String::new()), "nothing has to close");
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn a_certificate_that_is_not_installed_names_no_web_server() {
+        let home = tempfile::tempdir().unwrap();
+        let files = NodeFiles::Own(home.path().into(), None);
+        for (operation, code) in [("certificate-install", 1), ("certificate-read", 0)] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let open = |_| panic!("{operation}: nothing was installed");
+            assert_eq!(serve_and_name(operation, &files, Instant::now(), &mut PAIRS.as_bytes(), &mut out, &mut err, open), code);
+        }
+    }
+
+    /// The same at this machine's own request, where the service is asked whether the node is paired.
+    #[cfg(unix)]
+    #[test]
+    fn a_service_that_does_not_say_whether_the_node_is_paired_does_not_hold_the_request_up() {
+        let (state, files) = stalled_service("request", "none");
+        let (lines, took) = timed(move || open_when_paired(&files, false, Duration::from_secs(1), |_| panic!("no time is left")));
+        assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(5), "{took:?}");
+        assert!(lines.len() == 1 && lines[0].starts_with("⚠️") && lines[0].contains("did not say whether this node is paired"), "{lines:?}");
+        std::fs::remove_dir_all(&state).unwrap();
+        let gone = NodeFiles::Service(ragon_remote_node::node_account::ServiceNode::new(&state));
+        let ask = |joined| open_when_paired(&gone, joined, Duration::from_secs(5), |_| panic!("not known"));
+        assert_eq!((ask(false).len(), ask(true).len()), (0, 1), "one that is not there matters after a pairing only");
+    }
+
+    #[test]
+    fn a_request_names_open_web_servers_only_on_a_paired_node() {
+        let home = tempfile::tempdir().unwrap();
+        let files = NodeFiles::Own(home.path().into(), None);
+        let named = || open_when_paired(&files, true, AFTERWARDS, |within| vec![format!("open {}", within <= AFTERWARDS)]);
+        assert_eq!(named(), Vec::<String>::new());
+        let folder = cluster_certificate::directory(home.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        [cluster_certificate::NODE_FILE, cluster_certificate::TRUST_FILE].iter().for_each(|name| std::fs::write(folder.join(name), "held").unwrap());
+        assert_eq!(named(), ["open true"]);
+    }
+
     #[test]
     fn pair_asks_a_linux_node_through_ragon_admin_and_a_windows_node_through_ragon() {
         // `ragon node id` is Usage (exit 2) on a Linux or Mac node: ragon-admin must come first.
@@ -1024,7 +1223,8 @@ mod tests {
         let job = Daemon::new("my-node", words.to_vec(), state.to_str().unwrap());
         std::fs::write(daemons.join(format!("{}.plist", label_for("my-node"))), plist(&job)).unwrap();
         let opts = ragon_supervisor::cli::parse(&words[1..]).unwrap();
-        crate::node_link::keep_for_paired_account(Path::new(NODE_HOME), &opts);
+        let places = ragon_remote_node::primary_only::Places::only(&state);
+        crate::node_link::keep_and_tell(Path::new(NODE_HOME), &opts, places);
         let service = InstalledNode::in_plists(&daemons).unwrap().expect("the installed service").service;
         assert_eq!(service.serve("certificate-read", &mut std::io::empty(), &mut Vec::new(), &mut Vec::new()), 0);
         assert!(cluster_certificate::directory(&state).join("node.key").is_file());
@@ -1430,6 +1630,43 @@ mod tests {
         // A key authorised in full is not the probe's to answer.
         assert_eq!(asked(&with_authorised("", KEY, &command).unwrap(), "info", &keys).0, None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn every_change_of_the_keys_waits_for_the_one_that_goes_on() {
+        type Change = fn(&Path);
+        let changes: [(&str, Change); 4] = [
+            ("authorize", |keys| authorize(keys, KEY, &command).unwrap()),
+            ("stage", |keys| stage(keys, KEY).unwrap()),
+            ("promote", |keys| promote(keys, KEY).unwrap()),
+            ("unauthorize", |keys| assert!(unauthorize(keys, &key_tag(KEY).unwrap()).unwrap())),
+        ];
+        for (name, change) in changes {
+            let d = dir(&format!("lock-{name}"));
+            let keys = authorized_keys_path(&d);
+            std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+            let before = match name {
+                "promote" => with_probe("", KEY, &command).unwrap().unwrap(),
+                "unauthorize" => with_authorised("", KEY, &command).unwrap(),
+                _ => String::new(),
+            };
+            std::fs::write(&keys, &before).unwrap();
+            // As `NodeServe.keys_lock` holds it.
+            let held = std::fs::File::create(keys.with_file_name(".ragon-keys.lock")).unwrap();
+            held.lock().unwrap();
+            let own = "ssh-ed25519 AAAAown my laptop\n";
+            std::thread::scope(|scope| {
+                let changing = scope.spawn(|| change(&keys));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                assert!(!changing.is_finished(), "{name} did not wait");
+                std::fs::write(&keys, format!("{own}{before}")).unwrap();
+                held.unlock().unwrap();
+                changing.join().unwrap();
+            });
+            let after = std::fs::read_to_string(&keys).unwrap();
+            assert!(after.starts_with(own) && after != format!("{own}{before}"), "{name}: {after}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

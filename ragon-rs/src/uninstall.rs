@@ -408,13 +408,20 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("❌ Not uninstalled: a Mac node has no uninstaller yet (its _ragon user, /usr/local/lib/ragon and LaunchDaemons stay); `ragon uninstall` without --node would leave them too.");
         return 1;
     }
+    let undo = match crate::update_rollback::undo_before_uninstall() {
+        Ok(undo) => undo,
+        Err(reason) => {
+            eprintln!("❌ Not uninstalled: {reason}.");
+            return 1;
+        }
+    };
+    let bin = undo.as_ref().map_or(bin, |undo| undo.client.clone());
     if let Some(reason) = refusal(crate::update::RAGON_VERSION, &bin, is_node && !options.node, !cfg!(windows)) {
         eprintln!("❌ Not uninstalled: {reason}.");
         return 1;
     }
-    if let Some(reason) = crate::update_rollback::blocks_uninstall() {
-        eprintln!("❌ Not uninstalled: {reason}.");
-        return 1;
+    if let Some(undo) = undo {
+        return undo.then_uninstall(args, options.yes, ragon_update_rollback::is_administrator());
     }
     let codex_home = ragon_node_locator::codex_home();
     platform::run(&options, &exe, &bin, codex_home.as_deref())
@@ -500,13 +507,9 @@ mod platform {
     }
 
     fn watchdog_program() -> Option<(PathBuf, PathBuf)> {
-        #[cfg(target_os = "linux")]
-        let program = Some(PathBuf::from(ragon_primary_watchdog::service::PROGRAM));
-        #[cfg(not(target_os = "linux"))]
-        let program: Option<PathBuf> = None;
-        program
-            .filter(|program| program.is_file())
-            .map(|program| ("sudo".into(), program))
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let program = PathBuf::from(ragon_primary_watchdog::service::PROGRAM);
+        program.is_file().then(|| ("sudo".into(), program))
     }
 
     /// The watchdog removes its own service. With `--yes` nothing is asked: a sudo that wants a

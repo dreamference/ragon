@@ -5,13 +5,16 @@
 //! above Codex's retries, through its extension API: it sees each request start, fail, answer and end.
 //!
 //! - After [`NOTICE`] without an event from the node, one line per turn says who is waited for, on
-//!   every surface. Codex's extension API can warn but not end a turn, so where a person watches,
-//!   ending it stays theirs.
-//! - `ragon exec`, where nobody may be watching, ends itself as Ctrl-C ends it (exit 1), so nothing
-//!   runs twice and `ragon resume` goes on from there: when a request has had no answer for the
-//!   provider's `stream_idle_timeout_ms`, when twice that time brought no event whatever was retried,
-//!   and when the node could not be reached for [`NETWORK_WAIT_ENV`] / `ragon_network_wait_seconds`
-//!   (10 minutes; `0` is no limit).
+//!   every surface.
+//! - A turn ends as Ctrl-C ends it, so nothing runs twice and `ragon resume` goes on from there, when
+//!   a request has had no answer for the provider's `stream_idle_timeout_ms`, and when twice that time
+//!   brought no event whatever was retried. The terminal, web and desktop apps stay open: only the
+//!   turn is interrupted, through Codex's thread manager ([`register`]). `ragon exec` exits 1.
+//!   In those apps only the turns on Ragon's own provider end so; another provider's waits are
+//!   Codex's, as they were.
+//! - `ragon exec`, where nobody may be watching, also ends when the node could not be reached for
+//!   [`NETWORK_WAIT_ENV`] / `ragon_network_wait_seconds` (10 minutes; `0` is no limit). Elsewhere
+//!   Codex shows that it waits for the network, and ending that stays with the person.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,8 +22,10 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::Weak;
 use std::time::Duration;
 
+use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_extension_api::ExtensionEventSink;
 use codex_extension_api::ExtensionFuture;
@@ -39,6 +44,8 @@ use codex_extension_api::TurnAbortInput;
 use codex_extension_api::TurnErrorInput;
 use codex_extension_api::TurnLifecycleContributor;
 use codex_extension_api::TurnStopInput;
+use codex_protocol::ThreadId;
+use codex_protocol::protocol::Op;
 use futures::StreamExt;
 use tokio::time::Instant;
 
@@ -56,7 +63,7 @@ const SLEPT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Limits {
-    /// The wait for an answer to start: the provider's idle timeout.
+    /// The wait for an answer to start: the provider's idle timeout; `None` ends nothing.
     answer: Option<Duration>,
     /// The wait for a node that cannot be reached.
     network: Option<Duration>,
@@ -146,15 +153,13 @@ impl Wait {
         {
             return Due::Unreachable(quiet);
         }
-        if let Some(limit) = limits.answer {
-            let silent = match self.phase {
-                Phase::Sent(at) => since(at) >= limit,
-                Phase::Answering => quiet >= limit * 2,
-                Phase::Idle | Phase::Failed => false,
-            };
-            if silent {
-                return Due::Silent(quiet);
-            }
+        let silent = limits.answer.is_some_and(|limit| match self.phase {
+            Phase::Sent(at) => since(at) >= limit,
+            Phase::Answering => quiet >= limit * 2,
+            Phase::Idle | Phase::Failed => false,
+        });
+        if silent {
+            return Due::Silent(quiet);
         }
         if !self.noticed && quiet >= NOTICE {
             self.noticed = true;
@@ -186,6 +191,7 @@ impl std::fmt::Debug for Silence {
 }
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
+static MANAGERS: Mutex<Vec<Weak<ThreadManager>>> = Mutex::new(Vec::new());
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -194,6 +200,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Says which surface this process is; one that is not told is taken for an app server.
 pub(crate) fn configure(process: Process) {
     let _ = PROCESS.set(process);
+}
+
+/// Registers the app server's threads, so that a turn can be ended.
+pub(crate) fn register(manager: &Weak<ThreadManager>) {
+    let mut managers = locked(&MANAGERS);
+    managers.retain(|known| known.strong_count() > 0);
+    managers.push(manager.clone());
 }
 
 pub(crate) fn install(registry: &mut ExtensionRegistryBuilder<Config>) {
@@ -222,13 +235,22 @@ fn words(time: Duration) -> String {
     }
 }
 
+const WAITING: &str = "Waiting for ";
+const STOPPED: &str = "The turn was stopped: ";
+
+/// Whether the terminal app prints this warning in the conversation (patch 0063). It only counts
+/// the others in its bottom line, and the user would not learn why the turn waits or ended.
+pub fn shown(warning: &str) -> bool {
+    warning.starts_with(STOPPED) || (warning.starts_with(WAITING) && warning.contains(": nothing received for "))
+}
+
 /// The line for the user; extension warnings are cut at 256 bytes, so the command comes early.
 fn line(due: Due, node: &str, session: &str) -> String {
     let node: String = node.chars().take(60).collect();
     match due {
         Due::Nothing => String::new(),
         Due::Notice => format!(
-            "Waiting for {node}: nothing received for {}. It may be busy with a long prompt or be gone.{}",
+            "{WAITING}{node}: nothing received for {}. It may be busy with a long prompt or be gone.{}",
             words(NOTICE),
             // The web UI and the desktop app have their own button.
             if matches!(PROCESS.get(), Some(Process::Tui | Process::Exec)) {
@@ -238,11 +260,11 @@ fn line(due: Due, node: &str, session: &str) -> String {
             }
         ),
         Due::Silent(time) => format!(
-            "The turn was stopped: {node} sent nothing for {}. When it is back: ragon resume {session}",
+            "{STOPPED}{node} sent nothing for {}. When it is back: ragon resume {session}",
             words(time)
         ),
         Due::Unreachable(time) => format!(
-            "The turn was stopped: {node} could not be reached for {}. When it is back: ragon resume {session}",
+            "{STOPPED}{node} could not be reached for {}. When it is back: ragon resume {session}",
             words(time)
         ),
     }
@@ -259,36 +281,51 @@ impl Silence {
         self.with(thread, |wait| *wait = Wait::new(Instant::now()));
     }
 
+    /// What is due for `thread`, with its node, its conversation and the threads whose turns end;
+    /// `None` once it asks nothing of the node.
+    ///
+    /// A sub-agent's silence ends the whole turn, as in `exec`. The watcher that finds it puts every
+    /// thread of the conversation to rest before it lets go of the lock, so no other one, a silent
+    /// sibling's above all, says or ends the same again.
+    fn look(&self, thread: &str) -> Option<(Due, String, String, Vec<String>)> {
+        let mut threads = locked(&self.threads);
+        let entry = threads.get_mut(thread)?;
+        if entry.wait.phase == Phase::Idle {
+            entry.watched = false;
+            return None;
+        }
+        let due = entry.wait.due(Instant::now(), &entry.limits);
+        let (node, session) = (entry.node.clone(), entry.session.clone());
+        let mut members = Vec::new();
+        if matches!(due, Due::Silent(_) | Due::Unreachable(_)) {
+            for (id, entry) in threads.iter_mut().filter(|(_, entry)| entry.session == session) {
+                entry.wait = Wait::new(Instant::now());
+                members.push(id.clone());
+            }
+        }
+        Some((due, node, session, members))
+    }
+
     /// Looks once a second until the thread asks nothing of the node any more.
     async fn watch(self: Arc<Self>, thread: String) {
         loop {
             tokio::time::sleep(TICK).await;
-            let (due, node, session) = {
-                let mut threads = locked(&self.threads);
-                let Some(entry) = threads.get_mut(&thread) else { return };
-                if entry.wait.phase == Phase::Idle {
-                    entry.watched = false;
-                    return;
-                }
-                (
-                    entry.wait.due(Instant::now(), &entry.limits),
-                    entry.node.clone(),
-                    entry.session.clone(),
-                )
-            };
-            let ends = matches!(due, Due::Silent(_) | Due::Unreachable(_));
+            let Some((due, node, session, members)) = self.look(&thread) else { return };
+            let ends = !members.is_empty();
             // A program reading `exec --json` would take the notice for an error.
             if ends || (due == Due::Notice && !json_output()) {
                 self.sink.emit_warning(ExtensionWarning {
                     message: line(due, &node, &session),
-                    thread_id: session,
+                    thread_id: session.clone(),
                     turn_id: None,
                 });
             }
             if ends {
-                // Whether or not the turn could be ended, this is said once and not every second.
-                self.rest(&thread);
-                interrupt().await;
+                if is_exec() {
+                    interrupt().await;
+                } else {
+                    end_turns(&members).await;
+                }
             }
         }
     }
@@ -300,6 +337,19 @@ fn is_exec() -> bool {
 
 fn json_output() -> bool {
     is_exec() && std::env::args_os().any(|arg| arg == "--json" || arg == "--experimental-json")
+}
+
+/// Interrupts the running turn of each thread, as the user's own interrupt does.
+async fn end_turns(threads: &[String]) {
+    let managers: Vec<_> = locked(&MANAGERS).iter().filter_map(Weak::upgrade).collect();
+    for id in threads.iter().filter_map(|id| ThreadId::from_string(id).ok()) {
+        for manager in &managers {
+            // Either fails only for a thread that is gone, and its turn with it.
+            if let Ok(thread) = manager.get_thread(id).await {
+                let _ = thread.submit(Op::Interrupt).await;
+            }
+        }
+    }
 }
 
 /// Ends the turn of `ragon exec` the way Ctrl-C does: Codex interrupts it, keeps the session, exits 1.
@@ -330,7 +380,8 @@ impl ThreadLifecycleContributor<Config> for Silence {
             });
             let entry = Thread {
                 limits: Limits {
-                    answer: is_exec().then(|| provider.stream_idle_timeout()),
+                    answer: (is_exec() || input.config.model_provider_id == crate::PROVIDER)
+                        .then(|| provider.stream_idle_timeout()),
                     network: network.flatten(),
                 },
                 node: crate::auth::node_label(provider.base_url.as_deref().unwrap_or_default()),
@@ -475,6 +526,17 @@ mod tests {
     }
 
     #[test]
+    fn without_a_limit_for_the_answer_a_silent_node_is_only_noticed() {
+        let limits = Limits { answer: None, network: None };
+        let t = Instant::now();
+        let mut wait = Wait::new(t);
+        wait.sent(t);
+        assert_eq!(run(&mut wait, t, 1..=2000, &limits), [(30, Due::Notice)]);
+        wait.answering();
+        assert_eq!(run(&mut wait, t, 2001..=4000, &limits), []);
+    }
+
+    #[test]
     fn a_slow_first_event_inside_the_limit_ends_nothing() {
         let t = Instant::now();
         let mut wait = Wait::new(t);
@@ -531,15 +593,72 @@ mod tests {
     }
 
     #[test]
-    fn a_session_someone_watches_gets_the_notice_and_no_end() {
-        let t = Instant::now();
-        let mut wait = Wait::new(t);
-        wait.sent(t);
-        let limits = Limits {
-            answer: None,
-            network: None,
+    fn a_sub_agents_silence_ends_its_whole_conversation_and_no_other() {
+        let thread = |session: &str| {
+            let mut wait = Wait::new(Instant::now());
+            wait.sent(Instant::now());
+            let (session, node) = (session.to_string(), String::new());
+            let limits = Limits { answer: Some(Duration::ZERO), network: None };
+            Thread { limits, node, session, wait, watched: true }
         };
-        assert_eq!(run(&mut wait, t, 1..=5000, &limits), [(30, Due::Notice)]);
+        let silence = Silence {
+            sink: Arc::new(codex_extension_api::NoopExtensionEventSink),
+            threads: Mutex::new(HashMap::from([
+                ("root".to_string(), thread("root")),
+                ("agent".to_string(), thread("root")),
+                ("other".to_string(), thread("other")),
+            ])),
+        };
+        let (due, _, session, mut ended) = silence.look("agent").unwrap();
+        assert!(matches!(due, Due::Silent(_)) && session == "root");
+        ended.sort();
+        assert_eq!(ended, ["agent", "root"]);
+        let threads = locked(&silence.threads);
+        assert_eq!(threads["agent"].wait.phase, Phase::Idle);
+        assert!(matches!(threads["other"].wait.phase, Phase::Sent(_)));
+    }
+
+    /// Keeps what is said, and takes longer over each line than the other watcher's next look.
+    #[derive(Default)]
+    struct SlowSink(Mutex<Vec<String>>);
+
+    impl ExtensionEventSink for SlowSink {
+        fn emit(&self, _event: codex_protocol::protocol::Event) {}
+
+        fn emit_warning(&self, warning: ExtensionWarning) {
+            locked(&self.0).push(warning.message);
+            std::thread::sleep(TICK * 3);
+        }
+    }
+
+    #[test]
+    fn two_sub_agents_that_fall_silent_together_end_their_conversation_once() {
+        let thread = || {
+            let mut wait = Wait::new(Instant::now());
+            wait.sent(Instant::now());
+            let (session, node) = ("root".to_string(), "box".to_string());
+            let limits = Limits { answer: Some(Duration::ZERO), network: None };
+            Thread { limits, node, session, wait, watched: true }
+        };
+        let sink = Arc::new(SlowSink::default());
+        let silence = Arc::new(Silence {
+            sink: sink.clone(),
+            threads: Mutex::new(HashMap::from([("one".to_string(), thread()), ("two".to_string(), thread())])),
+        });
+        // Each watcher on a thread of its own, so that one looks while the other speaks.
+        let watchers = ["one", "two"].map(|id| {
+            let silence = silence.clone();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+                runtime.block_on(silence.watch(id.to_string()));
+            })
+        });
+        for watcher in watchers {
+            watcher.join().unwrap();
+        }
+        let said = locked(&sink.0);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(shown(&said[0]), "{said:?}");
     }
 
     #[test]
@@ -567,11 +686,13 @@ mod tests {
         for due in [Due::Silent(secs(1800)), Due::Unreachable(secs(600)), Due::Notice] {
             let text = line(due, &"n".repeat(300), thread);
             assert!(text.len() <= 256, "{text}");
+            assert!(shown(&text), "{text}");
             assert!(
                 due == Due::Notice || text.ends_with(&format!("ragon resume {thread}")),
                 "{text}"
             );
         }
         assert!(line(Due::Unreachable(secs(600)), "box", "id").contains("box could not be reached for 10 minutes"));
+        assert!(!shown("Waiting for a skill to load"));
     }
 }

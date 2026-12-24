@@ -221,11 +221,15 @@ fn a_session_name_cannot_leave_the_folder_and_the_log_keeps_one_clipped_line() {
 
 #[test]
 fn the_status_without_a_search_names_the_remembered_node_and_says_so() {
-    let known = status_unsearched(Some("box"), Level::Auto);
-    assert!(known.starts_with("advisor node: box (remembered from the last session)\nlevel: auto\n"), "{known}");
-    let none = status_unsearched(None, Level::Verdict);
+    let known = status_unsearched(Some("box"), Level::Auto, true);
+    assert!(known.starts_with("advisor node: box (remembered from the last session)\nlevel: auto (moot: "), "{known}");
+    assert!(known.contains("a session does not consult it; sessions ask only the advisor"), "{known}");
+    let none = status_unsearched(None, Level::Verdict, true);
     assert!(none.starts_with("advisor node: none\nlevel: verdict "), "{none}");
-    for text in [known, none] {
+    let off = status_unsearched(Some("box"), Level::Auto, false);
+    assert!(off.starts_with("advisor node: box (remembered from the last session)\n"), "{off}");
+    assert!(off.contains("a session does not consult it; set it up with ragon-admin advisor setup"), "{off}");
+    for text in [known, none, off] {
         assert!(text.ends_with("\nairgapped is on: the local network was not searched for nodes"), "{text}");
     }
 }

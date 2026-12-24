@@ -24,9 +24,9 @@ jobs:
           cache: pip
           cache-dependency-path: setup.py
       - run: pip install -e . pytest
-      - name: Fetch the source used by the pinned server image
+      - name: Fetch the source used by each pinned server image
         run: |
-          pin=$(python -c 'from dreamference.hardware.model_matrix_registry import QWEN38_RAGON_ENGINE_COMMIT; print(QWEN38_RAGON_ENGINE_COMMIT)')
+          pins=$(python -c 'from dreamference.hardware import model_matrix_registry as r; print(*{r.QWEN38_RAGON_ENGINE_COMMIT, r.QWEN38_RAGON_HIP_ENGINE_COMMIT})')
           git init -q ragon-engine
-          git -C ragon-engine fetch --depth 1 https://github.com/dreamference/ragon-engine.git "$pin"
+          git -C ragon-engine fetch --depth 1 https://github.com/dreamference/ragon-engine.git $pins
       - run: python -m pytest -q tests/check_pinned_engine_flags.py

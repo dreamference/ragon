@@ -60,6 +60,21 @@ fn b1_only_one_version_back_is_kept() {
     machine.assert_installed(N1, &[N1]);
 }
 
+/// A store that no version lists, because it has no format to compare.
+#[test]
+fn b6_a_store_no_version_lists_stops_the_way_back_and_no_update() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path());
+    let stores = machine.stores.as_mut().unwrap();
+    stores.insert("accounts".into(), "without a number".into());
+    assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
+    machine.assert_installed(N1, &[N, N1]);
+    machine.log.clear();
+    let words = ["does not know the store accounts"];
+    refuses(&mut machine, &words, Machine::rollback);
+    assert!(machine.log.is_empty(), "{:?}", machine.log);
+}
+
 #[test]
 fn b2_a_full_volume_stops_the_update_before_any_file_changes() {
     for volume in ["generations", "state", ""] {

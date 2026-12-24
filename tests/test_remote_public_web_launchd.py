@@ -318,3 +318,29 @@ def test_linux_never_asks_launchd(tmp_path: Path, monkeypatch) -> None:
     )
     assert PublicWebTunnel.install(BOX) and PublicWebTunnel.state() == "active"
     assert PublicWebTunnel.remove() and not PublicWebTunnel.enabled()
+
+
+def test_a_changed_renewal_list_reloads_the_loaded_agent(mac: Mac) -> None:
+    assert PublicWebTimer.install()
+    path = PublicWebLaunchd.path(RENEW_LABEL)
+    wanted = mac.jobs[RENEW_LABEL]
+    old = {**wanted, "ProgramArguments": ["/usr/bin/false"]}
+    path.write_bytes(plistlib.dumps(old))
+    mac.jobs[RENEW_LABEL] = old
+    mac.calls.clear()
+
+    assert PublicWebTimer.install()
+    assert mac.calls == [("bootout", RENEW_LABEL), ("bootstrap", RENEW_LABEL)]
+    assert mac.jobs[RENEW_LABEL] == wanted
+
+
+def test_a_retained_renewal_agent_gets_its_deleted_log_back_owner_only(mac: Mac) -> None:
+    """Tracker #1300: without it launchd makes the log again with its own, wider mode."""
+    assert PublicWebTimer.install()
+    log = Path(mac.jobs[RENEW_LABEL]["StandardErrorPath"])
+    log.unlink()
+    mac.calls.clear()
+
+    assert PublicWebTimer.install()
+    assert mac.calls == []
+    assert log.stat().st_mode & 0o777 == 0o600

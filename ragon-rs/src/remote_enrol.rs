@@ -1,18 +1,27 @@
 //! The one-client enrolment listener (REMOTE_ACCESS §4.1).
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::Rng;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::{CertificateError, DigitallySignedStruct, Error, SignatureScheme};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
 use tokio::time::{Instant, timeout, timeout_at};
+use tokio_rustls::TlsAcceptor;
 
-use super::{ENROL_PATH, client_proof, lan_enrolment_address, same, server_mac};
+use super::{ENROL_PATH, client_proof, lan_enrolment_address, parse_code, same, server_mac};
 
 const WRONG_ATTEMPTS: u8 = 10;
+const WITHDRAWN: &str = "Code withdrawn after ten wrong attempts.";
 pub(super) const CODE_LIFETIME: Duration = Duration::from_secs(600);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a refused peer's request is read before the 403 (see `serve`).
@@ -22,6 +31,236 @@ const MAX_HEADER: usize = 8192;
 
 pub(super) fn new_code() -> String {
     format!("{:08}", rand::rng().random_range(0..100_000_000u32))
+}
+
+const PAIRING_NAME: &str = "pairing.invalid";
+/// The first byte of a TLS connection (a handshake record).
+const TLS_HANDSHAKE: u8 = 0x16;
+pub(super) const SHORT_CODE: &str = "This pairing code is incomplete. Copy the full code the node shows, with the part after the dot. \
+     A node that shows only eight digits runs an older Ragon: update it, then make a new code there.";
+const OLDER_CLIENT_ANSWER: &str = "this node needs the full pairing code. Update Ragon on this computer, make a new code on \
+     the node, then run the command it shows";
+const OLDER_CLIENT_USED: &str = "A client with an older Ragon used this code, so the code is withdrawn and nothing was \
+     enrolled. Update Ragon on the client, then make a new code.";
+
+pub(super) fn pairing_parts(text: &str) -> Option<(String, [u8; 32])> {
+    let (code, pin) = text.trim().split_once('.')?;
+    if pin.len() != 43 {
+        return None;
+    }
+    Some((
+        parse_code(code)?,
+        URL_SAFE_NO_PAD.decode(pin).ok()?.try_into().ok()?,
+    ))
+}
+
+pub(super) fn parse_pairing_code(text: &str) -> Option<String> {
+    let (code, pin) = pairing_parts(text)?;
+    Some(format!("{code}.{}", URL_SAFE_NO_PAD.encode(pin)))
+}
+
+pub(super) fn new_tls() -> Result<(TlsAcceptor, String), String> {
+    let made = rcgen::generate_simple_self_signed(vec![PAIRING_NAME.into()])
+        .map_err(|error| error.to_string())?;
+    let cert = made.cert.der().clone();
+    let pin = URL_SAFE_NO_PAD.encode(Sha256::digest(&cert));
+    let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()).into();
+    let config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .and_then(|builder| {
+            builder
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+        })
+        .map_err(|error| error.to_string())?;
+    Ok((TlsAcceptor::from(Arc::new(config)), pin))
+}
+
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+#[derive(Debug)]
+struct PairingCertificate {
+    pin: [u8; 32],
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for PairingCertificate {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        let digest: [u8; 32] = Sha256::digest(end_entity).into();
+        if digest == self.pin {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(Error::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+pub(super) fn pairing_client(
+    address: SocketAddr,
+    pin: [u8; 32],
+) -> Result<(reqwest::Client, String), String> {
+    let provider = provider();
+    // Rustls verifies possession of the pinned leaf's private key during the handshake.
+    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| error.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PairingCertificate { pin, provider }))
+        .with_no_client_auth();
+    let client = crate::proxy::direct_client_builder(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
+        .resolve(PAIRING_NAME, address)
+        .use_preconfigured_tls(config)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let url = format!("https://{PAIRING_NAME}:{}{ENROL_PATH}", address.port());
+    Ok((client, url))
+}
+
+/// Why a pairing did not reach the node, and what to do about it.
+fn failed_pairing(error: &reqwest::Error, node: &str) -> String {
+    let mut nobody = error.is_timeout();
+    let mut other_certificate = false;
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = cause {
+        cause = error.source();
+        if let Some(error) = error.downcast_ref::<io::Error>() {
+            nobody |= matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::HostUnreachable
+                    | io::ErrorKind::NetworkUnreachable
+            );
+            // An io::Error's source skips the error it wraps.
+            if let Some(inner) = error.get_ref() {
+                cause = Some(inner);
+            }
+        }
+        other_certificate |= matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::InvalidCertificate(_))
+        );
+    }
+    if other_certificate {
+        format!(
+            "This code is not from the pairing node {node} has open now. Make a new code there and copy it in full."
+        )
+    } else if nobody {
+        format!(
+            "Node {node} is not waiting for a code: on the Windows node run `ragon node remote code`, or on a Linux node run `ragon-admin remote code`."
+        )
+    } else {
+        format!(
+            "Node {node} did not answer the way this code needs. Update Ragon on the node, then make a new code there and copy it in full."
+        )
+    }
+}
+
+/// Sends one enrolment request to `address` over the connection the full code names.
+/// Returns the code's digits, the nonce and the node's answer.
+pub(super) async fn exchange(
+    full_code: &str,
+    address: SocketAddr,
+    node_name: &str,
+    client_name: &str,
+) -> Result<(String, String, reqwest::Response), String> {
+    let (code, pin) = pairing_parts(full_code).ok_or(SHORT_CODE)?;
+    let (client, url) = pairing_client(address, pin)?;
+    let nonce = super::hex(&rand::random::<[u8; 16]>());
+    let answer = client
+        .post(&url)
+        .json(&json!({"nonce": nonce, "proof": client_proof(&code, &nonce), "client": client_name}))
+        .send()
+        .await
+        .map_err(|error| failed_pairing(&error, node_name))?;
+    Ok((code, nonce, answer))
+}
+
+/// Refuses a request that came without TLS, as an older client sends it. Returns the end of the
+/// session when that request used the code.
+fn refuse_older_client(
+    runtime: &Handle,
+    stream: &mut TcpStream,
+    code: &str,
+    deadline: Instant,
+    denied: bool,
+    left: &mut u8,
+) -> Result<(), String> {
+    let Ok(Ok(request)) = runtime.block_on(timeout_at(deadline, read_request(stream))) else {
+        return Ok(());
+    };
+    let used = match &request {
+        Request::Proof(request) => {
+            let used = valid_nonce(code, request).is_some();
+            if !used && !denied {
+                *left -= 1;
+            }
+            used
+        }
+        _ => false,
+    };
+    // The refusal stands whether or not the client reads it.
+    let _ = runtime.block_on(timeout(
+        REQUEST_TIMEOUT,
+        send(
+            stream,
+            "426 Upgrade Required",
+            json!({"error": OLDER_CLIENT_ANSWER}),
+        ),
+    ));
+    if used {
+        return Err(OLDER_CLIENT_USED.into());
+    }
+    if *left == 0 {
+        return Err(WITHDRAWN.into());
+    }
+    Ok(())
 }
 
 fn allowed(peer: IpAddr) -> bool {
@@ -34,7 +273,7 @@ enum Request {
     WrongMethod,
 }
 
-async fn read_request(stream: &mut TcpStream) -> io::Result<Request> {
+async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Request> {
     let mut buffer = Vec::new();
     let mut chunk = [0; 1024];
     let (offset, length) = loop {
@@ -88,7 +327,7 @@ async fn read_request(stream: &mut TcpStream) -> io::Result<Request> {
     ))
 }
 
-async fn send(stream: &mut TcpStream, status: &str, body: Value) -> io::Result<()> {
+async fn send(stream: &mut (impl AsyncWrite + Unpin), status: &str, body: Value) -> io::Result<()> {
     let body = body.to_string();
     let header = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -102,7 +341,11 @@ async fn send(stream: &mut TcpStream, status: &str, body: Value) -> io::Result<(
 fn valid_nonce<'a>(code: &str, request: &'a Value) -> Option<&'a str> {
     let nonce = request["nonce"].as_str()?;
     let proof = request["proof"].as_str()?;
-    if nonce.len() != 32 || !nonce.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+    if nonce.len() != 32
+        || !nonce
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
         return None;
     }
     same(&proof.to_ascii_lowercase(), &client_proof(code, nonce)).then_some(nonce)
@@ -114,6 +357,7 @@ pub(super) fn serve(
     runtime: &Handle,
     listener: TcpListener,
     code: &str,
+    tls: TlsAcceptor,
     deadline: Instant,
     profile_allowed: impl Fn() -> bool,
     mut mint: impl FnMut(&str) -> Option<Value>,
@@ -127,6 +371,32 @@ pub(super) fn serve(
         };
         let request_deadline = deadline.min(Instant::now() + REQUEST_TIMEOUT);
         let denied = !allowed(peer.ip()) || !profile_allowed();
+        let handshake_deadline = if denied {
+            request_deadline.min(Instant::now() + REFUSAL_READ)
+        } else {
+            request_deadline
+        };
+        let mut first = [0];
+        match runtime.block_on(timeout_at(handshake_deadline, stream.peek(&mut first))) {
+            Ok(Ok(1)) if first[0] == TLS_HANDSHAKE => (),
+            Ok(Ok(1)) => {
+                refuse_older_client(
+                    runtime,
+                    &mut stream,
+                    code,
+                    handshake_deadline,
+                    denied,
+                    &mut left,
+                )?;
+                continue;
+            }
+            _ => continue,
+        }
+        let mut stream = match runtime.block_on(timeout_at(handshake_deadline, tls.accept(stream)))
+        {
+            Ok(Ok(stream)) => stream,
+            _ => continue,
+        };
         let mut spent = false;
         let (status, body) = if denied {
             // Read the request before refusing it: a socket closed with unread bytes is reset on
@@ -142,18 +412,25 @@ pub(super) fn serve(
         } else {
             match runtime.block_on(timeout_at(request_deadline, read_request(&mut stream))) {
                 Ok(Ok(Request::WrongPath)) => ("404 Not Found", json!({"error":"not found"})),
-                Ok(Ok(Request::WrongMethod)) => ("405 Method Not Allowed", json!({"error":"method not allowed"})),
+                Ok(Ok(Request::WrongMethod)) => (
+                    "405 Method Not Allowed",
+                    json!({"error":"method not allowed"}),
+                ),
                 Ok(Ok(Request::Proof(request))) => {
                     if Instant::now() >= deadline {
                         break;
                     }
                     if let Some(nonce) = valid_nonce(code, &request) {
                         if !profile_allowed() || Instant::now() >= deadline {
-                            return Err("The enrolment window closed; the code has been withdrawn.".into());
+                            return Err(
+                                "The enrolment window closed; the code has been withdrawn.".into(),
+                            );
                         }
                         let client = match &request["client"] {
                             Value::String(name) if !name.is_empty() => name.clone(),
-                            Value::Number(number) if number.as_f64() != Some(0.0) => number.to_string(),
+                            Value::Number(number) if number.as_f64() != Some(0.0) => {
+                                number.to_string()
+                            }
                             Value::Bool(true) => "True".into(),
                             _ => "client".into(),
                         };
@@ -162,7 +439,10 @@ pub(super) fn serve(
                             Some(bundle) => {
                                 let text = bundle.to_string();
                                 spent = true;
-                                ("200 OK", json!({"mac":server_mac(code, nonce, &text),"bundle":text}))
+                                (
+                                    "200 OK",
+                                    json!({"mac":server_mac(code, nonce, &text),"bundle":text}),
+                                )
                             }
                             None => (
                                 "500 Internal Server Error",
@@ -171,7 +451,10 @@ pub(super) fn serve(
                         }
                     } else {
                         left -= 1;
-                        ("401 Unauthorized", json!({"error":"wrong code","attempts_left":left}))
+                        (
+                            "401 Unauthorized",
+                            json!({"error":"wrong code","attempts_left":left}),
+                        )
                     }
                 }
                 _ => continue,
@@ -186,7 +469,7 @@ pub(super) fn serve(
             };
         }
         if left == 0 {
-            return Err("Code withdrawn after ten wrong attempts.".into());
+            return Err(WITHDRAWN.into());
         }
     }
     Err("Code expired; nobody used it.".into())
@@ -227,7 +510,9 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         };
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let url = format!("http://{}{ENROL_PATH}", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
+        let (tls, fingerprint) = new_tls().unwrap();
+        let (_, pin) = pairing_parts(&format!("12345678.{fingerprint}")).unwrap();
         let open = Arc::new(AtomicBool::new(false));
         let profile = Arc::clone(&open);
         let server = tokio::task::spawn_blocking(move || {
@@ -235,23 +520,23 @@ mod tests {
                 &Handle::current(),
                 listener,
                 &new_code(),
-                Instant::now() + CODE_LIFETIME,
+                tls,
+                Instant::now() + REQUEST_TIMEOUT,
                 || {
                     let category = if profile.load(Ordering::SeqCst) {
                         "DomainAuthenticated"
                     } else {
                         "Public"
                     };
-                    super::super::primary::enrolment_profiles_allowed(&["Private".into(), category.into()])
+                    super::super::primary::enrolment_profiles_allowed(&[
+                        "Private".into(),
+                        category.into(),
+                    ])
                 },
                 |_| panic!("a refused request minted a key"),
             )
         });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .unwrap();
+        let (client, url) = pairing_client(address, pin).unwrap();
         let refused = client.get(&url).send().await.unwrap();
         assert_eq!(refused.status(), 403);
         open.store(true, Ordering::SeqCst);
@@ -263,7 +548,10 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), 401);
-            assert_eq!(response.json::<Value>().await.unwrap()["attempts_left"], remaining);
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["attempts_left"],
+                remaining
+            );
         }
         assert_eq!(
             server.await.unwrap().unwrap_err(),
@@ -279,12 +567,16 @@ mod tests {
                 &Handle::current(),
                 listener,
                 &new_code(),
+                new_tls().unwrap().0,
                 Instant::now(),
                 || true,
                 |_| panic!("an expired code minted a key"),
             )
         });
-        assert_eq!(server.await.unwrap().unwrap_err(), "Code expired; nobody used it.");
+        assert_eq!(
+            server.await.unwrap().unwrap_err(),
+            "Code expired; nobody used it."
+        );
     }
 
     #[test]
@@ -293,12 +585,15 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let code = new_code();
         let session_code = code.clone();
+        let (tls, fingerprint) = new_tls().unwrap();
+        let (_, pin) = pairing_parts(&format!("{code}.{fingerprint}")).unwrap();
         let server = tokio::task::spawn_blocking(move || {
             serve(
                 &Handle::current(),
                 listener,
                 &session_code,
-                Instant::now() + CODE_LIFETIME,
+                tls,
+                Instant::now() + REQUEST_TIMEOUT,
                 || true,
                 |client| {
                     assert_eq!(client, "laptop");
@@ -308,8 +603,7 @@ mod tests {
         });
         let nonce = "1a".repeat(16);
         let proof = client_proof(&code, &nonce);
-        let url = format!("http://{addr}{ENROL_PATH}");
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (client, url) = pairing_client(addr, pin).unwrap();
         let refused = client
             .post(&url)
             .json(&json!({"nonce":nonce,"proof":""}))
@@ -328,7 +622,237 @@ mod tests {
         let reply = reply.json::<Value>().await.unwrap();
         let text = reply["bundle"].as_str().unwrap();
         assert_eq!(reply["mac"], server_mac(&code, &nonce, text));
-        assert_eq!(serde_json::from_str::<Value>(text).unwrap()["node"], "fixture");
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap()["node"],
+            "fixture"
+        );
+        assert!(server.await.unwrap().is_ok());
+    }
+
+    /// One pairing window of a node: its address and the full code it shows.
+    async fn window() -> (
+        SocketAddr,
+        String,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tls, fingerprint) = new_tls().unwrap();
+        let code = new_code();
+        let full = format!("{code}.{fingerprint}");
+        let server = tokio::task::spawn_blocking(move || {
+            serve(
+                &Handle::current(),
+                listener,
+                &code,
+                tls,
+                Instant::now() + REQUEST_TIMEOUT,
+                || true,
+                |_| Some(json!({"node":"fixture"})),
+            )
+        });
+        (address, full, server)
+    }
+
+    /// A listener on the way: passes one connection on to `node`, or answers it itself as an older
+    /// node does, and returns every byte it saw in both directions.
+    async fn on_the_way(
+        node: Option<SocketAddr>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let (mut up, mut down) = ([0; 4096], [0; 4096]);
+            let Some(node) = node else {
+                while let Ok(Ok(n)) = timeout(Duration::from_secs(1), client.read(&mut up)).await {
+                    if n == 0 {
+                        break;
+                    }
+                    seen.extend_from_slice(&up[..n]);
+                    let _ = send(&mut client, "200 OK", json!({"mac":"","bundle":"{}"})).await;
+                }
+                return seen;
+            };
+            let mut server = TcpStream::connect(node).await.unwrap();
+            loop {
+                tokio::select! {
+                    Ok(n) = client.read(&mut up) => {
+                        if n == 0 { break; }
+                        seen.extend_from_slice(&up[..n]);
+                        server.write_all(&up[..n]).await.unwrap();
+                    }
+                    Ok(n) = server.read(&mut down) => {
+                        if n == 0 { break; }
+                        seen.extend_from_slice(&down[..n]);
+                        client.write_all(&down[..n]).await.unwrap();
+                    }
+                    else => break,
+                }
+            }
+            seen
+        });
+        (address, seen)
+    }
+
+    fn holds(seen: &[u8], text: &str) -> bool {
+        seen.windows(text.len()).any(|part| part == text.as_bytes())
+    }
+
+    #[test]
+    async fn a_pairing_shows_nothing_made_from_the_code_on_the_way() {
+        let (node, full, server) = window().await;
+        let (address, seen) = on_the_way(Some(node)).await;
+        let (code, nonce, answer) = exchange(&full, address, "fixture", "laptop").await.unwrap();
+        let answer = answer.json::<Value>().await.unwrap();
+        let bundle = answer["bundle"].as_str().unwrap();
+        assert_eq!(answer["mac"], server_mac(&code, &nonce, bundle));
+        assert!(server.await.unwrap().is_ok());
+        let seen = seen.await.unwrap();
+        assert!(!seen.is_empty(), "the pairing went another way");
+        for private in [
+            &code,
+            &nonce,
+            &client_proof(&code, &nonce),
+            &server_mac(&code, &nonce, bundle),
+            "\"proof\"",
+            "fixture",
+        ] {
+            assert!(
+                !holds(&seen, private),
+                "the pairing must stay private on the way"
+            );
+        }
+    }
+
+    #[test]
+    async fn a_pairing_without_its_pinned_connection_is_refused_before_it_sends_a_request() {
+        let pin = URL_SAFE_NO_PAD.encode([7; 32]);
+        // An older node: it listens without TLS.
+        let (address, seen) = on_the_way(None).await;
+        let older = exchange(&format!("12345678.{pin}"), address, "fixture", "laptop").await;
+        let seen = seen.await.unwrap();
+        assert!(
+            !holds(&seen, "\"proof\""),
+            "a request went out without the pinned connection"
+        );
+        let refused = older.err().expect("an older node must be refused");
+        assert!(refused.contains("Update Ragon on the node"), "{refused}");
+
+        // Another certificate than the one the code names.
+        let (node, full, server) = window().await;
+        let (code, _) = full.split_once('.').unwrap();
+        let refused = exchange(&format!("{code}.{pin}"), node, "fixture", "laptop").await;
+        let refused = refused.err().unwrap();
+        assert!(refused.contains("Make a new code there"), "{refused}");
+        assert!(
+            !server.is_finished(),
+            "the node answered a request that must not arrive"
+        );
+        exchange(&full, node, "fixture", "laptop").await.unwrap();
+        assert!(server.await.unwrap().is_ok());
+
+        // The window is closed: the answer names the command, not an update.
+        let refused = exchange(&full, node, "fixture", "laptop")
+            .await
+            .err()
+            .unwrap();
+        assert!(refused.contains("`ragon-admin remote code`"), "{refused}");
+
+        // The eight digits an older node shows: nothing connects.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let refused = exchange("12345678", address, "fixture", "laptop").await;
+        assert_eq!(refused.err().as_deref(), Some(SHORT_CODE));
+        assert!(
+            timeout(Duration::from_millis(200), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    async fn an_older_client_is_refused_in_plain_words_and_its_code_is_withdrawn() {
+        let (address, full, server) = window().await;
+        let code = full.split_once('.').unwrap().0.to_string();
+        let nonce = "1a".repeat(16);
+        let older = reqwest::Client::builder().no_proxy().build().unwrap();
+        for proof in ["".to_string(), client_proof(&code, &nonce)] {
+            assert!(
+                !server.is_finished(),
+                "a wrong proof is one attempt, not the end"
+            );
+            let answer = older
+                .post(format!("http://{address}{ENROL_PATH}"))
+                .json(&json!({"nonce":nonce,"proof":proof}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), 426);
+            let answer = answer.json::<Value>().await.unwrap();
+            assert_eq!(answer, json!({"error": OLDER_CLIENT_ANSWER}));
+        }
+        assert_eq!(server.await.unwrap().unwrap_err(), OLDER_CLIENT_USED);
+    }
+
+    #[test]
+    async fn protected_pairing_requires_the_pinned_tls_listener() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let code = new_code();
+        let session_code = code.clone();
+        let (tls, fingerprint) = new_tls().unwrap();
+        let full = format!("{code}.{fingerprint}");
+        let parsed =
+            super::super::Request::from_args(&["join".into(), "--code".into(), full.clone()]);
+        assert_eq!(
+            parsed,
+            super::super::Request::Join {
+                code: full.clone(),
+                node: None
+            }
+        );
+        let (digits, pin) = pairing_parts(&full).unwrap();
+        assert_eq!(digits, code);
+        let server = tokio::task::spawn_blocking(move || {
+            serve(
+                &Handle::current(),
+                listener,
+                &session_code,
+                tls,
+                Instant::now() + REQUEST_TIMEOUT,
+                || true,
+                |_| Some(json!({"node":"fixture"})),
+            )
+        });
+        let nonce = "1a".repeat(16);
+        let request = json!({"nonce":nonce,"proof":client_proof(&digits, &nonce)});
+        let (wrong_client, wrong_url) = pairing_client(address, [0; 32]).unwrap();
+        assert!(
+            wrong_client
+                .post(wrong_url)
+                .json(&request)
+                .send()
+                .await
+                .is_err()
+        );
+        let (client, url) = pairing_client(address, pin).unwrap();
+        let answer = client
+            .post(url)
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(
+            answer["mac"],
+            server_mac(&digits, &nonce, answer["bundle"].as_str().unwrap())
+        );
         assert!(server.await.unwrap().is_ok());
     }
 
@@ -337,11 +861,19 @@ mod tests {
         let code = "12345678";
         let nonce = "0a".repeat(16);
         let proof = client_proof(code, &nonce);
-        let ask = |nonce: &str, proof: &str| valid_nonce(code, &json!({"nonce": nonce, "proof": proof})).map(str::to_string);
+        let ask = |nonce: &str, proof: &str| {
+            valid_nonce(code, &json!({"nonce": nonce, "proof": proof})).map(str::to_string)
+        };
         assert_eq!(ask(&nonce, &proof), Some(nonce.clone()));
         // The proof is compared case-insensitively; the nonce is not.
-        assert_eq!(ask(&nonce, &proof.to_ascii_uppercase()), Some(nonce.clone()));
-        assert_eq!(ask(&"0A".repeat(16), &client_proof(code, &"0A".repeat(16))), None);
+        assert_eq!(
+            ask(&nonce, &proof.to_ascii_uppercase()),
+            Some(nonce.clone())
+        );
+        assert_eq!(
+            ask(&"0A".repeat(16), &client_proof(code, &"0A".repeat(16))),
+            None
+        );
         assert_eq!(ask(&nonce[1..], &client_proof(code, &nonce[1..])), None);
         let long = format!("{nonce}0");
         assert_eq!(ask(&long, &client_proof(code, &long)), None);
@@ -351,6 +883,9 @@ mod tests {
         assert_eq!(ask(&nonce, ""), None);
         assert_eq!(valid_nonce(code, &json!({"proof": proof})), None);
         assert_eq!(valid_nonce(code, &json!({"nonce": nonce})), None);
-        assert_eq!(valid_nonce(code, &json!({"nonce": 7, "proof": proof})), None);
+        assert_eq!(
+            valid_nonce(code, &json!({"nonce": 7, "proof": proof})),
+            None
+        );
     }
 }

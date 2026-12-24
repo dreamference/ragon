@@ -34,16 +34,19 @@ LOG: Final[logging.Logger] = logging.getLogger(__name__)
 CA_DAYS: Final[int] = 3650
 # The ceiling Apple's and the browsers' stores accept for a server certificate.
 LEAF_DAYS: Final[int] = 825
-# A P-256 key that names its curve. macOS's own openssl (LibreSSL) writes the curve's numbers
-# instead unless it is asked, and OpenSSL refuses such a chain. It takes the encoding only after
-# the curve.
+# A P-256 key that names its curve: macOS's own openssl (LibreSSL) can write the curve's numbers
+# instead, and OpenSSL refuses such a chain. `ecparam` makes it because LibreSSL 2.8.3 (macOS 12.3)
+# has no working `-pkeyopt ec_paramgen_curve`; `pkcs8` puts it in the form `req -newkey` writes,
+# the one `ragon node` reads.
 NEW_EC_KEY: Final[tuple[str, ...]] = (
-    "-newkey",
-    "ec",
-    "-pkeyopt",
-    "ec_paramgen_curve:P-256",
-    "-pkeyopt",
-    "ec_param_enc:named_curve",
+    "openssl",
+    "ecparam",
+    "-name",
+    "prime256v1",
+    "-param_enc",
+    "named_curve",
+    "-genkey",
+    "-noout",
 )
 # The object identifier `prime-field`, encoded: only a key that spells its curve out holds it.
 PRIME_FIELD: Final[bytes] = bytes.fromhex("06072a8648ce3d0101")
@@ -162,35 +165,87 @@ class RemoteCertificateAuthority:
         Returns:
             bool: Whether openssl made them.
         """
-        result = cls._run(
-            [
-                "openssl",
-                "req",
-                "-x509",
-                *NEW_EC_KEY,
-                "-nodes",
-                "-days",
-                str(CA_DAYS),
-                "-subj",
-                "/O=Ragon/CN=Ragon node CA",
-                "-keyout",
-                str(key),
-                "-out",
-                str(certificate),
-                "-addext",
-                "basicConstraints=critical,CA:TRUE,pathlen:0",
-                "-addext",
-                "keyUsage=critical,keyCertSign,cRLSign",
-                "-addext",
-                f"nameConstraints={cls.constraints(hosts)}",
-            ]
-        )
+        result = cls.make_ca("Ragon node CA", cls.constraints(hosts), key, certificate)
         if result.returncode != 0:
             LOG.error(f"❌ openssl could not make the node's CA: {result.stderr.strip()[:300]}")
             return False
         key.chmod(0o600)
         set_windows_acl(key, private=True)
         return True
+
+    @classmethod
+    def make_key(cls, key: Path) -> subprocess.CompletedProcess:
+        """Makes a P-256 key that names its curve, as PKCS#8.
+
+        Args:
+            key: Where it is written; the folder is already private.
+
+        Returns:
+            subprocess.CompletedProcess: The last openssl run; its exit code says whether it worked.
+        """
+        made = cls._run(list(NEW_EC_KEY))
+        if made.returncode != 0:
+            return made
+        return cls._run(["openssl", "pkcs8", "-topk8", "-nocrypt", "-out", str(key)], made.stdout)
+
+    @classmethod
+    def make_ca(
+        cls, name: str, constraints: str, key: Path, certificate: Path
+    ) -> subprocess.CompletedProcess:
+        """Makes a CA key and its self-signed certificate.
+
+        The extensions are in a file: `req -addext` does not exist in LibreSSL 2.8.3 (macOS 12.3).
+
+        Args:
+            name: The CA's common name.
+            constraints: The value of its `nameConstraints`.
+            key: Where the private key is written.
+            certificate: Where the certificate is written.
+
+        Returns:
+            subprocess.CompletedProcess: The last openssl run; its exit code says whether it worked.
+        """
+        made = cls.make_key(key)
+        if made.returncode != 0:
+            return made
+        config = key.parent / "ca.cnf"
+        config.write_text(
+            "\n".join(
+                [
+                    "[req]",
+                    "distinguished_name = name",
+                    "x509_extensions = ca",
+                    "[name]",
+                    "[ca]",
+                    "basicConstraints = critical,CA:TRUE,pathlen:0",
+                    "keyUsage = critical,keyCertSign,cRLSign",
+                    f"nameConstraints = {constraints}",
+                    "subjectKeyIdentifier = hash",
+                    "authorityKeyIdentifier = keyid:always",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        return cls._run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-new",
+                "-sha256",
+                "-config",
+                str(config),
+                "-key",
+                str(key),
+                "-days",
+                str(CA_DAYS),
+                "-subj",
+                f"/O=Ragon/CN={name}",
+                "-out",
+                str(certificate),
+            ]
+        )
 
     @classmethod
     def permitted_names(cls) -> list[str] | None:
@@ -387,20 +442,21 @@ class RemoteCertificateAuthority:
         # Both are made beside the pair in use and replace it only once signed: a failed signing
         # leaves the old key with its own certificate.
         new_key, new_certificate = folder / f"{label}.key.new", folder / f"{label}.crt.new"
-        made = cls._run(
-            [
-                "openssl",
-                "req",
-                *NEW_EC_KEY,
-                "-nodes",
-                "-subj",
-                f"/O=Ragon/CN={names[0]}",
-                "-keyout",
-                str(new_key),
-                "-out",
-                str(request),
-            ]
-        )
+        made = cls.make_key(new_key)
+        if made.returncode == 0:
+            made = cls._run(
+                [
+                    "openssl",
+                    "req",
+                    "-new",
+                    "-key",
+                    str(new_key),
+                    "-subj",
+                    f"/O=Ragon/CN={names[0]}",
+                    "-out",
+                    str(request),
+                ]
+            )
         if made.returncode != 0:
             LOG.error(f"❌ openssl could not make the {label} key: {made.stderr.strip()[:300]}")
             return None

@@ -677,7 +677,7 @@ fn supervise_engine(
     let mut airgap_read_at: Option<Instant> = None;
     let mut reported = (String::new(), true);
     let mut told_at = Instant::now();
-    let mut telemetry = crate::telemetry::Lifecycle::of_the_user();
+    let mut telemetry = crate::telemetry::Lifecycle::of_the_user(&opts.engine);
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
     loop {
@@ -1092,7 +1092,7 @@ fn spawn_detached(opts: &Options) -> std::io::Result<()> {
 /// `server start`'s output to the end (a script, `$x = ragon server start`) would wait for the
 /// server to stop. Our own standard handles are made non-inheritable before the spawn.
 #[cfg(windows)]
-fn keep_std_handles_from_children() {
+pub fn keep_std_handles_from_children() {
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
@@ -1304,9 +1304,11 @@ fn uninstall(opts: &Options) -> i32 {
 #[cfg(target_os = "macos")]
 mod mac {
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::process::Command;
 
     use super::{Options, run_args, supervisor_running, wait_for};
+    use crate::common_folder;
     use crate::macos_launchd::{self as launchd, Kind, Step};
     use crate::macos_power as power;
 
@@ -1501,6 +1503,12 @@ mod mac {
         }
     }
 
+    /// Gives [`launchd::COMMON_DIR`] to the service's account, whoever had it before.
+    fn give_common_folder(uid: u32) -> Result<(), String> {
+        let own = |at: &Path, uid: u32| std::os::unix::fs::lchown(at, Some(uid), None);
+        common_folder::give(Path::new(launchd::NODE_HOME), uid, own).map_err(|e| format!("cannot give {} to the service's account: {e}", launchd::COMMON_DIR))
+    }
+
     fn install_steps(opts: &Options) -> Result<(), String> {
         if !is_root() {
             return Err("needs root: sudo ragon server install -- <engine> [args...]".into());
@@ -1517,9 +1525,18 @@ mod mac {
         let kind = launchd::kind_to_install(opts.launchd.as_deref(), Some(uid))?;
         let state = &opts.state_dir;
         let fail = |what: &str, e: std::io::Error| format!("{what} {}: {e}", state.display());
-        std::fs::create_dir_all(state).map_err(|e| fail("cannot create", e))?;
-        std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o755)).map_err(|e| fail("cannot chmod", e))?;
-        run("chown", &[account.clone(), state.display().to_string()])?;
+        // First: a refusal leaves the installed node and the power settings as they are.
+        let before = match installed(opts) {
+            Some(Kind::Agent(uid)) => Some(uid),
+            Some(Kind::Daemon) => std::fs::read_to_string(launchd::plist_path(Kind::Daemon, &opts.name))
+                .ok()
+                .and_then(|text| uid_of(&launchd::user_name(&text)?)),
+            None => None,
+        };
+        crate::state_folder::close(state, uid, before)?;
+        if kind == Kind::Daemon {
+            give_common_folder(uid)?;
+        }
         // The mains settings from before the first install, kept (root's file) for the uninstall;
         // a reinstall keeps the original values.
         let saved = state.join(power::SAVED_FILE);
@@ -1600,6 +1617,9 @@ mod mac {
             }
             let _ = std::fs::remove_file(&saved);
         }
+        // The pairing stays in the state folder; its service says it again when it is installed again.
+        common_folder::forget(Path::new(launchd::NODE_HOME))
+            .map_err(|e| format!("cannot delete {} in {}: {e}", launchd::FACT_FILE, launchd::COMMON_DIR))?;
         println!("removed {}; the state directory {} is kept", launchd::label_for(&opts.name), opts.state_dir.display());
         Ok(())
     }
@@ -1714,6 +1734,16 @@ mod tests {
         let args: Vec<String> =
             ["run", "--jobs-dir", "/j", "--", "/e"].iter().map(|a| a.to_string()).collect();
         assert_eq!(parse(&args).unwrap().jobs_dir, Some(PathBuf::from("/j")));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_install_without_root_changes_nothing() {
+        assert!(!super::mac::is_root(), "run the tests as an ordinary user");
+        let state = std::env::temp_dir().join(format!("install-without-root-{}", std::process::id()));
+        let words = ["install", "--state-dir", state.to_str().unwrap(), "--", "/x/ragon-serve"].map(String::from);
+        assert_eq!(super::mac::install(&parse(&words).unwrap()), 1);
+        assert!(!state.exists());
     }
 
     #[test]

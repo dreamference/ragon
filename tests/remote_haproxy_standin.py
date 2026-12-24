@@ -18,7 +18,7 @@ _IGNORED = (
     "tcp-request inspect-delay", "tcp-request content accept if { req.ssl_hello_type 1 }",
     # Routing decisions are independent of counters. The real parser and the relay policy
     # assertions check the generated table and connection rules.
-    "stick-table type ", "tcp-request connection track-sc0 src table ",
+    "stick-table type ", "tcp-request connection track-sc0 src,ipmask(32,64) table ",
     "tcp-request connection reject if { sc0_conn_cur ", "tcp-request connection reject if { sc0_conn_rate ",
 )  # fmt: skip
 
@@ -112,7 +112,7 @@ class StandInHaproxy:
     def _line(section, line, words):
         if isinstance(section, Frontend):
             if words[0] == "bind":
-                section.port = int(words[1].removeprefix(":"))
+                section.port = int(words[1].rpartition(":")[2])
             elif words[:2] == ["use_backend", words[1]] and words[2:4] == ["if", "{"]:
                 assert words[4:6] == ["req.ssl_sni", "-i"] and words[7] == "}", line
                 section.rules.append((words[1], words[6]))

@@ -9,6 +9,8 @@ import os
 import socket
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -16,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
+from dreamference.node import node_pairing
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -30,6 +33,9 @@ def answer(code=0, out="", err=""):
     return subprocess.CompletedProcess([], code, out, err)
 
 
+AUTHORIZE_ON_NODE = NodePairing.__dict__["authorize_on_node"]
+
+
 class Session:
     """An open provisioning session as `pair_over_session` sees it."""
 
@@ -41,7 +47,7 @@ class Session:
         self.keys = list(host_keys)
         self.commands = []
 
-    def run(self, command, input_text=None):
+    def run(self, command, input_text=None, timeout=None):
         self.commands.append((command, input_text))
         return self.id_answer if command.endswith("hostname") else self.authorize
 
@@ -131,7 +137,7 @@ def test_pairing_over_a_session_pins_the_host_key_authorises_the_key_and_saves_t
 class WindowsSession(Session):
     """A Windows node: its shell does not know the Linux path; `ragon node id` answers both lines."""
 
-    def run(self, command, input_text=None):
+    def run(self, command, input_text=None, timeout=None):
         self.commands.append((command, input_text))
         if command.startswith("$HOME"):
             return answer(1, "", "The term '$HOME/...' is not recognized as a name of a cmdlet")
@@ -159,7 +165,7 @@ def test_a_linux_node_whose_admin_fails_is_not_paired_through_the_windows_comman
 
 def test_a_powershell_node_that_cannot_parse_the_chain_is_asked_by_its_own_command(pairing):
     class PowerShell(WindowsSession):
-        def run(self, command, input_text=None):
+        def run(self, command, input_text=None, timeout=None):
             if command.endswith("hostname"):
                 self.commands.append((command, input_text))
                 return answer(
@@ -1382,7 +1388,7 @@ class MacSession(Session):
         super().__init__(answer(0, f"{NODE}\nmac-1\nmac-1\n"))
         self.uname = uname
 
-    def run(self, command, input_text=None):
+    def run(self, command, input_text=None, timeout=None):
         self.commands.append((command, input_text))
         if command.startswith("$HOME/.local/share/dreamference/venv/bin/ragon-admin"):
             return answer(127, "", "zsh: no such file or directory: /Users/o/ragon-admin")
@@ -2915,3 +2921,230 @@ def test_node_push_with_an_existing_key_on_a_real_sshd_leaves_only_the_locked_ke
     run = push_primary()
     assert run.finish() == 0, run.screen
     assert "already paired through the locked key" in run.screen
+
+
+FAILED_ANSWERS = {
+    "no answer": answer(255, "", "temporarily unavailable"),
+    "unreadable": answer(0, "{"),
+    "not an object": answer(0, "[1]"),
+    "no node id": answer(0, "{}"),
+    "another machine": answer(0, json.dumps({"node": "99999999-2222-4333-8444-555555555555"})),
+}
+ATTEMPTS = ["by name", "over a session"]
+
+
+@pytest.fixture
+def pair_as(advertised, pairing, monkeypatch):
+    """Pairs with the node as an account; each `node authorize` there gives a new wipe token."""
+    tokens = iter(["first", "second", "third"])
+
+    def give(cls, record, key, identity=None):
+        record["wipe_token"] = next(tokens)
+        return True
+
+    monkeypatch.setattr(NodePairing, "authorize_on_node", classmethod(give))
+
+    def pair(attempt: str, user: str) -> bool:
+        if attempt == "by name":
+            return NodePairing.add("spark-1", user=user)
+        printed = answer(0, f"{node_pairing.WIPE_TOKEN_PREFIX}{next(tokens)}\n")
+        session = Session(answer(0, f"{NODE}\nspark-1\n"), printed)
+        session.user = user
+        return NodePairing.pair_over_session(session) is not None
+
+    return pair
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("user", ["owner", "guest"])
+@pytest.mark.parametrize("failure", FAILED_ANSWERS)
+def test_a_failed_repeat_pairing_keeps_the_record_with_the_token_its_account_has(
+    pair_as, pairing, failure, user, attempt
+):
+    """#1315: the earlier pairing was deleted, or was left with a token that its account refuses."""
+    assert pair_as("by name", "owner")
+    old = NodePairing.stored(NODE)
+    pairing["info"] = FAILED_ANSWERS[failure]
+    assert not pair_as(attempt, user)
+    # By name the key may have gone to the machine that answers. A session read the node's id.
+    replaced = user == "owner" and (failure, attempt) != ("another machine", "by name")
+    assert NodePairing.stored(NODE) == {**old, "wipe_token": "second" if replaced else "first"}
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("user", ["owner", "guest"])
+@pytest.mark.parametrize("printed", ["whole", "cut off"])
+def test_a_token_whose_login_was_cut_off_is_kept_only_when_it_came_whole(
+    advertised, pairing, monkeypatch, printed, user, attempt
+):
+    """#1315: the node had replaced its token before the connection ended with an error."""
+    token = f"{node_pairing.WIPE_TOKEN_PREFIX}{'b' * (48 if printed == 'whole' else 7)}"
+    said = answer(255, token + ("\n" if printed == "whole" else ""), "Connection reset")
+    old = {"node": NODE, "name": "spark-1", "user": "owner", "wipe_token": "a" * 48}
+    NodePairing._save(old)
+    if attempt == "by name":
+        monkeypatch.setattr(NodePairing, "authorize_on_node", AUTHORIZE_ON_NODE)
+        monkeypatch.setattr(node_pairing.subprocess, "run", lambda *_, **__: said)
+        assert not NodePairing.add("spark-1", user=user)
+    else:
+        session = Session(answer(0, f"{NODE}\nspark-1\n"), said)
+        session.user = user
+        assert NodePairing.pair_over_session(session) is None
+    replaced = printed == "whole" and user == "owner"
+    assert NodePairing.stored(NODE) == {**old, "wipe_token": ("b" if replaced else "a") * 48}
+
+
+def test_a_failed_repeat_pairing_leaves_the_token_of_a_pairing_made_meanwhile(pair_as, monkeypatch):
+    assert pair_as("by name", "owner")
+    later = {**NodePairing.stored(NODE), "membership": "later", "wipe_token": "latest"}
+
+    def no_answer(*_, **__):
+        NodePairing._save(later)
+        return answer(255)
+
+    monkeypatch.setattr(NodePairing, "run", no_answer)
+    assert not pair_as("over a session", "owner")
+    assert NodePairing.stored(NODE) == later
+
+
+def test_a_failed_repeat_pairing_does_not_leave_the_key_as_given_back(pair_as, pairing):
+    """The node has the key again, so a removal has to ask it again."""
+    assert pair_as("by name", "owner")
+    ended = {node_pairing.UNPAIR_CONFIRMED: True, "wipe_confirmed": True}
+    old = NodePairing.stored(NODE)
+    NodePairing._save({**old, **ended})
+    pairing["info"] = FAILED_ANSWERS["no answer"]
+    assert not pair_as("by name", "owner")
+    assert NodePairing.stored(NODE) == {**old, "wipe_token": "second"}
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+def test_a_repeat_pairing_that_is_cut_off_leaves_the_token_that_counts(
+    pair_as, attempt, monkeypatch
+):
+    """#1315: the node had replaced its token, and only the process that ended knew the new one."""
+    assert pair_as("by name", "owner")
+    old = NodePairing.stored(NODE)
+
+    def cut_off(*_, **__):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(NodePairing, "run", cut_off)
+    with pytest.raises(KeyboardInterrupt):
+        pair_as(attempt, "owner")
+    assert NodePairing.stored(NODE) == {**old, "wipe_token": "second"}
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+def test_one_pairing_with_a_node_goes_on_at_a_time(pair_as, attempt, monkeypatch, capsys):
+    """#1315: the last to be confirmed saved its token, although the other's was the later one."""
+    began, go_on = threading.Event(), threading.Event()
+    info = NodePairing.run
+
+    def answers(*args, **options):
+        if not began.is_set():
+            began.set()
+            assert go_on.wait(10)
+        return info(*args, **options)
+
+    monkeypatch.setattr(NodePairing, "run", answers)
+    with ThreadPoolExecutor(2) as pool:
+        one = pool.submit(pair_as, attempt, "owner")
+        assert began.wait(10)
+        other = pool.submit(pair_as, attempt, "owner")
+        with pytest.raises(TimeoutError):
+            other.result(timeout=0.5)
+        waits = "Waiting for it to end" in "".join(capsys.readouterr())
+        go_on.set()
+        assert one.result(10) and other.result(10)
+    assert waits and NodePairing.stored(NODE)["wipe_token"] == "second"
+
+
+def test_a_change_of_a_record_read_before_a_repeat_pairing_keeps_the_new_token(pair_as, pairing):
+    """#1315: provisioning saved what it had read, with the token that the node refuses by now."""
+    assert pair_as("by name", "owner")
+    ended = {node_pairing.UNPAIR_CONFIRMED: True, "wipe_confirmed": True}
+    NodePairing._save({**NodePairing.stored(NODE), **ended})
+    read = NodePairing.stored(NODE)
+    pairing["info"] = FAILED_ANSWERS["no answer"]
+    assert not pair_as("by name", "owner")
+    now = NodePairing.stored(NODE)
+    read["provisioned"] = {"model": "m"}
+    assert NodePairing._update(read)
+    assert NodePairing.stored(NODE) == {**now, "provisioned": {"model": "m"}} == read
+
+
+# -- nothing that is waited for under the member lock waits for ever (#1752, #1753) ------------------
+
+
+def test_a_login_that_never_ends_is_given_up_and_its_token_is_kept(monkeypatch, capsys):
+    asked = []
+
+    def stalled(argv, timeout=None, **_):
+        assert timeout, f"{argv[-1]} waits without an end"
+        asked.append(argv[-1])
+        raise subprocess.TimeoutExpired(argv, timeout, output=b"wipe-token new\nwipe-tok")
+
+    monkeypatch.setattr(subprocess, "run", stalled)
+    record = {"node": NODE, "address": "192.0.2.7", "user": "owner"}
+    assert not NodePairing.authorize_on_node(record, "ssh-ed25519 AAAA", NodePairing.key_path())
+    assert len(asked) == 1 and record["wipe_token"] == "new"
+    assert "192.0.2.7 did not finish in 10 minutes" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("held", [None, NODE])
+@pytest.mark.parametrize(
+    ("first_error", "reads"),
+    [
+        ("bash: ragon-admin: No such file or directory", 3),  # a Mac, asked who it is in between
+        ("'$HOME' is not recognized as an internal or external command", 2),  # Windows
+    ],
+)
+def test_every_step_of_a_pairing_over_a_session_has_an_end(monkeypatch, first_error, reads, held):
+    steps = []
+
+    class Session:
+        host, user, ssh_port = "192.0.2.7", "owner", 22
+
+        def run(self, line, input_text=None, timeout=None):
+            steps.append(timeout)
+            if len(steps) == 1:
+                return answer(1, "", first_error)
+            if line == "uname -s":
+                return answer(0, "Darwin\n")
+            return answer(0, f"{NODE}\nspark-2\n" if "node id" in line else "wipe-token new\n")
+
+        def host_key_lines(self):
+            return []
+
+    def info(cls, record, request, timeout=None, **_):
+        steps.append(timeout)
+        return answer(0, json.dumps({"node": NODE}))
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(info))
+    monkeypatch.setattr(NodePairing, "ensure_key", classmethod(lambda cls: "ssh-ed25519 AAAA"))
+    monkeypatch.setattr(NodePairing, "pin_host_keys", classmethod(lambda cls, node, keys: True))
+    for step in ("_prepare_certificate", "_certify"):
+        monkeypatch.setattr(NodePairing, step, classmethod(lambda cls, record: None))
+    assert NodePairing.pair_over_session(Session(), held=held)
+    assert len(steps) == reads + 2 and all(steps), steps
+
+
+def test_a_machine_that_became_another_node_is_not_paired_under_the_first_ones_lock(
+    monkeypatch, capsys
+):
+    """Two such setups would each hold the lock that the other waits for."""
+
+    class Session:
+        host, user, ssh_port = "192.0.2.7", "owner", 22
+
+        def run(self, line, input_text=None, timeout=None):
+            assert "authorize" not in line
+            return answer(0, f"{NODE}\nspark-2\n")
+
+        def host_key_lines(self):
+            return []
+
+    monkeypatch.setattr(NodePairing, "ensure_key", classmethod(lambda cls: "ssh-ed25519 AAAA"))
+    assert NodePairing.pair_over_session(Session(), held=NODE.replace("1", "9")) is None
+    assert "another node than a moment ago. Run this again." in capsys.readouterr().out

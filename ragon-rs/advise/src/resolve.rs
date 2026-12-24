@@ -4,7 +4,9 @@
 //! The advisor is resolved apart from the coder, first match wins: `advisor.node` in the user's
 //! config, the node remembered from the last session, the paired nodes that advertise `advisor=1`;
 //! a browse only suggests an unpaired one (AD1 F1). No match means no advisor and the session runs as before (ADV-N2): nothing is
-//! registered, nothing is printed, and the only cost is the resolution itself.
+//! registered, nothing is printed, and the only cost is the resolution itself. A session registers
+//! its hooks only for the advisor that the setup of this box recorded; a node that resolves without
+//! that setup is shown by `--status` and not asked.
 use crate::hook::Level;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -23,6 +25,7 @@ pub enum Source {
     Config,
     Remembered,
     Paired,
+    Setup,
 }
 
 impl Source {
@@ -31,6 +34,7 @@ impl Source {
             Source::Config => "advisor.node in the config",
             Source::Remembered => "remembered from the last session",
             Source::Paired => "a paired node that advertises advisor=1",
+            Source::Setup => "set up by ragon-admin advisor setup",
         }
     }
 }
@@ -151,14 +155,40 @@ pub fn status_with(resolved: Option<&Resolved>, level: Level, suggestion: Option
     lines.join("\n")
 }
 
-/// The status without a look at the network, which air-gap `on` asks for: the node remembered from the
-/// last session, which was paired when it was remembered, and a line that says it was not looked for.
-pub fn status_unsearched(remembered: Option<&str>, level: Level) -> String {
+/// A status text with the line that says the network was not searched (air-gap `on`).
+pub fn unsearched(known: &str) -> String {
+    format!("{known}\nairgapped is on: the local network was not searched for nodes")
+}
+
+/// The status without a look at the network, which air-gap `on` asks for, when the setup of this box
+/// gives its sessions nobody to ask: the node remembered from the last session, which was paired when
+/// it was remembered. `set_up` is as in [`status_not_asked`].
+pub fn status_unsearched(remembered: Option<&str>, level: Level, set_up: bool) -> String {
     let resolved = remembered.map(|name| Resolved {
         peer: Peer { name: name.to_string(), url: String::new(), advisor: true },
         source: Source::Remembered,
     });
-    format!("{}\nairgapped is on: the local network was not searched for nodes", status(resolved.as_ref(), level))
+    unsearched(&status_not_asked(resolved.as_ref(), level, None, set_up))
+}
+
+/// [`status_with`] for a node that resolves and that no session of this box asks: nothing is set up
+/// here, or (`set_up`) the setup recorded here does not name that node with its address and pin.
+pub fn status_not_asked(resolved: Option<&Resolved>, level: Level, suggestion: Option<&Peer>, set_up: bool) -> String {
+    let Some(found) = resolved else { return status_with(None, level, suggestion) };
+    let (moot, why) = if set_up {
+        (
+            "the setup recorded on this box does not name this node",
+            "a session does not consult it; sessions ask only the advisor that ragon-admin advisor setup recorded on this box",
+        )
+    } else {
+        ("the advisor is not set up on this box", "a session does not consult it; set it up with ragon-admin advisor setup")
+    };
+    [
+        format!("advisor node: {} ({})", found.peer.name, found.source.label()),
+        format!("level: {} (moot: {moot})", level_name(level)),
+        why.to_string(),
+    ]
+    .join("\n")
 }
 
 /// The one-line status message of a consult (section 3.1).

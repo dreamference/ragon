@@ -904,6 +904,22 @@ test.skipIf(!liveVsix && !vsixRequired())(
   60_000, // unpacks and reads the whole package: over 5 seconds on a busy machine
 );
 
+test.skipIf(!process.env.RAGON_VERSION || !process.env.RAGON_PACKAGED_RELEASE)(
+  "a release VSIX reserves distinct store versions for its stable patch releases",
+  () => {
+    const vsix = requirePackedVsix(readdirSync(ROOT), process.env);
+    const archive = zipEntries(readFileSync(vsix));
+    const [release, prerelease] = process.env.RAGON_PACKAGED_RELEASE!.split("-");
+    const [major, minor, train, revision] = release.split(".");
+    const slot = revision === undefined ? 0 : Number(revision) + 1;
+    const storePatch = (Number(train) + 1) * 1000 + slot;
+    const expected = `${major}.${minor}.${storePatch}${prerelease ? `-${prerelease}` : ""}`;
+    expect(packedManifest(archive).version).toBe(expected);
+    const identity = archive.find((entry) => entry.name === "extension.vsixmanifest")?.text;
+    expect(identity?.match(/<Identity\b[^>]*\bVersion="([^"]+)"/)?.[1]).toBe(expected);
+  },
+);
+
 const packagedRelease = process.env.RAGON_PACKAGED_RELEASE;
 test.skipIf(packagedRelease === undefined)("the packaged release drives the session gate", () => {
   const vsix = requirePackedVsix(readdirSync(ROOT), process.env);
@@ -916,12 +932,13 @@ test.skipIf(packagedRelease === undefined)("the packaged release drives the sess
     if (metadata) writeFileSync(join(unpacked, "dist", "release-version.txt"), metadata.text);
     const own = extensionReleaseVersion(unpacked, manifestVersion);
     expect(own).toBe(packagedRelease);
-    const hotfix = /^(\d+\.\d+\.\d+)\.\d+(-.*)?$/.exec(packagedRelease ?? "");
+    const hotfix = /^(\d+\.\d+\.\d+)\.(\d+)(-.*)?$/.exec(packagedRelease ?? "");
     if (hotfix) {
-      expect(manifestVersion).toBe(hotfix[1] + (hotfix[2] ?? ""));
       const range = { ...PROTOCOL, own: own! };
       expect(checkCompat(`ragon ${packagedRelease}`, range)).toEqual({ level: "ok", message: null });
-      expect(checkCompat(`ragon ${manifestVersion}`, range).level).toBe("warn");
+      const unpatchedRelease = hotfix[1] + (hotfix[3] ?? "");
+      const level = Number(hotfix[2]) === 0 ? "ok" : "warn";
+      expect(checkCompat(`ragon ${unpatchedRelease}`, range).level).toBe(level);
     }
   } finally {
     rmSync(unpacked, { recursive: true, force: true });

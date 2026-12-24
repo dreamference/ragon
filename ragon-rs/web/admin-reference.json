@@ -18748,12 +18748,12 @@
   },
   {
    "path": "advisor setup",
-   "help": "Measure the link, fetch this box's half of the model, switch to text-only",
+   "help": "Measure the link, download the model (every box keeps all its weight files), switch to text-only. Needs the Advisor's engine program, which releases do not include yet: without it, setup says so and changes nothing",
    "options": [
     {
      "name": "--half",
      "dest": "half",
-     "help": "Which half of the model this box fetches (0 or 1)",
+     "help": "Which half of the model this box runs (0 or 1)",
      "choices": [
       "0",
       "1"
