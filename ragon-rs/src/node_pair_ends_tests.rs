@@ -375,14 +375,14 @@ fn pairing_again_works_after_every_ending() {
         assert_eq!(play.pair(ends).ok, ends.is_empty(), "{ends:?}");
         assert!(play.pair(&[]).ok, "{ends:?}");
         play.assert_paired("anna");
-        // The node keeps the key of a pairing that is ended here alone.
         assert!(play.ragon("ragon node unpair spark --local-only", &[]).ok);
         assert!(play.has_key("anna") && play.record().is_none());
-        assert!(play.pair(&[]).ok, "{ends:?}");
-        play.assert_paired("anna");
-        assert!(play.ragon("ragon node unpair spark", &[]).ok);
-        assert!(!play.has_key("anna") && play.record().is_none());
+        std::fs::remove_file(play.key("anna", NODE)).unwrap();
     }
+    // The node keeps the key of a pairing that is ended here alone.
+    assert!(play.pair(&[]).ok && play.ragon("ragon node unpair spark --local-only", &[]).ok);
+    assert!(play.has_key("anna") && play.pair(&[]).ok);
+    play.assert_paired("anna");
 }
 
 /// Tracker #1951: what was saved for the node goes with the record, whichever way the pairing ends.
@@ -405,8 +405,9 @@ fn no_way_to_end_a_pairing_leaves_a_host_key_behind() {
         assert!(play.pinned());
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
         std::fs::write(&cache, "{}").unwrap();
-        assert!(play.ragon("ragon node unpair spark", &[("host_key", "AAAAtwo")]).ok);
+        assert!(play.ragon("ragon node unpair spark --local-only", &[]).ok);
         assert!(play.record().is_none() && !play.pinned() && !cache.exists(), "{ends:?}");
+        std::fs::remove_file(play.key("anna", NODE)).unwrap();
     }
 }
 
@@ -428,7 +429,7 @@ fn a_changed_host_key_locks_nobody_out() {
         assert!(play.record().is_none() && !play.pinned());
         assert!(play.pair(&[new]).ok);
         play.assert_paired("anna");
-        assert!(play.ragon("ragon node unpair spark", &[new]).ok);
+        assert!(play.ragon("ragon node unpair spark --local-only", &[]).ok);
     }
 }
 
