@@ -56,6 +56,7 @@ let root: Root;
 
 beforeEach(() => {
   localStorage.clear();
+  window.location.hash = "";
   // The window also asks its origin for things a desktop app serves itself; none of them matter here.
   vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
   host = document.createElement("div");
@@ -79,6 +80,45 @@ function type(textarea: HTMLTextAreaElement, text: string): void {
 }
 
 describe("App", () => {
+  it("still says why a silent model node's turn was stopped, and how to go on, after the page is reloaded", async () => {
+    const stopped = "The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume thread-1";
+    const turn = (status: string) => ({ id: "turn-1", items: [], status, error: null });
+    let status = "inProgress";
+    window.location.hash = "#work";
+    const open = async () => {
+      const requests = fakeBridge();
+      const bridge = window.electronBridge!;
+      const answer = bridge.sendMessageFromView;
+      bridge.sendMessageFromView = async (sent) => {
+        const message = sent as { type: string; message?: Request };
+        if (message.type === "work/target") return { cwd: null, thread: "thread-1" };
+        const request = message.message;
+        if (message.type !== "work/send" || request?.method !== "thread/resume") return answer(sent);
+        // What the server knows of the turn: that it was interrupted, not why.
+        queueMicrotask(() => say({ id: request.id, result: { thread: { ...THREAD, turns: [turn(status)] } } }));
+        return undefined;
+      };
+      await act(async () => root.render(<App />));
+      await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/list"));
+      await vi.waitFor(() => expect(host.querySelector(`.turn-${status}`)).not.toBeNull());
+    };
+    const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+
+    await open();
+    await act(async () => {
+      say({ method: "warning", params: { threadId: "thread-1", message: stopped } });
+      say({ method: "turn/completed", params: { threadId: "thread-1", turn: turn("interrupted") } });
+    });
+    expect(host.querySelector(".turn-interrupted")?.textContent).toContain(stopped);
+
+    status = "interrupted";
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open();
+    expect(host.querySelector(".turn-interrupted")?.textContent).toContain(stopped);
+    expect(host.querySelector(".turn-interrupted")?.textContent).not.toContain("Stopped.");
+  });
+
   it("shows a startup exit and initializes again when Start again is clicked", async () => {
     const requests = fakeBridge({ stallFirstInitialize: true });
     await act(async () => root.render(<App />));
