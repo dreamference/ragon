@@ -276,6 +276,21 @@ def test_a_tree_that_cannot_be_read_changes_nothing(
     assert said in done.stderr
 
 
+def test_a_tracked_file_that_is_not_on_disk_changes_nothing(merged: Checkout) -> None:
+    """A sparse checkout: the row's test has its mark in the commit (#1625)."""
+    kept = "7 tests/test_kept.py::test_kept\n"
+    files = {"tests/test_kept.py": PY_MARK + "def test_kept(): pass\n", "tests/test_other.py": ""}
+    merged.commit({LIST: kept, **files})
+    merged.git("sparse-checkout", "set", "--no-cone", "/*", "!/tests/test_kept.py")
+    done = merged.drop_stale()
+    assert (done.returncode, merged.rows()) == (known_bugs.UNREADABLE, kept)
+    assert "tests/test_kept.py is in the index and not on disk" in done.stderr
+    # A test that the merge deletes is gone from the index too, and so is its row.
+    merged.git("sparse-checkout", "disable")
+    merged.git("rm", "-q", "tests/test_kept.py")
+    assert (merged.drop_stale().returncode, merged.rows()) == (0, "")
+
+
 def test_a_tree_without_a_list_has_nothing_to_drop(merged: Checkout) -> None:
     assert merged.drop_stale().returncode == 0
 
