@@ -62,6 +62,34 @@ SIGLIP_IMAGE: Final[str] = "michaelf34/infinity:latest-cpu"
 SIGLIP_MODEL_ID: Final[str] = "google/siglip-base-patch16-224"
 SIGLIP_PORT: Final[int] = 9100
 SIGLIP_CONTAINER_URL: Final[str] = f"http://{SIGLIP_CONTAINER_NAME}:{SIGLIP_PORT}"
+# The SigLIP container's entry point. It decides at every start, Docker's restarts included:
+# with every file of the model in the volume and whole, the Hugging Face libraries are told to ask
+# nobody; otherwise the server starts as before and downloads what is missing.
+SIGLIP_BOOT_SCRIPT: Final[str] = """
+import json, os, pathlib, sys
+
+def whole():
+    model = "models--" + sys.argv[sys.argv.index("--model-id") + 1].replace("/", "--")
+    repository = pathlib.Path(os.environ.get("HF_HOME", "/app/.cache/huggingface"), "hub", model)
+    snapshot = repository / "snapshots" / (repository / "refs" / "main").read_text().strip()
+    for name in ("config.json", "preprocessor_config.json", "tokenizer_config.json",
+                 "special_tokens_map.json", "tokenizer.json"):
+        json.loads((snapshot / name).read_bytes())
+    if not (snapshot / "spiece.model").stat().st_size:
+        return False
+    with open(snapshot / "model.safetensors", "rb") as weights:
+        length = int.from_bytes(weights.read(8), "little")
+        header = json.loads(weights.read(length))
+        end = max(t["data_offsets"][1] for n, t in header.items() if n != "__metadata__")
+        return os.fstat(weights.fileno()).st_size == 8 + length + end
+
+try:
+    if whole():
+        os.environ["HF_HUB_OFFLINE"] = "1"
+except Exception:
+    pass
+os.execvp("infinity_emb", ["infinity_emb", *sys.argv[1:]])
+"""
 
 RUNNING: Final[str] = "running"
 # The states in which a container is up, or Docker is bringing it up again.
@@ -265,7 +293,9 @@ class ImageSearchSidecar:
             "-v", f"{SIGLIP_CONTAINER_NAME}-cache:/app/.cache",
             "-p", f"127.0.0.1:{SIGLIP_PORT}:{SIGLIP_PORT}",
             *TELEMETRY_OPT_OUT_ARGS,
-            image, "v2", "--engine", "torch", "--model-id", SIGLIP_MODEL_ID,
+            "--entrypoint", "python",
+            image, "-c", SIGLIP_BOOT_SCRIPT, "v2", "--engine", "torch",
+            "--model-id", SIGLIP_MODEL_ID,
             "--port", str(SIGLIP_PORT),
         ]  # fmt: skip
 
@@ -393,10 +423,33 @@ class ImageSearchSidecar:
         return True
 
     @classmethod
+    def _siglip_command_changed(cls) -> bool:
+        """Tells whether the existing SigLIP container runs something else than this version does.
+
+        Returns:
+            bool: True if an older version created it, without the boot script that keeps a
+            cached start off Hugging Face, and it must be recreated.
+        """
+        result = subprocess.run(
+            ["docker", "inspect", SIGLIP_CONTAINER_NAME, "--format", "{{json .Config.Cmd}}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        command = cls.siglip_command()
+        wanted = command[command.index(SIGLIP_IMAGE) + 1 :]
+        try:
+            return json.loads(result.stdout) != wanted
+        except ValueError:
+            return True
+
+    @classmethod
     def start_siglip(cls) -> bool:
         """Runs the SigLIP server, best-effort: a stopped one is started.
 
-        One on another network, or without the usage-statistics opt-out, is replaced.
+        One on another network, without the usage-statistics opt-out, or with another command
+        than this version's is replaced.
 
         Returns:
             bool: True if it is running once this returns.
@@ -409,7 +462,7 @@ class ImageSearchSidecar:
             if state:
                 return False
             cls.problem = ""  # It is gone; the run below may fetch the image.
-        if state and cls._off_network(SIGLIP_CONTAINER_NAME):
+        if state and (cls._off_network(SIGLIP_CONTAINER_NAME) or cls._siglip_command_changed()):
             subprocess.run(
                 ["docker", "rm", "-f", SIGLIP_CONTAINER_NAME],
                 capture_output=True,

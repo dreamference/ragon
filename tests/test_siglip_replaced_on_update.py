@@ -24,6 +24,7 @@ from dreamference.chat.sidecar_network import SIDECAR_NETWORK
 from dreamference.cli import dreamference_cli_controller as cli
 from dreamference.node.node_identity import NodeIdentity
 from tests.fake_docker import FakeDocker
+from tests.test_image_search_sidecar import _siglip_cache, _siglip_start
 
 IMAGE_ID = "sha256:0123456789abcdef"
 OPT_OUT = ("VLLM_NO_USAGE_STATS=1", "DO_NOT_TRACK=1")
@@ -154,3 +155,16 @@ def test_images_renew_replaces_it_and_says_so(docker, monkeypatch, capsys, break
     assert ended.value.code == code
     said = capsys.readouterr().out
     assert (breaks or "usage statistics") in said
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the container's command on this machine")
+@pytest.mark.parametrize("status", ["running", "exited"])
+def test_the_replaced_container_starts_offline_with_cached_weights(
+    docker, tmp_path, status
+) -> None:
+    _machine(docker, status)
+    assert _server_start() is None
+    made = _changes(docker)[1]
+    _siglip_cache(tmp_path / "hf")
+
+    assert _siglip_start(tmp_path, tmp_path / "hf", made, IMAGE_ID)["offline"] == "1"
