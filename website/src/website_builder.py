@@ -108,8 +108,10 @@ COMPANIES_EMAIL: Final[str] = "enterprise@dreamference.ai"
 # The Business price and yearly minimum: the band, the For companies page and the README state these (the
 # support terms on the company site keep the same figures). Strings write ``[[companies_price]]`` and
 # ``[[companies_minimum]]``.
-COMPANIES_PRICE_USD: Final[int] = 15
-COMPANIES_MINIMUM_USD: Final[int] = 10_000
+COMPANIES_PRICE_USD: Final[int] = 2_400
+COMPANIES_MINIMUM_USD: Final[int] = 15_000
+COMPANIES_ENTERPRISE_PRICE_USD: Final[int] = 4_800
+COMPANIES_ENTERPRISE_MINIMUM_USD: Final[int] = 50_000
 # The third-party certification the trust section says is under way; the owner will name it. While empty the
 # page shows the generic sentence (string ``companies.page_certification``) alone.
 CERTIFICATION_NAME: Final[str] = ""
@@ -871,8 +873,7 @@ class WebsiteBuilder:
         )
         # Links between the new pages are written under /next/; front_links moves them to the site root.
         home = f"/next/{code}/" if slug else ""
-        minimum = f"{COMPANIES_MINIMUM_USD:,}"
-        minimum = minimum.replace(",", THOUSANDS_SEPARATORS.get(code, ","))
+        separator = THOUSANDS_SEPARATORS.get(code, ",")
         tail = f"{slug}/" if slug else ""
         values = {
             "[[lang]]": cls.html_lang(language),
@@ -890,8 +891,13 @@ class WebsiteBuilder:
         values["[[machines_logos]]"] = cls.brand_strip() if "[[machines_logos]]" in text else ""
         values["[[editor_marks]]"] = cls.editor_marks() if "[[editor_marks]]" in text else ""
         values["[[companies_email]]"] = COMPANIES_EMAIL
-        values["[[companies_price]]"] = str(COMPANIES_PRICE_USD)
-        values["[[companies_minimum]]"] = minimum
+        for name, amount in (
+            ("price", COMPANIES_PRICE_USD),
+            ("minimum", COMPANIES_MINIMUM_USD),
+            ("enterprise_price", COMPANIES_ENTERPRISE_PRICE_USD),
+            ("enterprise_minimum", COMPANIES_ENTERPRISE_MINIMUM_USD),
+        ):
+            values[f"[[companies_{name}]]"] = f"{amount:,}".replace(",", separator)
         values["[[companies_path]]"] = f"/next/{code}/{COMPANIES_SLUG}/"
         values["[[privacy_path]]"] = f"/next/{code}/{PRIVACY_SLUG}/"
         values["[[home]]"] = home
