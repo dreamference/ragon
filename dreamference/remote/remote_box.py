@@ -218,6 +218,7 @@ class RemoteBox:
                 "    timeout server 1h",
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
+                f"    bind :::{BOX_PUBLIC_PORT} v6only",
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
                 f"    use_backend node if {{ req.ssl_sni -i {dns_name} }}",
