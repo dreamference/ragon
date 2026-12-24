@@ -188,6 +188,29 @@ fn a_write_that_ends_after_the_time_limit_of_the_user_is_an_error() {
     }
 }
 
+#[test]
+fn the_line_is_open_only_behind_a_text_that_was_written_whole() {
+    let home = tempfile::tempdir().unwrap();
+    let env = env(home.path(), LONG);
+    let skip = env.skip_file.clone();
+    let press = move |call| if call == 2 { std::fs::write(&skip, "").unwrap() };
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let terminal = Terminal::new(&env, Before(press, got.clone(), 0));
+    assert!(!terminal.line_is_open());
+    terminal.put("first").unwrap();
+    assert!(terminal.line_is_open());
+    // Written, although too late; the next one is not started.
+    assert!(terminal.put(" second").is_err());
+    assert!(terminal.put(" third").is_err());
+    assert!(terminal.line_is_open());
+    terminal.last("\n");
+    assert_eq!(*got.lock().unwrap(), b"first second\n");
+    std::fs::remove_file(&env.skip_file).unwrap();
+    let terminal = Terminal::new(&env, Narrow::default());
+    assert!(terminal.put("cut").is_err());
+    assert!(!terminal.line_is_open());
+}
+
 #[cfg(unix)]
 mod pipe {
     use super::*;

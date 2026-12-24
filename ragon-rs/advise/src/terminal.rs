@@ -3,7 +3,9 @@
 //! or the time limit: a terminal that takes nothing holds up the thread, not the command.
 //!
 //! After the skip or the time limit no text of the answer is started; the one text that the system
-//! already had may still appear, whole or cut off by the end of the process.
+//! already had may still appear, whole or cut off by the end of the process. Every text, the last one
+//! too, counts only if the skip and the user's time limit had not come when the thread's reply is
+//! here: a skip that comes after that look at the last text is too late, and the answer counts.
 use crate::hook::Env;
 use std::io::{self, ErrorKind, Write};
 use std::sync::Arc;
@@ -24,6 +26,7 @@ pub struct Terminal<'a> {
     env: &'a Env,
     texts: Sender<Text>,
     given_up: Arc<AtomicBool>,
+    line_open: AtomicBool,
     until: Instant,
 }
 
@@ -38,7 +41,7 @@ impl<'a> Terminal<'a> {
                 let _ = written.send(write_once(&mut out, text.as_bytes(), &stop));
             }
         });
-        Terminal { env, texts, given_up, until: env.deadline.unwrap_or_else(|| Instant::now() + env.wait) }
+        Terminal { env, texts, given_up, line_open: AtomicBool::new(false), until: env.deadline.unwrap_or_else(|| Instant::now() + env.wait) }
     }
 
     fn hand_over(&self, text: &str) -> Receiver<io::Result<()>> {
@@ -65,25 +68,39 @@ impl<'a> Terminal<'a> {
             self.given_up.store(true, Ordering::Relaxed);
             return Err(error);
         }
+        self.line_open.store(false, Ordering::Relaxed);
         let result = self.hand_over(text);
         let error = loop {
-            match result.recv_timeout(TICK) {
-                Ok(written) => return written,
+            let reply = result.recv_timeout(TICK);
+            self.line_open.store(matches!(reply, Ok(Ok(()))), Ordering::Relaxed);
+            // `until` ends the wait for room. A text that is written is late only by the user's limit.
+            let until = if reply.is_ok() { self.env.deadline } else { Some(self.until) };
+            if let Some(error) = self.over(until) {
+                break error;
+            }
+            match reply {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(error)) => break error,
                 Err(RecvTimeoutError::Disconnected) => break io::Error::other("the terminal's writer has stopped"),
-                Err(RecvTimeoutError::Timeout) => {
-                    if let Some(error) = self.over(Some(self.until)) {
-                        break error;
-                    }
-                }
+                Err(RecvTimeoutError::Timeout) => {}
             }
         };
         self.given_up.store(true, Ordering::Relaxed);
         Err(error)
     }
 
+    /// Whether the last text that was started is there as a whole, so that a line end may follow it.
+    pub fn line_is_open(&self) -> bool {
+        self.line_open.load(Ordering::Relaxed)
+    }
+
     /// Writes a text that belongs to no answer, such as a line end or the reason for the failure, also
     /// after a skip. It waits only shortly for room, and is not offered again after that.
     pub fn last(self, text: &str) {
+        // Behind a whole text the thread has nothing left to stop, and may still end the line.
+        if self.line_is_open() {
+            self.given_up.store(false, Ordering::Relaxed);
+        }
         let _ = self.hand_over(text).recv_timeout(LAST_TEXT);
         self.given_up.store(true, Ordering::Relaxed);
     }

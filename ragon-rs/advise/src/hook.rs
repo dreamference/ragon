@@ -294,10 +294,7 @@ fn consult(
         };
         let result = crate::stream::consult(&endpoint, &model, &user_text, effort, env, deadline, display);
         return result.map_err(|error| match error {
-            crate::stream::Error::Cancelled => {
-                env.take_skip();
-                skipped_by_user()
-            }
+            crate::stream::Error::Cancelled => skipped_by_user(),
             crate::stream::Error::Busy => ended("skipped", "advisor busy: queue wait limit reached"),
             crate::stream::Error::Invalid { content, .. } => ended("invalid", format!("invalid answer after one retry: {content}")),
             crate::stream::Error::Failed => ended("error", crate::stream::NO_ANSWER),
@@ -369,7 +366,6 @@ fn wait_for_answer<T>(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if env.skip_pressed() {
-            env.take_skip();
             return Err(skipped_by_user());
         }
         if now() >= deadline {
@@ -399,7 +395,12 @@ fn consult_packet(
         (packet::SYSTEM_PROMPT, full())
     };
     let started = Instant::now();
-    let result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question), display);
+    let mut result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question), display);
+    // A skip counts whatever came of the question, also one pressed just before its last reply.
+    if env.skip_pressed() {
+        env.take_skip();
+        result = Err(skipped_by_user());
+    }
     (result, started.elapsed().as_millis())
 }
 

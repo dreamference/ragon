@@ -117,20 +117,15 @@ fn answer_hook(
 
 fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: impl Write + Send + 'static) -> Result<(), String> {
     let terminal = ragon_advise::terminal::Terminal::new(env, out);
-    let mut shown = false;
     let mut failed = None;
     let answer = ragon_advise::hook::ask_answer(env, question, cwd, |text| {
-        shown = true;
         terminal.put(text).inspect_err(|error| failed = Some(error.to_string()))
     });
-    if let Some(reason) = failed {
-        return Err(reason);
-    }
-    let mut answer = match answer {
+    let shown = terminal.line_is_open();
+    let mut answer = match failed.map_or(answer, Err) {
         Ok(answer) => answer,
         Err(reason) => {
-            // Every shown text was written as a whole, or `failed` had returned above: the line end
-            // never lands on half a text.
+            // The line end never lands on half a text.
             if shown { terminal.last("\n"); }
             return Err(reason);
         }
