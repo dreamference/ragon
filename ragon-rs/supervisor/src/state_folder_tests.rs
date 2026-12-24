@@ -6,6 +6,14 @@ use std::path::PathBuf;
 
 use super::*;
 
+fn close(state_dir: &Path, service: u32, before: Option<u32>) -> Result<(), String> {
+    super::close(state_dir, service, before).map(drop)
+}
+
+fn close_with(state_dir: &Path, service: u32, before: Option<u32>, look: impl Fn(&Path, bool) -> Result<Access, String>) -> Result<(), String> {
+    super::close_with(state_dir, service, before, look).map(drop)
+}
+
 const OTHER: &str = "uid 4242";
 
 /// A folder of this test's own, with the state folder and the places of the pin and a certificate.
@@ -669,4 +677,71 @@ fn a_state_folder_exchanged_for_a_link_while_it_is_closed_changes_nothing_behind
     });
     assert!(swapped.get() && result.is_err(), "{result:?}");
     assert_eq!(mode_of(&elsewhere), 0o700);
+}
+
+/// #1827: a folder on the way to the state folder is exchanged for a link while it is closed; what
+/// the link leads to keeps its mode, and nothing is made there.
+#[test]
+fn a_folder_on_the_way_exchanged_for_a_link_changes_nothing_behind_it() {
+    let node = empty("on-the-way");
+    let (theirs, aside, elsewhere) = (node.base.join("theirs"), node.base.join("aside"), node.base.join("elsewhere"));
+    let state = theirs.join("state");
+    for folder in [&theirs, &elsewhere, &elsewhere.join("state")] {
+        std::fs::create_dir(folder).unwrap();
+        mode(folder, 0o755);
+    }
+    mode(&elsewhere.join("state"), 0o700);
+    let looks = Cell::new(0);
+    let result = close_with(&state, me(), None, |path, above| {
+        let seen = look(path, above);
+        // After the last look above it, before the state folder is changed.
+        if above && path == theirs && looks.replace(looks.get() + 1) == 1 {
+            std::fs::rename(&theirs, &aside).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &theirs).unwrap();
+        }
+        seen
+    });
+    assert!(looks.get() >= 2 && result.is_err(), "{result:?}");
+    assert_eq!(mode_of(&elsewhere.join("state")), 0o700);
+}
+
+/// Another folder is at the path when it is looked at than the one that is held and changed.
+#[test]
+fn a_state_folder_exchanged_for_another_folder_is_refused() {
+    let node = empty("another-folder");
+    std::fs::create_dir(&node.state).unwrap();
+    mode(&node.state, 0o755);
+    let other = node.base.join("other");
+    std::fs::create_dir(&other).unwrap();
+    mode(&other, 0o700);
+    let swapped = Cell::new(false);
+    let result = close_with(&node.state, me(), None, |path, above| {
+        if !above && path == node.state && !swapped.replace(true) {
+            std::fs::rename(&node.state, node.base.join("aside")).unwrap();
+            std::fs::rename(&other, &node.state).unwrap();
+        }
+        look(path, above)
+    });
+    assert!(swapped.get() && result.is_err(), "{result:?}");
+    assert_eq!(mode_of(&node.state), 0o700, "the folder that was put there keeps its mode");
+}
+
+/// #1827: root starts a supervisor by name only where nobody else may move the folder. The other
+/// account is the real reader's answer given for one folder.
+#[test]
+fn a_folder_that_another_account_may_move_is_not_roots() {
+    let node = paired("only-roots");
+    let asked = |other: &Path| {
+        only_roots(&node.state, |path, above| {
+            let mut seen = look(path, above)?;
+            seen.owner = account(if path == other { 4242 } else { 0 });
+            seen.aces.clear();
+            Ok(seen)
+        })
+    };
+    assert_eq!(asked(Path::new("/nowhere")), Ok(()));
+    for folder in [&node.state, &node.base] {
+        let why = asked(folder).expect_err("another account's");
+        assert!(why.starts_with(&format!("{}: ", folder.display())) && why.contains("uid 4242"), "{why}");
+    }
 }
