@@ -1325,7 +1325,11 @@ fn a_list_that_is_there_and_not_trusted_is_an_error() {
     let base = linux.base();
     let undone = linux.layout().state.join("containers.undone");
     let before = fs::read(&undone).unwrap();
+    // Not even the lock is written.
+    let lock = linux.layout().state.join("containers.lock");
+    fs::write(&lock, "as it was").unwrap();
     let (code, said) = by_hand(&linux, not_the_list, &|machine| replaced(&base, machine));
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "as it was");
     assert!(
         code == 1 && said.contains("containers.json is open"),
         "{said}"
@@ -1404,8 +1408,12 @@ fn the_containers_are_locked_from_the_first_look_at_the_list() {
     let linux = before_the_last_run();
     let (base, state) = (linux.base(), linux.layout().state);
     let asked = Cell::new(false);
+    fs::write(state.join("containers.lock"), "another run").unwrap();
     let said = by_hand(&linux, held, &|machine| {
         is_held(&state);
+        // Whoever waits can name this run.
+        let who = fs::read_to_string(state.join("containers.lock")).unwrap();
+        assert_eq!(who, std::process::id().to_string());
         asked.set(true);
         replaced(&base, machine)
     });
