@@ -1349,6 +1349,7 @@ async fn an_answers_only_socket_of_an_internet_session_is_held_to_both() {
                 }),
                 ended: Box::pin(std::future::pending()),
                 session_gone: Arc::new(|| true),
+                turns: Arc::new(FreeTurns),
             };
             upgrade.on_upgrade(move |socket| ragon_web_server::relay::run_tab_held(socket, held, None, None, true, true, false, Some(public)))
         }),
@@ -3080,4 +3081,18 @@ async fn with_telemetry_off_a_pages_turn_carries_no_trace_and_leaves_nothing() {
     assert_eq!(page.message().await["id"], 5);
     page.call(json!({ "type": "work/stop" })).await;
     assert!(!dir.exists());
+}
+
+/// Places for turns that nothing counts.
+struct FreeTurns;
+
+impl ragon_web_server::public::TurnSlots for FreeTurns {
+    fn hold(&self, _: &str) -> Option<bool> {
+        Some(true)
+    }
+    fn release(&self, _: &str) {}
+    fn settle(&self, _: &str) {}
+    fn settled(&self) -> Vec<String> {
+        Vec::new()
+    }
 }

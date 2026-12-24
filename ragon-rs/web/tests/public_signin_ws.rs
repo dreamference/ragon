@@ -153,7 +153,28 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
                         "method": "turn/started", "params": { "threadId": thread, "turn": { "id": turn } },
                     });
                     let own = started(&format!("th-{TURN_OPENER}"), &format!("turn-{TURN_OPENER}"));
+                    // A thread's name says what becomes of its turn: `done…` ends at once, `bad…` is
+                    // refused, `lost…` is no longer worked on when asked (`thread/read`).
+                    let thread = frame["params"]["threadId"].as_str().unwrap_or_default().to_string();
                     let replies = match frame["method"].as_str() {
+                        Some("initialize") => vec![json!({ "id": frame["id"], "result": {} })],
+                        Some("thread/read") => {
+                            let status = if thread.starts_with("lost") { "idle" } else { "active" };
+                            vec![json!({ "id": frame["id"], "result": { "thread": { "status": { "type": status } } } })]
+                        }
+                        Some("turn/start") if thread.starts_with("bad") => {
+                            vec![json!({ "id": frame["id"], "error": { "message": "no" } })]
+                        }
+                        Some("turn/start") => {
+                            let mut replies = vec![
+                                json!({ "id": frame["id"], "result": {} }),
+                                json!({ "method": "turn/started", "params": { "threadId": thread, "turn": { "id": "t" } } }),
+                            ];
+                            if thread.starts_with("done") {
+                                replies.push(json!({ "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": "t" } } }));
+                            }
+                            replies
+                        }
                         Some("thread/start") if frame["id"] == TURN_OPENER => vec![own],
                         Some("thread/start") if frame["id"] == HEARTBEAT_OPENER => vec![
                             started("th-seen", "turn-seen"),
@@ -537,4 +558,55 @@ async fn a_socket_closed_while_its_session_lives_leaves_the_turn_running() {
         }
         assert!(env.svc.sessions().has(&public_session::key_of(&id)), "{cause}: the session was ended");
     }
+}
+
+/// Asks for a turn in `thread`; the error of the answer, if it has one. Waits for the app-server's
+/// frames to be read.
+async fn turn(tab: &mut Tab, thread: &str) -> Option<String> {
+    let id = tab.calls + 100;
+    let message = json!({ "id": id, "method": "turn/start", "params": { "threadId": thread, "input": [] } });
+    let answer = tab.call(json!({ "type": "work/send", "message": message })).await.expect("the socket stays open");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    answer.get("error").map(Value::to_string)
+}
+
+async fn working_tab(env: &Env, account: &str) -> Tab {
+    let (id, _, csrf) = env.session(account);
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    let started = tab.call(json!({ "type": "work/start" })).await.unwrap();
+    assert!(started.get("error").is_none(), "{started}");
+    tab
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_runs_two_turns_at_once_and_a_third_is_refused() {
+    let env = env("turns", public_session::Config::default(), 60_000).await;
+    let mut tab = working_tab(&env, "ann").await;
+    // A turn that ended and a request that was refused hold nothing.
+    for thread in ["done-1", "done-2", "bad-1", "bad-2"] {
+        let error = turn(&mut tab, thread).await;
+        assert!(error.is_none_or(|error| !error.contains("Too many turns")), "{thread}");
+    }
+    assert_eq!(turn(&mut tab, "a").await, None);
+    assert_eq!(turn(&mut tab, "b").await, None);
+    assert!(turn(&mut tab, "c").await.expect("a third turn is refused").contains("Too many turns"));
+    assert_eq!(turn(&mut tab, "a").await, None, "a thread has one place, however often it is asked");
+    // The count is the account's, not the socket's.
+    let mut second = working_tab(&env, "ann").await;
+    assert!(turn(&mut second, "d").await.expect("refused on another socket").contains("Too many turns"));
+    let mut bob = working_tab(&env, "bob").await;
+    assert_eq!(turn(&mut bob, "e").await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_whose_end_no_tab_heard_gives_its_place_back() {
+    let env = env("lost", public_session::Config::default(), 60_000).await;
+    let mut first = working_tab(&env, "ann").await;
+    assert_eq!(turn(&mut first, "lost-1").await, None);
+    assert_eq!(turn(&mut first, "x").await, None);
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut second = working_tab(&env, "ann").await;
+    assert_eq!(turn(&mut second, "y").await, None, "the lost turn's place is free");
+    assert!(turn(&mut second, "z").await.expect("x still runs").contains("Too many turns"));
 }
