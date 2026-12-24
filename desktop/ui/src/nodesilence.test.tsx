@@ -48,6 +48,9 @@ describe("a turn stopped because the model node fell silent", () => {
   it("knows the line by the words the launcher begins it with", () => {
     const launcher = readFileSync("../../ragon-rs/src/node_silence.rs", "utf8");
     expect(launcher).toContain('const STOPPED: &str = "The turn was stopped: ";');
+    // The two hosts that pass a thread's news on to the user's other devices know it by the same words.
+    expect(readFileSync("../../ragon-rs/sync/src/live.rs", "utf8")).toContain('const STOPPED: &str = "The turn was stopped: ";');
+    expect(readFileSync("../electron/src/sync-host.ts", "utf8")).toContain('const STOPPED = "The turn was stopped: ";');
   });
 
   it("leaves Codex's other warnings out of the conversation, as before", () => {
