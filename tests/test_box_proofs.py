@@ -537,6 +537,11 @@ def test_the_engine_by_hand_leaves_a_running_nights_checkout_alone(tmp_path):
 
 def _mac_hold(tmp_path: Path, bin_dir: Path) -> dict[str, str]:
     """The environment for the real mac-hold with a state folder and a legacy lock of the test's own."""
+    if sys.platform == "darwin":
+        if shutil.which("lockf") is None:
+            pytest.skip("mac-hold needs lockf on macOS")
+    elif shutil.which("flock") is None:
+        pytest.skip("the mac-hold test shim needs flock")
     (tmp_path / "gpu.lock").touch()
     bin_dir.mkdir(parents=True, exist_ok=True)
     if sys.platform != "darwin":

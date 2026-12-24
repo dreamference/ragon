@@ -56,11 +56,18 @@ esac
     "launchctl": r"""echo "launchctl $*" >> "$HOME/launchctl.log"
 [ "$1 $2" = "print-disabled system" ] && echo '"com.openssh.sshd" => enabled'
 exit 0""",
-    # flock(1) on the open descriptor is the same kernel lock as the Mac's `lockf -s -t 0 FD`.
-    "lockf": r"""
-[ -x /usr/bin/lockf ] && exec /usr/bin/lockf "$@"
+    # The installer owns the descriptor. Use the same flock operation as the competing test.
+    "lockf": f"""
 [ "$1 $2 $3" = "-s -t 0" ] || exit 64
-PATH=/usr/bin:/bin exec flock -n "$4"
+exec {shlex.quote(sys.executable)} -c '
+import fcntl
+import sys
+
+try:
+    fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+' "$4"
 """,
     "xcode-select": r'[ -n "$FAKE_NO_CLT" ] && exit 2; echo /Library/Developer/CommandLineTools',
     "pmset": r"""echo "Now drawing from 'AC Power'" """,

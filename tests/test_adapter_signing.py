@@ -1549,6 +1549,8 @@ def execute_workflow(
     tmp_path: Path, keys: dict[str, Path], cfg: WorkflowConfig | None = None
 ) -> WorkflowResult:
     """Executes `adapter-sign.yml` jobs/steps from YAML against a real loopback HTTP Hub and bare git origin."""
+    if shutil.which("sha256sum") is None:
+        pytest.skip("the adapter signing workflow needs sha256sum")
     cfg = cfg or WorkflowConfig()
     wf_data = cfg.workflow_data if cfg.workflow_data is not None else workflow()
     resolved_inputs = resolve_dispatch_inputs(wf_data, cfg.event_name, cfg.inputs)
