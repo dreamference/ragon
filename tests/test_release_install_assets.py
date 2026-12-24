@@ -257,6 +257,12 @@ PRODUCERS = {
         ".github/scripts/package_ragon.py",
         '"ragon-rescue"',
     ),
+    "ragon-desktop-${VERSION}-windows-$arch.files": (
+        "windows.yml",
+        "desktop-windows-${{ matrix.arch }}",
+        ".github/workflows/windows.yml",
+        "ragon-desktop-$env:RAGON_VERSION-windows-${{ matrix.arch }}.files",
+    ),
     "ragon-rescue-aarch64-apple-darwin.gz": (
         "build-clients.yml",
         "ragon-client-${{ matrix.target }}",
