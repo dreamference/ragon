@@ -175,7 +175,8 @@ def keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     trusted = folder / "release-signing.pub"
     trusted.write_text(
         "# The key list, as ragon-rs/release-signing.pub is written.\n"
-        + made["release"].with_suffix(".pub").read_text()
+        + made["release"].with_suffix(".pub").read_text(encoding="utf-8"),
+        encoding="utf-8",
     )
     made["trusted"] = trusted
     return made
@@ -242,9 +243,9 @@ def write_manifest(tmp_path: Path, **changes: object) -> Path:
             record[key] = value
     folder = tmp_path / "adapters" / "rust" / "1.0.0"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "source.json").write_text(json.dumps(source))
+    (folder / "source.json").write_text(json.dumps(source), encoding="utf-8")
     manifest = folder / "manifest.json"
-    manifest.write_text(json.dumps(record, indent=2) + "\n")
+    manifest.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 
@@ -452,7 +453,9 @@ def test_a_dry_run_with_a_session_key_signs_and_verifies_and_never_uploads(
     assert (out / "manifest.json").read_bytes() == manifest.read_bytes()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
-            AdapterSignature, "keys", (keys["release"].with_suffix(".pub").read_text().strip(),)
+            AdapterSignature,
+            "keys",
+            (keys["release"].with_suffix(".pub").read_text(encoding="utf-8").strip(),),
         )
         assert (
             AdapterSignature.problem(
@@ -476,7 +479,7 @@ def test_publish_uploads_both_files_on_top_of_the_checked_commit_and_writes_the_
         "manifest.json": manifest.read_bytes(),
         "manifest.json.sig": signature.read_bytes(),
     }
-    entry = json.loads((tmp_path / "entry.json").read_text())
+    entry = json.loads((tmp_path / "entry.json").read_text(encoding="utf-8"))
     listed = (
         "adapter_model.safetensors",
         "adapter_config.json",
@@ -540,7 +543,7 @@ def test_a_wrong_base_digest_stops_it_before_signing_and_upload(
     section: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    record = json.loads(write_manifest(tmp_path).read_text())
+    record = json.loads(write_manifest(tmp_path).read_text(encoding="utf-8"))
     manifest = write_manifest(
         tmp_path, **{section: {**record[section], "digest": "sha256:" + "0" * 64}}
     )
@@ -572,7 +575,7 @@ def test_a_base_file_changed_on_the_hub_changes_the_digest(
 def test_a_base_that_is_not_the_registrys_pin_stops_it_before_the_hub_is_asked(
     tmp_path: Path, hub: FakeHub, keys: dict[str, Path], section: str, key: str, value: str
 ) -> None:
-    record = json.loads(write_manifest(tmp_path).read_text())
+    record = json.loads(write_manifest(tmp_path).read_text(encoding="utf-8"))
     manifest = write_manifest(tmp_path, **{section: {**record[section], key: value}})
     assert sign(manifest, keys["release"], keys, tmp_path / "out") == 1
     assert hub.listed == []
@@ -798,7 +801,7 @@ def test_the_entry_is_added_to_the_catalogue_and_a_version_resigned_replaces_its
     tmp_path: Path,
 ) -> None:
     module = ROOT / "dreamference" / "hardware" / "adapter_catalog.py"
-    original = module.read_text()
+    original = module.read_text(encoding="utf-8")
     first = signer.CatalogWriter.add(original, entry("1.0.0", PUBLISHED))
     assert catalogue(first) == {
         "rust": [{k: v for k, v in entry("1.0.0", PUBLISHED).items() if k != "name"}]
@@ -820,17 +823,17 @@ def test_the_entry_is_added_to_the_catalogue_and_a_version_resigned_replaces_its
     assert namespace["ADAPTER_CATALOG"] == catalogue(resigned)
     # The catalog subcommand writes the same into the file it is given.
     copy = tmp_path / "adapter_catalog.py"
-    copy.write_text(original)
-    (tmp_path / "entry.json").write_text(json.dumps(entry("1.0.0", PUBLISHED)))
+    copy.write_text(original, encoding="utf-8")
+    (tmp_path / "entry.json").write_text(json.dumps(entry("1.0.0", PUBLISHED)), encoding="utf-8")
     assert signer.main(["catalog", str(tmp_path / "entry.json"), "--catalog-file", str(copy)]) == 0
-    assert copy.read_text() == first
+    assert copy.read_text(encoding="utf-8") == first
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows checks the ACL, not the mode")
 def test_key_permissions_accept_owner_only_and_refuse_open_or_missing_keys(tmp_path: Path):
     check = signer.ManifestSigner._check_key_permissions
     key = tmp_path / "key"
-    key.write_text("k")
+    key.write_text("k", encoding="utf-8")
     key.chmod(0o600)
     check(key)
     key.chmod(0o640)
@@ -1245,7 +1248,7 @@ def _link_dreamference_tree(work: Path) -> None:
 def _write_tool_wrappers(bin_dir: Path, gh_log: Path, pip_log: Path) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
     python = bin_dir / "python"
-    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
     python.chmod(0o755)
     ruff_bin = Path(sys.executable).parent / "ruff"
     if not ruff_bin.is_file():
@@ -1253,12 +1256,13 @@ def _write_tool_wrappers(bin_dir: Path, gh_log: Path, pip_log: Path) -> None:
         assert found is not None, "ruff binary required for workflow test"
         ruff_bin = Path(found)
     ruff = bin_dir / "ruff"
-    ruff.write_text(f'#!/bin/sh\nexec "{ruff_bin}" "$@"\n')
+    ruff.write_text(f'#!/bin/sh\nexec "{ruff_bin}" "$@"\n', encoding="utf-8")
     ruff.chmod(0o755)
     pip = bin_dir / "pip"
     pip.write_text(
         f"#!{sys.executable}\nimport json, pathlib, sys\n"
-        f"pathlib.Path({str(pip_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        f"pathlib.Path({str(pip_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+        encoding="utf-8",
     )
     pip.chmod(0o755)
     gh = bin_dir / "gh"
@@ -1270,9 +1274,10 @@ def _write_tool_wrappers(bin_dir: Path, gh_log: Path, pip_log: Path) -> None:
         "    sys.exit(1)\n"
         "body = ''\n"
         "if '--body-file' in argv:\n"
-        "    body = pathlib.Path(argv[argv.index('--body-file') + 1]).read_text()\n"
+        "    body = pathlib.Path(argv[argv.index('--body-file') + 1]).read_text(encoding='utf-8')\n"
         f"with pathlib.Path({str(gh_log)!r}).open('a', encoding='utf-8') as f:\n"
-        "    f.write(json.dumps({'argv': argv, 'body': body}) + '\\n')\n"
+        "    f.write(json.dumps({'argv': argv, 'body': body}) + '\\n')\n",
+        encoding="utf-8",
     )
     gh.chmod(0o755)
 
@@ -1284,7 +1289,8 @@ def _install_origin_push_guard(origin: Path) -> None:
         'if [ "${JOB_PERM_CONTENTS:-read}" != "write" ]; then\n'
         '  echo "contents: write permission required" >&2\n'
         "  exit 1\n"
-        "fi\n"
+        "fi\n",
+        encoding="utf-8",
     )
     hook.chmod(0o755)
 
@@ -1347,7 +1353,9 @@ def _verify_uses_step(step_spec: dict[str, Any], work: Path) -> int:
         checksums = work / rel
         if not checksums.is_file():
             return 1
-        lines = [line for line in checksums.read_text().splitlines() if line.strip()]
+        lines = [
+            line for line in checksums.read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
         if not lines:
             return 1
         for line in lines:
@@ -1559,7 +1567,9 @@ def execute_workflow(
     gh_log, pip_log = tmp_path / "gh.jsonl", tmp_path / "pip.json"
     _write_tool_wrappers(bin_dir, gh_log, pip_log)
     (tmp_path / "runner-home").mkdir(exist_ok=True)
-    secret_key = keys[cfg.signing_key].read_text() if cfg.signing_key is not None else ""
+    secret_key = (
+        keys[cfg.signing_key].read_text(encoding="utf-8") if cfg.signing_key is not None else ""
+    )
     raw_top_perms = wf_data.get("permissions")
     default_perms = (
         {str(k): str(v) for k, v in raw_top_perms.items()}
@@ -1599,7 +1609,11 @@ def execute_workflow(
             ran.extend(job_steps)
             collected_outputs.update(job_outputs)
         prs = (
-            [json.loads(line) for line in gh_log.read_text().splitlines() if line.strip()]
+            [
+                json.loads(line)
+                for line in gh_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
             if gh_log.is_file()
             else []
         )
@@ -1628,7 +1642,7 @@ def test_the_workflow_run_blocks_sign_and_publish_a_fixture_manifest(
         res.work / "adapters/rust/1.0.0/manifest.json"
     ).read_bytes()
     assert (signed / "manifest.json.sig").is_file()
-    assert (res.work / "attested.sha256").read_text().count("manifest.json") == 2
+    assert (res.work / "attested.sha256").read_text(encoding="utf-8").count("manifest.json") == 2
     assert len(res.uploads) == 1
     repo, parent, uploaded_files, _ = res.uploads[0]
     assert (repo, parent, sorted(uploaded_files)) == (
@@ -1636,7 +1650,10 @@ def test_the_workflow_run_blocks_sign_and_publish_a_fixture_manifest(
         COMMIT,
         ["manifest.json", "manifest.json.sig"],
     )
-    assert json.loads((res.work / "entries" / "rust-1.0.0.json").read_text())["commit"] == PUBLISHED
+    assert (
+        json.loads((res.work / "entries" / "rust-1.0.0.json").read_text(encoding="utf-8"))["commit"]
+        == PUBLISHED
+    )
     assert len(res.prs) == 1
     assert "Adapters: catalogue rust-1.0.0" in str(res.prs[0]["argv"])
     branches = subprocess.check_output(["git", "branch", "--list"], cwd=res.origin, text=True)
@@ -1900,10 +1917,10 @@ def test_negative_controls_catch_broken_scratch_isolation_and_destination_guards
 
     def weaken_cli_destination_guard(work: Path) -> None:
         script = work / "scripts" / "adapters" / "sign_manifest.py"
-        text = script.read_text()
+        text = script.read_text(encoding="utf-8")
         target = "        if repo != DESIGNATED_SCRATCH_REPO:\n"
         assert target in text
-        script.write_text(text.replace(target, "        if False:\n", 1))
+        script.write_text(text.replace(target, "        if False:\n", 1), encoding="utf-8")
 
     res_token_scope = execute_workflow(
         tmp_path / "mut-weak-shell-and-cli",
@@ -2019,10 +2036,12 @@ def test_negative_controls_catch_broken_signature_checks_in_sign_and_publish(
 ) -> None:
     def disable_signature_problem(work: Path) -> None:
         sig_mod = work / "dreamference" / "hardware" / "adapter_signature.py"
-        text = sig_mod.read_text()
+        text = sig_mod.read_text(encoding="utf-8")
         target = "    def problem(cls, data: bytes, signature: bytes) -> str | None:\n"
         assert target in text
-        sig_mod.write_text(text.replace(target, target + "        return None\n", 1))
+        sig_mod.write_text(
+            text.replace(target, target + "        return None\n", 1), encoding="utf-8"
+        )
 
     res_bad_sig = execute_workflow(
         tmp_path / "mut-sig-problem",
@@ -2045,10 +2064,12 @@ def test_negative_controls_catch_broken_signature_checks_in_sign_and_publish(
 
     def disable_publish_reverify(work: Path) -> None:
         script = work / "scripts" / "adapters" / "sign_manifest.py"
-        text = script.read_text()
+        text = script.read_text(encoding="utf-8")
         target = "        cls.verify(checked.data, signature, keys_file)\n        manifest = checked.manifest"
         assert target in text
-        script.write_text(text.replace(target, "        manifest = checked.manifest", 1))
+        script.write_text(
+            text.replace(target, "        manifest = checked.manifest", 1), encoding="utf-8"
+        )
 
     res_swap = execute_workflow(
         tmp_path / "mut-publish-verify",
@@ -2060,3 +2081,83 @@ def test_negative_controls_catch_broken_signature_checks_in_sign_and_publish(
         ),
     )
     assert len(res_swap.uploads) == 1
+
+
+def _embedded_script_body(arg: ast.expr) -> str | None:
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        joined = arg.value
+    elif isinstance(arg, ast.JoinedStr):
+        joined = "".join(
+            p.value for p in arg.values if isinstance(p, ast.Constant) and isinstance(p.value, str)
+        )
+    else:
+        return None
+    if "import " not in joined or (".read_text(" not in joined and ".write_text(" not in joined):
+        return None
+    return "\n".join(line for line in joined.splitlines() if not line.startswith("#!"))
+
+
+def _calls_missing_utf8_encoding(source: str, label: str) -> list[str]:
+    tree = ast.parse(source, filename=label)
+    missing: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr not in ("read_text", "write_text"):
+            continue
+        has_utf8 = any(
+            kw.arg == "encoding"
+            and isinstance(kw.value, ast.Constant)
+            and kw.value.value == "utf-8"
+            for kw in node.keywords
+        )
+        if not has_utf8:
+            missing.append(f"{label}:{node.lineno}:{node.func.attr}")
+        body = (
+            _embedded_script_body(node.args[0])
+            if node.func.attr == "write_text" and node.args
+            else None
+        )
+        if body is not None:
+            missing.extend(_calls_missing_utf8_encoding(body, f"{label}:{node.lineno}<embedded>"))
+    return missing
+
+
+def test_every_text_read_and_write_in_this_suite_names_utf8_encoding(tmp_path: Path) -> None:
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "warn_default_encoding",
+            "-W",
+            "error::EncodingWarning",
+            "-c",
+            (
+                "import pathlib, sys; "
+                "sys.path.insert(0, sys.argv[1]); "
+                "from tests import test_adapter_signing as m; "
+                "p = m.write_manifest(pathlib.Path(sys.argv[2]), description='Rust \\U0001f50d'); "
+                "assert 'Rust' in p.read_text(encoding='utf-8')"
+            ),
+            str(ROOT),
+            str(tmp_path / "probe"),
+        ],
+        env=dict(os.environ, PYTHONUTF8="0", LC_ALL="C", LANG="C", PYTHONCOERCECLOCALE="0"),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+    module = ROOT / "dreamference" / "hardware" / "adapter_catalog.py"
+    utf8_source = "# Rust 🔍 specialist\n" + module.read_text(encoding="utf-8")
+    copy_file = tmp_path / "adapter_catalog.py"
+    copy_file.write_text(utf8_source, encoding="utf-8")
+    entry_file = tmp_path / "entry.json"
+    entry_file.write_text(json.dumps(entry("1.0.0", PUBLISHED)), encoding="utf-8")
+    assert signer.main(["catalog", str(entry_file), "--catalog-file", str(copy_file)]) == 0
+    assert copy_file.read_text(encoding="utf-8").startswith("# Rust 🔍 specialist\n")
+
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert _calls_missing_utf8_encoding(source, Path(__file__).name) == []
