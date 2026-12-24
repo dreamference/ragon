@@ -2109,5 +2109,16 @@
   "admin.updates.updatesText.stale": "The versions on this node changed. Nothing was rolled back. Check the two versions and try again.",
   "admin.updates.updatesText.disabled": "Update rollback was switched off on this node. Nothing was changed.",
   "admin.updates.updatesText.conflict": "An update or a rollback of this node is not finished. Nothing was changed.",
-  "admin.updates.updatesText.failed": "The rollback did not start."
+  "admin.updates.updatesText.failed": "The rollback did not start.",
+  "admin.shell.en.serverRequests": "Live requests",
+  "admin.shell.en.serverRequestCounts": "{active} active, {waiting} waiting",
+  "admin.shell.en.serverRequestCountsOnly": "This node reports counts only, not one row per request.",
+  "admin.shell.en.serverNoRequests": "No requests right now.",
+  "admin.shell.en.serverRequestsMore": "Only the first {shown} requests are shown.",
+  "admin.shell.en.serverRequestRow": "{id}: read {done} of {total} ({share}), cached {cached}, generated {generated}",
+  "admin.shell.en.serverRequestWaited": "waited {seconds} s",
+  "admin.shell.en.serverRequestReasons.queue": "in the queue",
+  "admin.shell.en.serverRequestReasons.memory": "waiting for memory",
+  "admin.shell.en.serverRequestReasons.session": "waiting for a session",
+  "admin.shell.en.serverRequestReasons.other": "waiting"
 }
