@@ -643,6 +643,9 @@ def test_the_patches_stay_small():
     # Tracker #1371: 0066 gives the terminal app the key that skips an advisor's wait (two hooks
     # into ragon-rs/src/advise.rs). Its allowance is its own size.
     assert sizes.pop("0066-advisor-skip-key.patch") <= 1_218
+    # Tracker #2009: 0065 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
+    # ignored settings. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0065-ragon-home-settings.patch") <= 360
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
