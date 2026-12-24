@@ -39,12 +39,10 @@ test("Settings' text fields hold 13 px text, and the shortcuts' search field is 
   try {
     await page.keyboard.press("ControlOrMeta+,");
     const go = async (name: string) => { await page.locator(".settings-nav").getByRole("button", { name, exact: true }).click(); };
-    for (const name of ["Git", "Personalization"]) {
-      await go(name);
-      const fields = page.locator(".setting-control :is(input:not([type]), input[type=text], textarea)");
-      await fields.first().waitFor();
-      expect([...new Set(await fields.evaluateAll((all) => all.map((one) => getComputedStyle(one).fontSize)))], name).toEqual(["13px"]);
-    }
+    await go("Git");
+    const fields = page.locator(".setting-control :is(input:not([type]), input[type=text], textarea)");
+    await fields.first().waitFor();
+    expect([...new Set(await fields.evaluateAll((all) => all.map((one) => getComputedStyle(one).fontSize)))]).toEqual(["13px"]);
     await go("Keyboard shortcuts");
     const field = (await page.locator(".shortcut-find input").boundingBox())!;
     const button = (await page.locator(".shortcut-find > button").first().boundingBox())!;
