@@ -146,7 +146,8 @@ pub trait Host {
     /// leaves it there, and without a record it does nothing.
     fn prepare_rescue(&mut self, layout: &Layout) -> Result<()>;
     /// Make every service start through its guarded entry, enable the boot job and give the containers
-    /// in scope the restart policy `no`; or, with `on` false, put back what was there. Repeatable.
+    /// in scope the restart policy `no`; or, with `on` false, put back what was there, but for the
+    /// containers. Repeatable.
     fn guard_starts(&mut self, on: bool) -> Result<()>;
     /// Whatever the firewall says about a program of the generation `from`, or at an old path, it says about
     /// the same program of the new generation `to` as well (§7). Asked before anything stops. Repeatable.
@@ -156,6 +157,11 @@ pub trait Host {
     /// The generations `gone` are removed next, so the firewall forgets them. A rule that is nobody's copy
     /// goes to the generation `to`, or to the old path. Repeatable.
     fn close_firewall(&mut self, _gone: &[PathBuf], _to: Option<&Path>) -> Result<()> {
+        Ok(())
+    }
+    /// The undo has removed the record, so what is made from now on is as it was before the set-up. Give
+    /// the containers back. If this is cut off, their service does it.
+    fn left(&mut self) -> Result<()> {
         Ok(())
     }
     /// Close the old paths of `layout` to every writer, administrators included, or open them again.
