@@ -6,7 +6,8 @@ stand-ins: the pair holds the rest of its answer until the window has shown the 
 `ragon advise "<question>"` of the same product writes into a pipe that has no room for a while, for
 good, or any more: each word arrives once, or the command reports the failure (tracker #1810). What
 fits is written, and the command ends with 0, although nobody has read it (tracker #1829). After a
-skip no text is started; the one that the system already had may still appear (tracker #1859).
+skip no text is started; the one that the system already had may still appear (tracker #1859), and
+the command still ends with 1 and the reason, also when that was its last text (tracker #1900).
 
 Run with `RAGON_BIN` naming a built `ragon`; `RAGON_RELEASE_GATE=1` turns a missing binary into a
 failure.
@@ -23,6 +24,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -75,6 +77,7 @@ class Pair(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         """The probe before a question."""
+        self.server.probed = time.monotonic()  # type: ignore[attr-defined]
         self._reply({"data": [{"id": "fixture", "state": "ready"}]})
 
     def _words(self, text: str) -> None:
@@ -314,6 +317,13 @@ class ByHand:
         self.pair.release.set()  # type: ignore[attr-defined]
         assert self.pair.sent.wait(WAIT_S)  # type: ignore[attr-defined]
 
+    def fill_before_the_line_end(self) -> None:
+        """Leaves no room in the pipe when every word is shown, then lets the pair end its answer."""
+        self.pair.release.set()  # type: ignore[attr-defined]
+        assert self.take(12) == b"first second"
+        assert os.write(self.write, b"X" * self.size) == self.size
+        self.pair.finish.set()  # type: ignore[attr-defined]
+
     def end(self) -> tuple[int, str]:
         """The exit status and what the command said about it."""
         said = self.process.communicate(timeout=WAIT_S)[1].decode()
@@ -517,3 +527,71 @@ def test_a_full_terminal_that_is_closed_is_reported(base: Path, waits: bool) -> 
         asked.read = None
         code, said = asked.end()
         assert (code, said) == (1, "ragon advise: no advice: Broken pipe (os error 32)\n")
+
+
+SKIPPED = (1, "ragon advise: no advice: skipped by the user\n")
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["nonblocking", "blocking"])
+@pytest.mark.parametrize("stream", [True, False], ids=["line-end", "whole"])
+def test_a_skip_during_the_last_write_counts_although_the_terminal_empties_at_once(
+    base: Path, stream: bool, waits: bool
+) -> None:
+    held = 0 if stream else 4096
+    with ByHand(base, " second", waits, 60_000, stream, held) as asked:
+        if stream:
+            asked.fill_before_the_line_end()
+        assert asked.pair.sent.wait(WAIT_S)  # type: ignore[attr-defined]
+        time.sleep(0.2)
+        assert asked.process.poll() is None
+        asked.skip.write_text("")
+        assert asked.take(asked.size) == b"X" * asked.size
+        assert asked.end() == SKIPPED
+        # The write that the system already had, whole or cut off.
+        assert (b"\n" if stream else b"Next step: first second\n").startswith(asked.rest())
+
+
+@pytest.mark.parametrize("stream", [True, False], ids=["line-end", "whole"])
+def test_a_last_write_that_ends_after_the_time_limit_is_reported(base: Path, stream: bool) -> None:
+    # The terminal empties 2 ms after the limit, before the command's next look at the clock, which
+    # comes every 25 ms. When that look is due is not known here, so several commands are tried.
+    limit = 2.0
+
+    def ended(attempt: int) -> tuple[int, str]:
+        folder = base / str(attempt)
+        folder.mkdir()
+        held = 0 if stream else 4096
+        with ByHand(folder, " second", True, int(limit * 1000), stream, held) as asked:
+            if stream:
+                asked.fill_before_the_line_end()
+            assert asked.pair.sent.wait(WAIT_S)  # type: ignore[attr-defined]
+            # The command's clock started before its first question to the pair.
+            over = asked.pair.probed + limit + 0.002  # type: ignore[attr-defined]
+            time.sleep(max(0, over - time.monotonic()))
+            assert asked.take(asked.size) == b"X" * asked.size
+            return asked.end()
+
+    reason = "ragon advise: no advice: the terminal did not take the text in time\n"
+    with ThreadPoolExecutor(6) as pool:
+        assert list(pool.map(ended, range(6))) == [(1, reason)] * 6
+
+
+@pytest.mark.parametrize("over", ["skip", "limit"])
+@pytest.mark.parametrize("stream", [True, False], ids=["line-end", "whole"])
+def test_an_answer_written_before_the_skip_or_the_time_limit_counts(
+    base: Path, stream: bool, over: str
+) -> None:
+    held = 0 if stream else 4096
+    wait_ms = 60_000 if over == "skip" else 3_000
+    with ByHand(base, " second", True, wait_ms, stream, held) as asked:
+        if stream:
+            asked.fill_before_the_line_end()
+        assert asked.pair.sent.wait(WAIT_S)  # type: ignore[attr-defined]
+        time.sleep(0.2)
+        assert asked.process.poll() is None
+        assert asked.take(asked.size) == b"X" * asked.size
+        end = b"\n" if stream else b"Next step: first second\n"
+        assert asked.take(len(end)) == end
+        assert asked.end() == (0, "")
+        asked.skip.write_text("")
+        assert asked.rest() == b""
