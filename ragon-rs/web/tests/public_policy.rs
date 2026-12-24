@@ -955,7 +955,8 @@ impl ragon_web_server::public::TurnSlots for FreeTurns {
     fn askable(&self) -> Vec<ragon_web_server::public::Place> {
         Vec::new()
     }
-    fn found(&self, _: u64, _: &str) -> bool {
+    fn idle(&self, _: &ragon_web_server::public::Place) {}
+    fn found(&self, _: &ragon_web_server::public::Place, _: &str) -> bool {
         false
     }
 }

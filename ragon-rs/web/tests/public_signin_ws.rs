@@ -115,7 +115,18 @@ struct Env {
     port: u16,
     received: tokio::sync::mpsc::UnboundedReceiver<Value>,
     running: Running,
+    gates: Arc<Gates>,
     next: AtomicU64,
+}
+
+/// Where the stand-in app-server waits, so that a test decides what comes first.
+struct Gates {
+    /// It tells what runs in `review-of-hang-pair` once two connections have asked.
+    pair: tokio::sync::Barrier,
+    /// It takes a turn of `slow` up once this is opened.
+    turn: tokio::sync::Semaphore,
+    /// What it saw in `slow` it tells once this is opened.
+    look: tokio::sync::Semaphore,
 }
 
 /// What the stand-in app-server works on, by thread.
@@ -155,9 +166,15 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
     let (frames, received) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let running: Running = Arc::default();
     let turns = running.clone();
+    let gates = Arc::new(Gates {
+        pair: tokio::sync::Barrier::new(2),
+        turn: tokio::sync::Semaphore::new(0),
+        look: tokio::sync::Semaphore::new(0),
+    });
+    let held = gates.clone();
     tokio::spawn(async move {
         while let Ok(stream) = listener.accept().await {
-            let (frames, turns) = (frames.clone(), turns.clone());
+            let (frames, turns, held) = (frames.clone(), turns.clone(), held.clone());
             tokio::spawn(async move {
                 let (mut to_tab, mut from_tab) = tokio_tungstenite::accept_async(stream).await.unwrap().split();
                 while let Some(Ok(Message::Text(text))) = from_tab.next().await {
@@ -191,6 +208,10 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
                         let _ = frames.send(frame);
                         return;
                     }
+                    if thread == "slow" && frame["method"] == "turn/start" {
+                        let _ = held.turn.acquire().await.unwrap();
+                    }
+                    let looked_at = (frame["method"] == "thread/read").then(|| thread.clone());
                     let replies = match frame["method"].as_str() {
                         Some("initialize") => vec![json!({ "id": frame["id"], "result": {} })],
                         Some("thread/loaded/list") => {
@@ -260,6 +281,12 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
                         _ => Vec::new(),
                     };
                     let _ = frames.send(frame);
+                    if looked_at.as_deref() == Some("review-of-hang-pair") && replies[0].get("result").is_some() {
+                        held.pair.wait().await;
+                    }
+                    if looked_at.as_deref() == Some("slow") {
+                        let _ = held.look.acquire().await.unwrap();
+                    }
                     for reply in replies {
                         let _ = to_tab.send(Message::Text(reply.to_string().into())).await;
                     }
@@ -287,7 +314,7 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
     let port = tcp.local_addr().unwrap().port();
     let served = app.clone();
     tokio::spawn(async move { axum::serve(tcp, served.into_make_service_with_connect_info::<SocketAddr>()).await });
-    Env { codex_home: dir.0.join("home"), _dir: dir, svc, primary, clock, app, port, received, running, next: AtomicU64::new(0) }
+    Env { codex_home: dir.0.join("home"), _dir: dir, svc, primary, clock, app, port, received, running, gates, next: AtomicU64::new(0) }
 }
 
 impl Env {
@@ -359,6 +386,19 @@ impl Tab {
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
                 Some(Ok(_)) => {}
+            }
+        }
+    }
+
+    /// Reads on until the page is told of `method` in `thread`.
+    async fn hears(&mut self, method: &str, thread: &str) {
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(4), self.socket.next()).await.expect("told within 4 s");
+            let Some(Ok(Message::Text(text))) = frame else { panic!("the socket stays open: {frame:?}") };
+            let value: Value = serde_json::from_str(text.as_str()).unwrap();
+            let told = &value["event"]["payload"];
+            if told["method"] == method && told["params"]["threadId"] == thread {
+                return;
             }
         }
     }
@@ -871,4 +911,117 @@ async fn a_turn_that_runs_on_after_its_connection_was_lost_stays_counted() {
     refused(&mut tab, "b", "the turn of the lost connection runs").await;
     env.running.lock().unwrap().remove("hang-1");
     assert_eq!(turn(&mut tab, "b").await, None);
+}
+
+// ---- a place that another tab settles while the app-server is asked about it ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_sessions_that_find_the_same_lost_review_at_once_leave_it_its_place() {
+    let env = env("pair", public_session::Config::default(), 60_000).await;
+    let mut first = working_tab(&env, "ann").await;
+    assert_eq!(detached_review(&mut first, "hang-pair").await, None);
+    reconnect(&mut first).await;
+    assert_eq!(turn(&mut first, "a").await, None);
+    let mut second = working_tab(&env, "ann").await;
+    env.advance(10);
+    // Both have read the place as unsettled before either is told that the review runs.
+    let answers = tokio::join!(turn(&mut first, "b"), turn(&mut second, "c"));
+    for (answer, thread) in [(answers.0, "b"), (answers.1, "c")] {
+        assert!(answer.unwrap_or_else(|| panic!("{thread} is a third turn")).contains("Too many turns"), "{thread}");
+    }
+    env.running.lock().unwrap().remove("review-of-hang-pair");
+    assert_eq!(turn(&mut second, "c").await, None, "the review ended");
+    refused(&mut first, "b", "a and c run").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_starts_while_another_session_looks_keeps_its_place() {
+    let mut env = env("slow", public_session::Config::default(), 60_000).await;
+    let mut first = working_tab(&env, "ann").await;
+    assert_eq!(turn(&mut first, "a").await, None);
+    assert_eq!(turn(&mut first, "slow").await, None);
+    let mut second = working_tab(&env, "ann").await;
+    env.advance(10);
+    let (answer, ()) = tokio::join!(turn(&mut second, "b"), async {
+        // The look saw nothing run; its answer comes after the turn's start.
+        while env.received.recv().await.unwrap() != json!({
+            "id": "ragon-web-turns-3", "method": "thread/read", "params": { "threadId": "slow" },
+        }) {}
+        env.gates.turn.add_permits(1);
+        first.hears("turn/started", "slow").await;
+        env.gates.look.add_permits(1);
+    });
+    assert!(answer.expect("a and slow run").contains("Too many turns"));
+    refused(&mut second, "b", "a and slow run").await;
+    stop(&mut first, &env, "slow").await;
+    assert_eq!(turn(&mut second, "b").await, None);
+}
+
+/// The places of `ann` as one of the account's sockets has them.
+fn places(env: &Env) -> Arc<dyn public::TurnSlots> {
+    let (id, _, _) = env.session("ann");
+    let view = env.svc.sessions().live(&public_session::key_of(&id), env.clock.load(Ordering::SeqCst)).unwrap();
+    env.svc.open_socket(&view).unwrap().turns
+}
+
+fn look(places: &dyn public::TurnSlots, id: u64) -> public::Place {
+    places.askable().into_iter().find(|place| place.id == id).expect("it can be asked about")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_taken_for_another_thread_moves_to_its_own_when_its_answer_comes() {
+    let env = env("move", public_session::Config::default(), 60_000).await;
+    let places = places(&env);
+    let review = places.take("s", true).unwrap();
+    env.advance(10);
+    assert!(places.found(&look(&*places, review), "other"));
+    places.named(review, "r", "t-1");
+    places.ended("r", "t-1");
+    // Its end gave the one place back. The same with a turn of the account's own in the other thread.
+    let review = places.take("s", true).unwrap();
+    env.advance(10);
+    assert!(places.found(&look(&*places, review), "other"));
+    assert!(places.take("other", false).is_some());
+    places.named(review, "r", "t-2");
+    assert!(places.take("z", false).is_none(), "the review and the turn in the other thread run");
+    places.ended("r", "t-2");
+    assert!(places.take("z", false).is_some());
+    assert!(places.take("y", false).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_from_before_another_reviews_end_settles_nothing() {
+    let env = env("stale", public_session::Config::default(), 60_000).await;
+    let places = places(&env);
+    let lost = places.take("s", true).unwrap();
+    let other = places.take("s", true).unwrap();
+    env.advance(10);
+    let before = look(&*places, lost);
+    places.named(other, "r", "t-1");
+    places.ended("r", "t-1");
+    // What it saw run in `r` was the other review.
+    assert!(places.found(&before, "r"));
+    assert!(look(&*places, lost).detached, "the lost review is still looked for");
+    places.idle(&before);
+    assert!(places.take("a", false).is_some());
+    assert!(places.take("b", false).is_none(), "the lost review may run");
+    places.idle(&look(&*places, lost));
+    assert!(places.take("b", false).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_from_between_two_queued_turns_gives_nothing_back() {
+    let env = env("between", public_session::Config::default(), 60_000).await;
+    let places = places(&env);
+    let queued = places.take("a", false).unwrap();
+    places.queued(queued);
+    places.started("a", "t-1");
+    let before = look(&*places, queued);
+    places.ended("a", "t-1");
+    places.idle(&before);
+    assert!(places.take("b", false).is_some());
+    assert!(places.take("c", false).is_none(), "the next queued turn is about to start");
+    env.advance(1);
+    places.idle(&look(&*places, queued));
+    assert!(places.take("c", false).is_some());
 }
