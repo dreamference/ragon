@@ -1,0 +1,18 @@
+{
+  "companies.title": "Ragon für Unternehmen",
+  "companies.lead": "Ragon bleibt kostenlos und Open Source. Unternehmen, die jemanden wollen, der antwortet, können Support kaufen.",
+  "companies.community": "Community",
+  "companies.community_price": "Kostenlos",
+  "companies.community_text": "Fragen und Fehlermeldungen gehen in die öffentliche Fehlerverfolgung. Eine Antwortzeit wird nicht versprochen.",
+  "companies.community_link": "Fehlerverfolgung öffnen",
+  "companies.business": "Business",
+  "companies.business_price": "15 USD pro Nutzer pro Monat",
+  "companies.business_terms": "Einstiegspreis, jährlich abgerechnet. Minimum 10 000 USD im Jahr.",
+  "companies.business_text": "Support zu Geschäftszeiten, mit einer Antwort innerhalb eines Werktags. Sicherheitsmeldungen und die Langzeitunterstützungs-Version, sobald es sie gibt.",
+  "companies.enterprise": "Enterprise",
+  "companies.enterprise_price": "Kontaktieren Sie uns",
+  "companies.enterprise_text": "Schnellere Antwort, ein benannter Ingenieur und Hilfe bei Rollout und Unternehmensanmeldung.",
+  "companies.available": "Verfügbar ab der Version 0.9.13",
+  "companies.email_us": "Schicken Sie uns eine E-Mail",
+  "companies.footer": "Ragon für Unternehmen"
+}

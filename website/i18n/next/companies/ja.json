@@ -1,0 +1,18 @@
+{
+  "companies.title": "企業のための Ragon",
+  "companies.lead": "Ragon は無料でオープンソースのままです。誰かに答えてもらいたい企業は、サポートを購入できます。",
+  "companies.community": "Community",
+  "companies.community_price": "無料",
+  "companies.community_text": "質問やバグレポートは公開の課題トラッカーへ届きます。返信時間は約束されていません。",
+  "companies.community_link": "課題トラッカーを開く",
+  "companies.business": "Business",
+  "companies.business_price": "1人あたり月額 15 USD",
+  "companies.business_terms": "導入価格で、年払い。最低 10 000 USD / 年。",
+  "companies.business_text": "ビジネスアワーでのサポート。1営業日以内の返信。セキュリティ通知と、あれば長期サポートのリリース。",
+  "companies.enterprise": "Enterprise",
+  "companies.enterprise_price": "お問い合わせ",
+  "companies.enterprise_text": "より早い対応、担当エンジニア、そして導入や企業ログインの支援。",
+  "companies.available": "0.9.13 リリースから利用可能",
+  "companies.email_us": "メールをお送りください",
+  "companies.footer": "企業のための Ragon"
+}
