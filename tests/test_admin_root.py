@@ -779,5 +779,5 @@ def test_the_rollback_verb_starts_the_named_version_in_a_unit_of_its_own(box):
     assert started.returncode == 0, started.stderr
     assert box.system_calls() == [
         f"systemd-run --quiet --collect --unit=ragon-update-rollback {rescue}"
-        " --rollback --yes --to=0.9.12-a"
+        " --rollback --yes --to=0.9.12-a --job=job-3"
     ]

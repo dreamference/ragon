@@ -40,9 +40,9 @@ from dreamference.admin.enterprise import AdminEnterprise
 from dreamference.admin.jobs import (
     FINAL_STATES,
     JOB_ID,
-    NO_CANCEL_ACTIONS,
     NODE_ID,
     OPEN_STATES,
+    ROLLBACK,
     STATE_CANCELLED,
     STATE_RUNNING,
     AdminJobs,
@@ -144,6 +144,7 @@ BEFORE_THE_ACTION: Final = ("busy", "busy_now", "busy_unreadable")
 WINDOWS: Final[str] = "win32"
 NO_ROOT: Final[str] = "none"
 READ_RISK: Final[str] = "read"
+DANGER_RISK: Final[str] = "danger"
 OP_SHOW: Final[str] = "show"
 OP_AVAILABILITY: Final[str] = "availability"
 OP_CHOICES: Final[str] = "choices"
@@ -714,6 +715,11 @@ class AdminRunner:
         """The initiating admin (`id`, `username`) bound to the active runner request, if any."""
         current = cls._admin.get()
         return dict(current) if current is not None else None
+
+    @classmethod
+    def current_job(cls) -> str | None:
+        """The id of the Admin job that runs in this process, if any."""
+        return cls._job_id.get()
 
     @classmethod
     def current_step_up(cls) -> bool:
@@ -1562,7 +1568,7 @@ class AdminRunner:
         finally:
             cls._admin.reset(admin_token)
         # Asked here too, so that the request itself is refused and no job starts.
-        refusal = refusal or cls._rollback_refusal(action, inputs)
+        refusal = refusal or cls._rollback_refusal(action, inputs, request.get("stepUp"))
         if refusal is not None:
             return refusal
         changing = catalogue.effective(action, inputs, section)["risk"] != READ_RISK
@@ -1574,7 +1580,7 @@ class AdminRunner:
             "secret_fields": [
                 name for name, kind in entry["inputs"].items() if str(kind).startswith("secret")
             ],
-            "cancellable": action not in NO_CANCEL_ACTIONS,
+            "cancellable": AdminJobs.may_cancel(action, inputs),
         }
         try:
             return cls._start_bound(job_request, request.get("requestKey"), changing)
@@ -1582,15 +1588,19 @@ class AdminRunner:
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
 
     @classmethod
-    def _rollback_refusal(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any] | None:
-        from dreamference.admin.update_power_actions import (
-            UPDATE_ROLLBACK,
-            AdminUpdatePowerActions,
-        )
+    def _rollback_refusal(
+        cls, action: str, inputs: Mapping[str, Any], raw_step: object
+    ) -> dict[str, Any] | None:
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 
-        return (
-            AdminUpdatePowerActions.rollback_refusal(inputs) if action == UPDATE_ROLLBACK else None
-        )
+        if action != ROLLBACK:
+            return None
+        # A named version is changed as root: only after an administrator confirmed it with the password.
+        if catalogue.effective(action, inputs)["risk"] == DANGER_RISK and raw_step is not True:
+            return cls._refused(
+                "This action needs the admin's password (step-up).", refused="step_up"
+            )
+        return AdminUpdatePowerActions.rollback_refusal(inputs)
 
     @classmethod
     def _accounts_job_gate(

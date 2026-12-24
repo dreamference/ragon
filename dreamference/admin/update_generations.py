@@ -1,8 +1,9 @@
 """What `update.rollback` does on a machine that keeps whole versions (spec UPDATE_ROLLBACK §5, "Admin").
 
 `ragon-rescue` owns the record and does the rollback. This module only asks it what it offers, checks
-the confirmation of an administrator against that, and starts it through the root helper. Without a
-record the machine never set the feature up, and the older restore of `AdminUpdatePowerActions` stays.
+the confirmation of an administrator against that, starts it through the root helper and reads how it
+ended. Without a record the machine never set the feature up, and the older restore of
+`AdminUpdatePowerActions` stays.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -28,6 +30,10 @@ CHECK_TIMEOUT_S: Final[int] = 10 * 60
 CONFIRMATION_REQUIRED: Final[str] = "confirmation_required"
 STALE_CONFIRMATION: Final[str] = "stale_confirmation"
 ROLLBACK_DISABLED: Final[str] = "rollback_disabled"
+NO_ANSWER: Final[str] = "no_answer"
+# Longer than the stops, the health checks and one way back together: each may take ten minutes.
+ANSWER_LIMIT_S: Final[int] = 3600
+ANSWER_EVERY_S: Final[float] = 2.0
 CONFLICT: Final[str] = "conflict"
 UNAVAILABLE: Final[str] = "unavailable"
 MANUAL: Final[str] = "manual"
@@ -210,6 +216,59 @@ class UpdateGenerations:
         if offer is None:
             return None
         return {**offer, "button": cls.helper_can(root_helper), "command": cls.command()}
+
+    @classmethod
+    def answer(cls, job: str) -> dict[str, Any] | None:
+        """How the rollback that this Admin job asked for ended; None as long as nothing says so."""
+        found = cls._ask([f"--answer={job}"], OFFER_TIMEOUT_S)
+        if found.get("ended") is not True:
+            return None
+        done = found.get("done") is True
+        return cls._result(done, str(found.get("line") or TEXT[UNAVAILABLE]), changed=done)
+
+    @classmethod
+    def no_answer(cls) -> dict[str, Any]:
+        """The end of a job that waited in vain: nobody knows which version runs, so it is no success."""
+        status = cls.command().replace("--rollback", "--status")
+        line = (
+            f"There was no answer about this rollback within {ANSWER_LIMIT_S // 60} minutes, so it is not"
+            f" known which version is installed. Look on the node: {status}"
+        )
+        return {**cls._result(False, line), "refused": NO_ANSWER}
+
+    @staticmethod
+    def _result(ok: bool, line: str, **fields: bool) -> dict[str, Any]:
+        return {"ok": ok, "summary": line, "fields": fields}
+
+    @classmethod
+    def wait(cls, job: str) -> dict[str, Any]:
+        """Waits in the job itself.
+
+        The rollback deletes the version that this process runs from, so nothing here may import a
+        module for the first time.
+        """
+        until = time.monotonic() + ANSWER_LIMIT_S
+        while (answer := cls.answer(job)) is None:
+            if time.monotonic() >= until:
+                return cls.no_answer()
+            time.sleep(ANSWER_EVERY_S)
+        return answer
+
+    @classmethod
+    def late_end(cls, record: Mapping[str, Any], age_s: float) -> dict[str, Any] | None:
+        """For a job whose process is gone, because this node restarted during the rollback.
+
+        Args:
+            record: The open record of a job that asked for a kept version.
+            age_s: The seconds since the job started.
+
+        Returns:
+            Optional[dict[str, Any]]: The job's result; None while an answer may still come.
+        """
+        answer = cls.answer(str(record["id"]))
+        if answer is None and age_s >= ANSWER_LIMIT_S:
+            return cls.no_answer()
+        return answer
 
     @classmethod
     def why_not(cls) -> str | None:
