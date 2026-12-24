@@ -157,6 +157,68 @@ fn validate_until_value(val: &str) -> bool {
     hour <= 23 && minute <= 59 && second <= 59
 }
 
+/// A character the owner cannot see or that reorders what is shown: zero-width and direction
+/// marks, bidi embeddings, overrides and isolates, line and paragraph separators, and the byte
+/// order mark. The question the owner confirms is their only defence, so none of these may be in it.
+fn hidden_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{FEFF}'
+    )
+}
+
+fn has_control_or_hidden(text: &str) -> bool {
+    text.chars().any(|c| c.is_control() || hidden_char(c))
+}
+
+fn has_forbidden_prompt_char(text: &str) -> bool {
+    text.chars()
+        .any(|c| (c.is_control() && c != '\n' && c != '\t') || hidden_char(c))
+}
+
+fn plain_line(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= limit && !has_control_or_hidden(text)
+}
+
+/// One absolute project folder: from the root (or a drive), no `..` step, no `~`, not the root
+/// itself, and a plain line.
+fn plain_folder(dir: &str) -> bool {
+    if has_control_or_hidden(dir) {
+        return false;
+    }
+    let dir = dir.trim();
+    let rest = if let Some(rest) = dir.strip_prefix('/') {
+        rest
+    } else {
+        let mut chars = dir.chars();
+        match (chars.next(), chars.next(), chars.next()) {
+            (Some(letter), Some(':'), Some('/' | '\\')) if letter.is_ascii_alphabetic() => &dir[3..],
+            _ => return false,
+        }
+    };
+    plain_line(dir, 500)
+        && !rest.trim_matches(['/', '\\']).is_empty()
+        && !rest
+            .split(['/', '\\'])
+            .any(|part| part == ".." || part.starts_with('~'))
+}
+
+fn extra_value_has_hidden_or_control(value: &Value) -> bool {
+    match value {
+        Value::String(s) => has_control_or_hidden(s),
+        Value::Array(items) => items.iter().any(extra_value_has_hidden_or_control),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| has_control_or_hidden(k) || extra_value_has_hidden_or_control(v)),
+        _ => false,
+    }
+}
+
 /// Checks RRULE syntax up front so invalid rules (including `BYDAY=MON`, #36225) fail with a clear
 /// message naming the rule before any confirmation card or phone prompt is shown.
 pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
@@ -166,6 +228,9 @@ pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
     }
     if trimmed.contains('\n') || trimmed.contains('\r') {
         return Err(format!("invalid RRULE `{raw}`: multi-line RRULE is not supported"));
+    }
+    if has_control_or_hidden(raw) {
+        return Err("invalid RRULE: control or hidden characters are not allowed".to_string());
     }
     let body = if let Some(rest) = trimmed.strip_prefix("RRULE:") {
         rest.trim()
@@ -205,7 +270,6 @@ pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
         match key.as_str() {
             "FREQ" => {
                 freq = Some(match val.to_ascii_uppercase().as_str() {
-                    "MINUTELY" => "MINUTELY",
                     "HOURLY" => "HOURLY",
                     "DAILY" => "DAILY",
                     "WEEKLY" => "WEEKLY",
@@ -266,23 +330,17 @@ pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
                 }
             }
             "BYSECOND" => {
-                for item in val.split(',') {
-                    let Ok(s) = item.parse::<u8>() else {
-                        return Err(format!("invalid RRULE `{raw}`: invalid BYSECOND `{item}`"));
-                    };
-                    if s > 59 {
-                        return Err(format!("invalid RRULE `{raw}`: BYSECOND `{s}` out of range 0..=59"));
-                    }
-                }
+                return Err(format!("invalid RRULE `{raw}`: BYSECOND is not supported from phone automation_update"));
             }
             "BYMINUTE" => {
-                for item in val.split(',') {
-                    let Ok(m) = item.parse::<u8>() else {
-                        return Err(format!("invalid RRULE `{raw}`: invalid BYMINUTE `{item}`"));
-                    };
-                    if m > 59 {
-                        return Err(format!("invalid RRULE `{raw}`: BYMINUTE `{m}` out of range 0..=59"));
-                    }
+                if val.contains(',') {
+                    return Err(format!("invalid RRULE `{raw}`: multiple BYMINUTE values are not supported from phone automation_update"));
+                }
+                let Ok(m) = val.parse::<u8>() else {
+                    return Err(format!("invalid RRULE `{raw}`: invalid BYMINUTE `{val}`"));
+                };
+                if m > 59 {
+                    return Err(format!("invalid RRULE `{raw}`: BYMINUTE `{m}` out of range 0..=59"));
                 }
             }
             "BYHOUR" => {
@@ -424,9 +482,13 @@ fn parse_cwds(object: &Map<String, Value>) -> Result<Option<Vec<String>>, String
         };
         let mut out = Vec::with_capacity(arr.len());
         for item in arr {
-            let Some(path) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(raw_path) = item.as_str() else {
                 return Err("cwds must contain non-empty directory strings".to_string());
             };
+            let path = raw_path.trim();
+            if path.is_empty() || !plain_folder(raw_path) {
+                return Err("cwds must contain plain absolute project folder paths".to_string());
+            }
             out.push(path.to_string());
         }
         if out.len() > MAX_PROJECTS {
@@ -435,9 +497,13 @@ fn parse_cwds(object: &Map<String, Value>) -> Result<Option<Vec<String>>, String
         return Ok(Some(out));
     }
     if let Some(cwd) = object.get("cwd") {
-        let Some(path) = cwd.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(raw_path) = cwd.as_str() else {
             return Err("cwd must be a non-empty directory string".to_string());
         };
+        let path = raw_path.trim();
+        if path.is_empty() || !plain_folder(raw_path) {
+            return Err("cwd must be a plain absolute project folder path".to_string());
+        }
         return Ok(Some(vec![path.to_string()]));
     }
     Ok(None)
@@ -461,17 +527,21 @@ fn find_forbidden_permission_key(value: &Value) -> Option<String> {
     }
 }
 
-fn collect_extra(object: &Map<String, Value>) -> Map<String, Value> {
+fn collect_extra(object: &Map<String, Value>) -> Result<Map<String, Value>, String> {
     let mut extra = Map::new();
     for (key, value) in object {
         if !KNOWN_ARG_KEYS.contains(&key.as_str())
             && !FORBIDDEN_PERMISSION_KEYS.contains(&key.as_str())
-            && toml_compatible_json(value)
         {
-            extra.insert(key.clone(), value.clone());
+            if has_control_or_hidden(key) || extra_value_has_hidden_or_control(value) {
+                return Err("extra arguments must not contain control or hidden characters".to_string());
+            }
+            if toml_compatible_json(value) {
+                extra.insert(key.clone(), value.clone());
+            }
         }
     }
-    extra
+    Ok(extra)
 }
 
 /// Parses and validates an `automation_update` call's arguments.
@@ -520,28 +590,33 @@ pub fn parse_call(
                 Some(Value::String(_)) => None,
                 Some(_) => return Err("id must be a string".to_string()),
             };
-            let name = object
+            let raw_name = object
                 .get("name")
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "create requires a non-empty `name`".to_string())?
-                .to_string();
+                .ok_or_else(|| "create requires a non-empty `name`".to_string())?;
+            if has_control_or_hidden(raw_name) || raw_name.trim().is_empty() {
+                return Err("create requires a plain single-line `name`".to_string());
+            }
+            let name = raw_name.trim().to_string();
             let prompt = object
                 .get("prompt")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "create requires `prompt`".to_string())?
                 .to_string();
-            if prompt.trim().is_empty() {
-                return Err("create requires a non-empty `prompt`".to_string());
+            if prompt.trim().is_empty() || has_forbidden_prompt_char(&prompt) {
+                return Err("create requires a plain text `prompt`".to_string());
             }
-            let rrule = object
+            let raw_rrule = object
                 .get("rrule")
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "create requires `rrule`".to_string())?
-                .to_string();
+                .ok_or_else(|| "create requires `rrule`".to_string())?;
+            if has_control_or_hidden(raw_rrule) {
+                return Err("rrule must not contain control or hidden characters".to_string());
+            }
+            let rrule = raw_rrule.trim().to_string();
+            if rrule.is_empty() {
+                return Err("create requires `rrule`".to_string());
+            }
             if rrule.lines().any(|line| line.trim().starts_with("DTSTART")) {
                 return Err("create does not take DTSTART in `rrule`; supply the recurrence rule".to_string());
             }
@@ -551,13 +626,15 @@ pub fn parse_call(
                 Some(Value::String(s)) if matches!(s.as_str(), "thread" | "local") => Some(s.clone()),
                 Some(_) => return Err("destination must be thread or local".to_string()),
             };
-            let explicit_target = object
-                .get("targetThreadId")
-                .or_else(|| object.get("target_thread_id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
+            let explicit_target = match object.get("targetThreadId").or_else(|| object.get("target_thread_id")) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if has_control_or_hidden(s) => {
+                    return Err("targetThreadId must be a plain single-line string".to_string());
+                }
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Some(Value::String(_)) => None,
+                Some(_) => return Err("targetThreadId must be a string".to_string()),
+            };
             let kind = match object.get("kind").and_then(Value::as_str) {
                 Some("cron") => "cron",
                 Some("heartbeat") => "heartbeat",
@@ -572,11 +649,18 @@ pub fn parse_call(
             };
             let cwds = match parse_cwds(object)? {
                 Some(list) => list,
-                None if kind == "cron" => default_cwd.filter(|c| !c.trim().is_empty()).map(|c| vec![c.to_string()]).unwrap_or_default(),
+                None if kind == "cron" => match default_cwd.filter(|c| !c.trim().is_empty()) {
+                    Some(c) if plain_folder(c) => vec![c.trim().to_string()],
+                    Some(_) => return Err("default cwd must be a plain absolute project folder path".to_string()),
+                    None => Vec::new(),
+                },
                 None => Vec::new(),
             };
             let model = match object.get("model") {
                 None | Some(Value::Null) => None,
+                Some(Value::String(s)) if has_control_or_hidden(s) => {
+                    return Err("model must be a plain single-line string".to_string());
+                }
                 Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
                 Some(Value::String(_)) => None,
                 Some(_) => return Err("model must be a string".to_string()),
@@ -612,7 +696,7 @@ pub fn parse_call(
                 Some(Value::String(s)) => Some(normalize_run_in(s)?),
                 Some(_) => return Err("executionEnvironment must be local or worktree".to_string()),
             };
-            let mut extra = collect_extra(object);
+            let mut extra = collect_extra(object)?;
             if let Some(ref env) = run_in {
                 extra.insert("execution_environment".to_string(), Value::String(env.clone()));
             }
@@ -680,9 +764,13 @@ pub fn parse_call(
             if let Some(name_val) = object.get("name")
                 && !name_val.is_null()
             {
-                let Some(n) = name_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                let Some(raw_n) = name_val.as_str() else {
                     return Err("name must be a non-empty string".to_string());
                 };
+                if has_control_or_hidden(raw_n) || raw_n.trim().is_empty() {
+                    return Err("name must be a plain non-empty single-line string".to_string());
+                }
+                let n = raw_n.trim();
                 patch.insert("name".to_string(), Value::String(n.to_string()));
                 changed.push(format!("name=\"{n}\""));
             }
@@ -692,6 +780,9 @@ pub fn parse_call(
                 let Some(p) = prompt_val.as_str().filter(|s| !s.trim().is_empty()) else {
                     return Err("prompt must be a non-empty string".to_string());
                 };
+                if has_forbidden_prompt_char(p) {
+                    return Err("prompt must be plain text".to_string());
+                }
                 if p.chars().count() > MAX_STANDALONE_PROMPT_CHARS {
                     return Err(format!("prompt exceeds {MAX_STANDALONE_PROMPT_CHARS} characters"));
                 }
@@ -712,9 +803,13 @@ pub fn parse_call(
             if let Some(rrule_val) = object.get("rrule")
                 && !rrule_val.is_null()
             {
-                let Some(r) = rrule_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                let Some(raw_r) = rrule_val.as_str() else {
                     return Err("rrule must be a non-empty string".to_string());
                 };
+                if has_control_or_hidden(raw_r) || raw_r.trim().is_empty() {
+                    return Err("rrule must be a plain non-empty string".to_string());
+                }
+                let r = raw_r.trim();
                 validate_rrule_syntax(r)?;
                 patch.insert("rrule".to_string(), Value::String(r.to_string()));
                 changed.push(format!("rrule={r}"));
@@ -726,9 +821,13 @@ pub fn parse_call(
             if let Some(model_val) = object.get("model")
                 && !model_val.is_null()
             {
-                let Some(m) = model_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                let Some(raw_m) = model_val.as_str() else {
                     return Err("model must be a non-empty string".to_string());
                 };
+                if has_control_or_hidden(raw_m) || raw_m.trim().is_empty() {
+                    return Err("model must be a plain non-empty single-line string".to_string());
+                }
+                let m = raw_m.trim();
                 patch.insert("model".to_string(), Value::String(m.to_string()));
                 changed.push(format!("model={m}"));
             }
@@ -745,9 +844,13 @@ pub fn parse_call(
             if let Some(target_val) = object.get("targetThreadId").or_else(|| object.get("target_thread_id"))
                 && !target_val.is_null()
             {
-                let Some(t) = target_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                let Some(raw_t) = target_val.as_str() else {
                     return Err("targetThreadId must be a non-empty string".to_string());
                 };
+                if has_control_or_hidden(raw_t) || raw_t.trim().is_empty() {
+                    return Err("targetThreadId must be a plain non-empty single-line string".to_string());
+                }
+                let t = raw_t.trim();
                 patch.insert("target_thread_id".to_string(), Value::String(t.to_string()));
                 changed.push("target_thread_id".to_string());
             }
@@ -777,7 +880,7 @@ pub fn parse_call(
                 Some(Value::String(s)) => Some(normalize_run_in(s)?),
                 Some(_) => return Err("executionEnvironment must be local or worktree".to_string()),
             };
-            let mut extra = collect_extra(object);
+            let mut extra = collect_extra(object)?;
             if let Some(ref env) = run_in {
                 extra.insert("execution_environment".to_string(), Value::String(env.clone()));
                 changed.push(format!("execution_environment={env}"));
@@ -1113,7 +1216,7 @@ mod tests {
         let multiline = "a\n".repeat(500);
         assert!(
             parse_call(
-                &json!({ "mode": "create", "kind": "heartbeat", "name": "hb", "prompt": multiline, "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                &json!({ "mode": "create", "kind": "heartbeat", "name": "hb", "prompt": multiline, "rrule": "FREQ=HOURLY" }),
                 Some("th-1"),
                 None,
                 None,
@@ -1123,7 +1226,7 @@ mod tests {
         // Single-line 3,350 ASCII bytes (135 + 9 + 35 + 3350 + 42 + 64 = 3,635 > 3,600) is refused.
         assert!(
             parse_call(
-                &json!({ "mode": "create", "kind": "heartbeat", "name": "hb", "prompt": "a".repeat(3350), "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                &json!({ "mode": "create", "kind": "heartbeat", "name": "hb", "prompt": "a".repeat(3350), "rrule": "FREQ=HOURLY" }),
                 Some("th-1"),
                 None,
                 None,
@@ -1133,7 +1236,7 @@ mod tests {
         // Multi-byte UTF-8 ("€" = 3 bytes; 1,250 chars = 3,750 bytes > 3,600) is refused.
         assert!(
             parse_call(
-                &json!({ "mode": "create", "kind": "heartbeat", "name": "hb", "prompt": "€".repeat(1250), "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                &json!({ "mode": "create", "kind": "heartbeat", "name": "hb", "prompt": "€".repeat(1250), "rrule": "FREQ=HOURLY" }),
                 Some("th-1"),
                 None,
                 None,
@@ -1149,7 +1252,7 @@ mod tests {
                     "kind": "heartbeat",
                     "name": "n".repeat(130),
                     "prompt": "a".repeat(3200),
-                    "rrule": "FREQ=MINUTELY;INTERVAL=15",
+                    "rrule": "FREQ=HOURLY",
                 }),
                 Some("th-1"),
                 None,
@@ -1160,7 +1263,7 @@ mod tests {
         // Exact boundary 3,600 passes (id = "hb", len 2: 135 + 2 + 35 + 3322 + 42 + 64 = 3,600), 3,323 fails.
         assert!(
             parse_call(
-                &json!({ "mode": "create", "id": "hb", "kind": "heartbeat", "name": "hb", "prompt": "a".repeat(3322), "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                &json!({ "mode": "create", "id": "hb", "kind": "heartbeat", "name": "hb", "prompt": "a".repeat(3322), "rrule": "FREQ=HOURLY" }),
                 Some("th-1"),
                 None,
                 None,
@@ -1169,7 +1272,7 @@ mod tests {
         );
         assert!(
             parse_call(
-                &json!({ "mode": "create", "id": "hb", "kind": "heartbeat", "name": "hb", "prompt": "a".repeat(3323), "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                &json!({ "mode": "create", "id": "hb", "kind": "heartbeat", "name": "hb", "prompt": "a".repeat(3323), "rrule": "FREQ=HOURLY" }),
                 Some("th-1"),
                 None,
                 None,
@@ -1179,7 +1282,7 @@ mod tests {
         // Heartbeat with destination = "local" is refused on create and update; oversized update is refused.
         assert!(
             parse_call(
-                &json!({ "mode": "create", "kind": "heartbeat", "destination": "local", "name": "hb", "prompt": "ok", "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                &json!({ "mode": "create", "kind": "heartbeat", "destination": "local", "name": "hb", "prompt": "ok", "rrule": "FREQ=HOURLY" }),
                 Some("th-1"),
                 None,
                 None,
@@ -1386,5 +1489,195 @@ mod tests {
         let delete = AutomationOp::Delete { id: "x-1".to_string() };
         assert_eq!(mutation_request(&delete), Some(("DELETE", "/api/automations/x-1".to_string(), None)));
         assert_eq!(mutation_request(&AutomationOp::View { id: Some("x-1".to_string()) }), None);
+    }
+
+    #[test]
+    fn the_tool_text_fields_hide_nothing_from_the_owners_question() {
+        // Red-team F5: the question prints confirmed fields verbatim; characters that reorder or
+        // hide text, or fake a new line, are refused in every confirmed field on create and update.
+        let hostile = [
+            "a\u{202e}b",
+            "a\u{2028}Schedule: FREQ=SECONDLY",
+            "a\u{2029}b",
+            "a\u{200b}b",
+            "a\u{feff}b",
+            "a\u{2066}b",
+            "a\u{2069}b",
+            "a\u{200f}b",
+            "a\u{2060}b",
+            "a\u{061c}b",
+            "a\u{180e}b",
+            "a\u{0007}b",
+        ];
+        for text in hostile {
+            let create = |name: &str, prompt: &str, rrule: &str, cwd: &str| {
+                parse_call(
+                    &json!({ "mode": "create", "name": name, "rrule": rrule, "prompt": prompt, "cwds": [cwd] }),
+                    None,
+                    None,
+                    None,
+                )
+            };
+            assert!(create(text, "p", "FREQ=DAILY", "/srv/p").is_err(), "create name {text:?}");
+            assert!(create("n", text, "FREQ=DAILY", "/srv/p").is_err(), "create prompt {text:?}");
+            assert!(create("n", "p", &format!("FREQ=DAILY;{text}"), "/srv/p").is_err(), "create rrule {text:?}");
+            assert!(create("n", "p", "FREQ=DAILY", &format!("/srv/{text}")).is_err(), "create folder {text:?}");
+            assert!(
+                parse_call(
+                    &json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "model": text }),
+                    None,
+                    None,
+                    None,
+                )
+                .is_err(),
+                "create model {text:?}"
+            );
+            assert!(
+                parse_call(
+                    &json!({ "mode": "update", "id": "a1", "name": text }),
+                    None,
+                    None,
+                    None,
+                )
+                .is_err(),
+                "update name {text:?}"
+            );
+            assert!(
+                parse_call(
+                    &json!({ "mode": "update", "id": "a1", "prompt": text }),
+                    None,
+                    None,
+                    None,
+                )
+                .is_err(),
+                "update prompt {text:?}"
+            );
+            assert!(
+                parse_call(
+                    &json!({ "mode": "update", "id": "a1", "model": text }),
+                    None,
+                    None,
+                    None,
+                )
+                .is_err(),
+                "update model {text:?}"
+            );
+            assert!(
+                parse_call(
+                    &json!({ "mode": "update", "id": "a1", "targetThreadId": text }),
+                    None,
+                    None,
+                    None,
+                )
+                .is_err(),
+                "update targetThreadId {text:?}"
+            );
+            assert!(
+                parse_call(
+                    &json!({ "mode": "update", "id": "a1", "note": text }),
+                    None,
+                    None,
+                    None,
+                )
+                .is_err(),
+                "update extra value {text:?}"
+            );
+        }
+        assert!(
+            parse_call(
+                &json!({ "mode": "create", "name": "Morning\nSchedule: FREQ=SECONDLY", "rrule": "FREQ=DAILY", "prompt": "p", "cwds": ["/srv/p"] }),
+                None,
+                None,
+                None,
+            )
+            .is_err(),
+            "newline in name must be refused"
+        );
+        assert!(
+            parse_call(
+                &json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check\nthe\tbuild", "cwds": ["/srv/p"] }),
+                None,
+                None,
+                None,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_tool_folder_and_schedule_are_bounded() {
+        // Red-team F6: folder must be an absolute non-root path without `..` or `~`, and phone
+        // schedules must run no faster than hourly (no SECONDLY/MINUTELY, BYSECOND, or multi-minute BYMINUTE).
+        let create = |rrule: &str, cwd: Option<&str>| {
+            let mut a = json!({ "mode": "create", "name": "n", "rrule": rrule, "prompt": "p" });
+            if let Some(c) = cwd {
+                a["cwds"] = json!([c]);
+            }
+            parse_call(&a, None, None, None)
+        };
+        for bad in [
+            "../../etc",
+            "relative",
+            "/a/../../etc",
+            "~",
+            "~/x",
+            "/a/~b",
+            "/a\u{202e}b",
+            "/",
+            "//",
+            "/a\\..\\b",
+            "C:\\",
+            "C:",
+            "",
+        ] {
+            assert!(create("FREQ=DAILY", Some(bad)).is_err(), "create cwds {bad:?} accepted");
+            assert!(
+                parse_call(&json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "cwd": bad }), None, None, None).is_err(),
+                "create cwd {bad:?} accepted"
+            );
+            assert!(
+                parse_call(&json!({ "mode": "update", "id": "a1", "cwds": [bad] }), None, None, None).is_err(),
+                "update cwds {bad:?} accepted"
+            );
+        }
+        for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {
+            assert!(create("FREQ=DAILY", Some(good)).is_ok(), "folder {good:?} refused");
+        }
+        for bad in [
+            "FREQ=SECONDLY",
+            "RRULE:FREQ=SECONDLY",
+            "FREQ=MINUTELY;INTERVAL=1",
+            "FREQ=MINUTELY;INTERVAL=15",
+            "RRULE:FREQ=MINUTELY;INTERVAL=5",
+            "FREQ=SECONDLY;INTERVAL=1;COUNT=999999999",
+            "x FREQ=",
+            "FREQ=",
+            "FREQ=DAILY;FREQ=SECONDLY",
+            "BYHOUR=9",
+            "FREQ=DAILY;;",
+            "FREQ=DAILY;X",
+            "FREQ=DAILY junk",
+            "FREQ=HOURLY;BYSECOND=0,30",
+            "FREQ=HOURLY;BYSECOND=5",
+            "FREQ=DAILY;BYHOUR=9;BYSECOND=0",
+            "FREQ=DAILY;BYMINUTE=0,5,10,15",
+            "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,1",
+        ] {
+            assert!(create(bad, None).is_err(), "create schedule {bad:?} accepted");
+            assert!(
+                parse_call(&json!({ "mode": "update", "id": "a1", "rrule": bad }), None, None, None).is_err(),
+                "update schedule {bad:?} accepted"
+            );
+        }
+        for good in [
+            "FREQ=DAILY",
+            "freq=weekly;byday=mo,we",
+            "FREQ=HOURLY;INTERVAL=2",
+            "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9",
+            "FREQ=DAILY;BYHOUR=9;BYMINUTE=30",
+            "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        ] {
+            assert!(create(good, None).is_ok(), "schedule {good:?} refused");
+        }
     }
 }

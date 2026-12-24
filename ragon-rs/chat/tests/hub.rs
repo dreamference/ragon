@@ -2826,3 +2826,127 @@ async fn node_pairing_needs_a_private_chat_an_approval_and_the_binding_it_was_sh
     assert_eq!(*decisions.lock().unwrap(), vec!["key-1".to_string()]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_tool_text_fields_hide_nothing_from_the_owners_question() {
+    // Red-team F5: the question prints name, schedule, folder and prompt verbatim; characters that
+    // reorder or hide text, or fake a new line, are refused in every field.
+    let hostile = [
+        "a\u{202e}b",
+        "a\u{2028}Schedule: FREQ=SECONDLY",
+        "a\u{2029}b",
+        "a\u{200b}b",
+        "a\u{feff}b",
+        "a\u{2066}b",
+        "a\u{2069}b",
+        "a\u{200f}b",
+        "a\u{2060}b",
+    ];
+    for text in hostile {
+        let create = |name: &str, prompt: &str, rrule: &str, cwd: &str| {
+            ragon_web_server::automation_tool::parse_call(
+                &json!({ "mode": "create", "name": name, "rrule": rrule, "prompt": prompt, "cwds": [cwd] }),
+                None,
+                None,
+                None,
+            )
+        };
+        assert!(create(text, "p", "FREQ=DAILY", "/srv/p").is_err(), "name {text:?}");
+        assert!(create("n", text, "FREQ=DAILY", "/srv/p").is_err(), "prompt {text:?}");
+        assert!(create("n", "p", &format!("FREQ=DAILY;{text}"), "/srv/p").is_err(), "rrule {text:?}");
+        assert!(create("n", "p", "FREQ=DAILY", &format!("/srv/{text}")).is_err(), "folder {text:?}");
+    }
+    assert!(
+        ragon_web_server::automation_tool::parse_call(
+            &json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check\nthe build", "cwds": ["/srv/p"] }),
+            None,
+            None,
+            None,
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_tool_folder_and_schedule_are_bounded() {
+    // Red-team F6.
+    let create = |rrule: &str, cwd: Option<&str>| {
+        let mut a = json!({ "mode": "create", "name": "n", "rrule": rrule, "prompt": "p" });
+        if let Some(c) = cwd {
+            a["cwds"] = json!([c]);
+        }
+        ragon_web_server::automation_tool::parse_call(&a, None, None, None)
+    };
+    for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
+        assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
+    }
+    for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {
+        assert!(create("FREQ=DAILY", Some(good)).is_ok(), "folder {good:?} refused");
+    }
+    for bad in [
+        "FREQ=SECONDLY",
+        "FREQ=MINUTELY;INTERVAL=1",
+        "FREQ=SECONDLY;INTERVAL=1;COUNT=999999999",
+        "x FREQ=",
+        "FREQ=",
+        "FREQ=DAILY;FREQ=SECONDLY",
+        "BYHOUR=9",
+        "FREQ=DAILY;;",
+        "FREQ=DAILY;X",
+        "FREQ=DAILY junk",
+        "FREQ=HOURLY;BYSECOND=0,30",
+        "FREQ=HOURLY;BYSECOND=5",
+        "FREQ=DAILY;BYMINUTE=0,5,10,15",
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,1",
+    ] {
+        assert!(create(bad, None).is_err(), "schedule {bad:?} accepted");
+    }
+    for good in [
+        "FREQ=DAILY",
+        "freq=weekly;byday=mo,we",
+        "FREQ=HOURLY;INTERVAL=2",
+        "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9",
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=30",
+    ] {
+        assert!(create(good, None).is_ok(), "schedule {good:?} refused");
+    }
+}
+
+#[tokio::test]
+async fn automation_update_in_hub_refuses_hostile_fields_folders_and_subhourly_schedules_without_asking() {
+    let mut rig = rig("auto-f5-f6", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "set up a daily check")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+
+    let rejected_calls = [
+        (701, json!({ "mode": "create", "name": "Safe\u{202e}ekaF", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["/srv/p"] })),
+        (702, json!({ "mode": "create", "name": "Escape", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["/srv/../../etc"] })),
+        (703, json!({ "mode": "create", "name": "Fast", "prompt": "p", "rrule": "FREQ=MINUTELY;INTERVAL=1", "cwds": ["/srv/p"] })),
+        (704, json!({ "mode": "create", "name": "MultiMin", "prompt": "p", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,1", "cwds": ["/srv/p"] })),
+    ];
+    for (idx, (req_id, arguments)) in rejected_calls.into_iter().enumerate() {
+        rig.events
+            .send(json!({
+                "id": req_id,
+                "method": "item/tool/call",
+                "params": {
+                    "threadId": "th1",
+                    "turnId": "tu1",
+                    "callId": format!("f5f6-{idx}"),
+                    "namespace": "codex_app",
+                    "tool": "automation_update",
+                    "arguments": arguments
+                }
+            }))
+            .unwrap();
+        settle().await;
+        while let Ok(out) = rig.telegram.try_recv() {
+            assert!(!matches!(out, Outbound::Approval { .. }), "hostile call {req_id} must never ask for approval: {out:?}");
+        }
+        let responses = rig.log.responses.lock().unwrap();
+        assert_eq!(responses[idx].0, json!(req_id));
+        assert_eq!(responses[idx].1["success"], false, "hostile call {req_id} must fail");
+    }
+    assert!(rig.log.params("web_request").is_empty(), "rejected calls must never touch /api/automations");
+}
