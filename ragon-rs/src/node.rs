@@ -6115,4 +6115,102 @@ mod tests {
             }
         }
     }
+
+    /// Tracker #2475: a former primary keeps the certificate that its cluster's authority gave it, with the
+    /// cluster's names. Who holds that authority's certificate takes it for the primary by none of them,
+    /// neither at the door nor at another port, and sends it nothing.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    async fn a_former_primary_does_not_pass_at_the_clusters_name() {
+        if std::env::var_os("RAGON_TEST_DOOR_CASE").is_none() {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
+            let mut run = std::process::Command::new("python3");
+            run.arg(&fixture).arg("former").arg(std::env::current_exe().unwrap());
+            let end = run.args(["--exact", "node::tests::a_former_primary_does_not_pass_at_the_clusters_name", "--nocapture"]).output().unwrap();
+            assert!(end.status.success(), "{}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+            return;
+        }
+        crate::destination::without_vpn();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let port: u16 = std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap();
+        let node = Node { node: "fixture-id".into(), name: "fixture".into(), address: "::ffff:127.0.0.1".into(), model_port: port, ..Node::default() };
+        let remembered = Inputs { remembered: Some(node.clone()), ..Inputs::default() };
+        let pin = crate::auth::pin::path(&home, "fixture-id");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::copy(home.join("cluster.pem"), &pin).unwrap();
+        // Its own name, the cluster's, and the model port.
+        let gates = ["https://fixture.local".to_string(), "https://ragon.local".to_string(), format!("https://fixture.local:{port}"), format!("https://ragon.local:{port}")];
+        let met = async |entry: &str, gate: &str| match entry {
+            "wait" => crate::auth::trust_pinned_ca(gate, &home).await.map(|_| ()),
+            "start" => crate::auth::start(gate, &home, false).await.map(|_| ()),
+            _ => crate::auth::commands::connect(gate, &home).await.map(|_| ()),
+        };
+        // What a sign-in and a slash command do with a password and a key; whether each got an answer.
+        let sent = async |gate: &str| {
+            // SAFETY: this process runs this one test, on one thread.
+            unsafe {
+                std::env::set_var(crate::auth::CA_ENV, &pin);
+                std::env::set_var(crate::auth::ISSUER_ENV, gate);
+                std::env::set_var(crate::auth::API_KEY_ENV, "a-key");
+            }
+            let to = crate::auth::screen::Node { gate: gate.to_string(), ca: Some(pin.clone()), codex_home: home.clone(), ..Default::default() };
+            let grant = crate::auth::screen::Grant { username: "someone".into(), password: "a-password".into(), ..Default::default() };
+            let password = tokio::task::spawn_blocking(move || crate::auth::screen::sign_in(&to, &grant)).await.unwrap();
+            let key = crate::auth::slash::command("users", "");
+            (password != crate::auth::screen::Outcome::Unreachable, key != ["/users: the node did not answer"])
+        };
+        let kept = || {
+            let mut files: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(pin.parent().unwrap()).unwrap().map(|file| file.unwrap().path()).map(|file| (file.clone(), std::fs::read(file).unwrap())).collect();
+            files.sort();
+            files
+        };
+        // The primary itself, with its role and its id in its certificate, passes everywhere.
+        assert!(reach(&remembered, &Fixed::new(Vec::new()), NOTHING, false, Some(None), &mut Told::default()).await.is_ok(), "the primary is found");
+        for gate in &gates {
+            for entry in ["wait", "start", "login"] {
+                met(entry, gate).await.unwrap_or_else(|refused| panic!("{entry} at {gate}: {refused}"));
+            }
+            assert_eq!(model_listing(gate).await.unwrap().id, "stub", "{gate}");
+            assert_eq!(sent(gate).await, (true, true), "{gate}");
+        }
+        let before = kept();
+        // The process trusts the primary's authority from here on, as a session does: the last to be
+        // met decides at which port, so each gate is met again first.
+        let mut passed = Vec::new();
+        for gate in &gates {
+            crate::auth::trust_pinned_ca(gate, &home).await.unwrap();
+            std::fs::write(home.join("former"), "").unwrap();
+            if model_listing(gate).await.is_ok() {
+                passed.push(format!("a session's request at {gate}"));
+            }
+            let (password, key) = sent(gate).await;
+            passed.extend(password.then(|| format!("a password at {gate}")));
+            passed.extend(key.then(|| format!("a key at {gate}")));
+            for entry in ["wait", "start", "login"] {
+                match met(entry, gate).await {
+                    Ok(()) => passed.push(format!("{entry} at {gate}")),
+                    // Its authority is the one that is held: there is no other primary to say yes to.
+                    Err(refused) => assert!(!refused.is::<crate::auth::pin::Replaced>(), "{entry} at {gate}: {refused}"),
+                }
+            }
+            std::fs::remove_file(home.join("former")).unwrap();
+        }
+        std::fs::write(home.join("former"), "").unwrap();
+        if let Ok(gate) = reach(&remembered, &Fixed::new(Vec::new()), NOTHING, false, Some(None), &mut Told::default()).await {
+            passed.push(format!("the search, at {gate}"));
+        }
+        if listed(&node).await.0.is_some() {
+            passed.push("a list".to_string());
+        }
+        assert!(kept() == before, "nothing is remembered of it");
+        // Nor at first contact, where it is not remembered under the id that it claims.
+        std::fs::remove_dir_all(home.join("nodes")).unwrap();
+        for entry in ["wait", "start", "login"] {
+            if met(entry, &gates[0]).await.is_ok() || pin.exists() {
+                passed.push(format!("{entry} at first contact"));
+                let _ = std::fs::remove_dir_all(home.join("nodes"));
+            }
+        }
+        assert!(passed.is_empty(), "a former primary passed for:\n{}", passed.join("\n"));
+    }
 }
