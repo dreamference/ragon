@@ -59,7 +59,7 @@ export interface AdvisorEntry {
 }
 
 /** How the launcher's line begins when it stops a turn (`STOPPED` in ragon-rs/src/node_silence.rs). */
-const NODE_SILENT = "The turn was stopped: ";
+export const NODE_SILENT = "The turn was stopped: ";
 
 const ADVISOR_FINDING = "Advisor finding about your task. Check it against the code; you may reject it.\n";
 
