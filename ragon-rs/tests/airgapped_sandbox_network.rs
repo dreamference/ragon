@@ -256,12 +256,108 @@ fn json_escape(input: &str) -> String {
     out
 }
 
-fn handle_model_conn(mut stream: TcpStream, seen: SeenRequests, post_turns: Arc<AtomicUsize>, cmd_str: String) {
+fn header_is_chunked(head: &str) -> bool {
+    head.lines().skip(1).any(|line| {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        name.trim().eq_ignore_ascii_case("transfer-encoding")
+            && value
+                .split(',')
+                .any(|tok| tok.trim().eq_ignore_ascii_case("chunked"))
+    })
+}
+
+fn header_content_length(head: &str) -> Option<usize> {
+    head.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    })
+}
+
+fn header_expects_continue(head: &str) -> bool {
+    head.lines().skip(1).any(|line| {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        name.trim().eq_ignore_ascii_case("expect")
+            && value
+                .split(',')
+                .any(|tok| tok.trim().eq_ignore_ascii_case("100-continue"))
+    })
+}
+
+/// Attempts to decode an HTTP/1.1 chunked request body from `input`.
+/// Returns `Ok(Some((decoded_bytes, consumed_len)))` once the terminating `0` chunk and trailer
+/// CRLF have arrived, `Ok(None)` when more bytes are still needed, or `Err` on framing errors.
+fn try_decode_chunked(input: &[u8]) -> Result<Option<(Vec<u8>, usize)>, &'static str> {
+    let mut decoded = Vec::new();
+    let mut pos = 0;
+    loop {
+        let Some(line_end) = input[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return Ok(None);
+        };
+        let size_line = &input[pos..pos + line_end];
+        let size_field = match size_line.iter().position(|&b| b == b';') {
+            Some(semi) => &size_line[..semi],
+            None => size_line,
+        };
+        let size_str = std::str::from_utf8(size_field)
+            .map_err(|_| "non-utf8 chunk size")?
+            .trim_matches(|c: char| c == ' ' || c == '\t');
+        if size_str.is_empty() {
+            return Err("empty chunk size");
+        }
+        let chunk_size =
+            usize::from_str_radix(size_str, 16).map_err(|_| "invalid hex chunk size")?;
+        pos += line_end + 2;
+
+        if chunk_size == 0 {
+            let trailer_scan = pos - 2;
+            let Some(end_rel) = input[trailer_scan..]
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+            else {
+                return Ok(None);
+            };
+            return Ok(Some((decoded, trailer_scan + end_rel + 4)));
+        }
+
+        let data_end = pos.checked_add(chunk_size).ok_or("chunk size overflow")?;
+        let frame_end = data_end.checked_add(2).ok_or("chunk frame overflow")?;
+        if input.len() < frame_end {
+            return Ok(None);
+        }
+        if &input[data_end..frame_end] != b"\r\n" {
+            return Err("missing CRLF after chunk data");
+        }
+        decoded.extend_from_slice(&input[pos..data_end]);
+        pos = frame_end;
+    }
+}
+
+fn handle_model_conn(
+    mut stream: TcpStream,
+    seen: SeenRequests,
+    post_turns: Arc<AtomicUsize>,
+    cmd_str: String,
+    final_reply: String,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
+    let mut sent_continue = false;
+    let mut decoded_chunked: Option<Vec<u8>> = None;
     loop {
-        let n = stream.read(&mut buf).unwrap_or(0);
+        let n = match stream.read(&mut buf) {
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => 0,
+        };
         raw.extend_from_slice(&buf[..n]);
         let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
             if n == 0 {
@@ -269,19 +365,49 @@ fn handle_model_conn(mut stream: TcpStream, seen: SeenRequests, post_turns: Arc<
             }
             continue;
         };
-        let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
-        let content_len = head
-            .lines()
-            .find_map(|l| l.strip_prefix("content-length:"))
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(0);
-        if n == 0 || raw.len() >= end + 4 + content_len {
+        let head_ref = String::from_utf8_lossy(&raw[..end]);
+        let is_chunked = header_is_chunked(&head_ref);
+        let content_len = header_content_length(&head_ref).unwrap_or(0);
+        let body_raw = &raw[end + 4..];
+
+        if is_chunked {
+            match try_decode_chunked(body_raw) {
+                Ok(Some((decoded, _consumed))) => {
+                    decoded_chunked = Some(decoded);
+                    break;
+                }
+                Ok(None) => {
+                    if n == 0 {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        } else if n == 0 || body_raw.len() >= content_len {
             break;
+        }
+
+        if !sent_continue && header_expects_continue(&head_ref) {
+            let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+            let _ = stream.flush();
+            sent_continue = true;
         }
     }
     let head_end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
     let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
-    let body_str = String::from_utf8_lossy(&raw[(head_end + 4).min(raw.len())..]).into_owned();
+    let body_bytes: &[u8] = if let Some(ref decoded) = decoded_chunked {
+        decoded.as_slice()
+    } else if header_is_chunked(&head) {
+        &[]
+    } else {
+        let body_start = (head_end + 4).min(raw.len());
+        let body_end = match header_content_length(&head) {
+            Some(len) => body_start.saturating_add(len).min(raw.len()),
+            None => raw.len(),
+        };
+        &raw[body_start..body_end]
+    };
+    let body_str = String::from_utf8_lossy(body_bytes).into_owned();
     let mut parts = head.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("").to_string();
@@ -296,8 +422,10 @@ fn handle_model_conn(mut stream: TcpStream, seen: SeenRequests, post_turns: Arc<
                 json_escape(&args_json)
             )
         } else {
-            r#"{"type":"message","role":"assistant","id":"msg_2","content":[{"type":"output_text","text":"done"}]}"#
-                .to_string()
+            format!(
+                "{{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg_2\",\"content\":[{{\"type\":\"output_text\",\"text\":\"{}\"}}]}}",
+                json_escape(&final_reply)
+            )
         };
         let sse = format!(
             "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_{turn}\"}}}}\n\n\
@@ -328,6 +456,10 @@ fn handle_model_conn(mut stream: TcpStream, seen: SeenRequests, post_turns: Arc<
 }
 
 fn start_standin_model(cmd_str: String) -> (u16, SeenRequests) {
+    start_standin_model_with_reply(cmd_str, "done".to_string())
+}
+
+fn start_standin_model_with_reply(cmd_str: String, final_reply: String) -> (u16, SeenRequests) {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
         .expect("bind stand-in model server");
     let port = listener.local_addr().unwrap().port();
@@ -339,7 +471,8 @@ fn start_standin_model(cmd_str: String) -> (u16, SeenRequests) {
             let s = seen_bg.clone();
             let t = turns.clone();
             let c = cmd_str.clone();
-            std::thread::spawn(move || handle_model_conn(stream, s, t, c));
+            let r = final_reply.clone();
+            std::thread::spawn(move || handle_model_conn(stream, s, t, c, r));
         }
     });
     (port, seen)
@@ -412,6 +545,59 @@ fn extract_probe_from_requests(requests: &[(String, String, String)]) -> Option<
     None
 }
 
+struct ChildOutput {
+    status: std::process::ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+fn spawn_and_wait_draining_pipes(
+    cmd: &mut Command,
+    label: &str,
+    timeout: Duration,
+) -> Result<ChildOutput, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn child process");
+    let stdout_pipe = child.stdout.take().expect("take child stdout");
+    let stderr_pipe = child.stderr.take().expect("take child stderr");
+    let stdout_reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut pipe = stdout_pipe;
+        let _ = pipe.read_to_end(&mut out);
+        out
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut err = Vec::new();
+        let mut pipe = stderr_pipe;
+        let _ = pipe.read_to_end(&mut err);
+        err
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(st) = child.try_wait().expect("poll child status") {
+            break st;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "[{label}] ragon exec timed out after {} s",
+                timeout.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let stdout_bytes = stdout_reader.join().unwrap_or_default();
+    let stderr_bytes = stderr_reader.join().unwrap_or_default();
+    Ok(ChildOutput {
+        status,
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+    })
+}
+
 fn run_exec_trial(
     ragon: &Path,
     probe_bin: &Path,
@@ -419,6 +605,18 @@ fn run_exec_trial(
     outside_port: u16,
     outside_hits: &AtomicUsize,
     spec: TrialSpec<'_>,
+) -> (ProbeReport, usize) {
+    run_exec_trial_with_reply(ragon, probe_bin, root, outside_port, outside_hits, spec, "done")
+}
+
+fn run_exec_trial_with_reply(
+    ragon: &Path,
+    probe_bin: &Path,
+    root: &Path,
+    outside_port: u16,
+    outside_hits: &AtomicUsize,
+    spec: TrialSpec<'_>,
+    final_reply: &str,
 ) -> (ProbeReport, usize) {
     outside_hits.store(0, Ordering::SeqCst);
     let case_dir = root.join(spec.label);
@@ -443,7 +641,7 @@ fn run_exec_trial(
     } else {
         format!("{} {outside_port}", probe_bin.display())
     };
-    let (vllm_port, seen) = start_standin_model(cmd_str);
+    let (vllm_port, seen) = start_standin_model_with_reply(cmd_str, final_reply.to_string());
 
     let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
     let path_env = match spec.prepend_path {
@@ -475,30 +673,20 @@ fn run_exec_trial(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().expect("spawn built ragon exec");
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let status = loop {
-        if let Some(st) = child.try_wait().unwrap() {
-            break st;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("[{}] ragon exec timed out after 90 s", spec.label);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let mut stderr = String::new();
-    if let Some(mut err_pipe) = child.stderr.take() {
-        let _ = err_pipe.read_to_string(&mut stderr);
-    }
+    let ChildOutput {
+        status,
+        stdout,
+        stderr,
+    } = spawn_and_wait_draining_pipes(&mut cmd, spec.label, Duration::from_secs(90))
+        .unwrap_or_else(|msg| panic!("{msg}"));
+    let diag = if stderr.is_empty() { &stdout } else { &stderr };
 
     let requests = seen.lock().unwrap().clone();
     assert!(
         status.success(),
         "[{}] ragon exec failed ({status}); stderr:\n{}",
         spec.label,
-        stderr.chars().take(800).collect::<String>()
+        diag.chars().take(800).collect::<String>()
     );
     assert!(
         requests.iter().any(|(_, p, _)| p.starts_with("/v1/models")),
@@ -513,7 +701,7 @@ fn run_exec_trial(
         response_posts >= 2,
         "[{}] expected at least 2 /v1/responses turns (tool call + tool output), got {response_posts}; stderr:\n{}",
         spec.label,
-        stderr.chars().take(800).collect::<String>()
+        diag.chars().take(800).collect::<String>()
     );
 
     let report_text = if spec.write_probe_file {
@@ -522,7 +710,7 @@ fn run_exec_trial(
                 "[{}] sandboxed probe did not write {}: {e}\nstderr:\n{}",
                 spec.label,
                 out_file.display(),
-                stderr.chars().take(800).collect::<String>()
+                diag.chars().take(800).collect::<String>()
             )
         })
     } else {
@@ -530,7 +718,7 @@ fn run_exec_trial(
             panic!(
                 "[{}] probe output not found in second /v1/responses turn;\nstderr:\n{}",
                 spec.label,
-                stderr.chars().take(800).collect::<String>()
+                diag.chars().take(800).collect::<String>()
             )
         })
     };
@@ -797,4 +985,226 @@ allow_local_binding = false
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn child_output_larger_than_pipe_buffer_drains_without_timing_out() {
+    let root = scratch_root("pipe-drain");
+    let src = root.join("flood_pipes.rs");
+    let bin = root.join("flood_pipes");
+    let code = r#"
+use std::io::Write;
+
+fn main() {
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    let line = [b'x'; 4096];
+    for i in 0..128 {
+        out.write_all(&line).expect("write stdout chunk");
+        out.write_all(b"\n").expect("write stdout newline");
+        err.write_all(&line).expect("write stderr chunk");
+        err.write_all(b"\n").expect("write stderr newline");
+        if i % 16 == 0 {
+            let _ = out.flush();
+            let _ = err.flush();
+        }
+    }
+    out.write_all(b"STDOUT_COMPLETE\n").expect("write stdout marker");
+    err.write_all(b"STDERR_COMPLETE\n").expect("write stderr marker");
+    out.flush().expect("flush stdout");
+    err.flush().expect("flush stderr");
+}
+"#;
+    std::fs::write(&src, code).expect("write flood_pipes.rs");
+    let rustc = std::env::var_os("RUSTC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("rustc"));
+    let compile = Command::new(rustc)
+        .args(["--edition", "2021", "-O"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .expect("compile flood_pipes");
+    assert!(compile.success(), "rustc failed to compile flood_pipes ({compile})");
+
+    let mut cmd = Command::new(&bin);
+    cmd.stdin(Stdio::null());
+    let output = spawn_and_wait_draining_pipes(&mut cmd, "flood-pipes", Duration::from_secs(5))
+        .expect("child emitting >512 KiB per pipe must not time out");
+    assert!(output.status.success(), "flood_pipes exited with {}", output.status);
+    assert!(
+        output.stdout.len() > 512 * 1024 && output.stdout.ends_with("STDOUT_COMPLETE\n"),
+        "expected >512 KiB complete stdout, got {} bytes",
+        output.stdout.len()
+    );
+    assert!(
+        output.stderr.len() > 512 * 1024 && output.stderr.ends_with("STDERR_COMPLETE\n"),
+        "expected >512 KiB complete stderr, got {} bytes",
+        output.stderr.len()
+    );
+
+    if let Some((ragon, _bwrap)) = resolve_prereqs() {
+        let host_netns = std::fs::read_link("/proc/self/ns/net")
+            .expect("read host /proc/self/ns/net")
+            .to_string_lossy()
+            .into_owned();
+        let probe_bin = compile_tcp_probe(&root);
+        let (outside_port, outside_hits) = start_outside_listener();
+        let large_reply = "transcript-line-0123456789abcdef\n".repeat(10_000);
+        let (ro_on, ro_on_hits) = run_exec_trial_with_reply(
+            &ragon,
+            &probe_bin,
+            &root,
+            outside_port,
+            &outside_hits,
+            TrialSpec {
+                label: "ro-on-large-transcript",
+                airgapped: "on",
+                sandbox_mode: Some("read-only"),
+                config_toml: "",
+                prepend_path: None,
+                write_probe_file: false,
+            },
+            &large_reply,
+        );
+        assert_isolated_from_outside_listener(
+            "ro-on-large-transcript",
+            &host_netns,
+            &ro_on,
+            ro_on_hits,
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn standin_model_reads_split_chunked_request_bodies_before_extracting_probe() {
+    let (port, seen) = start_standin_model("echo probe".to_string());
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+
+    // Turn 1: standard Content-Length request triggers the tool-call turn.
+    {
+        let body = r#"{"model":"fixture-airgap-106","input":"run probe"}"#;
+        let mut s = TcpStream::connect(addr).expect("connect turn 1");
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            s,
+            "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("write turn 1");
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).expect("read turn 1 response");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "unexpected turn 1 response: {resp}");
+    }
+
+    // Turn 2: split `Transfer-Encoding: chunked` request without `Content-Length`, with sleeps
+    // between writes and a chunk boundary splitting the probe block itself.
+    {
+        let pad = "a".repeat(20_000);
+        let chunk1 = format!(
+            "{{\"model\":\"fixture-airgap-106\",\"pad\":\"{pad}\",\"output\":\"PROBE_BEGIN\\nnetns=net:[4026539876]\\ncon"
+        );
+        let chunk2 = "nected=false\\nreply=\\nstage=PermissionDenied\\nerrno=1\\nPROBE_END\\n\"}";
+
+        let mut s = TcpStream::connect(addr).expect("connect turn 2 chunked");
+        s.set_nodelay(true).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+
+        write!(
+            s,
+            "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+        )
+        .expect("write chunked headers");
+        s.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+
+        write!(s, "{:x}\r\n{}", chunk1.len(), &chunk1[..1024]).expect("write chunk 1 part a");
+        s.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+
+        write!(s, "{}\r\n", &chunk1[1024..]).expect("write chunk 1 part b");
+        s.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+
+        write!(s, "{:X};ext=probe\r\n{}\r\n", chunk2.len(), chunk2).expect("write chunk 2");
+        s.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+
+        s.write_all(b"0\r\nX-Fixture-Trailer: complete\r\n\r\n")
+            .expect("write terminating chunk with trailer");
+        s.flush().unwrap();
+
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).expect("read turn 2 response");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "unexpected turn 2 response: {resp}");
+    }
+
+    let requests = seen.lock().unwrap().clone();
+    let extracted = extract_probe_from_requests(&requests)
+        .expect("probe output must be extracted from reassembled split chunked request");
+    let report = ProbeReport::parse(&extracted);
+    assert_eq!(report.netns, "net:[4026539876]");
+    assert!(!report.connected);
+    assert_eq!(report.os_errno, 1);
+
+    // Trailerless chunked body whose terminating `0\r\n\r\n` is itself split across writes.
+    let (port_plain, seen_plain) = start_standin_model("echo probe".to_string());
+    {
+        let payload = "{\"output\":\"PROBE_BEGIN\\nnetns=net:[4026539999]\\nconnected=false\\nreply=\\nerrno=111\\nPROBE_END\\n\"}";
+        let mut s = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port_plain)))
+            .expect("connect trailerless chunked");
+        s.set_nodelay(true).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            s,
+            "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1:{port_plain}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n",
+            payload.len(),
+            payload
+        )
+        .expect("write chunk and partial zero terminator");
+        s.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        s.write_all(b"\r\n").expect("write final CRLF");
+        s.flush().unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).expect("read trailerless response");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "unexpected trailerless response: {resp}");
+    }
+    let plain_requests = seen_plain.lock().unwrap().clone();
+    let plain_report = ProbeReport::parse(
+        &extract_probe_from_requests(&plain_requests)
+            .expect("probe output must be extracted from trailerless chunked body"),
+    );
+    assert_eq!(plain_report.netns, "net:[4026539999]");
+    assert_eq!(plain_report.os_errno, 111);
+
+    // An incomplete chunked body (connection dropped before the terminating `0` chunk) must not
+    // be recorded as a complete probe body.
+    let (port_trunc, seen_trunc) = start_standin_model("echo probe".to_string());
+    {
+        let payload = "{\"output\":\"PROBE_BEGIN\\nnetns=net:[1]\\nconnected=false\\nreply=\\nerrno=1\\nPROBE_END\\n\"}";
+        let mut s = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port_trunc)))
+            .expect("connect truncated chunked");
+        write!(
+            s,
+            "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1:{port_trunc}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+            payload.len(),
+            payload
+        )
+        .expect("write unterminated chunk");
+        s.flush().unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while seen_trunc.lock().unwrap().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let trunc_requests = seen_trunc.lock().unwrap().clone();
+    assert_eq!(trunc_requests.len(), 1, "expected truncated connection to finish handling");
+    assert!(
+        extract_probe_from_requests(&trunc_requests).is_none(),
+        "unterminated chunked body must not be accepted as complete"
+    );
 }
