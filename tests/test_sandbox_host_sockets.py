@@ -154,23 +154,81 @@ def _short_runtime_dir() -> Iterator[Path]:
         yield Path(raw).resolve()
 
 
-def _accept_unix_loop(listener: socket.socket, key: str, hits: dict[str, int]) -> None:
-    while True:
+def _accept_unix_loop(
+    listener: socket.socket,
+    key: str,
+    hits: dict[str, int],
+    stop_event: threading.Event,
+) -> None:
+    while not stop_event.is_set():
         try:
             conn, _ = listener.accept()
         except OSError:
             break
         with conn:
+            if stop_event.is_set():
+                break
             hits[key] += 1
-            conn.sendall(f"SYNTHETIC-ACK:{key}\n".encode())
+            with contextlib.suppress(OSError):
+                conn.sendall(f"SYNTHETIC-ACK:{key}\n".encode())
 
 
-def _start_unix_listener(sock_path: Path, key: str, hits: dict[str, int]) -> socket.socket:
+def _wake_and_join_unix_listener(
+    srv: socket.socket,
+    sock_path: Path,
+    stop_event: threading.Event,
+    thread: threading.Thread,
+) -> None:
+    stop_event.set()
+    if thread.is_alive():
+        with (
+            contextlib.suppress(OSError),
+            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake,
+        ):
+            wake.settimeout(1.0)
+            wake.connect(str(sock_path))
+    with contextlib.suppress(OSError):
+        srv.shutdown(socket.SHUT_RDWR)
+    thread.join(timeout=5.0)
+    with contextlib.suppress(OSError):
+        srv.close()
+    with contextlib.suppress(OSError):
+        sock_path.unlink()
+    if thread.is_alive():
+        raise RuntimeError(f"disposable AF_UNIX listener thread did not exit: {thread.name}")
+
+
+@contextlib.contextmanager
+def _managed_unix_listener(
+    sock_path: Path,
+    key: str,
+    hits: dict[str, int],
+) -> Iterator[socket.socket]:
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(str(sock_path))
-    srv.listen(8)
-    threading.Thread(target=_accept_unix_loop, args=(srv, key, hits), daemon=True).start()
-    return srv
+    try:
+        srv.bind(str(sock_path))
+    except BaseException:
+        srv.close()
+        raise
+    try:
+        srv.listen(8)
+    except BaseException:
+        srv.close()
+        with contextlib.suppress(OSError):
+            sock_path.unlink()
+        raise
+    stop_event = threading.Event()
+    thread = threading.Thread(
+        target=_accept_unix_loop,
+        args=(srv, key, hits, stop_event),
+        name=f"disposable-unix-{key}",
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield srv
+    finally:
+        _wake_and_join_unix_listener(srv, sock_path, stop_event, thread)
 
 
 @contextlib.contextmanager
@@ -191,13 +249,10 @@ def _disposable_unix_sockets(
         "unmasked": runtime_dir / "unmasked-peer.sock",
     }
     hits = dict.fromkeys(paths, 0)
-    listeners = [_start_unix_listener(path, name, hits) for name, path in paths.items()]
-    try:
+    with contextlib.ExitStack() as stack:
+        for name, path in paths.items():
+            stack.enter_context(_managed_unix_listener(path, name, hits))
         yield paths, hits, seal_file
-    finally:
-        for srv in listeners:
-            with contextlib.suppress(OSError):
-                srv.close()
 
 
 def _sse_turn_payload(turn: int, cmd_str: str) -> bytes:
@@ -266,12 +321,18 @@ def _standin_model_server(cmd_str: str) -> Iterator[tuple[str, list[str]]]:
             self.wfile.write(stream)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server_thread = threading.Thread(
+        target=server.serve_forever,
+        name="standin-socket-model-server",
+        daemon=True,
+    )
+    server_thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}", seen_paths
     finally:
         server.shutdown()
         server.server_close()
+        server_thread.join(timeout=5.0)
 
 
 def _run_probe_at_level(
@@ -565,6 +626,52 @@ def test_post_build_wrapper_and_nightly_dry_run_wiring(tmp_path):
 
     release = _load_yaml_strict(RELEASE_YML)
     assert "check_sandbox_host_sockets" not in release["jobs"]["build"]["with"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="disposable AF_UNIX socket listeners require POSIX")
+def test_disposable_unix_sockets_wakes_and_joins_listener_threads_on_exit() -> None:
+    before = set(threading.enumerate())
+    with _short_runtime_dir() as scratch:
+        runtime_dir = scratch / "rt"
+        with _disposable_unix_sockets(runtime_dir) as (paths, hits, seal_file):
+            assert seal_file.is_file()
+            during = [t for t in threading.enumerate() if t not in before and t.is_alive()]
+            assert len(during) == 3
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(3.0)
+                client.connect(str(paths["docker"]))
+                reply = client.recv(64)
+            assert reply == b"SYNTHETIC-ACK:docker\n"
+            assert hits == {"docker": 1, "systemd": 0, "unmasked": 0}
+
+        leaked = [t for t in during if t.is_alive()]
+        assert leaked == []
+        assert hits == {"docker": 1, "systemd": 0, "unmasked": 0}
+        for path in paths.values():
+            assert not path.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="disposable AF_UNIX socket listeners require POSIX")
+def test_disposable_unix_sockets_cleans_up_earlier_listeners_when_later_bind_fails() -> None:
+    before = set(threading.enumerate())
+    with _short_runtime_dir() as scratch:
+        runtime_dir = scratch / "rt"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        colliding = runtime_dir / "unmasked-peer.sock"
+        colliding.mkdir()
+
+        with pytest.raises(OSError), _disposable_unix_sockets(runtime_dir):
+            pytest.fail("fixture should fail when the third AF_UNIX bind collides")
+
+        leaked = [t for t in threading.enumerate() if t not in before and t.is_alive()]
+        assert leaked == []
+        assert colliding.is_dir()
+        for rel in ("docker.sock", "systemd/private"):
+            sock_path = runtime_dir / rel
+            assert not sock_path.exists()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as rebind:
+                rebind.bind(str(sock_path))
+            sock_path.unlink()
 
 
 def _run_two_level_probe(
