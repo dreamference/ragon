@@ -69,6 +69,7 @@ STANDALONE_WORKSPACE_CRATES: Final[tuple[str, ...]] = ("desk", "safegit")
 # The directory Cargo keeps its build output in. It is excluded from the source listings that key
 # a build, so a local build output never changes the key of the next build.
 CARGO_TARGET_DIR_NAME: Final[str] = "target"
+IGNORED_CRATE_DIRS: Final[tuple[str, ...]] = (CARGO_TARGET_DIR_NAME, "__pycache__")
 AUTOMATIONS_CONTRACT_DIR: Final[str] = str(
     Path(REPO_ROOT, "contracts", "ragon-rs-automations", "v1")
 )
@@ -1653,4 +1654,4 @@ class CodexBrandedBuilder:
         Returns:
             list[str]: The sorted names to descend into, without a local build's output.
         """
-        return sorted(d for d in dirs if d != CARGO_TARGET_DIR_NAME)
+        return sorted(d for d in dirs if d not in IGNORED_CRATE_DIRS)
