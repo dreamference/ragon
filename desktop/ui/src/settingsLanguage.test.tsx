@@ -166,7 +166,7 @@ const printed = {
 };
 
 /** Names of things, the test's own data, and the words that are the same in Portuguese. */
-const SAME = /^(Git|Hooks|Mini|Plugins( .*)?|.*Alias|SSH|Inter|JetBrains Mono|Atkinson Hyperlegible|MEMORY\.md|memory_summary\.md|example\.com|fetcher\/client\.py|ConnectionError|Ragon(\n[\s\S]*)?|· Ragon 1|ed|terminal|plugin p1|\/home\/you\/.*|1\/1\/1970.*)$/;
+const SAME = /^(Git|Hooks|Mini|Plugins( .*)?|.*Alias|SSH|Inter|JetBrains Mono|Atkinson Hyperlegible|MEMORY\.md|memory_summary\.md|example\.com|fetcher\/client\.py|ConnectionError|Ragon(\n[\s\S]*)?|· Ragon 1|ed|terminal|plugin p1|\/home\/you\/.*)$/;
 
 describe("Settings in the chosen language", () => {
   it("has the pages' texts in that language, so that the pages below prove something", () => {
@@ -193,6 +193,17 @@ describe("Settings in the chosen language", () => {
 
   it.each(views)("%s has no text of the English list left", async (_name, page, extra, then) => {
     await noEnglishLeft(page, extra, then);
+  });
+
+  // The machine's language and time zone do not decide it: a hosted Windows machine reads 12/31/1969 here.
+  it("dates of an archived chat and of an earlier import are written in that language", async () => {
+    for (const locale of ["en", "pt"] as const) {
+      const language = { locale, choice: locale };
+      await show(locale, <div key={`archived ${locale}`}>{dialog("archived", { language })}</div>);
+      expect(document.body.textContent).toContain(`· ${new Date(1000).toLocaleDateString(locale)}`);
+      await show(locale, <div key={`import ${locale}`}>{dialog("import", { language })}</div>);
+      expect(document.querySelector(".import-history time")?.getAttribute("title")).toBe(new Date(1).toLocaleString(locale));
+    }
   });
 
   it.each(quickProblems)("the Quick Entry problem '%s' is said in that language", async (code, problem) => {
