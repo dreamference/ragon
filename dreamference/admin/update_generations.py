@@ -223,8 +223,13 @@ class UpdateGenerations:
         found = cls._ask([f"--answer={job}"], OFFER_TIMEOUT_S)
         if found.get("ended") is not True:
             return None
-        done = found.get("done") is True
-        return cls._result(done, str(found.get("line") or TEXT[UNAVAILABLE]), changed=done)
+        # A version that fails its health check may stay installed: `done` does not say what changed.
+        # `ragon-rescue` answers null where it does not know, and then the job does not say either.
+        changed = found.get("changed")
+        fields = {"changed": changed} if isinstance(changed, bool) else {}
+        return cls._result(
+            found.get("done") is True, str(found.get("line") or TEXT[UNAVAILABLE]), **fields
+        )
 
     @classmethod
     def no_answer(cls) -> dict[str, Any]:
