@@ -267,6 +267,8 @@ pub struct Flow<'a> {
     console: Console<'a>,
     poll: Duration,
     pending_ttl: Duration,
+    /// A primary's door, and the model port that one without a door answers at.
+    ports: (u16, u16),
     joining: bool,
     /// Why this node did not take the certificate that a finished pairing gave it.
     declined: Option<String>,
@@ -276,7 +278,7 @@ pub struct Flow<'a> {
 
 impl<'a> Flow<'a> {
     pub fn new(node: &'a dyn ThisNode, console: Console<'a>) -> Flow<'a> {
-        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL, declined: None, key_gone: false, joining: false }
+        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL, ports: (wire::DOOR_PORT, wire::DEFAULT_PORT), declined: None, key_gone: false, joining: false }
     }
 
     fn files(&self) -> Result<&NodeFiles, String> {
@@ -291,6 +293,11 @@ impl<'a> Flow<'a> {
     /// The same flow with other waits (tests).
     pub fn waiting(self, poll: Duration, pending_ttl: Duration) -> Flow<'a> {
         Flow { poll, pending_ttl, ..self }
+    }
+
+    /// The same flow with a primary's door and model port elsewhere (tests).
+    pub fn at_ports(self, door: u16, model: u16) -> Flow<'a> {
+        Flow { ports: (door, model), ..self }
     }
 
     /// The installer was answered "Add to my cluster": with no primary found this offers to make the
@@ -405,7 +412,7 @@ impl<'a> Flow<'a> {
             } else {
                 let address = choice.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(&choice);
                 if wire::is_address(address) {
-                    return Ok((address.into(), wire::DEFAULT_PORT, None));
+                    return Ok((address.into(), self.ports.1, None));
                 }
             }
             self.console.say("Choose a listed number or enter a host name or IP address.");
