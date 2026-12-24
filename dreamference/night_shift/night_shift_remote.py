@@ -134,6 +134,11 @@ class NightShiftRemote:
             return cls._settle_named(night_dir, pending, notes)
         sent = []
         for task in [task for task in pending if task.get("on")]:
+            found = NodePairing.fitting(task["on"], NodePairing.paired)
+            if len(found) > 1:
+                several = NodePairing.several(task["on"], found)
+                notes.append(f"{task['id']}: {several} The task stays queued.")
+                continue
             record = NodePairing.find(task["on"])
             if record is None:
                 NightShiftQueue.transition(
@@ -242,6 +247,9 @@ class NightShiftRemote:
         """
         from dreamference.node.node_pairing import NodePairing
 
+        found = NodePairing.fitting(task["on"], NodePairing.paired)
+        if len(found) > 1:
+            return None, False, NodePairing.several(task["on"], found).rstrip(".")
         record = NodePairing.find(task["on"])
         if record is None:
             return None, False, f"{task['on']} is no longer paired"

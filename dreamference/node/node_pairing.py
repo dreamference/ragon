@@ -1378,7 +1378,8 @@ class NodePairing:
             browse: Whether to look the node up on the network for its current address.
 
         Returns:
-            Optional[Dict[str, Any]]: The record, or None if no paired node matches.
+            Optional[Dict[str, Any]]: The record, or None if no paired node matches. None also when
+            several do, and standard error names them.
         """
         record = cls._look_up(name, cls.paired)
         if record is None or record.get(UNCONFIRMED) is True:
@@ -1395,7 +1396,8 @@ class NodePairing:
             name: Its name, address or id.
 
         Returns:
-            dict[str, Any] | None: The record as it is stored.
+            dict[str, Any] | None: The record as it is stored; None also when several fit, and
+            standard error names them.
         """
         return cls._look_up(name, cls.on_record)
 
@@ -1403,6 +1405,31 @@ class NodePairing:
     def _look_up(
         cls, name: str, records: Callable[[], list[dict[str, Any]]]
     ) -> dict[str, Any] | None:
+        found = cls.fitting(name, records)
+        if len(found) > 1:
+            sys.stderr.write(f"⚠️  {cls.several(name, found)}\n")
+        return found[0] if len(found) == 1 else None
+
+    @staticmethod
+    def several(name: str, found: list[dict[str, Any]]) -> str:
+        """Returns a sentence that names each of the nodes a name fits, with its id."""
+        nodes = ", ".join(f"{record['name']} (`{record['node']}`)" for record in found)
+        return f"{name} fits {len(found)} nodes, name one by its id: {nodes}."
+
+    @classmethod
+    def fitting(
+        cls, name: str, records: Callable[[], list[dict[str, Any]]] | None = None
+    ) -> list[dict[str, Any]]:
+        """Finds every node that a name fits: two nodes may report one name (#1964).
+
+        Args:
+            name: A name, an address, an id or the beginning of one. A whole id is one node's,
+                whatever the others are called.
+            records: The records to look in; by default those of `on_record`.
+
+        Returns:
+            list[dict[str, Any]]: Their records. Only the one of a list of one may be used.
+        """
         wanted = name.strip().lower()
         # Full fleet IDs are authoritative, even when the pairing has since disappeared.
         try:
@@ -1410,17 +1437,20 @@ class NodePairing:
         except ValueError:
             canonical = None
         if canonical == wanted:
-            return cls._monitor_record(wanted)
-        for record in records():
-            if wanted in (
+            record = cls._monitor_record(wanted)
+            return [] if record is None else [record]
+        found = [
+            record
+            for record in (records or cls.on_record)()
+            if wanted
+            in (
                 record.get("name", "").lower(),
                 str(record.get("address") or "").lower(),
                 record["node"].lower(),
-            ) or (
-                len(wanted) >= MIN_PARTIAL_ID_LENGTH and record["node"].lower().startswith(wanted)
-            ):
-                return record
-        return None
+            )
+            or (len(wanted) >= MIN_PARTIAL_ID_LENGTH and record["node"].lower().startswith(wanted))
+        ]
+        return [record for record in found if record["node"].lower() == wanted] or found
 
     @classmethod
     def add(cls, name: str, user: str | None = None, ssh_port: int = 22) -> bool:

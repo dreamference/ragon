@@ -107,6 +107,17 @@ impl Record {
     }
 }
 
+/// The `records` that `name` fits: two nodes may have one name. An id is one node's, whatever the
+/// others are called.
+pub(crate) fn fitting(records: impl Iterator<Item = Record>, name: &str) -> Vec<Record> {
+    let wanted = name.trim().to_lowercase();
+    let mut found: Vec<Record> = records.filter(|record| record.named(&wanted)).collect();
+    if found.iter().any(|record| record.node.to_lowercase() == wanted) {
+        found.retain(|record| record.node.to_lowercase() == wanted);
+    }
+    found
+}
+
 /// What a command run for the sender answered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reply {
@@ -124,8 +135,9 @@ impl Reply {
 
 /// Everything the sender does outside this process: finding the node, asking it, and git.
 pub trait Transport {
-    /// The paired node `name` names (name, address or id), if there is one.
-    fn find(&self, name: &str) -> Option<Record>;
+    /// The paired node `name` names (name, address or id), if there is one; an error that names each
+    /// of them when it fits several, for none of those may be taken.
+    fn find(&self, name: &str) -> Result<Option<Record>, String>;
     /// Where the node answers now: a browse for its id, the remembered node, the record's address.
     fn address(&self, record: &Record) -> Option<String>;
     /// Sends one request to the node through the pairing's forced command, `input` on its standard input.
@@ -297,7 +309,16 @@ pub fn hand_off(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> 
     for task in candidates.iter().filter(|task| queued_for_a_node(task)) {
         let id = text(task, "id");
         let on = text(task, "on");
-        let Some(record) = transport.find(&on) else {
+        let found = match transport.find(&on) {
+            Ok(found) => found,
+            Err(several) => {
+                let why = format!("{several} The task stays queued.");
+                note_task(dir, &id, &why);
+                lines.push(format!("{id}: {why}"));
+                continue;
+            }
+        };
+        let Some(record) = found else {
             let message = format!("{on} is not a paired node: pair once with `ragon node pair`, then queue the task again.");
             let fields = [("result", json!({"last_message": message}))];
             if transition(dir, &id, &["queued"], "failed", Some(&format!("{on} is not a paired node")), &fields) {
@@ -386,12 +407,17 @@ pub fn collect(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> V
         let Some(task) = read_task(&dir.join("tasks").join(format!("{id}.json"))).filter(held_by_a_node) else { continue };
         let target = &task["sent_to"];
         let wanted = target["node"].as_str().map(str::to_string).unwrap_or_else(|| text(&task, "on"));
-        let Some(record) = transport.find(&wanted) else {
-            let name = target["name"].as_str().map(str::to_string).unwrap_or_else(|| text(&task, "on"));
-            let why = format!("{name} is no longer paired, so its result cannot be fetched.");
-            note_task(dir, &id, &why);
-            lines.push(format!("{id}: {why}"));
-            continue;
+        let found = transport.find(&wanted).and_then(|found| {
+            let name = || target["name"].as_str().map(str::to_string).unwrap_or_else(|| text(&task, "on"));
+            found.ok_or_else(|| format!("{} is no longer paired, so its result cannot be fetched.", name()))
+        });
+        let record = match found {
+            Ok(record) => record,
+            Err(why) => {
+                note_task(dir, &id, &why);
+                lines.push(format!("{id}: {why}"));
+                continue;
+            }
         };
         if silent.contains(&record.node) {
             continue;
@@ -550,9 +576,13 @@ pub(crate) fn reply_of(output: std::io::Result<std::process::Output>) -> Reply {
 }
 
 impl Transport for Real {
-    fn find(&self, name: &str) -> Option<Record> {
-        let wanted = name.trim().to_lowercase();
-        Real::records().into_iter().find(|record| record.named(&wanted))
+    fn find(&self, name: &str) -> Result<Option<Record>, String> {
+        let mut found = fitting(Real::records().into_iter(), name);
+        if found.len() > 1 {
+            let nodes: Vec<String> = found.iter().map(|record| format!("{} (`{}`)", record.name, record.node)).collect();
+            return Err(format!("{name} fits {} nodes, name one by its id: {}.", nodes.len(), nodes.join(", ")));
+        }
+        Ok(found.pop())
     }
 
     fn address(&self, record: &Record) -> Option<String> {

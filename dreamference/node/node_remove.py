@@ -71,6 +71,9 @@ TELL_S: Final[float] = 60.0
 CERTIFICATE_SUFFIXES: Final[tuple[str, ...]] = (".crt", ".key", ".csr")
 MESSAGES: Final[dict[str, str]] = {
     "node.remove.unknown": "No paired node named {name}.",
+    "node.remove.several": (
+        "{name} fits {count} nodes, so nothing was removed. Name one by its id:\n{nodes}"
+    ),
     "node.remove.pin_only": (
         "The host key that was saved for {name} is removed. No pairing with it was on record here."
     ),
@@ -191,9 +194,10 @@ class NodeRemove:
         """
         if local_only and wipe:
             return cls.answer(False, False, [], [], "Choose either wipe or local-only cleanup.")
-        record = NodePairing.find_on_record(name)
-        if record is None:
-            return cls._not_paired(name, wipe=wipe, local_only=local_only)
+        found = NodePairing.fitting(name)
+        if len(found) != 1:
+            return cls._not_one(name, found, wipe=wipe, local_only=local_only)
+        [record] = found
         node_id, label = str(record["node"]), record["name"]
         if not NODE_ID.fullmatch(node_id):
             return cls.answer(
@@ -349,7 +353,10 @@ class NodeRemove:
             name: The node.
             wipe: All its Ragon data goes too.
         """
-        record = NodePairing.find_on_record(name)
+        found = NodePairing.fitting(name)
+        if len(found) > 1:
+            return None  # `remove` takes none of them, and names them
+        record = found[0] if found else None
         if record is None:
             removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
             if removal is None or NODE not in removal[STEPS] or wipe:
@@ -435,6 +442,19 @@ class NodeRemove:
         others_left = now is not None and KeyAccounts.others(now)
         result["unconfirmed"] = [CLUSTER_SECRETS, *([NODE_KEY] if others_left else [])]
         return result
+
+    @classmethod
+    def _not_one(
+        cls, name: str, found: list[dict[str, Any]], *, wipe: bool, local_only: bool
+    ) -> dict[str, Any]:
+        """Answers for a name that fits no paired node, or several: then nothing changes."""
+        if not found:
+            return cls._not_paired(name, wipe=wipe, local_only=local_only)
+        nodes = "\n".join(
+            f"  {record['name']}: `ragon-admin node remove {record['node']}`" for record in found
+        )
+        message = MESSAGES["node.remove.several"].format(name=name, count=len(found), nodes=nodes)
+        return cls.answer(False, False, [], [], message)
 
     @classmethod
     def _without_record(cls, name: str, *, wipe: bool) -> dict[str, Any]:

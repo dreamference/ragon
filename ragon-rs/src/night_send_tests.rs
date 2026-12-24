@@ -82,8 +82,8 @@ impl Fake {
 }
 
 impl Transport for Fake {
-    fn find(&self, name: &str) -> Option<Record> {
-        (self.paired && record().named(&name.to_lowercase())).then(record)
+    fn find(&self, name: &str) -> Result<Option<Record>, String> {
+        Ok((self.paired && record().named(&name.to_lowercase())).then(record))
     }
     fn address(&self, _: &Record) -> Option<String> {
         self.address.clone()
@@ -311,6 +311,24 @@ fn a_task_for_a_node_that_is_not_paired_fails_and_says_how_to_pair() {
     assert_eq!(task(&dir)["status"], "failed");
     assert!(text(&task(&dir)["result"], "last_message").contains("ragon node pair"));
     assert!(transport.calls().is_empty());
+}
+
+/// Tracker #1964: the first of the two got the task.
+#[test]
+fn a_task_for_a_name_of_two_nodes_goes_to_neither_and_names_both() {
+    let nodes = crate::node_pairing::nodes_dir(&crate::node_pairing::home().unwrap());
+    std::fs::create_dir_all(&nodes).unwrap();
+    let ids = ["11111111-1111-4111-8111-111111111111", "11111111-2222-4222-8222-222222222222"];
+    for id in ids {
+        let record = json!({"node": id, "name": "spark", "user": "ragon", "address": "spark.invalid"});
+        std::fs::write(nodes.join(format!("{id}.json")), record.to_string()).unwrap();
+    }
+    for (status, name, wanted) in [("queued", "two", "spark"), ("queued", "two-ids", "11111111"), ("sent", "two-sent", "spark")] {
+        let (dir, _) = queue(name, status, "Fix it", json!({"on": wanted}));
+        let lines = send_all(&dir, &Real::new(), None);
+        assert!(lines.len() == 1 && ids.iter().all(|id| lines[0].contains(id)), "{lines:?}");
+        assert_eq!(task(&dir)["status"], status);
+    }
 }
 
 #[test]
