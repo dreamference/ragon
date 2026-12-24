@@ -497,14 +497,18 @@ class MemoryPressureWatchdog:
         """Lets the reports out, and sends those here that have no thread even now.
 
         Until the kill is over that is at most the file: a wait here holds up a command's deadline.
+        An error ends here. During the kill that delays a report at most: `_trip` lets them out again.
         """
-        self._hold_over.set()
-        self._reports_due.set()
-        self._start_reports()
-        for name in (FILE_REPORT, "inbox", JOURNAL_REPORT):
-            allowed = name == FILE_REPORT or self._kill_over.is_set()
-            if allowed and not self._has_thread(name):
-                self._send(name)
+        try:
+            self._hold_over.set()
+            self._reports_due.set()
+            self._start_reports()
+            for name in (FILE_REPORT, "inbox", JOURNAL_REPORT):
+                allowed = name == FILE_REPORT or self._kill_over.is_set()
+                if allowed and not self._has_thread(name):
+                    self._send(name)
+        except Exception:  # noqa: BLE001 - a report may cost neither a kill path nor its result
+            return
 
     def _await_report(self, name: str) -> None:
         """Waits until the kill is out, then sends one report."""
@@ -612,8 +616,13 @@ class MemoryPressureWatchdog:
            work least likely to be scheduled during a reclaim livelock — so it is the last resort,
            not the fallback it used to be.
 
+        Each path is tried once, and any error in it means that it did not kill, so that the next has
+        its turn: memory that runs out in one is no reason to spare the container. The guards are
+        plain `try` statements, because entering one needs no memory.
+
         Nothing is asked before the last path has run: whether the container stopped after a
-        request that got no answer is checked only when the `docker` CLI could not kill it either.
+        request that got no answer, or that an error cut off, is checked only when the `docker` CLI
+        could not kill it either.
 
         The previous version returned after step 1 whenever the cgroup listed any PIDs, treating a
         successful *read* as a successful *kill*. Since EPERM was caught alongside "process already
@@ -628,59 +637,81 @@ class MemoryPressureWatchdog:
         Returns:
             bool: True if one of the paths reports having killed the container.
         """
-        if self._direct_kill_ok:
-            pids = self._read_cgroup_pids()
+        try:
+            signalled = bool(self._direct_kill_ok) and self._signal_container()
+        except Exception:  # noqa: BLE001 - any error means that this path did not kill
             signalled = False
-            for pid in pids:
-                try:
-                    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-                    signalled = True
-                except PermissionError:
-                    # Permission was probed while healthy, so this means it changed underneath us.
-                    # Stop trusting the fast path and fall through to the socket.
-                    self._direct_kill_ok = False
-                    signalled = False
-                    break
-                except OSError:
-                    continue
-            if signalled:
-                self._release_reports()
-                self._keep_down()
-                return True
+        if signalled:
+            self._release_reports()
+            self._keep_down()
+            return True
 
-        answer = self._kill_via_docker_socket()
+        try:
+            answer = self._kill_via_docker_socket()
+        except Exception:  # noqa: BLE001 - as above; the request may have gone out, so None
+            answer = None
         if answer:
             return True
 
-        if self._docker_cli("kill"):
+        try:
+            killed = self._docker_cli("kill")
+        except Exception:  # noqa: BLE001 - as above
+            killed = False
+        if killed:
             return True
         # Only a question is left, and it may take DOCKER_INSPECT_TIMEOUT_S.
         self._release_reports()
         # `docker kill` also fails on a container that the unanswered request already stopped.
         return answer is None and self._docker_container_stopped()
 
+    def _signal_container(self) -> bool:
+        """Sends SIGKILL to every PID in the container's cgroup; True if that killed it."""
+        signalled = False
+        for pid in self._read_cgroup_pids():
+            try:
+                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+                signalled = True
+            except PermissionError:
+                # Permission was probed while healthy, so this means it changed underneath us.
+                # Stop trusting the fast path and fall through to the socket.
+                self._direct_kill_ok = False
+                return False
+            except OSError:
+                continue
+        return signalled
+
     def _keep_down(self) -> None:
         """Turns off the container's restart policy after its processes were killed behind dockerd.
 
-        Over the control socket first, then through the `docker` CLI. A failure is not reported:
-        the kill itself already succeeded, and nothing more can be done for the host here.
+        Over the control socket first, then through the `docker` CLI. A failure or an error is not
+        reported: the kill itself already succeeded, and nothing more can be done for the host here.
         """
-        if self._docker_api("update", b'{"RestartPolicy": {"Name": "no"}}'):
+        try:
+            updated = self._docker_api("update", b'{"RestartPolicy": {"Name": "no"}}')
+        except Exception:  # noqa: BLE001 - the CLI still has its turn
+            updated = False
+        if updated:
             return
-        self._docker_cli("update", "--restart=no")
+        try:
+            self._docker_cli("update", "--restart=no")
+        except Exception:  # noqa: BLE001 - the container is dead all the same
+            return
 
     def _docker_cli(self, *command: str) -> bool:
         """Runs one `docker` command about the container, the last one there is, for up to 30 s.
 
         It may hang with the host, so the reports go out beside it: at once if the kill is already
         out, otherwise REPORT_HOLD_S after it began. Report threads that could not start before are
-        tried again only when the command runs, so that they never hold up a kill.
+        tried again only when the command runs, so that they never hold up a kill. An error while the
+        reports are let out does not keep the command from running, and one beside the running
+        command does not abandon it.
 
         Returns:
             bool: True if the command succeeded.
         """
         deadline = time.monotonic() + DOCKER_CLI_LIMIT_S
-        self._reports_due.set()
+        with contextlib.suppress(Exception):
+            self._reports_due.set()
         try:
             process = subprocess.Popen(
                 ["docker", *command, self._target()],
@@ -689,10 +720,10 @@ class MemoryPressureWatchdog:
             )
         except (OSError, subprocess.SubprocessError):
             return False
-        self._start_reports()
         try:
+            self._start_reports()
             return process.wait(timeout=0 if self._hold_over.is_set() else REPORT_HOLD_S) == 0
-        except subprocess.TimeoutExpired:
+        except Exception:  # noqa: BLE001 - mostly TimeoutExpired; the child runs on after any error
             self._release_reports()
         return self._reap(process, max(0.0, deadline - time.monotonic()))
 
