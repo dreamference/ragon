@@ -3989,6 +3989,30 @@ mod tests {
         assert!(matches!(resolve(&elsewhere, &Fixed::new(vec![spark1()])), Resolution::Host(host) if host == "http://192.0.2.50:8000"));
     }
 
+    /// Tracker #1744: a shell of another account than the installed node's service, which keeps the pin.
+    #[test]
+    fn a_shell_of_another_account_does_not_take_this_machine_for_its_primary() {
+        use ragon_remote_node::primary_only::{FACT_FILE, Places, publish};
+        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let places = Places::only(state.path());
+        let inputs = || {
+            let service = || ragon_web_server::primary_only::service_primary_in(Ok(Some(places.clone())));
+            Inputs { is_node: true, primary: locator::own_primary_beside(Some(home.path()), service), ..Inputs::default() }
+        };
+        let goes = || resolve(&inputs(), &Fixed::new(two_clusters()));
+        let own = Resolution::Host(crate::DEFAULT_VLLM_HOST.into());
+        assert_eq!(goes(), own, "a service that says nothing");
+        publish(&places, Some(&Ok(OFFICE.into()))).unwrap();
+        assert_eq!(used(goes()), OFFICE);
+        // The pin names nobody, or the file itself is damaged.
+        publish(&places, Some(&Ok(String::new()))).unwrap();
+        assert!(refusal(goes()).contains(PIN_ENV));
+        std::fs::write(state.path().join(FACT_FILE), "{").unwrap();
+        assert!(refusal(goes()).contains(PIN_ENV));
+        publish(&places, None).unwrap();
+        assert_eq!(goes(), own, "not paired");
+    }
+
     #[test]
     fn a_node_that_now_has_the_primarys_last_address_is_not_called() {
         // The primary is off, and the one machine that answers is a node at the primary's old address.
