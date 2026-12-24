@@ -2836,6 +2836,20 @@ LINUX_ONLY_TESTS = {
         ),
         "darwin",
     ),
+    "test_remote_public_web_name.py": (
+        "a public page is served only by a node that runs Linux or macOS",
+        (
+            "test_a_name_can_be_released_with_the_switch_off",
+            "test_with_the_switch_on_the_binary_gets_the_level_and_the_words",
+            "test_the_binarys_exit_code_is_the_commands",
+        ),
+        "darwin",
+    ),
+    "test_agent_runs_automation.py": (
+        "the queue counts the runs of a primary, which runs Linux or macOS (/proc or ps)",
+        ("test_automations_over_the_cap_wait_in_order_and_start_when_one_ends",),
+        "darwin",
+    ),
     "test_remote_public_web_enable.py": (
         "a public page is served only by a node that runs Linux or macOS",
         (
