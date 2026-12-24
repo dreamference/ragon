@@ -66,7 +66,7 @@ FRONT_NEXT: Final[str] = "next"
 OLD_DIR: Final[str] = "old"
 # The new page's sources link to its own folder (/next/); when it is the front page, those links name the root.
 # The next.css and next.js assets keep their /next/ paths.
-NEXT_LINK: Final[re.Pattern[str]] = re.compile(r"/next/(?!next\.(?:css|js)\b)")
+NEXT_LINK: Final[re.Pattern[str]] = re.compile(r"/next/(?!(?:next|assist[a-z-]*)\.(?:css|js|html)\b)")
 NEXT_DIR: Final[str] = "next"
 SWITCH_ON: Final[str] = "1"
 # The new page: its sources are under ``website/src/next/``, its strings under ``website/i18n/next/<section>/``.
@@ -84,6 +84,12 @@ PRIVACY_TEMPLATE: Final[Path] = NEXT_SRC_DIR / "privacy.html"
 PRIVACY_SLUG: Final[str] = "privacy"
 # The cookie build switch (``WEBSITE_COOKIES=1``, default off). With it off, ``consent.js`` is not built into next.js.
 COOKIES_SWITCH: Final[str] = "WEBSITE_COOKIES"
+# The "Ask Ragon" panel (docs/dev/site-assistant.md): off unless the switch is set; the service is not public.
+ASSIST_SWITCH: Final[str] = "WEBSITE_ASSISTANT"
+ASSIST_URL_VARIABLE: Final[str] = "WEBSITE_ASSISTANT_URL"
+ASSIST_FILES: Final[tuple[str, str]] = ("assist-open.css", "assist-open.js", "assist.css", "assist.js")
+# Fetched on the first click only, so not part of what a page loads.
+ASSIST_LAZY: Final[tuple[str, str]] = ("assist.css", "assist.js")
 COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
 FIT_TABLE_FILE: Final[Path] = WEBSITE_DIR.parent / "release" / "fit-table.json"
@@ -147,7 +153,7 @@ STATIC_CHECK: Final[Path] = WEBSITE_DIR / "src" / "site_static_check.py"
 NUMBERS_CHECK: Final[Path] = WEBSITE_DIR / "src" / "site_numbers.py"
 FACTS_FILE: Final[Path] = WEBSITE_DIR.parent / "docs" / "facts.json"
 BRAND_MANIFEST: Final[Path] = WEBSITE_DIR / "src" / "brand-assets.json"
-ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.", "companies.page_description")
+ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.", "companies.page_description", "assist.ui_")
 
 GLOBE_ICON: Final[str] = (
     '<svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" '
@@ -392,6 +398,85 @@ class WebsiteBuilder:
         return os.environ.get(COOKIES_SWITCH, "") == SWITCH_ON
 
     @classmethod
+    def assist_enabled(cls) -> bool:
+        """Return True when the assistant switch (``WEBSITE_ASSISTANT=1``) is on; it is off by default."""
+        return os.environ.get(ASSIST_SWITCH, "") == SWITCH_ON
+
+    @classmethod
+    def assist_insert(cls, page: str, template: str, before: str) -> str:
+        """Return the page with one of the assistant's templates before ``before``, when the panel is on.
+
+        Args:
+            page: The page template.
+            template: The file under ``src/next/assist``; ``button.html`` also adds the CSS and the loader.
+            before: The closing tag the template goes in front of.
+
+        Returns:
+            The page template, unchanged when the switch is off.
+        """
+        if not cls.assist_enabled():
+            return page
+        extra = (NEXT_SRC_DIR / "assist" / template).read_text(encoding="utf-8")
+        if template == "button.html":
+            head = (
+                '<link rel="stylesheet" href="/next/assist-open.css">\n'
+                '<script src="/next/assist-open.js" defer></script>\n</head>'
+            )
+            page = page.replace("</head>", head, 1)
+        return page.replace(before, extra + before, 1)
+
+    @classmethod
+    def assist_assets(cls) -> dict[str, str]:
+        """Return the panel's own files by name, empty when the switch is off."""
+        if not cls.assist_enabled():
+            return {}
+        source = NEXT_SRC_DIR / "assist"
+        return {
+            name: (source / name.removeprefix("assist-")).read_text(encoding="utf-8")
+            for name in ASSIST_FILES
+        }
+
+    @classmethod
+    def assist_panels(
+        cls, next_dir: Path, languages: list[dict[str, Any]]
+    ) -> list[tuple[Path, str]]:
+        """Return each language's panel fragment and its path, empty when the switch is off."""
+        if not cls.assist_enabled():
+            return []
+        template = (NEXT_SRC_DIR / "assist" / "panel.html").read_text(encoding="utf-8")
+        return [
+            (
+                next_dir / f"assist-{language['code']}.html",
+                cls.fill_page(template, language, languages, cls.page_path(language["code"])),
+            )
+            for language in languages
+        ]
+
+    @classmethod
+    def write_assist(cls, next_dir: Path, assets: dict[str, str]) -> list[Path]:
+        """Write the panel's files into ``next_dir``; with the switch off, remove a preview's leftovers.
+
+        Args:
+            next_dir: The built ``next/`` directory.
+            assets: The files by name, from ``assist_assets``.
+
+        Returns:
+            The paths written.
+        """
+        written = []
+        if not assets:
+            for path in next_dir.glob("assist-*.html"):
+                path.unlink()
+        for name in ASSIST_FILES:
+            path = next_dir / name
+            if name in assets:
+                path.write_text(assets[name], encoding="utf-8", newline="\n")
+                written.append(path)
+            else:
+                path.unlink(missing_ok=True)
+        return written
+
+    @classmethod
     def concat_files(cls, directory: Path, suffix: str, skip: frozenset[str] = frozenset()) -> str:
         """Join every ``*<suffix>`` file of a directory, in name order.
 
@@ -428,6 +513,7 @@ class WebsiteBuilder:
                 language and lists every missing key, not just the first.
         """
         page = cls.expand_sections(NEXT_SRC_DIR / "page.html")
+        page = cls.assist_insert(page, "button.html", "</body>")
         return cls.fill_page(page, language, languages, cls.page_path(language["code"]))
 
     @classmethod
@@ -533,6 +619,7 @@ class WebsiteBuilder:
             KeyError: When the page uses string keys this language has no value for.
         """
         page = PRIVACY_TEMPLATE.read_text(encoding="utf-8")
+        page = cls.assist_insert(page, "privacy.html", "</main>")
         if path is None:
             path = f"{cls.page_path(language['code'])}{PRIVACY_SLUG}/"
         return cls.fill_page(page, language, languages, path)
@@ -591,15 +678,18 @@ class WebsiteBuilder:
             if code == DEFAULT_LANGUAGE:
                 # /old/ is the old English page (not the old root, whose redirect would lead to the new pages).
                 old.append((out_dir / OLD_DIR / "index.html", cls.render(language, languages)))
+        assist = cls.assist_assets()
         for path, text in fresh:
-            cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
+            counted = text + "".join(v for k, v in assist.items() if k not in ASSIST_LAZY)
+            cls.check_size_budget(path, counted, out_dir, shared=(css_text, js_text))
         cls.check_front_styles(out_dir, fresh, css_text, js_text)
         next_dir.mkdir(parents=True, exist_ok=True)
         css, js = next_dir / "next.css", next_dir / "next.js"
         css.write_text(css_text, encoding="utf-8", newline="\n")
         js.write_text(js_text, encoding="utf-8", newline="\n")
-        written = [css, js]
-        for path, text in [*fresh, *old]:
+        written = [css, js, *cls.write_assist(next_dir, assist)]
+        panels = [(p, cls.front_links(t)) for p, t in cls.assist_panels(next_dir, languages)]
+        for path, text in [*fresh, *old, *panels]:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
             written.append(path)
@@ -635,6 +725,7 @@ class WebsiteBuilder:
         check = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(check)
         overlay = {f"/{NEXT_DIR}/next.css": css_text, f"/{NEXT_DIR}/next.js": js_text}
+        overlay.update({f"/{NEXT_DIR}/{name}": text for name, text in cls.assist_assets().items()})
         problems = []
         for path, text in pages:
             page = WEBSITE_DIR / path.relative_to(out_dir)
@@ -875,8 +966,11 @@ class WebsiteBuilder:
         home = f"/next/{code}/" if slug else ""
         separator = THOUSANDS_SEPARATORS.get(code, ",")
         tail = f"{slug}/" if slug else ""
+        assist_url = os.environ.get(ASSIST_URL_VARIABLE, "") or "/assist"
         values = {
             "[[lang]]": cls.html_lang(language),
+            "[[lang_code]]": code,
+            "[[assist_url]]": html.escape(assist_url, quote=True),
             "[[dir]]": language["dir"],
             "[[canonical]]": f"{SITE_URL}{path}",
             "[[og_image]]": f"{SITE_URL}{cls.og_image_path()}",
@@ -1087,11 +1181,15 @@ class WebsiteBuilder:
                     cls.render_companies(language, languages),
                 )
             )
+        assist = cls.assist_assets()
         for path, text in pages:
-            cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
+            counted = text + "".join(v for k, v in assist.items() if k not in ASSIST_LAZY)
+            cls.check_size_budget(path, counted, out_dir, shared=(css_text, js_text))
+        written.extend(cls.write_assist(next_dir, assist))
+        pages_and_panels = [*pages, *cls.assist_panels(next_dir, languages)]
         css.write_text(css_text, encoding="utf-8", newline="\n")
         js.write_text(js_text, encoding="utf-8", newline="\n")
-        for path, text in pages:
+        for path, text in pages_and_panels:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
             written.append(path)
