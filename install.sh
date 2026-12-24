@@ -381,6 +381,9 @@ drafter/sparse-head/model.safetensors https://github.com/dreamference/ragon/rele
 
 # A probe's answer, or nothing: every probe is read-only and runs as this user.
 probe() { "$@" 2>/dev/null || true; }
+# The install record's first line (ragon-rs/src/install_record.rs); a file without it is somebody else's.
+RECORD_HEADER="ragon-install-record	1"
+is_record() { [ "$(probe head -n 1 "$1" | tr -d '\0')" = "$RECORD_HEADER" ]; }
 
 # Read the current setting without sudo or Full Disk Access. An unknown state is never writable.
 mac_remote_login_state() {
@@ -695,16 +698,19 @@ mac_account() {
 # nothing else (the format is in ragon-rs/src/install_record.rs). A folder, an account or a file that a
 # person may have is noted only when it is not there yet, and before it is made; a file that every run
 # writes over is noted each time.
-MAC_RECORD="$MAC_PREFIX/install-record"
+MAC_RECORD="$MAC_PREFIX/ragon-install-record"
+MAC_RECORDED=0  # 1: it has Ragon's header, so lines may go into it
 # What the daemon and the pairing write in the node's folder, and in the two folders of settings.
 MAC_NODE_DATA="launchd.log engine.log supervisor.log status.txt status.txt.tmp stop sidecars.txt pmset-before.txt follows.json"
 MAC_NODE_CONFIG="node-id node-advertise.json node-power.json joins-cluster primary-jwt.pub.pem service-key follows.json"
 MAC_NODE_TLS="node.pem primary.pem trust.pem"
 mac_absent() { [ "$($SUDO sh -c '[ -e "$1" ] || [ -L "$1" ] || echo absent' sh "$1" 2>/dev/null < /dev/null)" = absent ]; }
 mac_note() {  # <kind> <value> <path>
+    [ "$MAC_RECORDED" = 1 ] || return 1
     printf '%s\t%s\t%s\n' "$1" "$2" "$3" | $SUDO tee -a "$MAC_RECORD" 2>> "$LOG" > /dev/null
 }
 mac_note_new() {  # <kind> <path>...: those that are not there
+    [ "$MAC_RECORDED" = 1 ] || return 1
     $SUDO sh -c 'kind="$1"; record="$2"; shift 2
         for path in "$@"; do
             [ -e "$path" ] || [ -L "$path" ] || printf "%s\t-\t%s\n" "$kind" "$path"
@@ -720,12 +726,18 @@ mac_record_begin() {
     if mac_absent "$MAC_PREFIX"; then made=1; fi
     mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" || return 1
     if mac_absent "$MAC_RECORD"; then
-        # A node of a release that kept no record: the uninstaller goes by other proof for what it made.
+        # A node of a release that kept no record: the uninstaller leaves and names what that release made.
         if ! mac_absent "$MAC_PREFIX/engine" || ! mac_absent "$MAC_PREFIX/bin/ragon"; then older=1; fi
-        printf 'ragon-install-record\t1\n' | $SUDO tee "$MAC_RECORD" 2>> "$LOG" > /dev/null \
-            && mac_root chmod 0644 "$MAC_RECORD" || return 1
+        # Whole or not at all: no line goes into a file without the header.
+        printf '%s\n' "$RECORD_HEADER" | $SUDO tee "$MAC_RECORD.new" 2>> "$LOG" > /dev/null \
+            && mac_root chmod 0644 "$MAC_RECORD.new" && mac_root mv "$MAC_RECORD.new" "$MAC_RECORD" || return 1
+        MAC_RECORDED=1
         if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
+    elif ! is_record "$MAC_RECORD"; then
+        say "⚠️  $MAC_RECORD is not an install record of this version's; it stays as it is. Look whose it is, and move it away before you run this again."
+        return 1
     else
+        MAC_RECORDED=1
         # A line that a stopped run cut short goes, so the next one does not run into it.
         mac_root sh -c '[ -z "$(tail -c 1 "$1")" ] || { sed "\$d" "$1" > "$1.new" && chmod 0644 "$1.new" && mv "$1.new" "$1"; }' sh "$MAC_RECORD" || return 1
     fi
@@ -1565,13 +1577,18 @@ link() {  # link <target> <name>: ~/.local/bin/<name> -> target, never over a re
 # The client's install record, by which `ragon uninstall` knows its files from another program's in the
 # same folder (ragon-rs/src/install_record.rs); `ragon update` adds to it. Written before the files are
 # placed, with the lines of earlier runs, so a run cut short leaves nothing unnamed.
-{
-    cat "$INSTALL_DIR/install-record" 2>/dev/null || printf 'ragon-install-record\t1\n'
-    for name in $INSTALLED; do printf 'file\t%s\tbin/%s\n' "$(sha256 "$WORK/$name")" "$name"; done
-    printf '%s\n' "$TAG" > "$WORK/VERSION"
-    printf 'file\t%s\tVERSION\n' "$(sha256 "$WORK/VERSION")"
-} > "$INSTALL_DIR/.install-record.new"
-mv -f "$INSTALL_DIR/.install-record.new" "$INSTALL_DIR/install-record"
+CLIENT_RECORD="$INSTALL_DIR/ragon-install-record"
+if { [ -e "$CLIENT_RECORD" ] || [ -L "$CLIENT_RECORD" ]; } && ! is_record "$CLIENT_RECORD"; then
+    say "⚠️  $CLIENT_RECORD is not an install record of this version's; it stays as it is, and \`ragon uninstall\` will not remove this install."
+else
+    {
+        cat "$CLIENT_RECORD" 2>/dev/null || printf '%s\n' "$RECORD_HEADER"
+        for name in $INSTALLED; do printf 'file\t%s\tbin/%s\n' "$(sha256 "$WORK/$name")" "$name"; done
+        printf '%s\n' "$TAG" > "$WORK/VERSION"
+        printf 'file\t%s\tVERSION\n' "$(sha256 "$WORK/VERSION")"
+    } > "$CLIENT_RECORD.new"
+    mv -f "$CLIENT_RECORD.new" "$CLIENT_RECORD"
+fi
 for name in $INSTALLED; do
     install -m 0755 "$WORK/$name" "$INSTALL_DIR/bin/.$name.new"
     mv -f "$INSTALL_DIR/bin/.$name.new" "$INSTALL_DIR/bin/$name"

@@ -229,7 +229,7 @@ const MODEL: [&str; 12] = [
     "Library/Logs",
     "Users/person",
     "usr/local/lib/ragon",
-    "usr/local/lib/ragon/install-record",
+    "usr/local/lib/ragon/ragon-install-record",
 ];
 
 #[test]
@@ -855,8 +855,6 @@ fn what_stays_of_the_accounts_is_given_to_root_before_it_goes() {
 
 /// The third review of #269 (rel12-review-269-3), six points, a test or more each; the fifth is in
 /// install_record.rs, the updater's two files and tests/test_mac_install_record.py.
-const WATCHDOG_LABEL: &str = "ai.dreamference.ragon-primary-watchdog";
-
 /// The primary's watchdog as its own `install` leaves it: the program at its fixed place and a daemon of
 /// root's that starts the node's daemons again, neither in a record. Its `uninstall` removes both, whichever
 /// copy runs it; with `half` naming a part of the service that part stays, and the program goes all the same.

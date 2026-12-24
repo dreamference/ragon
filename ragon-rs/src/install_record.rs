@@ -2,12 +2,12 @@
 //! `ragon uninstall` removes exactly that.
 //!
 //! One line per thing, `kind<TAB>value<TAB>path`, after the header. install.sh writes three of them:
-//! - a Mac node's, `install-record` in its prefix, root's: the two folders (`root`), each folder it made
+//! - a Mac node's, `ragon-install-record` in its prefix, root's: the two folders (`root`), each folder it made
 //!   (`dir`), each file with its sha256 (`file`), the files the daemon will write (`data`), links with
 //!   their target (`link`), daemons with their data folder (`daemon`), and the role account and its group
 //!   with their numbers (`account`, `group`) when it made them.
 //! - an engine folder's, `.install-record` in it, with paths in the folder; the updater writes it too.
-//! - the client's, `install-record` beside `VERSION`, with paths in the install folder.
+//! - the client's, `ragon-install-record` beside `VERSION`, with paths in the install folder.
 //!
 //! `older` says that there was an install without a record before: the installer or `ragon update` began this
 //! one over it, so what it does not name is judged as without a record.
@@ -20,8 +20,9 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// The record of a Mac node and of a client.
-pub const NAME: &str = "install-record";
+/// The record of a Mac node and of a client. The name says whose it is: a folder of a person's choice can hold
+/// another package's `install-record`.
+pub const NAME: &str = "ragon-install-record";
 /// The record in an engine's folder.
 pub const ENGINE_NAME: &str = ".install-record";
 /// The first line; a later format has another number.
@@ -128,15 +129,18 @@ pub fn begin(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result
 }
 
 /// Notes files and links that are about to be put in place, as (kind, value, path), in a record that is
-/// there; without one there is none to keep, and the uninstall of such an install goes by other proof.
+/// there; without one there is none to keep. A file without Ragon's header is somebody else's and stays as it is.
 pub fn note(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result<()> {
-    let text = match std::fs::read_to_string(record) {
+    let text = match std::fs::read(record) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    if std::str::from_utf8(&text).map_or(true, |text| Record::parse(text).is_err()) {
+        return Ok(());
+    }
     // A line that was cut short is ended, so that it does not run into the next one.
-    let mut add = if text.ends_with('\n') { String::new() } else { "\n".to_string() };
+    let mut add = if text.ends_with(b"\n") { String::new() } else { "\n".to_string() };
     add.extend(lines.iter().map(|(kind, value, path)| format!("{kind}\t{value}\t{path}\n")));
     std::fs::OpenOptions::new().append(true).open(record)?.write_all(add.as_bytes())
 }

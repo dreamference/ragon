@@ -2,8 +2,8 @@
 //!
 //! What that is, the install record says (`install_record.rs`), and nothing else is removed: a file whose
 //! content is not the noted one, a file without a line, a link that leads elsewhere, all stay and are named.
-//! A node of a release that kept no record loses only what shows by its content that it is Ragon's: its
-//! daemons, the link to the engine, its `ragon`, and an account with every mark of the installer's.
+//! A node of a release that kept no record loses its daemons, which are known by their fixed places and by the
+//! program and the folder they run with, and what an engine folder's own record names; the rest stays and is named.
 //!
 //! Before anything: the folders must be real ones that only root can write, the record this node's, and
 //! the registered daemons this install's own ([`Mac::refusals`]). Then in the order that keeps a second run
@@ -34,8 +34,9 @@ const ACCOUNT: &str = "_ragon";
 /// `launchctl print` for a service launchd does not know.
 const NOT_FOUND: i32 = 113;
 const RECEIPT: &str = "remote-login-enabled";
-/// `ragon_primary_watchdog::service::PROGRAM` is this name in the default prefix.
+/// `ragon_primary_watchdog::service`: `PROGRAM` is this name in the default prefix, and its launchd label.
 pub const WATCHDOG: &str = "ragon-primary-watchdog";
+pub const WATCHDOG_LABEL: &str = "ai.dreamference.ragon-primary-watchdog";
 const SSH_SETTINGS: &str = "System Settings > General > Sharing > Remote Login";
 
 /// Where the node is and how its tools are called; a test names its own folders and stand-ins.
@@ -64,7 +65,7 @@ pub struct Mac {
 pub struct Report {
     pub left: Vec<String>,
     pub kept: Vec<String>,
-    /// The paths of `kept` that no later run takes.
+    /// The paths of `kept` in the node's folders that no later run takes.
     pub by_hand: Vec<PathBuf>,
 }
 
@@ -208,10 +209,14 @@ impl Mac {
         self.library.join("Logs").join("Ragon")
     }
 
+    /// Where every release's sidecars keep their data, whatever the node's state folder (`mac_sidecars.py`).
+    fn sidecars(&self) -> PathBuf {
+        self.library.join("Application Support").join("Ragon")
+    }
+
     /// The folders with the node's files: the two that were chosen, and the sidecars' own two.
     fn roots(&self) -> Vec<PathBuf> {
-        let sidecars = self.library.join("Application Support").join("Ragon");
-        let mut roots = vec![self.prefix.clone(), self.state.clone(), sidecars, self.logs()];
+        let mut roots = vec![self.prefix.clone(), self.state.clone(), self.sidecars(), self.logs()];
         roots.sort();
         roots.dedup();
         roots
@@ -256,18 +261,6 @@ impl Mac {
             let Some(record) = std::fs::read_to_string(&noted).ok().and_then(|text| Record::parse(&text).ok()) else { continue };
             made.extend(record.made(&folder).into_iter().filter(|(path, _)| path.starts_with(&folder)));
             made.extend([(folder, Made::Folder), (noted, Made::Data)]);
-        }
-        if older(record) {
-            for link in ["engine", ".engine.link.new"].map(|name| self.prefix.join(name)) {
-                if let Some(target) = std::fs::read_link(&link).ok().and_then(|target| target.to_str().map(str::to_string)).filter(|target| is_engine(target)) {
-                    made.entry(link).or_insert(Made::Link(vec![target]));
-                }
-            }
-            for file in ["ragon", "ragon.previous"].map(|name| self.prefix.join("bin").join(name)) {
-                if is(&file) == Is::File && is_ragon(&file) {
-                    made.entry(file).or_insert(Made::Data);
-                }
-            }
         }
         made
     }
@@ -355,7 +348,7 @@ impl Mac {
             }
         }
         for (label, name) in DAEMONS {
-            let data = record.as_ref().and_then(|record| record.path_of("daemon", label)).map_or_else(|| self.state.join(name), PathBuf::from);
+            let data = record.as_ref().and_then(|record| record.path_of("daemon", label)).map_or_else(|| if label == NODE_LABEL { self.node() } else { self.sidecars().join(name) }, PathBuf::from);
             refused.extend(self.not_ours(label, &self.plist(label), &data));
         }
         if is(&agent) != Is::Absent {
@@ -366,9 +359,8 @@ impl Mac {
         if is(&own) != Is::Absent {
             refused.extend([(&self.prefix, Is::Folder), (&self.prefix.join("bin"), Is::Folder), (&own, Is::File)].iter().filter_map(|(path, wanted)| self.unsound(path, *wanted)));
         }
-        let watchdog = self.watchdog();
-        if is(&watchdog) != Is::Absent {
-            refused.extend([(&self.prefix, Is::Folder), (&watchdog, Is::File)].iter().filter_map(|(path, wanted)| self.unsound(path, *wanted)));
+        if self.has_watchdog() && is(&self.watchdog) != Is::Absent {
+            refused.extend([(&self.prefix, Is::Folder), (&self.watchdog, Is::File)].iter().filter_map(|(path, wanted)| self.unsound(path, *wanted)));
             refused.dedup();
         }
         refused
@@ -437,9 +429,11 @@ impl Mac {
         self.prefix.join("bin").join("ragon")
     }
 
-    /// Root's copy of the primary's watchdog, which its own `install` puts beside the node's files.
-    fn watchdog(&self) -> PathBuf {
-        self.prefix.join(WATCHDOG)
+    /// Whether this node has the primary's watchdog, or what an uninstall of it left. It is one a Mac, at its
+    /// fixed place, and watches a node of the default prefix only; a copy in another prefix is a file like any other.
+    fn has_watchdog(&self) -> bool {
+        self.watchdog.parent() == Some(&self.prefix)
+            && (is(&self.watchdog) != Is::Absent || is(&self.plist(WATCHDOG_LABEL)) != Is::Absent || self.loaded(WATCHDOG_LABEL) != Ok(false))
     }
 
     /// The installer's record that it switched Remote Login on: an empty folder of root's.
@@ -459,34 +453,24 @@ impl Mac {
     }
 
     /// Whether the account is the installer's: the number is the noted one, and nothing of it says otherwise
-    /// (an install that was cut short set only some of the rest). Without a record it has every mark.
+    /// (an install that was cut short set only some of the rest). Its marks alone say nothing: install.sh
+    /// gives them to an account that was there before it too.
     fn is_our_user(&self, record: Option<&Record>) -> bool {
+        let Some(noted) = record.and_then(|record| record.value_of("account")) else { return false };
         let user = format!("/Users/{ACCOUNT}");
-        let id = self.value(&user, "UniqueID");
-        let home = self.value(&user, "NFSHomeDirectory").map(|home| Path::new(&home) == self.node());
-        let marks = || ACCOUNT_MARKS.iter().map(|(key, wanted)| self.value(&user, key).map(|found| found == *wanted));
-        match record.and_then(|record| record.value_of("account")) {
-            Some(noted) => id.as_deref() == Some(noted) && home != Some(false) && marks().all(|mark| mark != Some(false)),
-            None => {
-                older(record)
-                    && id.is_some()
-                    && self.value(&user, "PrimaryGroupID") == id
-                    && home == Some(true)
-                    && marks().all(|mark| mark == Some(true))
-            }
-        }
+        self.value(&user, "UniqueID").as_deref() == Some(noted)
+            && self.value(&user, "NFSHomeDirectory").is_none_or(|home| Path::new(&home) == self.node())
+            && ACCOUNT_MARKS.iter().all(|(key, wanted)| self.value(&user, key).is_none_or(|found| found == *wanted))
     }
 
-    /// Whether the group is the installer's: of the noted number, or that of its account, with no members,
+    /// Whether the group is the installer's: of the noted number, with no members,
     /// and not the group of an account that stays.
     fn is_our_group(&self, record: Option<&Record>) -> bool {
-        let (user, group) = (format!("/Users/{ACCOUNT}"), format!("/Groups/{ACCOUNT}"));
-        let id = self.value(&group, "PrimaryGroupID");
-        let ours = match record.and_then(|record| record.value_of("group")) {
-            Some(noted) => id.as_deref() == Some(noted) && (self.value(&user, "UniqueID").is_none() || self.is_our_user(record)),
-            None => older(record) && id.is_some() && self.is_our_user(record) && self.value(&user, "UniqueID") == id,
-        };
-        ours && self.value(&group, "GroupMembership").is_none()
+        let Some(noted) = record.and_then(|record| record.value_of("group")) else { return false };
+        let group = format!("/Groups/{ACCOUNT}");
+        self.value(&group, "PrimaryGroupID").as_deref() == Some(noted)
+            && (self.value(&format!("/Users/{ACCOUNT}"), "UniqueID").is_none() || self.is_our_user(record))
+            && self.value(&group, "GroupMembership").is_none()
     }
 
     /// Whether the record names the model, and it is there or cannot be seen before sudo.
@@ -500,8 +484,12 @@ impl Mac {
         let record = self.record().unwrap_or_default();
         let made = self.made(record.as_ref());
         let mut plan = Vec::new();
-        if is(&self.watchdog()) != Is::Absent {
-            plan.push(format!("the primary's watchdog and its service ({} uninstall)", self.watchdog().display()));
+        if self.has_watchdog() {
+            plan.push(if is(&self.watchdog) == Is::Absent {
+                format!("the service of the primary's watchdog, whose program is gone ({WATCHDOG_LABEL})")
+            } else {
+                format!("the primary's watchdog and its service ({} uninstall)", self.watchdog.display())
+            });
         }
         for (label, _) in DAEMONS {
             let plist = self.plist(label);
@@ -569,19 +557,38 @@ impl Mac {
         if report.left.is_empty() {
             self.last(record.as_ref(), &made, &mut report);
         }
+        // Only what is in one of the node's folders is for a command: a folder of a person's choice may be
+        // shared, and one above it is the Mac's.
+        let roots = self.roots();
+        report.by_hand.retain(|path| {
+            roots.iter().any(|root| path != root && path.starts_with(root)) && !roots.iter().any(|root| root.starts_with(path))
+        });
         report
     }
 
-    /// The watchdog removes its own service and program; no record names them.
+    /// The watchdog removes its own service and program; no record names them. Its program goes also when the
+    /// service could not, so the service is asked for afterwards, and by a next run without the program.
     fn unwatch(&self, purge: bool, report: &mut Report) {
-        let program = self.watchdog();
-        if is(&program) == Is::Absent {
+        if !self.has_watchdog() {
             return;
         }
-        let program = program.to_string_lossy();
-        let words: Vec<&str> = [&*program, "uninstall"].into_iter().chain(purge.then_some("--purge")).collect();
-        if let Err(why) = self.root(&words) {
-            report.left.push(format!("the primary's watchdog: {why}; remove it with: sudo {}", words.join(" ")));
+        let mut said = None;
+        if is(&self.watchdog) != Is::Absent {
+            let program = self.watchdog.to_string_lossy();
+            let words: Vec<&str> = [&*program, "uninstall"].into_iter().chain(purge.then_some("--purge")).collect();
+            if let Err(why) = self.root(&words) {
+                if is(&self.watchdog) != Is::Absent {
+                    return report.left.push(format!("the primary's watchdog: {why}; remove it with: sudo {}", words.join(" ")));
+                }
+                said = Some(why);
+            }
+        }
+        if let Err(why) = self.unload(WATCHDOG_LABEL) {
+            return report.left.push(format!("the service of the primary's watchdog, {WATCHDOG_LABEL}: {why}"));
+        }
+        self.delete(&self.plist(WATCHDOG_LABEL), report);
+        if let Some(why) = said.filter(|_| report.left.is_empty()) {
+            report.kept.push(format!("whatever the watchdog's own uninstall could not remove; the program and the service are gone. It said: {why}"));
         }
     }
 
@@ -741,9 +748,10 @@ impl Mac {
             if last.contains(path) || model(path) && matches!(made.get(path), Some(Made::File(_) | Made::Data)) {
                 continue;
             }
-            // The highest folder that nobody noted says it for all that is in it.
+            // The highest folder that nobody noted says it for all that is in it; never one of the node's
+            // folders, or one above them.
             let mut top = path.as_path();
-            for dir in path.ancestors().skip(1).take_while(|dir| !roots.iter().any(|root| root == dir) && made.get(*dir) != Some(&Made::Folder) && !last.iter().any(|one| one == dir)) {
+            for dir in path.ancestors().skip(1).take_while(|dir| !roots.iter().any(|root| root.starts_with(dir)) && made.get(*dir) != Some(&Made::Folder) && !last.iter().any(|one| one == dir)) {
                 top = dir;
             }
             let why = match (made.contains_key(top), recorded) {
@@ -766,13 +774,13 @@ impl Mac {
     fn last(&self, record: Option<&Record>, made: &BTreeMap<PathBuf, Made>, report: &mut Report) {
         let own = self.own_ragon();
         if is(&own) == Is::File {
-            let ours = match made.get(&own) {
-                Some(Made::File(sums)) => self.unchanged(&[(&own, sums)]).is_ok_and(|same| !same.is_empty()),
-                Some(Made::Data) => true,
-                _ => false,
+            let sums = match made.get(&own) {
+                Some(Made::File(sums)) => Some(sums),
+                _ => None,
             };
+            let ours = sums.is_some_and(|sums| self.unchanged(&[(&own, sums)]).is_ok_and(|same| !same.is_empty()));
             if !ours {
-                report.keep(&own, " (not the ragon that the installer put there)");
+                report.keep(&own, if sums.is_some() { " (not the ragon that the installer put there)" } else { " (no install record says that it is the node's)" });
             } else {
                 self.delete(&own, report);
                 if !report.left.is_empty() {
@@ -922,11 +930,6 @@ const WEIGHTS: [&str; 2] = ["model", "drafter"];
 /// Whether (a part of) this node was there before installs kept a record.
 fn older(record: Option<&Record>) -> bool {
     record.is_none_or(|record| record.value_of("older").is_some())
-}
-
-/// Whether a program is a `ragon`: each has the name of the node's daemon in it.
-fn is_ragon(file: &Path) -> bool {
-    std::fs::read(file).is_ok_and(|text| text.windows(NODE_LABEL.len()).any(|part| part == NODE_LABEL.as_bytes()))
 }
 
 /// `ragon uninstall --node` on a Mac: the exit code when the run ends here, or `None` when the
