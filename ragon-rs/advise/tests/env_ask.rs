@@ -85,7 +85,8 @@ fn from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones() {
     set("RAGON_ADVISOR_SKIP_FILE", skip.to_str().unwrap());
     set("RAGON_ADVISOR_URL", &stub.url());
     set("RAGON_ADVISOR_WAIT_MS", "5000");
-    let env = Env::from_process();
+    let mut env = Env::from_process();
+    env.set_up = true; // no pairing is recorded in this environment, and only a set-up advisor is consulted
     std::fs::write(&skip, "").unwrap();
     assert_eq!(ask(&env, "q", &dir), Err("skipped by the user".to_string()));
     assert!(stub.requests().is_empty());
