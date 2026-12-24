@@ -8,6 +8,8 @@
 //! the file is `<profile>\.ssh\authorized_keys`, and its ACL is cut down to that user, SYSTEM and
 //! the administrators, which `StrictModes` demands.
 
+use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -738,10 +740,11 @@ pub(crate) fn node_files() -> Result<NodeFiles, String> {
 }
 
 fn serve_certificate(operation: &str) -> i32 {
+    let began = Instant::now();
     match node_files() {
         Ok(files) => {
-            let serve = |files: &NodeFiles| files.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr());
-            serve_and_name(operation, &files, serve, still_open, &mut std::io::stderr())
+            let (mut source, mut out, mut err) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+            serve_and_name(operation, &files, began, &mut source, &mut out, &mut err, still_open)
         }
         Err(reason) => {
             eprintln!("{reason}");
@@ -752,27 +755,70 @@ fn serve_certificate(operation: &str) -> i32 {
 
 /// The primary gives the whole command 60 s (`NODE_TIMEOUT_S`, dreamference/node/node_certificate.py).
 const PRIMARY_WAITS: Duration = Duration::from_secs(50);
+/// For everything that follows an installed certificate, together: it only says which web servers to
+/// restart. A closed server looks for its primary on the network before it answers.
+const AFTERWARDS: Duration = Duration::from_secs(12);
 
-/// `serve`, and after an installed certificate the web servers that did not close: the primary passes
-/// these lines on to the person who pairs. `open` gets the time that is left for it.
-fn serve_and_name(operation: &str, files: &NodeFiles, serve: impl FnOnce(&NodeFiles) -> i32, open: fn(Duration) -> Vec<String>, err: &mut dyn std::io::Write) -> i32 {
-    let began = Instant::now();
-    let code = serve(files);
-    if code == 0 && operation == cluster_certificate::INSTALL_OPERATION {
-        for line in open_web_servers(files, || open(PRIMARY_WAITS.saturating_sub(began.elapsed()))) {
+/// Answers the certificate operation, and after an installed certificate names the web servers that
+/// did not close: the primary passes these lines on to the person who pairs. `open` gets the time that
+/// is left for it since the command `began`. Whether the node is paired now is what the primary sent:
+/// asking the service again could take longer than the primary waits, for a pairing that worked.
+fn serve_and_name(
+    operation: &str,
+    files: &NodeFiles,
+    began: Instant,
+    source: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    open: impl FnOnce(Duration) -> Vec<String>,
+) -> i32 {
+    if operation != cluster_certificate::INSTALL_OPERATION {
+        return files.serve(operation, source, out, err);
+    }
+    let mut sent = Vec::new();
+    if let Err(error) = source.take(cluster_certificate::MAX_BYTES).read_to_end(&mut sent) {
+        let _ = writeln!(err, "The certificate was not installed: {error}");
+        return 1;
+    }
+    let code = files.serve(operation, &mut sent.as_slice(), out, err);
+    if code == 0 && brings_a_certificate(&sent) {
+        for line in open(PRIMARY_WAITS.saturating_sub(began.elapsed()).min(AFTERWARDS)) {
             let _ = writeln!(err, "{line}");
         }
     }
     code
 }
 
-/// What `open` says of this machine's web servers when the node is paired; nothing when it is not.
-pub(crate) fn open_web_servers(files: &NodeFiles, open: impl FnOnce() -> Vec<String>) -> Vec<String> {
-    if files.certified() == Ok(true) { open() } else { Vec::new() }
+/// Whether this installation pairs the node; the primary takes a certificate back with an empty one.
+fn brings_a_certificate(sent: &[u8]) -> bool {
+    let sent: serde_json::Value = serde_json::from_slice(sent).unwrap_or_default();
+    sent["certificate"].as_str().is_some_and(|certificate| !certificate.is_empty())
+}
+
+/// After a request that ended well: what `open` says of this machine's web servers when the node is
+/// paired. The question whether it is and `open` share one limit. `joined`: the primary's key was let
+/// in just now, so a service that fails to say it is told to the person too.
+pub(crate) fn open_when_paired(files: &NodeFiles, joined: bool, within: Duration, open: impl FnOnce(Duration) -> Vec<String>) -> Vec<String> {
+    let until = Instant::now() + within;
+    let files = files.clone();
+    let (tell, told) = std::sync::mpsc::channel();
+    // Not waited for: one that hangs ends with the command.
+    std::thread::spawn(move || tell.send(files.certified()));
+    match told.recv_timeout(within) {
+        Ok(Ok(true)) => open(until.saturating_duration_since(Instant::now())),
+        Ok(Ok(false)) => Vec::new(),
+        Ok(Err(_)) if !joined => Vec::new(),
+        _ => vec!["⚠️ The node's service did not say whether this node is paired, so its web servers were not checked. If it is paired, restart each `ragon web` that was started before the last update.".into()],
+    }
+}
+
+/// The same for [`still_open`], within the time for everything that follows a pairing.
+pub(crate) fn still_open_when_paired(files: &NodeFiles, joined: bool) -> Vec<String> {
+    open_when_paired(files, joined, AFTERWARDS, still_open)
 }
 
 /// A line for each web server of this machine that did not close ([`ragon_web_server::old_servers`]).
-pub(crate) fn still_open(within: Duration) -> Vec<String> {
+fn still_open(within: Duration) -> Vec<String> {
     let home = ragon_airgapped::codex_home().unwrap_or_default();
     ragon_web_server::old_servers::open_here(&ragon_web_server::auth::state_dir(&home), within)
 }
@@ -1019,23 +1065,103 @@ mod tests {
 
     const KEY: &str = "ssh-ed25519 AAAAfirst a";
 
-    /// #1486: a web server that was started before an update does not read that the node is paired.
+    /// A node whose service answers `quick` operations with success and nothing else at all.
+    #[cfg(unix)]
+    fn stalled_service(name: &str, quick: &'static str) -> (PathBuf, NodeFiles) {
+        use ragon_remote_node::node_account::{SOCKET_NAME, ServiceNode};
+        // Short: a socket's address is.
+        let state = Path::new("/tmp").join(format!("ragon-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(state.join(SOCKET_NAME)).unwrap();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line).unwrap();
+                if line.split(' ').next() == Some(quick) {
+                    stream.write_all(b"0  \n").unwrap();
+                }
+                held.push(stream);
+            }
+        });
+        let files = NodeFiles::Service(ServiceNode::new(&state));
+        (state, files)
+    }
+
+    /// What `work` returns, and how long it took; it fails when that is longer than a test waits.
+    #[cfg(unix)]
+    fn timed<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> (T, Duration) {
+        let began = Instant::now();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(work()));
+        (told.recv_timeout(Duration::from_secs(10)).expect("the command ends in time"), began.elapsed())
+    }
+
+    const PAIRS: &str = r#"{"token": "t", "certificate": "c", "trust": "t"}"#;
+
+    /// #1486: a web server that was started before an update does not read that the node is paired. A
+    /// service that installs the certificate and then says nothing more does not hold the answer up.
+    #[cfg(unix)]
     #[test]
-    fn a_pairing_names_the_web_servers_that_stay_open() {
+    fn a_pairing_names_the_web_servers_that_stay_open_whatever_the_service_does_afterwards() {
+        let (state, files) = stalled_service("install", "certificate-install");
+        let said = |sent: &'static str, ago: u64| {
+            let files = files.clone();
+            let (answer, took) = timed(move || {
+                let began = Instant::now().checked_sub(Duration::from_secs(ago)).unwrap();
+                let mut err = Vec::new();
+                let open = |within: Duration| vec![format!("⚠️ an open server, {} s", within.as_secs_f32().ceil())];
+                let code = serve_and_name("certificate-install", &files, began, &mut sent.as_bytes(), &mut Vec::new(), &mut err, open);
+                (code, String::from_utf8(err).unwrap())
+            });
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            answer
+        };
+        assert_eq!(said(PAIRS, 0), (0, "⚠️ an open server, 12 s\n".into()));
+        assert_eq!(said(PAIRS, 45), (0, "⚠️ an open server, 5 s\n".into()), "what came before is off the limit");
+        assert_eq!(said(PAIRS, 70), (0, "⚠️ an open server, 0 s\n".into()));
+        let taken_back = r#"{"token": "t", "certificate": "", "trust": ""}"#;
+        assert_eq!(said(taken_back, 0), (0, String::new()), "nothing has to close");
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn a_certificate_that_is_not_installed_names_no_web_server() {
         let home = tempfile::tempdir().unwrap();
         let files = NodeFiles::Own(home.path().into(), None);
-        let said = |operation: &str, code: i32| {
-            let mut err = Vec::new();
-            assert_eq!(serve_and_name(operation, &files, |_| { std::thread::sleep(Duration::from_millis(30)); code }, |within| vec![format!("an open server {}", within < PRIMARY_WAITS - Duration::from_millis(25))], &mut err), code);
-            String::from_utf8(err).unwrap()
-        };
-        assert_eq!(said("certificate-install", 0), "", "the primary took the certificate back: nothing has to close");
+        for (operation, code) in [("certificate-install", 1), ("certificate-read", 0)] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let open = |_| panic!("{operation}: nothing was installed");
+            assert_eq!(serve_and_name(operation, &files, Instant::now(), &mut PAIRS.as_bytes(), &mut out, &mut err, open), code);
+        }
+    }
+
+    /// The same at this machine's own request, where the service is asked whether the node is paired.
+    #[cfg(unix)]
+    #[test]
+    fn a_service_that_does_not_say_whether_the_node_is_paired_does_not_hold_the_request_up() {
+        let (state, files) = stalled_service("request", "none");
+        let (lines, took) = timed(move || open_when_paired(&files, false, Duration::from_secs(1), |_| panic!("no time is left")));
+        assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(5), "{took:?}");
+        assert!(lines.len() == 1 && lines[0].starts_with("⚠️") && lines[0].contains("did not say whether this node is paired"), "{lines:?}");
+        std::fs::remove_dir_all(&state).unwrap();
+        let gone = NodeFiles::Service(ragon_remote_node::node_account::ServiceNode::new(&state));
+        let ask = |joined| open_when_paired(&gone, joined, Duration::from_secs(5), |_| panic!("not known"));
+        assert_eq!((ask(false).len(), ask(true).len()), (0, 1), "one that is not there matters after a pairing only");
+    }
+
+    #[test]
+    fn a_request_names_open_web_servers_only_on_a_paired_node() {
+        let home = tempfile::tempdir().unwrap();
+        let files = NodeFiles::Own(home.path().into(), None);
+        let named = || open_when_paired(&files, true, AFTERWARDS, |within| vec![format!("open {}", within <= AFTERWARDS)]);
+        assert_eq!(named(), Vec::<String>::new());
         let folder = cluster_certificate::directory(home.path());
         std::fs::create_dir_all(&folder).unwrap();
         [cluster_certificate::NODE_FILE, cluster_certificate::TRUST_FILE].iter().for_each(|name| std::fs::write(folder.join(name), "held").unwrap());
-        assert_eq!(said("certificate-install", 0), "an open server true\n", "and the time that the installation took is off the limit");
-        assert_eq!(said("certificate-install", 1), "", "nothing was installed");
-        assert_eq!(said("certificate-read", 0), "");
+        assert_eq!(named(), ["open true"]);
     }
 
     #[test]
