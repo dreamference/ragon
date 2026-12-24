@@ -976,7 +976,7 @@ fn verify_node_record(nodes_dir: &Path, node_id: &str) -> Result<Option<String>,
         if !has_node_id(&record) || !has_user(&record) {
             return Err(api_error(503, "paired node record does not match node_id"));
         }
-        if policy::unconfirmed_node(&record) {
+        if policy::unpaired_record(&record) {
             return Ok(None);
         }
         return Ok(Some(hex_sha256(&raw)));
@@ -1003,7 +1003,7 @@ fn verify_node_record(nodes_dir: &Path, node_id: &str) -> Result<Option<String>,
         let Ok(record) = serde_json::from_slice::<Value>(&raw) else {
             continue;
         };
-        if has_node_id(&record) && !policy::unconfirmed_node(&record) {
+        if has_node_id(&record) && !policy::unpaired_record(&record) {
             if !has_user(&record) || matched.is_some() {
                 return Err(api_error(503, "paired node records are invalid or ambiguous"));
             }

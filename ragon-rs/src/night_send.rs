@@ -497,7 +497,7 @@ impl Real {
     fn ssh_options(record: &Record) -> Option<Vec<String>> {
         let home = crate::node_pairing::home()?;
         let known = crate::node_pairing::nodes_dir(&home).join("known_hosts");
-        Some(crate::node_pairing::ssh_options(&crate::node_pairing::key_path(&home), &known, &record.node, record.ssh_port, false))
+        Some(crate::node_pairing::ssh_options(&crate::node_pairing::key_path(&home), &known, &record.node, record.ssh_port))
     }
 
     pub(crate) fn resolve(record: &Record) -> Option<String> {

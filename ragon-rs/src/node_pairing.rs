@@ -45,7 +45,7 @@ pub const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
 const KEYS_LOCK: &str = ".ragon-keys.lock";
 
 /// The name a node's host key is stored under until the node has said its id.
-const PENDING_ALIAS: &str = "ragon-node-pending";
+pub(crate) const PENDING_ALIAS: &str = "ragon-node-pending";
 
 /// How long `pair` waits for the node to answer through the new key.
 const PAIR_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -468,7 +468,7 @@ pub(crate) fn without_alias(known_hosts: &str, alias: &str) -> String {
 }
 
 /// The host-key lines (`<type> <key>`) pinned under `alias` in a known-hosts text.
-fn pinned(known_hosts: &str, alias: &str) -> Vec<String> {
+pub(crate) fn pinned(known_hosts: &str, alias: &str) -> Vec<String> {
     known_hosts
         .lines()
         .filter_map(|l| {
@@ -491,7 +491,7 @@ pub fn pin_host_keys(known_hosts: &str, node_id: &str, keys: &[String]) -> Resul
             return Ok(None);
         }
         return Err(format!(
-            "The host key of {}… differs from the one pinned at an earlier pairing; refusing. If the machine was reinstalled, remove its pairing first.",
+            "The host key of {}… differs from the one pinned at an earlier pairing; refusing. If the machine was reinstalled, remove its pairing first: `ragon node unpair {node_id}`.",
             node_id.chars().take(8).collect::<String>()
         ));
     }
@@ -505,24 +505,24 @@ pub fn pin_host_keys(known_hosts: &str, node_id: &str, keys: &[String]) -> Resul
     Ok(Some(text))
 }
 
-/// The options every connection to a paired node uses; `accept_new` only while pairing.
-pub fn ssh_options(key: &Path, known_hosts: &Path, node_id: &str, port: u16, accept_new: bool) -> Vec<String> {
+/// The options every connection to a paired node uses. It neither goes over a connection that the person
+/// left open nor leaves its key in their agent, and so their own logins there never get the pairing key's
+/// forced command, nor this one their shell.
+pub fn ssh_options(key: &Path, known_hosts: &Path, node_id: &str, port: u16) -> Vec<String> {
     let mut args = identity_options(key);
-    args.extend(["-p".into(), port.to_string(), "-o".into(), "BatchMode=yes".into()]);
-    args.extend(["-o".into(), format!("UserKnownHostsFile={}", known_hosts.display())]);
-    args.extend(["-o".into(), format!("HostKeyAlias={}", host_alias(node_id))]);
-    args.extend(["-o".into(), format!("StrictHostKeyChecking={}", if accept_new { "accept-new" } else { "yes" })]);
-    args.extend(["-o".into(), "ConnectTimeout=10".into()]);
+    args.extend(["BatchMode=yes", "ControlPath=none", "AddKeysToAgent=no"].iter().flat_map(|option| ["-o".into(), option.to_string()]));
+    args.extend(login_options(known_hosts, &host_alias(node_id), port, "yes"));
     args
 }
 
-/// The options of the one login that may ask for a password: `ssh_options` while pairing, with
-/// `BatchMode=no` in place of `BatchMode=yes` (removing only the value left a bare `-o` that ssh refuses).
-pub fn authorize_options(key: &Path, known_hosts: &Path, node_id: &str, port: u16) -> Vec<String> {
-    ssh_options(key, known_hosts, node_id, port, true)
-        .into_iter()
-        .map(|a| if a == "BatchMode=yes" { "BatchMode=no".to_string() } else { a })
-        .collect()
+/// The options of the person's own login while pairing, with whatever key or password they sign in there. It
+/// names no key: a node that has the pairing key already would run that key's forced command (#1954).
+pub fn login_options(known_hosts: &Path, alias: &str, port: u16, strict: &str) -> Vec<String> {
+    let mut args = vec!["-p".into(), port.to_string()];
+    let known = format!("UserKnownHostsFile={}", known_hosts.display());
+    let options = [known, format!("HostKeyAlias={alias}"), format!("StrictHostKeyChecking={strict}"), "ConnectTimeout=10".into()];
+    args.extend(options.into_iter().flat_map(|option| ["-o".into(), option]));
+    args
 }
 
 /// Offers this one key and no other (many agent keys end a login with "Too many authentication failures").
@@ -1152,7 +1152,12 @@ fn parse_node_answer(text: &str) -> Option<(String, String)> {
 /// Sends the key and checks that the node answers through it. The attempt is on record from before the
 /// key is sent until the node has given it back, however either of them ends.
 fn authorize_and_confirm(mut attempt: Attempt<'_>, public: &str, login: impl FnOnce() -> Command) -> std::io::Result<bool> {
-    attempt.records.publish_provisional(&mut attempt.record)?;
+    if let Err(error) = attempt.records.publish_provisional(&mut attempt.record) {
+        if attempt.earlier.is_none() {
+            let _ = attempt.records.drop_pairing(attempt.record["node"].as_str().unwrap_or_default());
+        }
+        return Err(error);
+    }
     let authorized = send_key(login(), public);
     if authorized.code != 0 {
         attempt.unauthorized(&authorized)?;
@@ -1210,7 +1215,7 @@ fn passed_on(mut pipe: impl std::io::Read + Send + 'static, mut shown: impl std:
 /// Asks the node behind `target` (`user@host`) for one operation, over the pairing key.
 pub(crate) fn ask(home: &Path, target: &str, node: &str, port: u16, request: &str, timeout: std::time::Duration) -> Reply {
     let output = Command::new("ssh")
-        .args(ssh_options(&key_path(home), &nodes_dir(home).join("known_hosts"), node, port, false))
+        .args(ssh_options(&key_path(home), &nodes_dir(home).join("known_hosts"), node, port))
         .arg("-n")
         .arg(target)
         .arg(request)
@@ -1248,13 +1253,11 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     };
     let known = nodes_dir(&home).join("known_hosts");
     let _ = std::fs::create_dir_all(nodes_dir(&home));
+    let records = Records::new(&home);
     // An attempt that stopped halfway leaves its pending key, perhaps another machine's: it pins nothing.
-    if let Ok(text) = std::fs::read_to_string(&known) {
-        let rest = without_alias(&text, PENDING_ALIAS);
-        if rest.lines().ne(text.lines()) && let Err(e) = std::fs::write(&known, rest) {
-            eprintln!("{e}");
-            return 1;
-        }
+    if let Err(e) = records.drop_pending_pin() {
+        eprintln!("{e}");
+        return 1;
     }
     // One login: its id and name, then the authorisation, the host key pinned by the first. A
     // Linux or Mac node answers through its `ragon-admin`; a Windows node (no ragon-admin) through
@@ -1262,8 +1265,7 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     let mut found: Option<(String, String, &'static str)> = None;
     for (id_command, authorize_command) in PAIR_REMOTE_COMMANDS {
         let probe = Command::new("ssh")
-            .args(["-p", &port.to_string(), "-o", &format!("UserKnownHostsFile={}", known.display())])
-            .args(["-o", "StrictHostKeyChecking=accept-new", "-o", &format!("HostKeyAlias={PENDING_ALIAS}")])
+            .args(login_options(&known, PENDING_ALIAS, port, "accept-new"))
             .arg("-n")
             .arg(target)
             .arg(id_command)
@@ -1285,37 +1287,26 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
         return 1;
     };
     let (id, name) = (id.as_str(), name.as_str());
-    // Move the pending alias to the node's alias, refusing a different key than one pinned earlier.
-    let all = std::fs::read_to_string(&known).unwrap_or_default();
-    let keys = pinned(&all, PENDING_ALIAS);
-    let rest = without_alias(&all, PENDING_ALIAS);
-    match pin_host_keys(&rest, id, &keys) {
-        Err(e) => {
-            eprintln!("{e}");
-            return 1;
-        }
-        Ok(text) => {
-            if let Err(e) = std::fs::write(&known, text.unwrap_or(rest)) {
-                eprintln!("{e}");
-                return 1;
-            }
-        }
-    }
-    let records = Records::new(&home);
     let paired = records
         .lock(id, || eprintln!("Another pairing or removal of this node is going on. Waiting for it to end."))
         .and_then(|_lock| {
             let serde_json::Value::Object(record) = record_json(id, name, user, port) else { unreachable!("an object") };
+            let earlier = records.stored(id)?;
+            // Under the lock: whoever ends a pairing of this node takes the host key with it.
+            if let Err(reason) = records.pin(id)? {
+                eprintln!("{reason}");
+                return Ok(false);
+            }
             let attempt = Attempt {
                 records: &records,
                 record,
-                earlier: records.stored(id)?,
+                earlier,
                 again: format!("ragon node pair {} {port}", shell_word(target)),
                 ask: &|request, timeout| ask(&home, target, id, port, request, timeout),
             };
             authorize_and_confirm(attempt, &public, || {
                 let mut login = Command::new("ssh");
-                login.args(authorize_options(&key_path(&home), &known, id, port)).arg(target).arg(authorize_command);
+                login.args(login_options(&known, &host_alias(id), port, "yes")).arg(target).arg(authorize_command);
                 login
             })
         });
@@ -1826,25 +1817,28 @@ mod tests {
 
     #[test]
     fn every_connection_checks_the_pinned_key_and_offers_only_the_pairing_key() {
-        let args = ssh_options(Path::new("/k"), Path::new("/kh"), "n1", 2222, false);
+        let args = ssh_options(Path::new("/k"), Path::new("/kh"), "n1", 2222);
         assert!(args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
         assert!(args.windows(2).any(|w| w == ["-o", "IdentitiesOnly=yes"]));
         assert!(args.windows(2).any(|w| w == ["-o", "HostKeyAlias=ragon-node-n1"]));
         assert!(args.windows(2).any(|w| w == ["-p", "2222"]));
-        assert!(ssh_options(Path::new("/k"), Path::new("/kh"), "n1", 22, true).contains(&"StrictHostKeyChecking=accept-new".to_string()));
+        // Neither in the person's agent nor over their open connection: their own login must not meet this key.
+        assert!(args.windows(2).any(|w| w == ["-o", "AddKeysToAgent=no"]));
+        assert!(args.windows(2).any(|w| w == ["-o", "ControlPath=none"]));
     }
 
     #[test]
     fn the_password_login_asks_with_every_option_whole() {
-        let args = authorize_options(Path::new("/k"), Path::new("/kh"), "n1", 22);
+        let args = login_options(Path::new("/kh"), "ragon-node-n1", 22, "yes");
         for (i, a) in args.iter().enumerate() {
             if a == "-o" {
                 let value = args.get(i + 1).expect("a value after -o");
                 assert!(!value.starts_with('-') && value.contains('='), "-o {value}");
             }
         }
-        assert_eq!(args.iter().filter(|a| a.starts_with("BatchMode=")).collect::<Vec<_>>(), ["BatchMode=no"]);
-        assert!(args.contains(&"StrictHostKeyChecking=accept-new".to_string()));
+        assert!(args.contains(&"StrictHostKeyChecking=yes".to_string()));
+        // It may ask, and it offers what the person signs in with, never the pairing key.
+        assert!(!args.iter().any(|a| a == "-i" || a.starts_with("BatchMode=") || a.starts_with("IdentitiesOnly=")));
     }
 
     #[test]

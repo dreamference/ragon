@@ -272,7 +272,7 @@ impl Fleet for LocalRuntime {
                 return None;
             }
             // Not a node of the fleet, and no reason to call the fleet incomplete.
-            if read_json(&path).is_some_and(|record| crate::policy::unconfirmed_node(&record)) {
+            if read_json(&path).is_some_and(|record| crate::policy::unpaired_record(&record)) {
                 continue;
             }
             nodes.push(self.member(id)?);
@@ -735,7 +735,7 @@ impl LocalRuntime {
             return None;
         }
         let record = read_json(&self.config().join("nodes").join(format!("{id}.json")))?;
-        if crate::policy::unconfirmed_node(&record) || record["node"] != id || record["user"].as_str().is_none_or(str::is_empty) {
+        if crate::policy::unpaired_record(&record) || record["node"] != id || record["user"].as_str().is_none_or(str::is_empty) {
             return None;
         }
         let name = record["name"]
