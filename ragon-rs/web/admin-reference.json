@@ -16160,7 +16160,7 @@
   },
   {
    "path": "browser install",
-   "help": "Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin",
+   "help": "Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin. On macOS the browser runs without the sandbox confinement other platforms add",
    "options": [
     {
      "name": "--from",
