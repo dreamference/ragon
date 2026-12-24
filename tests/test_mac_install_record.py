@@ -344,7 +344,7 @@ def test_the_installer_names_the_files_the_daemon_writes():
     record = (crates / "src/install_record.rs").read_text()
     assert f'"{HEADER}"'.replace("\t", "\\t") in record
     assert f'pub const NAME: &str = "{RECORD}";' in record
-    assert f'"$INSTALL_DIR/{RECORD}"' in script
+    assert f'CLIENT_RECORD="$INSTALL_DIR/{RECORD}"' in script
 
 
 def test_another_packages_record_in_a_shared_folder_stays(home, release_server):
