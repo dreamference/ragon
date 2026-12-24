@@ -8,6 +8,7 @@ import { parse } from "smol-toml";
 
 import { signIn, type Requester, type SignInMode, type SignInResult } from "../../shared/login";
 import { pinnedHttps, type AdminTarget, type AdminTransport } from "./admin-forward";
+import { isDoor } from "./primary-trust";
 
 // The node's web port. The end-to-end tests name another one (RAGON_E2E_ADMIN_WEB_PORT) because 3100 may be a
 // machine's own web server; nothing else sets it.
@@ -196,7 +197,7 @@ export class AdminSession {
       // The gate answers TLS on the same port where the launcher may use loopback HTTP.
       url.protocol = "https:";
       const reply = await this.transport({
-        url: url.href, method: "GET", ca: primary.gateCa, body: null,
+        url: url.href, method: "GET", ca: primary.gateCa, node: primary.nodeId, body: null,
         headers: { Authorization: `Bearer ${primary.bearer}`, Accept: "application/json" },
       });
       if (reply.status !== 200) return "unknown";
@@ -247,6 +248,7 @@ export class AdminSession {
         url: new URL("/api/auth/login", primary.url).href,
         method: "POST",
         ca: primary.ca,
+        node: primary.nodeId,
         headers: { Origin: new URL(primary.url).origin, "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
         body,
       });
@@ -325,6 +327,5 @@ function machineCaFrom(home: string, nodeId: string): string | null {
 
 /** What the primary shows at `gate` (`pin::path_at` in the launcher): the cluster's authority at its door, else its machine's. */
 export function gateCaFrom(home: string, nodeId: string, gate: URL): string | null {
-  const isDoor = gate.protocol === "https:" && gate.port === "" && !/\.netbird\.selfhosted\.?$/.test(gate.hostname);
-  return isDoor ? besidePin(home, nodeId, "door-ca.pem") : machineCaFrom(home, nodeId);
+  return isDoor(gate) ? besidePin(home, nodeId, "door-ca.pem") : machineCaFrom(home, nodeId);
 }

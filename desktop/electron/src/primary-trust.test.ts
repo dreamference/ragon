@@ -8,9 +8,11 @@ import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminForwarder } from "./admin-forward";
 import { createCloudTask } from "./cloud-tasks";
+import { isThatPrimary } from "./primary-trust";
 import { RemoteSessions } from "./remote-sessions";
 
 const NAME = "ragon.local";
@@ -27,9 +29,9 @@ const read = (name: string) => fs.readFileSync(path.join(dir, name), "utf8");
 const openssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
 
 /** A primary's certificate of the cluster's authority: the role, the cluster's name and its own node name. */
-function primaryCertificate(node: string): Shown {
+function certificate(node: string, role: string | null): Shown {
   fs.writeFileSync(path.join(dir, "ext"), `subjectAltName=DNS:${NAME},DNS:${node}.node.ragon.internal\n`);
-  openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", `/O=ragon-primary/CN=${node}`, "-keyout", `${node}.key`, "-out", `${node}.csr`);
+  openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", `${role ? `/O=${role}` : ""}/CN=${node}`, "-keyout", `${node}.key`, "-out", `${node}.csr`);
   openssl("x509", "-req", "-in", `${node}.csr`, "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", `${node}.pem`);
   return { key: read(`${node}.key`), cert: read(`${node}.pem`) };
 }
@@ -38,8 +40,8 @@ beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "primary-trust-"));
   openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=cluster", "-keyout", "ca.key", "-out", "ca.pem");
   authority = read("ca.pem");
-  pinned = primaryCertificate(PINNED);
-  former = primaryCertificate("node-former");
+  pinned = certificate(PINNED, "ragon-primary");
+  former = certificate("node-former", "ragon-primary");
 });
 
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -132,4 +134,26 @@ it.each([["the pinned primary", true], ["a former primary", false]])("opens a re
   const sessions = new RemoteSessions(() => folder, async () => {}, vi.fn(), true);
   await expect(sessions.handle(1, { action: "open", device: host })).rejects.toThrow();
   expect(primary.seen).toEqual(["GET /ragon/v1/control/hosts", ...(isPinned ? ["UPGRADE /"] : [])]);
+});
+
+// The table of the launcher's own test (`only_the_primary_of_that_id_passes_with_a_role_or_at_the_door`).
+it.each([false, true])("passes only the pinned primary's certificate, at a door: %s", async (atDoor) => {
+  const passes = async (shown: Shown, node: string | null) => {
+    const server = tls.createServer(shown, (link) => link.on("error", () => {}));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const link = tls.connect({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, ca: [authority], checkServerIdentity: () => undefined });
+    try {
+      await new Promise<void>((resolve, reject) => link.once("secureConnect", resolve).once("error", reject));
+      return isThatPrimary(link, node, atDoor);
+    } finally {
+      link.destroy();
+      server.close();
+    }
+  };
+  expect(await passes(pinned, PINNED)).toBe(true);
+  expect(await passes(former, PINNED)).toBe(false);
+  expect(await passes(certificate(PINNED, "ragon-node"), PINNED)).toBe(false);
+  expect(await passes(certificate(PINNED, null), PINNED)).toBe(true);
+  expect(await passes(certificate("node-former", null), PINNED)).toBe(!atDoor);
+  expect(await passes(former, null)).toBe(true);
 });
