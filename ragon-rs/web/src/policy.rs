@@ -1289,10 +1289,25 @@ fn root_rank(root: &str) -> usize {
 }
 
 /// Whether an admin API key may carry the action: no `noKey`, no `when` rule, no `inherit` (a rule
-/// or `inherit` can raise the class to danger, which a key never holds).
+/// or `inherit` can raise the class to danger, which a key never holds). A rule with `keyRefused`
+/// stands in no key's way: [`AdminCatalogue::refuses_keys`] refuses the call that it raises.
 fn key_may_hold(action: &Value) -> bool {
-    let rules = action.get("when").and_then(Value::as_array).is_some_and(|rules| !rules.is_empty());
+    let rules = action.get("when").and_then(Value::as_array).is_some_and(|rules| rules.iter().any(|rule| !refuses_keys(rule)));
     action["risk"] != "danger" && action.get("noKey") != Some(&Value::Bool(true)) && !rules && action.get("inherit").is_none()
+}
+
+fn refuses_keys(rule: &Value) -> bool {
+    rule.get("keyRefused") == Some(&Value::Bool(true))
+}
+
+/// Whether a `when` rule applies to the inputs.
+fn rule_hits(rule: &Value, inputs: &Map<String, Value>) -> bool {
+    let field = rule["field"].as_str().unwrap_or_default();
+    if rule.get("present") == Some(&Value::Bool(true)) {
+        admin_present(inputs, field)
+    } else {
+        inputs.get(field).is_some_and(|value| Some(value) == rule.get("equals"))
+    }
 }
 
 fn char_count(value: &str) -> usize {
@@ -1418,6 +1433,13 @@ impl AdminCatalogue {
         self.actions().get(action).is_some_and(key_may_hold)
     }
 
+    /// Whether this call of an action that a key may hold needs a person: every key is refused, also
+    /// one of the `admin` scope.
+    pub fn refuses_keys(&self, action: &str, inputs: &Value) -> bool {
+        let rules = self.actions().get(action).and_then(|entry| entry.get("when")).and_then(Value::as_array);
+        inputs.as_object().is_some_and(|given| rules.into_iter().flatten().any(|rule| refuses_keys(rule) && rule_hits(rule, given)))
+    }
+
     /// The actions, by name.
     pub fn actions(&self) -> &Map<String, Value> {
         self.section["actions"].as_object().expect("checked at parse")
@@ -1538,9 +1560,7 @@ impl AdminCatalogue {
             }
         }
         for rule in entry.get("when").and_then(Value::as_array).into_iter().flatten() {
-            let field = rule["field"].as_str().unwrap_or_default();
-            let hit = if flag(rule, "present") { admin_present(given, field) } else { given.get(field).is_some_and(|value| Some(value) == rule.get("equals")) };
-            if hit {
+            if rule_hits(rule, given) {
                 raise(&mut result, rule.get("risk").and_then(Value::as_str).unwrap_or("read"), flag(rule, "long"), flag(rule, "network"), flag(rule, "cuts"));
             }
         }
