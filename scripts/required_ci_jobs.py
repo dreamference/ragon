@@ -10,7 +10,6 @@ import re
 import subprocess
 import sys
 import time
-from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlencode
 
@@ -43,6 +42,7 @@ COMPLETED: Final = "completed"
 SUCCESS: Final = "success"
 SKIPPED: Final = "skipped"
 LANDING: Final = "landing"
+SELECT: Final = "select"
 MERGE_GROUP: Final = "merge_group"
 PULL_REQUEST: Final = "pull_request"
 BUILD_HOSTS: Final = "build-hosts"
@@ -63,17 +63,41 @@ LANDING_JOBS: Final = {
     "search-service-conformance.yml": ("conformance",),
     # Green while it only warns; it goes red on a lowered number once tests/coverage/floors.toml says so.
     "coverage-change.yml": ("Coverage of the changed code",),
-    # Both test the pinned engine, and only for a change that can break it (tracker #659): the first
-    # skips its test job then, the second does not start (see `nothing_to_run`).
-    "engine-ctest.yml": ("select", "engine-ctest"),
+    # Both test the pinned engine. They start for every landing, and their `select` job skips the others
+    # when the landing leaves the engine alone (see `touches_engine`).
+    "engine-ctest.yml": (SELECT, "engine-ctest"),
     "engine-chat.yml": (
+        SELECT,
         "Pinned server build and contract list (no GPU)",
         "Recorded GB10 run of the pinned server",
     ),
 }
-# The one job of a workflow that may be skipped: the workflow's own `select` job, required beside it,
-# is green and found nothing to test. Any other skipped job is a failure.
-SKIPPABLE_JOBS: Final = {"engine-ctest.yml": "engine-ctest"}
+# The files each engine workflow tests, as Git path patterns: a landing that changes one needs its jobs.
+# This script is among them because it makes that choice.
+ENGINE_PATHS: Final = {
+    "engine-ctest.yml": (
+        "ragon-engine",
+        "dreamference/hardware/model_matrix_registry.py",
+        ".gitmodules",
+        ".github/release-engine-windows.json",
+        ".github/release-engine-macos.json",
+        ".github/workflows/engine-ctest.yml",
+        "scripts/engine_host_ctest.sh",
+        "scripts/engine_ctest_classes",
+        "scripts/engine_ctest_classes.py",
+        "scripts/required_ci_jobs.py",
+    ),
+    "engine-chat.yml": (
+        "ragon-engine",
+        ".gitmodules",
+        ".github/engine-hand-runs/**",
+        ".github/workflows/engine-chat.yml",
+        "scripts/engine_hand_run.py",
+        "scripts/engine_hand_run_plugin/**",
+        "scripts/engine_server_build.sh",
+        "scripts/required_ci_jobs.py",
+    ),
+}
 DESKTOP_SIGNIN_STEP: Final = "Packaged desktop sign-in"
 # The release check's sign-in rows (tracker #862): the platform, the jobs that build it (by the start of
 # their name) and the steps of each such job that sign in for real. A job can be green with the step
@@ -183,9 +207,12 @@ def check_required_jobs(
     head: str,
     run_id: int,
     attempt: int,
-    skippable: str | None = None,
+    may_skip: bool = False,
 ) -> list[str]:
-    """Return one refusal reason per required job lacking unambiguous success."""
+    """Return one refusal reason per required job lacking unambiguous success.
+
+    `may_skip` admits skipped jobs, but never a skipped `select`: that job says why the others skipped.
+    """
     failures: list[str] = []
     for name in required:
         matches = [job for job in jobs if job["name"] == name]
@@ -199,9 +226,10 @@ def check_required_jobs(
             or job.get("run_attempt") != attempt
         ):
             failures.append(f"{name}: job belongs to a different commit, run or attempt")
-        elif name == skippable and (job.get("status"), job.get("conclusion")) == (
-            COMPLETED,
-            SKIPPED,
+        elif (
+            may_skip
+            and name != SELECT
+            and (job.get("status"), job.get("conclusion")) == (COMPLETED, SKIPPED)
         ):
             continue
         elif job.get("status") != COMPLETED or job.get("conclusion") != SUCCESS:
@@ -259,8 +287,43 @@ def paginated_records(endpoint: str, key: str) -> list[dict[str, Any]]:
     return records
 
 
-def latest_landing_runs(repo: str, head: str, event: str) -> dict[str, dict[str, Any]]:
-    """Find the newest run of each required workflow on the requested head and event."""
+def touches_engine(workflow: str, event: str, base: str, head: str) -> bool:
+    """Tell whether the checked-out landing changes a file that this engine workflow tests.
+
+    The workflow's `select` job and the landing check both ask here, so they cannot disagree. A pull
+    request is judged by GitHub's merge of its head against that merge's first parent. Anything else is
+    judged by the checked-out head against `base`. What cannot be read counts as a change.
+    """
+    tip = "HEAD"
+    if event == PULL_REQUEST:
+        base, tip = "HEAD^1", "HEAD^2"
+    git = ["git", "rev-parse", "--verify", tip]
+    found = subprocess.run(git, check=False, stdout=subprocess.PIPE, text=True, timeout=60)
+    if found.stdout.strip() != head:
+        return True
+    git = ["git", "diff", "--quiet", "--no-renames", "--ignore-submodules=none", base, "HEAD", "--"]
+    paths = [f":(top,glob){path}" for path in ENGINE_PATHS[workflow]]
+    return subprocess.run([*git, *paths], check=False, timeout=60).returncode != 0
+
+
+def landing_title(event: str, pull_request: int | None, merge: str) -> str:
+    """Name the runs of this landing: the `run-name` of every required workflow makes the same text.
+
+    All workflows of one event have one `github.sha`: GitHub's merge of the pull request, or the head of
+    the merge group. Neither the commit of a run nor the pull requests GitHub lists with it say which
+    merge it tested.
+    """
+    if (event == PULL_REQUEST) != (pull_request is not None):
+        raise ValueError("a pull request, and only a pull request, needs its number")
+    if not re.fullmatch(r"[0-9a-f]{40}", merge):
+        raise ValueError("landing requires the full commit SHA of the tested merge")
+    return f"{event} {pull_request or 'none'} {merge}"
+
+
+def latest_landing_runs(
+    repo: str, head: str, event: str, title: str
+) -> dict[str, dict[str, Any] | None]:
+    """Find the newest run of each required workflow that has exactly the landing's title."""
     runs = {}
     query = urlencode({"head_sha": head, "event": event, "per_page": 100})
     for workflow in LANDING_JOBS:
@@ -275,71 +338,48 @@ def latest_landing_runs(repo: str, head: str, event: str) -> dict[str, dict[str,
             raise ValueError(
                 f"{workflow}: workflow runs did not match the requested head and event"
             )
-        if matches:
-            runs[workflow] = max(matches, key=lambda run: run["id"])
+        own = [run for run in matches if run.get("display_title") == title]
+        runs[workflow] = max(own, key=lambda run: run["id"], default=None)
     return runs
 
 
-def nothing_to_run(workflow: str, head: str, event: str) -> bool:
-    """Tell whether the workflow's own path filter keeps it from starting for this landing.
-
-    Reads the checkout of the landing: GitHub's merge of the pull request with its base, which is also
-    where GitHub reads the filter. Without a filter for the event the workflow always starts.
-    """
-    import yaml  # Only here: a landing on build hosts runs this file without any package.
-
-    source = Path(".github/workflows", workflow).read_text(encoding="utf-8")
-    trigger = yaml.safe_load(source)[True].get(event)  # PyYAML reads the key "on" as True.
-    paths = (trigger or {}).get("paths")
-    if not paths:
-        return False
-    if unknown := [path for path in paths if not re.fullmatch(r"[\w./-]+(/\*\*)?", path)]:
-        raise ValueError(f"{workflow}: path filter not understood: {', '.join(unknown)}")
-    git = ["git", "rev-parse", "--verify", "HEAD^2"]
-    merged = subprocess.run(git, check=True, capture_output=True, text=True, timeout=60)
-    if merged.stdout.strip() != head:
-        raise ValueError("the checkout is not the merge of the requested head")
-    git = ["git", "diff", "--quiet", "--no-renames", "--ignore-submodules=none", "HEAD^1", "HEAD"]
-    changed = subprocess.run([*git, "--", *(f":(top,glob){path}" for path in paths)], timeout=60)
-    if changed.returncode not in (0, 1):
-        raise ValueError(f"{workflow}: the changed files could not be read")
-    return changed.returncode == 0
-
-
 def landing_runs_ready(
-    repo: str, head: str, event: str, wait_seconds: int
+    repo: str, head: str, event: str, title: str, wait_seconds: int
 ) -> dict[str, dict[str, Any]]:
-    """Allow concurrent workflows to finish, with a deadline for missing runs.
-
-    A run that exists always counts. One that is missing is waited for, unless it has nothing to run.
-    """
+    """Allow concurrent workflows to finish, with a deadline for missing runs."""
     deadline = time.monotonic() + wait_seconds
     while True:
-        runs = latest_landing_runs(repo, head, event)
-        pending = [
-            workflow
-            for workflow in LANDING_JOBS
-            if (
-                runs[workflow]["status"] != COMPLETED
-                if workflow in runs
-                else not nothing_to_run(workflow, head, event)
-            )
-        ]
-        if not pending:
-            return runs
+        runs = latest_landing_runs(repo, head, event, title)
+        ready = {
+            workflow: run
+            for workflow, run in runs.items()
+            if run is not None and run["status"] == COMPLETED
+        }
+        if len(ready) == len(runs):
+            return ready
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ValueError(f"required workflows missing or incomplete: {', '.join(pending)}")
+            pending = ", ".join(workflow for workflow in runs if workflow not in ready)
+            raise ValueError(
+                f"required workflows missing or incomplete: {pending}. Only a run with the title "
+                f"'{title}' counts. If the base branch moved, start the workflows for the new merge: "
+                "push a commit, or close and reopen the pull request, or queue it again. "
+                "Re-running an old run tests its old merge."
+            )
         time.sleep(min(20, remaining))
 
 
-def landing_failures(repo: str, head: str, event: str, wait_seconds: int) -> list[str]:
-    """Verify every checked-in landing requirement against this PR or merge-group head."""
+def landing_failures(
+    repo: str, head: str, event: str, base: str, title: str, wait_seconds: int
+) -> list[str]:
+    """Verify every checked-in landing requirement against this merge of a pull request or group."""
     if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repo):
         raise ValueError("landing requires an owner/repository name")
     if not re.fullmatch(r"[0-9a-f]{40}", head):
         raise ValueError("landing requires a full commit SHA")
-    runs = landing_runs_ready(repo, head, event, wait_seconds)
+    runs = landing_runs_ready(repo, head, event, title, wait_seconds)
+    counted = ", ".join(f"{workflow} {run['id']}" for workflow, run in runs.items())
+    sys.stdout.write(f"Runs with the title '{title}': {counted}\n")
     failures = []
     for workflow, run in runs.items():
         if run["conclusion"] != SUCCESS:
@@ -357,10 +397,11 @@ def landing_failures(repo: str, head: str, event: str, wait_seconds: int) -> lis
                 head=head,
                 run_id=run["id"],
                 attempt=run["run_attempt"],
-                skippable=SKIPPABLE_JOBS.get(workflow),
+                may_skip=workflow in ENGINE_PATHS
+                and not touches_engine(workflow, event, base, head),
             )
         )
-    if not failures and runs != latest_landing_runs(repo, head, event):
+    if not failures and runs != latest_landing_runs(repo, head, event, title):
         raise ValueError("landing workflow runs changed during verification")
     return failures
 
@@ -432,7 +473,17 @@ def main() -> int:
     landing.add_argument("--repo", required=True)
     landing.add_argument("--head", required=True)
     landing.add_argument("--event", choices=(PULL_REQUEST, MERGE_GROUP), default=MERGE_GROUP)
+    landing.add_argument("--base", default="", help="the commit a merge group starts from")
+    landing.add_argument("--merge", required=True, help="github.sha of the event: the tested merge")
+    landing.add_argument("--pull-request", type=int, help="its number, for a pull_request event")
     landing.add_argument("--wait-seconds", type=int, default=0)
+    select = modes.add_parser(
+        SELECT, help="print run=true if this landing needs the workflow's jobs"
+    )
+    select.add_argument("--workflow", choices=tuple(ENGINE_PATHS), required=True)
+    select.add_argument("--event", required=True)
+    select.add_argument("--base", required=True)
+    select.add_argument("--head", required=True)
     hosts = modes.add_parser(BUILD_HOSTS, help="check a landing program's report, read from stdin")
     hosts.add_argument("--head", required=True)
     modes.add_parser("release-build")
@@ -441,9 +492,16 @@ def main() -> int:
     try:
         if args.mode == LANDING:
             head = args.head
-            failures = landing_failures(args.repo, head, args.event, args.wait_seconds)
+            title = landing_title(args.event, args.pull_request, args.merge)
+            failures = landing_failures(
+                args.repo, head, args.event, args.base, title, args.wait_seconds
+            )
             count = sum(map(len, LANDING_JOBS.values()))
             outcome = "passed or had nothing to test"
+        elif args.mode == SELECT:
+            run = touches_engine(args.workflow, args.event, args.base, args.head)
+            sys.stdout.write(f"run={str(run).lower()}\n")
+            return 0
         elif args.mode == BUILD_HOSTS:
             head = args.head
             failures, count = build_host_failures(json.load(sys.stdin), head)

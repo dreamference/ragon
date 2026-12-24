@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -44,8 +45,7 @@ def test_triggers_cover_release_lines_the_engine_pin_and_a_manual_start() -> Non
     assert set(events) == {"push", "pull_request", "merge_group", "workflow_dispatch"}
     assert set(events["push"]) == {"branches", "paths"}
     assert set(events["push"]["branches"]) == {"main", "next/**"}
-    assert set(events["pull_request"]) == {"paths"}
-    assert events["pull_request"]["paths"] == events["push"]["paths"]
+    assert events["pull_request"] is None
     assert set(events["push"]["paths"]) == {
         "ragon-engine",
         ".gitmodules",
@@ -54,25 +54,68 @@ def test_triggers_cover_release_lines_the_engine_pin_and_a_manual_start() -> Non
         "scripts/engine_hand_run.py",
         "scripts/engine_hand_run_plugin/**",
         "scripts/engine_server_build.sh",
+        "scripts/required_ci_jobs.py",
     }
     inputs = events["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"engine_commit", "results_sha256"}
     assert all(item["required"] and "default" not in item for item in inputs.values())
 
 
-def test_no_job_waits_for_our_runner_or_can_be_skipped() -> None:
+def test_no_job_waits_for_our_runner_and_only_a_green_selection_skips_one() -> None:
     jobs = workflow()["jobs"]
-    assert set(jobs) == {"server-build", "gpu-hand-run"}
-    for job in jobs.values():
+    assert set(jobs) == {"select", "server-build", "gpu-hand-run"}
+    select = jobs.pop("select")
+    assert "needs" not in select
+    assert select["outputs"] == {"run": "${{ steps.paths.outputs.run }}"}
+    for part in [select, *select["steps"]]:
+        assert "if" not in part and "continue-on-error" not in part
+    for job in [select, *jobs.values()]:
         assert job["runs-on"] == "ubuntu-24.04"
-        assert "needs" not in job
-        for part in [job, *job["steps"]]:
+    for job in jobs.values():
+        assert job["needs"] == "select"
+        assert job["if"] == (
+            "${{ !cancelled() && (needs.select.result != 'success' || "
+            "needs.select.outputs.run != 'false') }}"
+        )
+        guard, *steps = job["steps"]
+        assert guard["if"] == (
+            "${{ needs.select.result != 'success' || needs.select.outputs.run != 'true' }}"
+        )
+        rejection = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", guard["run"]],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert rejection.returncode != 0 and "::error::" in rejection.stdout
+        assert "continue-on-error" not in job and "continue-on-error" not in guard
+        for part in steps:
             assert "if" not in part and "continue-on-error" not in part
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_a_push_past_the_filter_and_a_manual_start_run_the_jobs(tmp_path: Path, event: str) -> None:
+    [step] = [s for s in workflow()["jobs"]["select"]["steps"] if s.get("id") == "paths"]
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "head")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts/required_ci_jobs.py", tmp_path / "scripts")
+    env = {
+        **os.environ,
+        "GITHUB_EVENT_NAME": event,
+        "BASE_SHA": "",
+        "HEAD_SHA": git(tmp_path, "rev-parse", "HEAD"),
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+    }
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]], cwd=tmp_path, env=env, check=True
+    )
+    assert (tmp_path / "output").read_text(encoding="utf-8") == "run=true\n"
 
 
 def test_hosted_job_builds_the_server_and_compares_the_contracts() -> None:
     steps = workflow()["jobs"]["server-build"]["steps"]
-    checkout, engine, _dependencies, server, contracts = steps
+    _guard, checkout, engine, _dependencies, server, contracts = steps
     assert checkout["uses"].startswith("actions/checkout@")
     assert engine["run"] == "git submodule update --init --depth 1 ragon-engine"
     assert server["run"] == 'bash scripts/engine_server_build.sh ragon-engine "$RUNNER_TEMP/engine"'
