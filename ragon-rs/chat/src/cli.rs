@@ -585,6 +585,11 @@ pub async fn run_cli_with_browse_supervised(
             }
             lock
         } else {
+            // The Admin page runs this without a terminal, for the owner it has checked.
+            if !matrix_group_confirmed(args, stdin_is_terminal(), |prompt| read_line(prompt, false)) {
+                eprintln!("The group was not allowed.");
+                return 1;
+            }
             None
         };
         let (code, line) = match args.get(2..).unwrap_or_default() {
@@ -1429,6 +1434,17 @@ fn wecom_group_confirmed(dir: &Path, ask: impl FnOnce(&str) -> Option<String>) -
         eprintln!("Set up WeCom before allowing a group.");
         return false;
     }
+    group_confirmed(ask)
+}
+
+/// Whether a group command for Matrix may run: at a terminal, `allow` needs the typed yes.
+fn matrix_group_confirmed(args: &[String], terminal: bool, ask: impl FnOnce(&str) -> Option<String>) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    !(terminal && matches!(words.as_slice(), ["matrix", "group", "allow", _, ..])) || group_confirmed(ask)
+}
+
+/// Whether the owner typed yes to who can read a group's answers (MESSENGER_GROUPS GR-5).
+fn group_confirmed(ask: impl FnOnce(&str) -> Option<String>) -> bool {
     ask("Every member of the group can read the bot's answers. Type yes to allow the group: ").as_deref() == Some("yes")
 }
 
@@ -2594,6 +2610,21 @@ approval_timeout_s = 81
             assert!(!wecom_group_confirmed(dir, |_| answer.map(str::to_string)), "{answer:?}");
         }
         assert!(wecom_group_confirmed(dir, |prompt| prompt.contains("Every member of the group can read").then(|| "yes".to_string())));
+    }
+
+    #[test]
+    fn a_matrix_group_is_allowed_at_a_terminal_only_after_a_typed_yes() {
+        let words = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let allow = words("matrix group allow !team:x Team");
+        for answer in [None, Some(""), Some("y"), Some("YES")] {
+            assert!(!matrix_group_confirmed(&allow, true, |_| answer.map(str::to_string)), "{answer:?}");
+        }
+        assert!(matrix_group_confirmed(&allow, true, |prompt| prompt.contains("Every member of the group can read").then(|| "yes".to_string())));
+        // The Admin page runs the command without a terminal; the other group commands ask nothing.
+        assert!(matrix_group_confirmed(&allow, false, |_| panic!("nobody is there to ask")));
+        for line in ["matrix group list", "matrix group disallow !team:x", "telegram group allow -100"] {
+            assert!(matrix_group_confirmed(&words(line), true, |_| panic!("{line} asks nothing")));
+        }
     }
 
     #[tokio::test]
