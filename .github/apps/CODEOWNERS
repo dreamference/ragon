@@ -1114,6 +1114,8 @@
 /.github/workflows/rel11-windows-sidecars.yml   @dreamference/release @dreamference/quality
 /.github/workflows/windows-sidecars.yml          @dreamference/release @dreamference/quality
 /scripts/windows_sidecars.py                     @dreamference/release
+/scripts/windows/vcpkg_checkout.py                @dreamference/release @dreamference/quality
+/tests/test_vcpkg_checkout.py                     @dreamference/release @dreamference/quality
 /tests/test_windows_sidecars.py                  @dreamference/release
 /tests/windows/sidecar-archive-proof.ps1         @dreamference/release
 /sidecars/notices/                               @dreamference/release

@@ -116,15 +116,9 @@ jobs:
           if (-not $vcpkg) {
             $vcpkg = Join-Path $cache 'vcpkg'
             $baseline = (Get-Content sidecars/voice/vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
-            if (-not (Test-Path (Join-Path $vcpkg '.git'))) {
-              git clone --quiet https://github.com/microsoft/vcpkg.git $vcpkg
-              if ($LASTEXITCODE -ne 0) { throw "git clone of vcpkg failed with exit $LASTEXITCODE" }
-            }
-            # A cached checkout may predate a baseline that moved.
-            git -C $vcpkg fetch --quiet origin
-            if ($LASTEXITCODE -ne 0) { throw "git fetch of vcpkg failed with exit $LASTEXITCODE" }
-            git -C $vcpkg checkout --quiet --detach $baseline
-            if ($LASTEXITCODE -ne 0) { throw "git checkout of vcpkg $baseline failed with exit $LASTEXITCODE" }
+            # A cached checkout may be behind a moved baseline, or left half made by a stopped run.
+            python scripts/windows/vcpkg_checkout.py --dir $vcpkg --baseline $baseline
+            if ($LASTEXITCODE -ne 0) { throw "vcpkg checkout of $baseline failed with exit $LASTEXITCODE" }
             & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
             if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed with exit $LASTEXITCODE" }
           }
