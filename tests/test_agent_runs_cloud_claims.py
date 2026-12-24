@@ -12,7 +12,9 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_agent_runs_cloud import DONE, SECRET, Pair, Primary, placed, records_go_stale, shown
@@ -1337,13 +1339,17 @@ def test_a_result_is_not_lost_with_a_job_that_came_back(
     assert spool_of(line, "a") == [] and line.claimed() == []
 
 
-def work_on_node(pair: Pair, ran: list[str], *, waits: float = 0.0) -> None:
-    """A node's unit runs its worker, which waits so long for its primary's answer."""
-    job = pair.box.active[0]
+def work_on_node(pair: Pair, ran: list[str], *, waits: float = 1.0) -> None:
+    """A node's unit runs its worker, which waits so long for its primary's answer, in no real time."""
+    job, slept = pair.box.active[0], []
+    clock = SimpleNamespace(
+        monotonic=lambda: sum(slept), sleep=slept.append, time=lambda: time.time()
+    )
     cjc.set_unit_seams(lambda _state, jobs: Worker(jobs, ran, dies=False), pair.send)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(cjc, "START_ANSWER_LIMIT_S", waits, raising=False)
-        patch.setattr(cjc, "START_ANSWER_RETRY_S", 0.0, raising=False)
+        patch.setattr(cjc, "time", clock)
+        patch.setattr(cjc, "EARLIER_HAND_OVER_S", 0.0, raising=False)
         try:
             AdminRunner.execute_job(job)
         finally:
@@ -1660,6 +1666,87 @@ def test_a_primary_of_an_earlier_version_gets_its_task_run(line: Line, tmp_path:
     assert pair.tick() == ["a"] and pair.tick() == ["a"]
     work_on_node(pair, ran)
     assert ran == ["a"] and shown(pair.owner, "a") == mgc.COMPLETED
+
+
+class Clock:
+    """What a worker waits by: its sleeps and its primary's answers take no real time."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now, self.slept_until, self.due = 0.0, 0.0, []
+        waits = SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep, time=time.time)
+        monkeypatch.setattr(cjc, "time", waits)
+
+    def sleep(self, seconds: float) -> None:
+        self.pass_time(seconds)
+        self.slept_until = self.now
+
+    def pass_time(self, seconds: float) -> None:
+        self.now += seconds
+        for at, happens in list(self.due):
+            if self.now >= at:
+                self.due.remove((at, happens))
+                happens()
+
+
+def start_worker(pair: Pair, ran: list[str]) -> None:
+    """The node's unit runs its worker, with the limits it has in the product."""
+    job = pair.box.active[0]
+    cjc.set_unit_seams(lambda _state, jobs: Worker(jobs, ran, dies=False), pair.send)
+    try:
+        AdminRunner.execute_job(job)
+    finally:
+        cjc.set_unit_seams()
+        pair.box.active.remove(job)
+
+
+def test_a_worker_learns_that_an_earlier_primary_lost_its_hand_over(
+    line: Line, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """#1628: that primary refuses the word while it still waits for the node's answer."""
+    pair, ran = Pair(line.box, tmp_path / "owner"), []
+    send = pair.send
+
+    def earlier(state: Path, envelope: dict) -> int:
+        if envelope["report"]["status"] not in (mgc.STARTING, mgc.STARTED):
+            return send(state, envelope)
+        task = pair.owner.load()["tasks"]["a"]
+        return mgc.HTTP_BAD if task["status"] == mgc.RUNNING else mgc.HTTP_CONFLICT
+
+    pair.send = earlier
+    assert pair.tick() == ["a"]
+    clock = Clock(monkeypatch)
+    # Its call to the node is given up after some seconds, and it ends the task.
+    clock.due.append((6.0, lambda: pair.owner.settle("u", "a", mgc.FAILED)))
+    start_worker(pair, ran)
+    assert ran == [] and shown(pair.owner, "a") == mgc.FAILED
+
+
+@pytest.mark.parametrize(
+    ("takes", "answers"),
+    [([599.0, 0.0], [503, 200]), ([1.0, 600.0], [503, 200]), ([601.0], [200])],
+    ids=["asked-after-the-end", "answered-after-the-end", "first-answer-after-the-end"],
+)
+def test_no_answer_after_the_ten_minutes_starts_a_job(
+    line: Line,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    takes: list[float],
+    answers: list[int],
+):
+    """#1680: the primary is back, or the worker goes on, when it has waited as long as it may."""
+    pair, ran = Pair(line.box, tmp_path / "owner"), []
+    assert pair.tick() == ["a"]
+    clock, send = Clock(monkeypatch), pair.send
+
+    def slow(state: Path, envelope: dict) -> int:
+        if envelope["report"]["status"] != mgc.STARTED:
+            return send(state, envelope)
+        clock.pass_time(takes.pop(0))
+        return answers.pop(0)
+
+    pair.send = slow
+    start_worker(pair, ran)
+    assert ran == [] and clock.slept_until <= cjc.START_ANSWER_LIMIT_S
 
 
 def test_the_first_word_of_a_start_begins_the_hour_though_no_claim_is_known(
