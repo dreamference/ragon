@@ -1386,6 +1386,38 @@ fn a_month_off_writes_a_bounded_number_of_records() {
     assert_eq!(earlier, ["43099 earlier times missed"]);
 }
 
+/// A "run now" the API has accepted under an id always leaves a record under it.
+#[test]
+fn a_run_now_that_can_no_longer_run_leaves_a_record() {
+    let foreign = Sidecar { node: Some("box-b".into()), ..Sidecar::default() };
+    let mut other = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(foreign));
+    other.control.request_run("watch", "manual-foreign");
+    other.tick(T0 + 10 * MIN);
+    assert!(other.machine.started.is_empty());
+    let run = other.store.find_run("manual-foreign").expect("a record of the run");
+    assert_eq!((run.state, run.skip_reason.as_deref()), (RunState::Skipped, Some("this automation runs on another machine")));
+
+    let mut broken = rig(HOURLY);
+    broken.control.request_run("watch", "manual-broken");
+    let path = broken.store.automation_toml_path("watch");
+    let text = std::fs::read_to_string(&path).unwrap().replace(HOURLY, "RRULE:nonsense");
+    std::fs::write(path, text).unwrap();
+    broken.tick(T0 + 10 * MIN);
+    let run = broken.store.find_run("manual-broken").expect("a record of the run");
+    assert!(run.skip_reason.as_deref().is_some_and(|reason| reason.starts_with("invalid file")), "{:?}", run.skip_reason);
+}
+
+/// ... and one whose automation is gone does not cost the runs queued beside it.
+#[test]
+fn a_run_now_of_a_deleted_automation_is_reported_and_the_others_go_on() {
+    let mut rig = rig(HOURLY);
+    rig.control.request_run("never-there", "manual-gone");
+    rig.control.request_run("watch", "manual-ok");
+    let report = rig.tick(T0 + 10 * MIN);
+    assert_eq!(rig.machine.started, ["manual-ok"]);
+    assert!(report.errors.iter().any(|text| text.contains("never-there")) || rig.store.find_run("manual-gone").is_ok(), "{:?}", report.errors);
+}
+
 #[test]
 fn runs_held_by_the_gate_all_run_after_it_opens_and_none_is_skipped_busy() {
     let mut rig = rig(HOURLY);

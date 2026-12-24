@@ -42,6 +42,8 @@ const MISSED_SUMMARY: &str = "earlier times missed";
 pub const REASON_BENCHMARK: &str = "benchmark running";
 /// A "run now" is refused while a benchmark holds the machine; it does not wait and is not caught up.
 pub const REASON_BENCHMARK_MANUAL: &str = "benchmark running: run now refused";
+pub const REASON_OTHER_MACHINE: &str = "this automation runs on another machine";
+pub const REASON_DELETED: &str = "this automation is gone";
 /// The inbox note of a run held back by the benchmark gate (AU-7); the run itself starts when it opens.
 pub const NOTE_GATE_WAIT: &str = "held back by a benchmark; it runs after the benchmark ends";
 /// Sessions of the node's pool kept free for people (AU-3).
@@ -698,6 +700,18 @@ impl Scheduler {
         Ok(())
     }
 
+    /// A "run now" the API accepted that cannot run any more still gets its record. The queue is
+    /// already taken here, so a record that cannot be written must not lose the other runs.
+    fn drop_manual(&self, pending: &Pending, now_ms: i64, reason: &str, report: &mut TickReport) {
+        let Some(run_id) = pending.run_id.clone().filter(|_| pending.manual) else { return };
+        let id = &pending.automation_id;
+        let record = RunRecord::skipped(run_id, id.as_str(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()), reason);
+        match self.store.save_run(&record) {
+            Ok(()) => report.skipped.push((id.clone(), reason.to_string())),
+            Err(err) => report.errors.push(format!("{id}: run now was dropped ({reason}) without a record: {err}")),
+        }
+    }
+
     /// Writes a skipped record (archived) and, on the third skip in a row, raises one inbox item.
     fn record_skip(&mut self, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64, reason: &str, run_id: Option<String>, report: &mut TickReport) -> Result<()> {
         let id = automation.id.as_str();
@@ -838,11 +852,19 @@ impl Scheduler {
         let mut in_line: BTreeSet<String> = queue.iter().filter(|pending| pending.in_line).filter_map(|pending| pending.run_id.clone()).collect();
         let mut keep: Vec<Pending> = Vec::new();
         for mut pending in queue {
-            let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else { continue };
+            let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else {
+                self.drop_manual(&pending, now_ms, REASON_DELETED, report);
+                continue;
+            };
             if automation.sidecar.node.as_deref().is_some_and(|node| node != self.settings.machine) {
+                self.drop_manual(&pending, now_ms, REASON_OTHER_MACHINE, report);
                 continue;
             }
-            let Some(file) = automation.file.as_ref().filter(|_| automation.is_valid()) else { continue };
+            let Some(file) = automation.file.as_ref().filter(|_| automation.is_valid()) else {
+                let problem = automation.validation_error.as_deref().unwrap_or("it could not be read");
+                self.drop_manual(&pending, now_ms, &format!("invalid file: {problem}"), report);
+                continue;
+            };
             if !pending.manual && file.status != AutomationStatus::Active {
                 continue;
             }
