@@ -339,13 +339,13 @@ def _browser_command(binary: str, action: str, env: dict[str, str]):
         env=env,
         cwd=env["HOME"],
     ) as process:
-        assert process.stdout is not None
+        stdout = process.stdout
+        assert stdout is not None
         lines: Queue[str | None] = Queue()
 
         def read_output():
-            assert process.stdout is not None
             try:
-                for line in process.stdout:
+                for line in stdout:
                     lines.put(line)
             finally:
                 lines.put(None)
@@ -355,13 +355,12 @@ def _browser_command(binary: str, action: str, env: dict[str, str]):
         try:
             yield process, lines
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=10)
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
             reader.join(timeout=10)
 
 
