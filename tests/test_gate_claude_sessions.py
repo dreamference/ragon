@@ -316,13 +316,67 @@ def test_ragon_claude_refuses_explicit_session_settings(place, ragon, options):
 
 def test_the_lines_of_ragon_claude_env_serve_any_client(place, ragon):
     here = ragon()
-    script = f'eval "$({here.program} claude --env)" && exec "$@"'
-    # Taken out by hand: a shell keeps what the lines do not name.
-    here.env.pop("CLAUDE_CODE_USE_BEDROCK")
+    export = shlex.join([here.program, "claude", "--env", "sh"])
+    script = (
+        f'lines=$({export}) || exit; eval "$lines" || exit; '
+        'if [[ -v CLAUDE_CODE_USE_BEDROCK ]]; then echo "Bedrock flag survived" >&2; exit 1; fi; '
+        'exec "$@"'
+    )
     done = here.run(["bash", "-c", script, "bash", *one_prompt(place)])
     output = (done.stdout + done.stderr)[-3000:]
     assert done.returncode == 0, output
     place.was_mended(here.node, output)
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_claude_env_warns_about_user_provider_settings(place, ragon, configured):
+    here = ragon()
+    config = place.home / "client-config"
+    config.mkdir()
+    here.env["CLAUDE_CONFIG_DIR"] = str(config)
+    settings = config / "settings.json"
+    original = json.dumps(
+        {
+            "env": {
+                "CLAUDE_CODE_USE_BEDROCK": "fixture-switch" if configured else "",
+                "ANTHROPIC_API_KEY": "fixture-key" if configured else "",
+                "UNRELATED": "keep",
+            },
+        }
+    )
+    settings.write_text(original)
+    done = here.run([here.program, "claude", "--env", "sh"])
+    assert done.returncode == 0, done.stderr
+    assert "export ANTHROPIC_BASE_URL=" in done.stdout
+    assert "ragon claude --settings" not in done.stdout
+    assert ("ragon claude --settings" in done.stderr) is configured
+    for name in ("CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY"):
+        assert (name in done.stderr) is configured
+    assert "fixture-switch" not in done.stderr and "fixture-key" not in done.stderr
+    assert "UNRELATED" not in done.stderr
+    assert settings.read_text() == original
+
+
+@pytest.mark.parametrize(
+    "name", ["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_OAUTH_TOKEN"]
+)
+def test_a_session_clears_the_users_provider_settings(place, ragon, name):
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = json.dumps({"env": {name: "fixture-value"}})
+    settings.write_text(original)
+    options = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits"]
+    done = here.run(
+        place.traced(here.program, "claude", *options, "--allowedTools", ALLOWED, "--", TASK)
+    )
+    output = (done.stdout + done.stderr)[-3000:]
+    assert done.returncode == 0, output
+    assert json.loads(done.stdout)["result"] == DONE, output
+    place.was_mended(here.node, output)
+    assert settings.read_text() == original
+    (saved,) = (place.home / ".ragon/claude-code").glob("*.json")
+    assert json.loads(saved.read_text())["env"].get(name) == "", name
 
 
 def test_without_the_switch_ragon_claude_is_a_prompt_as_before(place, ragon):
