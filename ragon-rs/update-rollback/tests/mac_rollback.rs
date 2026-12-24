@@ -561,7 +561,9 @@ fn a_job_a_session_and_a_service_that_would_not_return_stop_it_first() {
 
     // Somebody works in the old client; its program is no script.
     let session = mac.base().join("client/session");
-    fs::copy("/bin/sleep", &session).unwrap();
+    // By another program: one that this test has open for writing cannot start while another test forks.
+    let copied = Command::new("cp").arg("/bin/sleep").arg(&session).status();
+    assert!(copied.unwrap().success());
     let mut person = Command::new(&session).arg("600").spawn().unwrap();
     let id = person.id().to_string();
     refused(&id);
