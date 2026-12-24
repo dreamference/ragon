@@ -155,7 +155,7 @@ fn hook_input(home: &Path) -> String {
     }
     let lines: Vec<String> = items.into_iter().map(|item| json!({"type": "response_item", "payload": item}).to_string()).collect();
     std::fs::write(&path, lines.join("\n")).unwrap();
-    json!({"session_id": "s", "transcript_path": path, "cwd": home}).to_string()
+    json!({"session_id": "s", "transcript_path": path, "cwd": home, "tool_use_id": "2"}).to_string()
 }
 
 fn hook(env: &Env) -> Option<String> {

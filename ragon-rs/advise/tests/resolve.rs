@@ -59,6 +59,26 @@ fn a_name_two_paired_nodes_share_selects_neither_in_either_order() {
 }
 
 #[test]
+fn a_name_two_advisors_share_selects_none_in_either_order() {
+    let paired = |first: &str, second: &str| {
+        [first, second].map(|url| Peer { name: "shared".into(), url: url.into(), advisor: true })
+    };
+    let mut other = peer("other", true);
+    other.name = "other".into();
+    for order in [paired("a", "b"), paired("b", "a")] {
+        assert_eq!(select_paired(&order, Some("shared"), None), None);
+        assert_eq!(select_paired(&order, None, Some("shared")), None);
+        // Nor a third node the user did not name.
+        let mut three = vec![other.clone()];
+        three.extend(order);
+        assert_eq!(select_paired(&three, Some(" Shared "), Some("other")), None);
+    }
+    // Nor when none of the nodes of that name is an advisor.
+    let coders = [peer("shared", false), peer("shared", false), peer("other", true)];
+    assert_eq!(select_paired(&coders, Some("shared"), None), None);
+}
+
+#[test]
 fn a_name_that_is_nowhere_falls_through_to_the_next_source() {
     let (r, browses) = run(Some("ghost"), Some("ghost2"), &[peer("adv", true)], &[]);
     assert_eq!(r.unwrap().peer.name, "adv");
@@ -211,9 +231,9 @@ fn a_session_name_cannot_leave_the_folder_and_the_log_keeps_one_clipped_line() {
     assert_eq!((calls[1]["event"].as_str(), calls[1]["retry_passed"].as_bool()), (Some("retry"), Some(true)));
     // A session name is cut at 80 characters.
     let long = "a".repeat(120);
-    store.save(&long, &Default::default());
+    store.update(&long, "", |saved| *saved = Default::default());
     assert!(dir.join(format!("{}.state.json", "a".repeat(80))).exists());
-    assert!(store.load(&long).is_some());
+    assert!(store.load(&long).is_ok());
     assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");
     assert_eq!(iso(4_107_542_399), "2100-02-28T23:59:59Z");
     let _ = std::fs::remove_dir_all(&dir);

@@ -51,12 +51,12 @@ fn a_session_id_keeps_only_safe_characters_and_at_most_80_of_them() {
     let dir = scratch("safe");
     let store = Store::new(&dir);
     let long = format!("{}{}", "a".repeat(80), "b".repeat(20));
-    store.save(&long, &State::default());
+    store.update(&long, "", |saved| *saved = State::default());
     assert!(dir.join(format!("{}.state.json", "a".repeat(80))).exists());
-    assert_eq!(store.load(&"a".repeat(80)), Some(State::default()), "the cut id is the same session");
-    store.save("ü/ ../é", &State::default());
+    assert_eq!(store.load(&"a".repeat(80)).unwrap(), State::default(), "the cut id is the same session");
+    store.update("ü/ ../é", "", |saved| *saved = State::default());
     assert!(dir.join("session.state.json").exists(), "an id with nothing safe in it falls back to a fixed name");
-    store.save("ok-1_2", &State::default());
+    store.update("ok-1_2", "", |saved| *saved = State::default());
     assert!(dir.join("ok-1_2.state.json").exists(), "dash and underscore stay");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -66,11 +66,11 @@ fn a_store_that_cannot_write_never_panics_and_loads_nothing() {
     let dir = scratch("blocked");
     std::fs::write(&dir, "a file where the directory should be").unwrap();
     let store = Store::new(&dir);
-    store.save("s", &State::default());
+    store.update("s", "", |saved| *saved = State::default());
     store.log("s", "stuck", "timeout", "x");
     store.record_call("s", "stuck", 1, "timeout", 5);
     store.record_retry("s", "stuck", true);
-    assert_eq!(store.load("s"), None);
+    assert!(store.load("s").is_err());
     assert!(dir.is_file(), "nothing replaced the blocking file");
     let _ = std::fs::remove_file(&dir);
 }
