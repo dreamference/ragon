@@ -33,6 +33,7 @@ from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.ssh_link_keys import SshLinkKeys
 from dreamference.advisor.ssh_link_probe import SshLinkProbe
 from dreamference.advisor.ssh_reply import SshReply
+from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -2615,6 +2616,77 @@ def test_an_approved_pairing_leaves_alone_what_a_cut_off_end_left_here(
     assert _contents(env.root) == left
     assert FINISH in capsys.readouterr().err
     assert run(env, "remove") == 0 and not (env.root / "link.peers").exists()
+
+
+FULL = "No space left on device"
+
+
+def _full(*_, **__):
+    raise OSError(errno.ENOSPC, FULL)
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (OSError(errno.ENOSPC, FULL), FULL),
+        (PermissionError(errno.EACCES, "Permission denied"), "Permission denied"),
+        (BlockingIOError(errno.EWOULDBLOCK, "held"), link_authorization.BUSY),
+        # What Windows answers after it waited 10 seconds for a lock.
+        (OSError(errno.EDEADLK, "Resource deadlock avoided"), link_authorization.BUSY),
+    ],
+)
+@pytest.mark.parametrize("wait_s", [None, 0.0])
+def test_only_a_lock_that_is_held_is_said_to_be_held(error, said, wait_s, monkeypatch, tmp_path):
+    """#1454: every failure to take a lock was put down to another command."""
+
+    @contextlib.contextmanager
+    def pairing():
+        raise error
+        yield
+
+    def refuse(*_, **__):
+        raise error
+
+    with pytest.raises(StageStopError) as first, LinkAuthorization.or_busy(pairing()):
+        pytest.fail("the lock was not taken")
+    monkeypatch.setattr(FileLock, "lock", refuse)
+    with (tmp_path / "lock").open("a+b") as handle, pytest.raises(StageStopError) as second:
+        LinkAuthorization._take(handle, wait_s)
+    for refusal in (first, second):
+        assert said in str(refusal.value)
+        assert (said == link_authorization.BUSY) == (link_authorization.BUSY in str(refusal.value))
+
+
+def test_a_wait_for_the_box_ends_at_once_when_the_disk_is_full(monkeypatch, tmp_path):
+    """#1454: it tried again for a minute before it answered."""
+    monkeypatch.setattr(FileLock, "lock", _full)
+    monkeypatch.setattr(link_authorization.time, "sleep", lambda _: pytest.fail("it waits"))
+    with (tmp_path / "lock").open("a+b") as handle, pytest.raises(StageStopError, match=FULL):
+        LinkAuthorization._take(handle, 60.0)
+
+
+def test_a_full_disk_is_not_taken_for_a_missing_right(windows_pair, monkeypatch):
+    """#1454: the lock file of the Windows box could not be made."""
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(_full))
+    with pytest.raises(StageStopError, match=FULL):
+        LinkAuthorization._box(installing=True)
+
+
+def test_unpair_on_a_full_disk_names_the_disk(windows_pair, monkeypatch, capsys):
+    """#1454: nothing else runs here, and a person was told to wait for another command."""
+    path = NodePairing.record_path(windows_pair["node"]).with_name(f".{windows_pair['node']}.lock")
+    path.unlink(missing_ok=True)
+    real = io.open
+
+    def opened(file, *args, **kwargs):
+        return _full() if file == path else real(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", opened)
+    done = subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: done)
+    assert not NodePairing.remove("stage-peer")
+    said = "".join(capsys.readouterr())
+    assert FULL in said and "Another command" not in said
 
 
 @pytest.fixture
