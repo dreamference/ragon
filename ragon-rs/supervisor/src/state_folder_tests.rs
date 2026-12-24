@@ -250,21 +250,124 @@ fn a_mac_access_list_is_read_entry_by_entry() {
         group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete\n\
         group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000014:staff:20:allow:read,execute,readattr,readextattr,readsecurity\n\
         user:FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000000:root:0:allow:write,delete,append,writeattr,writeextattr,writesecurity,chown\n";
-    let entries = acl_entries(text);
+    let entries = acl_entries(text, false);
     let kinds: Vec<_> = entries.iter().map(|(kind, who, mask)| (*kind, who.as_str(), *mask != 0)).collect();
     assert_eq!(kinds, [(1, "group 12", true), (0, "group 20", false), (0, "uid 0", true)]);
     assert_eq!(nobody_else_writes(&entries, &["uid 0"]), Ok(()));
     let who = "group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12";
     for right in ["write", "append", "delete", "delete_child", "writeattr", "writeextattr", "writesecurity", "chown"] {
         for flags in ["allow", "allow,inherited", "allow,file_inherit,only_inherit"] {
-            let why = nobody_else_writes(&acl_entries(&format!("{who}:{flags}:read,{right}\n")), &["uid 0"]).unwrap_err();
+            let why = nobody_else_writes(&acl_entries(&format!("{who}:{flags}:read,{right}\n"), false), &["uid 0"]).unwrap_err();
             assert!(why.contains("group 12"), "{right} {flags}: {why}");
         }
     }
     // An account that is gone has no number; what is not known is refused.
-    assert_eq!(acl_entries("user:AAAA:::allow:write"), [(0, "user AAAA".to_string(), 0x2)]);
+    assert_eq!(acl_entries("user:AAAA:::allow:write", false), [(0, "user AAAA".to_string(), 0x2)]);
     for unknown in [format!("{who}:allow:read,newright"), format!("{who}:audit:read"), "nonsense".into()] {
-        assert!(nobody_else_writes(&acl_entries(&unknown), &["uid 0", "group 12"]).is_err(), "{unknown}");
+        assert!(nobody_else_writes(&acl_entries(&unknown, false), &["uid 0", "group 12"]).is_err(), "{unknown}");
+    }
+}
+
+/// One right of a Mac's access list, granted to staff (tracker #1828): `text` as acl_to_text writes
+/// it, `folder` and `file` as chmod takes it. The state folder and the pin refuse each right to
+/// write (`writes`), a folder above only one that `moves` the next folder on the way.
+struct Right {
+    text: &'static str,
+    folder: &'static str,
+    file: Option<&'static str>,
+    writes: bool,
+    moves: bool,
+}
+
+fn check_right(right: &Right) {
+    let staff = |flags: &str| format!("group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000014:staff:20:allow{flags}:{}\n", right.text);
+    let refused_with = |flags: &str, above: bool| nobody_else_writes(&acl_entries(&staff(flags), above), &["uid 0"]).is_err();
+    for flags in ["", ",inherited", ",file_inherit,directory_inherit"] {
+        assert_eq!((refused_with(flags, false), refused_with(flags, true)), (right.writes, right.moves), "{} {flags}", right.text);
+    }
+    // One that is only handed down allows nothing in the folder above itself.
+    let handed_down = ",file_inherit,directory_inherit,only_inherit";
+    assert_eq!((refused_with(handed_down, false), refused_with(handed_down, true)), (right.writes, false), "{}", right.text);
+    #[cfg(target_os = "macos")]
+    check_right_on_disk(right);
+}
+
+/// The same with a real access list on the folder above, the state folder and the pin.
+#[cfg(target_os = "macos")]
+fn check_right_on_disk(right: &Right) {
+    let node = paired(&format!("right-{}", right.folder));
+    let grant = |right: &str| format!("staff allow {right}");
+    run("/bin/chmod", &["+a", &grant(right.folder)], &node.base);
+    assert_eq!(look(&node.base, true).unwrap().aces.len(), 1, "the entry is there");
+    if right.moves {
+        refused(&node, &node.base, &["another account (group 20) may change it", "in place of"]);
+        assert_eq!(mode_of(&node.state), 0o750, "refused before anything is changed");
+    } else {
+        assert_eq!(close(&node.state, me(), None), Ok(()), "above: {}", right.folder);
+        assert_eq!(close(&node.base.join("new/state"), me(), None), Ok(()), "above, first install: {}", right.folder);
+    }
+    run("/bin/chmod", &["-N"], &node.base);
+    // The install takes the list off the state folder when it lets others write, and keeps it else.
+    run("/bin/chmod", &["+a", &grant(right.folder)], &node.state);
+    assert_eq!(close(&node.state, me(), None), Ok(()), "state folder: {}", right.folder);
+    assert_eq!(access(&node.state).unwrap().aces.is_empty(), right.writes, "state folder: {}", right.folder);
+    if let Some(file) = right.file {
+        run("/bin/chmod", &["+a", &grant(file)], &node.pin);
+        if right.writes {
+            refused(&node, &node.pin, &["another account (group 20) may change it", NEXT]);
+        } else {
+            assert_eq!(close(&node.state, me(), None), Ok(()), "pin: {file}");
+        }
+    }
+}
+
+macro_rules! rights {
+    ($($test:ident: $text:literal, $folder:literal, $file:expr, writes $writes:literal, moves $moves:literal;)*) => {$(
+        #[test]
+        fn $test() {
+            check_right(&Right { text: $text, folder: $folder, file: $file, writes: $writes, moves: $moves });
+        }
+    )*};
+}
+
+rights! {
+    right_to_list_or_read: "read", "list", Some("read"), writes false, moves false;
+    right_to_search_or_execute: "execute", "search", Some("execute"), writes false, moves false;
+    right_to_read_attributes: "readattr", "readattr", Some("readattr"), writes false, moves false;
+    right_to_read_extended_attributes: "readextattr", "readextattr", Some("readextattr"), writes false, moves false;
+    right_to_read_security: "readsecurity", "readsecurity", Some("readsecurity"), writes false, moves false;
+    right_to_add_a_file_or_write: "write", "add_file", Some("write"), writes true, moves false;
+    right_to_add_a_folder_or_append: "append", "add_subdirectory", Some("append"), writes true, moves false;
+    right_to_write_attributes: "writeattr", "writeattr", Some("writeattr"), writes true, moves false;
+    right_to_write_extended_attributes: "writeextattr", "writeextattr", Some("writeextattr"), writes true, moves false;
+    right_to_delete_what_is_in_it: "delete_child", "delete_child", None, writes true, moves true;
+    right_to_delete_it: "delete", "delete", Some("delete"), writes true, moves true;
+    right_to_write_security: "writesecurity", "writesecurity", Some("writesecurity"), writes true, moves true;
+    right_to_change_the_owner: "chown", "chown", Some("chown"), writes true, moves true;
+}
+
+/// A right only handed down allows nothing in the folder itself, but shows in what is made there.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_right_a_folder_above_hands_down_counts_where_it_arrives() {
+    let node = paired("handed-down");
+    run("/bin/chmod", &["+a", "staff allow delete_child,directory_inherit,only_inherit"], &node.base);
+    assert_eq!(close(&node.state, me(), None), Ok(()), "an upgrade");
+    let new = node.base.join("new");
+    assert_eq!(close(&new, me(), None), Ok(()), "a first install");
+    assert_eq!(access(&new).unwrap().aces, [], "taken off the state folder");
+    let between = node.base.join("between");
+    refusal(close(&between.join("state"), me(), None), &between, &["group 20", "in place of"]);
+}
+
+/// The folders above the default state folder, and others that macOS or Homebrew leaves to root.
+/// This reads the Mac the test runs on and changes nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_folders_a_mac_comes_with_are_good_above_a_state_folder() {
+    let default = crate::macos_launchd::STATE_DIR;
+    for state in [default, "/Users/Shared/state", "/private/var/db/state", "/private/tmp/state", "/usr/local/state", "/opt/state"] {
+        assert_eq!(nobody_else_moves(Path::new(state), &["uid 0"], |path| look(path, true)), Ok(()), "{state}");
     }
 }
 
