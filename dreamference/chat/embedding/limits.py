@@ -11,11 +11,17 @@ DIMENSIONS: Final[int] = 768
 MAX_TOKENS: Final[int] = 2048
 # Longer than MAX_TOKENS tokens of any real text; refused before it is tokenized.
 MAX_CHARACTERS: Final[int] = MAX_TOKENS * 64
-# The limits of the API itself for one request.
+# The API's own limit of texts.
 MAX_INPUTS: Final[int] = 2048
-MAX_REQUEST_TOKENS: Final[int] = 300_000
+# Lower than the API's 300,000: this many take up to 90 s at the longest texts, and the gate waits
+# 300 s for an answer.
+MAX_REQUEST_TOKENS: Final[int] = 100_000
 MAX_BODY: Final[int] = 8 << 20
-MAX_REQUESTS: Final[int] = 16
+# Requests worked on at once. The model takes one text at a time anyway, and the vectors of a full
+# request take about 80 MB while its answer is written; more would not fit under the container's cap.
+MAX_REQUESTS: Final[int] = 3
+# How long another request waits for a place, unread, before it is told to try again.
+WAIT_SECONDS: Final[float] = 30.0
 READ_SECONDS: Final[float] = 30.0
 OK: Final[int] = 200
 BAD_REQUEST: Final[int] = 400

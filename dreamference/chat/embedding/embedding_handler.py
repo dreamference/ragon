@@ -50,7 +50,7 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
         if self.path != limits.ROUTE:
             self.refuse(limits.NOT_FOUND, "There is no such route here.")
             return
-        if not self.service.places.acquire(blocking=False):
+        if not self.service.places.acquire(timeout=limits.WAIT_SECONDS):
             self.refuse(limits.BUSY, "The embedding service is busy. Try again shortly.")
             return
         try:

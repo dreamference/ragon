@@ -88,7 +88,7 @@ def test_base64_and_fewer_dimensions(served):
         ({"input": "a", "encoding_format": "int8"}, "base64"),
         ({"input": ["a", "a " * 2049]}, "Text 1 of `input` has more tokens (2049)"),
         ({"input": "a" * (2048 * 64 + 1)}, "Text 0"),
-        ({"input": ["a " * 2048] * 147}, "300000"),
+        ({"input": ["a " * 2048] * 49}, "100000"),
     ],
 )
 def test_what_cannot_be_served_is_refused_by_name_before_any_work(served, asked, sentence):
@@ -121,7 +121,8 @@ def test_callers_wait_in_line_and_one_text_is_in_the_model_at_a_time(served):
     assert found == [200] * 6 and served.embedder.most == 1
 
 
-def test_a_full_line_is_a_refusal_that_can_be_tried_again(served):
+def test_a_full_line_is_a_refusal_that_can_be_tried_again(served, monkeypatch):
+    monkeypatch.setattr(module, "WAIT_SECONDS", 0.05)
     for _ in range(module.MAX_REQUESTS):
         assert served.places.acquire(blocking=False)
     assert ask(served, {"input": "a"})[0] == 429
