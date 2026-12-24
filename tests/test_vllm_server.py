@@ -4,6 +4,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -916,6 +917,11 @@ def _watchdog_with_readings(monkeypatch, readings):
         return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="")
 
     monkeypatch.setattr(psi_watchdog.subprocess, "run", _fake_run)
+    monkeypatch.setattr(
+        psi_watchdog.subprocess,
+        "Popen",
+        lambda cmd, **kw: SimpleNamespace(wait=lambda timeout: _fake_run(cmd).returncode),
+    )
     # The socket path would otherwise reach the real dockerd during tests. Default it to "did not
     # work" so these cases exercise the CLI fallback exactly as they did before.
     socket_calls = []
@@ -1082,8 +1088,8 @@ def test_watchdog_does_not_claim_a_kill_that_failed(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         psi_watchdog.subprocess,
-        "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr=""),
+        "Popen",
+        lambda cmd, **kw: SimpleNamespace(wait=lambda timeout: 1),
     )
 
     reported = []

@@ -94,7 +94,7 @@ paths = ["dreamference/vllm_server/"]
 [python."py:host-safety"]
 class = "S"
 teams = ["models"]
-paths = ["dreamference/vllm_server/host_safety_setup.py", "dreamference/vllm_server/psi_watchdog.py", "dreamference/vllm_server/vllm_server_manager.py"]
+paths = ["dreamference/vllm_server/host_safety_setup.py", "dreamference/vllm_server/open_once_gate.py", "dreamference/vllm_server/psi_watchdog.py", "dreamference/vllm_server/vllm_server_manager.py"]
 
 [python."py:release-signature"]
 class = "S"
@@ -285,6 +285,12 @@ class = "S"
 teams = ["agent"]
 package = "ragon-safegit"
 paths = ["ragon-rs/safegit/src/"]
+
+[rust."rust:ragon-same-file"]
+class = "S"
+teams = ["agent"]
+package = "ragon-same-file"
+paths = ["ragon-rs/same-file/src/"]
 
 [rust."rust:ragon-search-service"]
 class = "P"

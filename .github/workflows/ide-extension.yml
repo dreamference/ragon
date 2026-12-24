@@ -115,7 +115,11 @@ jobs:
       - name: Package and gate
         env:
           RAGON_VERSION: ${{ inputs.version }}
-        run: npm run package
+        # A pull request or a push names no release: the manifest's version is packaged as one, so
+        # the store-version test runs there too (tracker #1851).
+        run: |
+          export RAGON_VERSION="${RAGON_VERSION:-$(node -p 'require("./package.json").version')}"
+          npm run package
       - name: Test release VSIX in VS Code
         if: inputs.test_installed_vsix
         # 1.96.0 is the first VS Code version supported by the extension manifest.

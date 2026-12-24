@@ -161,6 +161,7 @@ def test_expiry_counts_active_time_only_and_ends_pending_tasks_too(tmp_path):
             "done": {"status": mgc.FAILED, "created_at": 0.0, "error": None},
         },
     }
+    tasks.save(state)
     now[0] = limit
     tasks.expire(state)
     assert state["tasks"]["slow"]["status"] == mgc.FAILED

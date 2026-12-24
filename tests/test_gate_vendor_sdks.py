@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,8 @@ from api_service import EMBEDDED, HEARD, SPEECH, ApiService, staged
 from picture_web import PictureWeb, level_off
 from recorded_engine import MODEL, REPLY, WINDOW, chunks, completion
 from test_model_gate_claude import Gate
+
+from dreamference.chat.embedding import EmbeddingService
 
 if os.name != "nt":  # That module skips itself there, and would take every test of this one along.
     from test_model_gate_claude_web import FETCH, PAGE, SEARCH, Node, calls, fetch, search, streamed
@@ -486,6 +489,29 @@ def test_the_openai_python_sdk_uses_the_services(gate, services):
     assert calls["transcriptions"]().text == HEARD["text"]
     assert calls["speech"]().read() == SPEECH
     the_services_were_asked(services)
+
+
+def test_the_openai_python_sdk_reads_the_nodes_own_embedding_service(gate, services):
+    """As the SDK asks by itself, for base64."""
+
+    class Model:
+        def tokens(self, text):
+            return [0] * len(text)
+
+        def vector(self, tokens):
+            return [3.0, 4.0] + [0.0] * 766
+
+    server = EmbeddingService(Model()).server("127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    try:
+        staged(gate.state, {"embeddings": server.server_address[1]})
+        _, client = openai_client(gate)
+        found = client.embeddings.create(model="text-embedding-3-small", input=["ping", "pong!"])
+        assert [entry.embedding[:2] for entry in found.data] == [pytest.approx([0.6, 0.8])] * 2
+        assert (len(found.data[0].embedding), found.usage.total_tokens) == (768, 9)
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_the_openai_python_sdk_names_a_missing_service_and_a_revoked_key(gate, services):

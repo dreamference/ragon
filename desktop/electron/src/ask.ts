@@ -110,30 +110,80 @@ export function linkThread(root: string, threadId: string, folder: string): void
   else fs.symlinkSync(path.basename(folder), link);
 }
 
+const BROWSER_NOTE_CAP = 64 * 1024;
+
+function sameEntry(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+function ownedEntry(entry: fs.BigIntStats): boolean {
+  return !process.getuid || (entry.uid === BigInt(process.getuid()) && (entry.mode & 0o022n) === 0n);
+}
+
+/** Read one regular launcher file, using the checked descriptor through EOF. */
+function readBrowserNote(home: string, name: "first-run.json" | "switchable.json"): Buffer | null {
+  const parent = path.join(home, "browser");
+  const file = path.join(parent, name);
+  const stat = (entry: string) => fs.lstatSync(entry, { bigint: true });
+  let fd: number | undefined;
+  try {
+    const root = stat(home);
+    const dir = stat(parent);
+    const leaf = stat(file);
+    if (
+      !root.isDirectory() ||
+      !dir.isDirectory() ||
+      !ownedEntry(dir) ||
+      !leaf.isFile() ||
+      !ownedEntry(leaf) ||
+      leaf.nlink !== 1n ||
+      leaf.size > BigInt(BROWSER_NOTE_CAP)
+    ) {
+      return null;
+    }
+    const c = fs.constants;
+    fd = fs.openSync(file, c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0));
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const stillCurrent = () => sameEntry(root, stat(home)) && sameEntry(dir, stat(parent)) && sameEntry(opened, stat(file));
+    if (!sameEntry(opened, leaf) || !stillCurrent()) return null;
+
+    const bytes = Buffer.alloc(Number(leaf.size) + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const count = fs.readSync(fd, bytes, used, bytes.length - used, null);
+      if (count === 0) return stillCurrent() ? bytes.subarray(0, used) : null;
+      used += count;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 /**
  * Whether the launcher left its note that browser use is off only in the user's settings, so one
- * thread may switch it on: `$CODEX_HOME/browser/switchable.json`, a regular file (never a link).
+ * thread may switch it on: `$CODEX_HOME/browser/switchable.json`, a regular private file owned by
+ * the user (never a link or replaced entry).
  */
 export function browserSwitchableIn(home: string, pid: number | undefined): boolean {
   if (pid === undefined) return false;
-  const dir = path.join(home, "browser");
-  const marker = path.join(dir, "switchable.json");
+  const marker = readBrowserNote(home, "switchable.json");
+  if (!marker) return false;
   try {
-    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(marker).isFile()) return false;
-    const fd = fs.openSync(marker, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    try {
-      if (!fs.fstatSync(fd).isFile()) return false;
-      const buffer = Buffer.alloc(128);
-      const size = fs.readSync(fd, buffer);
-      if (size === buffer.length) return false;
-      const note = JSON.parse(buffer.toString("utf8", 0, size)) as { pid?: number; switchable?: boolean } | null;
-      return note?.pid === pid && note.switchable === true;
-    } finally {
-      fs.closeSync(fd);
-    }
+    const note = JSON.parse(marker.toString("utf8")) as { pid?: number; switchable?: boolean } | null;
+    return note?.pid === pid && note.switchable === true;
   } catch {
     return false;
   }
+}
+
+export function browserStatusIn(home: string, pid?: number) {
+  return {
+    dataBase64: readBrowserNote(home, "first-run.json")?.toString("base64") ?? null,
+    switchable: browserSwitchableIn(home, pid),
+  };
 }
 
 /** The policy's view of the Ask folders while one message is vetted, with the prompt composed beforehand. */

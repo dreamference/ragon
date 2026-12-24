@@ -12,6 +12,7 @@ Every refusal has the shape of the API these three routes belong to.
 import asyncio
 import contextlib
 import importlib
+import json
 import re
 from pathlib import Path
 from typing import Any, Final
@@ -41,6 +42,7 @@ MOST_PORT: Final[int] = 65535
 HTTP_ERROR: Final[int] = 400
 HTTP_OK: Final[int] = 200
 HTTP_REDIRECT: Final[int] = 300
+HTTP_NOT_FOUND: Final[int] = 404
 HTTP_METHOD_NOT_ALLOWED: Final[int] = 405
 JSON_TYPE: Final[bytes] = b"application/json"
 CONTENT_TYPE: Final[bytes] = b"content-type"
@@ -55,14 +57,32 @@ REQUEST_ID_HEADER: Final[str] = "x-request-id"
 # One service: its name in `node.json`, what it is, and how its user starts it.
 ApiService = tuple[str, str, str]
 SERVICES: Final[dict[str, ApiService]] = {
-    "/v1/embeddings": ("embeddings", "embedding", ""),
+    "/v1/embeddings": (
+        "embeddings",
+        "embedding",
+        " `ragon-admin server start` starts it on the node, with the model that"
+        " `ragon-admin docs setup` fetches.",
+    ),
     "/v1/audio/transcriptions": (
         "transcriptions",
         "speech-to-text",
         " Start it on the node with `ragon-admin voice start`.",
     ),
-    "/v1/audio/speech": ("speech", "text-to-speech", ""),
+    "/v1/audio/speech": (
+        "speech",
+        "text-to-speech",
+        " `ragon-admin server start` starts it on the node.",
+    ),
 }
+# The API's voices that the node's own text-to-speech model has under a longer name.
+VOICES: Final[dict[str, str]] = {
+    "alloy": "af_alloy",
+    "echo": "am_echo",
+    "fable": "bm_fable",
+    "nova": "af_nova",
+    "onyx": "am_onyx",
+}
+VOICE: Final[str] = "voice"
 
 
 class ModelGateApiServices:
@@ -132,8 +152,9 @@ class ModelGateApiServices:
         body = await self.route.body(call)
         kind = dict(call.headers).get(CONTENT_TYPE, JSON_TYPE)
         if model:
-            body = self.with_model(kind, body, model)
-            call.notes.map(MODEL)
+            body, mapped = self.with_model(kind, body, model)
+            for field in mapped:
+                call.notes.map(field)
             call.model = model
         tap = {"key": self.gate.caller_key(), "requests": 1, "carry": b"", "usage": None}
         try:
@@ -151,6 +172,8 @@ class ModelGateApiServices:
         if type(port) is not int or not 0 < port <= MOST_PORT:
             status = (api_error.HTTP_UNAVAILABLE, "Service Unavailable")
             sentence = f"This node has no {service[1]} service."
+            if isinstance(platform := entry.get("platform"), str):
+                sentence = f"Ragon has no {service[1]} service for {platform} nodes yet."
             raise ServiceError(
                 status, (api_error.SERVER, api_error.UNAVAILABLE), sentence, again=False
             )
@@ -158,18 +181,36 @@ class ModelGateApiServices:
         return port, model if isinstance(model, str) else ""
 
     @classmethod
-    def with_model(cls, content_type: bytes, body: bytes, model: str) -> bytes:
-        """A form with the service's own model in place of the one asked for, a vendor's name."""
+    def with_model(cls, content_type: bytes, body: bytes, model: str) -> tuple[bytes, list[str]]:
+        """A body with the service's own model in place of the one asked for, a vendor's name.
+
+        A form or a JSON object. In an object a voice of the API becomes the model's own of that
+        name. A body that is neither goes on as it is, for the service to refuse.
+
+        Returns:
+            tuple[bytes, list[str]]: The body, and the fields that were mapped.
+        """
         found = BOUNDARY.search(content_type)
         if found is None:
-            return body
+            try:
+                asked = json.loads(body)
+            except (ValueError, RecursionError):
+                return body, []
+            if not isinstance(asked, dict):
+                return body, []
+            asked[MODEL] = model
+            voice = asked.get(VOICE)
+            if not isinstance(voice, str) or voice not in VOICES:
+                return json.dumps(asked).encode(), [MODEL]
+            asked[VOICE] = VOICES[voice]
+            return json.dumps(asked).encode(), [MODEL, VOICE]
         mark = b"--" + found[1]
         parts = body.split(mark)
         for at, part in enumerate(parts):
             head, blank, _ = part.partition(b"\r\n\r\n")
             if blank and MODEL_FIELD.search(head.replace(b"\r", b"")):
                 parts[at] = head + blank + model.encode() + b"\r\n"
-        return mark.join(parts)
+        return mark.join(parts), [MODEL]
 
     # -- the service ---------------------------------------------------------------------------
 
@@ -182,6 +223,7 @@ class ModelGateApiServices:
     ) -> None:
         """Sends the request to its service and copies the answer to the client as it arrives."""
         (_, name, start), port = at
+        start = start if call.model else ""  # A service of the owner's own has no such command.
         try:
             opened = asyncio.open_connection(HOST, port, limit=HEAD_LIMIT)
             source, sink = await asyncio.wait_for(opened, CONNECT_TIMEOUT_S)
@@ -198,6 +240,14 @@ class ModelGateApiServices:
                 ANSWER_TIMEOUT_S,
             )
             status = self.status(head)
+            if status == HTTP_NOT_FOUND and call.model:
+                raise ServiceError(
+                    (api_error.HTTP_UNAVAILABLE, "Service Unavailable"),
+                    (api_error.SERVER, api_error.UNAVAILABLE),
+                    f"This node's {name} service does not have its model yet. It is fetched from"
+                    " the internet when the service starts.",
+                    again=True,
+                )
             if status >= HTTP_ERROR:
                 raise ServiceError.refused(name, status, await self.refusal(source, head))
             if not HTTP_OK <= status < HTTP_REDIRECT:

@@ -671,6 +671,64 @@ def test_live_scan_without_root_refuses_unreadable_netstat_output(bad):
         live.listening("forge", process=proc, system=system)
 
 
+def _silent_netstat_node(monkeypatch, held_at):
+    """An unprivileged macOS node whose netstat prints nothing, with one LAN address."""
+    owned = {500: [(sc.LOOPBACK, HTTP_PORT), (sc.LOOPBACK, SSH_PORT)]}
+    system, proc = _macos_unprivileged_node([], owned)
+    system.netstat = lambda: ""
+    lan = SimpleNamespace(family=socket.AF_INET, address="192.0.2.7")
+    loop = SimpleNamespace(family=socket.AF_INET, address=sc.LOOPBACK)
+    system.net_if_addrs = lambda: {"lo0": [loop], "en0": [lan]}
+    asked = []
+    monkeypatch.setattr(sc, "_port_held", lambda *at: asked.append(at) or at in held_at)
+    return system, proc, asked
+
+
+def test_live_scan_with_a_silent_netstat_probes_the_sidecar_ports(monkeypatch):
+    system, proc, asked = _silent_netstat_node(monkeypatch, set())
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    with pytest.warns(UserWarning, match="netstat printed nothing"):
+        live.listening("forge", process=proc, system=system)
+    assert sorted(asked) == sorted(("192.0.2.7", port) for port in (HTTP_PORT, SSH_PORT))
+
+
+def test_a_silent_netstat_never_counts_as_no_listener(monkeypatch):
+    system, proc, _ = _silent_netstat_node(monkeypatch, {("192.0.2.7", SSH_PORT)})
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    with (
+        pytest.warns(UserWarning, match="netstat printed nothing"),
+        pytest.raises(ValueError, match=f"may be a sidecar's.*192.0.2.7 port {SSH_PORT}$"),
+    ):
+        live.listening("forge", process=proc, system=system)
+
+
+def test_a_silent_netstat_with_an_unread_port_proxy_refuses(monkeypatch):
+    system, proc, _ = _silent_netstat_node(monkeypatch, set())
+    proxy = SimpleNamespace(pid=9, info={"name": "docker-proxy", "cmdline": ["docker-proxy"]})
+    system.process_iter = lambda attrs: [proxy]
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    with pytest.raises(ValueError, match="a port proxy cannot be read"):
+        live.listening("forge", process=proc, system=system)
+
+
+def test_a_silent_netstat_and_no_interface_listed_refuses(monkeypatch):
+    system, proc, _ = _silent_netstat_node(monkeypatch, set())
+    system.net_if_addrs = dict
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    with (
+        pytest.warns(UserWarning, match="netstat printed nothing"),
+        pytest.raises(ValueError, match="no network interface is listed"),
+    ):
+        live.listening("forge", process=proc, system=system)
+
+
+def test_port_probe_tells_a_held_port_from_a_free_one():
+    with socket.create_server((sc.LOOPBACK, 0)) as server:
+        port = server.getsockname()[1]
+        assert sc._port_held(sc.LOOPBACK, port)
+    assert not sc._port_held(sc.LOOPBACK, port)
+
+
 def test_live_scan_without_root_reads_whole_ipv6_addresses(monkeypatch, recwarn):
     """Without `-l`, netstat on macOS cuts an IPv6 address to 16 characters."""
     linked, routed = "fe80::1234:5678:9abc:def0%en0", "2001:db8::1234:5678"

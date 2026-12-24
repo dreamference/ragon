@@ -34,6 +34,46 @@ fn a_model_is_wedged_only_while_work_waits_and_no_token_comes() {
 }
 
 #[test]
+fn a_service_that_runs_under_another_number_at_every_look_is_dead_after_a_minute() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut failing = Failing::default();
+    let mut look = |pid, seconds| failing.note(Some(pid), at(seconds));
+    // The first change may be a restart by the user. The second one so soon after it is not.
+    assert_eq!([look(1, 0), look(2, 5)], [Unit::Passing; 2]);
+    for seconds in (10..65).step_by(5) {
+        let pid = 100 + u32::try_from(seconds).unwrap();
+        assert_eq!(look(pid, seconds), Unit::Starting, "{seconds}");
+    }
+    assert_eq!(look(3, 65), Unit::Dead);
+    // The same one at the next look, which comes right before the repair.
+    assert_eq!([look(3, 65), look(3, 70)], [Unit::Dead; 2]);
+    assert_eq!([look(4, 75), look(4, 104)], [Unit::Dead; 2]);
+    // One process that lives on is the end of it.
+    assert_eq!([look(4, 105), look(5, 110)], [Unit::Passing; 2]);
+}
+
+#[test]
+fn a_restart_by_the_user_is_no_failure() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut failing = Failing::default();
+    let mut look = |pid, seconds| failing.note(Some(pid), at(seconds));
+    for (pid, seconds) in [
+        (1, 0),
+        (2, 5),
+        (2, 34),
+        (3, 35),
+        (3, 60),
+        (4, 65),
+        (4, 94),
+        (5, 300),
+    ] {
+        assert_eq!(look(pid, seconds), Unit::Passing, "{seconds}");
+    }
+}
+
+#[test]
 fn a_system_service_gets_one_try_after_a_wait_and_another_after_ten_good_minutes() {
     let start = Instant::now();
     let at = |seconds| start + Duration::from_secs(seconds);
@@ -118,4 +158,34 @@ fn a_web_server_hangs_only_after_a_minute_of_silence_without_an_answer() {
         assert_eq!(web.note(Some(&Answer::Silent), at(100)), Unit::Starting);
         assert_eq!(web.note(proves_nothing, at(161)), Unit::Unknown);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs root: only root's files can be protected"]
+fn a_file_of_root_that_an_access_list_opens_is_not_protected() {
+    let folder = tempfile::tempdir_in("/private/var").unwrap();
+    let chmod = |argument: &str, more: &[&str]| {
+        let mut command = std::process::Command::new("/bin/chmod");
+        let done = command.arg(argument).args(more).arg(folder.path()).status();
+        assert!(done.unwrap().success());
+    };
+    chmod("755", &[]);
+    assert!(is_roots(folder.path()));
+    for entry in [
+        "everyone allow write",
+        "staff allow delete_child,only_inherit,file_inherit",
+    ] {
+        chmod("+a", &[entry]);
+        assert!(!is_roots(folder.path()), "{entry}");
+        chmod("-N", &[]);
+        assert!(is_roots(folder.path()));
+    }
+    chmod("+a", &["everyone deny delete"]);
+    chmod("+a", &["everyone allow list"]);
+    assert!(is_roots(folder.path()));
+    // The link belongs to root, and what it leads to need not.
+    let link = folder.path().join("link");
+    std::os::unix::fs::symlink("/private/tmp", &link).unwrap();
+    assert!(!is_roots(&link));
 }

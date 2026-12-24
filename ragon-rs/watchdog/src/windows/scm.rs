@@ -10,6 +10,7 @@ use crate::local::{Failing, RESTART, Tries, WEB_PORT, Web};
 use crate::repair::{Turn, Unit};
 use crate::service::Platform;
 use crate::{RequestResult, SERVICES, Service, manifest};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -43,12 +44,45 @@ pub struct Shown {
 pub trait System {
     /// `None` without an answer, and `Some(None)` for a service that does not exist.
     fn show(&mut self, name: &str) -> Option<Option<Shown>>;
-    /// Stops the service, ends its program if it does not stop, and starts it.
-    fn restart(&mut self, name: &str, limit: Duration) -> bool;
+    /// Stops the service, ends its program if it does not stop, and starts it, as far as [`replace`]
+    /// lets it. `None`: it was no longer allowed.
+    fn restart(
+        &mut self,
+        name: &str,
+        limit: Duration,
+        allowed: &mut dyn FnMut() -> bool,
+    ) -> io::Result<Option<()>>;
     /// Only administrators can change this program or what leads to it.
     fn is_protected(&self, program: &Path) -> bool;
     /// `C:\Program Files`
     fn programs(&self) -> &str;
+}
+
+/// One restart as the service manager takes it, step by step.
+pub trait Steps {
+    /// Asks the service to stop and waits for that. False: it did not in time.
+    fn stop(&mut self) -> io::Result<bool>;
+    /// Ends its program and waits for that.
+    fn end(&mut self) -> io::Result<()>;
+    fn start(&mut self) -> io::Result<()>;
+}
+
+/// The wait for the stop is long enough for the owner to switch the watchdog off, or to make another node
+/// the primary. So `allowed` is asked again after it, and a service is neither ended nor started without.
+pub fn replace(
+    steps: &mut impl Steps,
+    allowed: &mut dyn FnMut() -> bool,
+) -> io::Result<Option<()>> {
+    if !steps.stop()? {
+        if !allowed() {
+            return Ok(None);
+        }
+        steps.end()?;
+    }
+    if !allowed() {
+        return Ok(None);
+    }
+    steps.start().map(Some)
 }
 
 /// The words of a command line. `None` for one that Ragon does not write: an open quotation mark, or one
@@ -68,6 +102,16 @@ fn words(line: &str) -> Option<Vec<String>> {
         rest = after.trim_start();
     }
     Some(words)
+}
+
+/// Whether a service with this command line runs this very program, and not one whose path only begins
+/// with it.
+pub fn runs(line: &str, program: &str) -> bool {
+    words(line).is_some_and(|words| {
+        words
+            .first()
+            .is_some_and(|first| first.to_lowercase() == program.to_lowercase())
+    })
 }
 
 /// The service's own command: the programs that it names, and its words behind the guard of update
@@ -194,8 +238,14 @@ impl<S: System> Services<S> {
         self.watched(service).tries.turn(now)
     }
 
-    pub fn restart(&mut self, service: Service) -> RequestResult {
+    /// `allowed`: whether the watchdog may still repair. It is asked again within the restart.
+    pub fn restart(
+        &mut self,
+        service: Service,
+        allowed: &mut dyn FnMut() -> bool,
+    ) -> RequestResult {
         let watched = self.watched(service);
+        let before = watched.tries.tried;
         watched.tries.tried = true;
         // What comes up now is judged afresh.
         watched.failing = Failing::default();
@@ -203,10 +253,13 @@ impl<S: System> Services<S> {
             self.web.forget();
         }
         let name = manifest::identity(Platform::Windows, service).name;
-        if self.system.restart(name, RESTART) {
-            RequestResult::Submitted
-        } else {
-            RequestResult::Failed
+        match self.system.restart(name, RESTART, allowed) {
+            Ok(Some(())) => RequestResult::Submitted,
+            Ok(None) => {
+                self.watched(service).tries.tried = before;
+                RequestResult::Refused
+            }
+            Err(_) => RequestResult::Failed,
         }
     }
 }

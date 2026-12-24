@@ -312,6 +312,25 @@ fn is_group(chat_type: Option<&str>) -> bool {
     matches!(chat_type, Some("group" | "supergroup"))
 }
 
+/// A button pressed on an approval in a group or supergroup (GR-7): the press with the presser's
+/// stable user id, whoever they are. None for a private chat, a bot, a node-pairing prompt, a
+/// callback that is not an approval button, or a press without a positive user id and chat id.
+fn group_press(query: &Value) -> Option<Inbound> {
+    if !is_group(query.pointer("/message/chat/type").and_then(Value::as_str)) {
+        return None;
+    }
+    let user = query.pointer("/from/id").and_then(Value::as_i64).filter(|id| *id > 0)?;
+    if query.pointer("/from/is_bot") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let chat_id = query.pointer("/message/chat/id").and_then(Value::as_i64)?;
+    let (approval, choice) = approval_callback(query.get("data").and_then(Value::as_str).unwrap_or_default())?;
+    if crate::hub::is_node_pair_nonce(&approval) {
+        return None;
+    }
+    Some(Inbound::GroupAnswer { chat: chat_key(chat_id), sender: user.to_string(), approval, choice })
+}
+
 /// A group message's own words without the bot's name, and whether its entities address the bot: a
 /// mention of its username, a mention of its id, or a command written `/command@username`.
 /// Telegram counts entity offsets in UTF-16 units.
@@ -835,6 +854,20 @@ impl Poller {
             let text = if text.is_empty() { caption } else { text };
             let _ = self.hub.send(Inbound::Media { chat: key, text, attachments, dropped });
         } else if let Some(query) = update.get("callback_query") {
+            if is_group(query.pointer("/message/chat/type").and_then(Value::as_str)) {
+                if !self.groups {
+                    return;
+                }
+                if let Some(id) = query.get("id").and_then(Value::as_str) {
+                    let _ = self.api.call("answerCallbackQuery", json!({ "callback_query_id": id })).await;
+                }
+                // A button in a group goes to the hub whoever pressed it: the hub reads the sender's
+                // role when it counts the press (GR-7), and ignores a group that is not allowed.
+                if let Some(press) = group_press(query) {
+                    let _ = self.hub.send(press);
+                }
+                return;
+            }
             let Some(user) = query.pointer("/from/id").and_then(Value::as_i64) else { return };
             if let Some(id) = query.get("id").and_then(Value::as_str) {
                 let _ = self.api.call("answerCallbackQuery", json!({ "callback_query_id": id })).await;
@@ -1679,6 +1712,26 @@ mod tests {
     #[test]
     fn a_closed_approval_shows_its_outcome_as_a_dead_button() {
         assert_eq!(closed_keyboard("Approved."), json!({ "inline_keyboard": [[{ "text": "Approved", "disabled": {} }]] }));
+    }
+
+    #[test]
+    fn a_button_in_a_group_is_a_group_answer_with_the_pressers_id_and_a_private_one_is_not() {
+        let press = |kind: &str, data: &str| json!({ "id": "1", "from": { "id": 77, "is_bot": false }, "data": data, "message": { "chat": { "id": -100, "type": kind } } });
+        assert_eq!(
+            group_press(&press("supergroup", "a:abc123:1")),
+            Some(Inbound::GroupAnswer { chat: "telegram:-100".into(), sender: "77".into(), approval: "abc123".into(), choice: 1 })
+        );
+        assert!(matches!(group_press(&press("group", "a:abc123:1")), Some(Inbound::GroupAnswer { .. })));
+        assert_eq!(group_press(&press("private", "a:abc123:1")), None);
+        assert_eq!(group_press(&press("channel", "a:abc123:1")), None);
+        assert_eq!(group_press(&press("supergroup", "not-an-approval")), None);
+        assert_eq!(group_press(&press("supergroup", "a:f0410011223344556677:0")), None);
+        let mut bot = press("supergroup", "a:abc123:1");
+        bot["from"]["is_bot"] = json!(true);
+        assert_eq!(group_press(&bot), None);
+        let mut anonymous = press("supergroup", "a:abc123:1");
+        anonymous["from"] = json!({});
+        assert_eq!(group_press(&anonymous), None);
     }
 
     #[test]

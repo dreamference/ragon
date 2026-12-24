@@ -1735,15 +1735,18 @@ class VLLMServerManager:
     def side_service_allowance(cls) -> list[tuple[str, float]]:
         """List the capped services beside the model server that the pre-load check sets aside.
 
-        Specs/DREAMFERENCE_RAGON_FORGEJO.md §2.6: today the node's forge.
+        Specs/DREAMFERENCE_RAGON_FORGEJO.md §2.6: the node's forge, and the embedding and
+        text-to-speech services of its API (RAGON_CLAUDE_API CL-60).
 
         Returns:
             list[tuple[str, float]]: (name, GB) for each running one; empty when none runs.
         """
+        from dreamference.chat.api_sidecars import ApiSidecars
         from dreamference.forge.forge_service import ForgeService
 
         forge_gb = ForgeService.memory_allowance_gb()
-        return [("the forge, ragon-forge", forge_gb)] if forge_gb > 0 else []
+        forge = [("the forge, ragon-forge", forge_gb)] if forge_gb > 0 else []
+        return forge + ApiSidecars.allowances()
 
     @classmethod
     def load_transient_gb(cls, model: str, weights_gb: float) -> tuple[float, str]:
@@ -2214,7 +2217,8 @@ class VLLMServerManager:
                 model's `docker_image` recipe entry, then to the pinned DEFAULT_VLLM_IMAGE.
             gate (bool): Put the model gate on `port` and the engine behind it on loopback
                 (specs/DREAMFERENCE_RAGON_SWE_BENCH.md §18). If the gate cannot start, the
-                engine serves `port` itself, as before the gate.
+                engine serves `port` itself, as before the gate; with `[node] auth_enforce` on
+                the start ends instead.
             engine (str | None): The engine to serve the model with; None is the model's
                 default recipe's (ragon-serve for the default model since 0.9.0; SGLang with `sglang`).
             max_context (int | None): Cap the model's context length at this many tokens; never
@@ -2223,12 +2227,20 @@ class VLLMServerManager:
 
         Returns:
             Optional[subprocess.Popen]: Popen object if background=True, else None.
+
+        Raises:
+            SystemExit: The start is refused, also when the gate did not start while
+                `[node] auth_enforce` is on.
         """
+        from dreamference.node.node_settings import NodeSettings
         from dreamference.node.unpaired_node import UnpairedNode
 
         self._tell_context(None)
         self.refuse_small_context(max_context)
         UnpairedNode.refuse_start()
+        if gate:
+            # Ends the start on a config.toml that cannot be read, before the old server goes.
+            NodeSettings.auth_enforce()
 
         if not self.is_docker_available():
             raise RuntimeError(
@@ -2698,7 +2710,8 @@ class VLLMServerManager:
             )
             # The model gate takes the public port once the old engine has let go of it; the engine
             # then listens behind it on loopback. A gate that cannot start must not leave the model
-            # unreachable, so the engine then serves the port itself, as before the gate.
+            # unreachable, so the engine then serves the port itself, as before the gate. Not with
+            # `auth_enforce` on: only the gate checks credentials.
             from dreamference.vllm_server.model_gate import ModelGate
 
             if gate:
@@ -2712,6 +2725,7 @@ class VLLMServerManager:
                 )
             else:
                 if gate:
+                    self._refuse_without_gate(port)
                     _say(
                         f"⚠️  Without the model gate: the engine serves port {port} itself, and a "
                         "benchmark run waits for other requests instead of refusing them."
@@ -2814,6 +2828,34 @@ class VLLMServerManager:
         # Unconditional: `server stop` runs in a new process, not the one that started the unit.
         PsiGuardUnit.stop()
         self.psi_guard_running = False
+
+    def _refuse_without_gate(self, port: int) -> None:
+        """Ends a start whose gate did not start, unless the engine may serve without its check.
+
+        Args:
+            port: The public port of the launch.
+
+        Raises:
+            SystemExit: `[node] auth_enforce` is on, or the file that says so cannot be read.
+        """
+        from dreamference.node.node_settings import NodeSettings
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        refusal = SystemExit(
+            f"❌ The engine was not started: the model gate did not start on port {port} (see "
+            "above), and `[node] auth_enforce` is on. Only the gate refuses requests without a "
+            "sign-in, so the engine does not serve the port itself. Repair what stopped the gate, "
+            "then run `ragon-admin server start` again."
+        )
+        try:
+            # Read now, not before the gate's start: the owner may have turned it on meanwhile.
+            if not NodeSettings.auth_enforce():
+                return
+        except SystemExit as unreadable:
+            refusal = unreadable
+        ModelGate.remove(port)
+        self._abandon_launch(port)
+        raise refusal
 
     def _abandon_launch(self, port: int) -> None:
         """Takes down what start_server set up around an engine that did not start.

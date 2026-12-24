@@ -1,7 +1,7 @@
 diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manager.rs
 --- a/codex-rs/login/src/auth/manager.rs
 +++ b/codex-rs/login/src/auth/manager.rs
-@@ -209,8 +209,6 @@ const REFRESH_TOKEN_INVALIDATED_MESSAGE: &str = "Your access token could not be
+@@ -209,8 +209,6 @@
  const REFRESH_TOKEN_UNKNOWN_MESSAGE: &str =
      "Your access token could not be refreshed. Please log out and sign in again.";
  const REFRESH_TOKEN_ACCOUNT_MISMATCH_MESSAGE: &str = "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.";
@@ -10,7 +10,7 @@ diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manage
  pub const REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR: &str = "CODEX_REFRESH_TOKEN_URL_OVERRIDE";
  pub const REVOKE_TOKEN_URL_OVERRIDE_ENV_VAR: &str = "CODEX_REVOKE_TOKEN_URL_OVERRIDE";
  pub const CLIENT_ID_OVERRIDE_ENV_VAR: &str = "CODEX_APP_SERVER_LOGIN_CLIENT_ID";
-@@ -1725,7 +1723,7 @@ pub fn oauth_client_id() -> String {
+@@ -1725,7 +1723,7 @@
  
  fn refresh_token_endpoint() -> String {
      std::env::var(REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR)
@@ -22,7 +22,7 @@ diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manage
 diff --git a/codex-rs/login/src/auth/revoke.rs b/codex-rs/login/src/auth/revoke.rs
 --- a/codex-rs/login/src/auth/revoke.rs
 +++ b/codex-rs/login/src/auth/revoke.rs
-@@ -11,7 +11,6 @@ use codex_http_client::HttpClient;
+@@ -11,7 +11,6 @@
  use codex_protocol::auth::AuthMode;
  
  use super::manager::REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR;
@@ -30,7 +30,7 @@ diff --git a/codex-rs/login/src/auth/revoke.rs b/codex-rs/login/src/auth/revoke.
  use super::manager::REVOKE_TOKEN_URL_OVERRIDE_ENV_VAR;
  use super::manager::oauth_client_id;
  use super::storage::AuthDotJson;
-@@ -142,7 +141,7 @@ fn revoke_token_endpoint() -> String {
+@@ -142,7 +141,7 @@
          return endpoint;
      }
  
@@ -42,7 +42,7 @@ diff --git a/codex-rs/login/src/auth/revoke.rs b/codex-rs/login/src/auth/revoke.
 diff --git a/codex-rs/login/src/server.rs b/codex-rs/login/src/server.rs
 --- a/codex-rs/login/src/server.rs
 +++ b/codex-rs/login/src/server.rs
-@@ -74,6 +74,32 @@ use tracing::info;
+@@ -74,6 +74,32 @@
  use tracing::warn;
  
  pub(super) const DEFAULT_ISSUER: &str = "https://auth.openai.com";
@@ -75,7 +75,7 @@ diff --git a/codex-rs/login/src/server.rs b/codex-rs/login/src/server.rs
  const DEFAULT_PORT: u16 = 1455;
  // Keep in sync with the Codex CLI Hydra redirect URI allow-list.
  const FALLBACK_PORT: u16 = 1457;
-@@ -112,7 +138,7 @@ impl ServerOptions {
+@@ -112,7 +138,7 @@
          Self {
              codex_home,
              client_id,

@@ -464,11 +464,17 @@ fn announce_ide_features(out: &mut impl Write, enabled: bool) -> std::io::Result
     Ok(())
 }
 
+const USAGE: &str = "usage: ragon ide-bridge --stdio [--cwd <folder>] | --features";
+
 /// `ragon ide-bridge --stdio [--cwd <folder>]`: the entry the launcher calls. `ragon` is the launcher's
 /// own binary, which starts the app-server and composes prompts.
 pub fn run_cli(args: &[String], ragon: &Path, codex_home: &Path) -> i32 {
     if args.len() == 1 && args[0] == "--features" {
         println!("{}", ide_features(jetbrains_plugin_enabled(codex_home)));
+        return 0;
+    }
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{USAGE}");
         return 0;
     }
     let mut cwd: Option<PathBuf> = None;
@@ -491,7 +497,7 @@ pub fn run_cli(args: &[String], ragon: &Path, codex_home: &Path) -> i32 {
         }
     }
     if !stdio {
-        eprintln!("usage: ragon ide-bridge --stdio [--cwd <folder>] | --features");
+        eprintln!("{USAGE}");
         return 2;
     }
     let mut stdout = std::io::stdout();
@@ -934,6 +940,7 @@ mod tests {
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let (ragon, home) = (Path::new("/nonexistent/ragon"), Path::new("/nonexistent/home"));
         assert_eq!(run_cli(&args(&[]), ragon, home), 2);
+        assert_eq!(run_cli(&args(&["--help"]), ragon, home), 0);
         assert_eq!(run_cli(&args(&["--stdio", "--bogus"]), ragon, home), 2);
         assert_eq!(run_cli(&args(&["--stdio", "--cwd"]), ragon, home), 2);
         assert_eq!(app_server_command(ragon), ["/nonexistent/ragon", "-c", "features.code_mode_host=true", "app-server"]);

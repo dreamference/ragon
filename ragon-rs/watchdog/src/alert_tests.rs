@@ -257,6 +257,40 @@ fn keys_stay_on_this_machine_and_in_private_files() {
     }
 }
 
+/// The checks read the record itself, and a link's target can be open to others (tracker #2069).
+#[cfg(unix)]
+#[test]
+fn a_private_record_that_is_a_link_is_refused() {
+    let paths = |fixture: &Fixture| {
+        let Paths {
+            key,
+            recipients,
+            journal,
+            ..
+        } = fixture.paths.clone();
+        [key, recipients, journal]
+    };
+    for (index, held) in [
+        Held::KeyUnavailable,
+        Held::RecipientsUnavailable,
+        Held::JournalUnavailable,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut fixture = Fixture::new(&[200]);
+        fixture.sender.queue(Kind::Test, None, NOW).unwrap();
+        // A new process, which reads all three.
+        fixture.sender = Sender::new(fixture.paths.clone(), fixture.recorded.clone());
+        let record = &paths(&fixture)[index];
+        let target = record.with_extension("other");
+        std::fs::rename(record, &target).unwrap();
+        std::os::unix::fs::symlink(&target, record).unwrap();
+        assert_eq!(fixture.pump(NOW), Pumped::Held(held));
+        assert_eq!(fixture.asked(), 0);
+    }
+}
+
 #[test]
 fn retries_are_bounded_across_restarts_and_repeat_the_transaction() {
     let mut fixture = Fixture::new(&[]);

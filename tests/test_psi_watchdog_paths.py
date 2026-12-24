@@ -37,7 +37,12 @@ def no_docker_cli(monkeypatch):
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
 
+    def popen(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(wait=lambda timeout: 1)
+
     monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
+    monkeypatch.setattr(psi_watchdog.subprocess, "Popen", popen)
     return calls
 
 
@@ -333,7 +338,7 @@ def test_a_docker_cli_that_cannot_run_is_not_a_kill(monkeypatch):
     def run(cmd, **kwargs):
         raise FileNotFoundError("docker")
 
-    monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
+    monkeypatch.setattr(psi_watchdog.subprocess, "Popen", run)
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: False)
     assert MemoryPressureWatchdog("test-container")._kill() is False
 
@@ -466,10 +471,9 @@ def test_without_docker_host_the_kill_goes_to_dockerds_socket_with_a_timeout(
     # A stalled dockerd must not hold the watchdog forever.
     monkeypatch.delenv("DOCKER_HOST", raising=False)
     assert MemoryPressureWatchdog("test-container")._kill_via_docker_socket() is True
-    assert fake_socket[:2] == [
-        ("timeout", psi_watchdog.DOCKER_KILL_TIMEOUT_S),
-        ("connect", "/var/run/docker.sock"),
-    ]
+    (limit, seconds), connected = fake_socket[:2]
+    assert limit == "timeout" and 0 < seconds <= psi_watchdog.DOCKER_REQUEST_LIMIT_S
+    assert connected == ("connect", "/var/run/docker.sock")
 
 
 def _killed_directly(tmp_path, monkeypatch):
@@ -522,4 +526,4 @@ def test_without_the_socket_the_restart_policy_goes_through_the_cli(
     tmp_path, monkeypatch, docker_socket, no_docker_cli
 ):
     assert _killed_directly(tmp_path, monkeypatch)._kill() is True
-    assert no_docker_cli == [["docker", "update", "--restart=no", "test-container"]]
+    assert no_docker_cli == [["docker", "update", "--restart=no", "abc123"]]
