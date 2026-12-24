@@ -1,5 +1,6 @@
 """Exercise the desk commands in a temporary bundle with a fake host PATH."""
 
+import base64
 import contextlib
 
 try:  # POSIX only; the tests that lock a file are skipped on Windows (tests/conftest.py)
@@ -1121,6 +1122,82 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
         header, count, *_ = result.stdout.splitlines()
         assert header == r"Opened report\n99 pages.\rappendix.pdf."
         assert count == "1 page."
+
+
+def _stage_vite_for_real_desk_ts(tmp_path: Path) -> Path:
+    base_uri = (BIN.parents[2] / "desktop" / "ui").as_uri() + "/"
+    fake_repo = tmp_path / "ui-fixture"
+    vite_dir = fake_repo / "desktop" / "ui" / "node_modules" / "vite"
+    vite_dir.mkdir(parents=True)
+    (fake_repo / "desktop" / "ui" / "package.json").write_text(
+        json.dumps({"type": "module"}),
+        encoding="utf-8",
+    )
+    (vite_dir / "package.json").write_text(
+        json.dumps({"name": "vite", "type": "module", "exports": "./index.js"}),
+        encoding="utf-8",
+    )
+    (vite_dir / "loader.mjs").write_text(
+        "export async function resolve(specifier, context, nextResolve) {\n"
+        "  if (specifier.startsWith('highlight.js/')) {\n"
+        "    return {\n"
+        "      shortCircuit: true,\n"
+        "      url: 'data:text/javascript,export default { registerLanguage() {} }',\n"
+        "    };\n"
+        "  }\n"
+        "  if (\n"
+        "    specifier.startsWith('./') &&\n"
+        "    !specifier.endsWith('.ts') &&\n"
+        "    context.parentURL?.endsWith('.ts')\n"
+        "  ) {\n"
+        "    return nextResolve(`${specifier}.ts`, context);\n"
+        "  }\n"
+        "  return nextResolve(specifier, context);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (vite_dir / "index.js").write_text(
+        'import { register } from "node:module";\n'
+        'register("./loader.mjs", import.meta.url);\n'
+        "export async function createServer() {\n"
+        "  return {\n"
+        "    ssrLoadModule: (target) =>\n"
+        f"      import(new URL(target.replace(/^\\//, ''), {json.dumps(base_uri)}).href),\n"
+        "    close: async () => {},\n"
+        "  };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    return fake_repo / "ragon-rs" / "desk-env" / "bin"
+
+
+@pytest.mark.parametrize(
+    ("before_stdout", "after_stdout"),
+    [
+        ("1:23:45 PM [vite] (ssr) page reload src/desk.ts\n", ""),
+        ("12:34:56 [vite] (ssr) deps optimized\n", "12:34:57 [vite] server closed\n"),
+        ('{"vite":"diagnostic"}\n09:08:07 [vite] partial ', "\n{trailing noise}\n"),
+    ],
+    ids=["single-digit-hour", "two-digit-hour-and-close", "json-and-partial-line"],
+)
+def test_desk_check_pdf_frames_work_reads_only_helper_json(
+    desk, tmp_path, monkeypatch, before_stdout, after_stdout
+):
+    if shutil.which("node") is None:
+        pytest.skip("the Work preview test needs Node")
+    ui = BIN.parents[2] / "desktop" / "ui"
+    options = [os.environ["NODE_OPTIONS"]] if "NODE_OPTIONS" in os.environ else []
+    if not (ui / "node_modules" / "vite").is_dir():
+        monkeypatch.setattr(sys.modules[__name__], "BIN", _stage_vite_for_real_desk_ts(tmp_path))
+        options.extend(["--no-warnings", "--experimental-transform-types"])
+    hook_js = f"process.stdout.write({json.dumps(before_stdout)});"
+    if after_stdout:
+        hook_js += f"process.on('exit', () => process.stdout.write({json.dumps(after_stdout)}));"
+    encoded_hook = base64.b64encode(hook_js.encode("utf-8")).decode("ascii")
+    options.append(f"--import=data:text/javascript;base64,{encoded_hook}")
+    monkeypatch.setenv("NODE_OPTIONS", " ".join(options))
+
+    test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, True)
 
 
 def test_desk_check_pdf_blank_form_field_and_missing_text_layer(desk):
