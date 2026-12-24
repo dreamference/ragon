@@ -78,9 +78,10 @@ def test_the_first_screen_reads_as_the_product_sentence_in_every_language() -> N
 # Words of the informal address. The two requests in the demo are what a person tells Ragon.
 INFORMAL = {
     "de": r"\b(du|dich|dir|dein(e[mnrs]?)?)\b"
-    r"|(^|[.:;] )(Aktiviere|Bitte|Frage|Führe|Nutze|Öffne|Prüfe|Schalte|Sende|Starte|Stelle|Wähle)\b",
-    "es": r"\b(tú|tus?|te|ti|contigo|tuy[oa]s?|puedes|usas)\b"
-    r"|(^|[.:;] )(Abre|Activa|Busca|Comprueba|Ejecuta [4<]|Elige|Haz|Pide|Pon|Revisa|Selecciona|Usa(?! el ragon))\b",
+    r"|(^|[.:;] |\()(Aktiviere|Bitte|Frage|Führe|Nutze|Öffne|Prüfe|Schalte|Sende|Starte|Stelle|Wähle)\b",
+    "es": r"\b(tú|tus?|te|ti|contigo|tuy[oa]s?|puedes|usas|\w*[áéíó]\w{1,3}te)\b"
+    r"|(^|[.:;] |\(| o )(Abre|Activa|Busca|Comprueba|Ejecuta [4<]|Elige|Haz|Informa|Inspecciona|Pide|Pon|Revisa"
+    r"|Selecciona|Usa(?! el ragon))\b",
 }
 ASKED_OF_RAGON = {"hero-demo.test_prompt", "hero-demo.night_prompt"}
 
