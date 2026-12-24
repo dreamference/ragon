@@ -251,6 +251,12 @@ PRODUCERS = {
         ".github/workflows/windows.yml",
         "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip",
     ),
+    "ragon-sidecars-${VERSION}-windows-x86_64.zip": (
+        "windows-sidecars.yml",
+        "ragon-sidecars-windows-x86_64",
+        ".github/workflows/windows-sidecars.yml",
+        '$name = "ragon-sidecars-$version-windows-x86_64.zip"',
+    ),
     "ragon-rescue-x86_64-pc-windows-msvc.gz": (
         "windows.yml",
         "ragon-windows-${{ matrix.target }}",
