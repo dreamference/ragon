@@ -30,6 +30,7 @@ from dreamference.chat.docker_bridge import DockerBridge
 from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.node.service_key import ServiceKey
 
@@ -218,7 +219,7 @@ class ImageSearchSidecar:
         """
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("image-search"), "--name", IMAGE_SEARCH_CONTAINER_NAME,
-            "--restart", "unless-stopped", "--network", SIDECAR_NETWORK,
+            *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             *(["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") and hasattr(os, "getgid") else []),
             "-v", f"{IMAGE_SEARCH_DATA_DIR}:/config",
             "-p", f"127.0.0.1:{IMAGE_SEARCH_HOST_PORT}:8768",
@@ -250,7 +251,7 @@ class ImageSearchSidecar:
         """
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("image-search"), "--name", SIGLIP_CONTAINER_NAME,
-            "--restart", "unless-stopped", "--network", SIDECAR_NETWORK,
+            *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "-v", f"{SIGLIP_CONTAINER_NAME}-cache:/app/.cache",
             "-p", f"127.0.0.1:{SIGLIP_PORT}:{SIGLIP_PORT}",
             SIGLIP_IMAGE, "v2", "--engine", "torch", "--model-id", SIGLIP_MODEL_ID,
