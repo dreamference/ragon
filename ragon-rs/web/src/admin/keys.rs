@@ -404,7 +404,7 @@ mod tests {
         for (name, entry) in catalogue.actions() {
             if catalogue.key_may_hold(name) {
                 assert_ne!(entry["risk"], "danger", "{name}");
-                assert!(entry.get("when").is_none() && entry.get("inherit").is_none() && entry.get("noKey").is_none(), "{name}");
+                assert!(entry["when"].as_array().into_iter().flatten().all(|rule| rule["keyRefused"] == true) && entry.get("inherit").is_none() && entry.get("noKey").is_none(), "{name}");
                 assert!(store.mint(catalogue, "u1", "ana", "probe", "hash", &set(&[name]), "1d").is_ok(), "{name}");
                 assert!(store.revoke("u1", "probe", "hash").unwrap());
             }

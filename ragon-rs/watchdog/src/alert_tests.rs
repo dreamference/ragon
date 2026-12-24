@@ -447,3 +447,12 @@ fn the_program_links_no_other_service() {
         ]
     );
 }
+
+#[test]
+fn a_setup_may_come_from_windows_powershell() {
+    let sender = r#""sender":{"id":"one","homeserver":"http://127.0.0.1:9","access_token":"t","expires_at":200}"#;
+    let people = r#""recipients":{"issued_at":100,"expires_at":200,"recipients":[]}"#;
+    let given = format!("\u{feff}{{{sender},{people}}}\r\n");
+    let given = Provision::read(given.as_bytes(), 100).unwrap();
+    assert!(given.is_whole());
+}

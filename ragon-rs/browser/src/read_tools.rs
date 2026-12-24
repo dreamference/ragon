@@ -4473,7 +4473,12 @@ fn required_tab_index(arguments: &Value) -> Result<usize, String> {
 pub(crate) fn default_clean_mode() -> Mode {
     #[cfg(target_os = "macos")]
     {
-        Mode::Headed
+        // Over SSH there is no screen: Chrome ends when it opens a window there.
+        if crate::attach::session_has_screen(&|name| std::env::var_os(name)) {
+            Mode::Headed
+        } else {
+            Mode::Headless
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -9100,7 +9105,7 @@ mod tests {
 
     #[test]
     fn a_thread_saves_a_bounded_number_of_screenshots() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();

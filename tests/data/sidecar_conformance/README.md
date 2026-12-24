@@ -32,7 +32,8 @@ Two checks need the node itself, because they read the machine they run on. Forw
 - The service status and memory budget (`test_live_production_status_and_budget`) read the home folder and
   Docker. Without `RAGON_SIDECAR_ON_NODE=1` this check is skipped, and `release_check_suites.py` does not pass.
 - The socket scan (`test_c2_live_node_listens_on_loopback_only_bar_declared_ports`) reads the processes in
-  `RAGON_SIDECAR_PIDS` and all the machine's listening sockets, which on macOS takes root.
+  `RAGON_SIDECAR_PIDS` and all the machine's listening sockets; on macOS, reading another user's daemon
+  processes takes root.
 
 Voice: `py -3 tests/speech_conformance.py --local` on the node, `--web <origin>` through a paired client.
 A change in what a sidecar answers is made here first, from the Linux behaviour, then in the platform's code.

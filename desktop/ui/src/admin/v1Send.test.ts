@@ -37,6 +37,11 @@ describe("sendOnV1", () => {
     expect(await confirmed("node.remove", { name: "other", wipe: false })).toEqual({
       action: "node.remove", nodeId: node, target: "other",
     });
+    // A rollback to a kept version is about the node in the path; the older restore is not destructive.
+    expect(await confirmed("update.rollback", { nodes: [node], installed: "b", previous: "a" })).toEqual({
+      action: "update.rollback", nodeId: node, target: node,
+    });
+    expect(await confirmed("update.rollback", { nodes: [node] })).toBeUndefined();
     expect((await confirmed("node.power-cycle", { name: "other", force: true })).target).toBe("other");
     expect(await confirmed("node.power-cycle", { name: "other", force: false })).toBeUndefined();
   });

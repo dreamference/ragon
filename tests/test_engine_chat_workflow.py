@@ -46,6 +46,12 @@ def workflow() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
+def test_hand_run_documents_enough_available_host_memory() -> None:
+    """The tiny server needs scratch space in addition to its host reserve."""
+    page = (ROOT / "docs/dev/engine-hand-run.md").read_text(encoding="utf-8")
+    assert "at least 23 GiB of available host memory" in page
+
+
 def test_triggers_cover_release_lines_the_engine_pin_and_a_manual_start() -> None:
     events = workflow()[True]  # PyYAML reads the unquoted "on" key as True.
     assert set(events) == {"push", "pull_request", "merge_group", "workflow_dispatch"}
@@ -991,7 +997,10 @@ class Build:
 
     def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
         python = Path(sys.executable).as_posix()
-        cmake = Path(shutil.which("cmake")).as_posix()
+        cmake_path = shutil.which("cmake")
+        if cmake_path is None:
+            pytest.skip("the engine chat build fixture needs cmake")
+        cmake = Path(cmake_path).as_posix()
         (self.build / "server/CTestTestfile.cmake").write_text(
             "\n".join(
                 # The engine registers its contracts through CMake's env, which starts Python as a child.

@@ -8,7 +8,6 @@ use ragon_update_rollback::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -401,8 +400,13 @@ fn program(version: &str, base: &Path) -> String {
 }
 
 fn script(path: &Path, text: &str) {
-    fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    // By another program: one that this test has open for writing cannot start while another test forks.
+    let written = Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .arg(format!("#!/bin/sh\n{text}\n"))
+        .status();
+    assert!(written.unwrap().success());
 }
 
 fn fixture() -> PathBuf {

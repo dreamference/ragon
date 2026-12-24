@@ -87,8 +87,8 @@ pub fn needs(service: Service) -> Option<Service> {
 }
 
 /// The fixed commands that restart a service of the system's own manager, in order. `None` for a
-/// service of the account's manager: that restart goes through the node's shared three tries (N3).
-/// On Windows the first command may fail, because a dead service cannot be stopped.
+/// service of the account's manager, whose restart goes through the node's shared three tries (N3), and
+/// on Windows, where no command waits for the end of a service: `windows` asks the service manager.
 pub fn restart_commands(platform: Platform, service: Service) -> Option<Vec<Vec<String>>> {
     let Identity { scope, name } = identity(platform, service);
     if scope == Scope::User {
@@ -109,9 +109,6 @@ pub fn restart_commands(platform: Platform, service: Service) -> Option<Vec<Vec<
             "-k",
             &format!("system/{name}"),
         ])],
-        Platform::Windows => vec![
-            command(&["sc.exe", "stop", name]),
-            command(&["sc.exe", "start", name]),
-        ],
+        Platform::Windows => return None,
     })
 }

@@ -113,19 +113,23 @@ describe.skipIf(process.platform === "win32")("running ragon desk undo", () => {
     await undo(fake.ragon, work, "t", "change", HOME, envOf(fake));
     expect(fs.readFileSync(fake.log, "utf8")).toContain("--latest-for-task\nt\n");
   });
+  const undone = '{"id":2,"kind":"before_undo","task_id":"t","created_at":5,"stepped_to":1}';
+  function back(listed: string) {
+    const fake = fakeRagon('{"restored":{"id":2},"saved_present":{"id":3}}', 0, "", listed);
+    const work = path.join(fake.dir, "w");
+    seed(path.join(fake.dir, "ch"), work);
+    return { fake, result: undo(fake.ragon, work, "t", "back", HOME, envOf(fake)) };
+  }
   it("brings back what the last undo of a change undid, and nothing else", async () => {
-    const back = (listed: string) => {
-      const fake = fakeRagon('{"restored":{"id":2},"saved_present":{"id":3}}', 0, "", listed);
-      seed(path.join(fake.dir, "ch"), path.join(fake.dir, "w"));
-      return { fake, result: undo(fake.ragon, path.join(fake.dir, "w"), "t", "back", HOME, envOf(fake)) };
-    };
-    const undone = '{"id":2,"kind":"before_undo","task_id":"t","created_at":5,"stepped_to":1}';
     const { fake, result } = back(`[${undone}]`);
     expect(await result).toEqual({ restored: 2, savedPresent: 3 });
     expect(fs.readFileSync(fake.log, "utf8")).toContain("--change\n2\n");
-    for (const newer of ['{"id":3,"kind":"before_change","task_id":"t","created_at":6}', '{"id":3,"kind":"before_undo","task_id":"other","created_at":6,"stepped_to":2}']) {
-      await expect(back(`[${undone},${newer}]`).result).rejects.toThrow("There is nothing to bring back");
-    }
+  });
+  it.each([
+    ["the same task took a newer snapshot", '{"id":3,"kind":"before_change","task_id":"t","created_at":6}'],
+    ["another task took a newer snapshot", '{"id":3,"kind":"before_undo","task_id":"other","created_at":6,"stepped_to":2}'],
+  ])("refuses to bring a change back when %s", async (_scenario, newer) => {
+    await expect(back(`[${undone},${newer}]`).result).rejects.toThrow("There is nothing to bring back");
   });
   it("lets the task-scoped restore choose the snapshot after a whole-task undo", async () => {
     const fake = fakeRagon('{"restored":{"id":2},"saved_present":{"id":3}}', 0, "", '[{"id":2,"kind":"before_undo","task_id":"t","created_at":5}]');

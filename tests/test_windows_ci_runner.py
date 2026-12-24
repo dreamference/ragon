@@ -8,9 +8,15 @@ have no pull request trigger. PowerShell is not on the Linux test hosts, so the 
 proved on the box (scratch proofs list); these tests pin its rules and the set-up's safeguards.
 """
 
+import hashlib
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -174,3 +180,132 @@ def test_the_setup_never_clears_the_folder_of_another_runner_service() -> None:
     guard = text.index("is the folder of the runner service")
     assert guard < text.index("Remove-Item -Recurse -Force $RunnerDir")
     assert "$_.Name -ne $service -and $_.PathName" in text
+
+
+def voice_steps() -> tuple[list[str], dict[str, str]]:
+    """Read the sidecar job's steps.
+
+    Returns:
+        tuple[list[str], dict[str, str]]: The named steps in order, and each one's script.
+    """
+    flow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = [step for step in flow["jobs"]["sidecars"]["steps"] if "name" in step]
+    return [step["name"] for step in steps], {step["name"]: step.get("run", "") for step in steps}
+
+
+def test_the_voice_step_needs_nothing_set_on_the_runner() -> None:
+    names, scripts = voice_steps()
+    assert names.index("Voice inputs") < names.index("Voice sidecar, built and run")
+    inputs = scripts["Voice inputs"]
+    for name in ("RAGON_VOICE_MODEL_FILE", "RAGON_VCPKG_ROOT"):
+        assert f'-Value "{name}=' in inputs
+    assert "is not set on the runner" not in scripts["Voice sidecar, built and run"]
+    build = (ROOT / "sidecars" / "voice" / "build.ps1").read_text(encoding="utf-8")
+    pinned = re.search(r"\$hash = '([0-9a-f]{64})'", build)
+    assert pinned and f"$want = '{pinned.group(1)}'" in inputs
+    assert re.search(r"/resolve/[0-9a-f]{40}/ggml-small\.bin'", inputs)
+
+
+MODEL_BYTES = b"a stand-in for the model"
+
+
+def run_voice_inputs(
+    tmp_path: Path, served: bytes, env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str], list[str]]:
+    """Run the "Voice inputs" script under pwsh with the download and git replaced.
+
+    Args:
+        tmp_path: The test's folder.
+        served: What the stand-in download writes.
+        env: Extra variables, as a runner's environment would set them.
+
+    Returns:
+        tuple: The finished process, the exported variables and the stand-ins' call log.
+    """
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        pytest.skip("pwsh is not installed")
+    baseline = json.loads((ROOT / "sidecars" / "voice" / "vcpkg.json").read_text())
+    script = voice_steps()[1]["Voice inputs"]
+    script = re.sub(
+        r"\$want = '[0-9a-f]{64}'", f"$want = '{hashlib.sha256(MODEL_BYTES).hexdigest()}'", script
+    )
+    served_file, log, exported = tmp_path / "served", tmp_path / "log", tmp_path / "github_env"
+    served_file.write_bytes(served)
+    log.write_text("")
+    exported.write_text("")
+    stubs = """
+function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
+  Add-Content -LiteralPath $env:VOICE_TEST_LOG "download"
+  Copy-Item -LiteralPath $env:VOICE_TEST_SOURCE -Destination $OutFile
+}
+function git {
+  Add-Content -LiteralPath $env:VOICE_TEST_LOG ("git " + ($args -join ' '))
+  if ($args[0] -eq 'clone') {
+    $dir = $args[-1]
+    New-Item -ItemType Directory -Force (Join-Path $dir '.git') | Out-Null
+    $boot = Join-Path $dir 'bootstrap-vcpkg.bat'
+    if ($IsWindows) {
+      Set-Content -LiteralPath $boot '@exit /b 0'
+    } else {
+      Set-Content -LiteralPath $boot "#!/bin/sh`nexit 0"
+      /bin/chmod +x $boot
+    }
+  }
+  $global:LASTEXITCODE = 0
+}
+"""
+    runner = tmp_path / "work" / "ragon"
+    runner.mkdir(parents=True, exist_ok=True)
+    file = tmp_path / "step.ps1"
+    file.write_text(stubs + script)
+    done = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(file)],
+        cwd=ROOT,
+        env={
+            **{name: os.environ[name] for name in ("SystemRoot", "ComSpec") if name in os.environ},
+            "PATH": os.defpath,
+            "VOICE_TEST_LOG": str(log),
+            "VOICE_TEST_SOURCE": str(served_file),
+            "HOME": str(tmp_path),
+            "RUNNER_WORKSPACE": str(runner),
+            "GITHUB_ENV": str(exported),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    values = dict(line.split("=", 1) for line in exported.read_text().splitlines() if line)
+    calls = log.read_text().splitlines()
+    if values and "RAGON_VCPKG_ROOT" not in env:
+        assert any(call.endswith(baseline["builtin-baseline"]) for call in calls)
+    return done, values, calls
+
+
+def test_a_bare_runner_fetches_the_voice_inputs_once(tmp_path: Path) -> None:
+    done, values, calls = run_voice_inputs(tmp_path, MODEL_BYTES, {})
+    assert done.returncode == 0, done.stderr
+    assert Path(values["RAGON_VOICE_MODEL_FILE"]).read_bytes() == MODEL_BYTES
+    assert (Path(values["RAGON_VCPKG_ROOT"]) / "bootstrap-vcpkg.bat").is_file()
+    assert calls.count("download") == 1
+    again, _, calls = run_voice_inputs(tmp_path, MODEL_BYTES, {})
+    assert again.returncode == 0, again.stderr
+    assert "download" not in calls
+    assert not any(call.startswith("git clone") for call in calls)
+
+
+def test_a_runner_with_its_own_voice_inputs_fetches_nothing(tmp_path: Path) -> None:
+    own = {"RAGON_VOICE_MODEL_FILE": "/own/model", "RAGON_VCPKG_ROOT": "/own/vcpkg"}
+    done, values, calls = run_voice_inputs(tmp_path, MODEL_BYTES, own)
+    assert done.returncode == 0, done.stderr
+    assert values == own
+    assert calls == []
+
+
+def test_a_wrong_model_download_fails_the_voice_step(tmp_path: Path) -> None:
+    done, values, _ = run_voice_inputs(tmp_path, b"not the model", {})
+    assert done.returncode != 0
+    assert "SHA-256 mismatch" in done.stderr
+    assert values == {}
+    assert not (tmp_path / "work" / "voice-inputs" / "ggml-small.bin").exists()

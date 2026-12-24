@@ -5,6 +5,7 @@
 // or Not now, marks it seen (`welcomed`).
 import { useState } from "react";
 
+import { useDesktopText } from "./i18n/desktop";
 import { Icon, RagonMark, type IconName } from "./icons";
 
 export type WelcomeChoice = "folder" | "chat" | "import" | "ask" | "later";
@@ -24,7 +25,16 @@ const CHOICES: { id: Exclude<WelcomeChoice, "later">; icon: IconName; title: str
 /** The pages of the first run, in order; the dots show where you are. */
 export const WELCOME_STEPS = ["start", "know", "ready"] as const;
 
-export function WelcomeDialog(props: { quickShortcut: string; onChoose: (choice: WelcomeChoice) => void }) {
+type Model = { node: string | null; here: boolean };
+
+/** Where what you write goes: this machine, the named node, or a node whose name is not known yet. */
+function Where({ model }: { model?: Model }) {
+  const { text, line } = useDesktopText();
+  return <p>{model?.here ? text("welcomeHere") : model?.node ? line("welcomeThere", { node: model.node }) : text("welcomeNode")}</p>;
+}
+
+/** `model`: the machine the model runs on as the account's status names it, and whether that is known to be this one. */
+export function WelcomeDialog(props: { quickShortcut: string; model?: Model; onChoose: (choice: WelcomeChoice) => void }) {
   const [step, setStep] = useState(0);
   const [picked, setPicked] = useState<Exclude<WelcomeChoice, "later"> | null>(null);
   const chosen = CHOICES.find((choice) => choice.id === picked) ?? null;
@@ -38,7 +48,7 @@ export function WelcomeDialog(props: { quickShortcut: string; onChoose: (choice:
         {step === 0 ? (
           <>
             <h2>Welcome to Ragon</h2>
-            <p>Everything runs on this machine and its own model server; nothing you write leaves it unless you let the agent search the web. A quick question, then you are in.</p>
+            <Where model={props.model} />
             <p className="welcome-question" id="welcome-question">How do you want to start?</p>
             <div className="welcome-choices" role="radiogroup" aria-labelledby="welcome-question">
               {CHOICES.map((choice) => (

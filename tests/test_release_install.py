@@ -988,6 +988,16 @@ def test_reinstalling_replaces_the_binaries_in_place(tmp_path, release_server):
     assert not [path.name for path in bin_dir.iterdir() if path.name.startswith(".")]
 
 
+def test_installing_again_ends_an_admin_update_that_could_not_be_undone(tmp_path, release_server):
+    """#1305: Admin names this as the way out, so nothing may hold up the next update after it."""
+    state = tmp_path / ".local/share/dreamference/admin"
+    state.mkdir(parents=True)
+    (state / "update-pending.json").write_text('{"installing": true}', encoding="utf-8")
+    (state / "update-status.json").write_text("{}", encoding="utf-8")
+    assert run_install(tmp_path, release_server(binaries()), "--role", "client").returncode == 0
+    assert [path.name for path in state.iterdir()] == ["update-status.json"]
+
+
 def test_an_unknown_role_is_refused_before_anything_is_downloaded(tmp_path, release_server):
     server = release_server(binaries())
     result = run_install(tmp_path, server, "--role", "server")
@@ -3966,6 +3976,26 @@ def test_the_memory_thresholds_of_install_and_the_platform_module_agree():
 
 FIT_SH = INSTALL_SH.parent / "scripts" / "fit" / "fit.sh"
 FIT_FIXTURES = INSTALL_SH.parent / "tests" / "fixtures" / "fit"
+
+
+def test_the_installer_omits_zero_gb_for_an_8_gb_mac(tmp_path, release_server):
+    facts = tmp_path / "fit"
+    shutil.copytree(FIT_FIXTURES / "m1-16-macos26", facts)
+    (facts / "memsize").write_text("8589934592\n", encoding="utf-8")
+    (facts / "sw_vers").write_text("12.3\n", encoding="utf-8")
+    assets = binaries(target="aarch64-apple-darwin", signed=False)
+    assets["fit.sh"] = FIT_SH.read_bytes()
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        "--role",
+        "client",
+        uname_s="Darwin",
+        uname_m="arm64",
+        env_extra={"RAGON_FIT_FIXTURES": str(facts)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[0] == "🔎 fit: client only (Apple M1)"
 
 
 @pytest.mark.parametrize(

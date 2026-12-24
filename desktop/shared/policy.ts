@@ -385,7 +385,7 @@ export interface AdminAction {
   when?: readonly AdminRule[];
 }
 
-interface AdminRule { field: string; equals?: unknown; present?: boolean; risk?: AdminRisk; long?: boolean; network?: boolean; cuts?: boolean }
+interface AdminRule { field: string; equals?: unknown; present?: boolean; keyRefused?: boolean; risk?: AdminRisk; long?: boolean; network?: boolean; cuts?: boolean }
 
 export type AdminRisk = "read" | "change" | "risky" | "danger";
 export const ADMIN_RISKS: readonly AdminRisk[] = ["read", "change", "risky", "danger"];
@@ -520,8 +520,8 @@ function isDate(value: string): boolean {
 const isHostname = (value: string): boolean => value.length > 0 && value.length <= 253 && value.split(".").every((label) => LABEL.test(label));
 const isPathPart = (value: string): boolean => PART.test(value) && value !== "." && value !== "..";
 const isWhole = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value);
-/** Whether an admin API key may carry the action: no `noKey`, no `when` rule, no `inherit` (either can raise the class to danger). */
-const keyMayHold = (action: AdminAction): boolean => action.risk !== "danger" && action.noKey !== true && (action.when ?? []).length === 0 && action.inherit === undefined;
+/** Whether an admin API key may carry the action: no `noKey`, no `inherit` and no `when` rule (either can raise the class to danger), except one whose calls are refused to every key. */
+const keyMayHold = (action: AdminAction): boolean => action.risk !== "danger" && action.noKey !== true && (action.when ?? []).every((rule) => rule.keyRefused === true) && action.inherit === undefined;
 const count = (value: string, char: string): number => value.split(char).length - 1;
 
 /** A field counts as given when present, and a bool only when true. */

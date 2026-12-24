@@ -207,6 +207,22 @@ pub fn with_engine(
     Ok(out)
 }
 
+/// The supervisor's options for `args`, which [`with_engine`] made of `typed`: a command it names
+/// repeats `typed`, so that an engine found here is looked for again where that command runs (under
+/// `sudo`, for the service's folder), and sets `proj` and `mode` again when the engine was added.
+///
+/// # Errors
+/// What the supervisor says of an option it does not take.
+pub fn options(typed: &[String], args: &[String], proj: Option<&str>, mode: Option<&str>) -> Result<ragon_supervisor::cli::Options, String> {
+    let set = [(MODE_ENV, mode), (PROJ_ENV, proj)];
+    let env: Vec<String> = set
+        .iter()
+        .filter(|_| args != typed)
+        .filter_map(|(name, value)| value.map(|value| format!("{name}={value}")))
+        .collect();
+    ragon_supervisor::cli::parse_typed(args, typed, &env)
+}
+
 /// The label a client shows for a node on older Apple silicon, from the engine's own `/model_info`
 /// (never from the chip's name): `gpu_path` `fallback` is the slower path of older Apple silicon.
 /// It states the context cap the engine reports (`max_model_len`, else `context_length`) and, when the engine serves one
@@ -373,6 +389,23 @@ mod tests {
         let out = with_engine(&args, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
         assert_eq!(value(&ragon_supervisor::cli::parse(&out).unwrap().engine, "--host"), Some("node.example"));
         assert_eq!(listen_host("::1"), LAN_HOST);
+    }
+
+    /// #1946: what is to be typed under sudo has none of the login's engine in it.
+    #[test]
+    fn a_command_it_names_repeats_what_was_typed_and_not_the_engine_added_here() {
+        let typed = s(&["install", "--state-dir", "/n"]);
+        let added = with_engine(&typed, || Some(128), Some("q4"), Some("slower"), |_| false, present(&NODE)).unwrap();
+        let opts = options(&typed, &added, None, Some("slower")).unwrap();
+        assert!(!opts.engine.is_empty(), "what is run has the engine");
+        // The mode the engine was made from is set again: `sudo` drops the environment.
+        let again = ragon_supervisor::cli::server_command(&opts, "install");
+        assert_eq!(again, "RAGON_MAC_MODE=slower ragon server install --state-dir /n");
+        // An engine that was typed stays, and what it was not made from is not repeated.
+        let typed = s(&["install", "--", "/x/serve"]);
+        let opts = options(&typed, &typed, Some("fp8"), Some("older")).unwrap();
+        assert_eq!(ragon_supervisor::cli::server_command(&opts, "install"), "ragon server install -- /x/serve");
+        assert!(opts.typed_env.is_empty());
     }
 
     #[test]

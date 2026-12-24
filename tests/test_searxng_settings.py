@@ -118,6 +118,38 @@ def test_a_version_3_file_is_rewritten_with_google_cse_off(tmp_path):
     assert "keepme" in text and '"google cse"' in text
 
 
+def gmx_is_on(folder) -> bool:
+    yaml = pytest.importorskip("yaml")
+    engines = yaml.safe_load(read(folder / "settings.yml"))["engines"]
+    return not {engine["name"]: engine for engine in engines}["gmx"]["disabled"]
+
+
+def test_gmx_is_off_by_default_also_on_a_node_that_had_the_old_default(tmp_path, monkeypatch):
+    """Tracker #1346: GMX refused every search we measured, and every general search asked it."""
+    monkeypatch.delenv("DREAMFERENCE_SEARXNG_GMX", raising=False)
+    assert SearxngSettings.ensure(str(tmp_path / "new")) == "written"
+    assert not gmx_is_on(tmp_path / "new")
+    # Version 4 had it on for everyone, so a file of that version is nobody's choice.
+    old = '# ragon-admin searxng settings, version 4\nserver:\n  secret_key: "keepme"\n'
+    old += 'engines:\n  - name: "gmx"\n    disabled: false\n'
+    (tmp_path / "settings.yml").write_text(old, encoding="utf-8")
+    assert SearxngSettings.ensure(str(tmp_path)) == "written"
+    assert not gmx_is_on(tmp_path) and "keepme" in read(tmp_path / "settings.yml")
+
+
+def test_gmx_that_its_owner_switched_on_stays_on(tmp_path, monkeypatch):
+    """Tracker #1346: later starts, without the variable, keep what the file says."""
+    monkeypatch.setenv("DREAMFERENCE_SEARXNG_GMX", "1")
+    assert SearxngSettings.ensure(str(tmp_path)) == "written"
+    assert gmx_is_on(tmp_path)
+    monkeypatch.delenv("DREAMFERENCE_SEARXNG_GMX")
+    assert SearxngSettings.ensure(str(tmp_path)) == "current"
+    assert gmx_is_on(tmp_path)
+    monkeypatch.setenv("DREAMFERENCE_SEARXNG_GMX", "0")
+    assert SearxngSettings.ensure(str(tmp_path)) == "written"
+    assert not gmx_is_on(tmp_path)
+
+
 def test_a_file_of_ones_own_is_left_alone(tmp_path):
     own = 'use_default_settings: true\nserver:\n  secret_key: "mine"\n'
     (tmp_path / "settings.yml").write_text(own, encoding="utf-8")

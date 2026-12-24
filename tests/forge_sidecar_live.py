@@ -80,9 +80,12 @@ def listener(process: subprocess.Popen[bytes], port: int) -> int:
     """The pid, among the forge's own processes, that listens on the port."""
     parent = psutil.Process(process.pid)
     for candidate in [parent, *parent.children(recursive=True)]:
-        for conn in candidate.net_connections(kind="tcp"):
-            if conn.status == "LISTEN" and conn.laddr.port == port:
-                return candidate.pid
+        try:
+            conns = candidate.net_connections(kind="tcp")
+        except psutil.Error:
+            continue
+        if any(conn.status == "LISTEN" and conn.laddr.port == port for conn in conns):
+            return candidate.pid
     raise SystemExit(f"port {port} is not held by the forge this run started")
 
 

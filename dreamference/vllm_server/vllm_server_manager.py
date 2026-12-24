@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Final, TypeVar
 
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.dreamference_config import (
     DEFAULT_GUIDED_DECODING_BACKEND,
 )
@@ -1204,8 +1205,7 @@ class VLLMServerManager:
             "--ipc=host",
             "--network",
             "host",
-            "--restart",
-            "unless-stopped",
+            *ContainerRestart.args(),
             "--name",
             f"dreamference-vllm-{port}",
             *gpu_docker_args(),

@@ -14,7 +14,7 @@ html[data-host="electron"] .bar button, html[data-host="electron"] .bar input, h
 html[data-host="electron"]:has(.title-row) { --title-row: 36px; }
 html[data-host="electron"] :is(.title-row ~ *) { --window-controls: 0px; }
 .title-row ~ .work .settings-view { top: var(--title-row); }
-.title-row { display: flex; align-items: center; gap: 4px; height: var(--title-row); box-sizing: border-box; padding: 0 max(16px, calc(var(--window-controls) + 12px)) 0 calc(env(titlebar-area-x, 0px) + 8px); background: var(--chrome); user-select: none; -webkit-app-region: drag; }
+.title-row { display: flex; align-items: center; gap: 6px; height: var(--title-row); box-sizing: border-box; padding: 0 max(16px, calc(var(--window-controls) + 12px)) 0 calc(env(titlebar-area-x, 0px) + 8px); background: var(--chrome); user-select: none; -webkit-app-region: drag; }
 .title-row button { -webkit-app-region: no-drag; }
 .title-row button.icon:not(:hover) { color: var(--faint); }
 .title-row button.icon { width: 28px; height: 28px; padding: 0; justify-content: center; }
@@ -24,11 +24,17 @@ html[data-host="electron"] :is(.title-row ~ *) { --window-controls: 0px; }
   .title-row + .work > :is(.thread-pane, .page) { height: 100%; }
   .title-row + .work .sidebar-body { margin-right: 4px; border: 1px solid light-dark(var(--line), #1d1d1d); border-radius: 10px; }
   .title-row + .work > :is(.thread-pane, .page) { border: 1px solid light-dark(var(--line), #1d1d1d); border-radius: 10px; box-sizing: border-box; }
+  /* Settings keeps the frame: its list lies where the chats were, its page where the pane was. */
+  .title-row ~ .work > .settings-view { box-sizing: border-box; padding: 0 4px 4px 0; background: var(--chrome); }
+  .title-row ~ .work .settings-view > :is(.settings-sidebar, .settings-page) { box-sizing: border-box; border: 1px solid light-dark(var(--line), #1d1d1d); border-radius: 10px; }
+  .title-row ~ .work .settings-view > .settings-sidebar { margin-inline-end: 4px; background: light-dark(#fcfcfc, var(--panel)); }
+  .title-row ~ .work .settings-view > .settings-page { background: var(--canvas); }
   /* A pane open beside the chat joins its right edge. */
   .title-row + .work:is(.review-open, .plain-work) > :is(.thread-pane, .page) { border-radius: 10px 0 0 10px; }
+  .title-row + .work.review-open > .review-pane { box-sizing: border-box; border: 1px solid light-dark(var(--line), #1d1d1d); border-left: none; border-radius: 0 10px 10px 0; }
 }
 .title-menus { display: flex; gap: 2px; margin-left: 4px; }
-.title-menus button { height: 24px; padding: 0 8px; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 14px; font-weight: 400; }
+.title-menus button { height: 24px; padding: 0 10px; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 14px; font-weight: 400; }
 .title-menus button:hover { background: var(--hover); color: var(--text); }
 .bar .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
 /* The chat's folder is its tooltip: out of the drag region, which swallows the pointer. */

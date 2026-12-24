@@ -596,7 +596,7 @@ class NodeAdminHop:
             before_unit: Commits the request's receipt once the record exists, before the unit.
         """
         from dreamference.admin import catalogue
-        from dreamference.admin.jobs import NO_CANCEL_ACTIONS, AdminJobs
+        from dreamference.admin.jobs import AdminJobs
 
         action = envelope["action"]
         refusal = cls.hop_start_vet(action)
@@ -616,7 +616,7 @@ class NodeAdminHop:
                 "secret_fields": [
                     n for n, kind in entry["inputs"].items() if str(kind).startswith("secret")
                 ],
-                "cancellable": action not in NO_CANCEL_ACTIONS,
+                "cancellable": AdminJobs.may_cancel(action, envelope.get("inputs", {})),
             },
             NodeServe.admin_executable(),
             before_unit=before_unit,

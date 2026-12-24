@@ -27,6 +27,8 @@ The accounts service enforces its expiry, and `ragon web` (`admin/keys.rs`) enfo
 - The set holds only actions marked key-eligible below: never a `noKey` action, never one that can
   resolve to danger (a `danger` class, a `when` rule or an `inherit`), so never the pair codes,
   `node.user.invite`, `node.user.key`, `remote.code`, `backup.destination` or `fleet.run`.
+  A `when` rule with `keyRefused` keeps the action eligible: the call that it raises is refused to every
+  key, also one of the `admin` scope, before dispatch (`update.rollback` to a named version).
 - A key lives at most 90 days (`expires`, a duration up to `90d`).
 - A call whose resolved risk is danger is refused for a key even for an action in its set; a `risky`
   call is refused over the overlay (a key has no password for step-up); on the LAN and at the node it runs.
@@ -165,7 +167,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `update.run` | risky | yes | none |
 | `update.restart` | risky | no (can resolve to danger) | `which`: `server|web|bridges` |
 | `update.roll` | risky | yes | `nodes`: `list:pick:node.list?` |
-| `update.rollback` | risky | yes | `nodes`: `list:pick:node.list?` |
+| `update.rollback` | risky | yes | `nodes`: `list:pick:node.list?`; `installed`: `id?`; `previous`: `id?` |
 | `update.full` | read | yes | `nodes`: `list:pick:node.list?`; `all`: `bool` |
 | `host.check` | read | yes | none |
 | `host.setup` | risky | yes | none |
@@ -308,7 +310,7 @@ whether the call needs one; a no is open to an unsigned caller.
 | `GET /nodes/{nodeId}/pairing-requests` | `pairingRequests` | yes | secondaries that ask to join, with their comparison codes; 404 while `[features] node_pairing_v2` is off |
 | `POST /nodes/{nodeId}/pairing-requests/{id}:approve` | `approvePairing` | yes | approve one of them; an expired or decided request answers 404 `approval_refused` |
 | `GET /nodes/{nodeId}/operations` | `operations` | yes | the operations of the node, newest first |
-| `GET /nodes/{nodeId}/operations/{id}` | `getOperation` | yes | one operation: `state`, `result`, `error` |
+| `GET /nodes/{nodeId}/operations/{id}` | `getOperation` | yes | one operation: `state`, `result`, `error`; a failed `update.rollback` still has `result.changed` when the node knows whether its version changed |
 | `POST /nodes/{nodeId}/operations/{id}:cancel` | `cancelOperation` | yes | ask a cancellable operation to stop |
 | `GET /nodes/{nodeId}/operations/{id}/log` | `operationLog` | yes | the log of one operation |
 | `GET /nodes/{nodeId}/operations/{id}/artifact` | `operationArtifact` | yes | the file an operation produced |

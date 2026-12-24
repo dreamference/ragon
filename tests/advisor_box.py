@@ -131,7 +131,7 @@ def _pair(config: dict) -> None:
         path.write_text(
             json.dumps(
                 {"node": config["node"], "name": "far", "user": "u",
-                 "address": "localhost", "address_fixed": True}
+                 "address": "localhost", "address_fixed": True, "old_way": False}
             )
         )  # fmt: skip
         with NodePairing.known_hosts().open("a") as hosts:

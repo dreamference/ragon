@@ -106,10 +106,12 @@ describe("the table", () => {
     expect([seats(8, 4), seats(3, 4), seats(null, 4), seats(8, null), seats(null, null)]).toEqual([4, 3, 4, 8, null]);
   });
 
-  it("says that the cluster's secrets are still on a removed node", async () => {
+  it("says that a removed node has not confirmed that it deleted the cluster's secrets", async () => {
     await open(primary().transport);
     const notices = [...host.querySelectorAll("[data-node-secrets]")];
     expect(notices.map(each => each.textContent)).toEqual([text.secretsLeft("theta")]);
+    // Its answer may have been lost after it deleted them (#1833): nobody knows that they are still there.
+    expect(notices[0].textContent).toContain("theta was removed, but has not confirmed that it deleted the cluster's secrets.");
     expect(row("theta").querySelector("button, input")).toBeNull();
   });
 

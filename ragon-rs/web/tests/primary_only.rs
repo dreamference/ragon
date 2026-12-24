@@ -558,7 +558,7 @@ async fn a_server_beside_the_nodes_service_closes_with_what_the_service_says() {
     let (home, private, common) = (dir.join("home"), dir.join("private"), dir.join("common"));
     let state = private.join("state");
     [&home, &state, &common].iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
-    PLACES.set(Places { state: state.clone(), common: Some(common.clone()) }).unwrap();
+    PLACES.set(Places { state: state.clone(), common: Some(common.clone()), program: None }).unwrap();
     let places = PLACES.get().unwrap();
     let server = Server::new(Config::for_test(&dir, home.join(".ragon"), 3100)).unwrap();
     server.primary.follow_beside(&home, || Ok(PLACES.get().cloned()));

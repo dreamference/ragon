@@ -9,15 +9,19 @@ pub mod canary;
 pub mod cli;
 #[cfg(unix)]
 pub mod common_folder;
+#[cfg(unix)]
+pub mod held_folder;
 pub mod confine;
 pub mod core;
 pub mod counters;
 pub mod firewall;
 pub mod fleet;
+pub mod followed_primary;
 pub mod host;
 pub mod host_watch;
 #[cfg(unix)]
 pub mod footprint;
+pub mod installed_node;
 pub mod job_cli;
 pub mod job_exec;
 pub mod job_runner;

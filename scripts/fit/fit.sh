@@ -400,6 +400,11 @@ print_text() {
         *)     printf '  Tier: client only\n' ;;
     esac
     printf '  %s\n\n' "$(sentence)"
+    # An M5 or later (no memory floor) of 16 GB and more: install.sh --role node takes it with a note
+    # (MAC_CLIENT_NOTE), so the two give one answer.
+    if [ "$OS" = macos ] && [ "$REASON" = fc.client_memory ] && [ -z "$MEM_FLOOR" ] && [ "$MEM_GB" -gt 0 ]; then
+        printf '  This Mac can still be installed as a node by hand (install.sh --role node), for one short conversation at a time.\n\n'
+    fi
     if [ "$TIER" != client ] && [ "$SPEED" = slower ]; then
         printf '  Supported, slower: M5 runs at full speed; M3 and M4 with enough memory are supported, slower (expected, not proven).\n\n'
     fi

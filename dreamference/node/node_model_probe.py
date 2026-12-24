@@ -1,5 +1,6 @@
 """Publish the model gate's public leaf from a normal, host-key-pinned pairing info exchange."""
 
+import contextlib
 import json
 import os
 import stat
@@ -205,10 +206,21 @@ class PairedModelTrust:
                 *argv[-2:],
             ]
             result = subprocess.run(
-                strict, capture_output=True, text=True, timeout=timeout, check=False
+                strict,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=timeout,
+                check=False,
             )
         self._publish(result)
         return result
+
+    def record_saved(self, result: subprocess.CompletedProcess) -> None:
+        """Writes the proof again: the caller has just saved the record, which made it stale."""
+        with contextlib.suppress(OSError):
+            self.record = _stamp(NodePairing.record_path(self.node))
+            self._publish(result)
 
     def _publish(self, result: subprocess.CompletedProcess) -> None:
         target = NodePairing.nodes_dir() / "model-probe" / f"{self.node}.json"

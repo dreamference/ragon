@@ -13,7 +13,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, type Attached } from "./ask";
 import * as bridge from "./bridge";
-import { needsNodeChoice, otherNodeChoices, pickable, primaryWait } from "./nodechoice";
+import { mayLackLocalNetwork, modelWait, needsNodeChoice, otherNodeChoices, pickable, primaryWait } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
 import { TitleRow } from "./TitleRow";
@@ -137,7 +137,7 @@ import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, type AccountState, type AdminState } from "./account";
+import { accountView, chipText, isGate, nodeName, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -2597,8 +2597,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [remoteHandoff, setRemoteHandoff] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   useEffect(() => {
-    if (state.server === "ready" && HOST === "electron") void bridge.chatHandoff.enabled().then(setRemoteHandoff);
-  }, [state.server]);
+    if (state.server !== "ready" || HOST !== "electron") return;
+    void bridge.chatHandoff.enabled().then(setRemoteHandoff);
+    bridge.chatHandoff.interrupted().then((told) => told?.forEach(notice)).catch(notice);
+  }, [state.server, notice]);
   const transferChat = async (direction: "send" | "receive") => {
     setHandoffBusy(true);
     try {
@@ -3697,7 +3699,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const titleRow = HOST === "electron" && !POPOUT;
   const navButtons = (
     <>
-      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} title={`${desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} /></button>}
+      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} title={`${desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={16} /></button>}
       <button className="icon nav-button" aria-label={desktopText("back")} title={`${desktopText("back")} (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
       <button className="icon nav-button" aria-label={desktopText("forward")} title={`${desktopText("forward")} (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
     </>
@@ -4477,7 +4479,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           onDone={() => { setInstallAsk(null); if (prefs.installJoin) updatePrefs({ installJoin: false }); }}
           onJoin={() => { installPutOff.current = true; setInstallAsk(null); updatePrefs({ installJoin: true }); }} />
       ) : null}
-      {welcome && !accountGate && !installAsk ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} onChoose={chooseWelcome} /> : null}
+      {welcome && !accountGate && !installAsk ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} model={account ? { node: nodeName(account) || null, here: account.local } : undefined} onChoose={chooseWelcome} /> : null}
       {pathMenu ? (
         <PathMenu menu={pathMenu} canAttach={view === "work" && canCompose} canReveal={HOST === "electron"} onClose={closePathMenu}
           onAction={(action) => void pathAction(action, pathMenu.path)} />
@@ -4656,6 +4658,8 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void 
 export function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
   const log = [...props.stderr, ...props.protocolErrors, ...props.notices];
   const waits = props.state === "exited" ? null : primaryWait(props.stderr);
+  const { text, line } = useDesktopText();
+  const model = modelWait(props.stderr);
   return (
     <main className="startup">
       {props.modes}
@@ -4663,7 +4667,8 @@ export function StartupScreen(props: { modes: ReactNode; state: string; stderr: 
       <h1>{props.state === "exited" ? "The agent's server stopped" : "Starting Ragon…"}</h1>
       <p>{props.state === "exited"
         ? "ragon app-server exited. Its last messages are below."
-        : waits ?? "ragon app-server is waiting for the model server. A cold load takes a few minutes; `ragon-admin server start` starts it if it is stopped."}</p>
+        : waits ?? (model?.here ? text("startWaitsHere") : model ? line("startWaitsThere", { node: model.node }) : text("startWaits"))}</p>
+      {mayLackLocalNetwork(props.stderr) ? <p>{text("startNoLan")}</p> : null}
       <pre className="log">{log.join("\n") || "…"}</pre>
       {waits || (props.state === "exited" && needsNodeChoice(log)) ? <NodePicker /> : null}
       {props.state === "exited" ? <button className="primary" onClick={props.onRetry}>Start again</button> : null}

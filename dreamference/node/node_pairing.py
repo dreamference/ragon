@@ -29,11 +29,14 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node.key_accounts import (
+    CHECKED,
+    CONFIRMED,
     MEMBERSHIP,
     OTHER_ACCOUNTS,
     PAIRING_REQUEST,
     SENT,
     TAKEN_BACK,
+    TOKEN,
     UNCONFIRMED,
     UNPAIR_CONFIRMED,
     WIPE_CONFIRMED,
@@ -45,8 +48,18 @@ from dreamference.node.node_settings import PAIRING_ID
 if TYPE_CHECKING:
     from dreamference.advisor.own_stage import OwnStage
     from dreamference.node.fleet_session import FleetSession
+    from dreamference.node.node_model_probe import PairedModelTrust
 
 INFO_OPERATION: Final[str] = "info"
+# What may go to an unchecked node (`KeyAccounts.unchecked`): the check itself, and what takes the
+# pairing back.
+UNCHECKED_REQUESTS: Final[tuple[str, ...]] = (INFO_OPERATION, "unpair", "cluster-leave")
+CHECK_TIMEOUT: Final[int] = 60
+CHANGED: Final[str] = (
+    "nothing was sent: the pairing of {name} was removed or made again while the node was asked "
+    "for its id. Try again."
+)
+START_CHECK_TIMEOUT: Final[int] = 10  # per node, in the check at the service's start
 FORCED_COMMAND_REFUSAL_EXIT: Final[int] = 2
 KEY_NAME: Final[str] = "ragon-node_ed25519"
 WINDOWS_EXECUTABLE_SUFFIX: Final[str] = ".exe"
@@ -801,6 +814,139 @@ class NodePairing:
         cls._resolved.clear()
 
     @classmethod
+    def check_older_pairings(cls) -> None:
+        """Checks every pairing of an older release that is not checked yet, one node after another.
+
+        Run once when the primary's service starts. A node that does not answer is left as it is.
+        """
+        for record in cls.paired():
+            with contextlib.suppress(LookupError, OSError):
+                cls.check_old_pairing(record, timeout=START_CHECK_TIMEOUT)
+
+    @classmethod
+    def check_old_pairing(
+        cls, record: dict[str, Any], request: str = "", timeout: float = CHECK_TIMEOUT
+    ) -> None:
+        """Checks a pairing that an older release saved, once, before anything else goes to it.
+
+        The node is asked for its id first. One that does not answer stays paired, and is asked
+        again before the next request; another machine's answer leaves the pairing not confirmed.
+        `check_older_pairings` asks all of them when the primary's service starts.
+
+        Args:
+            record: The paired node's record.
+            request: What is to be sent; empty for something that is not a `serve-job` request.
+            timeout: Seconds after which a node that says nothing counts as offline.
+
+        Raises:
+            LookupError: It is not to be sent. The record that was asked may also be gone or
+                replaced by now.
+        """
+        if request.split(" ")[0] in UNCHECKED_REQUESTS:
+            return
+        stored = cls.stored(record["node"])
+        if stored is None or not KeyAccounts.unchecked(stored):
+            return
+        name = record.get("name") or record["node"]
+        if stored.get(UNCONFIRMED) is not True:
+            if not KeyAccounts.same_way(record, stored):  # read before the node was paired again
+                raise LookupError(CHANGED.format(name=name))
+            answer = cls.run(record, INFO_OPERATION, timeout=timeout)
+            now = cls.stored(record["node"])
+            if now is None or not cls._still(now, stored):
+                raise LookupError(CHANGED.format(name=name))
+            if not KeyAccounts.unchecked(now):
+                return
+            if now.get(UNCONFIRMED) is not True:
+                raise LookupError(
+                    f"{name} was paired by an older release and does not answer the check that "
+                    f"is due before anything is sent to it: {(answer.stderr or '').strip()[-200:]}"
+                )
+        raise LookupError(
+            f"the pairing of {name} is not confirmed: another machine answered through its key. "
+            f"Pair it again: ragon-admin node add {name}"
+        )
+
+    @classmethod
+    def _still(cls, now: dict[str, Any], asked: dict[str, Any]) -> bool:
+        """Tells whether a record is the one that was asked, and its account has the key as then."""
+        same = (TOKEN, UNPAIR_CONFIRMED, WIPE_CONFIRMED)
+        return KeyAccounts.same_way(now, asked) and all(now.get(k) == asked.get(k) for k in same)
+
+    @classmethod
+    def _question(cls, record: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
+        """What an `info` request over `record` checks: the stored record, and the key it uses.
+
+        None when nothing is to be checked. A repeat pairing asks through a record of its own, and
+        its answer says nothing about the earlier one.
+        """
+        stored = cls.stored(record["node"])
+        if stored is None or not KeyAccounts.unchecked(stored) or stored.get(UNCONFIRMED) is True:
+            return None
+        return (stored, cls._public_key()) if KeyAccounts.same_way(record, stored) else None
+
+    @classmethod
+    def _public_key(cls) -> str:
+        try:
+            return Path(f"{cls.key_path()}.pub").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return ""
+
+    @classmethod
+    def _settle(
+        cls,
+        question: tuple[dict[str, Any], str] | None,
+        answer: subprocess.CompletedProcess,
+        trust: "PairedModelTrust | None" = None,
+    ) -> subprocess.CompletedProcess:
+        """Takes the `info` answer of an unchecked pairing as its check.
+
+        Args:
+            question: What was asked (`_question`), from before the request.
+            answer: What the node answered to `info`.
+            trust: What has just enrolled the node's model port from the same answer.
+
+        Returns:
+            subprocess.CompletedProcess: The answer; a failure when it is not the node's own or the
+            record is not the one that was asked any more, so nobody acts on it.
+        """
+        if question is None:
+            return answer
+        asked, key = question
+        node_id, said = asked["node"], None
+        if answer.returncode == 0:
+            line = next((one for one in answer.stdout.splitlines() if one.startswith("{")), "")
+            with contextlib.suppress(ValueError):
+                said = json.loads(line).get("node")
+        own = said == node_id
+        with cls.node_lock(node_id):
+            now = cls.stored(node_id)
+            if now is None or not cls._still(now, asked) or cls._public_key() != key:
+                why = CHANGED.format(name=asked.get("name") or node_id)
+                return subprocess.CompletedProcess(answer.args, 255, "", why)
+            # Of two checks at one time the first one that proves something counts.
+            open_yet = KeyAccounts.unchecked(now) and now.get(UNCONFIRMED) is not True
+            if open_yet and (own or KeyAccounts.another_machine(said, node_id)):
+                cls._save_check(now, answer, trust, own)
+        if own:
+            return answer
+        why = (answer.stderr or "").strip() or "the answer does not carry the node's id"
+        return subprocess.CompletedProcess(answer.args, 255, "", why)
+
+    @classmethod
+    def _save_check(
+        cls,
+        record: dict[str, Any],
+        answer: subprocess.CompletedProcess,
+        trust: "PairedModelTrust | None",
+        own_id: bool,
+    ) -> None:
+        """Saves what the check of an older pairing found, with the node's lock held."""
+        cls._save({**record, CHECKED if own_id else UNCONFIRMED: True})
+        if own_id and trust is not None:
+            trust.record_saved(answer)
+
+    @classmethod
     def ssh_command(
         cls, record: dict[str, Any], request: str, *, known_hosts: Path | None = None
     ) -> list[str]:
@@ -815,8 +961,11 @@ class NodePairing:
             List[str]: The argv, to the address the node answers at now (`resolve`).
 
         Raises:
-            LookupError: The node is not on the network; its remembered address was not tried.
+            LookupError: The node is not on the network; its remembered address was not tried. Or
+                the request has to wait for `check_old_pairing`.
         """
+        if known_hosts is None:  # a private pin file is a pairing of now
+            cls.check_old_pairing(record, request)
         address = cls.resolve(record)
         if address is None:
             raise LookupError(
@@ -945,7 +1094,7 @@ class NodePairing:
         """
         if not cls.record_path(node_id).is_file() or cls.removal_path(node_id).is_file():
             return False
-        return (cls.stored(node_id) or {}).get(UNCONFIRMED) is not True
+        return KeyAccounts.own_state(cls.stored(node_id) or {}) == CONFIRMED
 
     @classmethod
     def publish(cls, record: dict[str, Any], *, confirmed: bool = True) -> None:
@@ -1333,7 +1482,7 @@ class NodePairing:
         Returns:
             list[dict[str, Any]]: Every paired node's record, by name.
         """
-        return [record for record in cls.on_record() if record.get(UNCONFIRMED) is not True]
+        return [record for record in cls.on_record() if KeyAccounts.own_state(record) == CONFIRMED]
 
     @classmethod
     def on_record(cls) -> list[dict[str, Any]]:
@@ -1370,7 +1519,7 @@ class NodePairing:
             Optional[Dict[str, Any]]: The record, or None if no paired node matches.
         """
         record = cls._look_up(name, cls.paired)
-        if record is None or record.get(UNCONFIRMED) is True:
+        if record is None or KeyAccounts.own_state(record) != CONFIRMED:
             return None
         if browse:
             cls.resolve(record)  # refreshes and saves the address when the node has moved
@@ -2616,6 +2765,9 @@ class NodePairing:
             subprocess.CompletedProcess: The ssh process's result.
         """
         try:
+            question = None
+            if known_hosts is None and request == INFO_OPERATION and capture:
+                question = cls._question(record)  # finding the node may rewrite its record
             if known_hosts is None:
                 argv = cls.ssh_command(record, request)
             else:
@@ -2626,15 +2778,17 @@ class NodePairing:
                 trust = PairedModelTrust.current(record)
                 info = trust.info(argv, timeout) if trust is not None else None
                 if info is not None:
-                    return info
-            return subprocess.run(
+                    return cls._settle(question, info, trust)
+            answer = subprocess.run(
                 argv,
                 capture_output=capture,
                 text=True,
+                errors="replace",
                 input=input_text,
                 timeout=timeout,
                 check=False,
             )
+            return cls._settle(question, answer)
         except (OSError, LookupError, subprocess.TimeoutExpired) as error:
             return subprocess.CompletedProcess([], 255, "", str(error))
 

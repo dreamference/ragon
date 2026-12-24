@@ -9,6 +9,7 @@ instead of skipping.
 import asyncio
 import contextlib
 import json
+import mmap
 import os
 import queue
 import re
@@ -20,11 +21,21 @@ from pathlib import Path
 
 import pytest
 
+from tests.built_ragon import built_here
 from tests.remote_conform import MockModel, environment
 
-pytestmark = pytest.mark.installed_binary
+pytestmark = [pytest.mark.installed_binary, built_here(shutil.which("ragon"))]
 
 HEADERS = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+FIRST_EVENT = (
+    b'event: response.created\ndata: {"type":"response.created","response":{"id":"r"}}\n\n'
+)
+CUT_AFTER = {"cuts": b"", "cuts the answer": HEADERS + FIRST_EVENT}
+REJECTED = b'{"error":{"message":"the standin rejects this","type":"invalid_request_error"}}'
+REJECTION = (
+    b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n"
+    b"Content-Length: %d\r\n\r\n%s" % (len(REJECTED), REJECTED)
+)
 
 
 class Node(MockModel):
@@ -64,14 +75,21 @@ class Node(MockModel):
             self.server.close()
             writer.transport.abort()
             return None
+        if self.how in CUT_AFTER:
+            # Every connection is taken and cut: the first after these bytes, each retry at once.
+            if self.turns == 1:
+                writer.write(CUT_AFTER[self.how])
+                await writer.drain()
+            writer.transport.abort()
+            return None
         if self.how == "slow":
             await asyncio.sleep(self.delay)
             return await self._answer(head, reader, writer)
-        if self.how == "silent after the headers":
-            writer.write(HEADERS)
+        if self.how in ("silent after the headers", "rejects"):
+            writer.write(HEADERS if self.how != "rejects" else REJECTION)
             await writer.drain()
         # Reads on, answers nothing, until the client hangs up.
-        while await reader.read(65536):
+        while self.how != "rejects" and await reader.read(65536):
             pass
         writer.close()
         return None
@@ -84,13 +102,45 @@ class Node(MockModel):
         return await super()._serve(replay, writer)
 
 
+def _ends_silent_turns(program: str) -> bool:
+    """Whether this build has what is tested: an installed `ragon` may be older than this checkout."""
+    with (
+        Path(program).open("rb") as file,
+        mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as code,
+    ):
+        return code.find(b"The turn was stopped: ") >= 0
+
+
 def _binary() -> str:
-    found = os.environ.get("RAGON_BIN") or shutil.which("ragon")
-    if found:
+    given = os.environ.get("RAGON_BIN")
+    if given:
+        return given
+    found = shutil.which("ragon")
+    if found and _ends_silent_turns(found):
         return found
     if os.environ.get("RAGON_RELEASE_GATE") == "1":
         pytest.fail("RAGON_RELEASE_GATE=1 but no ragon binary (RAGON_BIN) was given")
-    pytest.skip("no ragon binary: set RAGON_BIN")
+    pytest.skip("no ragon binary with the limit for a silent node: set RAGON_BIN")
+
+
+def test_an_installed_ragon_without_the_limit_is_not_tested(tmp_path, monkeypatch):
+    # It would go on reconnecting until each test's deadline (#1723).
+    program = tmp_path / "ragon"
+    program.write_bytes(b"#!/bin/sh\nexit 0\n")
+    program.chmod(0o755)
+    monkeypatch.setattr(shutil, "which", lambda name: str(program))
+    monkeypatch.delenv("RAGON_BIN", raising=False)
+    monkeypatch.delenv("RAGON_RELEASE_GATE", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        _binary()
+    monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
+    with pytest.raises(pytest.fail.Exception):
+        _binary()
+    monkeypatch.setenv("RAGON_BIN", str(program))
+    assert _binary() == str(program), "a build that was named is tested as it is"
+    monkeypatch.delenv("RAGON_BIN")
+    program.write_bytes(b"\x7fELF The turn was stopped: ")
+    assert _binary() == str(program)
 
 
 def _set_up(home: Path, node: Node, *, idle: float, network: int) -> tuple[dict, Path]:
@@ -150,6 +200,30 @@ def test_a_node_that_refuses_connections_ends_the_turn(tmp_path):
     code, text, _ = _exec(tmp_path, node, idle=300, network=4, deadline=40)
     assert node.turns == 1, "the node went down with the first request"
     _assert_ended(code, text, "could not be reached for")
+
+
+@pytest.mark.parametrize("how", ["cuts", "cuts the answer"])
+def test_a_node_that_cuts_every_connection_ends_the_turn_with_its_name_once(tmp_path, how):
+    # Codex gives up by itself after five retries; its own error names neither the node nor a way back.
+    node = Node(how)
+    code, text, _ = _exec(tmp_path, node, idle=300, network=300, deadline=90)
+    assert node.turns >= 2, text
+    _assert_ended(code, text, "could not be reached for")
+    assert "stream disconnected" not in text, text
+
+
+def test_exec_json_gets_the_last_line_and_the_failed_turn_of_a_cut_connection(tmp_path):
+    node = Node("cuts")
+    code, text, _ = _exec(tmp_path, node, idle=300, network=300, deadline=90, args=("--json",))
+    assert code == 1 and '"type":"turn.failed"' in text, text
+    assert text.count("The turn was stopped: 127.0.0.1 could not be reached for") == 1, text
+
+
+def test_what_a_node_says_against_a_request_is_shown(tmp_path):
+    node = Node("rejects")
+    code, text, _ = _exec(tmp_path, node, idle=300, network=300, deadline=60)
+    assert code == 1 and "the standin rejects this" in text, text
+    assert "The turn was stopped" not in text, text
 
 
 def test_a_node_that_falls_silent_after_the_headers_ends_the_turn(tmp_path):

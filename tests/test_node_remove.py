@@ -920,6 +920,48 @@ def test_a_request_to_leave_that_outlives_the_command_keeps_the_node_locked(
         pass
 
 
+@pytest.mark.parametrize("primary", [True, False])
+def test_a_registration_of_a_new_pairing_outlives_the_removal_of_the_old_one(
+    request, paired, store, monkeypatch, primary
+):
+    """#1442: the last sweep took what a node registered that was paired again meanwhile."""
+    if primary:
+        request.getfixturevalue("cluster")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    owners = Path("~/.ragon/web/owners").expanduser()
+    owners.mkdir(parents=True, mode=0o700)
+    old, new = owners / "old.json", owners / "new.json"
+    old.write_text(json.dumps({"owner": "old", "node_id": NODE_ID}), encoding="utf-8")
+    record = NodePairing.stored(NODE_ID)
+    asked, waits, order = threading.Event(), threading.Event(), []
+
+    def pair_again():
+        assert asked.wait(30)
+        with NodePairing._pairing_alone(NODE_ID):
+            order.append("paired")
+            NodePairing.publish({**record, "membership": "new", "pairing": "new"})
+            new.write_text(json.dumps({"owner": "new", "node_id": NODE_ID}), encoding="utf-8")
+        waits.set()
+
+    def answer(*_, **__):
+        asked.set()
+        waits.wait(0.5)  # a pairing that did not wait for the removal would be done by then
+        order.append("answered")
+        return (True, "") if primary else subprocess.CompletedProcess([], 0, "", "")
+
+    if primary:
+        monkeypatch.setattr(RemovedNodes, "_ask", answer)
+    else:
+        monkeypatch.setattr(NodePairing, "run", answer)
+    again = threading.Thread(target=pair_again)
+    again.start()
+    result = NodeRemove.remove(NODE_ID, store)
+    again.join(30)
+    assert result["removed"] and "automation-owner-pairing" in result["revoked"]
+    assert order == ["answered", "paired"]
+    assert list(owners.iterdir()) == [new]
+
+
 def test_a_follow_up_stops_when_the_node_has_a_record_again(cluster, monkeypatch):
     removal = _open_removal(ROW, NODE, record_stays=True)
     monkeypatch.setattr(RemovedNodes, "_ask", lambda _: pytest.fail("a paired node was asked"))

@@ -57,9 +57,13 @@ def test_the_units_command_lines_are_found():
     assert ["web", "serve"] in unit_command_lines()
 
 
-def test_the_boot_job_of_update_rollback_starts_a_program_of_its_own():
+def test_the_jobs_of_update_rollback_start_a_program_of_their_own():
+    """The boot job and the containers' job share one unit text; `action` is what each asks for."""
     text = RESCUE_UNIT.read_text(encoding="utf-8")
-    assert re.findall(r"ExecStart=\{\}([^\\\n\"]*)", text) == [" --resume"]
+    assert re.findall(r"ExecStart=\{\}([^\\\n\"]*)", text) == [" {action}"]
+    jobs = text[text.index("let (unit, action, limit, wanted)") : text.index("ExecStart={}")]
+    actions = re.findall(r'\\n",\n\s+([^\n]+),\n\s+"\d+min"', jobs)
+    assert actions == ["rescue::CONTAINERS", '"--resume"']
     unit = text[text.index("ExecStart={}") :]
     assert re.search(r'",\s*([^\n]+)\n', unit)[1] == (
         "crate::units::quoted(&self.rescue.to_string_lossy())"

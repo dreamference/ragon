@@ -1748,6 +1748,7 @@ class SupportBundle:
             if (
                 not CONTENT_RECORD_RE.fullmatch(name)
                 or directory.is_symlink()
+                or path.is_symlink()
                 or not path.is_file()
             ):
                 raise SupportBundleError(f"No content-debug record {name!r}.")

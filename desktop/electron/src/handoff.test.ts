@@ -1,18 +1,20 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { gitEnv } from "./git";
-import { enabled, receive, send } from "./handoff";
+import { enabled, interrupted, receive, send } from "./handoff";
 
 const cleanup: string[] = [];
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv() }).trim();
 const write = (dir: string, name: string, data: string | Buffer) => fs.writeFileSync(path.join(dir, name), data);
 
 afterEach(() => {
-  for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  // macOS can still be writing under .git when the test ends: try again instead of failing on it.
+  for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 function setup() {
@@ -105,6 +107,71 @@ function appServer(root: string, name: string, cwd: string, active = false) {
     },
   };
 }
+
+describe("a handoff the app was closed in", () => {
+  const never = () => new Promise<never>(() => undefined);
+
+  it("tells the next start, once, where the local and the incoming changes are", async () => {
+    const { root, a, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    expect(await interrupted(source.home)).toEqual([]);
+
+    // The app ends while the import waits for its chat to resume: nothing of `receive` runs after that.
+    const asked = vi.fn(never);
+    void receive(destination.home, asked, subB, file);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce(), 4000);
+    const told = await interrupted(destination.home);
+    expect(told).toHaveLength(1);
+    for (const part of ["Ragon closed in the middle of a chat handoff", b, run(a, "rev-parse", "HEAD").slice(0, 12), "(main)", file]) expect(told[0]).toContain(part);
+    expect(await interrupted(destination.home)).toEqual([]);
+    expect(fs.readdirSync(destination.home).filter((name) => name.startsWith("handoff-"))).toEqual([]);
+  });
+
+  it("names the stash that holds the pending changes when the file was not saved yet", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    write(subA, "code.txt", "pending\n");
+    const rename = vi.spyOn(fsPromises, "rename").mockImplementation(never);
+    try {
+      void send(source.home, source.request, source.id(), subA, file);
+      await vi.waitFor(() => expect(rename).toHaveBeenCalledOnce(), 4000);
+    } finally {
+      rename.mockRestore();
+    }
+    const [told] = await interrupted(source.home);
+    const stash = /Ragon handoff [0-9a-f-]{36}/.exec(told)![0];
+    expect(run(a, "stash", "list")).toContain(stash);
+    expect(run(a, "status", "--porcelain")).toBe("");
+    for (const part of [a, file]) expect(told).toContain(part);
+  });
+
+  it("tells it also when the quit ended the server first, and the import was taken back in time", async () => {
+    const { root, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    vi.resetModules(); // A process of its own: closing is said once, for good.
+    const app = await import("./handoff");
+    destination.refuseResume(() => app.appCloses());
+    await expect(app.receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic resume failure");
+    expect(run(b, "status", "--porcelain")).toBe("");
+    expect(await interrupted(destination.home)).toHaveLength(1);
+  });
+
+  it("has nothing to tell after a handoff that ended, well or not", async () => {
+    const { root, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    await send(source.home, source.request, source.id(), subA, file);
+    destination.refuseResume();
+    await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic resume failure");
+    for (const { home } of [source, destination]) expect(await interrupted(home)).toEqual([]);
+  });
+});
 
 describe("cross-computer chat handoff", () => {
   it("round trips a running chat, its local branch, staged and unstaged diff, and binary changes", async () => {

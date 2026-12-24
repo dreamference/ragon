@@ -1,7 +1,8 @@
-"""Diffs that do not fit in a task's report, kept as files on the primary (tracker #1337).
+"""Diffs that exceed the report or member storage limit, kept on the primary.
 
 A report is JSON, where some characters of a diff take two to six bytes. So a diff that is small enough
-for a task can still be too large for its report. It is then kept here, and the report says where.
+for a task can still be too large for its report. The runner keeps those here. The gate keeps diffs
+that exceed the member's quota in its writable store. The task names the file in either case.
 """
 
 import contextlib
@@ -12,10 +13,8 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.remote.cloud_private_files import dir_names, open_private_dir, unlink_at, write_at
-from dreamference.vllm_server.model_gate_cloud import FINAL, CloudTasks
+from dreamference.vllm_server.model_gate_cloud import DIFF_SUFFIX, DIFFS_DIR, FINAL, CloudTasks
 
-DIFFS_DIR: Final[str] = "cloud-diffs"
-DIFF_SUFFIX: Final[str] = ".diff"
 # An empty file beside a diff; its time is when the user was told of the diff. The gate's record of the
 # task has that time too, but a full history drops the record.
 TOLD_SUFFIX: Final[str] = ".told"
@@ -24,10 +23,10 @@ TOLD_SUFFIX: Final[str] = ".told"
 class KeptDiffs:
     """The diffs one gate's state folder keeps as files."""
 
-    def __init__(self, state_dir: Path) -> None:
+    def __init__(self, state_dir: Path, *, store: Path | None = None) -> None:
         """Set up for the gate's state folder."""
         self.state_dir = state_dir
-        self.folder = state_dir / DIFFS_DIR
+        self.folder = (state_dir if store is None else store) / DIFFS_DIR
 
     @staticmethod
     def said(task_id: str, days: int) -> str:

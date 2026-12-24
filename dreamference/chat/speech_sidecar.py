@@ -21,6 +21,7 @@ from typing import ClassVar, Final
 
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 
 STT_CONTAINER_NAME: Final[str] = "dreamference-stt"
 STT_IMAGE: Final[str] = "ghcr.io/speaches-ai/speaches:latest-cpu"
@@ -68,7 +69,7 @@ class SpeechSidecar:
         """
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("speech"), "--name", STT_CONTAINER_NAME,
-            "--restart", "unless-stopped", "--network", SIDECAR_NETWORK,
+            *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "-p", f"127.0.0.1:{STT_HOST_PORT}:8000",
             "-v", f"{STT_CACHE_VOLUME}:/home/ubuntu/.cache/huggingface",
             STT_IMAGE,

@@ -68,6 +68,7 @@ fn run_service(home: PathBuf, store: PathBuf) -> io::Result<i32> {
 }
 
 fn run() -> io::Result<i32> {
+    ragon_automations_sched::ask_the_nodes_service();
     #[cfg(windows)]
     if let Some((home, store)) = service_paths(std::env::args_os().skip(1))? {
         if let Some(code) = service_refusal(&store) {

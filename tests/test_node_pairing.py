@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -21,10 +22,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import A_RAGON_ADMIN
 
+from dreamference.cli.monitor_command import MonitorCommand
 from dreamference.node import node_pairing
 from dreamference.node.key_accounts import KeyAccounts
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_lanes import NodeLanes
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_serve import NodeServe
 
@@ -663,10 +666,12 @@ def test_node_push_only_requests_installer_elevation_on_a_terminal(
     assert len(installer) == int(terminal)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the pushed installer runs on Linux (flock)")
+@pytest.mark.skipif(sys.platform != "linux", reason="the pushed installer runs on Linux (flock)")
 def test_node_push_installer_retries_failure_and_skips_a_completed_install(tmp_path):
     from dreamference.node.node_push_session import INSTALL
 
+    if shutil.which("flock") is None:
+        pytest.skip("the pushed installer needs flock")
     commands = tmp_path / "bin"
     commands.mkdir()
     scripts = {
@@ -692,7 +697,11 @@ printf 'fixture-id\n' > "$HOME/.config/dreamference/node-id"
         path.write_text(script)
         path.chmod(0o700)
 
-    env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": f"{commands}:/usr/bin:/bin"}
+    env = {
+        "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+        "PATH": os.pathsep.join((str(commands), os.environ.get("PATH", os.defpath))),
+    }
     marker = tmp_path / ".local" / "state" / "dreamference" / "node-push-installed"
     interrupted = subprocess.run(
         ["/bin/sh", "-s"],
@@ -718,6 +727,47 @@ printf 'fixture-id\n' > "$HOME/.config/dreamference/node-id"
         assert result.returncode == 0, result.stderr
         assert marker.is_file()
     assert (tmp_path / "calls").read_text().splitlines() == ["installer called", "installer called"]
+
+
+def test_node_push_installer_test_skips_on_macos(tmp_path):
+    basetemp = str(tmp_path / "bt")
+    code = (
+        "import sys, urllib.request\n"
+        "sys.platform = 'darwin'\n"
+        "import pytest\n"
+        "raise SystemExit(\n"
+        "    pytest.main(\n"
+        "        [\n"
+        "            '-q',\n"
+        "            '-rs',\n"
+        "            '-p',\n"
+        "            'no:cacheprovider',\n"
+        "            '-o',\n"
+        "            'addopts=',\n"
+        f"            '--basetemp=' + {basetemp!r},\n"
+        "            'tests/test_node_pairing.py'\n"
+        "            '::test_node_push_installer_retries_failure_and_skips_a_completed_install',\n"
+        "        ]\n"
+        "    )\n"
+        ")\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+            "PYTHONIOENCODING": "utf-8",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "1 skipped" in result.stdout, result.stdout
+    assert "the pushed installer runs on Linux (flock)" in result.stdout
 
 
 # -- pairing through a browse ------------------------------------------------------------------------
@@ -1568,7 +1618,7 @@ def test_model_probe_uses_overlay_peer_map_and_advertised_numeric_lan(monkeypatc
     overlay = socket.inet_ntoa(bytes((100, 72, 0, 12)))
     external = socket.inet_ntoa(bytes((203, 0, 113, 12)))
     name = f"peer.{NodePairing.overlay_domain()}"
-    record = {"node": NODE, "name": "paired", "overlay_name": name}
+    record = {"node": NODE, "name": "paired", "overlay_name": name, "old_way": False}
     path = NodePairing.record_path(NODE)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record), encoding="utf-8")
@@ -1615,7 +1665,10 @@ def test_monitor_ssh_routes_pin_the_node_and_browse_only_on_a_lookup(monkeypatch
     address = socket.inet_ntoa(bytes((192, 168, 50, 2)))
     path = NodePairing.record_path(NODE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"node": NODE, "name": "paired", "user": "peer"}), encoding="utf-8")
+    path.write_text(
+        json.dumps({"node": NODE, "name": "paired", "user": "peer", "old_way": False}),
+        encoding="utf-8",
+    )
     browses = []
 
     def browse(*, merge, local_only):
@@ -1645,7 +1698,7 @@ def test_model_probe_refuses_public_overlay_results_and_fixed_dns(monkeypatch):
     for record in (first, second):
         path = NodePairing.record_path(record["node"])
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record), encoding="utf-8")
+        path.write_text(json.dumps({**record, "old_way": False}), encoding="utf-8")
 
     def no_dns(*args, **kwargs):
         pytest.fail("the monitor should never use system DNS")
@@ -1783,6 +1836,7 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
                 "node": "fixed-lan",
                 "name": "fixed-lan",
                 "user": "peer",
+                "old_way": False,
                 "ssh_port": 22,
                 "address_fixed": True,
                 "address": lan_fixed,
@@ -1795,6 +1849,7 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
                 "node": "fixed-overlay",
                 "name": "fixed-overlay",
                 "user": "peer",
+                "old_way": False,
                 "ssh_port": 22,
                 "address_fixed": True,
                 "address": fixed_overlay_name,
@@ -1807,6 +1862,7 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
                 "node": "overlay-only",
                 "name": "overlay-only",
                 "user": "peer",
+                "old_way": False,
                 "ssh_port": 22,
                 "overlay_name": overlay_only_name,
             },
@@ -1818,6 +1874,7 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
                 "node": "multicast-lan",
                 "name": "multicast-lan",
                 "user": "peer",
+                "old_way": False,
                 "ssh_port": 22,
             },
             9005,
@@ -4229,3 +4286,266 @@ def test_a_push_leaves_the_unconfirmed_record_of_another_account(push_recording,
     assert "already has a pairing" in capsys.readouterr().out
     assert NodePairing.stored(NODE)["user"] == "someone-else"
     assert not push_recording.authorized.exists()
+
+
+# -- a pairing an older release saved (#1871) -----------------------------------------------------
+
+
+class OldPairing:
+    """The record 0.9.10 wrote once the node had taken the key, and what the node is then asked.
+
+    It wrote it before the node had answered through the key, and nothing more once it had, so a
+    pairing that was stopped there and a finished one look the same.
+    """
+
+    def __init__(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(NodePairing, "nodes_dir", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(NodePairing, "resolve", classmethod(lambda cls, record: "node.invalid"))
+        self.record = {"node": NODE, "name": "spark-1", "user": "owner", "ssh_port": 22}
+        NodePairing.record_path(NODE).write_text(json.dumps(self.record))
+        self.info = answer(0, json.dumps({"node": NODE}))
+        self.asked = []
+
+        def ssh(argv, **_):
+            self.asked.append(argv[-1])
+            return self.info if argv[-1] == "info" else answer()
+
+        monkeypatch.setattr(node_pairing.subprocess, "run", ssh)
+
+    def ask(self, request="job-list"):
+        return NodePairing.run(self.record, request).returncode
+
+
+def test_a_pairing_of_an_older_release_is_checked_once_before_its_first_request(
+    monkeypatch, tmp_path
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert (old.ask(), old.ask()) == (0, 0)
+    assert old.asked == ["info", "job-list", "job-list"]
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+
+
+@pytest.mark.parametrize(
+    "info", [answer(255, "", "ssh: connect: timed out"), answer(0, "not ragon")]
+)
+def test_an_older_pairing_stays_paired_while_its_node_cannot_be_checked(
+    monkeypatch, tmp_path, info
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = info
+    assert old.ask() == 255
+    assert old.asked == ["info"]
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    old.info = answer(0, json.dumps({"node": NODE}))
+    assert old.ask() == 0
+    assert old.asked == ["info", "info", "job-list"]
+
+
+def test_an_older_pairing_that_another_machine_answers_is_not_confirmed(monkeypatch, tmp_path):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": "99999999-2222-4333-8444-555555555555"}))
+    assert (old.ask(), old.ask()) == (255, 255)
+    assert old.asked == ["info"]
+    assert NodePairing.paired() == []
+
+
+def test_a_pairing_of_this_release_is_not_checked_again(monkeypatch, tmp_path):
+    old = OldPairing(monkeypatch, tmp_path)
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, "old_way": False}))
+    assert old.ask() == 0
+    assert old.asked == ["job-list"]
+
+
+@pytest.mark.parametrize(
+    "said", [NODE, "99999999-2222-4333-8444-555555555555"], ids=["own id", "another machine"]
+)
+def test_a_wipe_asks_an_older_pairing_who_the_node_is_before_its_token_goes(
+    monkeypatch, tmp_path, said
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": said}))
+    code = NodePairing.run(old.record, "wipe", input_text="tok\n").returncode
+    assert (code, old.asked) == ((0, ["info", "wipe"]) if said == NODE else (255, ["info"]))
+
+
+@pytest.mark.parametrize(
+    "info", [{"node": "99999999-2222-4333-8444-555555555555"}, {}], ids=["another id", "no id"]
+)
+def test_a_replica_probe_gets_nothing_from_an_older_pairing_whose_node_is_not_it(
+    monkeypatch, tmp_path, info
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps(info))
+    assert NodeLanes.info(old.record) is None
+    if info:  # another machine's answer ends the pairing's confirmation
+        assert NodePairing.paired() == []
+
+
+def test_the_check_at_the_start_leaves_a_half_made_pairing_not_confirmed(monkeypatch, tmp_path):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": "99999999-2222-4333-8444-555555555555"}))
+    NodePairing.check_older_pairings()
+    assert NodePairing.paired() == [] and NodePairing.stored(NODE)["unconfirmed"] is True
+
+
+@pytest.mark.parametrize(
+    "info", [answer(0, json.dumps({"node": NODE})), answer(255, "", "ssh: timed out")]
+)
+def test_a_finished_older_pairing_stays_usable_through_the_check_at_the_start(
+    monkeypatch, tmp_path, info
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.record["address"], old.record["address_fixed"] = "192.168.50.2", True
+    NodePairing.record_path(NODE).write_text(json.dumps(old.record))
+    usable = []
+
+    def look():
+        usable.append(
+            [r["node"] for r in NodePairing.paired()] == [NODE]
+            and list(NodePairing.monitor_ssh_routes([NODE], lookup=False)) == [NODE]
+            and NodePairing.model_probe_addresses([NODE]) == {NODE: ["192.168.50.2:8000"]}
+        )
+
+    def ssh(argv, **_):
+        look()  # while the check is under way
+        old.asked.append(argv[-1])
+        return info
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", ssh)
+    look()
+    NodePairing.check_older_pairings()
+    look()
+    assert usable == [True, True, True] and old.asked == ["info"]
+    NodePairing.check_older_pairings()  # the next start asks only a node that has not answered
+    assert old.asked == ["info"] if info.returncode == 0 else ["info", "info"]
+
+
+@pytest.mark.parametrize(
+    "mark", [{"unconfirmed": True}, {"unpair_confirmed": True}, {"wipe_confirmed": True}]
+)
+def test_a_record_that_offers_no_work_is_no_paired_node(monkeypatch, tmp_path, mark):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, **mark}))
+    assert NodePairing.paired() == [] and NodePairing.find("spark-1", browse=False) is None
+    assert not NodePairing.is_member(NODE)
+    assert [record["node"] for record in NodePairing.on_record()] == [NODE]
+
+
+@pytest.mark.parametrize(
+    "mark", [{"unconfirmed": True}, {"unpair_confirmed": True}, {"wipe_confirmed": True}]
+)
+def test_the_monitor_command_lists_no_node_that_offers_no_work(monkeypatch, tmp_path, mark):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert MonitorCommand.paired_nodes() == sorted([NODE, "spark-1"])
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, **mark}))
+    assert MonitorCommand.paired_nodes() == []
+
+
+ANOTHER = "99999999-2222-4333-8444-555555555555"
+
+
+@pytest.mark.parametrize(
+    "said", [True, 7, "", "spark-1", f"{ANOTHER}x", ANOTHER.replace("-", ""), None]
+)
+def test_an_answer_that_names_no_other_machine_leaves_an_older_pairing_as_it_is(
+    monkeypatch, tmp_path, said
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": said}))
+    assert (old.ask(), old.asked) == (255, ["info"])
+    assert NodePairing.stored(NODE) == old.record
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+
+
+def test_an_answer_that_is_not_text_does_not_end_the_check_of_the_other_nodes(
+    monkeypatch, tmp_path
+):
+    real = subprocess.run
+    old = OldPairing(monkeypatch, tmp_path)
+    second = {**old.record, "node": ANOTHER, "name": "spark-2", "user": "second"}
+    NodePairing.record_path(ANOTHER).write_text(json.dumps(second))
+    own = json.dumps({"node": ANOTHER})
+    says = f"case \"$*\" in *second@*) echo '{own}';; *) printf '\\377\\n';; esac"
+    monkeypatch.setattr(
+        node_pairing.subprocess,
+        "run",
+        lambda argv, **more: real(["sh", "-c", says, *argv], **more),
+    )
+    NodePairing.check_older_pairings()
+    assert NodePairing.stored(NODE) == old.record
+    assert NodePairing.stored(ANOTHER)["checked_after_upgrade"] is True
+
+
+def while_asked(monkeypatch, old, change):
+    """Has `change` happen while the node is asked for its id."""
+    ssh = node_pairing.subprocess.run
+
+    def run(argv, **more):
+        if argv[-1] == "info":
+            change()
+        return ssh(argv, **more)
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", run)
+
+
+def test_a_repeat_pairing_that_another_machine_answers_leaves_the_earlier_record(
+    monkeypatch, tmp_path
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": ANOTHER}))
+    attempt = {**old.record, "user": "second", "membership": "attempt", "old_way": False}
+    said = NodePairing.run(attempt, "info")
+    assert (said.returncode, json.loads(said.stdout)["node"]) == (0, ANOTHER)
+    assert NodePairing.stored(NODE) == old.record
+
+
+@pytest.mark.parametrize("said", [NODE, ANOTHER], ids=["own id", "another machine"])
+@pytest.mark.parametrize(
+    "change", [{"user": "second"}, {"ssh_port": 2200}, {"overlay_name": "a.invalid"}]
+)
+def test_a_result_counts_only_for_the_account_and_route_that_were_asked(
+    monkeypatch, tmp_path, said, change
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": said}))
+    new = {**old.record, **change}
+    path = NodePairing.record_path(NODE)
+    while_asked(monkeypatch, old, lambda: path.write_text(json.dumps(new)))
+    assert (old.ask(), old.asked, NodePairing.stored(NODE)) == (255, ["info"], new)
+
+
+@pytest.mark.parametrize("info", [NODE, ANOTHER, None], ids=["own id", "another machine", "silent"])
+@pytest.mark.parametrize("then", ["gone", "replaced"])
+def test_a_request_whose_record_goes_while_the_node_is_asked_is_not_sent(
+    monkeypatch, tmp_path, info, then
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": info})) if info else answer(255, "", "timed out")
+    path = NodePairing.record_path(NODE)
+    new = {**old.record, "user": "second", "membership": "new", "old_way": False}
+    while_asked(
+        monkeypatch,
+        old,
+        path.unlink if then == "gone" else lambda: path.write_text(json.dumps(new)),
+    )
+    said = NodePairing.run(old.record, "job-list")
+    assert (said.returncode, old.asked) == (255, ["info"])
+    assert "nothing was sent" in said.stderr
+    assert NodePairing.stored(NODE) == (None if then == "gone" else new)
+
+
+def test_an_older_record_with_a_stored_address_and_an_old_name_is_checked_in_one_go(
+    monkeypatch, tmp_path
+):
+    resolve = NodePairing.resolve
+    old = OldPairing(monkeypatch, tmp_path)
+    monkeypatch.setattr(NodePairing, "resolve", resolve)
+    advert = {"node": NODE, "name": "renamed", "address": "192.0.2.8"}
+    monkeypatch.setattr(NodePairing, "_advertised", classmethod(lambda cls, node_id: advert))
+    monkeypatch.setattr(NodePairing, "_resolved", {})
+    old.record["address"] = "192.0.2.7"
+    NodePairing.record_path(NODE).write_text(json.dumps(old.record))
+    assert (old.ask(), old.asked) == (0, ["info", "job-list"])
+    stored = NodePairing.stored(NODE)
+    assert stored["checked_after_upgrade"] is True and stored["name"] == "renamed"

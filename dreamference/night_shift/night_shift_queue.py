@@ -9,7 +9,7 @@ See specs/DREAMFERENCE_RAGON_NIGHT_SHIFT.md §4.
 import json
 import os
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, TypeVar
@@ -65,6 +65,29 @@ class NightShiftQueue:
             if record is not None:
                 records.append(record)
         return sorted(records, key=lambda task: task.get("id", ""))
+
+    @classmethod
+    def every_task(cls, night_dir: Path) -> list[dict[str, Any]]:
+        """Reads every task for a count, which must not leave out one that is there.
+
+        Args:
+            night_dir: The queue directory.
+
+        Returns:
+            List[Dict[str, Any]]: The task records; one that is damaged for good is skipped.
+
+        Raises:
+            OSError: When a task, or the list of them, cannot be read now.
+        """
+        records = []
+        try:
+            paths = sorted((night_dir / "tasks").iterdir())
+        except FileNotFoundError:
+            return []
+        for path in [path for path in paths if path.match("*.json")]:
+            with suppress(FileNotFoundError, ValueError):
+                records.append(json.loads(path.read_text(encoding="utf-8")))
+        return [record for record in records if isinstance(record, dict)]
 
     @classmethod
     def read(cls, night_dir: Path, task_id: str) -> dict[str, Any] | None:
@@ -226,9 +249,12 @@ class NightShiftQueue:
 
         Returns:
             bool: True while a night run is in progress.
+
+        Raises:
+            OSError: When that cannot be told now.
         """
         path = (night_dir or cls.night_dir()) / "runner.lock"
-        if not path.exists():
+        if cls._absent(path):
             return False
         with Path(path).open("a") as handle:
             try:
@@ -257,6 +283,34 @@ class NightShiftQueue:
                 yield
             finally:
                 FileLock.unlock(handle)
+
+    @staticmethod
+    def _absent(path: Path) -> bool:
+        """Whether nothing is there. Not `Path.exists`: from Python 3.14 on it hides a failed look.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
+        try:
+            path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        return False
+
+    @classmethod
+    def is_gone(cls, night_dir: Path, task_id: str) -> bool:
+        """Tells whether a task is no longer in the queue; one that cannot be read now still is.
+
+        Args:
+            night_dir: The queue directory.
+            task_id: The task id.
+
+        Returns:
+            bool: True when its file is known to be absent.
+        """
+        with suppress(OSError):
+            return cls._absent(night_dir / "tasks" / f"{task_id}.json")
+        return False
 
     @classmethod
     def _read(cls, path: Path) -> dict[str, Any] | None:
