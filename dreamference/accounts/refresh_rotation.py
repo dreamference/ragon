@@ -37,6 +37,8 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Final
 
+from dreamference.accounts.accounts_store import NOT_SUSPENDED
+
 if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
@@ -58,7 +60,7 @@ CREATE TABLE IF NOT EXISTS refresh_used (
 LIVE_SESSION: Final[str] = (
     "SELECT t.rowid AS session_id, t.token_hash, t.client_id, t.machine, u.* FROM tokens t"
     " JOIN users u ON u.user_id = t.user_id"
-    " WHERE {where} AND t.revoked IS NULL AND u.removed IS NULL"
+    " WHERE {where} AND t.revoked IS NULL AND u.removed IS NULL" + NOT_SUSPENDED
 )
 
 
