@@ -501,7 +501,7 @@ def test_real_pair_and_serve_drive_firefox_after_idle(tmp_path, built_example):
             error, snapshot = mcp.call("browser_snapshot", {})
             assert not error and "Firefox fixture loaded" in snapshot, snapshot
             assert "Fixture click complete" not in snapshot
-            button = re.search(r'button "Update fixture".*\[ref=(e\d+)\]', snapshot)
+            button = re.search(r'\[(e\d+)\] button "Update fixture"', snapshot)
             assert button is not None, snapshot
             error, clicked = mcp.call(
                 "browser_click", {"ref": button[1], "element": "Update fixture"}, approve=True
