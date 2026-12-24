@@ -46,9 +46,18 @@ fn state_dir(name: &str) -> PathBuf {
     dir
 }
 
+fn status_fields(dir: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(dir.join("status.txt"))
+        .map(|text| ragon_supervisor::core::parse_status(&text))
+        .unwrap_or_default()
+}
+
+fn value<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    fields.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
 fn field(dir: &Path, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join("status.txt")).ok()?;
-    ragon_supervisor::core::parse_status(&text).into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    value(&status_fields(dir), key).map(str::to_owned)
 }
 
 fn wait_until(secs: u64, what: &str, mut done: impl FnMut() -> bool) {
@@ -82,9 +91,14 @@ fn drill_service_name(dir: &Path) -> String {
     format!("drill-{leaf}")
 }
 
-fn server(dir: &Path, port: u16, words: &[&str], engine: bool) -> Output {
+fn server_command(dir: &Path, port: u16, words: &[&str]) -> Command {
     let mut command = Command::new(SUPERVISOR);
     command.arg("server").args(words).args(["--name", &drill_service_name(dir)]).arg("--state-dir").arg(dir).args(["--port", &port.to_string()]);
+    command
+}
+
+fn server(dir: &Path, port: u16, words: &[&str], engine: bool) -> Output {
+    let mut command = server_command(dir, port, words);
     if engine {
         command.args(engine_args(port, &[]));
     }
@@ -101,7 +115,34 @@ fn kill_pid(pid: u32) {
 }
 
 fn healthy_pid(dir: &Path) -> Option<u32> {
-    (field(dir, "state").as_deref() == Some("healthy")).then(|| field(dir, "engine_pid")?.parse().ok())?
+    let fields = status_fields(dir);
+    (value(&fields, "state") == Some("healthy")).then(|| value(&fields, "engine_pid")?.parse().ok())?
+}
+
+struct HealthyEngine {
+    pid: u32,
+    restarts: u64,
+    last_exit: Option<i32>,
+}
+
+fn wait_for_engine(dir: &Path, previous: Option<u32>) -> HealthyEngine {
+    let mut engine = None;
+    wait_until(30, "a healthy engine with a new pid", || {
+        let fields = status_fields(dir);
+        if value(&fields, "state") == Some("healthy")
+            && let Some(pid) = value(&fields, "engine_pid").and_then(|v| v.parse().ok())
+            && Some(pid) != previous
+            && let Some(restarts) = value(&fields, "restarts").and_then(|v| v.parse().ok())
+        {
+            engine = Some(HealthyEngine {
+                pid,
+                restarts,
+                last_exit: value(&fields, "last_exit").and_then(|v| v.parse().ok()),
+            });
+        }
+        engine.is_some()
+    });
+    engine.unwrap()
 }
 
 // Dropped on a failure too: the supervisor and its engine must not outlive the drill.
@@ -135,26 +176,25 @@ fn check_restart_backoff(fail_first_launch: bool, backoffs: &[u64]) {
         wait_until(30, "the failed first launch", || field(&dir, "state").as_deref() == Some("waiting"));
         drop(listener);
     }
-    wait_until(30, "first healthy engine", || healthy_pid(&dir).is_some());
-    let mut pid = healthy_pid(&dir).unwrap();
+    let mut engine = wait_for_engine(&dir, None);
+    if fail_first_launch {
+        assert!(engine.restarts > 0, "the failed launch is counted");
+    }
     for (round, &backoff_s) in backoffs.iter().enumerate() {
         let killed_at = Instant::now();
-        kill_pid(pid);
-        wait_until(30, "the restarted engine", || healthy_pid(&dir).is_some_and(|p| p != pid));
+        kill_pid(engine.pid);
+        let restarted = wait_for_engine(&dir, Some(engine.pid));
         let took = killed_at.elapsed();
         // The supervisor sees the exit within one tick (at most 2 s), then waits the backoff.
         assert!(took >= Duration::from_millis(backoff_s * 1000 - 100), "round {round}: restarted after {took:?}");
         assert!(took < Duration::from_secs(backoff_s + 15), "round {round}: restarted after {took:?}");
-        assert_eq!(field(&dir, "restarts").as_deref(), Some((round + 1).to_string().as_str()));
-        assert_ne!(field(&dir, "last_exit").as_deref(), Some("none"));
-        pid = healthy_pid(&dir).unwrap();
+        assert_eq!(restarted.restarts, engine.restarts + 1, "one restart for the kill");
+        assert!(restarted.last_exit.is_some(), "the killed engine's exit was recorded");
+        engine = restarted;
     }
     // What the user sees after the kills: the command answers for the running engine, not the dead ones.
-    let out = server(&dir, port, &["status"], false);
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(out.status.code(), Some(0), "{text}");
-    assert!(text.contains(&format!("\nstate: healthy\nsupervisor_pid: {}\nengine_pid: {pid}\n", sup.id())), "{text}");
-    assert!(text.contains(&format!("\nprobe: ok\nrestarts: {}\n", backoffs.len())), "{text}");
+    let text = check_recovered_status(&engine, || status_sample(server(&dir, port, &["status"], false)));
+    assert!(text.contains(&format!("\nsupervisor_pid: {}\n", sup.id())), "{text}");
     std::fs::write(dir.join("stop"), "stop\n").unwrap();
     let status = sup.wait().unwrap();
     assert!(status.success());
@@ -196,40 +236,65 @@ fn start_status_stop_without_a_service() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Kills the engine twice and waits for the supervisor to bring it back each time. `server status`
-/// must answer 0 while it runs and 3 while it is gone, and 0 again for the new process.
-/// The second kill is the one checked for 3: its restart waits 2 s, and on Windows a connection to a
-/// closed port is tried again for that long, so the first gap (1 s) can be over before it is seen.
-fn killed_engine_comes_back(dir: &Path, status: impl Fn() -> Output) {
-    let code = || status().status.code();
-    wait_until(30, "server status exit 0", || code() == Some(0));
+/// Kills the engine twice and waits for the supervisor to bring it back each time. The detached
+/// drill holds the replacement before it listens so it can observe exit 3 even when descheduled.
+fn killed_engine_comes_back(dir: &Path, hold: Option<&Path>, status: impl Fn() -> Output) {
+    let mut engine = wait_for_engine(dir, None);
+    let status = || status_sample(status());
+    check_recovered_status(&engine, status);
     for round in 1..=2 {
-        let pid = healthy_pid(dir).expect("a healthy engine's pid");
-        kill_pid(pid);
-        if round == 2 {
-            wait_until(5, "server status exit 3 after the kill", || code() == Some(3));
+        let hold = hold.filter(|_| round == 2);
+        if let Some(path) = hold {
+            std::fs::write(path, b"").unwrap();
         }
-        wait_until(30, "the engine back after the kill", || healthy_pid(dir).is_some_and(|p| p != pid));
-        check_recovered_status(round, || {
-            let out = status();
-            (out.status.code(), String::from_utf8(out.stdout).unwrap())
-        });
+        kill_pid(engine.pid);
+        if round == 2 {
+            // Registered Windows drills have no hold file. Their second backoff is long enough
+            // for the closed-port probe, which may take 2 s on Windows.
+            wait_until(if hold.is_some() { 30 } else { 5 }, "server status exit 3 after the kill", || {
+                status().0 == Some(3)
+            });
+        }
+        if let Some(path) = hold {
+            std::fs::remove_file(path).unwrap();
+        }
+        let restarted = wait_for_engine(dir, Some(engine.pid));
+        assert_eq!(restarted.restarts, engine.restarts + 1, "one restart for the kill");
+        check_recovered_status(&restarted, status);
+        engine = restarted;
     }
 }
 
-fn check_recovered_status(round: u64, mut status: impl FnMut() -> (Option<i32>, String)) {
-    let (code, text) = status();
-    assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains(&format!("\nprobe: ok\nrestarts: {round}\n")), "{text}");
+fn status_sample(out: Output) -> (Option<i32>, String) {
+    (out.status.code(), String::from_utf8(out.stdout).unwrap())
+}
+
+fn check_recovered_status(engine: &HealthyEngine, mut status: impl FnMut() -> (Option<i32>, String)) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let pid = engine.pid.to_string();
+    let restarts = engine.restarts.to_string();
+    loop {
+        let (code, text) = status();
+        let fields = ragon_supervisor::core::parse_status(&text);
+        if code == Some(0) && value(&fields, "engine_pid") == Some(pid.as_str()) {
+            assert_eq!(value(&fields, "state"), Some("healthy"), "{text}");
+            assert_eq!(value(&fields, "probe"), Some("ok"), "{text}");
+            assert_eq!(value(&fields, "restarts"), Some(restarts.as_str()), "{text}");
+            return text;
+        }
+        assert!(Instant::now() < deadline, "server status did not answer for pid {pid}: {code:?}\n{text}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
 fn a_recovery_status_is_retried_after_a_transient_probe_failure() {
+    let engine = HealthyEngine { pid: 42, restarts: 1, last_exit: Some(137) };
     let mut statuses = [
-        (Some(3), "state: healthy\nprobe: no answer\nrestarts: 1\n".to_string()),
-        (Some(0), "state: healthy\nprobe: ok\nrestarts: 1\n".to_string()),
+        (Some(3), "state: healthy\nengine_pid: 42\nprobe: no answer\nrestarts: 1\n".to_string()),
+        (Some(0), "state: healthy\nengine_pid: 42\nprobe: ok\nrestarts: 1\n".to_string()),
     ].into_iter();
-    check_recovered_status(1, || statuses.next().expect("the next status sample"));
+    check_recovered_status(&engine, || statuses.next().expect("the next status sample"));
     assert!(statuses.next().is_none());
 }
 
@@ -239,9 +304,13 @@ fn a_started_server_comes_back_after_a_kill_and_answers() {
     let dir = state_dir("startkill");
     let port = free_port();
     let _stop = Stop(&dir, port);
-    let out = server(&dir, port, &["start", "--wait", "20"], true);
+    let hold = dir.join("hold-engine");
+    let out = server_command(&dir, port, &["start", "--wait", "20"])
+        .args(engine_args(port, &["--hold-file", hold.to_str().unwrap()]))
+        .output()
+        .unwrap();
     assert!(out.status.success(), "start: {}", String::from_utf8_lossy(&out.stderr));
-    killed_engine_comes_back(&dir, || server(&dir, port, &["status"], false));
+    killed_engine_comes_back(&dir, Some(&hold), || server(&dir, port, &["status"], false));
     assert!(server(&dir, port, &["stop"], false).status.success());
     assert_eq!(server(&dir, port, &["status"], false).status.code(), Some(3));
 }
@@ -350,7 +419,7 @@ mod registered {
         setup.ok("install", true);
         let text = setup.ok("start", false);
         assert!(text.contains("\nservice_state: running\n"), "{text}");
-        killed_engine_comes_back(&setup.state(), || setup.run("status", false));
+        killed_engine_comes_back(&setup.state(), None, || setup.run("status", false));
         setup.ok("stop", false);
         setup.gone();
         setup.ok("uninstall", false);
@@ -590,7 +659,7 @@ mod registered {
              Register-ScheduledTask -TaskName $env:DRILL_NAME -Action $action -User 'SYSTEM' | Out-Null; \
              Start-ScheduledTask -TaskName $env:DRILL_NAME",
         );
-        killed_engine_comes_back(&setup.state(), || setup.run("status", false));
+        killed_engine_comes_back(&setup.state(), None, || setup.run("status", false));
         let state = powershell_ok(&setup, "(Get-ScheduledTask -TaskName $env:DRILL_NAME).State");
         assert_eq!(state, "Running", "the supervisor did not run as the task");
         // Ending the task ends the supervisor, and the engine with it (its Job Object).
