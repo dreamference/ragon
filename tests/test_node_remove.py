@@ -855,6 +855,9 @@ def test_a_name_that_fits_two_nodes_removes_neither_and_names_both(
     said = capsys.readouterr().out
     assert exited.value.code == 1 and "nothing was removed" in said
     assert all(f"`ragon-admin node remove {node}`" in said for node in (NODE_ID, TWIN_ID))
+    assert not NodePairing.remove(wanted)
+    said = capsys.readouterr().out
+    assert said.count("\n") == 1 and NODE_ID in said and TWIN_ID in said
     assert paired == [] and _key_live(store)
     assert [path.read_bytes() for path in paths] == before
 

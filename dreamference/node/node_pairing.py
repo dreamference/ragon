@@ -2386,10 +2386,11 @@ class NodePairing:
         Returns:
             bool: True if a pairing was removed.
         """
-        record = cls.find_on_record(name)
-        if record is None:
-            print(f"❌ No paired node named {name}.")
+        found = cls.fitting(name)
+        if len(found) != 1:
+            print(f"❌ {cls.several(name, found) if found else f'No paired node named {name}.'}")
             return False
+        [record] = found
         try:
             warning = cls.forget(record)
         except OSError:
