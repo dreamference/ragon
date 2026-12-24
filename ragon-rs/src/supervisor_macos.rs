@@ -49,6 +49,11 @@ pub fn run_cli(args: &[String]) -> i32 {
             Ok(opts) if opts.command == "run" => {
                 ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
             }
+            Ok(opts) if starts_a_new_program(&opts.command) => {
+                let code = ragon_supervisor::cli::run(&args);
+                ragon_web_server::old_servers::restart_replaced().iter().for_each(|line| println!("{line}"));
+                code
+            }
             _ => ragon_supervisor::cli::run(&args),
         }
     }
@@ -58,6 +63,14 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("`ragon server` here is the Mac node's supervisor; it runs on macOS only.");
         2
     }
+}
+
+/// The commands that may start this program for the first time after an update. The updater runs
+/// `server start` with the new program even when it is the version before itself, so here the web
+/// servers of the old program are restarted at the first update too (#1486).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the rule is tested everywhere, used on macOS"))]
+fn starts_a_new_program(command: &str) -> bool {
+    matches!(command, "start" | "install")
 }
 
 /// The web UI's port on a node (`ragon web`'s default).
@@ -234,6 +247,12 @@ mod mac {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_first_start_after_an_update_looks_at_the_web_servers() {
+        assert!(["start", "install"].into_iter().all(super::starts_a_new_program));
+        assert!(!["run", "stop", "status", "uninstall"].into_iter().any(super::starts_a_new_program));
+    }
+
     #[test]
     fn a_bad_call_exits_2_everywhere() {
         // macOS: the usage (`--help` is not a command); elsewhere: the "macOS only" notice.

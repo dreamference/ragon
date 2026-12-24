@@ -2,9 +2,9 @@
 //! the file it was started from, so a `ragon web` started before an update does not read what the
 //! node's service says to the other accounts, and stays open when the node is paired.
 //!
-//! `ragon update` on a Mac node restarts them ([`restart_replaced`]). The update that brings this
-//! module is still done by the program before it, so a pairing also asks every server whether it is
-//! closed and names each one that is not ([`open_here`]).
+//! On a Mac node the new program restarts them when the updater starts the node with it, and once more
+//! at the end of `ragon update` ([`restart_replaced`]). Some cannot be restarted, so a pairing also
+//! asks every server whether it is closed and names each one that is not ([`open_here`]).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
