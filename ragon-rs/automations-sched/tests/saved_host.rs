@@ -150,8 +150,8 @@ fn own_address() -> IpAddr {
 }
 
 /// A server that speaks TLS alone, with a certificate nobody knows, and says `info` of itself. Returns its
-/// port and the requests it got.
-fn behind_tls(ip: IpAddr, info: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
+/// port and the requests it got. It has the document `below` that path alone.
+fn behind_tls(ip: IpAddr, below: &'static str, info: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
     let made = rcgen::generate_simple_self_signed(vec!["ragon.local".to_string()]).unwrap();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -176,9 +176,12 @@ fn behind_tls(ip: IpAddr, info: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) 
             if request.is_empty() {
                 continue; // It did not speak TLS.
             }
-            seen.lock().unwrap().push(String::from_utf8_lossy(&request).into_owned());
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let here = request.starts_with(&format!("GET {below}/ragon/v1/info "));
+            seen.lock().unwrap().push(request);
+            let (status, info) = if here { ("200 OK", info) } else { ("404 Not Found", "") };
             let length = info.len();
-            let _ = write!(tls, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{info}");
+            let _ = write!(tls, "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{info}");
             tls.conn.send_close_notify();
             let _ = tls.flush();
         }
@@ -200,7 +203,7 @@ fn a_saved_https_address_of_another_node_leads_to_its_primary() {
         the_window_calls(home)
     };
     let ip = own_address();
-    let (port, asked) = behind_tls(ip, r#"{"node_id": "secondary-id", "follows": "primary-id", "more": {"nested": []}}"#);
+    let (port, asked) = behind_tls(ip, "", r#"{"node_id": "secondary-id", "follows": "primary-id", "more": {"nested": []}}"#);
     for saved in [format!("https://{ip}:{port}"), format!("http://{ip}:{port}")] {
         assert_eq!(calls(&saved, true), PRIMARY, "{saved}");
     }
@@ -214,8 +217,48 @@ fn a_saved_https_address_of_another_node_leads_to_its_primary() {
     assert_eq!(calls(&typed, false), typed, "typed");
 
     // A primary, and an answer that names nobody properly, are used as saved.
-    for info in [r#"{"node_id": "primary-id", "follows": null}"#, r#"{"follows": "no/id"}"#, "no document"] {
-        let saved = format!("https://{ip}:{}", behind_tls(ip, info).0);
+    for info in [r#"{"node_id": "primary-id", "follows": null}"#, r#"{"node_id": "secondary-id", "follows": "no/id"}"#, "no document"] {
+        let saved = format!("https://{ip}:{}", behind_tls(ip, "", info).0);
         assert_eq!(calls(&saved, true), saved, "{info}");
     }
+}
+
+/// A server without TLS that has the document `info` below /team alone. Returns its port.
+fn plain_below_team(ip: IpAddr, info: &'static str) -> u16 {
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let here = request[..read].starts_with(b"GET /team/ragon/v1/info ");
+            let (status, info) = if here { ("200 OK", info) } else { ("404 Not Found", "") };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{info}", info.len());
+        }
+    });
+    port
+}
+
+/// Tracker #1868.
+#[test]
+fn a_saved_address_with_a_path_is_asked_below_it() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    std::fs::create_dir_all(home.join(".ragon")).unwrap();
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
+    let calls = |host: &str| {
+        environment(home, &[("DREAMFERENCE_VLLM_HOST", host), ("RAGON_SAVED_VLLM_HOST", host)]);
+        the_window_calls(home)
+    };
+    let ip = own_address();
+    let info = r#"{"node_id": "secondary-id", "follows": "primary-id"}"#;
+    // A node older than `follows` names the primary of its accounts.
+    let older = r#"{"node_id": "secondary-id", "primary_id": "primary-id"}"#;
+    let (tls, plain) = (behind_tls(ip, "/team", info).0, plain_below_team(ip, older));
+    for saved in [format!("https://{ip}:{tls}/team"), format!("http://{ip}:{tls}/team/"), format!("http://{ip}:{plain}/team")] {
+        assert_eq!(calls(&saved), PRIMARY, "{saved}");
+    }
+    let elsewhere = format!("https://{ip}:{tls}/other");
+    assert_eq!(calls(&elsewhere), elsewhere, "nothing says who is there");
 }

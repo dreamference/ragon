@@ -257,13 +257,9 @@ pub fn host_as_url(host: &str) -> String {
 /// asked for only then.
 pub fn host_is_local(host: &str) -> bool {
     let host = host.trim();
-    let rest = ["http://", "https://"]
-        .iter()
-        .find(|scheme| {
-            host.get(..scheme.len())
-                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-        })
-        .map_or(host, |scheme| &host[scheme.len()..]);
+    let rest = after(host, "http://")
+        .or_else(|| after(host, "https://"))
+        .unwrap_or(host);
     let rest = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     // `http://localhost:x@other:8000` connects to `other`: a URL with user info is not this machine.
     if rest.contains('@') {
@@ -281,6 +277,72 @@ pub fn host_is_local(host: &str) -> bool {
         || name
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+/// What follows `scheme` (`http://`) in `url`, whatever case it is written in.
+fn after<'a>(url: &'a str, scheme: &str) -> Option<&'a str> {
+    let start = url.get(..scheme.len())?;
+    start
+        .eq_ignore_ascii_case(scheme)
+        .then(|| &url[scheme.len()..])
+}
+
+/// The same address over TLS: `http://h:p` -> `https://h:p`, since a gate tells TLS from plain by
+/// the first byte. Without a port that is https's own. `None` when it is not an http address.
+pub fn over_tls(host: &str) -> Option<String> {
+    let rest = after(host.trim(), "http://")?;
+    Some(format!("https://{}", rest.trim_end_matches('/')))
+}
+
+/// The public document in which a machine says who it is, below its base address.
+pub const INFO_PATH: &str = "/ragon/v1/info";
+
+/// Where the machine at the configured address `host` is asked who it is, in this order: over TLS,
+/// then plain unless the address is an https one. Below the path of the address, as a proxy may
+/// serve a machine there. Without its user info: whoever answers has not proved who it is, so it
+/// gets no password. None when `host` is no http or https address.
+pub fn info_urls(host: &str) -> Vec<String> {
+    let host = host.trim();
+    let plain = after(host, "http://");
+    let Some(rest) = plain.or_else(|| after(host, "https://")) else {
+        return Vec::new();
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
+    let server = authority.rsplit_once('@').map_or(authority, |(_, at)| at);
+    let server = server.trim_end_matches(':');
+    if server.is_empty() {
+        return Vec::new();
+    }
+    let below = format!("{}{INFO_PATH}", path.trim_end_matches('/'));
+    if plain.is_none() {
+        return vec![format!("https://{server}{below}")];
+    }
+    let after_name = server.rsplit(']').next().unwrap_or_default();
+    // On this machine another port is another server (tracker #1604).
+    let port = if host_is_local(host) && !after_name.contains(':') {
+        ":80"
+    } else {
+        ""
+    };
+    vec![
+        format!("https://{server}{port}{below}"),
+        format!("http://{server}{below}"),
+    ]
+}
+
+/// The primary that a machine follows, by the fields of its [`INFO_PATH`] document: the one it
+/// names, else one of its accounts that is not itself (a node older than `follows`). `None` when it
+/// follows none, or names it by what is no id.
+pub fn followed<'a>(
+    node_id: &str,
+    primary_id: Option<&'a str>,
+    follows: Option<&'a str>,
+) -> Option<&'a str> {
+    follows
+        .filter(|id| !id.is_empty())
+        .or(primary_id.filter(|id| !id.is_empty() && *id != node_id))
+        .filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
 /// Tells a child program that the `DREAMFERENCE_VLLM_HOST` it is given is an address saved in a
@@ -647,7 +709,7 @@ pub fn follows(node: &Node) -> Option<String> {
     let host = url_host(&node.address);
     write!(
         stream,
-        "GET /ragon/v1/info HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        "GET {INFO_PATH} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
     )
     .ok()?;
     let mut answer = Vec::new();
@@ -663,13 +725,12 @@ fn follows_in(answer: &str) -> Option<String> {
         return None;
     }
     let fields = flat_object(body)?;
-    let id = fields
-        .into_iter()
-        .rev()
-        .find(|(key, _)| key == "follows")?
-        .1;
-    let usable = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    usable.then_some(id)
+    let field = |name: &str| {
+        let found = fields.iter().rev().find(|(key, _)| key == name);
+        found.map(|(_, value)| value.as_str())
+    };
+    let own = field("node_id").filter(|id| !id.is_empty())?;
+    followed(own, field("primary_id"), field("follows")).map(str::to_string)
 }
 
 /// Whether this machine uses its own services, and the node it remembers, given the primary it
@@ -2159,6 +2220,43 @@ mod tests {
         assert_eq!(its_primary(pinned.clone(), Some(primary), |_| None), pinned);
     }
 
+    /// Trackers #1604, #1830 and #1868. The launcher and the scheduler both ask here.
+    #[test]
+    fn a_configured_address_is_asked_who_it_is_below_its_path_and_over_tls_first() {
+        // The configured address, then the bases asked in their order.
+        let table = "
+            http://node.example            https://node.example             http://node.example
+            HTTP://node.example/           https://node.example             http://node.example
+            http://node.example:           https://node.example             http://node.example
+            http://node.example:80/team    https://node.example:80/team     http://node.example:80/team
+            http://node.example/team       https://node.example/team        http://node.example/team
+            http://node.example/a/team//   https://node.example/a/team      http://node.example/a/team
+            http://node.example:8000/v1/?a=/b#c/  https://node.example:8000/v1  http://node.example:8000/v1
+            http://node.example./          https://node.example.            http://node.example.
+            http://node.example.:8000/team https://node.example.:8000/team  http://node.example.:8000/team
+            http://[2001:db8::7]           https://[2001:db8::7]            http://[2001:db8::7]
+            http://[2001:db8::7]:8000/team https://[2001:db8::7]:8000/team  http://[2001:db8::7]:8000/team
+            http://user:password@h/team    https://h/team                   http://h/team
+            https://node.example/          https://node.example
+            https://node.example/team/     https://node.example/team
+            https://user:password@h:1/team https://h:1/team
+            http://localhost/team          https://localhost:80/team        http://localhost/team
+            http://localhost.              https://localhost.:80            http://localhost.
+            http://[::1]                   https://[::1]:80                 http://[::1]
+            http://[::1]:8000/             https://[::1]:8000               http://[::1]:8000";
+        for row in table.lines().skip(1) {
+            let mut row = row.split_whitespace();
+            let host = row.next().unwrap();
+            let asked: Vec<String> = row.map(|base| format!("{base}/ragon/v1/info")).collect();
+            assert_eq!(info_urls(&format!(" {host} ")), asked, "{host}");
+        }
+        for none in ["", "node.example", "ftp://node.example", "http:///team"] {
+            assert!(info_urls(none).is_empty(), "{none}");
+        }
+        assert_eq!(over_tls("HTTP://h:1/a/").as_deref(), Some("https://h:1/a"));
+        assert_eq!(over_tls("https://h"), None);
+    }
+
     #[test]
     fn a_machine_says_which_primary_it_follows() {
         let answer =
@@ -2191,10 +2289,13 @@ mod tests {
             r#"{"node_id": "b", "primary_id": null, "accounts": false, "follows": "11111111-aaaa"}"#,
         );
         assert_eq!(serve(member).as_deref(), Some("11111111-aaaa"));
+        // A node older than `follows`: its accounts are another machine's.
+        let older = answer(r#"{"node_id": "b", "primary_id": "11111111-aaaa"}"#);
+        assert_eq!(serve(older).as_deref(), Some("11111111-aaaa"));
         for other in [
             answer(r#"{"node_id": "a", "primary_id": "a"}"#),
             answer(r#"{"follows": null}"#),
-            answer(r#"{"follows": "a/b"}"#),
+            answer(r#"{"node_id": "b", "follows": "a/b"}"#),
             "HTTP/1.1 404 Not Found\r\n\r\n{\"follows\": \"a\"}".to_string(),
         ] {
             assert_eq!(serve(other.clone()), None, "{other}");
