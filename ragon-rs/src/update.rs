@@ -370,8 +370,9 @@ fn release_order(version: &str) -> Option<ReleaseOrder> {
 }
 
 /// The stable release running on the desktop's selected node, when it is newer than the app. The
-/// gate says it on its version route; a node without one (the native engine on macOS and Windows)
-/// is asked for through `advertised` ([`crate::node::advertised_version`]), which may block.
+/// gate says it on its version route, and so does the engine of a macOS or Windows node, which its
+/// supervisor tells the release (`NodeHooks::release`). A node that does not say (an older one) is
+/// asked for through `advertised` ([`crate::node::advertised_version`]), which may block.
 pub async fn newer_desktop_version(
     host: &str,
     installed: &str,
@@ -389,7 +390,7 @@ pub async fn newer_desktop_version(
     (latest.pre.is_empty() && latest > installed).then_some(version)
 }
 
-/// What the gate's `/ragon/v1/version` says; `None` from a node without that route.
+/// What `/ragon/v1/version` says; `None` from a node without that route or that does not know.
 async fn gate_version(host: &str) -> Option<String> {
     let client = crate::proxy::direct_client_builder(std::time::Duration::from_secs(2))
         .redirect(reqwest::redirect::Policy::none())
@@ -2792,7 +2793,7 @@ mod tests {
 
     #[test]
     async fn the_desktop_notice_reads_a_native_nodes_advertised_release() {
-        // The native engine on the model port has no version route: it answers 404.
+        // An older engine on the model port has no version route: it answers 404.
         let native = answering("404 Not Found", "{}").await;
         let says = |version: &'static str| move |_: &str| Some(version.to_string());
         assert_eq!(newer_desktop_version(&native, "0.9.11", says("0.9.12")).await.as_deref(), Some("0.9.12"));
@@ -2870,7 +2871,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #1178"]
     async fn the_desktop_notice_comes_from_a_native_node_that_advertises_nothing() {
         assert_eq!(notice_from_a_silent_node(Some("0.9.12")).await.as_deref(), Some("0.9.12"));
         assert_eq!(notice_from_a_silent_node(Some("0.9.11")).await, None);

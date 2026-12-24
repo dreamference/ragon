@@ -211,6 +211,10 @@ mod win {
     }
 
     impl ragon_supervisor::cli::NodeHooks for WinLocal {
+        fn release(&self) -> Option<&str> {
+            crate::update::RAGON_VERSION
+        }
+
         fn engine_port(&mut self) -> Option<u16> {
             self.doors.engine_port()
         }
@@ -270,6 +274,10 @@ mod win {
         fn sidecars(&self) -> Vec<(String, Vec<String>)> {
             let Ok(exe) = std::env::current_exe() else { return Vec::new() };
             super::night_sidecar(&exe, self.port, self.jobs_dir.as_deref()).into_iter().collect()
+        }
+
+        fn release(&self) -> Option<&str> {
+            crate::update::RAGON_VERSION
         }
 
         fn engine_port(&mut self) -> Option<u16> {

@@ -655,7 +655,11 @@ fn supervise_engine(
     let args_at = |port: Option<u16>| port.map_or_else(|| own_args.clone(), |port| loopback_args(own_args.clone(), port));
     let mut engine_port = hooks.engine_port();
     let engine = match ChildEngine::new(program, args_at(engine_port), Some(opts.state_dir.join(ENGINE_LOG))) {
-        Ok(engine) => engine,
+        Ok(mut engine) => {
+            // Without one, empty: a value from the supervisor's own environment is not its release.
+            engine.env = vec![(RELEASE_ENV.to_string(), hooks.release().unwrap_or_default().to_string())];
+            engine
+        }
         Err(e) => {
             eprintln!("server run: {e}");
             return 1;

@@ -5,6 +5,3 @@
 1504 tests/test_docs_commands_run.py::test_the_usage_names_the_documented_command
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_with_the_time_limit
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_without_the_time_limit
-1178 ragon-rs/src/update.rs::the_desktop_notice_comes_from_a_native_node_that_advertises_nothing
-1178 ragon-rs/supervisor/tests/drills.rs::the_engine_is_told_the_release_at_every_start
-1569 tests/test_log_content_free.py::test_a_record_that_is_none_writes_no_bundle

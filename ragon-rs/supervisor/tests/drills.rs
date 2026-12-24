@@ -1137,7 +1137,6 @@ fn version_answers(release: Option<&'static str>) -> [String; 2] {
 }
 
 #[test]
-#[ignore = "bug #1178"]
 fn the_engine_is_told_the_release_at_every_start() {
     assert_eq!(version_answers(Some("0.9.12.1-rc.2")), [r#"{"version":"0.9.12.1-rc.2"}"#; 2]);
 }
