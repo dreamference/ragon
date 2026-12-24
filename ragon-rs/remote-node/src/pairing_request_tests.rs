@@ -735,3 +735,83 @@ fn a_silent_primary_can_be_stopped() {
     assert_eq!(answer.err(), Some(Fault::Stopped));
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+/// Port numbers of a primary's door and of its model port: a closed one refuses the connection.
+fn closed() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The whole command against a primary at these ports; the gates answer a request with no 201.
+fn asks(machine: &Machine, input: &str, (door, model): (u16, u16)) -> String {
+    part(machine, input, false, |flow| flow.at_ports(door, model).run(false)).1
+}
+
+fn requests(asked: &std::sync::Mutex<Vec<String>>) -> usize {
+    asked.lock().unwrap().iter().filter(|line| line.contains(wire::REQUESTS_PATH)).count()
+}
+
+fn listed(port: u16) -> Vec<Primary> {
+    vec![Primary { title: "lab".into(), address: "127.0.0.1".into(), port, node: PRIMARY.into() }]
+}
+
+/// #2049: `node door --close-model-port` closes the only port that this command knew.
+#[test]
+fn a_primary_is_asked_at_its_door_first_and_without_one_at_its_model_port() {
+    let (own, cluster) = (authority(), authority());
+    for (door_open, model_open) in [(true, false), (true, true), (false, true)] {
+        for by_number in [false, true] {
+            let mut machine = Machine::new();
+            let ((door, at_door), (model, at_model)) = (gate(&cluster, &cluster.pem, PRIMARY, PRIMARY), gate(&own, &own.pem, PRIMARY, PRIMARY));
+            let ports = (if door_open { door } else { closed() }, if model_open { model } else { closed() });
+            machine.primaries = listed(ports.1);
+            let said = asks(&machine, if by_number { "1\n" } else { "127.0.0.1\n" }, ports);
+            assert!(said.ends_with(&format!("{REFUSED}\n")), "the request was sent: {said}");
+            assert_eq!((requests(&at_door), requests(&at_model)), (usize::from(door_open), usize::from(!door_open)));
+        }
+    }
+}
+
+#[test]
+fn an_address_typed_with_a_port_is_asked_there_only() {
+    let (machine, own) = (Machine::new(), authority());
+    let ((door, at_door), (typed, at_typed)) = (gate(&own, &own.pem, PRIMARY, PRIMARY), gate(&own, &own.pem, PRIMARY, PRIMARY));
+    for input in [format!("127.0.0.1:{typed}\n"), format!("[127.0.0.1]:{typed}\n")] {
+        asks(&machine, &input, (door, closed()));
+    }
+    assert_eq!((at_door.lock().unwrap().len(), requests(&at_typed)), (0, 2));
+    let said = asks(&machine, &format!("127.0.0.1:{}\n", closed()), (door, typed));
+    assert!(said.contains("Could not verify the primary at 127.0.0.1.") && at_door.lock().unwrap().is_empty(), "{said}");
+    for bad in ["primary.example:0", "primary.example:65536", "primary.example:", "[2001:db8::41]:x", "a:1:2"] {
+        assert!(asks(&machine, &format!("{bad}\n\n"), (door, typed)).contains("Choose a listed number or"), "{bad}");
+    }
+}
+
+/// The door shows the cluster's authority, the model port the machine's own: one of them is kept.
+#[test]
+fn a_ca_kept_from_before_counts_at_the_door_too() {
+    let (own, cluster) = (authority(), authority());
+    let mut machine = Machine::new();
+    std::fs::write(machine.home.join(format!("{PRIMARY}.pem")), &own.pem).unwrap();
+    let ((door, at_door), (model, at_model)) = (gate(&cluster, &cluster.pem, PRIMARY, PRIMARY), gate(&own, &own.pem, PRIMARY, PRIMARY));
+    machine.primaries = listed(model);
+    for input in ["127.0.0.1\n", "1\n"] {
+        asks(&machine, input, (door, model));
+    }
+    assert_eq!((requests(&at_door), requests(&at_model)), (0, 2));
+    machine.primaries = listed(closed());
+    for input in ["127.0.0.1\n", "1\n"] {
+        let said = asks(&machine, input, (door, closed()));
+        assert!(said.contains(&format!("delete ~/.ragon/nodes/{PRIMARY}/ca.pem")), "{said}");
+    }
+    assert_eq!(requests(&at_door), 0);
+}
+
+#[test]
+fn a_primary_that_answers_nowhere_is_named_with_what_to_do() {
+    let (machine, door, model) = (Machine::new(), closed(), closed());
+    let said = asks(&machine, "127.0.0.1\n", (door, model));
+    assert!(said.contains("Could not verify the primary at 127.0.0.1.\n"), "{said}");
+    assert!(said.contains(&format!("  port {door} (its door): ")) && said.contains(&format!("  port {model}: ")), "{said}");
+    assert!(said.contains("ragon-admin node door") && said.contains(COMMAND), "{said}");
+    assert!(machine.saved().is_none());
+}

@@ -28,6 +28,8 @@ pub const PREPARE_PATH: &str = "/ragon/v1/nodes/pairing/prepare";
 pub const COMPLETE_PATH: &str = "/ragon/v1/nodes/pairing/complete";
 /// The model port, where a primary's gate also answers for accounts (`DEFAULT_MODEL_PORT`).
 pub const DEFAULT_PORT: u16 = 8000;
+/// A primary's door, the one address of its cluster (`DOOR_PORT`).
+pub const DOOR_PORT: u16 = 443;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an address may take to connect while the name has another one to try.
