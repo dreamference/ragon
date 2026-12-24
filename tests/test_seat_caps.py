@@ -124,8 +124,11 @@ class Engine:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def prepare_level(self, count):
-        """A level's clock: what the sessions read between two chunks is what the engine means them to
-        take, however late this machine runs the threads (tracker #1708)."""
+        """Sets a level's clock (tracker #1708).
+
+        What a session reads between two chunks is what the engine means them to take, however late
+        this machine runs the threads.
+        """
         self.step_s = 20 / self.speeds.get(count, self.SLOW)
         self.clocks = threading.local()
 
