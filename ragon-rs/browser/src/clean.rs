@@ -298,6 +298,10 @@ impl CleanBrowser {
         }
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
+            // A Mac without a screen counts every window as covered, and Chromium then hides its
+            // page: nothing is drawn and `autofocus` does nothing.
+            #[cfg(target_os = "macos")]
+            command.arg("--disable-backgrounding-occluded-windows");
         }
         command.arg("about:blank");
 
@@ -1097,7 +1101,7 @@ for arg in "$@"; do
         --remote-debugging-pipe) debugging_pipe=true ;;
         --headless) headless=true ;;
         --profile-directory=Default) default_profile=true ;;
-        --enable-automation|--disable-breakpad|--no-first-run|--no-default-browser-check|--deny-permission-prompts|about:blank) ;;
+        --enable-automation|--disable-breakpad|--no-first-run|--no-default-browser-check|--deny-permission-prompts|--disable-backgrounding-occluded-windows|about:blank) ;;
         *) exit 20 ;;
     esac
 done
@@ -1202,6 +1206,9 @@ IFS= read -r -d '' request <&3
             ];
             if mode == Mode::Headless {
                 expected.push("--headless");
+                if cfg!(target_os = "macos") {
+                    expected.push("--disable-backgrounding-occluded-windows");
+                }
             }
             let added: Vec<_> = args
                 .lines()
