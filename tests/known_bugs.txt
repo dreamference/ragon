@@ -4,18 +4,12 @@
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
 65 tests/test_ask_pilot_checkpoint_paths.py::test_capture_reads_raw_utf8_jsonl_with_utf8_mode_disabled
 53 tests/test_siglip_onnx_backend.py::test_text_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_text
-1329 ragon-rs/chat/tests/wecom.rs::a_part_waiting_for_its_slot_is_not_sent_once_the_air_gap_is_on
 1343 ragon-rs/automations-runner/tests/runner.rs::a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_start
 1343 ragon-rs/automations-runner/tests/runner.rs::a_person_who_chooses_never_during_a_heartbeat_keeps_that_choice
 1343 ragon-rs/automations-runner/tests/runner.rs::a_heartbeat_whose_app_server_went_away_does_not_claim_the_chat_stopped_asking
-1329 ragon-rs/chat/tests/wecom.rs::a_part_waiting_for_its_slot_is_not_sent_once_the_air_gap_is_on
-1336 tests/test_night_shift_node_wait.py::test_a_task_turn_waits_for_an_absent_node_without_a_limit
 1343 ragon-rs/automations-runner/tests/runner.rs::a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_start
 1343 ragon-rs/automations-runner/tests/runner.rs::a_person_who_chooses_never_during_a_heartbeat_keeps_that_choice
 1343 ragon-rs/automations-runner/tests/runner.rs::a_heartbeat_whose_app_server_went_away_does_not_claim_the_chat_stopped_asking
-1336 tests/test_night_shift_node_wait.py::test_a_task_turn_waits_for_an_absent_node_without_a_limit
 487 ragon-rs/src/remote_join.rs::the_enrolment_request_keeps_the_pairing_code_private
 1416 desktop/ui/src/settingscards.test.tsx::Devices says that a phone signs in with a Ragon username and password
 1401 tests/test_admin_exec.py::test_the_log_of_a_host_setup_job_shows_what_was_done
-1399 tests/test_model_gate_placement.py::test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_answer
-1353 desktop/ui/src/admin/refreshJobs.test.ts::stays cancelled when the older list arrives with it still running
