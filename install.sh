@@ -1419,9 +1419,9 @@ say "$SIGNATURE_NOTE"
 # `install` runs as root.
 REQUIRED="ragon codex-code-mode-host"
 # ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
-# fixed path.
-OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue ragon-primary-watchdog"
-[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
+# fixed path. ragon-automation-run-one runs what `ragon web` starts at its time.
+OPTIONAL="ragon-search ragon-fetch ragon-code ragon-automation-run-one ragon-rescue ragon-primary-watchdog"
+[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automations"
 # Sends telemetry to the admin's own collector once an admin sets one; the node's supervisor starts it.
 [ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-telemetry-export"
 INSTALLED=""
