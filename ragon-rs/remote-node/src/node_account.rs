@@ -29,7 +29,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ragon_supervisor::cli::{DEFAULT_SERVICE_NAME, default_state_dir, quote_windows_arg};
+use ragon_supervisor::cli::{DEFAULT_SERVICE_NAME, default_state_dir};
 #[cfg(unix)]
 use ragon_supervisor::job_socket::{current_uid, peer_uid};
 use ragon_supervisor::json::{self, Value};
@@ -81,13 +81,34 @@ impl System {
     const HERE: System = if cfg!(windows) { System::Windows } else { System::Mac };
 }
 
+/// The word as PowerShell reads it back: only between quotes unless every character is plain. It ends
+/// such a text at a typographic quote too, and takes any two of them for one. A folder goes without
+/// its last backslash: Windows PowerShell puts `"` behind it, and the program reads `\"` as a quote.
+fn quote_powershell(word: &str) -> String {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || r"-_.:\/".contains(c)) {
+        return word.to_string();
+    }
+    let mut quoted = String::from("'");
+    for c in word.trim_end_matches('\\').chars() {
+        quoted.push(c);
+        if is_powershell_quote(c) {
+            quoted.push(c);
+        }
+    }
+    quoted + "'"
+}
+
+fn is_powershell_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}'..='\u{201b}')
+}
+
 /// How the person at an ordinary login starts the installed service `name` whose files are in
 /// `state`: the command names what differs from an installation without `--name` and `--state-dir`.
 pub fn how_to_start(system: System, name: &str, state: &Path) -> String {
     // Only root starts a LaunchDaemon, and only an administrator a Windows service.
     let (whose, start, usual, quote): (_, _, PathBuf, fn(&str) -> String) = match system {
         System::Mac => ("", "sudo ragon server start", STATE_DIR.into(), shell_quote),
-        System::Windows => (" in a terminal opened as administrator", "ragon server start", default_state_dir(), quote_windows_arg),
+        System::Windows => (" in PowerShell opened as administrator", "ragon server start", default_state_dir(), quote_powershell),
     };
     let mut command = start.to_string();
     if name != DEFAULT_SERVICE_NAME {
@@ -809,11 +830,42 @@ mod files_tests {
         assert!(among(&newer).is_err(), "never the login account instead");
     }
 
+    /// The words of a command line as PowerShell reads them; it may use nothing that this does not know.
+    #[cfg(unix)]
+    fn powershell_words(line: &str) -> Vec<String> {
+        let (mut words, mut chars) = (Vec::new(), line.chars().peekable());
+        while let Some(first) = chars.next() {
+            let mut word = String::new();
+            if is_powershell_quote(first) {
+                loop {
+                    let c = chars.next().expect("PowerShell waits for the closing quote");
+                    if is_powershell_quote(c) && chars.next_if(|c| is_powershell_quote(*c)).is_none() {
+                        break;
+                    }
+                    word.push(c);
+                }
+                assert!(chars.next().is_none_or(|c| c == ' ') && !word.ends_with('\\'), "{line}");
+            } else {
+                word.push(first);
+                word.extend(std::iter::from_fn(|| chars.next_if(|c| *c != ' ')));
+                chars.next();
+                assert!(word.chars().all(|c| c.is_ascii_alphanumeric() || r"-_.:\/".contains(c)), "{word} in {line}");
+            }
+            words.push(word);
+        }
+        words
+    }
+
+    /// Folders that a person can give a node on Windows.
+    const WINDOWS_FOLDERS: [&str; 6] =
+        [r"D:\nodes\one", r"D:\my nodes\one\", r"D:\O'Brien\node", r"D:\O'Brien's nodes\", r"D:\$home (x)\node", r"D:\a;b,c\node"];
+
     /// The command between the backticks, as the words its shell reads.
+    #[cfg(unix)]
     fn typed(system: System, said: &str) -> Vec<String> {
         let command = said.split('`').nth(1).expect("a command");
         if system == System::Windows {
-            return split_windows(command);
+            return powershell_words(command);
         }
         let read = std::process::Command::new("sh").args(["-c", &format!("printf '%s\\n' {command}")]).output().unwrap();
         String::from_utf8(read.stdout).unwrap().lines().map(str::to_string).collect()
@@ -829,21 +881,43 @@ mod files_tests {
             (System::Mac, "ragon-node", Path::new(STATE_DIR)),
             (System::Mac, "my-node", Path::new("/a & b's <c>")),
             (System::Windows, "ragon-node", usual.as_path()),
-            (System::Windows, "custom-node", Path::new(r"D:\my nodes\one\")),
+            (System::Windows, "custom-node", Path::new("D:\\O\u{2019}Brien\\node")),
         ];
-        for (system, name, state) in cases {
+        let folders = WINDOWS_FOLDERS.map(|folder| (System::Windows, "custom-node", Path::new(folder)));
+        for (system, name, state) in cases.into_iter().chain(folders) {
             let said = how_to_start(system, name, state);
             let mut words = typed(system, &said);
             // The login it is shown to is not root, and no administrator on Windows.
             match system {
                 System::Mac => assert_eq!(words.remove(0), "sudo", "{said}"),
-                System::Windows => assert!(said.contains("opened as administrator"), "{said}"),
+                System::Windows => assert!(said.contains("in PowerShell opened as administrator"), "{said}"),
             }
             assert_eq!(words[..2], ["ragon", "server"], "{said}");
             let read = ragon_supervisor::cli::parse(&words[2..]).unwrap();
             assert_eq!((read.command.as_str(), read.name.as_str()), ("start", name), "{said}");
             let own = words.iter().any(|word| word == "--state-dir");
+            let state = if system == System::Windows { Path::new(state.to_str().unwrap().trim_end_matches('\\')) } else { state };
             assert!(if own { read.state_dir == state } else { name == "ragon-node" }, "{said}");
+        }
+    }
+
+    /// The same, read by the real PowerShell and given to a program: `cmd` shows the line it gets.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_gives_the_start_that_is_named_whole() {
+        let answers = WINDOWS_FOLDERS.map(|folder| {
+            let said = how_to_start(System::Windows, "custom-node", Path::new(folder));
+            let command = said.split('`').nth(1).unwrap().replacen("ragon ", "cmd.exe /d /c echo ", 1);
+            std::thread::spawn(move || {
+                let args = ["-NoProfile", "-NonInteractive", "-Command", &command];
+                let out = std::process::Command::new("powershell.exe").args(args).output().unwrap();
+                (said, String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+            })
+        });
+        for (folder, answer) in WINDOWS_FOLDERS.iter().zip(answers) {
+            let (said, line) = answer.join().unwrap();
+            let expected = ["server", "start", "--name", "custom-node", "--state-dir", folder.trim_end_matches('\\')];
+            assert_eq!(split_windows(line.trim_end()), expected, "{said}\n{line}");
         }
     }
 
