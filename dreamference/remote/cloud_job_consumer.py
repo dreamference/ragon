@@ -108,11 +108,12 @@ CONSUMER_LOCK: Final[str] = "lock"
 JSON_SUFFIX: Final[str] = ".json"
 POST_METHOD: Final[str] = "POST"
 HTTP_OK: Final[int] = 200
+HTTP_BAD: Final[int] = 400
 # The primary keeps no such task, or it has ended there.
 TASK_GONE: Final[frozenset[int]] = frozenset({404, 409})
 # It is open there. A primary of an earlier version does not know the words about a start and answers
 # 400, but only after it has checked that the task still runs.
-TASK_OPEN: Final[frozenset[int]] = frozenset({HTTP_OK, 400})
+TASK_OPEN: Final[frozenset[int]] = frozenset({HTTP_OK, HTTP_BAD})
 REPORTS_MAX: Final[int] = 64
 KEEP_DAYS: Final[int] = 7
 REPORT_KEEP_S: Final[float] = KEEP_DAYS * 86400.0
@@ -127,6 +128,9 @@ HANDOVER_RETRY_S: Final[float] = 10.0
 # How long a node's worker asks its primary whether its task may begin: a restart takes less.
 START_ANSWER_LIMIT_S: Final[float] = 600.0
 START_ANSWER_RETRY_S: Final[float] = 10.0
+# A primary of an earlier version ends a task whose hand-over got no answer within a few seconds, and
+# refuses the words about a start until then as for any other task: later than this, the refusal tells.
+EARLIER_HAND_OVER_S: Final[float] = 30.0
 RESULT_FIELD: Final[str] = "result"  # of an `AdminJobs` record whose worker came to its end
 NOTE_FIELD: Final[str] = "note"  # of one that failed otherwise once its unit was asked for: why
 NO_UNIT: Final[str] = "The node could not start the job unit."
@@ -481,11 +485,12 @@ def _start_word(task_id: str, secret: str, word: str, now: float) -> dict[str, A
     return {"task_id": task_id, "secret": secret, "report": {"status": word}, "created_at": now}
 
 
-def _task_has_ended(state_dir: Path, task_id: str, secret: str) -> bool | None:
+def _task_has_ended(state_dir: Path, task_id: str, secret: str, waited: float) -> bool | None:
     """Whether the task of a job that its worker has just taken is over; None when nobody can say.
 
     The machine that keeps the task says so, by its own clock. For a node that is its primary, whose
-    hour for the task begins with this question unless it has begun before.
+    hour for the task begins with this question unless it has begun before. `waited` is how long the
+    worker has been asking.
     """
     gate = CloudTasks(str(state_dir))
     primary = _placement(state_dir)[0] == PRIMARY
@@ -496,6 +501,8 @@ def _task_has_ended(state_dir: Path, task_id: str, secret: str) -> bool | None:
         return False if primary else None
     tell = _UNIT_REPORT_SENDER or default_report_sender
     status = tell(state_dir, _start_word(task_id, secret, STARTED, time.time()))
+    if status == HTTP_BAD and waited < EARLIER_HAND_OVER_S:
+        return None  # it may still be waiting for this node to take the job
     if status in TASK_OPEN:
         return False
     return True if status in TASK_GONE else None
@@ -503,12 +510,16 @@ def _task_has_ended(state_dir: Path, task_id: str, secret: str) -> bool | None:
 
 def _too_late(state_dir: Path, task_id: str, secret: str) -> bool:
     """Whether a worker must not run its task: that has ended, or nobody has said in time that not."""
-    end = time.monotonic() + START_ANSWER_LIMIT_S
-    while (ended := _task_has_ended(state_dir, task_id, secret)) is None:
-        if time.monotonic() >= end:
-            return True
-        time.sleep(START_ANSWER_RETRY_S)
-    return ended
+    began = time.monotonic()
+    end = began + START_ANSWER_LIMIT_S
+    while (now := time.monotonic()) < end:
+        ended = _task_has_ended(state_dir, task_id, secret, now - began)
+        if (left := end - time.monotonic()) <= 0:
+            break  # an answer that comes after the end counts no more
+        if ended is not None:
+            return ended
+        time.sleep(min(START_ANSWER_RETRY_S, left))
+    return True
 
 
 def run_unit_job(
