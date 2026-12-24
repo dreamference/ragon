@@ -2430,7 +2430,8 @@ def test_the_index_refresh_takes_at_most_half_of_what_is_left(fake_host, fake_in
     tasks = [{"repo": str(tmp_path)}, {"repo": str(tmp_path)}, {"repo": str(tmp_path / "gone")}]
     end = datetime.now().astimezone() + timedelta(minutes=10)
     NightShiftRunner.refresh_indexes(tasks, NightShiftSettings({}), end, notes)
-    assert len(fake_index.calls) == 1 and 290 <= fake_index.calls[0][2] <= 300
+    # Windows' clock may not have moved since `end`, and half of ten minutes is then rounded.
+    assert len(fake_index.calls) == 1 and 290 <= fake_index.calls[0][2] <= 300.001
     # With under two minutes left, the tasks get them all.
     notes.clear()
     NightShiftRunner.refresh_indexes(
