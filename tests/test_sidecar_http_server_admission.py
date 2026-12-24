@@ -2,8 +2,11 @@
 
 import json
 import socket
+import struct
 import threading
 from http.server import BaseHTTPRequestHandler
+
+import pytest
 
 from dreamference.chat import sidecar_http_server
 from dreamference.chat.sidecar_http_server import BUSY, BUSY_BODY, SidecarHTTPServer
@@ -97,3 +100,33 @@ def test_lock_is_released_when_the_handler_fails(monkeypatch):
         server.shutdown()
         server.server_close()
         serving.join(3)
+
+
+def _serve_and_reset(listener: socket.socket, payload: bytes) -> None:
+    conn, _ = listener.accept()
+    with conn:
+        conn.settimeout(3)
+        conn.recv(1, socket.MSG_PEEK)
+        if payload:
+            conn.sendall(payload)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+
+def test_ask_reads_busy_reply_when_unread_request_resets_close():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        peer = threading.Thread(target=_serve_and_reset, args=(listener, BUSY), daemon=True)
+        peer.start()
+        assert _ask(listener.getsockname()) == BUSY
+        peer.join(3)
+
+    truncated = BUSY[: len(BUSY) - 4]
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        peer = threading.Thread(target=_serve_and_reset, args=(listener, truncated), daemon=True)
+        peer.start()
+        with pytest.raises(ConnectionResetError):
+            _ask(listener.getsockname())
+        peer.join(3)

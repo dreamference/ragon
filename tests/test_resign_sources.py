@@ -164,3 +164,29 @@ def test_a_release_that_does_not_verify_as_published_is_left_alone(tmp_path, tam
 
     assert not passed, output
     assert release.snapshot() == before
+
+
+def test_resign_uses_tools_from_caller_path_while_keeping_fake_gh_first(tmp_path, monkeypatch):
+    real_sha256sum = shutil.which("sha256sum")
+    assert real_sha256sum is not None
+    extra_bin = tmp_path / "extra-bin"
+    extra_bin.mkdir()
+    marker = tmp_path / "sha256sum-called"
+    wrapper = extra_bin / "sha256sum"
+    wrapper.write_text(
+        f'#!/bin/sh\n: > "{marker}"\nexec "{real_sha256sum}" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    decoy_gh = extra_bin / "gh"
+    decoy_gh.write_text("#!/bin/sh\nexit 97\n", encoding="utf-8")
+    decoy_gh.chmod(0o755)
+
+    root = tmp_path / "rel"
+    root.mkdir()
+    release = Release(root)
+    monkeypatch.setenv("PATH", f"{extra_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    passed, output = release.resign(release.key)
+
+    assert passed, output
+    assert marker.is_file()
