@@ -4,7 +4,8 @@ The launcher, its Stop hook and the app-server are the built product. The model 
 stand-ins: the pair holds the rest of its answer until the window has shown the first words.
 
 `ragon advise "<question>"` of the same product writes into a pipe that has no room for a while, for
-good, or any more: each word arrives once, or the command reports the failure (tracker #1810).
+good, or any more: each word arrives once, or the command reports the failure (tracker #1810). What
+fits is written, and the command ends with 0, although nobody has read it (tracker #1829).
 
 Run with `RAGON_BIN` naming a built `ragon`; `RAGON_RELEASE_GATE=1` turns a missing binary into a
 failure.
@@ -112,9 +113,13 @@ class SlowPair(Pair):
     """Sends the first words, more words and the end of its answer when the test says so."""
 
     def do_POST(self) -> None:
-        """One streamed answer in three parts."""
+        """One streamed answer in three parts, or a whole one."""
         server = self.server
-        self.rfile.read(int(self.headers["Content-Length"]))
+        if not json.loads(self.rfile.read(int(self.headers["Content-Length"])))["stream"]:
+            answer = json.dumps({**METADATA, "next_step": f"first{server.more}"})  # type: ignore[attr-defined]
+            self._reply({"choices": [{"message": {"content": answer}}]})
+            server.sent.set()  # type: ignore[attr-defined]
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -238,14 +243,24 @@ def test_a_window_gets_the_words_of_the_running_consult(base: Path, case: str) -
 class ByHand:
     """`ragon advise "<question>"` as typed, with a pipe as its terminal."""
 
-    def __init__(self, base: Path, more: str, waits: bool, wait_ms: int, size: int = 4096) -> None:
+    def __init__(
+        self,
+        base: Path,
+        more: str,
+        waits: bool,
+        wait_ms: int,
+        stream: bool = True,
+        held: int = 0,
+    ) -> None:
+        """The pipe is one page and holds `held` bytes before the command starts."""
         import fcntl  # POSIX only, so not at the top: the file is collected on Windows too.
 
         events = {name: threading.Event() for name in ("release", "sent", "finish")}
         self.pair = serve(SlowPair, more=more, **events)
         set_up(base / "setup", f"http://127.0.0.1:{self.pair.server_address[1]}")
         config = base / "dreamference.toml"
-        config.write_text("[features]\nadvisor_stream = true\nadvisor_time_limit = true\n")
+        switch = f"advisor_stream = {str(stream).lower()}\n"
+        config.write_text(f"[features]\n{switch}advisor_time_limit = true\n")
         self.skip = base / "skip"
         env = {
             "PATH": "/usr/bin:/bin",
@@ -257,7 +272,8 @@ class ByHand:
             "DREAMFERENCE_CONFIG_PATH": str(config),
         }
         self.read, self.write = os.pipe()
-        self.size = fcntl.fcntl(self.write, fcntl.F_SETPIPE_SZ, size)
+        self.size = fcntl.fcntl(self.write, fcntl.F_SETPIPE_SZ, 4096)
+        assert os.write(self.write, b"X" * held) == held
         os.set_blocking(self.write, waits)
         self.started = time.monotonic()
         command = [str(RAGON), "advise", "Name one risk."]
@@ -266,12 +282,6 @@ class ByHand:
         )
 
     def __enter__(self) -> "ByHand":
-        """The first words are on the terminal."""
-        try:
-            assert self.take(5) == b"first"
-        except BaseException:
-            self.__exit__()
-            raise
         return self
 
     def __exit__(self, *_error: object) -> None:
@@ -295,7 +305,8 @@ class ByHand:
         return got
 
     def fill(self) -> None:
-        """Leaves no room in the pipe, then lets the pair send more words."""
+        """Leaves no room in the pipe after the first words, then lets the pair send more words."""
+        assert self.take(5) == b"first"
         assert os.write(self.write, b"X" * self.size) == self.size
         self.pair.release.set()  # type: ignore[attr-defined]
         assert self.pair.sent.wait(WAIT_S)  # type: ignore[attr-defined]
@@ -331,6 +342,7 @@ def test_a_terminal_that_cuts_a_character_gets_the_rest_of_it(base: Path) -> Non
     # The pipe takes 4096 bytes, which is in the middle of a character.
     more = "a" + "\u00e9" * 2600
     with ByHand(base, more, False, 60_000) as asked:
+        assert asked.take(5) == b"first"
         asked.pair.release.set()  # type: ignore[attr-defined]
         assert asked.pair.sent.wait(WAIT_S)  # type: ignore[attr-defined]
         time.sleep(0.2)
@@ -367,9 +379,67 @@ def test_a_skip_ends_the_command_while_its_terminal_is_full(base: Path, waits: b
 
 def test_a_closed_terminal_is_reported(base: Path) -> None:
     with ByHand(base, " second", False, 60_000) as asked:
+        assert asked.take(5) == b"first"
         os.close(asked.read)
         asked.read = None
         asked.pair.release.set()  # type: ignore[attr-defined]
         code, said = asked.end()
         assert code == 1
         assert "Broken pipe" in said
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["nonblocking", "blocking"])
+@pytest.mark.parametrize("stream", [True, False], ids=["words", "whole"])
+@pytest.mark.parametrize("unread", ["line-end", "answer", "answer-and-one-byte"])
+def test_an_answer_that_fits_ends_the_command_although_nobody_reads_it(
+    base: Path, unread: str, stream: bool, waits: bool
+) -> None:
+    text = b"first second\n" if stream else b"Next step: first second\n"
+    held = 1 if unread == "answer-and-one-byte" else 0
+    with ByHand(base, " second", waits, 10_000, stream, held) as asked:
+        asked.pair.release.set()  # type: ignore[attr-defined]
+        got = b""
+        if unread == "line-end":
+            got = asked.take(len(text) - 1)
+        asked.pair.finish.set()  # type: ignore[attr-defined]
+        assert asked.end() == (0, "")
+        assert got + asked.rest() == b"X" * held + text
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["nonblocking", "blocking"])
+@pytest.mark.parametrize("then", ["empties", "stays", "skipped", "closed"])
+def test_a_whole_answer_for_a_full_terminal(base: Path, then: str, waits: bool) -> None:
+    wait_ms = 3_000 if then == "stays" else 60_000
+    with ByHand(base, " second", waits, wait_ms, stream=False, held=4096) as asked:
+        assert asked.pair.sent.wait(WAIT_S)  # type: ignore[attr-defined]
+        time.sleep(0.2)
+        assert asked.process.poll() is None
+        if then == "empties":
+            assert asked.take(4096) == b"X" * 4096
+            assert asked.end() == (0, "")
+            assert asked.rest() == b"Next step: first second\n"
+            return
+        if then == "skipped":
+            asked.skip.write_text("")
+        if then == "closed":
+            os.close(asked.read)
+            asked.read = None
+        reason = {
+            "stays": "the terminal did not take the text in time",
+            "skipped": "skipped by the user",
+            "closed": "Broken pipe (os error 32)",
+        }[then]
+        assert asked.end() == (1, f"ragon advise: no advice: {reason}\n")
+        if then != "closed":
+            assert asked.rest() == b"X" * 4096
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["nonblocking", "blocking"])
+def test_a_full_terminal_that_is_closed_is_reported(base: Path, waits: bool) -> None:
+    with ByHand(base, " second", waits, 60_000) as asked:
+        asked.fill()
+        time.sleep(0.2)
+        os.close(asked.read)
+        asked.read = None
+        code, said = asked.end()
+        assert (code, said) == (1, "ragon advise: no advice: Broken pipe (os error 32)\n")
