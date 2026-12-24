@@ -363,6 +363,11 @@ fn a_saved_address_with_a_path_is_asked_below_it() {
     for saved in [format!("https://{ip}:{tls}/team"), format!("http://{ip}:{tls}/team/"), format!("http://{ip}:{plain}/team")] {
         assert_eq!(calls(&saved), PRIMARY, "{saved}");
     }
+    // Tracker #1873: one that says it follows nobody stays, whosever accounts it names.
+    for info in [r#"{"node_id": "secondary-id", "primary_id": "primary-id", "follows": null}"#, r#"{"node_id": "secondary-id", "primary_id": "primary-id", "follows": ""}"#] {
+        let saved = format!("http://{ip}:{}/team", plain_below_team(ip, info));
+        assert_eq!(calls(&saved), saved, "{info}");
+    }
     let elsewhere = format!("https://{ip}:{tls}/other");
     assert_eq!(calls(&elsewhere), elsewhere, "nothing says who is there");
 }
