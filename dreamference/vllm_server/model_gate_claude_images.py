@@ -52,6 +52,8 @@ WEBP_AT: Final[int] = 8
 MAGIC: Final[tuple[tuple[bytes, str], ...]] = (
     (b"\xff\xd8\xff", "image/jpeg"),
     (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"GIF87a", claude.GIF_TYPE),
+    (b"GIF89a", claude.GIF_TYPE),
 )
 # IPv6 addresses that carry an IPv4 one: a translator or a tunnel would take them to that address.
 # The last network is the old site-local one, which Python counts as global.
@@ -170,7 +172,10 @@ class ModelGateClaudeImages:
                 raise self.refusal(url, f"its server answered {status}")
             if data is None:
                 raise self.refusal(url, f"it is larger than {IMAGE_LIMIT >> 20} MB")
-            if not self.kind(data):
+            kind = self.kind(data)
+            if kind == claude.GIF_TYPE:
+                raise ClaudeError(claude.INVALID, NO_GIF)
+            if not kind:
                 raise self.refusal(url, "it is not a JPEG, PNG or WebP image")
             return data
         raise self.refusal(url, "it redirects too often")

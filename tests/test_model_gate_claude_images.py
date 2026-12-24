@@ -121,6 +121,36 @@ def test_a_gif_is_refused_in_every_place_and_route(gate):
     assert gate.engine.counted == []
 
 
+def test_a_gif_in_a_fetched_page_is_left_out_like_any_image_there(gate):
+    source = {"type": "content", "content": [image("image/gif")]}
+    page = {"type": "web_fetch_result", "url": "https://example.com/"}
+    page["content"] = {"type": "document", "source": source}
+    call = {"type": "server_tool_use", "id": "s1", "name": "web_fetch"}
+    call["input"] = {"url": "https://example.com/"}
+    fetched = {"type": "web_fetch_tool_result", "tool_use_id": "s1", "content": page}
+    turns = [
+        user(text("look")),
+        {"role": "assistant", "content": [call, fetched]},
+        user(text("and?")),
+    ]
+    chat, _ = gate.sent(messages=turns)
+    assert "This document could not be read on this node." in str(chat["messages"])
+    assert "image" not in str(chat["messages"])
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/responses"])
+def test_the_openai_routes_pass_on_the_engines_refusal_of_a_gif(gate, path):
+    """The engine names the types it reads itself, so the gate adds nothing there."""
+    gate.engine.server.reads_pictures = True
+    url = "data:image/gif;base64," + base64.b64encode(GIFS["sound"]).decode()
+    if path == "/v1/responses":
+        asked = {"input": [user({"type": "input_image", "image_url": url})]}
+    else:
+        asked = {"messages": [user({"type": "image_url", "image_url": {"url": url}})]}
+    status, _, body = gate.call("POST", path, {"model": MODEL, **asked})
+    assert (status, body["error"]["message"]) == (400, GIF_REFUSED)
+
+
 def test_a_gif_under_another_name_is_refused_by_the_engine(gate):
     gate.engine.server.reads_pictures = True
     data = base64.b64encode(GIFS["sound"]).decode()
