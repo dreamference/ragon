@@ -161,11 +161,11 @@ def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, 
     assert not (state_dir / mgc.SPOOL_DIR / "task_alpha.json").exists()
     finished = AdminJobs.read(admin_id)
     assert finished is not None and finished["state"] == "done"
-    assert len(sent) == 1
-    assert sent[0]["task_id"] == "task_alpha"
-    assert sent[0]["secret"] == secret
-    assert sent[0]["report"]["status"] == "completed"
-    assert sent[0]["report"]["diff"] == DIFF
+    # Its worker asks once more whether the task still runs (#1628), then sends the result.
+    assert [envelope["report"]["status"] for envelope in sent] == [mgc.STARTED, "completed"]
+    assert {envelope["task_id"] for envelope in sent} == {"task_alpha"}
+    assert {envelope["secret"] for envelope in sent} == {secret}
+    assert sent[1]["report"]["diff"] == DIFF
     assert token not in json.dumps([finished, sent])
     kept = [path for path in tmp_path.rglob("*") if path.is_file()]
     assert [path for path in kept if token.encode() in path.read_bytes()] == []
@@ -356,7 +356,7 @@ def test_report_waits_on_node_while_primary_is_down_and_delivers_on_retry(tmp_pa
     attempts: list[str] = []
 
     def sender(_sd: Path, env: dict) -> int:
-        attempts.append(env["task_id"])
+        attempts.append(env["report"]["status"])
         return primary_status[0]
 
     set_unit_seams(fake_node_job, sender)
@@ -374,7 +374,7 @@ def test_report_waits_on_node_while_primary_is_down_and_delivers_on_retry(tmp_pa
     held_file = state_dir / REPORTS_DIR / "task_offline.json"
     assert held_file.exists()
     assert stat.S_IMODE(held_file.stat().st_mode) == 0o600
-    assert attempts == ["task_offline"]
+    assert attempts == [mgc.STARTED, "completed"]
 
     # Still unavailable (503): report keeps waiting on the node.
     primary_status[0] = 503

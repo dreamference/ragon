@@ -470,10 +470,25 @@ def _take_job(state_dir: Path, task_id: str) -> None:
         os.close(dfd)
 
 
-def _too_late(state_dir: Path, task_id: str) -> bool:
-    """Whether a worker has its job only now that the task's hour is over: it is shown as failed."""
+def _start_word(task_id: str, secret: str, word: str, now: float) -> dict[str, Any]:
+    """What a node sends its primary about a job's start: `STARTING` or `STARTED`."""
+    return {"task_id": task_id, "secret": secret, "report": {"status": word}, "created_at": now}
+
+
+def _too_late(state_dir: Path, task_id: str, secret: str) -> bool:
+    """Whether a worker has its job only now that its task may be shown as failed.
+
+    On a node the primary says so, and its hour for the task begins. While it does not answer, the
+    hour since this node's claim decides: the primary ends no claimed task before that.
+    """
+    gate = CloudTasks(str(state_dir))
     with contextlib.suppress(OSError, ValueError):
-        return CloudTasks(str(state_dir)).hour_is_over(task_id)
+        if _placement(state_dir)[0] == SECONDARY and gate.job_task(task_id) is None:
+            tell = _UNIT_REPORT_SENDER or default_report_sender
+            status = tell(state_dir, _start_word(task_id, secret, STARTED, time.time()))
+            if status == HTTP_OK or status in TASK_GONE:
+                return status != HTTP_OK
+        return gate.hour_is_over(task_id)
     return False
 
 
@@ -524,7 +539,7 @@ def run_unit_job(
         reported = hand_over_report(state_dir, task_id, secret, report)
         return reported is not None
 
-    if _too_late(state_dir, task_id):
+    if _too_late(state_dir, task_id, secret):
         send(failed_report(NO_WORKER))
     else:
         runner.run(job, send)
@@ -979,7 +994,17 @@ class CloudJobConsumer:
         return self._is_node() and self.gate.job_task(task_id) is None
 
     def _primary_lets_start(self, dfd: int, job: dict[str, Any]) -> bool:
-        """Claim the start at the primary; without its yes the job stays and is asked for again."""
+        """Claim the start at the primary; without its yes the job stays and is asked for again.
+
+        The claim is noted here first: the hour that a late worker goes by is over before the primary's.
+
+        Raises:
+            OSError: The claim cannot be noted here.
+            ValueError: The store is not usable.
+        """
+        if self.primary_silent:
+            return False
+        self.gate.claim_start(dfd, job["task_id"], self.clock())
         status = self._tell_primary(job["task_id"], job["report_secret"], STARTING)
         if status in TASK_GONE:
             self._end(dfd, job["task_id"])
@@ -990,13 +1015,7 @@ class CloudJobConsumer:
         # One call per pass waits for a primary that is away: the queue's lock is held meanwhile.
         if self.primary_silent:
             return 0
-        envelope = {
-            "task_id": task_id,
-            "secret": secret,
-            "report": {"status": word},
-            "created_at": self.clock(),
-        }
-        status = self.sender(self.state_dir, envelope)
+        status = self.sender(self.state_dir, _start_word(task_id, secret, word, self.clock()))
         self.primary_silent = status == 0
         return status
 
