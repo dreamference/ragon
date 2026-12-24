@@ -122,6 +122,31 @@ fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
 }
 
 fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&mut HubConfig)) -> Rig {
+    rig_full(tag, accounts, airgapped, None, tweak)
+}
+
+/// A rig whose hub also has the answers-only link (GR-9): its requests land in `answers`, separate from the node's own.
+#[allow(clippy::type_complexity)]
+fn rig_answers(tag: &str) -> (Rig, Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<(Value, Value)>>>) {
+    rig_answers_tweaked(tag, |_| {})
+}
+
+#[allow(clippy::type_complexity)]
+fn rig_answers_tweaked(tag: &str, tweak: impl FnOnce(&mut HubConfig)) -> (Rig, Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<(Value, Value)>>>) {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let rig = rig_full(tag, false, false, Some((log.clone(), replies.clone())), tweak);
+    (rig, log, replies)
+}
+
+#[allow(clippy::type_complexity)]
+fn rig_full(
+    tag: &str,
+    accounts: bool,
+    airgapped: bool,
+    answers: Option<(Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<(Value, Value)>>>)>,
+    tweak: impl FnOnce(&mut HubConfig),
+) -> Rig {
     let dir = std::env::temp_dir().join(format!("ragon-chat-groups-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (agent, mut commands) = AgentHandle::channel();
@@ -177,6 +202,36 @@ fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&m
     tweak(&mut config);
     let air_for_hub = air.clone();
     let mut hub = Hub::new(config, agent, Box::new(move || air_for_hub.load(std::sync::atomic::Ordering::SeqCst)));
+    if let Some((log, replies)) = answers {
+        let (link, mut commands) = AgentHandle::channel();
+        tokio::spawn(async move {
+            let mut threads = 0;
+            while let Some(command) = commands.recv().await {
+                match command {
+                    AgentCommand::Request { method, params, reply, .. } => {
+                        log.lock().unwrap().push((method.clone(), params.clone()));
+                        let result = match method.as_str() {
+                            "thread/start" => {
+                                threads += 1;
+                                Ok(json!({ "thread": { "id": format!("an{threads}") } }))
+                            }
+                            "turn/start" if params_text(&params) == "boom" => Err("the model is down".to_string()),
+                            "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
+                            _ => Ok(json!({})),
+                        };
+                        let _ = reply.send(result);
+                    }
+                    AgentCommand::MadeFiles { thread, reply, .. } => {
+                        log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread })));
+                        let _ = reply.send(Ok(Vec::new()));
+                    }
+                    AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
+                    _ => {}
+                }
+            }
+        });
+        hub = hub.with_answers_link(link);
+    }
     if accounts {
         let closed: Box<dyn Fn(&str) -> AgentHandle + Send + Sync> = Box::new(|_| AgentHandle::channel().0);
         hub = hub.with_user_links(closed);
@@ -1076,4 +1131,138 @@ async fn a_groups_open_command_is_neither_guessed_at_nor_kept_when_the_folder_ch
     let closed: Vec<_> = rig.shown().into_iter().filter(|out| format!("{out:?}").contains("folder changed")).collect();
     assert_eq!(closed.len(), 2, "{closed:?}");
     assert!(rig.done().await.is_empty());
+}
+
+#[tokio::test]
+async fn gr11_answers_only_turns_are_limited_per_user_and_per_group_and_members_tasks_are_not_counted() {
+    // Negative control: with messenger_groups off, even a hub given an answers link starts nothing.
+    let (mut off_rig, off_answers, _) = rig_answers_tweaked("rate-off", |config| config.messenger_groups = false);
+    off_rig.allow(&["42"]);
+    off_rig.say("99", true, "question while switch off").await;
+    assert!(off_answers.lock().unwrap().is_empty() && off_rig.shown().is_empty());
+
+    let (mut rig, answers, _) = rig_answers("rate");
+    rig.allow(&["42"]);
+    let started = |answers: &Arc<Mutex<Vec<(String, Value)>>>| answers.lock().unwrap().iter().filter(|(m, _)| m == "turn/start").count();
+    // A stranger: ten answers an hour, the eleventh is refused with one line, the twelfth silently.
+    for i in 1..=10 {
+        rig.say("99", true, &format!("question {i}")).await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    assert_eq!(started(&answers), 10);
+    assert!(rig.requests.lock().unwrap().is_empty(), "a stranger's turn never touches the node's own link");
+    let _ = rig.shown();
+    rig.say("99", true, "one more").await;
+    rig.say("99", true, "and another").await;
+    assert_eq!(started(&answers), 10, "over the limit starts nothing");
+    let lines: Vec<String> = rig.shown().into_iter().filter_map(|o| if let Outbound::Notice { text, .. } = o { Some(text) } else { None }).collect();
+    assert_eq!(lines, vec![ragon_chat::groups::USER_OVER_LIMIT.to_string()], "one line, once");
+    // The refusal is a log line for the Admin UI (GR-15), with the user id and no message text.
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap();
+    assert!(log.contains("refused-rate-user") && log.contains("\"user\":\"99\"") && !log.contains("one more"), "{log}");
+    // A named member's task is not counted: it runs on the node's link, not as an answer.
+    rig.say("42", true, "do the task").await;
+    assert_eq!(rig.texts("turn/start"), vec!["do the task"]);
+    rig.finish("th1", "done").await;
+    // Another stranger is still served, until the group's 60 an hour are used.
+    for i in 0..49 {
+        rig.say(&format!("s{i}"), true, "hello").await;
+        rig.finish(&format!("an{}", 11 + i), "ok").await;
+    }
+    assert_eq!(started(&answers), 59);
+    rig.say("s100", true, "hello").await;
+    rig.finish("an60", "ok").await;
+    assert_eq!(started(&answers), 60);
+    let _ = rig.shown();
+    rig.say("s101", true, "hello").await;
+    assert_eq!(started(&answers), 60, "the group is over its hour");
+    let lines: Vec<String> = rig.shown().into_iter().filter_map(|o| if let Outbound::Notice { text, .. } = o { Some(text) } else { None }).collect();
+    assert_eq!(lines, vec![ragon_chat::groups::GROUP_OVER_LIMIT.to_string()]);
+    assert!(std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap().contains("refused-rate-group"));
+}
+
+#[tokio::test]
+async fn gr11_every_refusal_is_audited_and_the_line_repeats_an_hour_after_the_last_one_spoken() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let (mut rig, _answers, _) = rig_answers("rate-audit");
+    at(&mut rig, &clock);
+    rig.allow(&[]);
+
+    for i in 1..=9 {
+        rig.say("99", true, &format!("question {i}")).await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    clock.store(1_002_000, std::sync::atomic::Ordering::SeqCst);
+    rig.say("99", true, "question 10").await;
+    rig.finish("an10", "ok").await;
+    let _ = rig.shown();
+
+    // Two over-limit attempts at t=1_002_000: one spoken notice, both audited in group-admin.log.
+    rig.say("99", true, "over-1").await;
+    rig.say("99", true, "over-2").await;
+    let notices = |rig: &mut Rig| -> Vec<String> {
+        rig.shown().into_iter().filter_map(|o| if let Outbound::Notice { text, .. } = o { Some(text) } else { None }).collect()
+    };
+    assert_eq!(notices(&mut rig), vec![ragon_chat::groups::USER_OVER_LIMIT.to_string()], "one notice");
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap();
+    assert_eq!(log.matches("refused-rate-user").count(), 2, "two refusal records: {log}");
+
+    // Refill expired slots at t=1_003_600, then trigger a suppressed refusal at t=1_004_000.
+    clock.store(1_003_600, std::sync::atomic::Ordering::SeqCst);
+    for i in 11..=19 {
+        rig.say("99", true, &format!("question {i}")).await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    let _ = rig.shown();
+    clock.store(1_004_000, std::sync::atomic::Ordering::SeqCst);
+    rig.say("99", true, "over-3").await;
+    assert!(notices(&mut rig).is_empty(), "suppressed within the hour");
+
+    // At t=1_005_600 (1 hour after the spoken notice at 1_002_000, only 1600s after suppressed over-3):
+    // fill the 10th slot and verify the next over-limit try speaks the refusal notice again.
+    clock.store(1_005_600, std::sync::atomic::Ordering::SeqCst);
+    rig.say("99", true, "question 20").await;
+    rig.finish("an20", "ok").await;
+    let _ = rig.shown();
+    rig.say("99", true, "over-4").await;
+    assert_eq!(notices(&mut rig), vec![ragon_chat::groups::USER_OVER_LIMIT.to_string()], "repeats 1h after spoken notice");
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap();
+    assert_eq!(log.matches("refused-rate-user").count(), 4, "all four refusals audited: {log}");
+}
+
+#[tokio::test]
+async fn gr11_a_turn_the_backend_refused_costs_no_allowance() {
+    let (mut rig, _answers, _) = rig_answers("rate-refund");
+    rig.allow(&[]);
+    // The cap of running answers is full: these four are the ones running.
+    for who in 0..ragon_chat::hub::ANSWERS_RUNNING_MAX {
+        rig.say(&format!("{}", 100 + who), true, "hello").await;
+    }
+    // User 99 asks ten times while the backend is full: each is refused for capacity.
+    for _ in 0..10 {
+        rig.say("99", true, "hello").await;
+    }
+    let _ = rig.shown();
+    // Free the slots; a turn whose backend fails to start ("boom") also refunds its slot.
+    for i in 1..=ragon_chat::hub::ANSWERS_RUNNING_MAX {
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    rig.say("99", true, "boom").await;
+    let _ = rig.shown();
+    for i in 0..10 {
+        rig.say("99", true, &format!("now {i}")).await;
+        rig.finish(&format!("an{}", 6 + i), "ok").await;
+    }
+    let shown = rig.shown();
+    assert!(!shown.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == ragon_chat::groups::USER_OVER_LIMIT)), "{shown:?}");
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap_or_default();
+    assert!(!log.contains("refused-rate"), "{log}");
+    // GR-15: every capacity refusal is on the audit log with its chat and sender.
+    let capacity: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|v: &serde_json::Value| v["change"] == "refusal" && v["kind"] == "refused-capacity")
+        .collect();
+    assert_eq!(capacity.len(), 10, "{log}");
+    assert!(capacity.iter().all(|v| v["user"] == "99" && v["chat"].as_str().is_some_and(|c| !c.is_empty())), "{log}");
 }
