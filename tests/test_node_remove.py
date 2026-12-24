@@ -270,7 +270,7 @@ def _installed(monkeypatch) -> tuple[Path, Path, str]:
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
     auth.write_text(
-        NodePairing.authorized_line("ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}")
+        NodePairing.authorized_line("ssh-ed25519 AAAAdeparting fixture", f"serve-job --key {TAG}")
         + "\n"
     )
     return auth, program / "ragon-admin", NodeServe.issue_wipe_token(TAG)
@@ -657,7 +657,7 @@ def test_wipe_can_retry_an_interrupted_key_replacement(monkeypatch, capsys):
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
     departing = NodePairing.authorized_line(
-        "ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}"
+        "ssh-ed25519 AAAAdeparting fixture", f"serve-job --key {TAG}"
     )
     other = "ssh-ed25519 AAAAother fixture\n"
     auth.write_text(departing + "\n" + other)
@@ -691,7 +691,7 @@ def test_local_only_recovers_when_remote_confirmation_is_impossible(
     assert not (Path.home() / ".ragon" / "config.toml").exists()
     secondary_keys = tmp_path / "authorized_keys"
     departing = NodePairing.authorized_line(
-        "ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}"
+        "ssh-ed25519 AAAAdeparting fixture", f"serve-job --key {TAG}"
     )
     other = "ssh-ed25519 AAAAother fixture\n"
     secondary_keys.write_text(departing + "\n" + other if secondary == "lost reply" else other)

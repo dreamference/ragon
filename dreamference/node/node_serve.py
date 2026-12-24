@@ -25,11 +25,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.config.file_lock import FileLock
+from dreamference.node.key_line import KeyLine
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
     INFO_OPERATION,
-    KEY_COMMENT,
-    KEY_PRIMARY,
     MIN_KEY_FIELDS,
     NODE_ID,
     PAIRING_PREFIX,
@@ -305,26 +304,20 @@ class NodeServe:
         ):
             _say(f"❌ {reason}")
             return False
-        if primary and not probe_only:
-            cls.revoke_former(primary)  # it may wait for the advisor stage, so before the lock
         with cls.keys_lock():
             path = cls.authorized_keys()
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-            if staged_only and not cls._authorised_as(public_key, existing):
+            own = [KeyLine.read(entry) for entry in existing]
+            tags = {key.tag for key in own if key}
+            if staged_only and not tags & {tag, probe_tag}:
                 return False
-            if probe_only and any(
-                f'--key {tag}",' in entry and cls.is_line_of(entry, public_key)
-                for entry in existing
-            ):
+            if probe_only and tag in tags:
                 return True
             kept = [
                 entry
-                for entry in existing
-                if not any(
-                    f'--key {candidate}",' in entry and entry.endswith(f" {KEY_COMMENT}")
-                    for candidate in (tag, probe_tag)
-                )
+                for entry, key in zip(existing, own, strict=True)
+                if key is None or key.tag not in (tag, probe_tag)
             ]
             kept.append(line)
             staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -339,27 +332,31 @@ class NodeServe:
             return True
 
     @classmethod
-    def _authorised_as(cls, public_key: str, lines: list[str]) -> str:
-        """Returns the tag of a key's line, a probe's with its prefix; empty without a line."""
-        tag = cls.key_tag(public_key)
-        own = [line for line in lines if cls.is_line_of(line, public_key)]
-        for candidate in (tag, f"{PAIRING_PROBE_PREFIX}{tag}"):
-            if any(f'--key {candidate}",' in line for line in own):
-                return candidate
-        return ""
-
-    @classmethod
     def finish_pairing(cls, public_key: str) -> bool:
-        """Promotes a staged key after the primary has accepted membership.
+        """Promotes a staged key after the primary has accepted membership, and saved it.
 
-        A key authorised in full before gets its line anew: it may not have named its primary.
+        A key authorised in full before keeps its line and what was added to it, but names its
+        primary from now on. Then the former primary's key goes.
         """
-        path = cls.authorized_keys()
-        if len(public_key.split()) < MIN_KEY_FIELDS or not path.is_file():
+        if len(public_key.split()) < MIN_KEY_FIELDS:
             return False
+        tag, primary, keys = cls.key_tag(public_key), cls.primary_of(public_key), cls.paired_keys()
+        if tag in keys:
+            from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+            if reason := NodeAdminRuntime.pairing_refusal(public_key, NodeIdentity.ensure()):
+                _say(f"❌ {reason}")
+                return False
+            if primary:
+                cls.name_primary(tag, primary)
         # `authorize` takes the lock of the pin first, so this holds no lock; it looks again.
-        found = cls._authorised_as(public_key, path.read_text(encoding="utf-8").splitlines())
-        return bool(found) and cls.authorize(public_key, issue_wipe=False, staged_only=True)
+        elif f"{PAIRING_PROBE_PREFIX}{tag}" not in keys or not cls.authorize(
+            public_key, issue_wipe=False, staged_only=True
+        ):
+            return False
+        if primary:
+            cls._try_revoke_former(primary)
+        return True
 
     @staticmethod
     def primary_of(public_key: str) -> str:
@@ -370,56 +367,86 @@ class NodeServe:
         primary = rest.partition(":")[0]
         return primary if prefix == PIN_COMMENT and NODE_ID.fullmatch(primary) else ""
 
-    @staticmethod
-    def is_line_of(entry: str, public_key: str) -> bool:
-        """Whether this is Ragon's line for the key, with or without its primary's name."""
-        key = re.escape(" ".join(public_key.split()[:2]))
-        return entry.startswith('command="') and bool(
-            re.search(rf" {key} (?:{KEY_PRIMARY}\S+ )?{KEY_COMMENT}$", entry)
-        )
-
     @classmethod
     def paired_keys(cls) -> dict[str, str]:
         """The tag of each key Ragon authorised here, with the primary its line names (or "")."""
         path = cls.authorized_keys()
         lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        pattern = (
-            rf'command=".*--key ((?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}})\b'
-            rf".*? (?:{KEY_PRIMARY}(\S+) )?{KEY_COMMENT}"
+        return {key.tag: key.primary for line in lines if (key := KeyLine.read(line))}
+
+    @classmethod
+    def staying_keys(cls, but: str = "") -> str:
+        """Says which keys no pairing removes, since their lines name no primary, and how to do it.
+
+        Args:
+            but: The tag of a key to leave out.
+        """
+        path = cls.authorized_keys()
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        said = [
+            f"line {number} of {path}, by `ragon-admin node authorize --revoke-push {key.tag}`"
+            for number, line in enumerate(lines, 1)
+            if (key := KeyLine.read(line)) and not key.primary and key.tag != but
+            if PAIRING_PROBE_PREFIX not in key.tag  # it opens nothing
+        ]
+        return (
+            "An SSH key paired by an earlier version, or by a machine that is no primary, stays"
+            f" until you remove it here: {'; '.join(said)}."
+            if said
+            else ""
         )
-        found = (re.fullmatch(pattern, line.rstrip()) for line in lines)
-        return {match[1]: match[2] or "" for match in found if match}
 
     @classmethod
     def revoke_former(cls, primary: str) -> None:
         """Removes the keys of every other primary: a node follows one, and lets no other in."""
         for tag, named in cls.paired_keys().items():
             if named and named != primary:
-                cls.revoke_push(tag) or cls.unauthorize(tag)
+                cls.drop_push(tag) or cls.unauthorize(tag)
+
+    @classmethod
+    def _try_revoke_former(cls, primary: str) -> None:
+        """As `revoke_former`. A failure undoes no pairing: the daily certificate request repeats it."""
+        try:
+            cls.revoke_former(primary)
+        except (OSError, ValueError) as error:
+            _say(f"Could not remove the former primary's key: {error}", stream=sys.stderr)
+
+    @classmethod
+    def end_former(cls, tag: str) -> None:
+        """Removes the former primary's key once the followed one asks for the node's certificate.
+
+        It asks after it has saved the pairing, and again every day. Before that a pairing may
+        still fail, and take its own key back.
+
+        Args:
+            tag: The connecting key's tag.
+        """
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        try:
+            primary = cls.paired_keys().get(tag)
+            follows = bool(primary) and primary == NodeAdminRuntime.followed()
+        except (OSError, ValueError) as error:
+            _say(f"Could not look for a former primary's key: {error}", stream=sys.stderr)
+            return
+        if primary and follows:
+            cls._try_revoke_former(primary)
 
     @classmethod
     def name_primary(cls, tag: str, primary: str) -> None:
-        """Marks an authorised key as this primary's, and removes the former primary's.
+        """Marks an authorised key as this primary's.
 
         Args:
             tag: The key's tag; one that is not authorised here changes nothing.
             primary: The id of the primary this node follows from now on.
         """
-        keys = cls.paired_keys()
-        if tag not in keys:
-            return
-        cls.revoke_former(primary)
-        if keys[tag] == primary:
+        if cls.paired_keys().get(tag, primary) == primary:
             return
         with cls.keys_lock():
             path = cls.authorized_keys()
-            lines = path.read_text(encoding="utf-8").splitlines()
-            ending = re.compile(rf" (?:{KEY_PRIMARY}\S+ )?{KEY_COMMENT}\s*$")
             named = [
-                ending.sub(f" {KEY_PRIMARY}{primary} {KEY_COMMENT}", line)
-                if line.startswith('command="') and f'--key {tag}"' in line
-                else line
-                for line in lines
+                key.naming(primary) if (key := KeyLine.read(line)) and key.tag == tag else line
+                for line in path.read_text(encoding="utf-8").splitlines()
             ]
             staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             staging.write_text("\n".join(named) + "\n", encoding="utf-8")
@@ -620,9 +647,7 @@ class NodeServe:
             except FileNotFoundError:
                 return False
             kept = [
-                entry
-                for entry in lines
-                if not (f"--key {tag}" in entry and entry.rstrip().endswith(KEY_COMMENT))
+                entry for entry in lines if (key := KeyLine.read(entry)) is None or key.tag != tag
             ]
             if len(kept) == len(lines):
                 return False
@@ -643,12 +668,7 @@ class NodeServe:
             lines = cls.authorized_keys().read_text(encoding="utf-8").splitlines()
         except FileNotFoundError:
             return 0
-        tags = {
-            found[1]
-            for line in lines
-            if line.startswith('command="') and line.rstrip().endswith(KEY_COMMENT)
-            if (found := re.search(rf"--key ((?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}})\b", line))
-        }
+        tags = {key.tag for line in lines if (key := KeyLine.read(line))}
         for tag in tags:
             cls.revoke_push(tag) if PAIRING_PROBE_PREFIX not in tag else cls.unauthorize(tag)
         return len(tags)
@@ -720,6 +740,8 @@ class NodeServe:
             words = []
         operation = words[0] if words else ""
         arguments = words[1:]
+        if operation in CERTIFICATE_OPERATIONS:
+            cls.end_former(key_tag or "")
         code = cls.node_operation(operation, arguments, key_tag)
         if code is None:
             code = cls.routed_operation(operation, arguments)
