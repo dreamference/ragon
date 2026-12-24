@@ -780,6 +780,44 @@ mod tests {
         assert_eq!(std::fs::read(&pin).unwrap(), std::fs::read(home.join("machine.pem")).unwrap(), "the pin stays");
     }
 
+    /// Tracker #2475: account commands go to the node this client uses, a secondary under an authority of
+    /// its own, also after a bare `--remote` met the primary at its door.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_slash_command_asks_the_secondary_beside_a_session_at_the_primarys_door() {
+        const NAME: &str = "remote_default::tests::a_slash_command_asks_the_secondary_beside_a_session_at_the_primarys_door";
+        if std::env::var_os("RAGON_TEST_DOOR_CASE").is_none() {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
+            let end = std::process::Command::new("python3").arg(&fixture).arg("secondary").arg(std::env::current_exe().unwrap()).args(["--exact", NAME, "--nocapture"]).output().unwrap();
+            assert!(end.status.success(), "{}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+            return;
+        }
+        crate::destination::without_vpn();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let gate = format!("https://secondary.local:{}", std::env::var("RAGON_TEST_GATE_PORT").unwrap());
+        let mut primary = node("fixture-id", "fixture", "::ffff:127.0.0.1");
+        primary.model_port = std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap();
+        crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &primary).unwrap();
+        let pin = crate::auth::pin::path(&home, "fixture-id");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::copy(home.join("machine.pem"), &pin).unwrap();
+        // SAFETY: this process runs this one test, and nothing else reads the environment now.
+        unsafe { std::env::set_var("RAGON_API_KEY", "a-key") };
+        // A session's start, in the launcher's order.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(crate::auth::trust_pinned_ca(&gate, &home)).unwrap();
+        assert!(runtime.block_on(crate::auth::start(&gate, &home, false)).unwrap());
+        let users = || crate::auth::slash::command("users", "");
+        assert_eq!(users(), ["username=someone"], "before the remote session");
+        let (_, target) = runtime.block_on(locate(&gate)).unwrap();
+        assert_eq!(target, Target { primary: "fixture-id".into(), address: "wss://fixture.local:443/".into(), via_gate: false });
+        let plan = crate::remote_attach::prepare(std::env::consts::OS, &home, &target.primary, &target.address, Some("-"), None).unwrap();
+        let ca = session_ca(Some(plan), target.via_gate).unwrap();
+        assert!(ca.as_ref().unwrap().ends_with(BUNDLE_FILE));
+        hand_over(ca.as_deref(), None);
+        assert_eq!(users(), ["username=someone"], "beside the remote session");
+    }
+
     #[test]
     fn a_second_remote_is_refused() {
         for line in [

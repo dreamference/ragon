@@ -1,5 +1,5 @@
 // Process-local network for the launcher's test of a closed model port (glibc): the cluster's port
-// 443 is the test's own door, and `fixture.local` and `ragon.local` are this machine.
+// 443 is the test's own door, and `fixture.local`, `ragon.local` and `secondary.local` are this machine.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -11,7 +11,8 @@
 
 int getaddrinfo(const char *name, const char *service, const struct addrinfo *hints,
                 struct addrinfo **result) {
-    if (name && (strcmp(name, "fixture.local") == 0 || strcmp(name, "ragon.local") == 0)) {
+    if (name && (strcmp(name, "fixture.local") == 0 || strcmp(name, "ragon.local") == 0 ||
+                 strcmp(name, "secondary.local") == 0)) {
         name = "127.0.0.1";
     }
     // Never pass a hostname to the system resolver.

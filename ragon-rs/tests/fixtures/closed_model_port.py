@@ -8,6 +8,9 @@ The test changes the door while it runs by making a file in its home: `door-off`
 answers there any more; `intercepted`, and every name is shown the certificate of a stranger, whom
 this computer's system store trusts, before the same answers; `former`, and a former primary of the
 same cluster, with the certificate it still holds, answers as the primary at every name and port.
+
+In the case `secondary` another machine runs too, `secondary.local`, under an authority of its own. It
+is the only one that may be asked with a key.
 """
 
 import http.client
@@ -22,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 INFO = b'{"node_id":"fixture-id","primary_id":"fixture-id","node_name":"fixture","accounts":true}'
+SECONDARY = b'{"node_id":"secondary-id","primary_id":"fixture-id","node_name":"secondary","accounts":true}'
 MODELS = b'{"data":[{"id":"stub","max_model_len":4096}]}'
 VPN = "ragon-fixture-id.netbird.selfhosted"
 PRIMARY = "ragon-primary"
@@ -109,7 +113,7 @@ def serve(tls, answers, asked, asked_of_former, closes=False):
 def fixture(case, command, directory):
     shim = Path(__file__).with_suffix(".c")
     subprocess.run(["cc", "-shared", "-fPIC", shim, "-ldl", "-o", "network.so"], check=True)
-    for name in ("machine", "cluster", "stranger"):
+    for name in ("machine", "cluster", "stranger", "secondary"):
         authority(name)
     certificate("machine", "model", "fixture.local", "localhost", VPN)
     # With the machine's id, as the cluster's authority names it; another member has another id.
@@ -119,6 +123,7 @@ def fixture(case, command, directory):
     certificate("cluster", "former-door", "fixture.local", "ragon.local", "another-id.node.ragon.internal", role=PRIMARY)
     # Another machine that says it is this one: all it cannot have is the model port's key.
     certificate("stranger", "claimed", "fixture.local", "localhost")
+    certificate("secondary", "gate", "secondary.local")
 
     def answers(ca):
         return {
@@ -164,7 +169,10 @@ def fixture(case, command, directory):
         # A primary may show the cluster's certificate at its model port too.
         shows = (door, answers("cluster.pem")) if case == "former" else (context("model"), answers("machine.pem"))
         port = serve(*shows, at_port, asked_of_former) if is_open else closed.getsockname()[1]
-        own = {name: os.environ[name] for name in ("RAGON_TEST_CASE_FILE",) if name in os.environ}
+        if case == "secondary":
+            users = {"/ragon/v1/info": (200, SECONDARY), "/ragon/v1/users": (200, b'[{"username":"someone"}]')}
+            os.environ["RAGON_TEST_GATE_PORT"] = str(serve(context("gate"), answers("secondary.pem") | users, [], []))
+        own = {name: os.environ[name] for name in ("RAGON_TEST_CASE_FILE", "RAGON_TEST_GATE_PORT") if name in os.environ}
         env = dict(own, HOME=directory, CODEX_HOME=directory, PATH=os.defpath,
                    LD_PRELOAD=str(Path("network.so").resolve()), RAGON_TEST_DOOR_CASE=case,
                    RAGON_TEST_DOOR_PORT=str(door_port), RAGON_TEST_MODEL_PORT=str(port),
