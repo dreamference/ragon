@@ -20,7 +20,8 @@
       "exclusions": "benchmark nights, the morning QA, Night Shift tasks of the product, requests without a job tag",
       "retry_rule": "one retry, then fallback; every attempt's tokens count",
       "weeks_omitted": "none"
-    }
+    },
+    "from_2026-12-24": "From 2026-12-24 the total counts work by Ragon on the project's own hardware and by the advisor's model on a hosted plan."
   },
   "points": [
     {
@@ -65,13 +66,12 @@
       "from": "2026-11-23",
       "to": "2026-11-29",
       "ragon_generated_tokens": 3211079,
-      "other_generated_tokens": 18953220,
-      "rbrb_share": 0.1449,
-      "ragon_tasks": {"attempted": 400, "landed": 190},
-      "commits": {"ragon": 138, "all": 252},
-      "notes": "Running week so far (provisional): generated tokens only, replaced by the final value when the week is closed.",
+      "other_generated_tokens": 19351950,
+      "rbrb_share": 0.1423,
+      "ragon_tasks": {"attempted": 406, "landed": 191},
+      "commits": {"ragon": 139, "all": 254},
+      "notes": "Complete week, generated tokens only (method_version 0): the export carries no prompt or cached token counts yet, so no price-weighted point exists.",
       "method_version": 0,
-      "provisional": true,
       "target_pct": 9.0
     },
     {
@@ -79,13 +79,12 @@
       "from": "2026-11-30",
       "to": "2026-12-06",
       "ragon_generated_tokens": 621902,
-      "other_generated_tokens": 76256227,
-      "rbrb_share": 0.0081,
+      "other_generated_tokens": 77485971,
+      "rbrb_share": 0.008,
       "ragon_tasks": {"attempted": 19, "landed": 11},
-      "commits": {"ragon": 33, "all": 1572},
-      "notes": "Running week so far (provisional): generated tokens only, replaced by the final value when the week is closed.",
+      "commits": {"ragon": 33, "all": 1575},
+      "notes": "Complete week, generated tokens only (method_version 0): the export carries no prompt or cached token counts yet, so no price-weighted point exists.",
       "method_version": 0,
-      "provisional": true,
       "target_pct": 9.0
     },
     {
@@ -93,13 +92,12 @@
       "from": "2026-12-07",
       "to": "2026-12-13",
       "ragon_generated_tokens": 6742,
-      "other_generated_tokens": 55911385,
+      "other_generated_tokens": 55929987,
       "rbrb_share": 0.0001,
       "ragon_tasks": {"attempted": 0, "landed": 0},
-      "commits": {"ragon": 0, "all": 1143},
-      "notes": "Running week so far (provisional): generated tokens only, replaced by the final value when the week is closed.",
+      "commits": {"ragon": 0, "all": 1144},
+      "notes": "Complete week, generated tokens only (method_version 0): the export carries no prompt or cached token counts yet, so no price-weighted point exists.",
       "method_version": 0,
-      "provisional": true,
       "target_pct": 9.0
     },
     {
@@ -107,13 +105,12 @@
       "from": "2026-12-14",
       "to": "2026-12-20",
       "ragon_generated_tokens": 2829018,
-      "other_generated_tokens": 131625296,
-      "rbrb_share": 0.021,
+      "other_generated_tokens": 134317560,
+      "rbrb_share": 0.0206,
       "ragon_tasks": {"attempted": 0, "landed": 0},
-      "commits": {"ragon": 1, "all": 1013},
-      "notes": "Running week so far (provisional): generated tokens only, replaced by the final value when the week is closed.",
+      "commits": {"ragon": 98, "all": 3237},
+      "notes": "Complete week, generated tokens only (method_version 0): the export carries no prompt or cached token counts yet, so no price-weighted point exists.",
       "method_version": 0,
-      "provisional": true,
       "target_pct": 9.0
     },
     {
@@ -145,9 +142,9 @@
     {
       "week": "2026-W48",
       "ragon_reverted": 0,
-      "ragon_commits": 138,
+      "ragon_commits": 139,
       "other_reverted": 0,
-      "other_commits": 114,
+      "other_commits": 115,
       "rework": null,
       "provisional": true,
       "band": "met"
@@ -157,7 +154,7 @@
       "ragon_reverted": 0,
       "ragon_commits": 33,
       "other_reverted": 0,
-      "other_commits": 1539,
+      "other_commits": 1542,
       "rework": null,
       "provisional": true,
       "band": "met"
@@ -167,7 +164,7 @@
       "ragon_reverted": 0,
       "ragon_commits": 0,
       "other_reverted": 0,
-      "other_commits": 1143,
+      "other_commits": 1144,
       "rework": null,
       "provisional": true,
       "band": "undecided"
@@ -175,12 +172,12 @@
     {
       "week": "2026-W51",
       "ragon_reverted": 0,
-      "ragon_commits": 1,
+      "ragon_commits": 98,
       "other_reverted": 0,
-      "other_commits": 1012,
+      "other_commits": 3139,
       "rework": null,
       "provisional": true,
-      "band": "undecided"
+      "band": "met"
     },
     {
       "week": "2026-W52",
