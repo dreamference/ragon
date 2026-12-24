@@ -3954,6 +3954,19 @@ mod tests {
         (Node { address: "127.0.0.1".into(), model_port: port, ..Node::default() }, asked)
     }
 
+    /// Tracker #1741: the pin of a paired Mac or Windows node is damaged. Its own model server is no way out.
+    #[test]
+    fn a_paired_machine_whose_primary_cannot_be_told_is_refused_and_told_what_helps() {
+        let by_address = Node { address: "192.0.2.77".into(), ..Node::default() };
+        for remembered in [None, Some(by_address)] {
+            let inputs = Inputs { is_node: true, primary: Some(String::new()), remembered, ..Inputs::default() };
+            let why = refusal(resolve(&inputs, &Fixed::new(Vec::new())));
+            assert!(why.contains("damaged") && why.contains("Pair this machine again") && why.contains(PIN_ENV), "{why}");
+            assert!(!why.contains("node use"), "a remembered node does not count here: {why}");
+            assert_eq!(followed(inputs, &[]).remembered, None);
+        }
+    }
+
     #[test]
     fn a_node_that_now_has_the_primarys_last_address_is_not_called() {
         // The primary is off, and the one machine that answers is a node at the primary's old address.
