@@ -463,17 +463,34 @@ pub fn remote_node() -> Option<Node> {
 /// [`remote_node`] for a program that keeps its own Ragon home: `remembered` is the node noted
 /// there ([`remembered_at`]).
 pub fn remote_node_beside(remembered: Option<Node>) -> Option<Node> {
-    let pin = std::env::var(PIN_ENV).ok();
-    let session = std::env::var(SESSION_ENV).ok();
-    let (is_node, remembered) = as_client(is_node(), own_primary().as_deref(), remembered);
-    let known = session_node_from(session.as_deref()).or_else(|| remembered.clone());
-    let node = remote_node_in_session(pin.as_deref(), is_node, session.as_deref(), remembered)?;
-    let node = if pin.is_some_and(|pin| !pin.trim().is_empty()) {
+    let node = node_beside(
+        std::env::var(PIN_ENV).ok().as_deref(),
+        std::env::var(SESSION_ENV).ok().as_deref(),
+        is_node(),
+        own_primary().as_deref(),
+        remembered,
+        follows,
+    )?;
+    Some(reachable(node, lan_answers, overlay_up))
+}
+
+/// [`remote_node_beside`]'s choice, with what the environment and the files say given.
+fn node_beside(
+    pin: Option<&str>,
+    session: Option<&str>,
+    is_node: bool,
+    primary: Option<&str>,
+    remembered: Option<Node>,
+    follows: impl FnOnce(&Node) -> Option<String>,
+) -> Option<Node> {
+    let (is_node, remembered) = as_client(is_node, primary, remembered);
+    let known = session_node_from(session).or_else(|| remembered.clone());
+    let node = remote_node_in_session(pin, is_node, session, remembered)?;
+    Some(if pin.is_some_and(|pin| !pin.trim().is_empty()) {
         its_primary(node, known, follows)
     } else {
         node
-    };
-    Some(reachable(node, lan_answers, overlay_up))
+    })
 }
 
 /// The machine a pinned `node` stands for, as in the launcher: a node of a cluster, which
@@ -1185,8 +1202,13 @@ pub fn node_role(home: &Path) -> NodeRole {
 /// The home of a Windows node's service, `%ProgramData%\Ragon\web` (`C:\ProgramData` when unset),
 /// where that node keeps its role; an administrator's profile has no copy. `None` on other systems.
 pub fn service_home(windows: bool, program_data: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    let program_data = program_data.filter(|dir| !dir.is_empty()).unwrap_or_else(|| r"C:\ProgramData".into());
-    windows.then(|| windows_state_dir(Some(program_data))).flatten().map(|dir| dir.join("web"))
+    let program_data = program_data
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| r"C:\ProgramData".into());
+    windows
+        .then(|| windows_state_dir(Some(program_data)))
+        .flatten()
+        .map(|dir| dir.join("web"))
 }
 
 /// [`service_home`] of this machine.
@@ -1204,14 +1226,20 @@ pub fn bridge_refusal(
     browse: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Option<String> {
     // Either place saying this box is paired is enough, also when the caller has no profile.
-    let primary_id = [home, service].into_iter().flatten().find_map(|home| match node_role(home) {
-        NodeRole::Secondary { primary_id } => Some(primary_id),
-        NodeRole::Single | NodeRole::Primary => None,
-    })?;
+    let primary_id =
+        [home, service]
+            .into_iter()
+            .flatten()
+            .find_map(|home| match node_role(home) {
+                NodeRole::Secondary { primary_id } => Some(primary_id),
+                NodeRole::Single | NodeRole::Primary => None,
+            })?;
     let name = browse(&primary_id)
         .and_then(|raw| clean_display_node_name(&raw))
         .unwrap_or_else(|| short_node_id(&primary_id));
-    Some(format!("Phone bridges run only on the primary node, {name}; run `{command}` there."))
+    Some(format!(
+        "Phone bridges run only on the primary node, {name}; run `{command}` there."
+    ))
 }
 
 /// [`bridge_refusal`] for the words after `ragon signal`: `setup` and `start` turn the bridge on;
@@ -1225,7 +1253,12 @@ pub fn signal_refusal(
     if !matches!(args.first().map(String::as_str), Some("setup" | "start")) {
         return None;
     }
-    bridge_refusal(home, service, &format!("ragon signal {}", args.join(" ")), browse)
+    bridge_refusal(
+        home,
+        service,
+        &format!("ragon signal {}", args.join(" ")),
+        browse,
+    )
 }
 
 /// Short display form of a node id (`node-` + 8 hex characters) when no browse answers.
@@ -2099,6 +2132,40 @@ mod tests {
         assert_eq!(as_client(true, Some(""), Some(by_address)), (false, None));
     }
 
+    /// Tracker #1742: search and the scheduler run without the launcher, which refuses here.
+    #[test]
+    fn a_program_on_a_machine_whose_primary_cannot_be_told_never_uses_this_machine() {
+        let beside =
+            |pin, session| node_beside(pin, session, true, Some(""), Some(node()), |_| None);
+        for session in [None, Some(""), Some("not a node")] {
+            let nowhere = beside(None, session).expect("never loopback");
+            assert!(nowhere.address.ends_with(".invalid"), "{nowhere:?}");
+            assert!(
+                nowhere.name.contains("pair this machine again"),
+                "{nowhere:?}"
+            );
+            assert!(nowhere.search_port.is_some());
+        }
+        // Whoever says where to go is followed: one command's name, or the launcher's session.
+        assert_eq!(
+            beside(Some("192.0.2.9"), None).unwrap().address,
+            "192.0.2.9"
+        );
+        let session = node().render_line();
+        assert_eq!(beside(None, Some(&session)), Some(node()));
+        assert_eq!(beside(None, Some(SESSION_OWN)), None);
+        // A primary that is known by its id, and a machine that follows nobody, as before.
+        let id = node().node;
+        assert_eq!(
+            node_beside(None, None, true, Some(&id), Some(node()), |_| None),
+            Some(node())
+        );
+        assert_eq!(
+            node_beside(None, None, true, None, Some(node()), |_| None),
+            None
+        );
+    }
+
     #[test]
     fn the_sessions_node_stands_in_for_the_remembered_one_and_for_this_machine_below_a_pin() {
         let picked = Node {
@@ -2399,8 +2466,15 @@ mod tests {
     #[test]
     fn a_windows_node_service_home_is_under_program_data() {
         assert_eq!(service_home(false, Some("D:/PD".into())), None);
-        assert_eq!(service_home(true, Some("D:/PD".into())), Some(PathBuf::from("D:/PD").join("Ragon").join("web")));
-        assert!(service_home(true, None).unwrap().starts_with(r"C:\ProgramData"));
+        assert_eq!(
+            service_home(true, Some("D:/PD".into())),
+            Some(PathBuf::from("D:/PD").join("Ragon").join("web"))
+        );
+        assert!(
+            service_home(true, None)
+                .unwrap()
+                .starts_with(r"C:\ProgramData")
+        );
     }
 
     /// Tracker #1558. Clients take a machine without `role=node` for one that serves them.
@@ -2413,11 +2487,7 @@ mod tests {
         let said = || announced_primary(&home);
         assert_eq!(said(), None, "no pin: it serves clients itself");
 
-        std::fs::write(
-            &pin,
-            "Primary-Node: node-a\n-----BEGIN PUBLIC KEY-----\n",
-        )
-        .unwrap();
+        std::fs::write(&pin, "Primary-Node: node-a\n-----BEGIN PUBLIC KEY-----\n").unwrap();
         assert_eq!(said().as_deref(), Some("node-a"));
         for broken in [
             "",

@@ -3975,6 +3975,18 @@ mod tests {
         }
     }
 
+    /// Tracker #1743: the refusal names `RAGON_NODE`, so it must help beside a saved address too.
+    #[test]
+    fn the_way_out_of_a_damaged_pin_works_beside_a_saved_address() {
+        let saved = Inputs { configured: Some(crate::DEFAULT_VLLM_HOST.into()), saved: true, is_node: true, primary: Some(String::new()), ..Inputs::default() };
+        assert!(refusal(resolve(&saved, &Fixed::new(vec![spark1()]))).contains(PIN_ENV));
+        let named = Inputs { pinned: Some(spark1().node.name), ..saved.clone() };
+        assert_eq!(used(resolve(&named, &Fixed::new(vec![spark1()]))), spark1().node.node);
+        // A saved address that leads somewhere else, and a primary that is known, stay as they were.
+        let elsewhere = Inputs { configured: Some("http://192.0.2.50:8000".into()), ..named.clone() };
+        assert!(matches!(resolve(&elsewhere, &Fixed::new(vec![spark1()])), Resolution::Host(host) if host == "http://192.0.2.50:8000"));
+    }
+
     #[test]
     fn a_node_that_now_has_the_primarys_last_address_is_not_called() {
         // The primary is off, and the one machine that answers is a node at the primary's old address.
