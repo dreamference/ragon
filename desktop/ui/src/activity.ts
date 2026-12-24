@@ -85,12 +85,12 @@ export function merged(lists: ActivityEntry[][], kinds: ReadonlySet<ActivityKind
 }
 
 /** "Today", "Yesterday", or the date, for the timeline's day headings. */
-export function dayLabel(at: number, now = Date.now()): string {
+export function dayLabel(at: number, now = Date.now(), locale?: string | null): string {
   const day = new Date(at * 1000);
   const today = new Date(now);
   const start = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const days = Math.round((start(today) - start(day)) / 86_400_000);
   if (days === 0) return "Today";
   if (days === 1) return "Yesterday";
-  return day.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return day.toLocaleDateString(locale ?? undefined, { weekday: "short", day: "numeric", month: "short" });
 }
