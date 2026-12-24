@@ -369,7 +369,7 @@ fn primary_pin(home: &Path, url: &str) -> Result<(String, Pin), String> {
 }
 
 /// The pinned primary's CA for a connection to `url` as a TLS configuration, and the primary's id.
-fn primary_tls(url: &str) -> Result<(String, Arc<rustls::ClientConfig>), String> {
+pub(crate) fn primary_tls(url: &str) -> Result<(String, Arc<rustls::ClientConfig>), String> {
     let home = crate::auth::local::ragon_home().ok_or("cannot find the Ragon home")?;
     let (id, pin) = primary_pin(&home, url)?;
     Ok((id, tls_config(&pin.pem)?))
