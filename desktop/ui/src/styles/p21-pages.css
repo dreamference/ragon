@@ -16,7 +16,7 @@
 /* Approvals sit above the composer, outside the scrolling stream (R27). */
 .thread-pane > .approval-host { flex: none; width: 100%; max-width: calc(var(--column) + 32px); max-height: 45%; margin: 0 auto; padding: 0 16px 8px; box-sizing: border-box; overflow-y: auto; position: static; }
 /* The edit card's own buttons (study F356): Undo and View changes at the right of "Edited file +1 -2". */
-.edit-card-actions { float: right; display: inline-flex; gap: 8px; }
+.edit-card-actions { float: right; display: inline-flex; flex: none; gap: 8px; white-space: nowrap; }
 /* A file's name in an answer is a chip that opens the file (study F358). */
 .markdown code.file-chip { cursor: pointer; color: light-dark(#2858a4, #91baff); border-radius: 0; background: none; padding: 0; font: 500 14px var(--font-ui); }
 .markdown code.file-chip::before { content: ""; display: inline-block; vertical-align: -3px; width: 16px; height: 16px; margin-inline-end: 4px; background: currentColor; clip-path: path(evenodd, "M3 1H9.5L13 4.5V15H3ZM4.25 2.25V13.75H11.75V5.75H8.5V2.25ZM9.75 3V4.5H11.25Z"); }
