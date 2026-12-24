@@ -266,7 +266,7 @@ fn still(started: &Inputs, now: Inputs, waited: &Down) -> Inputs {
     let newer = now.remembered.as_ref().is_some_and(|node| same_machine(node, &waited.node));
     let instead = now.remembered.clone().filter(|_| !newer && !same(started.remembered.as_ref(), now.remembered.as_ref()));
     let remembered = if instead.is_some() || now.remembered.is_none() { started.remembered.clone() } else { now.remembered.clone() };
-    let kept = Inputs { remembered, instead, ..started.clone() };
+    let kept = Inputs { remembered, instead, own: now.own, ..started.clone() };
     // Whether the VPN is up was asked for the machine that is remembered now.
     if same(kept.remembered.as_ref(), now.remembered.as_ref()) && now.configured == kept.configured && now.primary == kept.primary {
         Inputs { overlay: now.overlay, netbird_connected: now.netbird_connected, network_error: now.network_error, ..kept }
@@ -354,7 +354,7 @@ fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resoluti
         };
         return arrive(&found, advert, remember, note);
     }
-    let places: Vec<Place> = places.into_iter().filter(|place| now_a_nodes(&found, &place.node).is_none()).collect();
+    let places: Vec<Place> = places.into_iter().filter(|place| now_a_nodes(&found, &place.node, inputs).is_none()).collect();
     if places.is_empty() { Resolution::Down(waited.clone()) } else { Resolution::Places(places) }
 }
 
@@ -441,14 +441,19 @@ fn arrive(found: &[Advert], advert: Advert, remember: bool, note: Option<String>
     }
 }
 
-/// Why the last address of `silent` is not tried: it now belongs to a node of a cluster.
-fn now_a_nodes(found: &[Advert], silent: &Node) -> Option<Down> {
-    let node = found.iter().find(|advert| advert.follows.is_some() && advert.addresses.contains(&silent.address))?;
+/// Why the last address of `silent` is not tried: it now belongs to a node of a cluster, which may be
+/// this machine.
+fn now_a_nodes(found: &[Advert], silent: &Node, inputs: &Inputs) -> Option<Down> {
+    let node = if inputs.is_here(&silent.address) {
+        "this machine"
+    } else {
+        label(&found.iter().find(|advert| advert.follows.is_some() && advert.addresses.contains(&silent.address))?.node)
+    };
     let text = format!(
         "{} did not answer a browse of this network, and its last address, {}, is now that of {}, a node of a cluster.\n{ONLY_THE_PRIMARY}",
         label(silent),
         silent.address,
-        label(&node.node)
+        node
     );
     Some(Down::known(silent, text))
 }
@@ -478,7 +483,7 @@ fn primary_of(who: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Re
             checked(primary.clone(), inputs.instead.is_none(), note)
         }
         Ok(None) => match known.filter(|node| !node.address.is_empty() && !node.overlay_only()) {
-            Some(node) => now_a_nodes(&found, node).map_or_else(
+            Some(node) => now_a_nodes(&found, node, inputs).map_or_else(
                 || Resolution::LastAddress {
                     node: node.clone(),
                     note: Some(format!(
@@ -515,7 +520,7 @@ fn is_at(advert: &Advert, host: &str) -> bool {
 /// A saved address (`vllm_host`) on a machine that follows the primary `id`. Where it is this
 /// machine's or another node's, it leads to the primary; any other is used as it is saved.
 fn saved_host(host: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Resolution {
-    if crate::host_is_local(host) {
+    if crate::host_is_local(host) || host_name_of(host).is_some_and(|name| inputs.is_here(&name)) {
         return own_primary(id, inputs, browser);
     }
     let Some(name) = host_name_of(host) else { return Resolution::Host(host.to_string()) };
@@ -677,9 +682,22 @@ pub struct Inputs {
     /// remembered node has its own overlay name, like `overlay`; it says why the overlay was silent.
     pub netbird_connected: bool,
     pub network_error: Option<String>,
+    /// This machine's addresses, and the saved name when it leads to them. Read only when it follows a primary.
+    pub own: Vec<String>,
 }
 
 impl Inputs {
+    /// Whether `host`, a name or an address without a port, is this machine, as the machine itself
+    /// knows it. A browse can miss its advert.
+    fn is_here(&self, host: &str) -> bool {
+        let address = |text: &str| text.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
+        match address(host) {
+            // Any loopback address, however it is written, on a machine whose own are read.
+            Some(ip) => self.own.iter().any(|own| address(own) == Some(ip)) || (ip.is_loopback() && !self.own.is_empty()),
+            None => self.own.iter().any(|own| own.eq_ignore_ascii_case(host.trim_end_matches('.'))),
+        }
+    }
+
     /// Whether this machine works with its own model server: a node that follows no primary.
     pub fn serves_itself(&self) -> bool {
         self.is_node && self.primary.is_none()
@@ -805,7 +823,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
                 // With this machine's own VPN client up, it is the primary that is away.
                 return if inputs.netbird_connected { Resolution::Down(Down::known(remembered, text)) } else { Resolution::Refused(text) };
             }
-            if let Some(down) = now_a_nodes(&every, remembered) {
+            if let Some(down) = now_a_nodes(&every, remembered, inputs) {
                 return Resolution::Down(down);
             }
             let enrolled = if remembered.overlay_name_is_its_own() {
@@ -1116,7 +1134,26 @@ pub fn inputs() -> Inputs {
     let session = locator::session_node_from(std::env::var(locator::SESSION_ENV).ok().as_deref());
     let own_id = locator::node_id_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|id| id.trim().to_string());
     let pinned = std::env::var(PIN_ENV).ok();
-    over_the_vpn(Inputs { configured, saved, pinned, is_node, own_id, primary, remembered, session, ..Inputs::default() })
+    let own = if primary.is_some() { own_names(configured.as_deref().filter(|_| saved)) } else { Vec::new() };
+    over_the_vpn(Inputs { configured, saved, pinned, is_node, own_id, primary, remembered, session, own, ..Inputs::default() })
+}
+
+/// This machine's addresses on its networks, and the name in `saved` when it leads here ([`Inputs::own`]).
+/// Names are not compared: another machine may have the same one in another domain (tracker #1704).
+fn own_names(saved: Option<&str>) -> Vec<String> {
+    let own: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap_or_default().iter().map(|interface| interface.ip().to_canonical()).collect();
+    // Looked up as it is written: a final dot keeps the resolver from trying its search domains.
+    let written = saved.and_then(|saved| Some(reqwest::Url::parse(saved.trim()).ok()?.host_str()?.to_string()));
+    let looked_up = written.is_some_and(|name| name.trim_matches(['[', ']']).parse::<IpAddr>().is_err() && leads_here(&name, &own));
+    let name = saved.and_then(host_name_of).filter(|_| looked_up);
+    own.iter().map(IpAddr::to_string).chain(name).collect()
+}
+
+/// Whether `name` is this machine's: every address it has is one of `own` or a loopback one.
+fn leads_here(name: &str, own: &[IpAddr]) -> bool {
+    let found = std::net::ToSocketAddrs::to_socket_addrs(&(name, locator::DEFAULT_MODEL_PORT));
+    let found: Vec<IpAddr> = found.map(|found| found.map(|at| at.ip().to_canonical()).collect()).unwrap_or_default();
+    !found.is_empty() && found.iter().all(|ip| ip.is_loopback() || own.contains(ip))
 }
 
 /// `inputs` with whether the remembered node answers at its overlay name. Asked only when it can
@@ -4861,6 +4898,50 @@ mod tests {
         let client = Inputs { is_node: false, primary: None, ..paired("http://192.168.50.2:8000", true) };
         let silent = Fixed::new(every);
         assert!(matches!(resolve(&client, &silent), Resolution::Host(_)) && silent.asked.borrow().is_empty());
+    }
+
+    /// Tracker #1649: the node's own advert was not among those a browse returned, and its own saved
+    /// address was then used as another machine's.
+    #[test]
+    async fn a_node_knows_its_own_saved_address_without_its_advert() {
+        let every = two_clusters();
+        let own: Vec<String> = ["192.168.50.2", "fd00::2", "spark-2.local"].map(String::from).into();
+        let paired = |host: &str| Inputs { configured: Some(host.into()), saved: true, is_node: true, primary: Some(OFFICE.into()), own: own.clone(), ..Inputs::default() };
+        for host in ["http://192.168.50.2:8000", "http://[fd00::2]:8000", "http://[::ffff:192.168.50.2]:8000", "http://[::ffff:127.0.0.2]:8000", "http://Spark-2.local:8000", "http://spark-2.local.:8000"] {
+            assert_eq!(used(resolve(&paired(host), &Fixed::new(vec![every[0].clone()]))), OFFICE, "{host}");
+            assert!(refusal(resolve(&paired(host), &Fixed::new(Vec::new()))).contains(ONLY_THE_PRIMARY), "{host}");
+        }
+        // The last one is another machine of the same first label (tracker #1704).
+        for host in ["http://192.168.50.20:8000", "http://spark-20.local:8000", "http://spark-2.west.example:8000"] {
+            assert_eq!(resolve(&paired(host), &Fixed::new(Vec::new())), Resolution::Host(host.into()));
+        }
+        // Another advert at the address ends the browse before the node's own is in.
+        let first = Advert { addresses: vec!["192.168.50.2".into()], node: Node { address: "192.168.50.2".into(), ..every[3].node.clone() }, ..every[3].clone() };
+        assert_eq!(after_answer(Some(&named("192.168.50.2")), std::slice::from_ref(&first)), Listen::Stop);
+        assert!(refusal(resolve(&paired("http://192.168.50.2:8000"), &Fixed::new(vec![first]))).contains(ONLY_THE_PRIMARY));
+    }
+
+    #[test]
+    fn a_saved_name_is_this_machines_only_when_it_leads_here() {
+        let named = |saved: &str| own_names(Some(saved)).into_iter().any(|own| own == "localhost");
+        assert!(named("http://localhost.:8000") && named("http://LocalHost:8000"));
+        assert!(!own_names(Some("http://192.0.2.1:8000")).contains(&"192.0.2.1".to_string()), "an address is no name");
+        // tracker #1704: another machine of the same first label. No name is looked up here but an address.
+        assert!(leads_here("192.0.2.1", &["192.0.2.1".parse().unwrap()]));
+        assert!(!leads_here("192.0.2.1", &["192.0.2.2".parse().unwrap()]));
+    }
+
+    #[test]
+    async fn a_node_that_has_its_primarys_last_address_does_not_ask_itself() {
+        let (primary, _) = machine(serde_json::Value::Null).await;
+        let (own, asked) = machine(serde_json::Value::Null).await;
+        let (office, _) = up_and_off(&two_clusters()[0], &primary);
+        let last = Node { address: own.address.clone(), model_port: own.model_port, ..office.node.clone() };
+        let inputs = Inputs { is_node: true, primary: Some(OFFICE.into()), remembered: Some(last), own: vec![own.address.clone()], ..Inputs::default() };
+        let (host, said) = session(&inputs, vec![vec![], vec![], vec![office]], &own.model_url(), || {}).await;
+        assert_eq!(host.unwrap(), primary.model_url());
+        assert_eq!(said[0], waits_for("spark-1", AWAY));
+        assert!(asked.lock().unwrap().is_empty(), "the node asked itself: {asked:?}");
     }
 
     #[test]
