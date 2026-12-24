@@ -68,6 +68,7 @@ LOCAL_ONLY_GUIDANCE: Final[str] = (
 )
 MIN_KEY_FIELDS: Final[int] = 2
 MAX_REASON: Final[int] = 300  # characters of a node's own reason in a warning
+MAX_REFUSAL: Final[int] = 2000  # the same for a refused key: it names the command that helps
 MIN_PARTIAL_ID_LENGTH: Final[int] = 4
 MIN_ANSWER_LINES: Final[int] = 2
 NEWLINE: Final[str] = "\n"
@@ -1548,11 +1549,11 @@ class NodePairing:
         )
         done = authorized.returncode == 0
         said = authorized.stdout or ""
-        cls.keep_wipe_token(record, said if done else cls._whole_lines(said))
+        shown = cls.keep_wipe_token(record, said if done else cls._whole_lines(said))
         # The session has read the node's id, so the token is this node's, whoever answers next.
         cls._keep_new_token(record, earlier)
         if not done:
-            detail = authorized.stderr.strip()[-200:]
+            detail = cls._refusal(authorized.stderr, shown)
             _say(f"❌ {record['name']} did not authorise the key: {detail}")
             return False
         return cls._confirm_pairing(record, session.host, earlier)
@@ -1633,6 +1634,10 @@ class NodePairing:
             authorized = session.run(
                 f"{admin} node authorize", input_text=public_key + "\n", timeout=STEP_TIMEOUT
             )
+            if authorized.returncode != 0:
+                shown = cls.keep_wipe_token({}, cls._whole_lines(authorized.stdout))
+                if reason := cls._refusal(authorized.stderr, shown):
+                    _say(f"The secondary did not authorise the key: {reason}")
             if authorized.returncode != 0 or not cls._verified_push(record, probe):
                 _say("❌ The secondary did not confirm the locked pairing key.")
                 return False
@@ -1864,6 +1869,19 @@ class NodePairing:
             said = cls._whole_lines(said)
         sys.stdout.write(cls.keep_wipe_token(record, said))
         return result.returncode == 0
+
+    @staticmethod
+    def _refusal(stderr: str | None, stdout: str) -> str:
+        """Why `node authorize` refused, fit for a terminal; "" when it gave no reason.
+
+        A Linux node says it on standard output, a Mac or Windows node on standard error.
+
+        Args:
+            stderr: What it wrote to standard error; ssh's own words are there too.
+            stdout: What it printed, without the wipe token (`keep_wipe_token`).
+        """
+        said = f"{(stderr or '').strip()}\n{stdout.strip()}".strip()
+        return "".join(char for char in said if char.isprintable() or char == NEWLINE)[-MAX_REFUSAL:]
 
     @staticmethod
     def _whole_lines(output: str | None) -> str:
