@@ -149,6 +149,22 @@ pub fn optional_commands() -> [&'static str; 10] {
     ]
 }
 
+/// Those of them that a release has for the system `os`, and the programs of the sandbox on Windows. What
+/// the installers put there: a program missing here stays old in every update.
+fn optional_on(os: &str) -> Vec<&'static str> {
+    let mut names = optional_commands().to_vec();
+    names.retain(|&name| match name {
+        DOCS_COMMAND | SIGNAL_COMMAND | MONITOR_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND => {
+            os == "linux"
+        }
+        _ => true,
+    });
+    if os == "windows" {
+        names.extend(WINDOWS_SANDBOX_HELPERS);
+    }
+    names
+}
+
 /// Whether an optional command is linked into `~/.local/bin` beside `ragon`.
 pub fn linked_onto_path(name: &str) -> bool {
     !matches!(
@@ -1507,24 +1523,7 @@ where
         }
     }
     let mut wanted = vec![(ragon_asset, exe_name), (host_asset, installed_name(CODE_MODE_HOST))];
-    let mut optional: Vec<&str> = optional_commands().to_vec();
-    if cfg!(windows) {
-        optional.extend(WINDOWS_SANDBOX_HELPERS);
-    }
-    for name in optional {
-        // Only Linux releases build the file index, the Signal bridge, and the automations
-        // runner and CLI; elsewhere their absence is not news.
-        if matches!(
-            name,
-            DOCS_COMMAND
-                | SIGNAL_COMMAND
-                | MONITOR_COMMAND
-                | AUTOMATIONS_RUNNER_COMMAND
-                | AUTOMATIONS_CLI_COMMAND
-        ) && !cfg!(target_os = "linux")
-        {
-            continue;
-        }
+    for name in optional_on(std::env::consts::OS) {
         let asset = format!("{name}-{target}.gz");
         if assets.contains_key(asset.as_str()) {
             wanted.push((asset, installed_name(name)));
@@ -3008,6 +3007,24 @@ mod tests {
             sums.get("codex-code-mode-host-x.gz").map(String::as_str),
             Some("def456")
         );
+    }
+
+    /// As install.sh and install.ps1 have them (tests/test_update_rollback_packaging.py compares the lists).
+    #[test]
+    fn an_update_brings_every_program_that_an_installer_puts_there() {
+        const MAC: [&str; 5] = ["ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog"];
+        const WINDOWS: [&str; 7] = [
+            "ragon-search",
+            "ragon-fetch",
+            "ragon-code",
+            "ragon-rescue",
+            "ragon-primary-watchdog",
+            "codex-windows-sandbox-setup",
+            "codex-command-runner",
+        ];
+        assert_eq!(optional_on("macos"), MAC);
+        assert_eq!(optional_on("windows"), WINDOWS);
+        assert_eq!(optional_on("linux"), optional_commands());
     }
 
     #[test]

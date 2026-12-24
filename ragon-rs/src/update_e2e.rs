@@ -54,6 +54,7 @@ fn serve_with(
         (CODE_MODE_HOST, program("code mode host from the release")),
         // One that ends in `mute` does not say which stores it reads.
         (RESCUE_COMMAND, if tag.ends_with("mute") { program("rescue from the release") } else { rescue_program() }),
+        (WATCHDOG_COMMAND, program("watchdog from the release")),
     ] {
         let archive = gz(&body);
         per_target.push_str(&format!("{}  {name}-{target}.gz\n", hex_sha256(&archive)));
@@ -165,6 +166,9 @@ fn a_candidate_release_replaces_the_installed_one_with_everything_it_carries() {
     // `ragon update --set-up-rollback` needs it beside `ragon`, on every platform.
     let rescue = std::fs::read_to_string(bin.join(RESCUE_COMMAND)).expect("the rollback's program came too");
     assert!(rescue.contains("rescue from the release"));
+    // An old one beside the new `ragon` would be a mixture of two versions.
+    let watchdog = std::fs::read_to_string(bin.join(WATCHDOG_COMMAND)).expect("the primary's watchdog came too");
+    assert!(watchdog.contains("watchdog from the release"));
 }
 
 /// What the set-up of update rollback fetches (update_rollback.rs) for the client in `bin` and `node`.
@@ -828,7 +832,8 @@ mod through_the_record {
         assert_eq!(node.files(), both);
         let folders = Folders { generations: node.at("generations"), state: node.at("state") };
         let place = Place::new(ragon_update_rollback::Installed::default(), None);
-        assert!(Machine::new(&folders, &place).can_set_up().unwrap_err().contains("guarded containers"));
+        let refused = Machine::new(&folders, &place).can_set_up().unwrap_err();
+        assert_eq!(refused.contains("guarded containers"), cfg!(target_os = "linux"), "{refused}");
     }
 
     #[test]
