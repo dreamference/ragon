@@ -153,14 +153,16 @@ BUILD="" ID="" OURS="" PERL=/usr/bin/perl FOLDER="$(cd "$DIR" && pwd -P)"
 # process it starts is in from its first moment, whatever becomes of its parent and its process group (Ninja
 # gives each command a group). One that opens another session is known by the mark in its environment, by its
 # parent, by a group that was the build's at the last look, or as an orphan at work in the night's folder:
-# macOS hides the environment of its own programs, but not their folder. This script's own group is never one.
+# macOS hides the environment of its own programs, but not their folder. A lock keeper of mac-hold is no such
+# orphan: any job that took its hold from that folder leaves one there, and it holds the lock for all of them.
+# This script's own group is never one.
 look() {
     local now
     # shellcheck disable=SC2086
     until now="$($PERL -e '
         my ($root, $mark, $self, $folder, @known) = @ARGV;
         my $mac = $^O eq "darwin";
-        my (%marked, %group, %mine, %out, %at, %name, @rows, $own, $more, $asked);
+        my (%marked, %group, %mine, %out, %at, %command, @rows, $own, $more, $asked);
         $group{$_} = 1 for @known;
         for (split /\n/, $mac ? `ps -axEww -o pid=,command=` : `ps axeww -o pid=,command=`) {
             $marked{$1} = 1 if /^\s*(\d+) .* MAC_NIGHTLY_RUN=\Q$mark\E( |$)/;
@@ -168,9 +170,9 @@ look() {
         for ($mac ? split(/\n/, `/usr/sbin/lsof -a -u $< -d cwd -Fpn 2>/dev/null`) : ()) {
             /^p(\d+)/ ? $asked = $1 : /^n(.*)/ && ($at{$asked} = $1);
         }
-        for (split /\n/, `ps -axo pid=,ppid=,pgid=,sess=,stat=,comm=`) {
-            my ($pid, $parent, $pgid, $session, $state, $name) = split " ", $_, 6;
-            $name{$pid} = $name;
+        for (split /\n/, `ps -axww -o pid=,ppid=,pgid=,sess=,stat=,command=`) {
+            my ($pid, $parent, $pgid, $session, $state, $command) = split " ", $_, 6;
+            $command{$pid} = $command;
             $own = $pgid if $pid == $self;
             next if $state =~ /^Z/;
             $session = syscall(310, $pid + 0) if $mac;   # getsid: ps on a Mac prints 0
@@ -180,7 +182,8 @@ look() {
         }
         for (@rows) {
             my ($pid, $parent) = @$_;
-            my $orphan = $parent == 1 || $name{$parent} eq "systemd";
+            my $orphan = $parent == 1 || $command{$parent} =~ m{^(\S*/)?systemd( |$)};
+            next if $command{$pid} =~ m{/mac-hold _keep };
             $mine{$pid} = 1 if $orphan && index(($at{$pid} || "") . "/", "$folder/") == 0;
         }
         exit 1 unless defined $own;   # no answer from ps is not an empty list
