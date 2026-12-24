@@ -636,7 +636,12 @@ class Ports:
         return [port for _, port, _, path in self.asked if path == PAIRING_REQUESTS_PATH]
 
 
-COMMANDS = pytest.mark.parametrize("command", [SecondaryPairing.run, ClusterJoin.join])
+LINUX = sys.platform.startswith("linux")
+# The join is Linux only: elsewhere its cases are skipped and the refusal has its own test below.
+JOIN = pytest.param(
+    ClusterJoin.join, marks=pytest.mark.skipif(not LINUX, reason="the join needs Linux")
+)
+COMMANDS = pytest.mark.parametrize("command", [SecondaryPairing.run, JOIN])
 
 
 def _ask(command, choice, monkeypatch):
@@ -648,6 +653,16 @@ def _ask(command, choice, monkeypatch):
         monkeypatch.setattr("builtins.input", lambda _: next(answers, ""))
         return command()
     return command(address=choice)
+
+
+@pytest.mark.skipif(LINUX, reason="Linux has the join")
+def test_a_join_elsewhere_than_linux_is_refused_and_asks_nothing(
+    secondary, tmp_path, monkeypatch, capsys
+):
+    ports = Ports(tmp_path, monkeypatch)
+    assert _ask(ClusterJoin.join, "primary.example", monkeypatch) == 1
+    assert "needs Linux in this release" in capsys.readouterr().out
+    assert ports.asked == []
 
 
 @COMMANDS
