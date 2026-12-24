@@ -194,6 +194,30 @@ def test_toolchains_are_recorded_without_the_symlink_privilege(tmp_path, monkeyp
     assert (tmp_path / "jdk-21" / "bin" / "javac").is_file()
 
 
+def test_a_toolchain_that_cannot_be_opened_is_not_said_to_be_recorded(
+    tmp_path, monkeypatch, capsys
+):
+    """Bug #1489: Windows refuses a program started over ssh a junction an ordinary account made."""
+    indexers = tmp_path / "indexers"
+    monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(indexers))
+    scandir = os.scandir
+
+    def refuse_java(path):
+        if Path(path) == indexers / "java":
+            raise OSError(22, "Invalid argument", str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(code_setup.os, "scandir", refuse_java)
+    for name in ("go", "java"):
+        (tmp_path / name).mkdir()
+    CodeIndexSetup.record_toolchains({n: str(tmp_path / n) for n in ("go", "java")})
+    said = capsys.readouterr().out
+    assert "Recorded go" in said
+    assert "Recorded java" not in said
+    assert "java cannot be used from this session" in said
+    assert "Invalid argument" in said
+
+
 def test_no_node_keeps_python_on_the_universal_layer(tmp_path, monkeypatch):
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     monkeypatch.setattr(code_setup.shutil, "which", lambda name: None)
