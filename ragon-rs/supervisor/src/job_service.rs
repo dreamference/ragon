@@ -111,13 +111,13 @@ pub fn foreign(service: &str) -> String {
 }
 
 /// Why a supervisor that is not the installed service runs no job on Windows.
-pub fn no_service() -> String {
-    "this node runs no jobs: its model server was not started as the Windows service, so a job would run as the account that holds the node's keys; `ragon server install` from an elevated shell makes the service".into()
+pub fn no_service(service: &str) -> String {
+    format!("this node runs no jobs: its model server was not started as the Windows service, so a job would run as the account that holds the node's keys; `ragon server install{}` from an elevated shell makes the service", crate::cli::name_flag(service))
 }
 
 /// Why no job runs on this node, for the job's record and the supervisor's log.
 pub fn missing(service: &str) -> String {
-    format!("this node runs no jobs: its service {} is missing; `ragon server start` from an elevated shell makes it", name(service))
+    format!("this node runs no jobs: its service {} is missing; `ragon server start{}` from an elevated shell makes it", name(service), crate::cli::name_flag(service))
 }
 
 /// Refuses every queued job with `note`. Returns how many.
@@ -376,5 +376,11 @@ mod tests {
         assert!(note.contains("ragon-node-jobs") && note.contains("`ragon server start` from an elevated shell"), "{note}");
         assert_eq!(jobs::status_of(&store.read("20261223-2000-002").unwrap()), "done");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1891: the command a refusal names acts on the service it speaks of.
+    #[test]
+    fn a_missing_job_service_names_the_command_with_the_nodes_name() {
+        assert!(missing("my-node").contains("`ragon server start --name my-node`"), "{}", missing("my-node"));
     }
 }
