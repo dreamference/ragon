@@ -1169,11 +1169,15 @@ class CloudTasks:
         """Note that a job's unit is up: its hour begins now. The claim stands when that fails.
 
         The first note of a start stands: a unit that stays up and does not take its job has one hour.
+        For a task that another machine keeps, that hour is the claim's: the other machine may not
+        have heard that the unit is up.
         """
         with contextlib.suppress(OSError, ValueError), self._starts(wait=True):
-            if not self._start_of(identifier, {})[2]:
+            claimed, _, up = self._start_of(identifier, {})
+            if not up:
                 task = self.job_task(identifier)
-                self._write_start(directory, identifier, self.clock(), task, up=True)
+                begun = claimed if task is None and claimed else self.clock()
+                self._write_start(directory, identifier, begun, task, up=True)
 
     def hour_is_over(self, identifier: str) -> bool:
         """Whether a job's unit was seen on this machine and its hour has passed since.

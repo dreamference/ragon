@@ -8,6 +8,7 @@ import contextlib
 import errno
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -1175,6 +1176,18 @@ def test_an_ended_task_stays_ended_on_the_disk_while_its_unit_may_still_begin(
     assert job["state"] == "failed", "a unit that comes up late finds no open job"
 
 
+def no_folder_sync(patch: pytest.MonkeyPatch) -> None:
+    """The disk does not say that a folder is written; a file still is."""
+    real = os.fsync
+
+    def refuse(descriptor: int) -> None:
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EIO, "x")
+        real(descriptor)
+
+    patch.setattr(os, "fsync", refuse)
+
+
 def test_an_ended_job_that_is_not_safe_on_the_disk_is_not_reported_yet(
     line: Line, monkeypatch: pytest.MonkeyPatch
 ):
@@ -1182,16 +1195,58 @@ def test_an_ended_job_that_is_not_safe_on_the_disk_is_not_reported_yet(
     line.ask("a")
     line.tick()
     line.now += mgc.JOB_LIMIT_S
-
-    def refuse(_descriptor: int) -> None:
-        raise OSError(errno.EIO, "x")
-
     with monkeypatch.context() as patch:
-        patch.setattr(mgc.os, "fsync", refuse)
+        no_folder_sync(patch)
         line.tick()
         assert line.status("a") == mgc.RUNNING
     line.tick()
     assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+
+
+def test_a_worker_whose_job_may_come_back_after_a_power_loss_does_not_run(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1610: it would run a second time then."""
+    line.ask("a")
+    line.tick()
+    with monkeypatch.context() as patch:
+        no_folder_sync(patch)
+        line.work("a")
+    assert line.ran == []
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.box.launched == ["a"]
+
+
+def test_an_ended_task_whose_report_has_to_wait_keeps_its_reason(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1610: its unit is gone and the store cannot be read once; it is no worker that died."""
+    line.ask("a")
+    line.tick()
+    line.now += mgc.JOB_LIMIT_S
+    line.killed(monkeypatch, cjc, "_keep_and_send")
+    line.box.active.clear()
+    records_go_stale(monkeypatch)
+
+    def unread(_tasks: CloudTasks, _name: str) -> None:
+        raise OSError(errno.EIO, "x")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CloudTasks, "job_task", unread)
+        line.tick()
+    assert spool_of(line, "a") == ["a.ended"] and line.claimed() == ["a"]
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+    assert spool_of(line, "a") == [] and line.claimed() == []
+
+
+def test_an_ended_job_takes_no_place_in_the_spool(line: Line, monkeypatch: pytest.MonkeyPatch):
+    """#1610: a unit that cannot be stopped must not keep new tasks out."""
+    monkeypatch.setattr(mgc, "SPOOL_MAX", 1)
+    line.ask("a")
+    line.box.file("a").rename(ended_file(line, "a"))
+    line.ask("b")
+    assert line.box.file("b").exists()
 
 
 def test_a_worker_that_takes_its_job_after_its_hour_says_so_and_does_not_run(line: Line):
@@ -1253,6 +1308,7 @@ def test_a_node_whose_primary_ended_the_task_leaves_nothing_a_late_unit_could_ru
     pair = Pair(line.box, tmp_path / "owner")
     line.box.lost = True
     pair.tick()
+    line.claims.drop("a")  # it was lost; only the job's record is left of that start
     records_go_stale(monkeypatch)
     pair.now += mgc.WAIT_LIMIT_S
     assert shown(pair.owner, "a") == mgc.FAILED
@@ -1278,3 +1334,166 @@ def test_a_result_is_not_lost_with_a_job_that_came_back(
     line.tick()
     assert line.status("a") == mgc.COMPLETED
     assert spool_of(line, "a") == [] and line.claimed() == []
+
+
+class LatePair(Pair):
+    """A node whose consumer dies right after it asked for the unit (#1628).
+
+    The worker reads this machine's clock, so that the story ends now and begins `ago` seconds before.
+    """
+
+    def __init__(self, box: Primary, folder: Path, waited: float, ago: float) -> None:
+        super().__init__(box, folder)
+        self.ran: list[str] = []
+        self.now -= ago + waited
+        placed(self.owner, "a", "sec-1", self.now)
+        os.utime(box.file("a"), (self.now, self.now))
+        # An earlier start was claimed and did not happen: since then the task has its whole day.
+        ask = {"task_id": "a", "secret": SECRET, "report": {"status": mgc.STARTING}}
+        assert self.send(box.state, ask) == mgc.HTTP_OK
+        self.now += waited
+        box.dies = True
+        with pytest.raises(KeyboardInterrupt):
+            self.tick()
+        box.dies = False
+        assert box.running() == ["a"]
+
+    def work(self) -> None:
+        """The unit's worker runs now, before the consumer makes another pass."""
+        self.now = mgc.time.time()
+        job = self.box.active[0]
+        cjc.set_unit_seams(lambda _state, jobs: Worker(jobs, self.ran, dies=False), self.send)
+        try:
+            AdminRunner.execute_job(job)
+        finally:
+            cjc.set_unit_seams()
+            self.box.active.remove(job)
+
+    def error(self) -> str:
+        return self.owner.load()["tasks"]["a"]["error"]
+
+
+DAY_ENDS = mgc.WAIT_LIMIT_S - 60
+LATE = mgc.JOB_LIMIT_S + 60
+
+
+@pytest.mark.parametrize("up", [True, False], ids=["primary-there", "primary-away"])
+@pytest.mark.parametrize("seen", [False, True], ids=["unseen", "seen-late"])
+def test_a_late_worker_on_a_node_does_not_run_a_task_its_primary_has_ended(
+    line: Line, tmp_path: Path, seen: bool, up: bool
+):
+    """#1628: the unit was asked for at the end of the day, and begins over an hour later."""
+    pair = LatePair(line.box, tmp_path / "owner", DAY_ENDS, LATE)
+    if seen:  # a pass finds the unit after 50 minutes, and the primary does not hear of it
+        pair.now, pair.up = pair.now + 50 * 60, False
+        assert pair.tick() == ["a"]
+    pair.now, pair.up = mgc.time.time(), up
+    assert shown(pair.owner, "a") == mgc.FAILED and pair.error() == mgc.NO_PLACE
+    pair.work()
+    assert pair.ran == []
+    pair.up = True
+    pair.tick()
+    assert shown(pair.owner, "a") == mgc.FAILED and pair.error() == mgc.NO_PLACE
+    assert spool_of(line, "a") == [] and line.claimed() == [] and line.box.launched == ["a"]
+    assert not list((line.box.state / mgc.LOCAL_REPORTS_DIR).glob("*.json"))
+
+
+def test_a_worker_on_a_node_does_not_run_a_task_that_ended_within_its_hour(
+    line: Line, tmp_path: Path
+):
+    """#1628: the primary ends a task also when the node's yes to the hand-over was lost."""
+    pair = LatePair(line.box, tmp_path / "owner", 0.0, 60)
+    pair.owner.settle("u", "a", mgc.FAILED)
+    pair.work()
+    assert pair.ran == [] and pair.error() == mgc.NOT_TAKEN
+    pair.tick()
+    assert spool_of(line, "a") == [] and line.claimed() == []
+
+
+def test_a_late_worker_on_a_node_runs_a_task_its_primary_still_waits_for(
+    line: Line, tmp_path: Path
+):
+    """#1628: the day is not over; the task's hour begins with the worker's word."""
+    pair = LatePair(line.box, tmp_path / "owner", 0.0, LATE)
+    assert shown(pair.owner, "a") == mgc.RUNNING
+    pair.work()
+    assert pair.ran == ["a"] and shown(pair.owner, "a") == mgc.COMPLETED
+
+
+def test_a_worker_on_a_node_tells_its_primary_that_the_hour_begins(line: Line, tmp_path: Path):
+    """#1628: it begins 50 minutes after the claim; ten minutes later it must not be ended."""
+    pair = LatePair(line.box, tmp_path / "owner", DAY_ENDS, 50 * 60)
+    real = Worker.run
+    seen: list[str] = []
+
+    def run(worker: Worker, job: dict, send) -> None:
+        pair.now += mgc.JOB_LIMIT_S - 60
+        seen.append(shown(pair.owner, "a"))
+        real(worker, job, send)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Worker, "run", run)
+        pair.work()
+    assert seen == [mgc.RUNNING] and shown(pair.owner, "a") == mgc.COMPLETED
+
+
+def test_a_worker_on_a_node_whose_primary_is_away_runs_within_its_hour(line: Line, tmp_path: Path):
+    pair = LatePair(line.box, tmp_path / "owner", DAY_ENDS, 50 * 60)
+    pair.up = False
+    pair.work()
+    assert pair.ran == ["a"]
+    pair.up = True
+    pair.tick()
+    assert shown(pair.owner, "a") == mgc.COMPLETED and line.claimed() == []
+
+
+def test_a_late_worker_whose_primary_is_away_ends_its_task_when_the_primary_is_back(
+    line: Line, tmp_path: Path
+):
+    """#1628: the primary may have ended the task, so it does not run; it does not wait for ever."""
+    pair = LatePair(line.box, tmp_path / "owner", 0.0, LATE)
+    pair.up = False
+    pair.work()
+    assert pair.ran == [] and shown(pair.owner, "a") == mgc.RUNNING
+    pair.up = True
+    pair.tick()
+    assert shown(pair.owner, "a") == mgc.FAILED and pair.error() == mgc.NO_WORKER
+
+
+def test_a_job_waits_again_after_a_restart_of_its_node_and_has_a_new_hour(
+    line: Line, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """#1628: the hour of the start before the restart says nothing about the next one."""
+    pair = LatePair(line.box, tmp_path / "owner", 0.0, LATE)
+    line.box.active.clear()
+    records_go_stale(monkeypatch)
+    pair.now = mgc.time.time()
+    pair.up = False
+    pair.tick()
+    assert line.box.running() == [] and spool_of(line, "a") == ["a.json"]
+    pair.up = True
+    assert pair.tick() == ["a"] and line.box.launched == ["a", "a"]
+    pair.up = False
+    pair.work()
+    assert pair.ran == ["a"]
+
+
+def test_a_node_notes_its_start_before_it_asks_the_primary(line: Line, tmp_path: Path):
+    """#1628: its hour must be over before the primary's; a crash meanwhile costs nothing."""
+    pair = Pair(line.box, tmp_path / "owner")
+    send = pair.send
+    came = pair.now
+
+    def slow(state: Path, envelope: dict) -> int:
+        pair.now += 5
+        send(state, envelope)
+        raise Killed
+
+    pair.send = slow
+    with pytest.raises(Killed):
+        pair.tick()
+    note = line.box.file("a").with_suffix(mgc.SEEN)
+    assert float(note.read_text().split()[0]) == came
+    assert pair.owner.load()["tasks"]["a"][mgc.STARTED_AT] == came + 5
+    pair.send = send
+    assert pair.tick() == ["a"] and line.box.launched == ["a"]
