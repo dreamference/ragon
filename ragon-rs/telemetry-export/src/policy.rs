@@ -186,8 +186,30 @@ impl Files {
         Ok(())
     }
 
-    /// What the collector's name stands for, for `enable`: the only lookup outside an export that runs.
-    /// `environment` is what `DREAMFERENCE_RAGON_AIRGAPPED` says.
+    /// Beside [`Files::network_allowed`]: no air gap that was set on still waits for an export's answer or was
+    /// refused, and the policy files say off themselves.
+    fn nothing_else_holds(&self) -> Result<(), Closed> {
+        if let Some(why) = settings::not_confirmed(&self.dir) {
+            return Err(Closed::Held(format!("the air gap is not confirmed: {why}")));
+        }
+        if settings::unanswered(&self.dir) {
+            return Err(Closed::Held(NO_ANSWER_YET.into()));
+        }
+        if !self.files_allow_network() {
+            // Without such a variable the files have changed since they were read above.
+            let overridden = ragon_airgapped::resolve(&[]).source == Source::Environment;
+            let why = if overridden {
+                ONLY_THE_ENVIRONMENT
+            } else {
+                AIR_GAPPED
+            };
+            return Err(Closed::Held(why.into()));
+        }
+        Ok(())
+    }
+
+    /// What the collector's name stands for, for `enable`: the only lookup outside an export that runs, and
+    /// under the same rules. `environment` is what `DREAMFERENCE_RAGON_AIRGAPPED` says.
     pub fn look_up(
         &self,
         net: &dyn Net,
@@ -195,6 +217,7 @@ impl Files {
         environment: Option<String>,
     ) -> Result<Vec<IpAddr>, String> {
         self.network_allowed_in(environment)
+            .and_then(|()| self.nothing_else_holds())
             .map_err(|e| e.to_string())?;
         addresses(net, collector).map_err(|e| e.to_string())
     }
@@ -232,22 +255,7 @@ impl Policy for Files {
         self.switched_on()?;
         self.network_allowed()?;
         let settings = Settings::read(&self.dir).map_err(Closed::Off)?;
-        if let Some(why) = settings::not_confirmed(&self.dir) {
-            return Err(Closed::Held(format!("the air gap is not confirmed: {why}")));
-        }
-        if settings::unanswered(&self.dir) {
-            return Err(Closed::Held(NO_ANSWER_YET.into()));
-        }
-        if !self.files_allow_network() {
-            // Without such a variable the files have changed since they were read above.
-            let overridden = ragon_airgapped::resolve(&[]).source == Source::Environment;
-            let why = if overridden {
-                ONLY_THE_ENVIRONMENT
-            } else {
-                AIR_GAPPED
-            };
-            return Err(Closed::Held(why.into()));
-        }
+        self.nothing_else_holds()?;
         match std::fs::read_to_string(self.dir.join(settings::MOVED_FILE)) {
             Ok(approval) if approval != settings.approval => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

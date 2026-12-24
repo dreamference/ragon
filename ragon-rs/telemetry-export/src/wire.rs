@@ -93,6 +93,8 @@ pub fn tls_config(settings: &Settings) -> Result<Arc<ClientConfig>, String> {
 
 /// Holds the socket of the send that is running, so that a cut can reset it.
 pub trait Guard {
+    /// `false`: the generation ended, and no connection is to be made.
+    fn stands(&self) -> bool;
     /// `false`: the generation ended, and the socket is not to be used.
     fn open(&self, stream: &TcpStream) -> bool;
     fn close(&self);
@@ -129,6 +131,10 @@ pub fn post(
         return Err(Refusal::Moved);
     }
     let ip = *answers.first().ok_or(Refusal::Lookup)?;
+    // The resolver may have taken long.
+    if !guard.stands() {
+        return Err(Refusal::Cut);
+    }
     let stream = net
         .connect(SocketAddr::new(ip, collector.port), CONNECT)
         .map_err(|_| Refusal::Unreachable)?;

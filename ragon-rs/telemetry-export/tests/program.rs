@@ -505,21 +505,23 @@ fn an_air_gap_confirmed_with_a_switch_off_still_needs_the_next_exports_answer() 
     }
 }
 
-/// The same without a collector at that time: one that is set later by a process with the override.
+/// The same without a collector at that time: a process with the override cannot set one either (#1899), until
+/// the policy file says off.
 #[test]
-fn an_air_gap_confirmed_without_a_collector_holds_one_that_is_set_under_an_override() {
+fn an_air_gap_confirmed_without_a_collector_lets_no_override_set_one() {
     let home = Home::new();
     home.policy("ragon_airgapped = \"on\"\n");
     assert!(home.command("ended").output().unwrap().status.success());
-    let mut enable = home.command("enable");
-    enable.env("DREAMFERENCE_RAGON_AIRGAPPED", "off");
-    assert!(enabled(enable, "https://192.0.2.7").status.success());
-    let run = Running::of(&mut home.overridden());
-    let said = run.says();
-    assert!(
-        said.starts_with("held: the air gap is not confirmed"),
-        "{said}"
-    );
+    let overridden = || {
+        let mut enable = home.command("enable");
+        enable.env("DREAMFERENCE_RAGON_AIRGAPPED", "off");
+        enabled(enable, "https://192.0.2.7")
+    };
+    let said = error(&overridden());
+    assert!(said.starts_with("the air gap is not confirmed"), "{said}");
+    assert_eq!(home.settings(), None);
+    home.policy("ragon_airgapped = \"off\"\n");
+    assert!(overridden().status.success());
 }
 
 /// The ordinary machine, without an override: the next export's own reading is the answer.
