@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -152,6 +153,51 @@ class ScoopManifestTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Expected exactly one SHA-256 entry", result.stderr)
                 self.assertFalse((self.work / "request.json").exists())
+
+    def test_caller_path_reaches_step_and_bsd_base64_skips_publish(self) -> None:
+        """Find tools on caller PATH behind fake gh, and skip publish on BSD base64."""
+        real_jq = shutil.which("jq")
+        assert real_jq is not None
+        extra_bin = self.work / "extra-bin"
+        extra_bin.mkdir()
+        jq_marker = self.work / "jq-called"
+        jq_wrap = extra_bin / "jq"
+        jq_wrap.write_text(
+            f'#!/bin/sh\n: > "{jq_marker}"\nexec "{real_jq}" "$@"\n',
+            encoding="utf-8",
+        )
+        jq_wrap.chmod(0o755)
+        decoy_gh = extra_bin / "gh"
+        decoy_gh.write_text("#!/bin/sh\nexit 98\n", encoding="utf-8")
+        decoy_gh.chmod(0o755)
+
+        caller_path = f"{extra_bin}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+        with patch.dict(os.environ, {"PATH": caller_path}):
+            result = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(jq_marker.is_file())
+
+        real_base64 = shutil.which("base64")
+        assert real_base64 is not None
+        bsd_bin = self.work / "bsd-bin"
+        bsd_bin.mkdir()
+        bsd_base64 = bsd_bin / "base64"
+        bsd_base64.write_text(
+            "#!/bin/sh\n"
+            'if [ "${1:-}" = "-w0" ]; then\n'
+            '  echo "base64: invalid option -- w" >&2\n'
+            "  exit 64\n"
+            "fi\n"
+            f'exec "{real_base64}" "$@"\n',
+            encoding="utf-8",
+        )
+        bsd_base64.chmod(0o755)
+        bsd_path = f"{bsd_bin}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+        with (
+            patch.dict(os.environ, {"PATH": bsd_path}),
+            self.assertRaisesRegex(unittest.SkipTest, "GNU base64 -w0"),
+        ):
+            self.test_publishes_signed_hashes_and_executable_names()
 
 
 if __name__ == "__main__":
