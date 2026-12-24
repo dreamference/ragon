@@ -5,6 +5,8 @@
 //! ([`Place`]). What is still missing refuses: see [`MISSING`].
 
 use crate::boot::{self, Job, Tool};
+#[cfg(target_os = "linux")]
+use crate::containers;
 #[cfg(unix)]
 use crate::entries::Entries;
 #[cfg(target_os = "linux")]
@@ -21,7 +23,7 @@ use std::path::{Path, PathBuf};
 pub const MISSING: &str = if cfg!(windows) {
     "guarded service entries and an update through the record"
 } else if cfg!(target_os = "linux") {
-    "guarded containers and a guarded start of the desktop app"
+    "guarded containers"
 } else {
     "a guarded start of the desktop app and an update through the record"
 };
@@ -131,6 +133,9 @@ pub struct Machine<'a> {
     /// Where systemd finds its units. Counts only without `entries`.
     #[cfg(target_os = "linux")]
     pub units: Vec<UnitFolder>,
+    /// Docker's own folder. `None`: no node, or no Docker, so nothing that Docker could start.
+    #[cfg(target_os = "linux")]
+    pub docker: Option<PathBuf>,
     /// `systemctl`, `launchctl` or `schtasks`.
     pub tool: Tool,
 }
@@ -155,6 +160,12 @@ impl<'a> Machine<'a> {
                 .flatten()
                 .find_map(|folder| account_of(folder).ok())
                 .map_or_else(Vec::new, UnitFolder::here),
+            #[cfg(target_os = "linux")]
+            docker: place
+                .installed
+                .venv
+                .as_ref()
+                .and_then(|_| containers::data_folder()),
             tool: boot::tool,
         }
     }
@@ -204,6 +215,23 @@ impl Machine<'_> {
     #[cfg(target_os = "linux")]
     fn has_units(&self) -> bool {
         self.entries.is_empty() && !self.units.is_empty()
+    }
+
+    /// No container starts without asking the record. This version changes no restart policy.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "only Linux has containers"
+        )
+    )]
+    fn containers(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(data) = &self.docker {
+            containers::check(data)?;
+        }
+        Ok(())
     }
 
     fn starts(&self, what: Starts) -> Result<()> {
@@ -264,7 +292,8 @@ impl Host for Machine<'_> {
     #[cfg(unix)]
     fn guards(&self) -> Result<()> {
         self.starts(Starts::Verify)?;
-        self.with_job(|job| job.verify())
+        self.with_job(|job| job.verify())?;
+        self.containers()
     }
     #[cfg(windows)]
     fn guards(&self) -> Result<()> {
@@ -280,7 +309,10 @@ impl Host for Machine<'_> {
             ));
         }
         #[cfg(unix)]
-        self.starts(Starts::Check)?;
+        {
+            self.starts(Starts::Check)?;
+            self.containers()?;
+        }
         self.boot()?;
         fence::check(&self.place.layout(self.folders)).map_err(|why| {
             format!("Update rollback cannot be set up here: {why}. Nothing was changed.")

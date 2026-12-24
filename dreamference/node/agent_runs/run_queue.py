@@ -99,6 +99,22 @@ class AgentRunQueue:
             self._write(runs)
             return True
 
+    def sort(self, runs: Sequence[AgentRun]) -> None:
+        """Put runs in line into this order, which was not known when they were added.
+
+        They share the places they have; no other run moves.
+        """
+        with self._locked():
+            state = self._read()
+            line = state[WAITING]
+            asked = {known.run_id: known.asked for known in line}
+            ordered = [replace(run, asked=asked[run.run_id]) for run in runs if run.run_id in asked]
+            moved = {run.run_id for run in ordered}
+            places = [place for place, known in enumerate(line) if known.run_id in moved]
+            for place, run in zip(places, ordered, strict=True):
+                line[place] = run
+            self._write(state)
+
     def start(
         self,
         launch: Callable[[AgentRun], bool],
@@ -127,7 +143,7 @@ class AgentRunQueue:
             while True:
                 held = self._settle(runs)
                 line = [run for run in runs[WAITING] if run not in held]
-                run = next((r for r in line if mine(r) or self._asked_for(r)), None)
+                run = next((r for r in line if mine(r) or self.asked_for(r)), None)
                 if run is None or run in started or not mine(run) or not self._may_start(run, held):
                     return started
                 if self._launch(runs, run, launch):
@@ -153,18 +169,16 @@ class AgentRunQueue:
     def places(self) -> list[tuple[int, int]]:
         """The memory limit and the present use of each run that runs, read without the lock.
 
-        A state that cannot be read now hides none of them: the machine shows them too. When it is
-        the machine's own records that cannot be read, those the state has as running count, whole.
+        A state that cannot be read now hides none of them: the machine shows them too.
+
+        Raises:
+            OSError: When the machine's own records cannot be read now: more may run than are known.
         """
         try:
             runs = self._read()
         except OSError:
             runs = {WAITING: [], RUNNING: []}
-        try:
-            held = self._held(runs)
-        except OSError:
-            held = dict.fromkeys(runs[RUNNING], 0)
-        return [(run.memory_bytes, used) for run, used in held.items()]
+        return [(run.memory_bytes, used) for run, used in self._held(runs).items()]
 
     def _held(self, runs: Runs) -> dict[AgentRun, int]:
         """The runs that run now, whatever the state says of them, and the memory each one uses."""
@@ -186,7 +200,7 @@ class AgentRunQueue:
             self._write(runs)
         return held
 
-    def _asked_for(self, run: AgentRun) -> bool:
+    def asked_for(self, run: AgentRun) -> bool:
         """Whether the run's starter still asks for it."""
         return abs(self._clock() - run.asked) <= STARTER_GONE_S
 

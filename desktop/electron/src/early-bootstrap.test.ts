@@ -13,9 +13,12 @@ const app = {
   whenReady: vi.fn(),
 };
 const bootstrap = vi.fn();
+const dialog = { showErrorBox: vi.fn() };
+const installed = { installedVersion: vi.fn<() => string[] | null>(() => null), startInstead: vi.fn(async () => 0) };
 const writeSync = vi.fn();
 
-vi.mock("electron", () => ({ app }));
+vi.mock("electron", () => ({ app, dialog }));
+vi.mock("./installed-version", () => installed);
 vi.mock("node:fs", () => ({ default: { writeSync } }));
 vi.mock("./bootstrap", () => ({ bootstrap }));
 vi.mock("./app-protocol", () => ({ registerScheme: () => void calls.push("registerScheme") }));
@@ -78,5 +81,36 @@ describe("early-bootstrap", () => {
     expect(error).toHaveBeenCalledWith("ragon-app: boom");
     expect(app.exit).toHaveBeenCalledWith(1);
     error.mockRestore();
+  });
+
+  it("starts the installed version in its place, and nothing of its own", async () => {
+    app.isPackaged = true;
+    installed.installedVersion.mockReturnValueOnce(["/versions/0.9.13/app/Ragon"]);
+    installed.startInstead.mockResolvedValueOnce(3);
+    await load(["--thread", "t1"]);
+    expect(installed.startInstead).toHaveBeenCalledWith(["/versions/0.9.13/app/Ragon"], ["--thread", "t1"]);
+    await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(3));
+    expect(calls).toEqual([]);
+    expect(app.whenReady).not.toHaveBeenCalled();
+  });
+
+  it("says why and ends when no version may start", async () => {
+    app.isPackaged = true;
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    installed.installedVersion.mockImplementationOnce(() => {
+      throw new Error("Ragon was not started: an update is unfinished.");
+    });
+    await load([]);
+    await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+    expect(dialog.showErrorBox).toHaveBeenCalledWith("Fixture", "Ragon was not started: an update is unfinished.");
+    expect(said).toHaveBeenCalledWith("ragon-app: Ragon was not started: an update is unfinished.");
+    expect(calls).toEqual([]);
+    expect(bootstrap).not.toHaveBeenCalled();
+  });
+
+  it("asks nobody in a build that is not packaged", async () => {
+    await load([]);
+    expect(installed.installedVersion).not.toHaveBeenCalled();
+    expect(calls).toContain("registerScheme");
   });
 });

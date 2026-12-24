@@ -130,7 +130,10 @@ impl Job<'_> {
             return format!(
                 "[Unit]\nDescription=Finish or undo an interrupted Ragon update\nAfter=local-fs.target\n\
                  Before=systemd-user-sessions.service multi-user.target\n\n\
-                 [Service]\nType=oneshot\nExecStart={} --resume\nTimeoutStartSec=30min\n\n\
+                 [Service]\nSyslogIdentifier=ragon-launcher\n\
+                 EnvironmentFile=-/etc/dreamference/log.env\nLogExtraFields=RAGON_COMPONENT=launcher\n\
+                 LogRateLimitIntervalSec=30s\nLogRateLimitBurst=20000\n\
+                 Type=oneshot\nExecStart={} --resume\nTimeoutStartSec=30min\n\n\
                  [Install]\nWantedBy=multi-user.target\n",
                 crate::units::quoted(&self.rescue.to_string_lossy())
             );

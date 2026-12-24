@@ -14,6 +14,8 @@
 mod adopt;
 mod boot;
 pub mod cli;
+#[cfg(target_os = "linux")]
+mod containers;
 mod engine;
 #[cfg(unix)]
 mod entries;
