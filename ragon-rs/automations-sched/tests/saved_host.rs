@@ -4,8 +4,10 @@
 
 mod common;
 
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener, UdpSocket};
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, RunRecord, Sidecar, SidecarKind};
@@ -138,4 +140,82 @@ fn a_scheduler_that_is_given_no_address_reads_the_saved_one() {
     std::fs::write(config.join("node-advertise.json"), r#"{"primary": "primary-id"}"#).unwrap();
     std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
     assert_eq!(calls(&[]), PRIMARY);
+}
+
+/// This machine's address on its network. A loopback one would be the scheduler's own machine.
+fn own_address() -> IpAddr {
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+    socket.connect(("192.0.2.1", 9)).expect("this test needs a machine with a network");
+    socket.local_addr().unwrap().ip()
+}
+
+/// A server that speaks TLS alone, with a certificate nobody knows, and says `info` of itself. Returns its
+/// port and the requests it got.
+fn behind_tls(ip: IpAddr, info: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let made = rcgen::generate_simple_self_signed(vec!["ragon.local".to_string()]).unwrap();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key.into())
+        .unwrap();
+    let (config, asked) = (Arc::new(config), Arc::new(Mutex::new(Vec::new())));
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let (port, seen) = (listener.local_addr().unwrap().port(), asked.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config.clone()).unwrap(), stream);
+            let (mut request, mut some) = (Vec::new(), [0; 1024]);
+            while !request.ends_with(b"\r\n\r\n") {
+                match tls.read(&mut some) {
+                    Ok(read) if read > 0 => request.extend_from_slice(&some[..read]),
+                    _ => break,
+                }
+            }
+            if request.is_empty() {
+                continue; // It did not speak TLS.
+            }
+            seen.lock().unwrap().push(String::from_utf8_lossy(&request).into_owned());
+            let length = info.len();
+            let _ = write!(tls, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{info}");
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        }
+    });
+    (port, asked)
+}
+
+/// Tracker #1806.
+#[test]
+fn a_saved_https_address_of_another_node_leads_to_its_primary() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    std::fs::create_dir_all(home.join(".ragon")).unwrap();
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
+    let calls = |host: &str, saved: bool| {
+        let both = [("DREAMFERENCE_VLLM_HOST", host), ("RAGON_SAVED_VLLM_HOST", host)];
+        environment(home, if saved { &both } else { &both[..1] });
+        the_window_calls(home)
+    };
+    let ip = own_address();
+    let (port, asked) = behind_tls(ip, r#"{"node_id": "secondary-id", "follows": "primary-id", "more": {"nested": []}}"#);
+    for saved in [format!("https://{ip}:{port}"), format!("http://{ip}:{port}")] {
+        assert_eq!(calls(&saved, true), PRIMARY, "{saved}");
+    }
+    assert_eq!(calls(&format!("https://user:password@{ip}:{port}"), true), PRIMARY);
+    let asked = std::mem::take(&mut *asked.lock().unwrap());
+    assert_eq!(asked.len(), 3);
+    for request in &asked {
+        assert!(request.starts_with("GET /ragon/v1/info ") && !request.to_ascii_lowercase().contains("authorization"), "{request}");
+    }
+    let typed = format!("https://{ip}:{port}");
+    assert_eq!(calls(&typed, false), typed, "typed");
+
+    // A primary, and an answer that names nobody properly, are used as saved.
+    for info in [r#"{"node_id": "primary-id", "follows": null}"#, r#"{"follows": "no/id"}"#, "no document"] {
+        let saved = format!("https://{ip}:{}", behind_tls(ip, info).0);
+        assert_eq!(calls(&saved, true), saved, "{info}");
+    }
 }
