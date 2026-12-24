@@ -1,0 +1,26 @@
+{
+  "format": 0,
+  "state": "stable",
+  "installed": {
+    "id": "0.9.13",
+    "version": "0.9.13",
+    "manifest": "dc474fe94a2449b3a98aedbd9eb37186aa1ad6e8e98b0dbbe43f592b32fd1f0b"
+  },
+  "previous": {
+    "id": "0.9.12",
+    "version": "0.9.12",
+    "manifest": "65f6de69b09538f9a4c4cdb2d5f08c1ea20a17a3f92976f0bf346e3b95db48a9"
+  },
+  "activated": 1766000000,
+  "operation": null,
+  "target": null,
+  "operation_id": "1798097884-79496",
+  "asked_by": "test",
+  "was_healthy": true,
+  "returning": false,
+  "retries": 0,
+  "result": "done",
+  "leftovers": [],
+  "boot": null,
+  "watchdog": null
+}

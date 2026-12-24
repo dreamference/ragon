@@ -1,0 +1,29 @@
+{
+  "format": 0,
+  "state": "stable",
+  "installed": {
+    "id": "0.9.13",
+    "version": "0.9.13",
+    "manifest": "5c9de0c3d8c627b033f061ff7e52b4223bb485a103169e3873e3da9b2a5b4b37"
+  },
+  "previous": {
+    "id": "0.9.12",
+    "version": "0.9.12",
+    "manifest": "a3019ccbd697f926ea67ce004ca154639fa0c46081bea5ad6c9cd3ef3ff15867"
+  },
+  "activated": 1000000,
+  "operation": null,
+  "target": null,
+  "operation_id": "1798097887-79496",
+  "asked_by": "watchdog",
+  "was_healthy": false,
+  "returning": false,
+  "retries": 0,
+  "result": "not started: The time for an automatic rollback is over",
+  "leftovers": [],
+  "boot": null,
+  "watchdog": {
+    "at": 1000000,
+    "running": false
+  }
+}

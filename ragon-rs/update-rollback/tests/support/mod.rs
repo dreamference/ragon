@@ -79,12 +79,18 @@ pub fn stores() -> BTreeMap<String, Vec<String>> {
 impl Machine {
     /// Version N, installed at the old paths and set up for rollback by the product.
     pub fn new(root: &Path) -> Self {
+        let mut machine = Self::before_set_up(root);
+        machine.set_up();
+        machine
+    }
+
+    /// Version N, installed at the old paths.
+    pub fn before_set_up(root: &Path) -> Self {
         let mut machine = Self::open_at(root);
         for old in &machine.layout.old {
             fs::create_dir_all(old.path.parent().unwrap()).unwrap();
         }
         machine.install_old(N);
-        machine.set_up();
         machine
     }
 
