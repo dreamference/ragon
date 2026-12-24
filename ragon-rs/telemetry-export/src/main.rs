@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ragon_log::telemetry::TraceContext;
-use ragon_telemetry_export::addresses;
 use ragon_telemetry_export::export::{GATHER, Generation, WATCH, next_line, now_ns};
 use ragon_telemetry_export::net::System;
 use ragon_telemetry_export::policy::{Closed, Files, NO_ANSWER_YET, Policy};
@@ -87,7 +86,8 @@ fn enable(files: &Files) -> Result<(), String> {
     files.network_allowed().map_err(|e| e.to_string())?;
     not_asked_any_more(files)?;
     // What the name stands for now is what the owner approves with it (O7).
-    settings.approved = addresses(&System, &settings.collector).map_err(|e| e.to_string())?;
+    let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
+    settings.approved = files.look_up(&System, &settings.collector, environment)?;
     let approval = TraceContext::root().map_err(|e| e.to_string())?;
     settings.approval = approval.trace_id();
     // Before the settings, which let an export begin.

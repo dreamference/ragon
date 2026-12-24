@@ -1,13 +1,15 @@
 //! Whether export is allowed now, read from the files each time.
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use ragon_airgapped::{Level, Resolved, Source};
 use ragon_log::telemetry::{ADMIN_POLICY_FILE, admin_policy_name};
 
-use crate::settings::{self, Settings};
-use crate::wire::MOVED;
+use crate::net::Net;
+use crate::settings::{self, Collector, Settings};
+use crate::wire::{MOVED, addresses};
 
 /// The state of the files a permission was read from. Another state is another permission, even if
 /// it says the same: it may have been withdrawn in between.
@@ -163,7 +165,11 @@ impl Files {
 
     /// The air gap is off, and nothing about it was unclear.
     pub fn network_allowed(&self) -> Result<(), Closed> {
-        let resolved = self.resolve(std::env::var(ragon_airgapped::ENV_VAR).ok());
+        self.network_allowed_in(std::env::var(ragon_airgapped::ENV_VAR).ok())
+    }
+
+    fn network_allowed_in(&self, environment: Option<String>) -> Result<(), Closed> {
+        let resolved = self.resolve(environment);
         if self
             .admins_file()
             .is_some_and(|file| resolved.source == Source::ConfigFile(file))
@@ -178,6 +184,19 @@ impl Files {
             return Err(Closed::Held("the air-gap policy cannot be read".into()));
         }
         Ok(())
+    }
+
+    /// What the collector's name stands for, for `enable`: the only lookup outside an export that runs.
+    /// `environment` is what `DREAMFERENCE_RAGON_AIRGAPPED` says.
+    pub fn look_up(
+        &self,
+        net: &dyn Net,
+        collector: &Collector,
+        environment: Option<String>,
+    ) -> Result<Vec<IpAddr>, String> {
+        self.network_allowed_in(environment)
+            .map_err(|e| e.to_string())?;
+        addresses(net, collector).map_err(|e| e.to_string())
     }
 
     fn stamp(&self) -> Stamp {

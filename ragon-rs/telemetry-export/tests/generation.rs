@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use ragon_log::telemetry::{Operation, Outcome, Record, Severity, TraceContext};
 use ragon_telemetry_export::export::{Counts, Generation, now_ns};
 use ragon_telemetry_export::net::Net;
-use ragon_telemetry_export::policy::{Closed, Policy, Stamp};
-use ragon_telemetry_export::settings::Settings;
+use ragon_telemetry_export::policy::{Closed, Files, Policy, Stamp};
+use ragon_telemetry_export::settings::{NOT_CONFIRMED_FILE, Settings, UNANSWERED_FILE};
 
 const NAME: &str = "collector.test";
 const TOKEN: &str = "0123456789abcdef-token";
@@ -113,6 +113,8 @@ struct TestNet {
     listener: SocketAddr,
     lookups: Mutex<Vec<String>>,
     connections: Mutex<Vec<SocketAddr>>,
+    /// How long a lookup takes.
+    slow: Duration,
 }
 
 impl TestNet {
@@ -126,6 +128,7 @@ impl TestNet {
             listener,
             lookups: Mutex::default(),
             connections: Mutex::default(),
+            slow: Duration::ZERO,
         }
     }
 }
@@ -133,6 +136,7 @@ impl TestNet {
 impl Net for TestNet {
     fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<IpAddr>> {
         self.lookups.lock().unwrap().push(format!("{host}:{port}"));
+        thread::sleep(self.slow);
         Ok(self.answers.lock().unwrap().clone())
     }
 
@@ -492,4 +496,174 @@ fn a_collector_without_tls_or_without_a_listener_is_a_refusal() {
         .unwrap();
     let (said, _) = refused(&ca, TestNet::to(closed));
     assert_eq!(said, "refused: the collector cannot be reached");
+}
+
+/// #1899: setting a collector asks the resolver nothing until the air gap was read and is off: what is saved,
+/// what an export left about it, and what the environment says. What cannot be read counts as on.
+#[test]
+fn setting_a_collector_asks_the_resolver_nothing_unless_the_air_gap_is_off() {
+    let home = tempfile::tempdir().unwrap();
+    let policy = home.path().join("policy.toml");
+    let files = Files {
+        config: home.path().join("config.toml"),
+        dir: home.path().join("export"),
+    };
+    std::fs::create_dir_all(&files.dir).unwrap();
+    let put = |name: &str, text: &str| std::fs::write(files.dir.join(name), text).unwrap();
+    let admins = policy.to_str().unwrap();
+    put("admin-policy", admins);
+    let collector = settings(&certificate(NAME).0).collector;
+    let asked = |environment: Option<&str>| {
+        let net = TestNet::to("127.0.0.1:9".parse().unwrap());
+        let found = files.look_up(&net, &collector, environment.map(str::to_string));
+        assert!(net.connections.lock().unwrap().is_empty());
+        let lookups = net.lookups.lock().unwrap().clone();
+        assert_eq!(found.is_ok(), !lookups.is_empty(), "{found:?}");
+        lookups
+    };
+    let mut wrong = Vec::new();
+    let mut nothing = |what: &str, environment: Option<&str>| {
+        let lookups = asked(environment);
+        if !lookups.is_empty() {
+            wrong.push(format!("{what}, environment {environment:?}: {lookups:?}"));
+        }
+    };
+    for environment in [None, Some("off")] {
+        for (what, text) in [
+            ("on", "ragon_airgapped = \"on\"\n"),
+            ("no TOML", "ragon_airgapped = \n"),
+            ("no level", "ragon_airgapped = \"of\"\n"),
+        ] {
+            std::fs::write(&policy, text).unwrap();
+            nothing(what, environment);
+        }
+        std::fs::remove_file(&policy).unwrap();
+        nothing("a file that is gone", environment);
+        std::fs::write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
+        put("admin-policy", "");
+        nothing("an empty name", environment);
+        put("admin-policy", admins);
+        for name in [NOT_CONFIRMED_FILE, UNANSWERED_FILE] {
+            put(name, admins);
+            nothing(name, environment);
+            std::fs::remove_file(files.dir.join(name)).unwrap();
+        }
+    }
+    nothing("off", Some("on"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // And one question when it is off, unless the machine that runs the test is air-gapped itself.
+    let open = usize::from(files.files_allow_network());
+    assert_eq!(asked(Some("off")), vec![format!("{NAME}:4318"); open]);
+}
+
+/// The same for an export, however it was started: nothing is asked for a record under the air gap.
+#[test]
+fn an_export_under_the_air_gap_asks_the_resolver_nothing() {
+    let (ca, tls) = certificate(NAME);
+    let (at, _sees) = collector(tls, ok());
+    let net = TestNet::to(at);
+    let generation = Generation::begin(settings(&ca), Vec::new());
+    generation.take(turn(now_ns()).as_bytes());
+    generation.send(&net, &TestPolicy(Mutex::new(held())), GATHER, &|_| {});
+    assert_eq!(generation.counts().dropped, 1);
+    assert!(net.lookups.lock().unwrap().is_empty());
+    assert!(net.connections.lock().unwrap().is_empty());
+}
+
+/// #1899: the air gap comes on while the resolver still thinks.
+#[test]
+fn an_air_gap_set_on_during_the_lookup_leaves_no_connection() {
+    let (ca, tls) = certificate(NAME);
+    let (at, _sees) = collector(tls, ok());
+    let mut net = TestNet::to(at);
+    net.slow = Duration::from_millis(800);
+    let b = start(&ca, net);
+    b.generation.take(turn(now_ns()).as_bytes());
+    until(|| b.net.lookups.lock().unwrap().len() == 1);
+    b.policy.set(held());
+    until(|| b.generation.counts().dropped == 1);
+    assert!(b.net.connections.lock().unwrap().is_empty());
+}
+
+/// What was said of one batch that `answer` came to, and the counts after it.
+fn answered(ca: &str, tls: &Arc<rustls::ServerConfig>, answer: String) -> (String, Counts) {
+    let (at, _sees) = collector(tls.clone(), Some(answer));
+    let b = start(ca, TestNet::to(at));
+    b.generation.take(turn(now_ns()).as_bytes());
+    let said = b.said.recv_timeout(SOON).unwrap();
+    (said, b.generation.counts())
+}
+
+fn chunked(chunks: &[&str]) -> String {
+    let mut answer = "HTTP/1.1 200 OK\r\ntransfer-encoding: Chunked\r\n\r\n".to_string();
+    for chunk in chunks {
+        answer += &format!("{:x}\r\n{chunk}\r\n", chunk.len());
+    }
+    answer + "0\r\n\r\n"
+}
+
+/// #1406: wherever the collector cuts its answer, the refused record counts as dropped.
+#[test]
+fn a_partial_success_is_a_refusal_wherever_its_chunks_are_cut() {
+    let (ca, tls) = certificate(NAME);
+    let json = r#"{"partialSuccess":{"rejectedLogRecords":"1"}}"#;
+    let refusal = Counts {
+        dropped: 1,
+        ..Counts::default()
+    };
+    let mut answers: Vec<String> = (1..json.len())
+        .map(|at| chunked(&[&json[..at], &json[at..]]))
+        .collect();
+    answers.push(chunked(
+        &json.split("").filter(|c| !c.is_empty()).collect::<Vec<_>>(),
+    ));
+    let mut wrong = Vec::new();
+    for answer in answers {
+        let (said, counts) = answered(&ca, &tls, answer.clone());
+        if said != "refused: the collector refused some records" || counts != refusal {
+            wrong.push(format!("{said}, {counts:?}: {answer:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong, first {}",
+        wrong.len(),
+        wrong[0]
+    );
+    let (said, counts) = answered(&ca, &tls, chunked(&["{\"partial", "Success\":{}}"]));
+    assert_eq!((said.as_str(), counts.sent), ("sending", 1));
+}
+
+/// #1406: an answer that did not come whole may have refused records in the part that is missing.
+#[test]
+fn an_answer_that_is_not_whole_does_not_count_as_sent() {
+    let (ca, tls) = certificate(NAME);
+    let ok = "HTTP/1.1 200 OK\r\n";
+    let mut wrong = Vec::new();
+    for (what, answer) in [
+        (
+            "no last chunk",
+            format!("{ok}Transfer-Encoding: chunked\r\n\r\n2\r\n{{}}\r\n"),
+        ),
+        (
+            "half a chunk",
+            format!("{ok}Transfer-Encoding: chunked\r\n\r\n9\r\n{{}}"),
+        ),
+        (
+            "shorter than its length",
+            format!("{ok}Content-Length: 60\r\n\r\n{{}}"),
+        ),
+        ("half the JSON", format!("{ok}\r\n{{\"partialSuccess\":{{")),
+        (
+            "another coding",
+            format!("{ok}Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"),
+        ),
+        ("too long", format!("{ok}\r\n{}{{}}", " ".repeat(64 * 1024))),
+    ] {
+        let (said, counts) = answered(&ca, &tls, answer);
+        if said != "refused: the collector gives no valid answer" || counts.sent != 0 {
+            wrong.push(format!("{what}: {said}, {counts:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
