@@ -231,7 +231,13 @@ pub(crate) fn is_door(gate: &str) -> bool {
 /// Whether the primary shows its cluster's certificate at `gate`, its own id in it. For `localhost` a door
 /// shows the model port's own (`ClusterTls.door_server_context` in dreamference/node/cluster_tls.py).
 pub(crate) fn shows_door(gate: &str) -> bool {
-    is_door(gate) && crate::proxy::parsed_host(gate).is_some_and(|host| host != "localhost")
+    is_door(gate) && crate::proxy::parsed_host(gate).is_some_and(|host| ragon_node_locator::shows_door(&host, ragon_node_locator::DOOR_PORT))
+}
+
+/// What a client that calls the primary `node_id` at `gate` trusts: `pem`, the authority of
+/// [`path_at`], for that primary alone.
+pub(crate) fn trust(pem: &[u8], node_id: &str, gate: &str) -> ragon_remote_node::primary_trust::Trust {
+    ragon_remote_node::primary_trust::Trust { pem: pem.to_vec(), node: Some(node_id.to_string()), at_door: shows_door(gate), system: false, any_name: false }
 }
 
 /// The id of the primary whose authority `file` is, when it is one of this store's.

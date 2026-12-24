@@ -1226,7 +1226,7 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
     };
     // The private file first: a file that cannot be made private never costs a redeemed key.
     let mut file = create_secret_file(Path::new(&out)).with_context(|| format!("could not create {out}"))?;
-    let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone() };
+    let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone(), node_id: primary.verified_node_id.clone() };
     let bound = match redeemer.redeem(code, SIGNAL_KIND, &identity).await {
         Ok(bound) => bound,
         Err(refused) => {
@@ -1485,7 +1485,8 @@ pub async fn run_pair_for_platform(
         return Ok(Outcome::done(1));
     };
     let minutes = doc.get("expires_in").and_then(Value::as_u64).map_or(60, |secs| secs.div_ceil(60));
-    ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), primary.ca_pem.as_deref())?;
+    let authority = primary.ca_pem.as_deref().map(|pem| ragon_chat::bindings::Authority { pem, node_id: primary.verified_node_id.as_deref() });
+    ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), authority)?;
     let mut node_service_root = None;
     if kind == "telegram" {
         let node_root = std::env::var_os("RAGON_NODE_DIR")
@@ -1506,7 +1507,7 @@ pub async fn run_pair_for_platform(
                 &root.join(ragon_chat::sidecar::SIDECAR_ID),
                 &primary.gate,
                 &primary.node_name(),
-                primary.ca_pem.as_deref(),
+                authority,
             );
             node_service_root = Some(root);
         }
