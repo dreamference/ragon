@@ -5,6 +5,7 @@ Machines that only pretend to be the primary are small TLS servers that record w
 """
 
 import http.server
+import io
 import json
 import socket
 import socketserver
@@ -21,6 +22,7 @@ from dreamference.node import primary_door
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.emergency import MESSAGES, Emergency
+from dreamference.node.node_admin_runtime import KEY_TAG, NodeAdminRuntime
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_settings import NodeSettings
@@ -368,3 +370,141 @@ def test_a_follower_takes_over_only_from_a_primary_that_is_gone(open_port, monke
     assert page.status()["primary"]["reachable"] is up
     refused = page.promote("code", "passphrase")
     assert refused == {"ok": False, "error": MESSAGES["primary_up" if up else "no_backup"]}
+
+
+@pytest.fixture
+def model_port(machine):
+    """Opens the primary's model port again, or another machine's; it answers `me` as `bea`."""
+    servers = []
+
+    class Side(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):
+            self.server.seen.append(self.headers["Authorization"])
+            data = b'{"username": "bea"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    def start(folder=machine):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(folder / SERVER_CERT, folder / SERVER_KEY)
+        server = http.server.ThreadingHTTPServer((HOST, 0), Side)
+        server.seen = []
+        server.handle_error = lambda *_args: None
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return server
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def said_by(follower):
+    return follower.live_check(BEARER)[2].get("username")
+
+
+@pytest.mark.parametrize("door_is", ["left", "gone"])
+def test_a_primary_pinned_at_its_door_is_known_at_its_reopened_model_port(
+    at_door, machine, closed, model_port, monkeypatch, door_is
+):
+    """`node door --remove` opens the model port and takes the door away (tracker #2330)."""
+    own = NodeIdentity.read()
+    cluster = ClusterTls.authority_pem().encode()
+    path = pin(cluster, own)
+    assert (
+        said_by(AccountsSecondary(AccountsSecondary.gate_url(HOST, closed), path, node_id=own))
+        == "ann"
+    )
+    at_door.clear()
+    if door_is == "gone":
+        monkeypatch.setattr(primary_door, "DOOR_PORT", closed)
+    port = model_port()
+    url = AccountsSecondary.gate_url(HOST, port.server_address[1])
+    assert said_by(AccountsSecondary(url, path, node_id=own)) == "bea"
+    assert port.seen == ["Bearer k"] and at_door == []
+    assert path.read_bytes() == cluster, "the pin stays the cluster's"
+    assert AccountsSecondary.machine_ca_path(own).read_bytes() == (machine / CA_CERT).read_bytes()
+
+
+def test_a_primary_pinned_at_its_door_and_never_asked_there_is_found_there_first(
+    at_door, model_port
+):
+    """The model port's certificate says nothing to this node; the door proves the primary."""
+    own = NodeIdentity.read()
+    path = pin(ClusterTls.authority_pem().encode(), own)
+    port = model_port()
+    url = AccountsSecondary.gate_url(HOST, port.server_address[1])
+    assert [said_by(AccountsSecondary(url, path, node_id=own)) for _ in range(2)] == ["ann", "bea"]
+    assert at_door == [("/ragon/v1/users/me", "Bearer k")] and port.seen == ["Bearer k"]
+
+
+@pytest.mark.usefixtures("primary")
+@pytest.mark.parametrize("who", ["member", "former-primary", "stranger"])
+def test_a_stranger_at_the_model_port_and_at_the_door_is_sent_nothing(
+    machine, model_port, pretender, tmp_path, who
+):
+    """The pin is the cluster's; neither port proves to be the primary, so nothing is sent or kept."""
+    own = NodeIdentity.read()
+    ClusterAuthority.ensure()
+    cluster = ClusterTls.authority_pem().encode()
+    stranger = ModelGateTls.ensure(tmp_path / "stranger", ["localhost", "ragon.local"])
+    if who == "stranger":
+        leaf, key = stranger / SERVER_CERT, stranger / SERVER_KEY
+    else:
+        leaf, key = signed(tmp_path, OTHER, role=who == "former-primary")
+    seen = pretender(leaf, key, cluster, own)
+    port = model_port(stranger)
+    path = pin(cluster, own)
+    url = AccountsSecondary.gate_url(HOST, port.server_address[1])
+    status, _, body = AccountsSecondary(url, path, node_id=own).live_check(BEARER)
+    assert (status, body["error"]["message"]) == (401, UNREACHABLE)
+    assert seen == [] and port.seen == []
+    assert not AccountsSecondary.machine_ca_path(own).exists()
+
+
+@pytest.mark.parametrize("forgery", ["machine-ca.pem", "ca.pem"])
+def test_the_authority_of_a_machine_that_cannot_prove_it_is_not_kept(
+    at_door, closed, tmp_path, monkeypatch, forgery
+):
+    """The door gives another machine's, which has no key under it, or the machine names another cluster."""
+    own = NodeIdentity.read()
+    other = ModelGateTls.ensure(tmp_path / "other", ["localhost"])
+    get = primary_door.PrimaryDoor._get
+
+    def forged(self, link, path):
+        raw = get(self, link, path)
+        return (other / CA_CERT).read_bytes() if path.endswith("/" + forgery) else raw
+
+    monkeypatch.setattr(primary_door.PrimaryDoor, "_get", forged)
+    path = pin(ClusterTls.authority_pem().encode(), own)
+    url = AccountsSecondary.gate_url(HOST, closed)
+    assert said_by(AccountsSecondary(url, path, node_id=own)) == "ann"
+    assert not AccountsSecondary.machine_ca_path(own).exists()
+
+
+@pytest.mark.parametrize("way", ["chosen", "pushed"])
+def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, monkeypatch, way):
+    own = NodeIdentity.read()
+    kept = AccountsSecondary.machine_ca_path(own)
+    kept.parent.mkdir(parents=True)
+    kept.write_text("of a pin that was deleted")
+    monkeypatch.setattr(AccountsMigrate, "register_node_key", classmethod(lambda cls, *_args: None))
+    monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
+    monkeypatch.setattr(AccountsMigrate, "follow_role", classmethod(lambda cls: None))
+    if way == "chosen":
+        AccountsMigrate.pin(advert(own, closed))
+    else:
+        sent = json.loads(NodeAdminRuntime.prepare_push(own, "ssh-ed25519 AAAA primary")(OTHER))
+        del sent[KEY_TAG]
+        monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: OTHER))
+        for name, value in (("auth_primary", None), ("primary_unchosen", True)):
+            monkeypatch.setattr(NodeSettings, name, classmethod(lambda cls, value=value: value))
+        assert NodeAdminRuntime.push_follow(io.StringIO(json.dumps(sent)))
+    assert AccountsSecondary.ca_path(own).is_file() and not kept.exists()

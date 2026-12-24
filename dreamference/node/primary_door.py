@@ -13,6 +13,7 @@ from dreamference.node.primary_trust import PrimaryTrust
 
 CA_PATH: Final = "/ragon/v1/ca.pem"
 INFO_PATH: Final = "/ragon/v1/info"
+MACHINE_CA_PATH: Final = "/ragon/v1/machine-ca.pem"
 # The most of a public document that is read.
 DOCUMENT_LIMIT: Final = 64 * 1024
 # What a door says while the gate behind it does not run (`ClusterDoor.MESSAGES`); a gate that runs and
@@ -38,6 +39,8 @@ class PrimaryDoor:
         self.address = address
         self.node = node
         self.timeout = timeout
+        # Whether the last `connect` found the pinned authority to be the cluster's own.
+        self.pinned_is_clusters = False
 
     def connect(self, pinned: bytes) -> ssl.SSLSocket:
         """Opens a connection under the authority that this node pinned for the primary (PEM).
@@ -50,9 +53,38 @@ class PrimaryDoor:
             ValueError: An authority is no certificate.
         """
         try:
-            return self._open(pinned)
+            return self.direct(pinned)
         except ssl.SSLCertVerificationError:
             return self._open(self._vouched(pinned))
+
+    def direct(self, pinned: bytes) -> ssl.SSLSocket:
+        """Opens a connection when the pinned authority is the cluster's own, and no other way.
+
+        Raises:
+            OSError: Nobody answers, or the door shows no certificate of that authority that names the
+                primary's id.
+            ValueError: The authority is no certificate.
+        """
+        self.pinned_is_clusters = False
+        link = self._open(pinned)
+        self.pinned_is_clusters = True
+        return link
+
+    def machine_authority(self, pinned: bytes) -> bytes:
+        """The authority (PEM) that the primary's model port shows, for a node that pinned the cluster's.
+
+        The door that has the primary's id in its certificate gives it. Then the machine proves that it
+        has the key under it, and says itself that `pinned` is its cluster's (tracker #2321).
+
+        Raises:
+            OSError: Nobody answers, the door is older, or one of the two proofs fails.
+            ValueError: What it gives is no certificate.
+        """
+        own = self._get(self._open(pinned), MACHINE_CA_PATH)
+        cluster = ssl.PEM_cert_to_DER_cert(self._vouched(own).decode("ascii").strip())
+        if cluster != ssl.PEM_cert_to_DER_cert(pinned.decode("ascii").strip()):
+            raise OSError(f"the machine at {self.address} is of another cluster")
+        return own
 
     def first_contact(self) -> bytes:
         """Returns the authority that the door shows (PEM), for a node that has none pinned.
