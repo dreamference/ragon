@@ -22,6 +22,9 @@ FACT_FIELDS: Final[tuple[str, ...]] = (
 )
 DATE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\d{4}-\d{2}-\d{2}")
 RELEASE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\d+\.\d+\.\d+")
+CADENCE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:daily|nightly|weekly|every (?:day|night|week))\b", re.IGNORECASE
+)
 # D9: context size is stated as both figures, everywhere.
 CONTEXT_WORDING: Final[str] = "up to 262K; 196,608 in the default setup"
 # §3: the questions Q1 to Q12 (Q12, the development share, is no longer published);
@@ -63,3 +66,36 @@ def test_facts_schema_covers_the_questions_and_words_context_as_d9():
     assert {fact["value"] for fact in context} == {"262,144", "196,608"}
     for fact in context:
         assert CONTEXT_WORDING in fact["unit"], fact["id"]
+
+
+def _unproven_cadence(fact: dict[str, str], evidence: str) -> bool:
+    """Say whether the fact claims a cadence that no paragraph of its evidence gives its value."""
+    claimed = CADENCE.search(f"{fact['id']} {fact['unit']} {fact['method']}".replace("_", " "))
+    paragraphs = re.split(r"\n\s*\n", evidence)
+    return claimed is not None and not any(
+        fact["value"] in paragraph and CADENCE.search(paragraph) for paragraph in paragraphs
+    )
+
+
+def test_facts_cadence_is_stated_by_the_evidence():
+    """A fact that says "daily" cites a paragraph that names its value and the cadence (#2241)."""
+    unproven = [
+        fact["id"]
+        for fact in _facts()
+        if _unproven_cadence(fact, (REPO / fact["evidence"]).read_text(encoding="utf-8"))
+    ]
+    assert unproven == []
+
+
+def test_facts_cadence_guard_refuses_a_list_that_only_names_the_machine():
+    """The README's machine list is no evidence of daily testing; a sentence that says so is."""
+    fact = {
+        "id": "machine",
+        "value": "ASUS Ascent GX10",
+        "unit": "machine tested daily",
+        "method": "Tested on this machine.",
+    }
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    assert fact["value"] in readme
+    assert _unproven_cadence(fact, readme)
+    assert not _unproven_cadence(fact, "Ragon is tested daily on the ASUS Ascent GX10.")
