@@ -250,7 +250,12 @@ pub fn host_as_url(host: &str) -> String {
     if address.is_empty() || address.contains(['/', ' ', '@']) {
         return host.to_string();
     }
-    Node { address: address.to_string(), model_port: port, ..Default::default() }.model_url()
+    Node {
+        address: address.to_string(),
+        model_port: port,
+        ..Default::default()
+    }
+    .model_url()
 }
 
 /// Whether a model server URL names this machine. Services that only the machine itself offers are
@@ -2415,19 +2420,33 @@ mod tests {
                 ("box.vpn.example", Some(SESSION_OWN)),
             ] {
                 let mut asked = None;
-                let used = node_beside(Some(pin), session, true, primary, Some(remembered.clone()), |node| {
-                    asked = Some(is_overlay_name(&node.address, Some(node)));
-                    None
-                });
+                let used = node_beside(
+                    Some(pin),
+                    session,
+                    true,
+                    primary,
+                    Some(remembered.clone()),
+                    |node| {
+                        asked = Some(is_overlay_name(&node.address, Some(node)));
+                        None
+                    },
+                );
                 assert_eq!(asked, Some(true), "{pin} {primary:?} {session:?}");
                 assert_eq!(used.unwrap().address, pin, "as it was typed");
             }
         }
         // Any other name is asked as before.
-        node_beside(Some("other.example"), None, false, None, Some(remembered), |node| {
-            assert!(node.remote.is_empty() && !is_overlay_name(&node.address, Some(node)));
-            None
-        });
+        node_beside(
+            Some("other.example"),
+            None,
+            false,
+            None,
+            Some(remembered),
+            |node| {
+                assert!(node.remote.is_empty() && !is_overlay_name(&node.address, Some(node)));
+                None
+            },
+        );
     }
 
     #[test]
@@ -2549,7 +2568,10 @@ mod tests {
                 let nowhere = nowhere.expect("never loopback");
                 assert!(nowhere.leads_nowhere(), "{nowhere:?}");
                 assert_eq!(nowhere.node, id);
-                assert!(nowhere.name.contains("primary node-7c1e0c7a"), "{nowhere:?}");
+                assert!(
+                    nowhere.name.contains("primary node-7c1e0c7a"),
+                    "{nowhere:?}"
+                );
                 assert!(nowhere.search_url().unwrap().contains(".invalid:"));
             }
         }
@@ -2557,10 +2579,7 @@ mod tests {
         let pinned = beside(Some("192.0.2.7"), None, Some(id), None).unwrap();
         assert_eq!(pinned.address, "192.0.2.7");
         let session = node().render_line();
-        assert_eq!(
-            beside(None, Some(&session), Some(id), None),
-            Some(node())
-        );
+        assert_eq!(beside(None, Some(&session), Some(id), None), Some(node()));
         assert_eq!(beside(None, Some(SESSION_OWN), Some(id), None), None);
         // A single machine, and the primary itself, follow nobody: their own server.
         assert_eq!(beside(None, None, None, None), None);
@@ -2865,8 +2884,15 @@ mod tests {
                 address: "192.0.2.3".into(),
                 ..Node::default()
             };
-            node_beside(None, None, is_node, primary.as_deref(), Some(remembered), |_| None)
-                .map(|node| node.address)
+            node_beside(
+                None,
+                None,
+                is_node,
+                primary.as_deref(),
+                Some(remembered),
+                |_| None,
+            )
+            .map(|node| node.address)
         };
         assert_eq!(role(false, None), (false, None), "a client");
         assert_eq!(leads(role(false, None)).as_deref(), Some("192.0.2.3"));
