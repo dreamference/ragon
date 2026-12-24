@@ -241,14 +241,10 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             // Finished, but the record did not get its hash any more.
             record.installed = found;
         }
-        // Never finished, or partly deleted by an undo: there is nothing whole to keep. In every other
-        // case a copy that cannot be read may only be unreadable now.
-        let partial = if record.state == State::Leaving {
-            files::verify(self.layout, &record.installed).is_err()
-        } else {
-            record.installed.manifest.is_empty()
-                && files::unfinished(self.layout, &record.installed.id)
-        };
+        // No manifest: never finished, or an undo had begun to delete it. Any other fault of the copy may
+        // pass, or be repaired by a person, so it does not count here.
+        let partial = (record.installed.manifest.is_empty() || record.state == State::Leaving)
+            && files::unfinished(self.layout, &record.installed.id);
         if partial {
             return self.leave(record, why);
         }

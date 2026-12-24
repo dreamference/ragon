@@ -330,7 +330,8 @@ pub(crate) fn sealed(layout: &Layout, id: &str, version: &str) -> Result<Generat
     Ok(generation)
 }
 
-/// This folder never got its manifest, so it was never finished. `false` if that cannot be seen.
+/// This folder has no manifest: it never got one, or an undo has removed it. `false` if that cannot be
+/// seen.
 pub(crate) fn unfinished(layout: &Layout, id: &str) -> bool {
     matches!(layout.generation(id).join(MANIFEST).try_exists(), Ok(false))
 }

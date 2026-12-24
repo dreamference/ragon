@@ -603,6 +603,42 @@ fn r1_an_undo_that_was_cut_off_looks_at_the_old_paths_again() {
     assert_fallen_back(&machine, "half");
 }
 
+/// R1: as above, and now the copy cannot be read as it was. That does not show that the undo had begun to
+/// delete it: the old version has to answer first, and it does not.
+#[test]
+fn r1_an_undo_that_was_cut_off_keeps_a_copy_that_cannot_be_read_now() {
+    for lost in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = interrupted_by_an_old_updater(root.path(), 1);
+        let mut record = machine.record();
+        record.state = State::Leaving;
+        let record = serde_json::to_vec(&record).unwrap();
+        fs::write(machine.layout.record(), record).unwrap();
+        let folder = machine.layout.generation(N);
+        let aside = root.path().join("aside");
+        let file = if lost {
+            let file = folder.join("client/ragon");
+            fs::rename(&file, &aside).unwrap();
+            file
+        } else {
+            let file = folder.join("added");
+            fs::write(&file, "").unwrap();
+            file
+        };
+        let Ok(Outcome::Kept(why)) = machine.resume() else {
+            panic!("lost {lost}: the copy was given up");
+        };
+        assert!(why.contains("Nothing was deleted"), "lost {lost}: {why}");
+        if lost {
+            fs::rename(&aside, &file).unwrap();
+        } else {
+            fs::remove_file(&file).unwrap();
+        }
+        assert!(matches!(machine.resume(), Ok(Outcome::Kept(_))));
+        assert_fallen_back(&machine, "readable again");
+    }
+}
+
 /// R1: an old updater has replaced the launcher and not yet the runtime when the set-up starts. No copy of
 /// that is sealed, so no restart is asked for, and the updater can go on.
 #[test]
