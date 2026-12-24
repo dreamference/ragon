@@ -653,6 +653,9 @@ mod mac_app {
 
     const NEW: &str = "0.9.11";
 
+    /// Each test starts a program named `Ragon`, and the updater leaves the app alone while one runs.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A `Ragon.app` in `dir` whose program prints its version.
     fn app_in(dir: &Path, version: &str) -> PathBuf {
         let app = dir.join("Ragon.app");
@@ -702,6 +705,7 @@ mod mac_app {
 
     #[test]
     fn a_release_replaces_ragon_and_the_app_from_its_disk_image() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner());
         let key = SigningKey::from_bytes(&[7; 32]);
         let release = serve_with(&format!("v{NEW}"), false, &key, None, Some(disk_image(NEW)));
         let (root, bin, app) = installed_client();
@@ -718,6 +722,7 @@ mod mac_app {
 
     #[test]
     fn a_tampered_release_changes_neither_ragon_nor_the_app() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner());
         let (trusted, attacker) = (SigningKey::from_bytes(&[7; 32]), SigningKey::from_bytes(&[8; 32]));
         for (signer, tampered, refusal) in [
             (&trusted, Some("Ragon-"), "does not match its checksum"),
