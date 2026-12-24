@@ -647,7 +647,7 @@ function Test-NodePaired([string[]]$Homes) {
         if (-not $Folder) { continue }
         try { [IO.File]::GetAttributes((Join-Path $Folder ".config\dreamference\primary-jwt.pub.pem")) | Out-Null; return $true }
         catch [UnauthorizedAccessException] { return $true }
-        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { }
+        catch { } # Missing, or no answer: then the join goes on, and a request made twice is refused.
     }
     return $false
 }
