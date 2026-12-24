@@ -22,7 +22,10 @@ api.runtime.onSuspend.addListener(() => bridge.disconnect());
 // pages and other extensions cannot reach this listener).
 api.runtime.onMessage.addListener((msg, sender) => {
   if (sender.id !== api.runtime.id || sender.tab !== undefined) return undefined;
-  if (msg?.ragonPopup === "connect") return Promise.resolve({ ok: bridge.connect(msg.code), status });
+  if (msg?.ragonPopup === "connect") {
+    const ok = bridge.connect(msg.code);
+    return Promise.resolve({ ok, status: ok ? status : "refused: bad pairing code" });
+  }
   if (msg?.ragonPopup === "disconnect") { bridge.disconnect(); return Promise.resolve({ ok: true, status }); }
   if (msg?.ragonPopup === "status") return Promise.resolve({ ok: true, status });
   return undefined;

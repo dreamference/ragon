@@ -347,8 +347,10 @@ impl ExtensionRoute {
         if !crate::ext_bridge::valid_thread(&thread) {
             return Some(ToolOutput::error("invalid browser conversation"));
         }
+        // The table never evicts a choice. Overflow threads keep using the native browser,
+        // while existing threads retain their original route and security checks.
         if first_call && picks.len() >= 64 {
-            return Some(ToolOutput::error("browser conversation limit reached"));
+            return None;
         }
         if matches!(picks.get(&thread), Some(Pick::Other)) {
             return None;
