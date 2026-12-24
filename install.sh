@@ -1259,13 +1259,13 @@ say "$SIGNATURE_NOTE"
 # is built for Linux only, as is ragon-signal, Ragon over Signal's bridge. The bridge is installed and nothing more: it is off until `ragon signal setup`,
 # which fetches signal-cli and its Java runtime, pinned (specs/DREAMFERENCE_RAGON_SIGNAL.md §3).
 # ragon-delegate, the delegation plugin's server as a binary of its own, is Linux only too and
-# linked like ragon (see the install loop below). ragon-primary-watchdog, Linux only too, is off until
-# its own `install` runs as root.
+# linked like ragon (see the install loop below). ragon-primary-watchdog is off until its own
+# `install` runs as root.
 REQUIRED="ragon codex-code-mode-host"
 # ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
 # fixed path.
-OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue"
-[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations ragon-primary-watchdog"
+OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue ragon-primary-watchdog"
+[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
