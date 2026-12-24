@@ -1297,7 +1297,12 @@ mod tests {
         // A hook that reads nothing may be gone before its input is written.
         let _ = child.stdin.take().unwrap().write_all(b"{\"tool\": 1}\n");
         let output = child.wait_with_output().unwrap();
-        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+        // On a UTF-8 console (code page 65001) PowerShell itself puts a byte-order mark before what it
+        // pipes into a program.
+        let text = |bytes: &[u8]| {
+            let text = String::from_utf8_lossy(bytes);
+            text.trim_start_matches('\u{feff}').trim().to_string()
+        };
         (output.status.code(), text(&output.stdout), text(&output.stderr))
     }
 
