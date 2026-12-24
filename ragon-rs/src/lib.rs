@@ -1414,8 +1414,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = windows_tls::with_git_openssl(args, &user_args, airgapped::full_access_selected(&user_args));
     // A desk folder's commands find the desk environment first (desk_path.rs); a code project's do not.
     let args = desk_path::with_desk_path(args, &user_args, &codex_home, &code_index::session_dir(&user_args), app_server);
-    // The node this session picked as the least loaded of several, for the commands it runs
-    // (node.rs, owner Q108): they would otherwise browse again and might land on another.
+    // The node this session went to, for the commands it runs (node.rs): they would otherwise go by
+    // what `node.json` says when they start.
     let args = node::with_session_node(args);
     // The vendor's channels stay shut whatever a project's `.codex/config.toml` says (plugins.rs).
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());
