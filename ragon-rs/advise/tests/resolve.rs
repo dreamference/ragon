@@ -59,6 +59,26 @@ fn a_name_two_paired_nodes_share_selects_neither_in_either_order() {
 }
 
 #[test]
+fn a_name_two_advisors_share_selects_none_in_either_order() {
+    let paired = |first: &str, second: &str| {
+        [first, second].map(|url| Peer { name: "shared".into(), url: url.into(), advisor: true })
+    };
+    let mut other = peer("other", true);
+    other.name = "other".into();
+    for order in [paired("a", "b"), paired("b", "a")] {
+        assert_eq!(select_paired(&order, Some("shared"), None), None);
+        assert_eq!(select_paired(&order, None, Some("shared")), None);
+        // Nor a third node the user did not name.
+        let mut three = vec![other.clone()];
+        three.extend(order);
+        assert_eq!(select_paired(&three, Some(" Shared "), Some("other")), None);
+    }
+    // Nor when none of the nodes of that name is an advisor.
+    let coders = [peer("shared", false), peer("shared", false), peer("other", true)];
+    assert_eq!(select_paired(&coders, Some("shared"), None), None);
+}
+
+#[test]
 fn a_name_that_is_nowhere_falls_through_to_the_next_source() {
     let (r, browses) = run(Some("ghost"), Some("ghost2"), &[peer("adv", true)], &[]);
     assert_eq!(r.unwrap().peer.name, "adv");

@@ -1,11 +1,16 @@
 //! Edge cases the other test files leave out: the answer schema, the state file across restarts and
 //! from older shapes, the log and call record, the gate's exhausted branch and the rollout reader.
-use ragon_advise::gate::{Consult, stuck};
+use ragon_advise::gate::{self, Consult};
 use ragon_advise::hook::Level;
 use ragon_advise::resolve::{hook_registration, parse_level, status, status_message, Peer, Resolved, Source};
 use ragon_advise::rollout::{Item, parse};
 use ragon_advise::schema::{Verdict, parse as parse_answer};
 use ragon_advise::store::{CommandState, State, Store, iso, slot};
+
+/// The gate for commands that ended in the order they were called.
+fn stuck(items: &[Item], state: &State) -> Option<Consult> {
+    gate::stuck(items, &(0..items.len()).collect::<Vec<_>>(), state)
+}
 
 fn dir(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("advise-gaps-{name}-{}", std::process::id()));
@@ -158,18 +163,18 @@ fn the_rollout_reader_skips_what_it_cannot_use() {
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"other","output":"orphan"}}"#.to_string(),
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"w","output":{"exit":1}}}"#.to_string(),
     ];
-    let items = parse(&lines.join("\n"));
+    let items = parse(&lines.join("\n")).items;
     assert_eq!(items.len(), 2, "{items:?}");
     assert_eq!(items[0], Item::User("a\nb".into()), "parts without text are dropped");
     assert_eq!(items[1], Item::Command { id: "w".into(), command: "git status".into(), output: Some(r#"{"exit":1}"#.into()) });
-    assert_eq!(parse(""), Vec::<Item>::new());
+    assert_eq!(parse("").items, Vec::<Item>::new());
 }
 
 #[test]
 fn an_output_goes_to_the_latest_call_with_its_id_and_a_later_call_does_not_get_an_earlier_output() {
     let call = |id: &str, c: &str| format!(r#"{{"type":"response_item","payload":{{"type":"function_call","call_id":"{id}","arguments":"{{\"cmd\":\"{c}\"}}"}}}}"#);
     let out = |id: &str, o: &str| format!(r#"{{"type":"response_item","payload":{{"type":"custom_tool_call_output","call_id":"{id}","output":"{o}"}}}}"#);
-    let items = parse(&[call("1", "a"), call("1", "b"), out("1", "done")].join("\n"));
+    let items = parse(&[call("1", "a"), call("1", "b"), out("1", "done")].join("\n")).items;
     let outputs: Vec<Option<&str>> = items.iter().map(|i| if let Item::Command { output, .. } = i { output.as_deref() } else { None }).collect();
     assert_eq!(outputs, vec![None, Some("done")]);
 }

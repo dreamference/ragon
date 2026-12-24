@@ -1,9 +1,14 @@
 //! Unit-level gaps of the advisor crate: rollout parsing, the state file, the packet clip and the
 //! verdict gate's branches that the hook tests only reach through a whole session.
-use ragon_advise::gate::{Consult, stuck, verdict};
+use ragon_advise::gate::{self, Consult, verdict};
 use ragon_advise::packet::clip;
 use ragon_advise::rollout::{Item, parse, turn_start};
 use ragon_advise::store::{CommandState, State, Store};
+
+/// The gate for commands that ended in the order they were called.
+fn stuck(items: &[Item], state: &State) -> Option<Consult> {
+    gate::stuck(items, &(0..items.len()).collect::<Vec<_>>(), state)
+}
 
 fn cmd(command: &str, output: Option<&str>) -> Item {
     Item::Command { id: "c".into(), command: command.into(), output: output.map(Into::into) }
@@ -52,7 +57,7 @@ fn parse_reads_every_command_shape_and_pairs_outputs_by_call_id() {
         rec(r#"{"type":"function_call_output","call_id":"9","output":"orphan"}"#),
         rec(r#"{"type":"custom_tool_call_output","call_id":"5","output":{"k":1}}"#),
     ];
-    let items = parse(&lines.join("\n"));
+    let items = parse(&lines.join("\n")).items;
     assert_eq!(items.len(), 6, "{items:?}");
     assert_eq!(items[0], Item::User("a\nb".into()));
     assert_eq!(items[1], Item::Assistant("hi".into()));
@@ -119,6 +124,15 @@ fn stuck_counts_only_after_the_consult_point_and_a_pass_in_between_resets_it() {
     state.commands.insert(ragon_advise::store::slot("make"), CommandState { rounds: 0, at: 4, ..CommandState::default() });
     assert_eq!(stuck(&failing(6), &state), None, "only the two failures after `at` count");
     assert!(matches!(stuck(&failing(3), &State::default()), Some(Consult::Stuck { round: 1, prior: None, .. })));
+}
+
+#[test]
+fn a_command_started_before_the_consult_asks_for_no_second_round_when_it_ends_after_it() {
+    let mut state = State::default();
+    state.commands.insert(ragon_advise::store::slot("make"), CommandState { rounds: 1, at: 3, ..CommandState::default() });
+    let items = failing(4);
+    assert!(matches!(gate::stuck(&items, &[0, 1, 2, 3], &state), Some(Consult::Stuck { round: 2, .. })));
+    assert_eq!(gate::stuck(&items, &[0, 1, 3, 2], &state), None);
 }
 
 fn edited_turn(last: &str) -> Vec<Item> {

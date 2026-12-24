@@ -1934,13 +1934,16 @@ pub fn ragon_gmail_enabled() -> bool {
     }
     let read = |path: PathBuf| std::fs::read_to_string(path).ok();
     let chosen = config_file();
-    let user_path = ragon_airgapped::user_config_file();
-    let from_repository = chosen.as_ref().is_some_and(|path| {
-        !std::env::var("DREAMFERENCE_CONFIG_PATH").is_ok_and(|named| !named.is_empty())
-            && user_path.as_ref().is_none_or(|user| !compat::same_file(user, path))
-    });
-    let user = if from_repository { user_path.and_then(read) } else { None };
+    let from_repository = chosen.as_deref().is_some_and(is_repository_config);
+    let user = if from_repository { ragon_airgapped::user_config_file().and_then(read) } else { None };
     ragon_gmail_from_files(chosen.and_then(read).as_deref(), from_repository, user.as_deref())
+}
+
+/// Whether the config file [`config_file`] chose is the repository's own, not one the user named or
+/// keeps.
+pub(crate) fn is_repository_config(chosen: &Path) -> bool {
+    !std::env::var("DREAMFERENCE_CONFIG_PATH").is_ok_and(|named| !named.is_empty())
+        && ragon_airgapped::user_config_file().is_none_or(|user| !compat::same_file(&user, chosen))
 }
 
 /// [`ragon_gmail_enabled`]'s file tiers, given the file chosen, whether it is the repository's
