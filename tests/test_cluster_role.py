@@ -492,7 +492,9 @@ def test_a_node_and_a_primary_with_nodes_are_refused(terminal, monkeypatch, caps
     NodeSettings.set_pinned_primary(OLD_PRIMARY)
     monkeypatch.setattr(NodeSettings, "primary_name", classmethod(lambda cls: "old box"))
     assert _cli("join", "--yes") == 1
-    assert "already a node of old box" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "already a node of old box" in said
+    assert f"`ragon-admin node remove {NodeIdentity.read()}`" in said  # tracker #1559
 
 
 def test_joining_needs_a_terminal_and_linux(terminal, monkeypatch, capsys):

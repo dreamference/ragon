@@ -6,6 +6,8 @@ The refusals, the failures half way through a pairing, and what a machine on the
 
 import json
 import os
+import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -14,7 +16,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -540,6 +542,32 @@ def test_node_push_leaves_no_unverified_record_and_can_retry(push_recording, fai
     assert len(push_recording.authorized.read_text().splitlines()) == 1
 
 
+def _named_push(said: str) -> tuple[str, str, int, Path | None]:
+    """The push that a message names, as the command line reads it."""
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    (command,) = re.findall(r"ragon-admin node push [^`\n]*", said)
+    args = DreamferenceCLIController.build_parser().parse_args(shlex.split(command)[1:])
+    return args.address, args.user, args.ssh_port, args.identity
+
+
+def test_a_push_that_ends_early_names_itself_whole(push_recording, tmp_path, monkeypatch, capsys):
+    """#1559: "run node push again" left out the address, --user, the port and the key."""
+    key = tmp_path / "a key"
+    key.write_text("k")
+    with monkeypatch.context() as stopped:
+        stopped.setattr(NodePairing, "_push_locked", MagicMock(side_effect=KeyboardInterrupt))
+        assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, key)
+    assert _named_push(capsys.readouterr().out) == (PUSH_HOST, PUSH_USER, PUSH_PORT, key)
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, key)
+    capsys.readouterr()
+    for broken in ("same_pairing", "_verified_push"):
+        with monkeypatch.context() as changed:
+            changed.setattr(NodePairing, broken, lambda *_args: False)
+            assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, key)
+        assert _named_push(capsys.readouterr().out) == (PUSH_HOST, PUSH_USER, PUSH_PORT, key)
+
+
 def test_a_push_whose_key_goes_before_the_node_follows_saves_nothing(push_recording, capsys):
     """#1559: the node said yes to a key it no longer had, and the primary saved a dead pairing."""
     from dreamference.accounts.accounts_secondary import AccountsSecondary
@@ -551,6 +579,9 @@ def test_a_push_whose_key_goes_before_the_node_follows_saves_nothing(push_record
     said = capsys.readouterr().out
     assert "SSH key was removed here during the pairing" in said, said
     assert "could not follow this primary" in said and "SSH cleanup" not in said
+    # The secondary cannot know the address; the primary names the whole push.
+    assert "node push" not in next(line for line in said.splitlines() if "secondary says" in line)
+    assert _named_push(said) == (PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert not NodePairing.record_path(NODE).exists() and not NodePairing.known_hosts().exists()
     with patch.dict(os.environ, HOME=str(push_recording.home)):
         assert NodeSettings.role() == "single" and not NodeSettings.pairing()

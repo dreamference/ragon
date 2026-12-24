@@ -76,7 +76,7 @@ class NodeRemote:
             elif node.get("node") in paired:
                 tags.append("paired")
             else:
-                tags.append("not paired: `ragon-admin node add " + node["name"] + "` to manage it")
+                tags.append(f"not paired: `ragon-admin node add {node['name']}` to manage it")
             if node.get("main") != _FLAG_ON:
                 tags.append("not a coding model")
             role = forges.get(node.get("node") or "")

@@ -47,7 +47,9 @@ const CERTIFICATE_END: &str = "-----END CERTIFICATE-----";
 const CRL_LABEL: &str = "X509 CRL";
 const CRL_BEGIN: &str = "-----BEGIN X509 CRL-----";
 /// A node paired before the pin was kept has none; pairing it again pins its primary.
-const NO_PRIMARY: &str = "this node follows no primary: add the node again on the primary with `ragon-admin node add`";
+fn no_primary(node_id: Option<&str>) -> String {
+    format!("this node follows no primary: add the node again on the primary with `ragon-admin node add {}`", node_id.unwrap_or("<name>"))
+}
 const NOT_A_TRUST: &str = "the trust is not an authority and its list";
 
 /// The folder of the certificates below an account's home, as on Linux.
@@ -333,7 +335,7 @@ impl ClusterNode {
 
     /// Checks that the one primary this node follows signed exactly this answer, for this node.
     fn authorised(&self, token: &str, certificate: &str, trust: &str) -> Result<(), String> {
-        let pin = Pin::read(&self.pin)?.ok_or(NO_PRIMARY)?;
+        let pin = Pin::read(&self.pin)?.ok_or_else(|| no_primary(self.node_id.as_deref()))?;
         let claims = pin.claims(token).unwrap_or(Value::Null);
         let says = |name: &str, wanted: &str| claims.get(name).and_then(Value::as_str) == Some(wanted);
         let signed = says("iss", ISSUER)

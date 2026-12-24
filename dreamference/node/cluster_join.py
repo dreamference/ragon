@@ -98,7 +98,7 @@ class ClusterJoin(SecondaryPairing):
         if pinned and not (record is not None and record.primary_id == pinned):
             return (
                 f"This machine is already a node of {NodeSettings.primary_name()}. Remove it on"
-                " that primary first (`ragon-admin node remove`)."
+                f" that primary first (`ragon-admin node remove {node_id}`)."
             )
         nodes = [str(one.get("name") or one["node"]) for one in NodePairing.paired()]
         if nodes:
