@@ -273,19 +273,16 @@ class AccountsSecondary:
 
         With a pinned CA only the chain counts: the advertisement gives an address, while the
         node's certificate names only its DNS names, and the CA is that one node's alone (§6).
-        At the door, where the CA is the whole cluster's, the certificate has to name the primary
-        (`PrimaryDoor`).
+        Where the CA is the whole cluster's, the certificate has to name the primary, at either port
+        (`PrimaryConnection`).
         """
-        opener = None
-        if self.ca_file:
+        opener = context = None
+        if self.ca_file and self.node_id:
+            opener = PrimaryConnection.opener(self.node_id, self.ca_file)
+        elif self.ca_file:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             context.load_verify_locations(cafile=str(self.ca_file))
             context.check_hostname = False
-            if self.node_id:
-                own = self.ca_file.with_name(MACHINE_CA)
-                if own.is_file():
-                    context.load_verify_locations(cafile=str(own))
-                opener = PrimaryConnection.opener(context, self.node_id, self.ca_file)
         else:
             context = ssl.create_default_context()
         request = urllib.request.Request(url, data=body or None, headers=headers, method=method)
