@@ -66,7 +66,7 @@ the gate stay local until they do. Setting the collector looks its name up once 
 addresses as approved: an answer with any other address ends the export until the collector is set
 again. It is refused, and nothing is looked up, while the air gap would hold an export. A batch counts
 as sent only when the collector's whole answer was read and refuses no record. A file created, removed
-or renamed in the folder of the project's policy file during a turn keeps
+or renamed in the folder of the project's or of the user's policy file during a turn keeps
 that turn local too: a policy may have come and gone. Admin reports the air gap as on after the next
 exporter has answered that it reads it as on. A refusal is written down beside the collector's settings:
 until an exporter gives that answer or the admin sets the air gap off, Admin says "not confirmed",
