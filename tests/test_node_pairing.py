@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import A_RAGON_ADMIN
 
+from dreamference.cli.monitor_command import MonitorCommand
 from dreamference.node import node_pairing
 from dreamference.node.key_accounts import KeyAccounts
 from dreamference.node.node_browser import NodeBrowser
@@ -4364,3 +4365,13 @@ def test_a_record_that_offers_no_work_is_no_paired_node(monkeypatch, tmp_path, m
     assert NodePairing.paired() == [] and NodePairing.find("spark-1", browse=False) is None
     assert not NodePairing.is_member(NODE)
     assert [record["node"] for record in NodePairing.on_record()] == [NODE]
+
+
+@pytest.mark.parametrize(
+    "mark", [{"unconfirmed": True}, {"unpair_confirmed": True}, {"wipe_confirmed": True}]
+)
+def test_the_monitor_command_lists_no_node_that_offers_no_work(monkeypatch, tmp_path, mark):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert MonitorCommand.paired_nodes() == sorted([NODE, "spark-1"])
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, **mark}))
+    assert MonitorCommand.paired_nodes() == []
