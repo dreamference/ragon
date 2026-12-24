@@ -592,6 +592,32 @@ finally:
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// On a busy host the first start of a newly written script can take longer than the product's
+    /// first probe waits; a test about warm reads must not fail on that.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fixture_script_that_starts_four_seconds_late_still_serves_a_warm_read() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("ragon-admin");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+sleep 4
+printf '%s\n' '{"ready":true,"mode":"read-only"}'
+while read -r _; do printf '%s\n' '{"ok":true,"fields":{"mode":"warm"}}'; done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let worker = WarmReadWorker::new(home.path().to_path_buf(), bin, Duration::from_secs(5));
+        let answer = worker
+            .query(&json!({"action": "status", "inputs": {}}), 65536)
+            .await
+            .unwrap();
+        assert_eq!(answer["fields"]["mode"], "warm");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn bounded_queue_rejects_excess_concurrent_reads() {
