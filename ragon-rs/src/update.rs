@@ -3069,12 +3069,11 @@ mod tests {
     /// tests/test_shipped_programs.py compares this list with the installer and the packages.
     #[test]
     fn an_update_on_linux_brings_the_programs_that_only_linux_has() {
-        const LINUX_ONLY: [&str; 6] = [
+        const LINUX_ONLY: [&str; 5] = [
             "ragon-docs",
             "ragon-signal",
             "ragon-delegate",
             "ragon-node-monitor",
-            "ragon-automation-run-one",
             "ragon-automations",
         ];
         let elsewhere = [optional_on("macos"), optional_on("windows")].concat();
