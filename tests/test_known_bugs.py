@@ -297,14 +297,16 @@ def test_a_tracked_file_that_is_not_on_disk_changes_nothing(merged: Checkout) ->
 
 KEPT: Final[str] = "7 tests/test_kept.py::test_kept\n"
 STALE: Final[str] = "7 tests/test_gone.py::test_gone\n"
-ON_DISK: Final[tuple[str, ...]] = (
+ON_DISK: Final = (
     "file",
     "missing",
     "sparse",
     "folder",
     "link",
     "dangling link",
-    "pipe",
+    pytest.param(
+        "pipe", marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+    ),
 )
 
 
