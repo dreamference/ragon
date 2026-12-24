@@ -667,11 +667,17 @@ class NodePairing:
             cls._update(record)
 
     @classmethod
-    def _update(cls, record: dict[str, Any]) -> None:
-        """Saves a changed record, unless its node was removed or paired again meanwhile."""
+    def _update(cls, record: dict[str, Any]) -> bool:
+        """Saves a changed record, unless its node was removed or paired again meanwhile.
+
+        Returns:
+            bool: The record was saved.
+        """
         with cls.node_lock(record["node"]):
-            if cls.same_pairing(cls.stored(record["node"]), record):
+            current = cls.same_pairing(cls.stored(record["node"]), record)
+            if current:
                 cls._save(record)
+        return current
 
     @classmethod
     def overlay_domain(cls) -> str:

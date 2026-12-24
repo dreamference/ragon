@@ -743,7 +743,14 @@ class NodeProvisioner:
             "image": self.plan.get("image"),
             "date": datetime.date.today().isoformat(),
         }
-        NodePairing._save(record)
+        if not NodePairing._update(record):
+            self.results[host].pop("paired_record", None)
+            return self._fail(
+                host,
+                "pair",
+                "its pairing was removed or paired again meanwhile",
+                f"ragon-admin node add {host}",
+            )
         self.results[host].update(paired_record=record, node=record["node"])
         return True
 

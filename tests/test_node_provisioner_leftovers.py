@@ -494,7 +494,7 @@ def test_pair_reuses_a_working_record_and_records_the_overlay_name(prov, monkeyp
         pin_host_keys=lambda c, i, k: True,
         run=lambda c, r, *a: SimpleNamespace(returncode=0),
         is_overlay_name=lambda c, a: True,
-        _save=lambda c, r: saved.append(r),
+        _update=lambda c, r: saved.append(r) or True,
     )
     prov.bundle = None
     assert prov._step_pair(NODE, _Session()) is True
@@ -512,10 +512,41 @@ def test_pair_over_the_session_when_no_record_and_when_it_fails(prov, monkeypatc
         monkeypatch,
         pair_over_session=lambda c, s: record,
         is_overlay_name=lambda c, a: False,
-        _save=lambda c, r: None,
+        _update=lambda c, r: True,
     )
     assert prov._step_pair(NODE, _Session()) is True
     assert prov.results[NODE]["paired_record"] is record
+
+
+@pytest.mark.parametrize("meanwhile", ["removed", "paired again"])
+def test_pair_does_not_save_over_a_pairing_that_changed_meanwhile(prov, monkeypatch, meanwhile):
+    pairing = node_provisioner.NodePairing
+    prov.results[NODE]["probe"]["node_id"] = "nid"
+    record = {"name": "n", "node": "nid", "user": "u", "membership": "first"}
+    pairing._save(record)
+    other = None if meanwhile == "removed" else {**record, "membership": "second"}
+
+    def answer(cls, asked, *args):
+        # The change lands while the node answers, after the record was read.
+        if other is None:
+            cls.record_path("nid").unlink()
+        else:
+            cls._save(other)
+        return SimpleNamespace(returncode=0)
+
+    _pairing(
+        monkeypatch,
+        find=lambda c, i, browse=False: c.stored(i),
+        pin_host_keys=lambda c, i, k: True,
+        run=answer,
+        is_overlay_name=lambda c, a: False,
+    )
+    prov.bundle = None
+    assert prov._step_pair(NODE, _Session()) is False
+    assert pairing.stored("nid") == other
+    assert prov.results[NODE]["failed"] == "pair"
+    assert "removed or paired again" in prov.results[NODE]["reason"]
+    assert "paired_record" not in prov.results[NODE]
 
 
 # -- bookkeeping and dry run ---------------------------------------------------------------------
