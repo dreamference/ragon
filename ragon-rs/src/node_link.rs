@@ -15,6 +15,7 @@ use ragon_remote_node::node_account::{SOCKET_NAME, administers};
 use ragon_remote_node::link_report::{Identity, build_of};
 use ragon_remote_node::node_doors::{NodeDoors, Ports};
 use ragon_supervisor::cli::{Options, SUPERVISOR_LOG};
+use ragon_remote_node::primary_only::Places;
 use ragon_supervisor::macos_launchd::NODE_HOME;
 
 /// What this node tells its primary about itself, from its account's home and its engine's command
@@ -51,6 +52,12 @@ pub fn kept_in<'a>(home: &'a Path, opts: &'a Options) -> &'a Path {
     if opts.service || home == Path::new(NODE_HOME) { &opts.state_dir } else { home }
 }
 
+/// Where the service tells the other accounts whom the node follows. The common folder is a Mac's
+/// LaunchDaemon's; no other service has one.
+fn places(home: &Path, opts: &Options) -> Places {
+    if home == Path::new(NODE_HOME) { Places::installed(&opts.state_dir) } else { Places::only(&opts.state_dir) }
+}
+
 /// Takes the pairing's requests from the paired account, when this service has an account of its own.
 pub fn keep_for_paired_account(home: &Path, opts: &Options) {
     let kept = kept_in(home, opts);
@@ -58,10 +65,10 @@ pub fn keep_for_paired_account(home: &Path, opts: &Options) {
         return;
     }
     #[cfg(unix)]
-    let opened = NodeKeeper::new(kept, &id_file(home), administers).open(&opts.state_dir.join(SOCKET_NAME));
+    let opened = NodeKeeper::new(kept, &id_file(home), administers).told_in(places(home, opts)).open(&opts.state_dir.join(SOCKET_NAME));
     #[cfg(windows)]
     let opened = ragon_remote_node::node_account::paired_accounts()
-        .and_then(|accounts| NodeKeeper::new(kept, &id_file(home)).open(&opts.name, &accounts));
+        .and_then(|accounts| NodeKeeper::new(kept, &id_file(home)).told_in(places(home, opts)).open(&opts.name, &accounts));
     if let Err(error) = opened {
         log_to(&opts.state_dir)(&format!("cluster: this node cannot be paired, its socket did not open: {error}"));
     }
@@ -72,7 +79,7 @@ pub fn keep_for_paired_account(home: &Path, opts: &Options) {
 pub fn doors(home: &Path, opts: &Options) -> NodeDoors {
     let (kept, say) = (kept_in(home, opts), log_to(&opts.state_dir));
     let doors = NodeDoors::new(kept, Ports::of(opts.port), identity(home, &opts.engine), Box::new(say));
-    if kept == home { doors } else { doors.told_in(&opts.state_dir) }
+    if kept == home { doors } else { doors.told_in(places(home, opts)) }
 }
 
 fn log_to(state: &Path) -> impl Fn(&str) + Send + use<> {
@@ -138,10 +145,11 @@ mod tests {
         certificate(&state);
         assert_eq!(doors.engine_port(), Some(18000));
         // After an update, or a restart, the service says it before it starts anything.
-        use ragon_remote_node::primary_only::published;
-        assert_eq!(published(&state), None);
+        use ragon_remote_node::primary_only::{Places, published};
+        let said = || published(&Places::only(&state));
+        assert_eq!(said(), None);
         drop(super::doors(&profile, &opts));
-        assert_eq!(published(&state), Some(Ok(String::new())), "a pin that names no primary");
+        assert_eq!(said(), Some(Ok(String::new())), "a pin that names no primary");
         std::fs::remove_dir_all(root).unwrap();
     }
 

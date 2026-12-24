@@ -1304,6 +1304,7 @@ fn uninstall(opts: &Options) -> i32 {
 #[cfg(target_os = "macos")]
 mod mac {
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::process::Command;
 
     use super::{Options, run_args, supervisor_running, wait_for};
@@ -1501,6 +1502,21 @@ mod mac {
         }
     }
 
+    /// Makes [`launchd::COMMON_DIR`] for `account` where the installer made none. One that is there
+    /// stays as it is: the account may have put a link in its place, and root follows none.
+    fn make_common_folder(account: &str) -> Result<(), String> {
+        let (home, folder) = (Path::new(launchd::NODE_HOME), Path::new(launchd::COMMON_DIR));
+        let config = home.join(".config");
+        if folder.symlink_metadata().is_ok() || config.is_symlink() {
+            return Ok(());
+        }
+        let made = std::fs::create_dir_all(folder).and_then(|()| {
+            [home, &config, folder].iter().try_for_each(|at| std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)))
+        });
+        made.map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+        run("chown", &["-h".into(), account.to_string(), folder.display().to_string()])
+    }
+
     fn install_steps(opts: &Options) -> Result<(), String> {
         if !is_root() {
             return Err("needs root: sudo ragon server install -- <engine> [args...]".into());
@@ -1526,6 +1542,9 @@ mod mac {
             None => None,
         };
         crate::state_folder::close(state, uid, before)?;
+        if kind == Kind::Daemon {
+            make_common_folder(&account)?;
+        }
         // The mains settings from before the first install, kept (root's file) for the uninstall;
         // a reinstall keeps the original values.
         let saved = state.join(power::SAVED_FILE);
