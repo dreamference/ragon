@@ -298,6 +298,22 @@ fn a_secondary_whose_primary_cannot_be_found_says_so_in_one_plain_line() {
 }
 
 #[test]
+fn a_single_node_retries_when_its_port_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = Node::new(dir.path(), "single", None);
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken_port = occupied.local_addr().unwrap().port();
+    node.port = taken_port;
+
+    node.serve("");
+    node.wait_serving();
+
+    assert_ne!(node.port, taken_port);
+    assert_eq!(request(node.port, "GET", "/").status, 401);
+    drop(occupied);
+}
+
+#[test]
 fn a_single_node_serves_its_own_page_as_before() {
     let dir = scratch("single");
     // No settings file at all, and a lone advertised node: both are single.
