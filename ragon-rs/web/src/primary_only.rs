@@ -86,13 +86,19 @@ fn installed_now() -> Installed {
     static LAST: Mutex<Option<(Instant, Installed)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     match last.as_ref() {
-        Some((at, found)) if at.elapsed() < FRESH => found.clone(),
+        Some((at, found)) if at.elapsed() < FRESH && !newly_paired(found, &InstalledNode::usual_state()) => found.clone(),
         _ => {
             let found = InstalledNode::find().map(|node| node.map(|node| node.state));
             *last = Some((Instant::now(), found.clone()));
             found
         }
     }
+}
+
+/// Whether the node in the `usual` folder says that it is paired although none was `found` a moment
+/// ago: it was installed since.
+fn newly_paired(found: &Installed, usual: &Path) -> bool {
+    found == &Ok(None) && primary_only::published(usual).is_some()
 }
 
 /// The primary's id when this machine is a node without Python that serves its primary alone, as
@@ -488,6 +494,8 @@ mod tests {
         primary_only::publish(usual.path(), Some(&Ok("node-0c7a7c1e".into()))).unwrap();
         assert_eq!(learns(unknown(), true), Some(Ok("node-0c7a7c1e".into())));
         assert_eq!(learns(Ok(None), true), None, "no node is installed");
+        assert!(newly_paired(&Ok(None), usual.path()), "it is looked up again at once");
+        assert!(!newly_paired(&Ok(None), home.path()) && !newly_paired(&service(), usual.path()));
 
         // The node of the person who runs it: a pin and a certificate in that home.
         let pin = ragon_remote_node::primary_pin::path(home.path());
