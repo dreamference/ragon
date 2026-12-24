@@ -98,16 +98,22 @@ fn enable(files: &Files) -> Result<(), String> {
 /// The policy files say off: an air gap that was set on before needs no answer now. An "off" that only
 /// the environment says changes nothing about it.
 fn not_asked_any_more(files: &Files) -> Result<(), String> {
-    if !settings::unanswered(&files.dir) || !files.files_allow_network() {
+    if !files.set_off_since_asked() {
         return Ok(());
     }
     remove(&files.dir, UNANSWERED_FILE)?;
     // Set on in the meantime: the policy is written before the question.
     if !files.files_allow_network() {
-        settings::replace(&files.dir, UNANSWERED_FILE, "").map_err(|e| e.to_string())?;
+        ask(&files.dir)?;
         return Err("the air gap changed".into());
     }
     Ok(())
+}
+
+/// Leaves the question that the next export answers.
+fn ask(dir: &Path) -> Result<(), String> {
+    let policy = ragon_airgapped::user_config_file().unwrap_or_default();
+    settings::replace(dir, UNANSWERED_FILE, &policy.to_string_lossy()).map_err(|e| e.to_string())
 }
 
 /// The admin set the air gap off: no answer is needed, and a refusal counts no more. In this order,
@@ -182,7 +188,7 @@ fn confirmed(files: &Files, lock: &mut Option<File>) -> Result<bool, String> {
     let dir = &files.dir;
     *lock = stopped(dir)?;
     // First, so that it is there too if this program is ended while it waits.
-    settings::replace(dir, UNANSWERED_FILE, "").map_err(|e| e.to_string())?;
+    ask(dir)?;
     // Without a collector, or with a switch off, there is no next one, and none to take back what the
     // last one answered.
     if !dir.join(FILE).exists() || files.switched_on().is_err() {
@@ -238,6 +244,11 @@ fn settle(files: &Files) {
         return;
     }
     // If anything here fails, the question stays, and it holds the export too.
+    if files.set_off_since_asked() {
+        // Nobody waits for an answer, and an "off" that the files say is no refusal.
+        let _ = not_asked_any_more(files);
+        return;
+    }
     if let Some(why) = files.air_gap_is_off() {
         if settings::replace(dir, NOT_CONFIRMED_FILE, &why).is_err() {
             return;

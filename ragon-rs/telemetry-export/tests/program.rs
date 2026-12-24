@@ -319,7 +319,12 @@ fn the_air_gap_is_not_confirmed_while_the_next_export_reads_it_as_off() {
     let mut run = overridden();
     assert_eq!(run.says(), "ready");
     home.policy("ragon_airgapped = \"on\"\n");
-    assert_eq!(run.says(), "ended: the configuration changed");
+    // The file ends it also where the environment says off.
+    let said = run.says();
+    assert!(
+        said.starts_with("ended: the air gap is on in the configuration"),
+        "{said}"
+    );
     run.leaves();
     let ended = home.command("ended").spawn().unwrap();
     let _next = overridden();
@@ -430,6 +435,8 @@ fn an_air_gap_confirmed_with_a_switch_off_still_needs_the_next_exports_answer() 
             let why = status["not_confirmed"].as_str().unwrap_or_default();
             assert!(why.contains("DREAMFERENCE_RAGON_AIRGAPPED"), "{status}");
         }
+        // As Admin does it: first the policy, then the word to this program.
+        home.policy("ragon_airgapped = \"off\"\n");
         assert!(home.command("lifted").output().unwrap().status.success());
         let run = Running::of(&mut home.overridden());
         assert_eq!(run.says(), "ready");
@@ -596,7 +603,11 @@ fn an_off_from_another_policy_file_than_the_admins_is_still_a_refusal() {
         command.env("XDG_STATE_HOME", &state);
         command
     };
-    assert!(enabled(word("enable"), "https://192.0.2.7").status.success());
+    assert!(
+        enabled(word("enable"), "https://192.0.2.7")
+            .status
+            .success()
+    );
     home.config("[features]\ntelemetry = true\n");
     home.policy("ragon_airgapped = \"on\"\n");
     assert!(word("ended").output().unwrap().status.success());
