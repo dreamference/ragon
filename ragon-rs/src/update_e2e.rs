@@ -17,6 +17,11 @@ fn program(version_line: &str) -> Vec<u8> {
     format!("#!/bin/sh\necho '{version_line}'\n").into_bytes()
 }
 
+/// `ragon-rescue` of a release, which answers `--stores`.
+fn rescue_program() -> Vec<u8> {
+    b"#!/bin/sh\n# rescue from the release\necho '{\"state\": [\"5\", \"6\"]}'\n".to_vec()
+}
+
 fn gz(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(bytes).unwrap();
@@ -47,7 +52,8 @@ fn serve_with(
     for (name, body) in [
         ("ragon", program(&format!("ragon {}", tag.trim_start_matches('v')))),
         (CODE_MODE_HOST, program("code mode host from the release")),
-        (RESCUE_COMMAND, program("rescue from the release")),
+        // One that ends in `mute` does not say which stores it reads.
+        (RESCUE_COMMAND, if tag.ends_with("mute") { program("rescue from the release") } else { rescue_program() }),
     ] {
         let archive = gz(&body);
         per_target.push_str(&format!("{}  {name}-{target}.gz\n", hex_sha256(&archive)));
@@ -316,16 +322,32 @@ mod through_the_record {
         fn alert(&mut self, _: &str) {}
     }
 
+    /// What an update printed.
+    #[derive(Clone, Default)]
+    struct Said(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Said {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     struct Node {
         root: tempfile::TempDir,
         host: StandIn,
         key: SigningKey,
+        said: Said,
+        /// The folder of a Mac node.
+        node: Option<PathBuf>,
     }
 
     impl Node {
         /// Version [`OLD`] where install.sh puts it, never set up.
         fn installed() -> Self {
-            let node = Self { root: tempfile::tempdir().unwrap(), host: StandIn::default(), key: SigningKey::from_bytes(&[7; 32]) };
+            let node = Self { root: tempfile::tempdir().unwrap(), host: StandIn::default(), key: SigningKey::from_bytes(&[7; 32]), said: Said::default(), node: None };
             let write = |path: PathBuf, bytes: &[u8]| {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, bytes).unwrap();
@@ -382,9 +404,25 @@ mod through_the_record {
             let folders = Folders { generations: self.at("generations"), state: self.at("state") };
             let mut here =
                 installation_of(&self.ragon(), folders, Some(self.at("config.toml")), Some(self.at("bin/ragon-admin"))).unwrap();
+            if self.node.is_some() {
+                here.place.installed.node.clone_from(&self.node);
+                here = Here::new(Folders { generations: self.at("generations"), state: self.at("state") }, here.place);
+            }
             here.layout.reserve_bytes = 1 << 16;
             here.host = Some(Box::new(self.host.clone()));
+            here.out = Box::new(self.said.clone());
             here
+        }
+
+        /// The lines printed since the last look.
+        fn said(&self) -> String {
+            String::from_utf8(std::mem::take(&mut *self.said.0.lock().unwrap())).unwrap()
+        }
+
+        /// The formats of `state` that a kept version says it reads.
+        fn reads(&self, version: &str) -> serde_json::Value {
+            let manifest = std::fs::read(self.at("generations").join(version).join("manifest.json")).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&manifest).unwrap()["stores"]["state"].clone()
         }
 
         fn update(&self, api: &str, here: Here) -> anyhow::Result<()> {
@@ -459,6 +497,7 @@ mod through_the_record {
 
         node.update_to(CANDIDATE).expect("the candidate installs");
         assert_eq!((node.starts().as_str(), node.kept()), (CANDIDATE, vec![OLD.to_string(), CANDIDATE.into()]));
+        assert_eq!(node.reads(CANDIDATE), serde_json::json!(["5", "6"]), "the release says it, not the version before it");
         let new = node.at("generations").join(CANDIDATE);
         assert!(new.join("client").join(CODE_MODE_HOST).is_file(), "every program of the release came too");
         assert!(new.join("venv/bin/ragon-admin").is_file() && new.join("venv/bin/python3").is_symlink());
@@ -480,6 +519,69 @@ mod through_the_record {
         assert!(code == 1 && out.contains("no previous version"), "{out}");
         node.update_to(CANDIDATE).expect("the same candidate installs again");
         assert_eq!(node.starts(), CANDIDATE);
+    }
+
+    /// Acceptance of #1252: the path of the program that needs no `ragon` is said after every update.
+    #[test]
+    fn every_update_says_where_ragon_rescue_is_however_it_ended() {
+        let node = Node::set_up();
+        let rescue = format!("{} --rollback", node.at("generations/ragon-rescue").display());
+        node.host.0.lock().unwrap().sick = Some(CANDIDATE);
+        node.update_to(CANDIDATE).unwrap_err();
+        let said = node.said();
+        assert!(said.contains(&rescue) && !said.contains("is installed"), "{said}");
+        node.host.0.lock().unwrap().sick = None;
+        node.update_to(CANDIDATE).unwrap();
+        let said = node.said();
+        assert!(said.contains(&rescue) && said.contains(&format!("Ragon {CANDIDATE} is installed")), "{said}");
+    }
+
+    #[test]
+    fn a_release_that_does_not_say_what_it_reads_is_not_installed() {
+        let node = Node::set_up();
+        let before = node.files();
+        let error = format!("{:#}", node.update_to("0.9.11-mute").unwrap_err());
+        assert!(error.contains("which data it can read"), "{error}");
+        assert_eq!((node.starts().as_str(), node.files()), (OLD, before));
+    }
+
+    /// The node of a Mac as install.sh leaves it: its engine and the daemon's `ragon` are of one version
+    /// with the client, so they change in the same copy, and its old folder stays as it is.
+    #[test]
+    fn a_mac_node_gets_its_engine_and_its_ragon_in_the_copy() {
+        let mut node = Node::installed();
+        let prefix = node.at("node");
+        for folder in ["bin", "engine-0.9.10"] {
+            std::fs::create_dir_all(prefix.join(folder)).unwrap();
+        }
+        std::fs::write(prefix.join("bin/ragon"), program(&format!("ragon {OLD}"))).unwrap();
+        std::fs::set_permissions(prefix.join("bin/ragon"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(prefix.join("engine-0.9.10/server"), OLD).unwrap();
+        std::fs::write(prefix.join("engine-0.9.10/only-old"), OLD).unwrap();
+        symlink("engine-0.9.10", prefix.join("engine")).unwrap();
+        node.node = Some(prefix.clone());
+        node.adopt();
+
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("server"), CANDIDATE).unwrap();
+        let tar = std::process::Command::new("tar").args(["-czf", "-", "-C"]).arg(folder.path()).arg("server").output().unwrap();
+        let engine = (crate::mac_node_update::engine_asset(CANDIDATE), tar.stdout);
+        let before = node.files();
+        // The release of a machine without its engine changes nothing.
+        let error = format!("{:#}", node.update_to(CANDIDATE).unwrap_err());
+        assert!(error.contains("carries no ragon-engine-macos"), "{error}");
+        assert_eq!(node.files(), before);
+
+        let release = serve_with(&format!("v{CANDIDATE}"), true, &node.key, None, Some(engine));
+        node.update(&release.api, node.here()).expect("the candidate installs");
+        let new = node.at("generations").join(CANDIDATE);
+        assert_eq!(version_of(&new.join("node")), CANDIDATE);
+        assert_eq!(std::fs::read_to_string(new.join("engine/server")).unwrap(), CANDIDATE);
+        assert!(!new.join("engine/only-old").exists(), "the old engine was replaced, not written over");
+        let now = node.files();
+        assert!(before.iter().filter(|(path, _)| !path.starts_with(node.at("state"))).all(|(path, was)| now.get(path) == Some(was)));
+        assert_eq!(node.roll_back(node.here(), &["--rollback", "--yes"]).0, 0);
+        assert_eq!(version_of(&node.at("generations").join(OLD).join("node")), OLD);
     }
 
     /// `ragon-admin` typed by a person and the desktop app both start at an old path, where the fence keeps
