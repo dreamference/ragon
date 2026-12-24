@@ -511,9 +511,13 @@ def test_a_used_request_whose_key_is_gone_is_closed_and_a_new_one_can_be_sent(
     assert list(SecondaryPairingRecord.path().parent.glob("pairing-*.json")) == []
     assert not NodeAdminRuntime.followed()
 
-    # The command it names sends a new request.
+    # The command it names sends a new request. A join does that on Linux only and elsewhere says so.
     asked.clear()
+    capsys.readouterr()
     assert command.run() == 1
+    if command is ClusterJoin and not sys.platform.startswith("linux"):
+        assert "needs Linux in this release" in capsys.readouterr().out and asked == []
+        return
     assert ("POST", PAIRING_REQUESTS_PATH) in asked, capsys.readouterr().out
 
 
