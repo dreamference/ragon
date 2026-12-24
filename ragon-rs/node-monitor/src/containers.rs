@@ -17,6 +17,9 @@ const DOCKER: &str = "/var/run/docker.sock";
 const ASK: &str = "containers.ask";
 const SAVED: &str = "containers.json";
 const LABEL: &str = "ragon.restart";
+const RECORD: &str = "record.json";
+/// While the record says one of these, the service starts nothing (`entry` in its `record.rs`).
+const HOLDS: [&str; 3] = ["held", "checking", "repair"];
 const ROUND: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ANSWER: u64 = 4 << 20;
@@ -25,6 +28,11 @@ const ENDED: &str = "/containers/json?all=1&filters=%7B%22status%22%3A%5B%22exit
 /// The path unit misses a file that is written while the service runs. After that many times the service
 /// has seen this end and starts nothing: a person stopped the container.
 const TIMES: u8 = 3;
+
+#[derive(Deserialize)]
+struct Record {
+    state: String,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -68,6 +76,18 @@ impl Watch {
         if !ask.exists() {
             self.asked.clear();
             return Ok(());
+        }
+        // To ask now would use up the times, and what ended meanwhile would stay down.
+        match std::fs::read(self.state.join(RECORD)) {
+            Ok(record) => {
+                let record: Record = serde_json::from_slice(&record)?;
+                if HOLDS.contains(&record.state.as_str()) {
+                    return Ok(());
+                }
+            }
+            // The set-up was undone, and the service gives the containers back.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
         let saved: BTreeMap<String, serde_json::Value> =
             serde_json::from_slice(&std::fs::read(self.state.join(SAVED))?)?;
@@ -195,6 +215,9 @@ mod tests {
             r#"{"b1": {"name": "x", "restart": "always"}}"#,
         )
         .unwrap();
+        let record = |now: &str| {
+            std::fs::write(state.join(RECORD), format!(r#"{{"state": "{now}"}}"#)).unwrap();
+        };
         watch.round().unwrap_err();
         docker(&socket, &containers);
         let mut asks = |rounds: usize| {
@@ -217,9 +240,17 @@ mod tests {
         // It ran and ended again.
         set(&[("b1", json!(null), "2")]);
         assert_eq!(asks(5), usize::from(TIMES));
+        // It ends while an update holds every start. It is shown when that is over.
+        set(&[("b1", json!(null), "3")]);
+        for now in HOLDS {
+            record(now);
+            assert_eq!(asks(5), 0);
+        }
+        record("stable");
+        assert_eq!(asks(5), usize::from(TIMES));
         // One made after the set-up.
         set(&[
-            ("b1", json!(null), "2"),
+            ("b1", json!(null), "3"),
             ("c1", json!({"ragon.restart": "unless-stopped"}), "1"),
         ]);
         assert_eq!(asks(5), usize::from(TIMES));
