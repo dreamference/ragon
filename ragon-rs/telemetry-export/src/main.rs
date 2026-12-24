@@ -90,6 +90,8 @@ fn enable(files: &Files) -> Result<(), String> {
     settings.approved = addresses(&System, &settings.collector).map_err(|e| e.to_string())?;
     let approval = TraceContext::root().map_err(|e| e.to_string())?;
     settings.approval = approval.trace_id();
+    // Before the settings, which let an export begin.
+    files.name_admins_file()?;
     settings.write(&files.dir).map_err(|e| e.to_string())?;
     println!("{}", settings.collector.authority());
     Ok(())

@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use ragon_airgapped::{Level, Source};
+use ragon_airgapped::{Level, Resolved, Source};
+use ragon_log::telemetry::{ADMIN_POLICY_FILE, admin_policy_name};
 
 use crate::settings::{self, Settings};
 use crate::wire::MOVED;
@@ -40,6 +41,10 @@ pub const NO_ANSWER_YET: &str =
     "the air gap is not confirmed: no telemetry export has answered yet";
 
 const AIR_GAPPED: &str = "the machine is air-gapped";
+
+/// Why nothing is exported although the policy files of this program's own home may say off.
+const ADMINS_FILE: &str =
+    "the air-gap policy that Admin wrote cannot be read; set the air gap again in Admin";
 
 /// Why nothing is exported while only the environment says that the air gap is off. Admin shows what the
 /// file says, and whoever set it there need not have asked an export.
@@ -92,9 +97,55 @@ impl Files {
         })
     }
 
-    /// The policy files say off, whatever this process's environment says.
+    /// The policy files say off, Admin's one included, whatever this process's environment says.
     pub fn files_allow_network(&self) -> bool {
-        is_off(&ragon_airgapped::resolve_with(&[], None))
+        is_off(&self.resolve(None))
+    }
+
+    /// The air gap by this program's own policy files and by the one that Admin wrote, which is another one
+    /// where the home folder is. The strictest counts. As everywhere, `environment` beats the files.
+    fn resolve(&self, environment: Option<String>) -> Resolved {
+        let own = ragon_airgapped::resolve_with(&[], environment);
+        if own.source == Source::Environment || !is_off(&own) {
+            return own;
+        }
+        self.admins()
+            .filter(|admins| !is_off(admins))
+            .unwrap_or(own)
+    }
+
+    /// What Admin's policy file says; `None` while Admin has named none. One that cannot be found or read
+    /// counts as on.
+    fn admins(&self) -> Option<Resolved> {
+        let file = self.admins_file()?;
+        let text = if admin_policy_name(&file).is_some() {
+            ragon_airgapped::read_file(&file).unwrap_or_else(|| Err("it is gone".into()))
+        } else {
+            Err("its name cannot be read".into())
+        };
+        Some(ragon_airgapped::resolve_read(None, None, &[(file, text)]))
+    }
+
+    /// The file that Admin named, or an empty path where the name cannot be read.
+    fn admins_file(&self) -> Option<PathBuf> {
+        match std::fs::read_to_string(self.dir.join(ADMIN_POLICY_FILE)) {
+            Ok(name) => Some(PathBuf::from(name)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(PathBuf::new()),
+        }
+    }
+
+    /// Names this program's own policy file as Admin's, for `enable`, which Admin runs in its own home. Not
+    /// in place of another name: only a change of the air gap says that another file counts from now on. And
+    /// not a file that is not there: Admin has never set the air gap then, and names it when it does.
+    pub fn name_admins_file(&self) -> Result<(), String> {
+        let own = ragon_airgapped::user_config_file().unwrap_or_default();
+        if self.admins_file().is_some() || ragon_airgapped::read_file(&own).is_none() {
+            return Ok(());
+        }
+        let name =
+            admin_policy_name(&own).ok_or("the policy file's path cannot be written down")?;
+        settings::replace(&self.dir, ADMIN_POLICY_FILE, name).map_err(|e| e.to_string())
     }
 
     /// The admin's air gap was set off again without Admin, as in the terminal: these files say off, and
@@ -112,7 +163,14 @@ impl Files {
 
     /// The air gap is off, and nothing about it was unclear.
     pub fn network_allowed(&self) -> Result<(), Closed> {
-        let resolved = ragon_airgapped::resolve(&[]);
+        let resolved = self.resolve(std::env::var(ragon_airgapped::ENV_VAR).ok());
+        if self
+            .admins_file()
+            .is_some_and(|file| resolved.source == Source::ConfigFile(file))
+            && !resolved.invalid.is_empty()
+        {
+            return Err(Closed::Held(ADMINS_FILE.into()));
+        }
         if resolved.level != Level::Off {
             return Err(Closed::Held(AIR_GAPPED.into()));
         }
@@ -127,6 +185,8 @@ impl Files {
         let mut files = ragon_airgapped::config_files(&cwd);
         files.push(self.config.clone());
         files.push(self.dir.join(settings::FILE));
+        files.push(self.dir.join(ADMIN_POLICY_FILE));
+        files.extend(self.admins_file());
         files
             .iter()
             .map(|file| {
@@ -142,7 +202,7 @@ impl Files {
 }
 
 /// Off, and nothing about it was unclear.
-fn is_off(resolved: &ragon_airgapped::Resolved) -> bool {
+fn is_off(resolved: &Resolved) -> bool {
     resolved.level == Level::Off && resolved.invalid.is_empty()
 }
 

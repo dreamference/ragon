@@ -777,7 +777,8 @@ fn is_not_refused(home: &Home, run: &Running) {
 }
 
 /// The export reads another policy file than the one Admin wrote, because its home folder is another
-/// one: its "off" is not the admin's, and stays a refusal.
+/// one: its "off" is not the admin's. Where the name of Admin's file is lost, so that nobody can read that one
+/// instead, it stays a refusal.
 #[cfg(unix)]
 #[test]
 fn an_off_from_another_policy_file_than_the_admins_is_still_a_refusal() {
@@ -798,6 +799,7 @@ fn an_off_from_another_policy_file_than_the_admins_is_still_a_refusal() {
     home.policy("ragon_airgapped = \"on\"\n");
     assert!(word("ended").output().unwrap().status.success());
     home.config(ON);
+    std::fs::remove_file(find(home.0.path(), "admin-policy").unwrap()).unwrap();
     let mut run = word("run");
     run.env("HOME", elsewhere.path())
         .env("CODEX_HOME", home.0.path().join(".ragon"));
