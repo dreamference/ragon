@@ -1190,16 +1190,16 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         }
         None => println!("Discord: off"),
     }
-    match WechatConfig::load(&dir) {
-        Some(config) => {
-            println!("WeChat: on (Tencent reads the messages), {} paired user(s)", config.users.len());
-            if let Some(line) = wechat_ilink::health_line(&dir, wechat_ilink::Lang::En) {
-                println!("WeChat: {line}");
-            }
-        }
-        None => println!("WeChat: off (`ragon chat wechat setup`)"),
+    let user_config = dirs.user_config_for(environment);
+    let lang = crate::hooks::read_regular(&user_config, 1024 * 1024, false)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| chat_language(&text))
+        .unwrap_or(wechat_ilink::Lang::En);
+    for line in vendor_status_lines(&dir, lang) {
+        println!("{line}");
     }
-    match WecomConfig::load(&dir).filter(|_| messenger_groups_enabled(&dirs.user_config_for(environment))) {
+    match WecomConfig::load(&dir).filter(|_| messenger_groups_enabled(&user_config)) {
         Some(config) => {
             println!("WeCom: on (Tencent reads the messages), {} paired member(s), {} allowed group(s)", config.users.len(), crate::groups::Groups::load(&dir).wecom_count());
             if let Some(line) = wecom::health_line(&dir) {
@@ -1208,7 +1208,46 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         }
         None => println!("WeCom: off (`ragon chat wecom setup`)"),
     }
-    0
+    hooks_status_line(&environment.home)
+}
+
+/// KW6: while the hooks name is on, the public handshake must present the node's current leaf. Prints
+/// the line and returns the exit status: 1 for another certificate or none on the node (fail closed),
+/// 0 otherwise (nothing answering is a warning: the bridge may simply not be running).
+fn hooks_status_line(home: &Path) -> i32 {
+    let Some(name) = crate::hooks::recorded_name(home) else { return 0 };
+    let cert = crate::hooks::folder(home).join(crate::hooks::CERT_FILE);
+    let leaf = crate::hooks::check_leaf(&format!("{name}:{}", crate::hooks::PUBLIC_PORT), &name, &cert);
+    println!("{}", crate::hooks::leaf_line(&name, leaf));
+    i32::from(matches!(leaf, crate::hooks::Leaf::Other | crate::hooks::Leaf::NoCertificate))
+}
+
+/// The status page's lines for KakaoTalk and WeChat (KW-8). A bridge that is on carries the
+/// vendor-reads-your-messages warning on a line of its own, every time; one that is off says how to
+/// turn it on and carries no warning.
+pub fn vendor_status_lines(dir: &Path, lang: wechat_ilink::Lang) -> Vec<String> {
+    use crate::lines::{Line, render};
+    let mut out = Vec::new();
+    match crate::kakao::KakaoConfig::load(dir) {
+        Some(config) => {
+            out.push(format!("KakaoTalk: on (Kakao reads the messages), {} paired user(s)", config.users.len()));
+            out.push(format!("KakaoTalk: {}", render(&Line::VendorReadsKakao, lang)));
+            out.push(format!("KakaoTalk: {}", render(&Line::GroupsUnsupported, lang)));
+        }
+        None => out.push("KakaoTalk: off".to_string()),
+    }
+    match WechatConfig::load(dir) {
+        Some(config) => {
+            out.push(format!("WeChat: on (Tencent reads the messages), {} paired user(s)", config.users.len()));
+            out.push(format!("WeChat: {}", render(&Line::VendorReadsWeChat, lang)));
+            out.push(format!("WeChat: {}", render(&Line::GroupsUnsupported, lang)));
+            if let Some(line) = wechat_ilink::health_line(dir, lang) {
+                out.push(format!("WeChat: {line}"));
+            }
+        }
+        None => out.push("WeChat: off (`ragon chat wechat setup`)".to_string()),
+    }
+    out
 }
 
 /// `[chat] language = "en" | "ko" | "zh"`: the language of the fixed lines, over the message's own.
@@ -3214,5 +3253,31 @@ approval_timeout_s = 81
         assert!(matrix_node_home(&words(&["serve", "--matrix-node", "bridge", "0", "/a/b", "/c"])).is_err());
         assert!(matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "rel", "100.64.0.1"])).is_err());
         assert!(matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "/", "100.64.0.1"])).is_err(), "a root data dir has no parent");
+    }
+
+    #[test]
+    fn kw8_the_status_page_carries_the_vendor_warning_while_a_bridge_is_on_and_not_when_it_is_off() {
+        use wechat_ilink::Lang;
+        let held = tempfile::tempdir().unwrap();
+        let dir = held.path();
+        let off = vendor_status_lines(dir, Lang::En).join("\n");
+        assert!(off.contains("KakaoTalk: off") && off.contains("WeChat: off"), "{off}");
+        assert!(!off.contains("reads every message"), "no warning for a bridge that is off: {off}");
+
+        let kakao = crate::kakao::KakaoConfig { bot_id: "b".into(), consented: 5, ..Default::default() };
+        kakao.save(dir).unwrap();
+        let wechat = WechatConfig { bot_token: "t".into(), ilink_bot_id: "i".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u".into(), consented: 5, users: vec!["u".into()] };
+        wechat.save(dir).unwrap();
+        let on = vendor_status_lines(dir, Lang::En);
+        assert!(on.contains(&"KakaoTalk: Warning: KakaoTalk reads every message you and Ragon exchange.".to_string()), "{on:?}");
+        assert!(on.contains(&"WeChat: Warning: Tencent reads every message you and Ragon exchange.".to_string()), "{on:?}");
+        for lang in [Lang::Ko, Lang::Zh] {
+            let text = vendor_status_lines(dir, lang).join("\n");
+            assert!(text.contains(&crate::lines::render(&crate::lines::Line::VendorReadsKakao, lang)), "{text}");
+            assert!(text.contains(&crate::lines::render(&crate::lines::Line::VendorReadsWeChat, lang)), "{text}");
+            assert!(text.contains(&crate::lines::render(&crate::lines::Line::GroupsUnsupported, lang)), "{text}");
+        }
+        crate::kakao::KakaoConfig { consented: 0, ..kakao }.save(dir).unwrap();
+        assert!(vendor_status_lines(dir, Lang::En).join("\n").contains("KakaoTalk: off"));
     }
 }
