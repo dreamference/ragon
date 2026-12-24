@@ -667,6 +667,14 @@ fn tls_of(signer: &Authority, organization: Option<&str>, name: &str) -> Arc<rus
     Arc::new(config)
 }
 
+/// Whether a request has come with its whole body.
+fn is_whole(request: &[u8]) -> bool {
+    let Some(end) = request.windows(4).position(|four| four == b"\r\n\r\n") else { return false };
+    let head = String::from_utf8_lossy(&request[..end]);
+    let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).map_or(0, |length| length.parse().unwrap());
+    request.len() >= end + 4 + length
+}
+
 /// [`gate`] with one certificate, of an organization and a DNS name, for each connection; the last
 /// one stays.
 fn certified(signer: &Authority, holders: &[(Option<&str>, &str)], shown: &str, node: &str, primary: &str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
@@ -685,7 +693,9 @@ fn certified(signer: &Authority, holders: &[(Option<&str>, &str)], shown: &str, 
             let mut stream = rustls::Stream::new(&mut link, &mut socket);
             let mut head = Vec::new();
             let mut part = [0u8; 4096];
-            while !head.windows(4).any(|four| four == b"\r\n\r\n") {
+            // The whole request: a server that closes with a part of it unread resets the connection, and
+            // the client may lose the answer.
+            while !is_whole(&head) {
                 match io::Read::read(&mut stream, &mut part) {
                     Ok(count) if count > 0 => head.extend_from_slice(&part[..count]),
                     _ => break,
@@ -693,10 +703,11 @@ fn certified(signer: &Authority, holders: &[(Option<&str>, &str)], shown: &str, 
             }
             let line = String::from_utf8_lossy(&head).lines().next().unwrap_or("refused").to_string();
             let body = if line.contains(wire::CA_PATH) { &ca } else { &info };
-            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
             // First contact alone may name the server: it reads the CA under whatever is shown.
-            let named = link.server_name().filter(|_| !line.contains(wire::CA_PATH)).map(|name| format!(" as {name}"));
+            let named = stream.conn.server_name().filter(|_| !line.contains(wire::CA_PATH)).map(|name| format!(" as {name}"));
+            // Kept before the answer goes out: with that in hand the test looks at once.
             seen.lock().unwrap().push(line + &named.unwrap_or_default());
+            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
         }
     });
     (port, asked)
