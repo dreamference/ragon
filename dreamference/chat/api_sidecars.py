@@ -67,12 +67,16 @@ class ApiSidecars:
     @classmethod
     def run_command(cls, sidecar: ApiSidecar) -> list[str]:
         """The arguments of `docker run`: on loopback, on the CPU, under a hard cap without swap."""
+        # Imported here: the model server's own module asks this one for its allowances.
+        from dreamference.vllm_server.vllm_server_manager import TELEMETRY_OPT_OUT_ARGS
+
         cap = f"{sidecar.cap_mib}m"
         common = [
             "run", "-d", *ContainerLogOptions.args(sidecar.name), "--name", sidecar.container,
             *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "--memory", cap, "--memory-swap", cap, "--cpus", str(CPUS),
             "-p", f"127.0.0.1:{sidecar.port}:{CONTAINER_PORT}",
+            *TELEMETRY_OPT_OUT_ARGS,
         ]  # fmt: skip
         if sidecar is SPEECH:
             volume = f"{TTS_CACHE_VOLUME}:/home/ubuntu/.cache/huggingface"
