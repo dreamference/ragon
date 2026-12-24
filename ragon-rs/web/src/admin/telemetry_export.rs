@@ -160,7 +160,16 @@ mod tests {
     fn stand_in(home: &Path, then: &str) -> PathBuf {
         let program = home.join("exporter");
         let script = format!("#!/bin/sh\nprintf %s \"$1\" > word\ncat > given\n{then}\n");
-        std::fs::write(&program, script).unwrap();
+        // Written by another process: a test that forks while this one holds the file open for writing
+        // keeps it open, and the system refuses to start it ("Text file busy").
+        let mut write = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$0\""])
+            .arg(&program)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        assert!(write.wait().unwrap().success());
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         program
     }
