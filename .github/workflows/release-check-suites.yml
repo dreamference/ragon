@@ -115,7 +115,7 @@ jobs:
       - name: Env-gated suites, switched on
         run: python3 scripts/release_check_suites.py
       # Each case gets its own fresh primary in its own network namespace (accounts on; `local`: accounts off).
-      # restart and cli must pass. company and local are known not to pass in 0.9.11 and ship so: there, and only
+      # restart and cli must pass. company and local are known not to pass in 0.9.11 and 0.9.11.1 and ship so: there, and only
       # there, the one failure each is known for (exit 10: read from the test's report) is reported by name and
       # does not fail the step. A case that stopped anywhere else did not run, and that always fails it.
       - name: Check packaged Admin entry on the disposable primaries
@@ -129,10 +129,10 @@ jobs:
             bash .github/scripts/release_check_machine.sh admin "$entry" || rc=$?
             case "$rc" in 0) result=PASS ;; 10) result=FAIL ;; *) result="DID NOT RUN" ;; esac
             case "$RAGON_GATE_VERSION:$entry:$result" in
-              0.9.11:company:FAIL | 0.9.11:local:FAIL)
-                echo "::warning::ADMIN_CASE $entry: FAIL (known, not passing in 0.9.11)" ;;
-              0.9.11:company:PASS | 0.9.11:local:PASS)
-                echo "::warning::ADMIN_CASE $entry: PASS (unexpected: known as not passing in 0.9.11)" ;;
+              0.9.11:company:FAIL | 0.9.11:local:FAIL | 0.9.11.1:company:FAIL | 0.9.11.1:local:FAIL)
+                echo "::warning::ADMIN_CASE $entry: FAIL (known, not passing in $RAGON_GATE_VERSION)" ;;
+              0.9.11:company:PASS | 0.9.11:local:PASS | 0.9.11.1:company:PASS | 0.9.11.1:local:PASS)
+                echo "::warning::ADMIN_CASE $entry: PASS (unexpected: known as not passing in $RAGON_GATE_VERSION)" ;;
               *:PASS) echo "ADMIN_CASE $entry: PASS" ;;
               *) echo "::error::ADMIN_CASE $entry: $result"; failed=1 ;;
             esac

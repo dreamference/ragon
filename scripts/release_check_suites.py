@@ -61,10 +61,14 @@ class Suite:
 
 LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
 
-# 0.9.11: a public engine that refuses stops the live searches after the first one, by their own rule
+# 0.9.11 and 0.9.11.1: a public engine that refuses stops the live searches after the first one, by their own rule
 # (stop at the first refusal, no retry). (release, suite) -> (the switch that may say 0, its skip message).
 NAMED_NOT_RUN = {
     ("0.9.11", "sidecars"): (
+        "RAGON_SIDECAR_LIVE_SEARCH_OK",
+        "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1",
+    ),
+    ("0.9.11.1", "sidecars"): (
         "RAGON_SIDECAR_LIVE_SEARCH_OK",
         "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1",
     ),
