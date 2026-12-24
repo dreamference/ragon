@@ -82,14 +82,16 @@ impl System {
 }
 
 /// The word as PowerShell reads it back: only between quotes unless every character is plain. It ends
-/// such a text at a typographic quote too, and takes any two of them for one. A folder goes without
-/// its last backslash: Windows PowerShell puts `"` behind it, and the program reads `\"` as a quote.
+/// such a text at a typographic quote too, and takes any two of them for one. A folder with a blank goes
+/// without its last backslash: Windows PowerShell puts `"` behind it, and the program reads `\"` as a
+/// quote. Without a blank it adds none, and the root of a volume is another folder without its last one.
 fn quote_powershell(word: &str) -> String {
     if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || r"-_.:\/".contains(c)) {
         return word.to_string();
     }
     let mut quoted = String::from("'");
-    for c in word.trim_end_matches('\\').chars() {
+    let word = if word.contains(char::is_whitespace) { word.trim_end_matches('\\') } else { word };
+    for c in word.chars() {
         quoted.push(c);
         if is_powershell_quote(c) {
             quoted.push(c);
@@ -908,7 +910,8 @@ mod files_tests {
                     }
                     word.push(c);
                 }
-                assert!(chars.next().is_none_or(|c| c == ' ') && !word.ends_with('\\'), "{line}");
+                assert!(chars.next().is_none_or(|c| c == ' '), "{line}");
+                assert!(!word.contains(char::is_whitespace) || !word.ends_with('\\'), "{line}");
             } else {
                 word.push(first);
                 word.extend(std::iter::from_fn(|| chars.next_if(|c| *c != ' ')));
@@ -921,8 +924,20 @@ mod files_tests {
     }
 
     /// Folders that a person can give a node on Windows.
-    const WINDOWS_FOLDERS: [&str; 6] =
-        [r"D:\nodes\one", r"D:\my nodes\one\", r"D:\O'Brien\node", r"D:\O'Brien's nodes\", r"D:\$home (x)\node", r"D:\a;b,c\node"];
+    const WINDOWS_FOLDERS: [&str; 7] = [
+        r"D:\nodes\one",
+        r"D:\my nodes\one\",
+        r"D:\O'Brien\node",
+        r"D:\O'Brien's nodes\",
+        r"D:\$home (x)\node",
+        r"D:\a;b,c\node",
+        r"\\?\Volume{26a21bda-a627-11d7-9931-806e6f6e6963}\",
+    ];
+
+    /// The folder as the program gets it: a last backslash behind a blank is left out.
+    fn as_given(folder: &str) -> &str {
+        if folder.contains(' ') { folder.trim_end_matches('\\') } else { folder }
+    }
 
     /// The command between the backticks, as the words its shell reads.
     #[cfg(unix)]
@@ -960,8 +975,8 @@ mod files_tests {
             let read = ragon_supervisor::cli::parse(&words[2..]).unwrap();
             assert_eq!((read.command.as_str(), read.name.as_str()), ("start", name), "{said}");
             let own = words.iter().any(|word| word == "--state-dir");
-            let state = if system == System::Windows { Path::new(state.to_str().unwrap().trim_end_matches('\\')) } else { state };
-            assert!(if own { read.state_dir == state } else { name == "ragon-node" }, "{said}");
+            let state = if system == System::Windows { Path::new(as_given(state.to_str().unwrap())) } else { state };
+            assert!(if own { read.state_dir.as_os_str() == state.as_os_str() } else { name == "ragon-node" }, "{said}");
         }
     }
 
@@ -980,7 +995,7 @@ mod files_tests {
         });
         for (folder, answer) in WINDOWS_FOLDERS.iter().zip(answers) {
             let (said, line) = answer.join().unwrap();
-            let expected = ["server", "start", "--name", "custom-node", "--state-dir", folder.trim_end_matches('\\')];
+            let expected = ["server", "start", "--name", "custom-node", "--state-dir", as_given(folder)];
             assert_eq!(split_windows(line.trim_end()), expected, "{said}\n{line}");
         }
     }
