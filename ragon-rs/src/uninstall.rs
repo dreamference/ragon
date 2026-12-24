@@ -844,6 +844,11 @@ mod platform {
         codex_home: Option<&Path>,
         paths: UninstallPaths,
     ) -> i32 {
+        // Asked here too, where the files go: no caller can forget it.
+        if let Some(reason) = not_an_install(bin) {
+            eprintln!("❌ Not uninstalled: {reason}.");
+            return 1;
+        }
         let client = client(bin);
         let present = &client.present;
         let install_dir = bin.parent().map(Path::to_path_buf);
@@ -1903,7 +1908,8 @@ mod tests {
         }
         assert!(platform::not_an_install(&bin).is_some(), "nothing shows that install.sh made it");
         let options = Options { yes: true, ..Options::default() };
-        run_at(Some(&home), &options, &bin, None);
+        assert_eq!(run_at(Some(&home), &options, &bin, None), 1);
+        assert_eq!(std::fs::read_to_string(bin.join("ragon")).unwrap(), "client");
         assert_eq!(std::fs::read_to_string(bin.join("codex-code-mode-host")).unwrap(), "another package's");
         assert_eq!(std::fs::read_to_string(home.join("opt/tools/VERSION")).unwrap(), "4.2.0\n");
         let _ = std::fs::remove_dir_all(&home);
