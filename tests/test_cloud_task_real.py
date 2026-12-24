@@ -84,13 +84,12 @@ def test_release_cloud_task_base_uses_digest(release_cloud_task_gate):
         if words[:3] == ["ragon-admin", "cloud", "image"]
     ]
     assert len(image_commands) == 1, "The gate must build the cloud task image once."
-    args = image_commands[0]
-    bases = [
-        next_arg if arg == "--base" else arg.removeprefix("--base=")
-        for arg, next_arg in zip(args, [*args[1:], ""], strict=bool(args))
-        if arg == "--base" or arg.startswith("--base=")
-    ]
-    assert len(bases) == 1 and DIGEST_RE.fullmatch(bases[0]), "Pin the cloud task base by digest."
+    args = [arg for arg in image_commands[0] if arg != "--json"]
+    if len(args) == 1 and args[0].startswith("--base="):
+        args = ["--base", args[0].removeprefix("--base=")]
+    assert len(args) == 2 and args[0] == "--base" and DIGEST_RE.fullmatch(args[1]), (
+        "Pin the cloud task base by digest."
+    )
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["as-written", "harmless-rewrite"])
@@ -101,16 +100,38 @@ def test_release_build_requires_the_real_cloud_task(release_cloud_task_gate, rew
     script = gate["run"]
     if rewrite:
         script = script.replace("export RAGON_BIN=", "export  RAGON_BIN=")
-        script = script.replace('test -x "$RAGON_BIN"', 'test  -x "${RAGON_BIN}" # check the binary')
+        script = script.replace(
+            'test -x "$RAGON_BIN"', 'test  -x "${RAGON_BIN}" # check the binary'
+        )
         script = script.replace("ragon-admin cloud image", "ragon-admin \\\n  cloud 'image'")
         script = script.replace("python -m pytest", "python  -m pytest")
         assert script != gate["run"]
-    commands = script.splitlines()
-    assert any(line.startswith("export RAGON_BIN=") for line in commands)
-    assert commands.index('test -x "$RAGON_BIN"') < commands.index("ragon-admin cloud image")
-    assert commands.index("ragon-admin cloud image") < commands.index(
-        "python -m pytest -q -rs tests/test_cloud_task_real.py"
-    )
+
+    commands = _command_words(script)
+    exports = [
+        index
+        for index, words in enumerate(commands)
+        if words[:1] == ["export"] and any(word.startswith("RAGON_BIN=") for word in words[1:])
+    ]
+    binary_checks = [
+        index
+        for index, line in enumerate(script.replace("\\\n", "").splitlines())
+        if shlex.split(line, comments=True, posix=False)
+        in (["test", "-x", '"$RAGON_BIN"'], ["test", "-x", '"${RAGON_BIN}"'])
+    ]
+    images = [
+        index
+        for index, words in enumerate(commands)
+        if words[:3] == ["ragon-admin", "cloud", "image"]
+    ]
+    tests = [
+        index
+        for index, words in enumerate(commands)
+        if words[:3] == ["python", "-m", "pytest"]
+        and sorted(words[3:]) == ["-q", "-rs", "tests/test_cloud_task_real.py"]
+    ]
+    assert len(exports) == len(binary_checks) == len(images) == len(tests) == 1
+    assert exports[0] < binary_checks[0] < images[0] < tests[0]
 
 
 def test_a_task_completes_and_its_diff_comes_back(real_task):
