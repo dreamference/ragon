@@ -722,6 +722,71 @@ try {
     Remove-Item Env:\FAKE_RESCUE_EXIT
     Reset-Log
 
+    # --- the primary's watchdog goes with the node (tracker #2072) ---
+    $WatchdogFake = New-Fake "watchdog" "FAKE_WATCHDOG_EXIT"
+    function Add-Watchdog($Paths, [bool]$WithProgram = $true) {
+        $Paths.Watchdog = Join-Path (Split-Path -Parent $Paths.Watchdog) "ragon-primary-watchdog.cmd"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Paths.Watchdog), $Paths.WatchdogState | Out-Null
+        Set-Content -Path (Join-Path $Paths.WatchdogState "sender.json") -Value "{}"
+        if ($WithProgram) { Copy-Item $WatchdogFake $Paths.Watchdog }
+        $JobServices["ragon-primary-watchdog"] = @{ Line = "`"$($Paths.Watchdog)`" run"; Account = "LocalSystem" }
+    }
+    $PW = New-Prefix "watchdog"
+    Install-RagonNode $PW "v0.9.12" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    Add-Watchdog $PW
+    # Its own uninstall fails, and sc.exe deletes the service but not here: both stay, and that is said.
+    $env:FAKE_WATCHDOG_EXIT = "1"
+    Reset-Log
+    $Said = & { Uninstall-RagonNode $PW $Tools $Hooks "" $false $true } 6>&1 | Out-String
+    Check "a watchdog that cannot be removed is named with the reason and the way" ($Said -match "(?s)WARNING: the primary's watchdog was not removed whole: the service ragon-primary-watchdog and .*sc\.exe delete ragon-primary-watchdog") $true
+    Check "its service was stopped before it was deleted, and both before the node's" ((@(Read-Log | Where-Object { $_ -match "^(watchdog uninstall|sc \w+ ragon-primary-watchdog|ragon server uninstall)" } | ForEach-Object { ($_ -split " ")[0..1] -join " " }) -join ",")) "watchdog uninstall,sc stop,sc delete,ragon server"
+    Check "and the node is removed all the same" (Test-Path $PW.Root) $false
+    Remove-Item Env:\FAKE_WATCHDOG_EXIT
+    # Its own uninstall took the service away and left the program that ran, as Windows does.
+    $JobServices.Remove("ragon-primary-watchdog")
+    Reset-Log
+    $Said = & { $script:Gone = Uninstall-RagonNode $PW $Tools $Hooks "" $false $true } 6>&1 | Out-String
+    Check "the watchdog is among what was removed" (@($script:Gone)[0]) "watchdog"
+    Check "by its own uninstall, which keeps the key" (@(Read-Log)[0].Trim()) "watchdog uninstall"
+    Check "its program folder is gone" (Test-Path (Split-Path -Parent $PW.Watchdog)) $false
+    Check "its key stays, and that is said" ((Test-Path (Join-Path $PW.WatchdogState "sender.json")), ($Said -match "(?s)stay in .*-RemoveData")) "True True"
+    Add-Watchdog $PW
+    $JobServices.Remove("ragon-primary-watchdog")
+    Reset-Log
+    Uninstall-RagonNode $PW $Tools $Hooks "" $true $true | Out-Null
+    Check "-RemoveData removes the key too" ((@(Read-Log)[0].Trim()), (Test-Path $PW.WatchdogState)) "watchdog uninstall --purge False"
+    # Another program's service of the name, and a computer without a watchdog.
+    $JobServices["ragon-primary-watchdog"] = @{ Line = "C:\other\program.exe run"; Account = "LocalSystem" }
+    Reset-Log
+    $Gone = Uninstall-RagonNode $PW $Tools $Hooks "" $true $true
+    Check "a service of the name that runs another program stays" (@(Read-Log | Where-Object { $_ -like "*ragon-primary-watchdog*" }).Count, ($Gone -contains "watchdog")) "0 False"
+    # The same with the watchdog's program still there: neither way of removal touches the service (tracker #2248).
+    Add-Watchdog $PW
+    $JobServices["ragon-primary-watchdog"] = @{ Line = '"C:\other\program.exe" run'; Account = "LocalSystem" }
+    Reset-Log
+    $Said = & { Uninstall-RagonNode $PW $Tools $Hooks "" $true $true } 6>&1 | Out-String
+    Check "also when the watchdog's program is still there" (@(Read-Log | Where-Object { $_ -match "watchdog" }).Count) "0"
+    Check "and it is named with its program" ($Said -replace "\s+", " " -match "service ragon-primary-watchdog stays: it runs C:\\other\\program\.exe") $true
+    Check "the watchdog's own files are gone" ((Test-Path (Split-Path -Parent $PW.Watchdog)), (Test-Path $PW.WatchdogState)) "False False"
+    # A program whose path begins with the whole path of the watchdog's.
+    Add-Watchdog $PW $false
+    $Longer = "$($PW.Watchdog).other.exe"
+    foreach ($Line in "`"$Longer`" run", "$Longer run") {
+        Set-Content -Path $Longer -Value "other"
+        $JobServices["ragon-primary-watchdog"] = @{ Line = $Line; Account = "LocalSystem" }
+        Reset-Log
+        Uninstall-RagonNode $PW $Tools $Hooks "" $true $true | Out-Null
+        Check "a program with a longer path is another one: $Line" (@(Read-Log | Where-Object { $_ -match "watchdog" }).Count, (Test-Path $Longer)) "0 True"
+    }
+    Remove-Item $Longer
+    # The clean-up of an install that failed is no uninstall.
+    Add-Watchdog $PW
+    Reset-Log
+    Uninstall-RagonNode $PW $Tools $Hooks "" $true | Out-Null
+    Check "without the uninstall flow the watchdog stays" ((Test-Path $PW.Watchdog), @(Read-Log | Where-Object { $_ -like "*watchdog*" }).Count) "True 0"
+    $JobServices.Remove("ragon-primary-watchdog")
+    Reset-Log
+
     # --- uninstall leaves nothing ---
     Set-Content -Path (Join-Path $P.Models "weights.bin") -Value "w"
     Reset-Log
