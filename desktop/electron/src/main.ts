@@ -82,7 +82,7 @@ import { transcribe } from "./voice";
 import { Previews } from "./preview";
 import { disableRecall, enableRecall, pruneRecall, recallIndex, recallOn, writeRecall } from "./recall";
 import { PetStatus, fitPet, openPet, petImage, type PetSize, type PetState } from "./pet";
-import { DEFAULT_SHORTCUT, RecentQuestions, accelerator, openQuick, placeQuick, quickPrompt, quickSize, shortcutsWork, type QuickStatus } from "./quick";
+import { DEFAULT_SHORTCUT, RecentQuestions, accelerator, openQuick, placeQuick, quickProblem, quickPrompt, quickSize, shortcutsWork, type QuickStatus } from "./quick";
 import type { SiteChoice } from "./preview-rules";
 import { openWork } from "./work";
 import { themeChoice, windowColours, type Theme } from "./theme";
@@ -499,7 +499,7 @@ export async function main(options: MainOptions): Promise<void> {
   // Quick Entry (quick.ts, DESKTOP_PARITY_CLAUDE §4.2): the box, made the first time it is asked for
   // and hidden, not closed, after; the system-wide shortcut while Settings › General has it on.
   let quick: BrowserWindow | null = null;
-  let quickStatus: QuickStatus = { on: false, shortcut: DEFAULT_SHORTCUT, registered: false, problem: null };
+  let quickStatus: QuickStatus = { on: false, shortcut: DEFAULT_SHORTCUT, registered: false, problem: null, code: null };
   const hideQuick = () => {
     if (quick && !quick.isDestroyed() && quick.isVisible()) quick.hide();
   };
@@ -525,20 +525,20 @@ export async function main(options: MainOptions): Promise<void> {
     const stored = prefs.read();
     globalShortcut.unregisterAll();
     const shortcut = typeof stored.quickEntryShortcut === "string" && stored.quickEntryShortcut ? stored.quickEntryShortcut : DEFAULT_SHORTCUT;
-    quickStatus = { on: stored.quickEntry === true, shortcut, registered: false, problem: null };
+    quickStatus = { on: stored.quickEntry === true, shortcut, registered: false, problem: null, code: null };
     if (!quickStatus.on) return;
     const keys = accelerator(shortcut);
     if (!keys) {
-      quickStatus.problem = `${shortcut} cannot be a system-wide shortcut: use Ctrl, Alt or Super with a letter, a digit, a function key or Space.`;
+      Object.assign(quickStatus, quickProblem("keys", shortcut));
     } else if (!shortcutsWork()) {
-      quickStatus.problem = "On a Wayland session an app cannot take a system-wide shortcut: bind `xdg-open ragon://quick` to a key in your desktop's keyboard settings instead.";
+      Object.assign(quickStatus, quickProblem("wayland", shortcut));
     } else {
       try {
         quickStatus.registered = globalShortcut.register(keys, toggleQuick);
       } catch (error) {
         quickStatus.problem = error instanceof Error ? error.message : String(error);
       }
-      if (!quickStatus.registered && !quickStatus.problem) quickStatus.problem = `${shortcut} is taken by another app or by the desktop: choose another.`;
+      if (!quickStatus.registered && !quickStatus.problem) Object.assign(quickStatus, quickProblem("taken", shortcut));
     }
   };
   /** What the box may ask for; nothing else of the app's channel answers it. */
