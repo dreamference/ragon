@@ -241,6 +241,9 @@ def with_chat(*runs: dict) -> list[dict]:
     return [*runs, *map(pytest_run, CONTRACTS[1:])]
 
 
+LINE = "next/0.9.12"
+
+
 class HandRun:
     """A product line, and on it the change that pins an engine with one recorded hand run."""
 
@@ -284,6 +287,21 @@ class HandRun:
         """What GitHub has as this branch."""
         git(self.root, "update-ref", f"refs/heads/{name}", commit)
 
+    def merge(self, *parents: str) -> str:
+        """A merge of these commits with the files as they are now."""
+        tree = git(self.root, "rev-parse", f"{self.commit()}^{{tree}}")
+        links = [word for parent in parents for word in ("-p", parent)]
+        return git(self.root, "commit-tree", tree, *links, "-m", "merge")
+
+    def newer_pin(self, branch: str) -> str:
+        """A commit on top of `branch` that pins another engine."""
+        kept = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "read-tree", branch)
+        self.move_pin(OTHER)
+        tree = git(self.root, "write-tree")
+        git(self.root, "read-tree", kept)
+        return git(self.root, "commit-tree", tree, "-p", branch, "-m", "newer pin")
+
     def write(self, results: bytes, runs: object = None, **changes: object) -> None:
         """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
         pytests = json.dumps([pytest_run(name) for name in CONTRACTS] if runs is None else runs)
@@ -319,9 +337,14 @@ class HandRun:
         (patches / "9999-new.patch").write_text("new")
 
     def gate(
-        self, event: str = "push", commit: str = "", sha256: str = "", before: str | None = None
+        self,
+        event: str = "push",
+        commit: str = "",
+        sha256: str = "",
+        before: str | None = None,
+        line: str = LINE,
     ) -> str | None:
-        """Run the workflow's own step for the change since `before`; None when it passes, else its output."""
+        """Run the workflow's own step for the change of `line` since `before`; None when it passes, else its output."""
         _guard, checkout, _engine, _pytest, step = workflow()["jobs"]["gpu-hand-run"]["steps"]
         assert step["env"] == {
             "BEFORE": "${{ github.event.before }}",
@@ -334,6 +357,8 @@ class HandRun:
         if event == "pull_request":  # GitHub checks out the merge of the pull request into its line
             tree = f"{head}^{{tree}}"
             head = git(self.root, "commit-tree", tree, "-p", self.before, "-p", head, "-m", "merge")
+        else:  # by the time the check runs, the branch has what was pushed
+            self.branch(line, head)
         git(self.root, "update-ref", "refs/heads/checked", head)
         # A checkout as the runner has it: only the commits that actions/checkout was asked for.
         self.checkout = self.root.with_name(f"checkout-{len(list(self.root.parent.iterdir()))}")
@@ -355,6 +380,8 @@ class HandRun:
             env={
                 "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
                 "GITHUB_EVENT_NAME": event,
+                "GITHUB_REF_NAME": "7/merge" if event == "pull_request" else line,
+                "GITHUB_BASE_REF": line if event == "pull_request" else "",
                 "BEFORE": (before or self.before) if event == "push" else "",
                 "DEFAULT_BRANCH": "main",
                 "HAND_RUN_COMMIT": commit,
@@ -502,7 +529,7 @@ def test_broken_record_is_refused(recorded: HandRun, name: str) -> None:
 
 
 NEW_BRANCH = "0" * 40
-NO_FAULT = "No fault, this change moves neither the pin nor its record: stale: the ragon program"
+LANDED = "No fault, the pin and its record have landed before: stale: the ragon program"
 
 
 @pytest.mark.parametrize("event", ["push", "pull_request"])
@@ -535,7 +562,7 @@ def test_a_later_change_of_the_program_is_one_line_in_the_log(
     recorded.commit()  # so that the commit before the push is not in a checkout of depth 2
     recorded.commit()
     assert recorded.gate(event, recorded.pin, recorded.sha256) is None
-    assert recorded.log.count(NO_FAULT) == 1 and "::error::" not in recorded.log
+    assert recorded.log.count(LANDED) == 1 and "::error::" not in recorded.log
 
 
 @pytest.mark.parametrize("behind", [False, True], ids=["main as it was", "main moved on"])
@@ -552,7 +579,7 @@ def test_a_new_branch_takes_the_pin_of_main_without_its_key(
     recorded.commit()
     recorded.commit()
     assert recorded.gate(before=NEW_BRANCH) is None
-    assert recorded.log.count(NO_FAULT) == 1 and "::error::" not in recorded.log
+    assert recorded.log.count(LANDED) == 1 and "::error::" not in recorded.log
 
 
 @pytest.mark.parametrize("pin_in", ["the last commit", "an earlier commit", "another new branch"])
@@ -576,6 +603,72 @@ def test_a_new_branch_that_cannot_be_compared_needs_the_key(recorded: HandRun, m
     assert recorded.gate(before=NEW_BRANCH) is None, "the key fits"
     recorded.change_program_source()
     output = recorded.gate(before=NEW_BRANCH)
+    assert output and "::error::stale: the ragon program" in output
+
+
+# The branch that takes the pin over, and the branch it landed on.
+TAKES_OVER = {
+    "an area line": (f"{LINE}-web-ui", LINE),
+    "main": ("main", LINE),
+}
+BRINGS = {
+    "an area line, another area line has it": (f"{LINE}-node", f"{LINE}-web-ui"),
+    "an area line, another version has it": (f"{LINE}-node", "next/0.9.13"),
+    "an area line, main has it": (f"{LINE}-node", "main"),
+    "a release line, its area line has it": (LINE, f"{LINE}-web-ui"),
+    "a release line, another version has it": (LINE, "next/0.9.13"),
+    "main, an area line has it": ("main", f"{LINE}-web-ui"),
+}
+
+
+def merge_of_the_pin(recorded: HandRun, landed_on: str) -> str:
+    """Put the pin on `landed_on`, then merge it into a branch with another program; that branch before the merge."""
+    old = recorded.before
+    recorded.land()
+    recorded.branch(landed_on, recorded.before)
+    recorded.change_program_source()
+    git(recorded.root, "update-ref", "HEAD", recorded.merge(old, recorded.before))
+    return old
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+@pytest.mark.parametrize("moved_on", [False, True], ids=["line as it was", "line has a newer pin"])
+@pytest.mark.parametrize("taker", TAKES_OVER)
+def test_a_merge_that_takes_over_a_landed_pin_does_not_need_the_key(
+    recorded: HandRun, taker: str, moved_on: bool, event: str
+) -> None:
+    line, landed_on = TAKES_OVER[taker]
+    old = merge_of_the_pin(recorded, landed_on)
+    if moved_on:
+        recorded.branch(landed_on, recorded.newer_pin(landed_on))
+    recorded.before = old
+    assert recorded.gate(event, line=line) is None, recorded.log
+    assert recorded.log.count(LANDED) == 1 and "::error::" not in recorded.log
+
+
+@pytest.mark.parametrize("bringer", BRINGS)
+def test_a_merge_of_a_pin_that_has_not_landed_needs_the_key(
+    recorded: HandRun, bringer: str
+) -> None:
+    line, elsewhere = BRINGS[bringer]
+    recorded.branch(LINE, recorded.before)
+    old = merge_of_the_pin(recorded, elsewhere)
+    output = recorded.gate(before=old, line=line)
+    assert output and "::error::stale: the ragon program" in output
+
+
+def test_an_area_line_with_another_record_of_the_landed_pin_needs_the_key(
+    recorded: HandRun,
+) -> None:
+    old = merge_of_the_pin(recorded, LINE)
+    recorded.write(report(PASSES), started="later")
+    output = recorded.gate(before=old, line=f"{LINE}-node")
+    assert output and "::error::stale: the ragon program" in output
+
+
+def test_an_area_line_without_its_release_line_needs_the_key(recorded: HandRun) -> None:
+    old = merge_of_the_pin(recorded, "next/0.9.13")
+    output = recorded.gate(before=old, line=f"{LINE}-node")
     assert output and "::error::stale: the ragon program" in output
 
 
