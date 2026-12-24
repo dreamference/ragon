@@ -123,6 +123,26 @@ pub fn default_config() -> Option<PathBuf> {
 /// Where the writer keeps its endpoints and records: `telemetry` in the diagnostics directory
 /// ([`crate::default_log_dir`]; `%LOCALAPPDATA%\dreamference\logs` on Windows). `None` without a home.
 pub fn default_dir() -> Option<PathBuf> {
+    dir_of(std::env::var_os("HOME").map(PathBuf::from))
+}
+
+/// Where the export of the account whose home folder is `home` keeps its state: `telemetry-export` beside
+/// the writer's directory.
+pub fn export_dir(home: &Path) -> Option<PathBuf> {
+    Some(dir_of(Some(home.to_path_buf()))?.with_file_name("telemetry-export"))
+}
+
+/// In [`export_dir`]: the path of the policy file that Admin writes the air gap to, and nothing else. Admin
+/// writes it at every change; the exporter reads that file beside its own ones, because its home folder may
+/// be another one than Admin's. Nothing removes it.
+pub const ADMIN_POLICY_FILE: &str = "admin-policy";
+
+/// What [`ADMIN_POLICY_FILE`] holds for `policy`; `None` for a path that would not be found again by it.
+pub fn admin_policy_name(policy: &Path) -> Option<&str> {
+    policy.to_str().filter(|_| policy.is_absolute())
+}
+
+fn dir_of(home: Option<PathBuf>) -> Option<PathBuf> {
     let logs = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -130,7 +150,7 @@ pub fn default_dir() -> Option<PathBuf> {
             .join("dreamference")
             .join("logs")
     } else {
-        Some(crate::default_log_dir()).filter(|p| p.is_absolute())?
+        Some(crate::writer::log_dir_of(home)).filter(|p| p.is_absolute())?
     };
     Some(logs.join("telemetry"))
 }
