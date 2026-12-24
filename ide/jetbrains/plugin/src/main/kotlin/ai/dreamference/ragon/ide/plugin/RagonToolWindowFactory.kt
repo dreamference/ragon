@@ -10,6 +10,7 @@ import ai.dreamference.ragon.ide.FAILED
 import ai.dreamference.ragon.ide.Messages as M
 import ai.dreamference.ragon.ide.RagonState
 import ai.dreamference.ragon.ide.FoundVia
+import ai.dreamference.ragon.ide.PanelHeader
 import ai.dreamference.ragon.ide.PendingApproval
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
@@ -33,7 +34,7 @@ import javax.swing.Timer
 
 /**
  * The Ragon tool window. The skeleton shows what the connection is doing: which `ragon` it found
- * and how, the install help when none was found, and the child's messages. Pending file-change and command approvals show above the log; a file change opens in the IDE diff viewer.
+ * and how, the install help when none was found, and the conversation. Pending file-change and command approvals show above the log; a file change opens in the IDE diff viewer.
  */
 class RagonToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
@@ -72,17 +73,8 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private val approvalsPane = ApprovalsPane(JBScrollPane(log)) { JBScrollPane(it) }
 
     init {
-        val top = JPanel(BorderLayout())
-        val line = JPanel(FlowLayout(FlowLayout.LEFT))
-        line.add(status)
-        line.add(restart)
-        line.add(review)
-        line.add(undo)
         install.isVisible = false
-        line.add(install)
-        top.add(line, BorderLayout.NORTH)
-        top.add(help, BorderLayout.CENTER)
-        add(top, BorderLayout.NORTH)
+        add(PanelHeader(status, listOf(restart, review, undo, install), help), BorderLayout.NORTH)
         add(approvalsPane, BorderLayout.CENTER)
         add(composer, BorderLayout.SOUTH)
         send.addActionListener {
@@ -91,15 +83,16 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
             send.isEnabled = false
             // Read at the press, on the UI thread: the message carries what the user was looking at.
             val context = runCatching { service.editorContext() }.getOrElse {
-                log.append(M.text("contextUnreadable") + "\n")
+                service.log(M.text("contextUnreadable"))
                 null
             }
+            service.logUser(text)
             ApplicationManager.getApplication().executeOnPooledThread {
                 val result = service.submit(text, context)
                 ui {
                     send.isEnabled = service.approvals != null
                     if (result == null && input.text == text) input.text = ""
-                    (result?.get(FAILED) as? String)?.let { log.append("$it\n") }
+                    (result?.get(FAILED) as? String)?.let(service::log)
                 }
             }
         }
@@ -143,10 +136,10 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
 
     override fun stateChanged(state: RagonState) = ui { render(service.state) }
 
-    override fun logLine(line: String) = ui { log.append(line + "\n") }
+    override fun logText(text: String) = ApplicationManager.getApplication().invokeLater { log.append(text) }
 
     override fun approvalsChanged(event: ApprovalEvent) = ui {
-        if (service.approvals != null && event is ApprovalEvent.DirtyWarning) log.append(event.message + "\n")
+        if (service.approvals != null && event is ApprovalEvent.DirtyWarning) service.log(event.message)
         renderApprovals()
     }
 
