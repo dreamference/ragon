@@ -118,6 +118,10 @@ MESSAGES: Final[dict[str, str]] = {
     "node.remove.list_later": (
         "These nodes did not confirm the new revocation list and get it from the daily run: {names}."
     ),
+    "node.remove.list_by_hand": (
+        "These nodes did not confirm the new revocation list: {names}. This machine does not send it "
+        "again by itself; run `ragon-admin node certificates --renew` for that."
+    ),
     "node.remove.timer": "It is asked every minute to delete them.",
     "node.remove.no_timer": (
         "This machine does not ask it again by itself; run `ragon-admin node check` for that."
@@ -363,12 +367,15 @@ class NodeRemove:
     @classmethod
     def _spread(cls, removal: dict[str, Any]) -> list[str]:
         """Does what is open of a removal on this side of the link; returns remarks."""
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
         notes = []
         try:
             with cls._no_long_search():
                 missed = RemovedNodes.spread([removal])
             if missed:
-                notes.append(MESSAGES["node.remove.list_later"].format(names=", ".join(missed)))
+                kind = "list_later" if ClusterCertificateTimer.install() else "list_by_hand"
+                notes.append(MESSAGES[f"node.remove.{kind}"].format(names=", ".join(missed)))
         except (OSError, ValueError) as error:
             notes.append(MESSAGES["node.remove.row"].format(why=error))
         return notes
