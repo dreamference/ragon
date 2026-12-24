@@ -168,3 +168,34 @@ def test_both_installers_take_it_where_a_release_carries_it():
     assert RESCUE in unlinked.split("|")
     ps1 = (ROOT / "install.ps1").read_text(encoding="utf-8")
     assert f'"{RESCUE}"' in re.search(r"\$Optional = @\((.*)\)", ps1).group(1)
+
+
+STORES = ROOT / "ragon-rs" / "update-rollback" / "src" / "stores.rs"
+CODEX = ROOT / "codex" / "codex-rs"
+
+
+def _known_stores() -> dict[str, int]:
+    listed = re.search(r"^const KNOWN: .*?= \[(.*?)^\];", STORES.read_text(), re.M | re.S).group(1)
+    return {name: int(newest) for name, newest in re.findall(r'\("([^"]+)", (\d+)\)', listed)}
+
+
+def test_a_document_index_of_this_version_is_one_that_a_rollback_knows():
+    source = (ROOT / "ragon-docs-rs" / "src" / "store.rs").read_text()
+    assert re.search(r"^pub const MIGRATIONS: &\[&str\] = &\[\];", source, re.M), (
+        "the document index has a new format: raise `documents` in KNOWN, and this test with it"
+    )
+    assert re.search(r"^pub const SCHEMA_VERSION: i64 = 1 \+ ", source, re.M)
+    assert _known_stores()["documents"] == 1
+
+
+@pytest.mark.skipif(not CODEX.is_dir(), reason="the codex submodule is not checked out")
+def test_the_databases_of_codex_are_the_ones_that_a_rollback_knows():
+    """A database of a newer format that is not in the list would stop every rollback on a real machine."""
+    files = [CODEX / "state" / "src" / "sqlite.rs", CODEX / "ext/agent-message-board/src/local.rs"]
+    named = re.compile(r'^(?:pub )?const \w+: &str = "([a-z_0-9]+)_(\d+)\.sqlite";', re.M)
+    codex = {
+        name: int(newest) for file in files for name, newest in named.findall(file.read_text())
+    }
+    assert len(codex) >= 7
+    known = _known_stores()
+    assert {name: known.get(name) for name in codex} == codex
