@@ -86,7 +86,7 @@ jobs:
           cat > ragon-rs/Cargo.toml <<'EOF'
           [workspace]
           members = ["web", "supervisor"]
-          exclude = ["airgapped", "automations", "automations-sched", "safegit"]
+          exclude = ["airgapped", "automations", "automations-sched", "safegit", "search-service"]
           resolver = "3"
           [workspace.dependencies]
           flate2 = "1.1.8"
