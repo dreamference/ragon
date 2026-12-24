@@ -137,6 +137,12 @@ fn finished_item(thread: &str, turn: &str, item: Value) -> Value {
     json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "item": item}})
 }
 
+/// A command that never ends: only work uses up a heartbeat's time limit, not a wait for the model.
+fn command_runs(thread: &str) -> Value {
+    json!({"method": "item/started", "params": {"threadId": thread, "turnId": "turn1", "item": {
+        "type": "commandExecution", "id": "cmd1", "status": "inProgress"}}})
+}
+
 /// The requests the runner answered, all of them with "no one is available to answer".
 fn declined(log: &Log) -> Vec<u64> {
     everything_sent(log).iter().filter(|m| m.get("method").is_none()).map(|m| {
@@ -228,7 +234,11 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     }
                     reply(json!({"turn": {"id": "turn1", "status": "inProgress"}}));
                     if let (Some(client_id), false) = (params["clientUserMessageId"].as_str(), matches!(stub.turn, Turn::Joined(_))) {
-                        let _ = to_client.send(user_message(&active_thread_id, "turn1", client_id));
+                        // The message is complete at once: what follows is a wait for the model.
+                        let shown = user_message(&active_thread_id, "turn1", client_id);
+                        let whole = finished_item(&active_thread_id, "turn1", shown["params"]["item"].clone());
+                        let _ = to_client.send(shown);
+                        let _ = to_client.send(whole);
                     }
                     let tid = active_thread_id.clone();
                     for policy in &stub.policies_announced {
@@ -1456,6 +1466,7 @@ fn what_a_heartbeat_asks_before_its_message_shows_is_declined_after_it() {
         asks(954, "thr-x"),
         user_message("thr-x", "turn1", "ragon-heartbeat:run-1"),
         user_message("thr-x", "turn1", "composer-2"), // somebody adds to the heartbeat's turn
+        command_runs("thr-x"),
         asks(955, "thr-x"),
     ]), Some(ms(600)));
     assert_eq!(rec.state, RunState::TimedOut, "{rec:?}");
@@ -1473,11 +1484,12 @@ fn a_heartbeat_answers_nothing_in_a_turn_a_tab_was_given() {
         let mut stub = Stub::new(Turn::Joined(vec![
             asks(956, "thr-x"),
             user_message("thr-x", "turn1", "ragon-heartbeat:run-1"),
+            command_runs("thr-x"),
             asks(957, "thr-x"),
         ]));
         stub.resume_approval = json!("on-request");
         stub.person_claims = Some((fx.codex_home.clone(), claimed));
-        let (rec, log, _) = go(&fx, &beat, stub, false, Some(Duration::from_millis(600)));
+        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
         assert_eq!(declined(&log), answered, "{rec:?}");
         let saved = fx.store.load_run("daily-check", "run-1").unwrap();
         assert!(saved.person_turns.keys().eq([claimed]), "the run's own saves keep the claim");
