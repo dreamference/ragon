@@ -157,6 +157,49 @@ main > section {
 #companies .companies-mail { display: inline-grid; place-items: center; min-height: 44px; padding: 0 20px; border-radius: var(--radius-button); background: var(--color-ink); color: var(--color-bg); font-size: 14px; font-weight: 600; text-decoration: none; }
 .companies-address { user-select: all; overflow-wrap: anywhere; }
 @media (max-width: 899px) { .companies-tiers { grid-template-columns: minmax(0,1fr); } }
+.companies-more { margin: 16px 0 0; font-size: 14px; }
+#companies-page { max-width: 960px; margin: 0 auto; padding: 0 var(--gutter); overflow-wrap: break-word; }
+#companies-page h1 { margin: var(--section-space) 0 16px; font-size: 40px; line-height: 1.15; letter-spacing: -.03em; }
+#companies-page h2 { margin: var(--section-space) 0 16px; font-size: 24px; }
+#companies-page h3 { margin: 0 0 8px; font-size: 16px; }
+#companies-page a { text-underline-offset: 3px; }
+.cp-buttons { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 0; }
+#companies-page .cp-button { display: inline-grid; place-items: center; min-height: 44px; padding: 0 20px; border: 1px solid var(--color-ink); border-radius: var(--radius-button); font-size: 14px; font-weight: 600; text-decoration: none; }
+#companies-page .cp-primary { background: var(--color-ink); color: var(--color-bg); }
+.cp-note { color: var(--color-ink-soft); font-size: 14px; max-width: 70ch; }
+#companies-page table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; }
+#companies-page th, #companies-page td { padding: 10px 8px; border-bottom: 1px solid var(--color-line); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+#companies-page thead th { font-size: 13px; color: var(--color-ink-soft); }
+#companies-page tbody th { font-weight: 400; }
+#companies-page .cp-group th { padding-top: 24px; font-weight: 600; }
+.cp-features col:first-child { width: 52%; }
+#companies-page .cp-features td, #companies-page .cp-features thead th + th { text-align: center; }
+.cp-from { display: inline-block; margin-inline-start: 6px; padding: 0 8px; border: 1px solid var(--color-line); border-radius: var(--radius-pill); font-size: 12px; color: var(--color-ink-soft); white-space: nowrap; }
+.cp-replies col:first-child { width: 22%; }
+.cp-replies col:nth-child(2) { width: 48%; }
+.cp-sizing col:first-child { width: 28%; }
+.cp-sizing col:nth-child(2) { width: 18%; }
+.cp-life col:first-child { width: 36%; }
+.cp-three { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; }
+.cp-three > div { min-width: 0; padding: 24px; border: 1px solid var(--color-line); border-radius: var(--radius-card); font-size: 14px; }
+#companies-page details { border-bottom: 1px solid var(--color-line); padding: 12px 0; }
+#companies-page summary { cursor: pointer; font-weight: 600; min-height: 24px; }
+.cp-code { display: block; overflow-x: auto; padding: 12px; background: var(--color-code-bg); border-radius: var(--radius-card); font-size: 13px; }
+.cp-links { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 0; list-style: none; }
+.cp-close { margin: var(--section-space) 0; padding: 32px 24px; border-radius: var(--radius-card); background: var(--color-bg-soft); }
+#companies-page .cp-close h2 { margin: 0; }
+@media (max-width: 899px) { .cp-three { grid-template-columns: minmax(0,1fr); } }
+@media (max-width: 599px) {
+  #companies-page { --gutter: 16px; }
+  #companies-page h1 { font-size: 30px; }
+  #companies-page table { font-size: 13px; }
+  #companies-page th, #companies-page td { padding: 8px 4px; }
+  #companies-page thead th { font-size: 11px; }
+  .cp-features col:first-child { width: 40%; }
+  .cp-features thead th + th { padding-inline: 1px; }
+  .cp-from { white-space: normal; margin-inline-start: 0; }
+}
+.cp-three .companies-price { font-size: 22px; line-height: 1.25; font-weight: 600; }
 .compare{ padding:0;}
 .compare .section-intro{ padding:var(--section-space) var(--gutter) 24px;}
 .compare-scroll{ overflow-x:auto;margin:0 var(--gutter) var(--section-space);border:1px solid var(--color-line);border-radius:var(--radius-card);}
