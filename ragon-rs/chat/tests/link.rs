@@ -227,20 +227,7 @@ struct RunningWeb {
 impl RunningWeb {
     async fn start(dir: &Path, codex_home: &Path) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let state_dir = auth::state_dir(codex_home);
-        let config = Config {
-            launch: Launch { ragon: fake_ragon(dir), env: Vec::new(), log: state_dir.join("app-server.log") },
-            ..Config::for_test(dir, codex_home.to_path_buf(), port)
-        };
-        let server = Server::new(config).unwrap();
-        // What `ragon web serve` writes, so clients find the port.
-        std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let serving = tokio::spawn(server::serve(server, vec![listener], async move {
-            let _ = stopped.await;
-        }));
-        Self { port, stop, serving }
+        Self::serve_with(dir, codex_home, listener)
     }
 
     async fn restart(self, dir: &Path, codex_home: &Path) -> Self {
@@ -250,18 +237,31 @@ impl RunningWeb {
     }
 
     async fn restart_after_stop(dir: &Path, codex_home: &Path, preferred_port: u16) -> Self {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", preferred_port)).await.unwrap();
+        let listener = match tokio::net::TcpListener::bind(("127.0.0.1", preferred_port)).await {
+            Ok(listener) => listener,
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap()
+            }
+            Err(err) => panic!("failed to bind restarted ragon web listener: {err}"),
+        };
+        Self::serve_with(dir, codex_home, listener)
+    }
+
+    fn serve_with(dir: &Path, codex_home: &Path, listener: tokio::net::TcpListener) -> Self {
+        let port = listener.local_addr().unwrap().port();
         let state_dir = auth::state_dir(codex_home);
         let config = Config {
             launch: Launch { ragon: fake_ragon(dir), env: Vec::new(), log: state_dir.join("app-server.log") },
-            ..Config::for_test(dir, codex_home.to_path_buf(), preferred_port)
+            ..Config::for_test(dir, codex_home.to_path_buf(), port)
         };
         let server = Server::new(config).unwrap();
+        // What `ragon web serve` writes on every start, so clients find the port.
+        auth::write_private(&state_dir.join("server.json"), &json!({ "port": port }).to_string()).unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let serving = tokio::spawn(server::serve(server, vec![listener], async move {
             let _ = stopped.await;
         }));
-        Self { port: preferred_port, stop, serving }
+        Self { port, stop, serving }
     }
 
     async fn stop(self) {
