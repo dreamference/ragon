@@ -1,6 +1,8 @@
 // A turn whose model node fell silent is stopped by Ragon (ragon-rs/src/node_silence.rs, tracker #1375).
 // The conversation says why it ended and how to go on, once, and not only "Stopped.".
 
+import { readFileSync } from "node:fs";
+
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
@@ -41,6 +43,11 @@ describe("a turn stopped because the model node fell silent", () => {
     for (const state of [next, reduce(next, { type: "opened", thread: read })]) {
       expect(drawn(state).map(times)).toEqual([1, 0]);
     }
+  });
+
+  it("knows the line by the words the launcher begins it with", () => {
+    const launcher = readFileSync("../../ragon-rs/src/node_silence.rs", "utf8");
+    expect(launcher).toContain('const STOPPED: &str = "The turn was stopped: ";');
   });
 
   it("leaves Codex's other warnings out of the conversation, as before", () => {

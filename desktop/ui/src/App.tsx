@@ -4759,7 +4759,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
       ))}
       {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turnErrorText(turn.error.message)}</div> : null}
-      {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
+      {turn.stopped ? <div className="turn-note" role="status">{turn.stopped}</div> : turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
       {!props.plain && turn.diff ? (
         <details className="turn-diff">
           <summary>Changes in this turn</summary>
