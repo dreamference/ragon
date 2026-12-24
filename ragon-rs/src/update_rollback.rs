@@ -2,8 +2,9 @@
 //! what `ragon update` asks before it changes a file.
 //!
 //! Both read the record of `ragon-rs/update-rollback`. Only `ragon update --set-up-rollback` creates one,
-//! when the switch is on and a person at a terminal agrees. This version still refuses it before that
-//! question, because it lacks [`ragon_update_rollback::machine::MISSING`].
+//! when the switch is on and a person at a terminal agrees. Before that question it compares every
+//! installed program with the release, and refuses a mixture. On Linux this version still refuses it there,
+//! because it lacks [`ragon_update_rollback::machine::MISSING`].
 //! Without a record a rollback is refused with one line and an update works as before.
 //!
 //! With a record, `--rollback` says why the record allows none. Where the record allows one, this
@@ -16,12 +17,13 @@
 use anyhow::Context;
 use ragon_update_rollback::machine::{Machine, Place};
 use ragon_update_rollback::{
-    Adopt, Engine, Folders, Host, Installed, Launch, Layout, OFF, Outcome, Stage, UpdateLock, cli,
+    Adopt, Engine, Folders, Host, Installed, Launch, Layout, OFF, Outcome, Release, Stage, UpdateLock, cli,
     only_administrators_write,
 };
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const USAGE: &str = "usage: ragon update --rollback [--yes | --check [--json]]";
 const SET_UP: &str = "--set-up-rollback";
@@ -34,6 +36,11 @@ pub struct Here {
     pub(crate) layout: Layout,
     /// What stands in for the services, the fence and the restart in a test; otherwise [`Machine`].
     pub(crate) host: Option<Box<dyn Host + Send>>,
+    /// What a test puts in place of the parts of [`Machine`] that only an administrator has.
+    #[cfg(test)]
+    replace: for<'a> fn(Machine<'a>) -> Machine<'a>,
+    /// Gets the installed release for the set-up, which compares it with what is installed.
+    fetch: Box<dyn Fn(&Installed) -> anyhow::Result<Release> + Send + Sync>,
     /// Where an update says how it ended.
     pub(crate) out: Box<dyn io::Write + Send>,
 }
@@ -41,7 +48,20 @@ pub struct Here {
 impl Here {
     pub(crate) fn new(folders: Folders, place: Place) -> Self {
         let layout = place.layout(&folders);
-        Self { folders, place, layout, host: None, out: Box::new(io::stdout()) }
+        let fetch = Box::new(|installed: &Installed| {
+            let version = crate::update::RAGON_VERSION.context("this ragon was built from source")?;
+            crate::update::installed_release(installed, version)
+        });
+        Self {
+            folders,
+            place,
+            layout,
+            host: None,
+            #[cfg(test)]
+            replace: |machine| machine,
+            fetch,
+            out: Box::new(io::stdout()),
+        }
     }
 
     fn say(&mut self, line: &str) {
@@ -52,7 +72,18 @@ impl Here {
         let layout = &self.layout;
         match &mut self.host {
             Some(host) => work(&mut Engine { layout, host: host.as_mut(), enabled }),
-            None => work(&mut Engine { layout, host: &mut Machine::new(&self.folders, &self.place), enabled }),
+            None => {
+                // Asked up to three times by a set-up, and by nothing else.
+                let fetched = OnceLock::new();
+                let fetch = || (self.fetch)(&self.place.installed).map_err(|why| format!("{why:#}"));
+                let release = || fetched.get_or_init(fetch).as_ref().map_err(Clone::clone);
+                let mut machine = Machine { release: &release, ..Machine::new(&self.folders, &self.place) };
+                #[cfg(test)]
+                {
+                    machine = (self.replace)(machine);
+                }
+                work(&mut Engine { layout, host: &mut machine, enabled })
+            }
         }
     }
 
@@ -558,7 +589,6 @@ mod tests {
         for (enabled, here, version, words) in [
             (false, here(), Some(N), OFF),
             (true, here(), None, "built from source"),
-            (true, here(), Some(N), MISSING),
         ] {
             let (code, out) = asked_to_set_up(&[SET_UP], enabled, here, version);
             assert_eq!((code, out.lines().count()), (1, 1), "{out}");
@@ -566,6 +596,74 @@ mod tests {
         }
         assert_eq!(files(root.path()), before);
         assert!(!layout.state.exists() && !layout.generations.exists());
+    }
+
+    /// Tracker #1858: a Mac and Windows are set up as long as every program is of one version. On Linux the
+    /// guarded containers are still missing, and are named first.
+    #[test]
+    fn one_version_reaches_the_question_and_a_mixture_is_refused_before_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let client = test_install(&path).place.installed.client.unwrap();
+        let file = |name: &str| crate::update::installed_name(name);
+        let programs = ["ragon", "ragon-rescue", crate::update::CODE_MODE_HOST].map(file);
+        let write = |name: &str, version: &str| std::fs::write(client.join(name), format!("{name} {version}")).unwrap();
+        for name in &programs {
+            write(name, N);
+        }
+        let here = |fetch: fn(&[String]) -> anyhow::Result<Release>| {
+            let programs = programs.clone();
+            Here {
+                fetch: Box::new(move |_| fetch(&programs)),
+                replace: |machine| Machine {
+                    trusted: |_| Ok(()),
+                    can_close: |_| Ok(()),
+                    entries: Vec::new(),
+                    ..machine
+                },
+                ..test_install(&path)
+            }
+        };
+        let release = |programs: &[String]| {
+            let mut release = Release::new(N);
+            for name in programs {
+                release.add_bytes(&format!("client/{name}"), format!("{name} {N}").as_bytes());
+            }
+            Ok(release)
+        };
+        let ask = |here: Here| {
+            let before = files(&path);
+            let (code, out) = asked_to_set_up(&[SET_UP], true, here, Some(N));
+            assert!(!path.join("state").exists() && !path.join("generations").exists());
+            assert_eq!(files(&path), before);
+            (code, out)
+        };
+        let refused = |here: Here, why: &str| {
+            let (code, out) = ask(here);
+            let why = if MISSING.is_empty() { why } else { MISSING };
+            assert_eq!((code, out.lines().count()), (1, 1), "{out}");
+            assert!(out.contains(why) && out.contains("Nothing was changed"), "{out}");
+        };
+
+        if MISSING.is_empty() {
+            let mut out = Vec::new();
+            let mut io = cli::Io { input: &mut io::Cursor::new("no\n"), out: &mut out, terminal: true };
+            assert_ne!(set_up(&[SET_UP.to_string()], true, Ok(here(release)), Some(N), &mut io), 0);
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.contains("Set update rollback up on this machine?"), "{out}");
+            assert!(!path.join("state").exists() && !path.join("generations").exists());
+        } else {
+            refused(here(release), MISSING);
+        }
+        refused(here(|_| anyhow::bail!("could not reach GitHub")), "could not reach GitHub");
+        for name in &programs {
+            write(name, N1);
+            refused(here(release), name);
+            write(name, N);
+        }
+        // A program that the release does not have.
+        std::fs::write(client.join(file("ragon-search")), b"#!/bin/sh\n").unwrap();
+        refused(here(release), &file("ragon-search"));
     }
 
     #[test]
