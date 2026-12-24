@@ -1590,6 +1590,8 @@
 /tests/test_forge_sidecar_live.py                @dreamference/quality
 /tests/sidecar_conformance_controls.py           @dreamference/quality
 /desktop/ui/src/admin/pages/nodes/pairing/       @dreamference/desktop
+/desktop/ui/src/admin/liveRagon.ts                @dreamference/desktop
+/desktop/ui/src/admin/liveRagon.test.ts           @dreamference/desktop
 /tests/test_advisor_real.py                     @dreamference/nodes
 /tests/test_advisor_shipped.py                  @dreamference/nodes
 /tests/advisor_stage_peer.py                    @dreamference/nodes
