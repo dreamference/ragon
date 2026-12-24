@@ -1076,6 +1076,7 @@ def test_status_json_reports_timer_on_and_off_and_cli_emits_it(monkeypatch, caps
 
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
+    monkeypatch.setattr(sys, "platform", "linux")
     _systemctl(monkeypatch)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
     monkeypatch.setattr(NightShiftQueue, "runner_active", classmethod(lambda cls: False))

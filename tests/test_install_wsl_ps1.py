@@ -131,6 +131,8 @@ def _run_installer(
     """Runs install.ps1 itself, with everything that looks up, downloads or writes failing."""
     script = r"""
 $ErrorActionPreference = 'Stop'
+# PowerShell itself starts only with the real folder of Windows.
+$env:SystemRoot = $env:INSTALL_TEST_SYSTEM_ROOT
 function Invoke-RestMethod { throw 'release lookup during preview' }
 function Invoke-WebRequest { throw 'download during preview' }
 function New-Item { throw 'write during preview' }
@@ -151,7 +153,7 @@ function Get-CimInstance { @{ TotalPhysicalMemory = 32GB } }
         ProgramFiles=str(tmp_path),
         SystemDrive=str(tmp_path),
         USERPROFILE=str(tmp_path),
-        SystemRoot=str(tmp_path),
+        INSTALL_TEST_SYSTEM_ROOT=str(tmp_path),
         DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
     )
     return subprocess.run(

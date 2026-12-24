@@ -152,7 +152,7 @@ def test_public_relay_frontends_share_one_source_connection_budget():
     tls = text.split("frontend ragon_tls\n")[1].split("frontend ragon_http\n")[0]
     http = text.split("frontend ragon_http\n")[1].split("backend per_source\n")[0]
     for frontend in (tls, http):
-        assert "track-sc0 src table per_source" in frontend
+        assert "track-sc0 src,ipmask(32,64) table per_source" in frontend
         assert "reject if { sc0_conn_cur gt 50 }" in frontend
         assert "reject if { sc0_conn_rate gt 100 }" in frontend
     assert text.count("stick-table") == 1

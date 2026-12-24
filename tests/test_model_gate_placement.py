@@ -991,7 +991,19 @@ def test_failed_upgrade_preserves_previous_placement(tmp_path, entry):
     run(go())
 
 
-@pytest.mark.parametrize("kind", ["oversize", "link", "peer-limit"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "oversize",
+        pytest.param(
+            "link",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="the gate's container is Linux: O_NOFOLLOW"
+            ),
+        ),
+        "peer-limit",
+    ],
+)
 def test_invalid_placement_inputs_refuse_configuration(tmp_path, kind):
     path = tmp_path / mgp.PLACEMENT_FILE
     value = {"role": "primary", "node_id": "P"}

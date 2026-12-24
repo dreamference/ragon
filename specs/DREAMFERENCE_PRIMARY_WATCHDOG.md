@@ -67,25 +67,35 @@ wait after the single guarded model-start attempt.
 
 W-B1 is the crate's `service` module: the systemd, launchd and Windows service definitions with
 their install and removal steps. With the switch off, or away from the confirmed primary, the
-install does nothing. The Linux releases bring the program (W-D) beside `ragon`; nothing starts it by
-itself, and no installer calls it. A Mac and Windows have no release of it yet.
+install does nothing. The Linux and Mac releases bring the program (W-D) beside `ragon`; nothing starts
+it by itself, and no installer calls it. Windows has no release of it yet.
 
 W-C1 is the crate's `manifest`, `repair`, `reclaim` and `shared` modules, behind the same switch.
 `Repairs` decides what may be done, for the sample and once more right before the action. A
-`Machine` reads and acts. The `linux` module is the one for Linux; a Mac and Windows have none yet, so
-there the program alerts only and the page says that Ragon cannot repair services on this system.
+`Machine` reads and acts: the `linux` module on Linux, `mac` with `launchd` on a Mac. Windows has none
+yet, so there the program alerts only and the page says that Ragon cannot repair services on this system.
 
 - **Services.** The names of W10 and no others. A service that is off is left off. A name that is
   taken by something Ragon did not install in this form is reported and never touched.
-- **Hangs.** On Linux only the web server's can be told: it takes connections and answers none for 60
+- **Hangs.** Only the web server's can be told: it takes connections and answers none for 60
   seconds. A closed port proves nothing. Chat, Signal and the node monitor are repaired once dead.
-- **Not on Linux yet.** The model is watched and alerted on, but not started: the manual start has no
+- **Not yet.** The model is watched and alerted on, but not started: the manual start has no
   way to ask for its safety check alone. A rollback (#198) and a reboot are refused.
 - **Shared tries.** On Linux the account's services are looked at and restarted by
   `ragon-node-monitor watchdog-repair`, run as the installation's account. It answers one word and
   keeps the three tries of NODE_HEALTH N3, also for a service that runs and does not answer, which
   only the watchdog can tell. While another watcher repairs or a wait runs, the watchdog waits.
   Signal is a system service, so the watchdog restarts it itself, once per incident.
+- **On a Mac.** All five names are launchd's system services, so the watchdog reads and restarts them
+  itself, once per incident; the shared tries need the node monitor, which no Mac has yet. Ragon's own is
+  a service whose definition is `/Library/LaunchDaemons/<label>.plist`, whose program is in
+  `/usr/local/lib/ragon`, and both of which only root can change. Nothing installs the five in this form
+  yet: `ragon web start` writes an agent of the account's login session, which is reported and left
+  alone. launchd never says that it gave up, so a service that has not stayed up for 60 seconds is dead.
+  A service that ended without an error, or was stopped, switched off or unloaded, is off. A restart waits
+  until the service's own `ThrottleInterval` has passed. Locked memory and protection when memory runs
+  out do not exist for a macOS process and are shown as unavailable. An update is seen by asking the
+  kernel who holds its lock, without taking it.
 - **Group.** Only after the web server has failed in this incident, and only the services that
   failed. The web server comes first; a bridge is not started while the web server does not answer,
   and the code index not without a fresh reading of low memory pressure.
@@ -105,15 +115,18 @@ status page. The page shows the last outcome, the last probe, the ledger's actio
 the current incident and the alerts, without an account name.
 
 - **Program.** `ragon-primary-watchdog` (the crate's `program` module). `run` is what the service
-  starts: every 5 seconds it reads the switch and the role again and calls `Console::step`. On Linux it
-  reads and repairs through W-C's `Machine`. Elsewhere it alerts only: every reading is `Unknown`, so
+  starts: every 5 seconds it reads the switch and the role again and calls `Console::step`. On Linux and
+  on a Mac it reads and repairs through W-C's `Machine`. On Windows it alerts only: every reading is `Unknown`, so
   the page says "waiting", never "healthy", and every repair is refused. A role file that cannot be read is an unknown role: no page and
   no alert. `test-alert` leaves a request in the watchdog's folder, and the running program sends it.
-- **Install, on Linux.** After `setup`, `sudo ~/.local/share/dreamference/ragon/bin/ragon-primary-watchdog
+- **Install, on Linux and on a Mac.** After `setup`, `sudo ~/.local/share/dreamference/ragon/bin/ragon-primary-watchdog
   install` copies the program to `/usr/local/lib/ragon`, where only root can change it, and starts the
   service. With the switch off, or away from the primary, it refuses and changes nothing. An update of
   Ragon does not renew that copy: run `install` again. `uninstall` removes the service and the copy, and
-  with `--purge` the key, the recipients and the ledger too. `ragon uninstall` calls it first.
+  with `--purge` the key, the recipients and the ledger too. `ragon uninstall --node` calls
+  it first; without `--node` the watchdog stays and is named, since it may be another account's.
+  On an Intel Mac where Homebrew's account owns `/usr/local/lib`, `install` refuses and names the folder:
+  that account could change a program that root runs.
 - **Setup.** `ragon-primary-watchdog setup --home DIR` takes `{"sender": …, "recipients": …}` on
   standard input, each part in the form of its file below. It refuses what the sender would refuse,
   never repeats its input, and creates the folder (0700), both files (0600) and the ledger. Later,

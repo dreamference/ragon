@@ -436,6 +436,8 @@ def test_a_pytest_suite_with_an_unproved_check_cannot_pass(tmp_path, mark):
 def test_complete_pytest_suite_can_pass(tmp_path):
     target = tmp_path / "test_checks.py"
     target.write_text("def test_ran(): pass", encoding="utf-8")
+    # Else pytest walks down from the temp folder, where other tests' files come and go.
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     out = rc.run_command([sys.executable, *rc._PY[1:], str(target)], rc.ROOT, 30)
     assert out.code == 0, out.tail
 

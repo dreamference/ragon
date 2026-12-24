@@ -32,6 +32,7 @@ from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.link_or_copy import link_or_copy
 
 ADMIN: Final = "admin"
 USER: Final = "user"
@@ -95,7 +96,7 @@ class OneModel(BaseHTTPRequestHandler):
 
 def node_env(scratch: Path, ragon: Path, model_port: int) -> dict[str, str]:
     """The environment of one node: `ragon` where the example looks for it, with a home of its own."""
-    (scratch / NODE_RAGON).symlink_to(ragon.resolve(strict=True))
+    link_or_copy(scratch / NODE_RAGON, ragon.resolve(strict=True))
     home = str(scratch / "home")
     kept = {name: os.environ[name] for name in ("PATH", "LANG", "TMPDIR") if name in os.environ}
     return {

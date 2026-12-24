@@ -107,7 +107,14 @@ exit 2
     std::fs::write(&runner, r#"#!/bin/sh
 printf '%s\n%s\n' "$RAGON_APP_SERVER_SOCKET" "$RAGON_AUTOMATION_ID" > "$CODEX_HOME/runner"
 "#).unwrap();
-    for program in [&ragon, &runner] {
+    // The queue of agent runs gives a place: the test host's own ragon-admin, which says `wait` on a
+    // machine without 16 GiB free, is not asked.
+    let admin = home.join(".local/bin/ragon-admin");
+    std::fs::create_dir_all(admin.parent().unwrap()).unwrap();
+    std::fs::write(&admin, r#"#!/bin/sh
+case "$3" in --start=*) echo start; read -r started ;; esac
+"#).unwrap();
+    for program in [&ragon, &runner, &admin] {
         std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -527,7 +534,7 @@ run_file.write_text(json.dumps(rec))
     let min = 60_000_i64;
     let mut sched = Scheduler::new(store.clone(), Settings::new("node-local", "UTC"));
     let mut machine = HostMachine::new(&home, &codex_home)
-        .with_model_host(Some(format!("http://127.0.0.1:{model_port}")))
+        .with_model_host(Some(ragon_automations_sched::host::ModelHost { url: format!("http://127.0.0.1:{model_port}"), saved: false }))
         .with_app_server_socket(Some(server.app_server.socket().to_path_buf()))
         .with_runner(vec![runner_script.into_os_string()])
         .with_search_path(""); // the test host's own ragon-admin is not asked

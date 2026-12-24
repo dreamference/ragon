@@ -27,16 +27,19 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ragon_supervisor::cli::{DEFAULT_SERVICE_NAME, default_state_dir};
 #[cfg(unix)]
 use ragon_supervisor::job_socket::{current_uid, peer_uid};
 use ragon_supervisor::json::{self, Value};
 use ragon_supervisor::line_word::{decode, encode};
+use ragon_supervisor::macos_launchd::STATE_DIR;
 
+use crate::box_deploy::shell_quote;
 use crate::cluster_certificate::{ClusterNode, MAX_BYTES, NODE_FILE, OPERATIONS, PENDING_KEY, READ_OPERATION, TRUST_FILE, directory};
 use crate::pairing_request::CERTIFICATE_COMES;
-use crate::primary_only::certified;
+use crate::primary_only::{LOOKUP, Places, certified, primary, tell, turn};
 use crate::primary_pin::{self, Pin};
 
 /// The socket in the service's state folder.
@@ -66,10 +69,58 @@ const PAUSE: Duration = Duration::from_millis(100);
 const STRANGER: &str = "this account does not administer this machine, so it cannot pair it; use one that does";
 #[cfg(windows)]
 const STRANGER: &str = "this account cannot pair this machine; a primary logs in to it as RagonJob";
-#[cfg(unix)]
-const RESTART: &str = "Start it with `sudo ragon server start` and pair again; after an update, restart it";
-#[cfg(windows)]
-const RESTART: &str = "Start it with `ragon server start` and pair again; after an update, restart it";
+
+/// The systems on which the installed node's service has an account of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    Mac,
+    Windows,
+}
+
+impl System {
+    const HERE: System = if cfg!(windows) { System::Windows } else { System::Mac };
+}
+
+/// The word as PowerShell reads it back: only between quotes unless every character is plain. It ends
+/// such a text at a typographic quote too, and takes any two of them for one. A folder with a blank goes
+/// without its last backslash: Windows PowerShell puts `"` behind it, and the program reads `\"` as a
+/// quote. Without a blank it adds none, and the root of a volume is another folder without its last one.
+fn quote_powershell(word: &str) -> String {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || r"-_.:\/".contains(c)) {
+        return word.to_string();
+    }
+    let mut quoted = String::from("'");
+    let word = if word.contains(char::is_whitespace) { word.trim_end_matches('\\') } else { word };
+    for c in word.chars() {
+        quoted.push(c);
+        if is_powershell_quote(c) {
+            quoted.push(c);
+        }
+    }
+    quoted + "'"
+}
+
+fn is_powershell_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}'..='\u{201b}')
+}
+
+/// How the person at an ordinary login starts the installed service `name` whose files are in
+/// `state`: the command names what differs from an installation without `--name` and `--state-dir`.
+pub fn how_to_start(system: System, name: &str, state: &Path) -> String {
+    // Only root starts a LaunchDaemon, and only an administrator a Windows service.
+    let (whose, start, usual, quote): (_, _, PathBuf, fn(&str) -> String) = match system {
+        System::Mac => ("", "sudo ragon server start", STATE_DIR.into(), shell_quote),
+        System::Windows => (" in PowerShell opened as administrator", "ragon server start", default_state_dir(), quote_powershell),
+    };
+    let mut command = start.to_string();
+    if name != DEFAULT_SERVICE_NAME {
+        command += &format!(" --name {}", quote(name));
+    }
+    if state != usual {
+        command += &format!(" --state-dir {}", quote(&state.to_string_lossy()));
+    }
+    format!("Start it{whose} with `{command}` and pair again; after an update, restart it")
+}
 
 /// Whether the account `uid` may pair this machine.
 #[cfg(unix)]
@@ -105,6 +156,10 @@ fn in_admin_group(_uid: u32) -> bool {
 /// The service's side.
 pub struct NodeKeeper {
     home: PathBuf,
+    /// Where it says whom the node serves alone.
+    told: Places,
+    /// From when on every program here knows that this service is installed, and reads `told`.
+    known_from: Option<Instant>,
     id_file: PathBuf,
     #[cfg(unix)]
     admits: fn(u32) -> bool,
@@ -115,14 +170,22 @@ impl NodeKeeper {
     /// `id_file`; `admits` says which accounts may ask ([`administers`]).
     #[cfg(unix)]
     pub fn new(home: &Path, id_file: &Path, admits: fn(u32) -> bool) -> NodeKeeper {
-        NodeKeeper { home: home.into(), id_file: id_file.into(), admits }
+        NodeKeeper { home: home.into(), told: Places::only(home), known_from: None, id_file: id_file.into(), admits }
     }
 
     /// Keeps the files below `home`, a folder of the service's, for the node whose id is in
     /// `id_file`.
     #[cfg(windows)]
     pub fn new(home: &Path, id_file: &Path) -> NodeKeeper {
-        NodeKeeper { home: home.into(), id_file: id_file.into() }
+        NodeKeeper { home: home.into(), told: Places::only(home), known_from: None, id_file: id_file.into() }
+    }
+
+    /// Says whom the node serves alone in `places`, to programs that look up only every [`LOOKUP`]
+    /// which service is installed. This one starts now, so a pairing right after the installation
+    /// is answered when they have looked again.
+    pub fn told_in(self, places: Places) -> NodeKeeper {
+        let known_from = Instant::now() + LOOKUP + Duration::from_secs(1); // The lookup takes a moment itself.
+        NodeKeeper { told: places, known_from: Some(known_from), ..self }
     }
 
     /// Serves the pipe of the service `service` in a thread of its own, for as long as the process
@@ -188,7 +251,24 @@ impl NodeKeeper {
         stream.write_all(format!("{code} {} {}\n", encode(&out), encode(&err)).as_bytes())
     }
 
+    /// What the other accounts read of the pairing ([`crate::primary_only::published`]) is said
+    /// before this answers. A certificate is written only once that file says that the node is
+    /// closed ([`ClusterNode::told_in`]), so whatever fails here leaves at most a node that is
+    /// closed until the service's next look.
     fn answer(&self, what: &str, input: &str) -> (i32, String, String) {
+        let held = turn();
+        let was_open = primary(&self.home).is_none();
+        let answer = self.done(what, input);
+        let _ = tell(&self.home, &self.told);
+        let closes = was_open && primary(&self.home).is_some();
+        drop(held);
+        if let Some(from) = self.known_from.filter(|_| closes) {
+            std::thread::sleep(from.saturating_duration_since(Instant::now()));
+        }
+        answer
+    }
+
+    fn done(&self, what: &str, input: &str) -> (i32, String, String) {
         let id = fs::read_to_string(&self.id_file).ok().map(|id| id.trim().to_string());
         let pin = primary_pin::path(&self.home);
         let done = match what {
@@ -200,7 +280,7 @@ impl NodeKeeper {
             ADMISSIBLE => primary_pin::admissible(&pin, input, id.as_deref()).map(|pin| pin.primary),
             _ => {
                 let (mut out, mut err) = (Vec::new(), Vec::new());
-                let code = ClusterNode::new(&self.home, id).serve(what, &mut input.as_bytes(), &mut out, &mut err);
+                let code = ClusterNode::new(&self.home, id).told_in(&self.told).serve(what, &mut input.as_bytes(), &mut out, &mut err);
                 let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
                 return (code, text(out), text(err));
             }
@@ -219,7 +299,7 @@ impl NodeKeeper {
         let mut said = String::new();
         primary_pin::take_over(pin, field("pin"), id.as_deref(), || {
             if !field("own").is_empty() {
-                said = ClusterNode::new(&self.home, id.clone()).take_over(field("own"), field("trust")).err().unwrap_or_default();
+                said = ClusterNode::new(&self.home, id.clone()).told_in(&self.told).take_over(field("own"), field("trust")).err().unwrap_or_default();
             }
         })?;
         Ok(said)
@@ -265,9 +345,14 @@ impl InstalledNode {
         #[cfg(target_os = "macos")]
         return InstalledNode::in_plists(Path::new(ragon_supervisor::macos_launchd::DAEMONS_DIR));
         #[cfg(windows)]
-        return Ok(among(&services::command_lines()?)?.map(|(name, state)| InstalledNode { service: ServiceNode::new(&name), state }));
+        return Ok(among(&services::command_lines()?)?.map(|(name, state)| InstalledNode { service: ServiceNode::new(&name).in_folder(&state), state }));
         #[cfg(not(any(target_os = "macos", windows)))]
         Ok(None)
+    }
+
+    /// The state folder of a service that was installed without `--state-dir`.
+    pub fn usual_state() -> PathBuf {
+        ragon_supervisor::cli::default_state_dir()
     }
 
     /// The node among the services of a Mac, whose files are in `daemons`.
@@ -276,8 +361,8 @@ impl InstalledNode {
     /// As [`InstalledNode::find`].
     #[cfg(unix)]
     pub fn in_plists(daemons: &Path) -> Result<Option<InstalledNode>, String> {
-        let state = ragon_supervisor::macos_launchd::daemon_state_dir(daemons)?;
-        Ok(state.map(|state| InstalledNode { service: ServiceNode::new(&state), state }))
+        let node = ragon_supervisor::macos_launchd::daemon_node(daemons)?;
+        Ok(node.map(|(name, state)| InstalledNode { service: ServiceNode::new(&state).named(&name), state }))
     }
 }
 
@@ -401,10 +486,9 @@ mod services {
 /// The paired account's side: the node whose files the service keeps.
 #[derive(Clone, Debug)]
 pub struct ServiceNode {
-    #[cfg(unix)]
-    socket: PathBuf,
-    #[cfg(windows)]
-    service: String,
+    /// The service's name and state folder, by which it is started.
+    name: String,
+    state: PathBuf,
     /// The process to find at the pipe's other end; None: the installed service's.
     #[cfg(windows)]
     process: Option<u32>,
@@ -414,7 +498,13 @@ impl ServiceNode {
     /// The node whose service has this name.
     #[cfg(windows)]
     pub fn new(service: &str) -> ServiceNode {
-        ServiceNode { service: service.into(), process: None }
+        ServiceNode { name: service.into(), state: default_state_dir(), process: None }
+    }
+
+    /// The same, with its files in `state`.
+    #[cfg(windows)]
+    pub fn in_folder(self, state: &Path) -> ServiceNode {
+        ServiceNode { state: state.into(), ..self }
     }
 
     /// The same, served by the process `process` instead of an installed service.
@@ -426,7 +516,13 @@ impl ServiceNode {
     /// The node whose service keeps its socket in `state`.
     #[cfg(unix)]
     pub fn new(state: &Path) -> ServiceNode {
-        ServiceNode { socket: state.join(SOCKET_NAME) }
+        ServiceNode { name: DEFAULT_SERVICE_NAME.into(), state: state.into() }
+    }
+
+    /// The same, installed under the name `name`.
+    #[cfg(unix)]
+    pub fn named(self, name: &str) -> ServiceNode {
+        ServiceNode { name: name.into(), ..self }
     }
 
     /// [`ClusterNode::serve`], by the service.
@@ -497,7 +593,7 @@ impl ServiceNode {
     fn ask(&self, what: &str, input: &str) -> Result<(i32, String, String), String> {
         let answer = self
             .send(&format!("{what} {}\n", encode(input)))
-            .map_err(|error| format!("the node's service does not answer ({error}). {RESTART}"))?;
+            .map_err(|error| format!("the node's service does not answer ({error}). {}", how_to_start(System::HERE, &self.name, &self.state)))?;
         let parts: Vec<&str> = answer.trim_end_matches('\n').split(' ').collect();
         match parts[..] {
             [code, out, err] => code.parse().ok().map(|code| (code, decode(out), decode(err))),
@@ -511,9 +607,9 @@ impl ServiceNode {
         use ragon_supervisor::{named_pipe, windows_service};
         let process = match self.process {
             Some(process) => process,
-            None => windows_service::query(&self.service)?.map(|service| service.pid).filter(|pid| *pid != 0).ok_or(io::ErrorKind::NotConnected)?,
+            None => windows_service::query(&self.name)?.map(|service| service.pid).filter(|pid| *pid != 0).ok_or(io::ErrorKind::NotConnected)?,
         };
-        match named_pipe::call(&named_pipe::name(&self.service), process, line, ANSWER) {
+        match named_pipe::call(&named_pipe::name(&self.name), process, line, ANSWER) {
             // Windows lets a stranger write nothing at all.
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(format!("1 {} {}\n", encode(""), encode(STRANGER))),
             answer => answer,
@@ -522,7 +618,7 @@ impl ServiceNode {
 
     #[cfg(unix)]
     fn send(&self, line: &str) -> io::Result<String> {
-        let mut stream = UnixStream::connect(&self.socket)?;
+        let mut stream = UnixStream::connect(self.state.join(SOCKET_NAME))?;
         stream.set_read_timeout(Some(ANSWER))?;
         stream.set_write_timeout(Some(REQUEST))?;
         // A service that refuses this account answers without reading the request.
@@ -564,6 +660,18 @@ impl NodeFiles {
         match self {
             NodeFiles::Own(home, id) => primary_pin::keep(&primary_pin::path(home), public_key, id.as_deref(), grant),
             NodeFiles::Service(service) => service.keep(public_key, grant),
+        }
+    }
+
+    /// Stops following this primary, whose key is no longer here ([`primary_pin::unfollow`]). A node
+    /// that follows another one stays as it is.
+    ///
+    /// # Errors
+    /// The pin could not be deleted, or the service does not answer.
+    pub fn unfollow(&self, primary: &str) -> Result<(), String> {
+        match self {
+            NodeFiles::Own(home, id) => primary_pin::unfollow(&primary_pin::path(home), primary, id.as_deref()),
+            NodeFiles::Service(service) => service.said(UNFOLLOW, primary).map(|_| ()),
         }
     }
 
@@ -707,6 +815,59 @@ mod files_tests {
         fs::remove_dir_all(home).unwrap();
     }
 
+    /// A look of the service that began before a pairing must not say afterwards what it found, so
+    /// each waits for the other's [`turn`], held here.
+    #[test]
+    fn a_look_and_a_pairing_each_wait_until_the_other_has_said_what_is_so() {
+        use crate::link_report::Identity;
+        use crate::node_doors::{NodeDoors, Ports};
+        use std::sync::mpsc::channel;
+        let home = folder("turn");
+        #[cfg(unix)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"), administers);
+        #[cfg(windows)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"));
+        let identity = Identity { node_id: None, version: String::new(), build: None };
+        let doors = NodeDoors::new(&home, Ports::of(1), identity, Box::new(|_| ()));
+        let (done, ended) = channel();
+        let look = done.clone();
+        let held = turn();
+        let places = Places::only(&home);
+        let threads = [
+            std::thread::spawn(move || look.send(drop(doors.told_in(places))).unwrap()),
+            std::thread::spawn(move || done.send(drop(keeper.answer(FOLLOWS, ""))).unwrap()),
+        ];
+        assert!(ended.recv_timeout(Duration::from_millis(300)).is_err(), "one of them did not wait");
+        assert!(!home.join(crate::primary_only::FACT_FILE).exists());
+        drop(held);
+        threads.into_iter().for_each(|thread| thread.join().unwrap());
+        assert!(home.join(crate::primary_only::FACT_FILE).exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Tracker #1559: its key is gone, so it can pair again only once the node follows it no more.
+    #[test]
+    fn a_primary_is_unfollowed_by_its_id_and_no_other_is() {
+        let home = folder("unfollow");
+        let held = format!("Primary-Node: {PRIMARY}\n-----BEGIN PUBLIC KEY-----\n");
+        let files = NodeFiles::Own(home.clone(), None);
+        assert_eq!(files.unfollow(PRIMARY), Ok(()), "it follows nobody");
+        #[cfg(unix)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"), administers);
+        #[cfg(windows)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"));
+        let own = |id: &str| files.unfollow(id).unwrap();
+        let service = |id: &str| assert_eq!(keeper.answer(UNFOLLOW, id).0, 0);
+        for unfollow in [&own as &dyn Fn(&str), &service] {
+            pin(&home, &held);
+            unfollow("another-primary");
+            assert_eq!(files.follows(), Ok(Some(PRIMARY.to_string())));
+            unfollow(PRIMARY);
+            assert_eq!(files.follows(), Ok(None));
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
     /// As `server install` registers the service.
     fn service_line(name: &str, state: &str) -> String {
         let run = ["run", "--service", "--name", name, "--state-dir", state, "--", r"C:\x y\ragon-serve.exe", "--state-dir", "no"];
@@ -733,6 +894,126 @@ mod files_tests {
         assert!(among(&two).is_err_and(|reason| reason.contains("ragon-node") && reason.contains("custom-node")));
         let newer = [other("ragon-node", "ragon.exe server run --service --unheard-of")];
         assert!(among(&newer).is_err(), "never the login account instead");
+    }
+
+    /// The words of a command line as PowerShell reads them; it may use nothing that this does not know.
+    #[cfg(unix)]
+    fn powershell_words(line: &str) -> Vec<String> {
+        let (mut words, mut chars) = (Vec::new(), line.chars().peekable());
+        while let Some(first) = chars.next() {
+            let mut word = String::new();
+            if is_powershell_quote(first) {
+                loop {
+                    let c = chars.next().expect("PowerShell waits for the closing quote");
+                    if is_powershell_quote(c) && chars.next_if(|c| is_powershell_quote(*c)).is_none() {
+                        break;
+                    }
+                    word.push(c);
+                }
+                assert!(chars.next().is_none_or(|c| c == ' '), "{line}");
+                assert!(!word.contains(char::is_whitespace) || !word.ends_with('\\'), "{line}");
+            } else {
+                word.push(first);
+                word.extend(std::iter::from_fn(|| chars.next_if(|c| *c != ' ')));
+                chars.next();
+                assert!(word.chars().all(|c| c.is_ascii_alphanumeric() || r"-_.:\/".contains(c)), "{word} in {line}");
+            }
+            words.push(word);
+        }
+        words
+    }
+
+    /// Folders that a person can give a node on Windows.
+    const WINDOWS_FOLDERS: [&str; 7] = [
+        r"D:\nodes\one",
+        r"D:\my nodes\one\",
+        r"D:\O'Brien\node",
+        r"D:\O'Brien's nodes\",
+        r"D:\$home (x)\node",
+        r"D:\a;b,c\node",
+        r"\\?\Volume{26a21bda-a627-11d7-9931-806e6f6e6963}\",
+    ];
+
+    /// The folder as the program gets it: a last backslash behind a blank is left out.
+    fn as_given(folder: &str) -> &str {
+        if folder.contains(' ') { folder.trim_end_matches('\\') } else { folder }
+    }
+
+    /// The command between the backticks, as the words its shell reads.
+    #[cfg(unix)]
+    fn typed(system: System, said: &str) -> Vec<String> {
+        let command = said.split('`').nth(1).expect("a command");
+        if system == System::Windows {
+            return powershell_words(command);
+        }
+        let read = std::process::Command::new("sh").args(["-c", &format!("printf '%s\\n' {command}")]).output().unwrap();
+        String::from_utf8(read.stdout).unwrap().lines().map(str::to_string).collect()
+    }
+
+    /// Tracker #1559: it named the service and the folder of an installation without `--name` and
+    /// `--state-dir`, whichever was installed.
+    #[cfg(unix)]
+    #[test]
+    fn the_start_that_is_named_starts_the_installed_service() {
+        let usual = default_state_dir();
+        let cases = [
+            (System::Mac, "ragon-node", Path::new(STATE_DIR)),
+            (System::Mac, "my-node", Path::new("/a & b's <c>")),
+            (System::Windows, "ragon-node", usual.as_path()),
+            (System::Windows, "custom-node", Path::new("D:\\O\u{2019}Brien\\node")),
+        ];
+        let folders = WINDOWS_FOLDERS.map(|folder| (System::Windows, "custom-node", Path::new(folder)));
+        for (system, name, state) in cases.into_iter().chain(folders) {
+            let said = how_to_start(system, name, state);
+            let mut words = typed(system, &said);
+            // The login it is shown to is not root, and no administrator on Windows.
+            match system {
+                System::Mac => assert_eq!(words.remove(0), "sudo", "{said}"),
+                System::Windows => assert!(said.contains("in PowerShell opened as administrator"), "{said}"),
+            }
+            assert_eq!(words[..2], ["ragon", "server"], "{said}");
+            let read = ragon_supervisor::cli::parse(&words[2..]).unwrap();
+            assert_eq!((read.command.as_str(), read.name.as_str()), ("start", name), "{said}");
+            let own = words.iter().any(|word| word == "--state-dir");
+            let state = if system == System::Windows { Path::new(as_given(state.to_str().unwrap())) } else { state };
+            assert!(if own { read.state_dir.as_os_str() == state.as_os_str() } else { name == "ragon-node" }, "{said}");
+        }
+    }
+
+    /// The same, read by the real PowerShell and given to a program: `cmd` shows the line it gets.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_gives_the_start_that_is_named_whole() {
+        let answers = WINDOWS_FOLDERS.map(|folder| {
+            let said = how_to_start(System::Windows, "custom-node", Path::new(folder));
+            let command = said.split('`').nth(1).unwrap().replacen("ragon ", "cmd.exe /d /c echo ", 1);
+            std::thread::spawn(move || {
+                let args = ["-NoProfile", "-NonInteractive", "-Command", &command];
+                let out = std::process::Command::new("powershell.exe").args(args).output().unwrap();
+                (said, String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+            })
+        });
+        for (folder, answer) in WINDOWS_FOLDERS.iter().zip(answers) {
+            let (said, line) = answer.join().unwrap();
+            let expected = ["server", "start", "--name", "custom-node", "--state-dir", as_given(folder)];
+            assert_eq!(split_windows(line.trim_end()), expected, "{said}\n{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_service_is_started_by_its_own_name() {
+        use ragon_supervisor::macos_launchd::{Daemon, label_for, plist};
+        let (daemons, state) = (folder("daemons"), folder("own state"));
+        let words = ["ragon", "server", "run", "--name", "my-node", "--state-dir", state.to_str().unwrap(), "--", "engine"].map(String::from);
+        let job = Daemon::new("my-node", words.to_vec(), "/x");
+        fs::write(daemons.join(format!("{}.plist", label_for("my-node"))), plist(&job)).unwrap();
+        let files = NodeFiles::Service(InstalledNode::in_plists(&daemons).unwrap().unwrap().service);
+        let said = files.follows().unwrap_err();
+        let expected = ["sudo", "ragon", "server", "start", "--name", "my-node", "--state-dir", state.to_str().unwrap()];
+        assert_eq!(typed(System::Mac, &said), expected, "{said}");
+        fs::remove_dir_all(daemons).unwrap();
+        fs::remove_dir_all(state).unwrap();
     }
 
     #[test]

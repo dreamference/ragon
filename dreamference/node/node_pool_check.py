@@ -36,6 +36,7 @@ from dreamference.node.group_endpoint.door_nodes import SERVED_FILE
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import NodeReport
+from dreamference.node.key_accounts import UNCONFIRMED
 from dreamference.node.node_certificate import NODE_TIMEOUT_S, NodeCertificate
 from dreamference.node.node_first_model import IN_USE, LEFT_ALONE
 from dreamference.node.node_pairing import INFO_OPERATION, NODE_ID, NodePairing
@@ -191,9 +192,11 @@ class NodePoolCheck:
     def lines() -> list[str]:
         """Return each paired node with its state and the reason."""
         rows, out = DoorNodeList.rows(), []
-        for record in NodePairing.paired():
+        for record in NodePairing.on_record():
             row = rows.get(str(record["node"]))
-            if OldWayNodes.waits(record):
+            if record.get(UNCONFIRMED) is True:
+                state = "its pairing is not confirmed: pair it again, or remove it"
+            elif OldWayNodes.waits(record):
                 state = WAITS.format(name=record["name"])
             elif row is None:
                 state = "not found on the network yet"

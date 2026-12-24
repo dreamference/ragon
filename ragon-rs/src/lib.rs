@@ -109,7 +109,7 @@ mod node_link;
 mod node_model_transfer;
 pub mod node_pairing;
 pub mod node_request;
-mod node_silence;
+pub mod node_silence;
 pub mod notice;
 pub mod plugins;
 pub mod power_hint;
@@ -449,6 +449,16 @@ fn keep_root_config(command: &Command, args: Vec<OsString>) -> anyhow::Result<Ve
 // Set only after a normal launcher invocation has prepared its configuration. The TUI
 // uses this solely for implicit local daemon selection, before it probes the control socket.
 static IMPLICIT_DAEMON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hands Ragon the embedded app server's own managers (patch 0038): the sign-in to reload after an
+/// account changes, and the threads whose turns the node's silence ends.
+pub fn register(
+    auth: &std::sync::Arc<codex_login::AuthManager>,
+    threads: &std::sync::Weak<codex_core::ThreadManager>,
+) {
+    auth::screen::register(auth);
+    node_silence::register(threads);
+}
 
 pub fn implicit_daemon_allowed() -> bool {
     IMPLICIT_DAEMON.load(std::sync::atomic::Ordering::Relaxed)
@@ -818,7 +828,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             eprintln!("{error}");
             std::process::exit(1);
         }
-        ragon_automations_sched::serve::run_until_shutdown(codex_home, &home, configured_vllm_host()).await?;
+        let model_host = ragon_automations_sched::host::ModelHost::given(&node::configured_env(&node::inputs()));
+        ragon_automations_sched::serve::run_until_shutdown(codex_home, &home, model_host).await?;
         std::process::exit(0);
     }
     // `web` is the Ragon web server: the UI in a browser, relayed to the user's app-server
@@ -1835,42 +1846,6 @@ pub fn configured_vllm_host() -> Option<String> {
     host.map(|host| host_as_url(&host))
 }
 
-/// A configured host is a URL (`http://<node>:8000`); one without a scheme is read as `ragon node
-/// use <address>` reads an address: `http://`, and the node's model port unless it names one
-/// (`<address>:<port>`, `[<v6>]:<port>`). Before, `DREAMFERENCE_VLLM_HOST=<address>` made the
-/// launcher ask for `<address>/v1/models`, a relative URL, and wait out its whole limit.
-pub fn host_as_url(host: &str) -> String {
-    let name = host.trim().trim_end_matches('/');
-    if name.is_empty() || name.contains("://") {
-        return host.to_string();
-    }
-    let (address, port) = if let Some(bracketed) = name.strip_prefix('[') {
-        match bracketed.split_once(']') {
-            Some((address, "")) => (address, None),
-            Some((address, after)) => match after.strip_prefix(':') {
-                Some(port) => (address, Some(port)),
-                None => return host.to_string(),
-            },
-            None => return host.to_string(),
-        }
-    } else {
-        match name.rsplit_once(':') {
-            // `host:port`, but not a bare IPv6 address, whose colons are not a port separator.
-            Some((address, port)) if !address.contains(':') => (address, Some(port)),
-            _ => (name, None),
-        }
-    };
-    let port = match port.map(str::parse::<u16>) {
-        None => ragon_node_locator::DEFAULT_MODEL_PORT,
-        Some(Ok(port)) => port,
-        Some(Err(_)) => return host.to_string(),
-    };
-    if address.is_empty() || address.contains(['/', ' ', '@']) {
-        return host.to_string();
-    }
-    ragon_node_locator::Node { address: address.to_string(), model_port: port, ..Default::default() }.model_url()
-}
-
 /// The keys of `dreamference.toml` that choose a host, port, URL or other network address: a
 /// repository's own file may set none of them. Kept equal to `NETWORK_KEYS` in
 /// `dreamference/config/dreamference_config.py` and `ragon-code-rs/src/config.rs` by a test there.
@@ -1902,28 +1877,7 @@ fn vllm_host_from_files(
     (user.and_then(vllm_host_from_toml), notice)
 }
 
-/// Whether a model server URL names this machine: the Gmail service and the other node-only
-/// pieces are asked for only then.
-pub fn host_is_local(host: &str) -> bool {
-    let host = host.trim();
-    let rest = ["http://", "https://"]
-        .iter()
-        .find(|scheme| host.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme)))
-        .map_or(host, |scheme| &host[scheme.len()..]);
-    let rest = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
-    // `http://localhost:x@other:8000` connects to `other`: a URL with user info is not this machine.
-    if rest.contains('@') {
-        return false;
-    }
-    let name = if let Some(bracketed) = rest.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or_default()
-    } else {
-        rest.split(['/', ':']).next().unwrap_or_default()
-    };
-    // Any loopback address (127.0.1.1 is how Debian names the machine itself), or the any-address.
-    name.eq_ignore_ascii_case("localhost")
-        || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
-}
+pub use ragon_node_locator::{host_as_url, host_is_local};
 
 /// Whether to advertise Gmail to the model: `DREAMFERENCE_RAGON_GMAIL`, then `ragon_gmail` in the
 /// config file (a repository's own file can only turn it off), then on. The same tiers as the host, and the same setting Dreamference's Python
@@ -4325,7 +4279,11 @@ args = ["apps", "serve", "gmail"]
         for host in ["0.0.0.0:8000", " http://localhost:8000 ", "http://localhost:8000\\@evil.example.com", "http://localhost:8000?x@evil.example.com", "http://localhost:8000#x@evil.example.com"] {
             assert!(host_is_local(host), "{host}");
         }
-        for host in ["http://192.168.50.105:8000", "http://gx10-1a2b.local:8000", "http://[fd00::2]:8000", "", "http://127.example.com:8000", "http://localhost.example.com", "http://localhost:x@evil.example.com/", "http://127.0.0.1@evil.example.com:8000", "localhost@evil.example.com"] {
+        // A final dot marks a whole name, which leads to the same machine (tracker #1749).
+        for host in ["http://localhost.:8000", "https://LocalHost./v1", "localhost.", "http://127.0.0.1.:8000"] {
+            assert!(host_is_local(host), "{host}");
+        }
+        for host in ["http://192.168.50.105:8000", "http://gx10-1a2b.local:8000", "http://[fd00::2]:8000", "", "http://127.example.com:8000", "http://localhost.example.com", "http://localhost:x@evil.example.com/", "http://127.0.0.1@evil.example.com:8000", "localhost@evil.example.com", "http://localhost.example.com.:8000", "http://.:8000"] {
             assert!(!host_is_local(host), "{host}");
         }
     }

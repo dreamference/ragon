@@ -6,13 +6,16 @@ home folder.
 Below: no real `docker` command that changes something, no sudo and no systemd unit.
 """
 
+import atexit
 import contextlib
 import functools
 import ipaddress
 import os
 import re
 import shutil
+import socket
 import socketserver
+import stat
 import sys
 import tempfile
 import threading
@@ -447,6 +450,7 @@ def _refuse_real_docker(monkeypatch, request):
             program = (
                 argv[0] if isinstance(argv, (list, tuple)) and argv else str(argv).split(" ")[0]
             )
+            args, kwargs = _windows_call(program, args, kwargs)
             _check_overlay_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
             if (
@@ -2649,6 +2653,33 @@ VLLM_TEST_RECIPES = {
 }
 
 
+# An absolute path that the node's own rules accept for its `ragon-admin` on this platform.
+A_RAGON_ADMIN = (
+    r"C:\ragon\ragon-admin.exe" if sys.platform == "win32" else "/opt/ragon/bin/ragon-admin"
+)
+
+
+def profile_home() -> Path:
+    """The home folder of the account that runs the suite, whatever HOME a test sees."""
+    if sys.platform == "win32":
+        return Path(REAL_HOME)
+    import pwd
+
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def only_its_user_reads(path: Path) -> bool:
+    """Whether a file has mode 0600 and a folder 0700; on Windows, whether its ACL says the same.
+
+    Windows shows mode bits it does not enforce (always 0666 or 0777).
+    """
+    if sys.platform == "win32":
+        from dreamference.node.service_key import is_private_path
+
+        return is_private_path(path)
+    return stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600)
+
+
 @pytest.fixture
 def vllm_recipes(monkeypatch):
     """Adds the test-only vLLM recipes to the model registry for one test."""
@@ -2666,6 +2697,179 @@ def vllm_recipes(monkeypatch):
 # any other platform they are skipped with the reason. A test that fails on macOS for another
 # reason is NOT listed here: it stays red so a real Mac failure stands out.
 LINUX_ONLY_TESTS = {
+    "test_cloud_task_token.py": (
+        "cloud tasks run on a Linux node (O_DIRECTORY, flock)",
+        (
+            "test_a_running_tasks_token_asks_the_model_for_its_sender",
+            "test_a_task_that_does_not_run_here_has_no_token",
+            "test_a_token_ends_at_the_time_limit_though_nobody_has_looked_at_the_task",
+            "test_a_token_ends_with_its_task",
+            "test_a_token_is_no_good_from_another_machine_or_at_another_gate",
+            "test_a_token_opens_nothing_but_the_model_calls",
+            "test_each_attempt_of_a_task_has_a_token_that_ends_with_that_attempt",
+            "test_one_tasks_end_leaves_the_others_token_and_no_token_opens_another",
+            "test_the_plain_token_is_handed_over_once_and_is_in_no_record_or_answer",
+        ),
+        "darwin",
+    ),
+    "test_node_primary_only.py": (
+        "the gate runs in a Linux container and is reached through its Unix socket",
+        (
+            "test_a_browser_behind_a_relay_on_the_node_is_not_a_program_of_the_node",
+            "test_a_container_on_the_node_is_served_and_no_other_private_address",
+            "test_a_program_on_the_node_itself_is_served",
+            "test_a_third_machine_is_refused_everywhere_and_told_who_the_primary_is",
+            "test_an_old_client_gets_the_message_also_when_it_sends_a_body",
+            "test_other_machines_stay_as_they_are",
+            "test_the_container_gets_the_folder_that_says_so",
+            "test_the_message_names_the_primary_by_its_id_when_no_name_is_known",
+            "test_the_port_closes_at_the_next_request_once_the_node_is_paired",
+            "test_who_the_node_is_stays_readable_so_that_a_client_finds_the_primary",
+        ),
+        "darwin",
+    ),
+    "test_remote_tunnel_real_ssh.py": (
+        "the tunnel is a systemd or launchd unit; sshd runs from a config of its own only there",
+        (
+            "test_ssh_rejects_an_option_it_does_not_know_so_the_check_above_can_fail",
+            "test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd",
+        ),
+        "darwin",
+    ),
+    "test_docs_egress_audit_runs.py": (
+        "the release step runs on the Linux builder (systemd, bwrap, strace)",
+        ("test_the_release_step_hands_the_built_binary_to_the_audit_and_takes_its_verdict",),
+        "darwin",
+    ),
+    "test_egress_audit.py": (
+        "the egress audit traces a process with strace",
+        ("test_script_passes_only_when_both_modes_pass_and_both_controls_catch_target",),
+        "darwin",
+    ),
+    "test_mac_sidecars_bundle.py": (
+        "the bundle of a Mac keeps the execute bit of its programs",
+        (
+            "test_a_bundle_without_searxng_is_refused",
+            "test_the_assembled_bundle_has_the_layout_the_installer_and_packer_need",
+        ),
+        "darwin",
+    ),
+    "test_model_gate.py": (
+        "the model gate runs in a Linux container (signals, O_NOFOLLOW, docker -v)",
+        ("test_a_started_primary_serves_the_distribution_its_operator_staged",),
+        "darwin",
+    ),
+    "test_model_gate_claude_access.py": (
+        "the model gate runs in a Linux container (signals, O_NOFOLLOW, docker -v)",
+        ("test_a_stopped_gate_process_writes_its_counts",),
+        "darwin",
+    ),
+    "test_phone_qa.py": (
+        "the scheduled phone check runs from a systemd timer",
+        (
+            "test_scheduled_overlay_command_passes_end_to_end_with_full_synthetic_fixtures",
+            "test_scheduled_overlay_preserves_concurrent_peer_without_owned_enrolment",
+        ),
+        "darwin",
+    ),
+    "test_app_egress_ci.py": (
+        "the egress audit traces a process with strace",
+        ("test_clean_and_fetch_modes_pass_through_the_real_egress_audit",),
+        "darwin",
+    ),
+    "test_conftest_guards.py": (
+        "the guarded fixtures drive a local Docker daemon, systemd or launchd",
+        (
+            "test_a_test_sees_no_page_agent_of_this_mac",
+            "test_night_systemd_lease_binds_exact_run_resources_and_local_dockerd",
+            "test_overlay_guard_binds_exact_run_resources_paths_and_binary",
+            "test_overlay_guard_denies_before_and_after_fixture_ownership",
+            "test_overlay_guard_keeps_fixture_on_local_docker_daemon",
+        ),
+        "darwin",
+    ),
+    "test_fleet_provision.py": (
+        "node prepare sets up a Linux node (accounts, apt, systemd)",
+        (
+            "test_prepare_on_a_ready_machine_changes_nothing",
+            "test_prepare_runs_exactly_the_missing_steps",
+            "test_the_real_steps_never_touch_ssh_the_network_accounts_or_apt",
+        ),
+        "darwin",
+    ),
+    "test_messenger_acceptance.py": (
+        "the acceptance recorder needs directory descriptors and a terminal that select() can wait on",
+        (
+            "test_a_wrong_answer_fails_the_run_and_the_exit_code_says_so",
+            "test_console_refuses_invalid_or_oversized_input_and_its_tail",
+            "test_directory_swap_cannot_redirect_either_transcript",
+            "test_kakao_records_phone_observations_and_separate_confirmations",
+            "test_partial_confirmation_times_out_and_late_input_cannot_confirm",
+            "test_replaced_transcript_is_refused_and_rollback_preserves_the_replacement",
+            "test_the_transcript_and_status_are_written_with_tokens_masked",
+            "test_transcript_rejects_a_symlink_in_the_output_directory",
+            "test_transcripts_never_overwrite_an_existing_name_or_leave_a_partial_pair",
+        ),
+        "darwin",
+    ),
+    "test_model_gate_app_server.py": (
+        "the shared app-server is a systemd user unit",
+        (
+            "test_a_start_names_a_realtime_port_that_is_not_a_port",
+            "test_shared_realtime_takes_the_agents_switch_and_the_primary_users_port",
+        ),
+        "darwin",
+    ),
+    "test_node_prepare.py": (
+        "node prepare sets up a Linux node (accounts, apt, systemd)",
+        (
+            "test_a_failed_command_skips_the_rest_of_its_step_but_not_the_next_step",
+            "test_a_step_still_missing_afterwards_fails_and_is_named",
+        ),
+        "darwin",
+    ),
+    "test_remote_overlay_live.py": (
+        "the overlay fixture runs on a local Docker daemon",
+        (
+            "test_overlay_cleanup_handles_container_collision_and_owned_partial_start",
+            "test_overlay_cleanup_preserves_preexisting_resources_on_image_or_network_failure",
+        ),
+        "darwin",
+    ),
+    "test_remote_public_web_name.py": (
+        "a public page is served only by a node that runs Linux or macOS",
+        (
+            "test_a_name_can_be_released_with_the_switch_off",
+            "test_with_the_switch_on_the_binary_gets_the_level_and_the_words",
+            "test_the_binarys_exit_code_is_the_commands",
+        ),
+        "darwin",
+    ),
+    "test_agent_runs_automation.py": (
+        "the queue counts the runs of a primary, which runs Linux or macOS (/proc or ps)",
+        ("test_automations_over_the_cap_wait_in_order_and_start_when_one_ends",),
+        "darwin",
+    ),
+    "test_remote_public_web_enable.py": (
+        "a public page is served only by a node that runs Linux or macOS",
+        (
+            "test_a_domain_of_your_own_stays_your_own",
+            "test_a_mac_opens_the_page_with_agents_and_says_what_sleep_does",
+            "test_a_tunnel_or_web_server_that_does_not_start_closes_the_page",
+            "test_an_interrupted_enable_closes_the_page",
+            "test_any_failure_closes_the_page_again",
+            "test_enable_keeps_a_certificate_that_is_not_due",
+            "test_enable_of_a_page_that_is_on_closes_it_first",
+            "test_enable_opens_the_route_first_and_then_gets_the_certificate",
+            "test_the_page_stays_off_without_the_typed_phrase",
+        ),
+        "darwin",
+    ),
+    "test_remote_revoke_wire.py": (
+        "the relay fixture runs on a local Docker daemon",
+        ("test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands",),
+        "darwin",
+    ),
     "test_admin_backups.py": (
         "node backups run through the Linux root helper",
         (
@@ -3152,6 +3356,145 @@ def pytest_sessionfinish(session, exitstatus):
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
+# What a Windows program cannot start without: a test's short `env` for a child leaves them out.
+_PYTHON3_FOLDER = ""  # Windows: the folder of the run's own `python3`
+# Windows: programs that Linux and macOS have by these names (the Store's `python3` is a stub).
+_WINDOWS_PROGRAMS: dict[str, str] = {"python3": sys.executable}
+_WINDOWS_CHILD_NEEDS = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+
+
+def _windows_child_env(env: Mapping[str, str]) -> dict[str, str]:
+    """A child's `env` as a test means it: its HOME is the profile, and Windows' own names are there."""
+    made = {str(name): value for name, value in env.items()}
+    given = {name.upper() for name in made}
+    made.update(
+        (name, os.environ[name])
+        for name in _WINDOWS_CHILD_NEEDS
+        if name not in given and name in os.environ
+    )
+    if "PATH" in made:
+        # `a:C:\\b` and `a:/usr/bin` are lists joined for POSIX; `C:/b` is one folder.
+        folders = re.sub(r"(?<=[^;:]{2}):(?=[A-Za-z]:[\\/]|/)", os.pathsep, made["PATH"])
+        if _PYTHON3_FOLDER and _PYTHON3_FOLDER not in folders.split(os.pathsep):
+            folders += os.pathsep + _PYTHON3_FOLDER
+        made["PATH"] = folders
+    own_home = made.get("HOME") not in (None, "", os.environ.get("HOME"))
+    if own_home and made.get("USERPROFILE") in (None, os.environ.get("USERPROFILE")):
+        made["USERPROFILE"] = made["HOME"]
+    return made
+
+
+def _windows_call(program: str, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
+    """A subprocess call's arguments; on Windows with the program's own path and a whole `env`."""
+    if sys.platform != "win32":
+        return args, kwargs
+    if kwargs.get("env") is not None:
+        kwargs = {**kwargs, "env": _windows_child_env(kwargs["env"])}
+    argv = args[0] if args else kwargs.get("args")
+    if program in _WINDOWS_PROGRAMS and isinstance(argv, (list, tuple)):
+        argv = [_WINDOWS_PROGRAMS[program], *argv[1:]]
+        args, kwargs = ((argv, *args[1:]), kwargs) if args else (args, {**kwargs, "args": argv})
+    return args, kwargs
+
+
+def _bash_and_python3_on_path() -> None:
+    """Windows: the `bash` and `openssl` of Git, and a `python3` for scripts, for the whole run.
+
+    Git for Windows puts neither its bash nor a python3 on PATH, so a test of a shell script or of
+    a workflow's step failed before the script began. The `python3` ends its lines as on Linux.
+    """
+    global _PYTHON3_FOLDER
+    git = shutil.which("git")
+    for root in Path(git).resolve().parents if git else ():
+        if (root / "bin" / "bash.exe").is_file():
+            os.environ["PATH"] = f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}"
+            _WINDOWS_PROGRAMS["/bin/sh"] = str(root / "bin" / "sh.exe")
+            _WINDOWS_PROGRAMS["/bin/bash"] = str(root / "bin" / "bash.exe")
+            break
+    folder = _PYTHON3_FOLDER = tempfile.mkdtemp(prefix="ragon-python3-")
+    openssl = root / "usr" / "bin" / "openssl.exe" if git else None
+    if shutil.which("openssl") is None and openssl and openssl.is_file():
+        # Git's own, by a stand-in: beside it lies a strace that is not Linux's.
+        write_python_standin(
+            Path(folder),
+            "openssl",
+            "import subprocess, sys\n"
+            f"sys.exit(subprocess.run([{str(openssl)!r}, *sys.argv[1:]]).returncode)",
+        )
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    interpreter = Path(sys.executable).as_posix()
+    Path(folder, "python3").write_text(
+        f'#!/bin/bash\nset -o pipefail\n"{interpreter}" "$@" | tr -d "\\r"\n', newline="\n"
+    )
+    os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ['PATH']}"
+
+
+def _localhost_is_ipv4_first() -> None:
+    """Windows: `localhost` tries 127.0.0.1 first, as on Linux and macOS.
+
+    It names ::1 first there, and Windows takes two seconds to refuse a connection nobody listens
+    for: a test with a few requests to its own server ran into its time limit.
+    """
+    original = socket.getaddrinfo
+
+    @functools.wraps(original)
+    def getaddrinfo(host, *args, **kwargs):
+        found = original(host, *args, **kwargs)
+        if host in ("localhost", b"localhost"):
+            found.sort(key=lambda address: address[0] != socket.AF_INET)
+        return found
+
+    socket.getaddrinfo = getaddrinfo
+
+
+# The parts of the product that make a symbolic link on Linux and macOS only; tests drive them on
+# Windows too, with the bundle or the units of another system.
+LINKS_ONLY_ELSEWHERE = {
+    "clean_browser_installer.py",  # the Linux and the Mac browser; Windows' runs in place
+    "codex_branded_builder.py",  # the commands in ~/.local/bin; Windows has its folder on PATH
+    "run_phone_qa.py",  # systemd's timer
+    "report.py",  # the live messenger suite, a systemd timer too
+}
+
+
+def _a_test_links_where_its_account_may() -> None:
+    """Windows: a test that makes a symbolic link is skipped for an account without that right.
+
+    So is one that drives a part of `LINKS_ONLY_ELSEWHERE`. Any other link the product makes there
+    still fails with WinError 1314.
+    """
+    original = os.symlink
+
+    @functools.wraps(original)
+    def symlink(source, link, *args, **kwargs):
+        try:
+            return original(source, link, *args, **kwargs)
+        except OSError as error:
+            caller = sys._getframe(1)
+            while re.search(r"pathlib|tarfile", caller.f_code.co_filename) and caller.f_back:
+                caller = caller.f_back
+            maker = Path(caller.f_code.co_filename)
+            allowed = maker.parent == Path(__file__).parent or maker.name in LINKS_ONLY_ELSEWHERE
+            if getattr(error, "winerror", None) == 1314 and allowed:
+                pytest.skip("this Windows account may not make symbolic links")
+            raise
+
+    os.symlink = symlink
+
+
+def _home_is_the_profile() -> None:
+    """Windows: a test that sets HOME sets USERPROFILE, where Windows looks for the home folder."""
+    original = pytest.MonkeyPatch.setenv
+
+    @functools.wraps(original)
+    def setenv(self, name, value, prepend=None):
+        original(self, name, value, prepend)
+        if name == "HOME":
+            original(self, "USERPROFILE", value)
+
+    pytest.MonkeyPatch.setenv = setenv
+
+
 def pytest_configure(config):
     """macOS: a short temp folder for a Unix socket, and no reverse lookup when a test server binds.
 
@@ -3159,6 +3502,11 @@ def pytest_configure(config):
     bytes of a Unix socket's path; a loopback bind that asks DNS for its own name stalls for 35 s.
     Linux runs are untouched.
     """
+    if sys.platform == "win32":
+        _home_is_the_profile()
+        _a_test_links_where_its_account_may()
+        _localhost_is_ipv4_first()
+        _bash_and_python3_on_path()
     if sys.platform != "darwin":
         return
     import http.server

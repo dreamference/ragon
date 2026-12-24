@@ -30,7 +30,7 @@ def run_last_step(job: str, tmp_path: Path, steps: str, status: str) -> tuple[in
     summary = tmp_path / "summary.md"
     summary.write_text("earlier job\n", encoding="utf-8")
     done = subprocess.run(
-        ["bash", "-e", "-c", last["run"].replace("python3", sys.executable)],
+        ["bash", "-e", "-c", last["run"].replace("python3", Path(sys.executable).as_posix())],
         cwd=ROOT,
         env={**os.environ, **env, "GITHUB_JOB": job, "GITHUB_STEP_SUMMARY": str(summary)},
         capture_output=True,

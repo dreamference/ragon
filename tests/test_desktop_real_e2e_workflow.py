@@ -20,9 +20,9 @@ MCP_STEP = "Packaged MCP server sign-in (desktop_mcp_signin)"
 
 
 def desktop_steps() -> list[dict]:
-    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "release-build.yml").read_text())[
-        "jobs"
-    ]
+    jobs = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
+    )["jobs"]
     return jobs["desktop"]["steps"]
 
 
@@ -76,7 +76,7 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     specs = [s for s in E2E.glob("real-*.e2e.ts") if s.name not in own_step]
     assert E2E / "real-work-stop-revert.e2e.ts" in specs
     assert int(counted) == sum(
-        len(re.findall(r"^\s*test\(", spec.read_text(), re.M)) for spec in specs
+        len(re.findall(r"^\s*test\(", spec.read_text(encoding="utf-8"), re.M)) for spec in specs
     )
     # The guard is a command, not the words of an echo: a grep that fails the step on a skip or a failure.
     assert re.search(
@@ -93,7 +93,7 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
 
 def test_the_stand_in_run_leaves_the_packaged_app_specs_to_their_own_step():
     # Otherwise the earlier "Electron e2e specs" step reports them skipped and its skip guard fails the job.
-    config = (E2E / "playwright.config.ts").read_text()
+    config = (E2E / "playwright.config.ts").read_text(encoding="utf-8")
     step = next(s for s in desktop_steps() if s.get("name") == "Electron e2e specs")
     for variable, spec in (
         ('RAGON_REAL_E2E === "1"', r"real-(?!command-review\.|node\.).*"),
@@ -117,7 +117,7 @@ def test_the_approval_gate_selects_its_packaged_spec_and_requires_every_case():
         script,
         re.M,
     )
-    spec = (E2E / "real-gate-approval.e2e.ts").read_text()
+    spec = (E2E / "real-gate-approval.e2e.ts").read_text(encoding="utf-8")
     expected = len(re.findall(r"^\s*test\(", spec, re.M))
     assert expected > 0
     assert re.search(
@@ -148,7 +148,7 @@ def test_the_command_review_step_runs_its_packaged_spec_and_requires_both_switch
         script,
         re.M,
     )
-    spec = (E2E / "real-command-review.e2e.ts").read_text()
+    spec = (E2E / "real-command-review.e2e.ts").read_text(encoding="utf-8")
     assert "for (const enabled of [true, false])" in spec
     assert len(re.findall(r"^\s*test\(", spec, re.M)) == 1
     assert re.search(r"^grep -Eq '\^ \+2 passed' e2e-real-review\.log \|\| .*exit 1", script, re.M)
@@ -179,9 +179,11 @@ def test_the_mcp_sign_in_step_runs_its_packaged_spec_and_requires_every_case():
         script,
         re.M,
     )
-    config = (E2E / "playwright.config.ts").read_text()
+    config = (E2E / "playwright.config.ts").read_text(encoding="utf-8")
     assert r'testMatch: process.env.RAGON_MCP_SIGNIN_E2E === "1" ? /mcp-signin\.e2e\.ts$/' in config
-    expected = len(re.findall(r"^\s*test\(", (E2E / "mcp-signin.e2e.ts").read_text(), re.M))
+    expected = len(
+        re.findall(r"^\s*test\(", (E2E / "mcp-signin.e2e.ts").read_text(encoding="utf-8"), re.M)
+    )
     assert expected > 0
     assert re.search(
         rf"^grep -Eq '\^ \+{expected} passed' e2e-real-mcp\.log \|\| .*exit 1", script, re.M
@@ -201,12 +203,16 @@ def test_the_approval_spec_runs_only_in_its_own_packaged_step():
     assert spec.is_file() and not re.search(selector, spec.name)
     assert re.search(selector, "real-app.e2e.ts")
     # Stand-in runs (RAGON_REAL_E2E unset) ignore it, so the skip guard of "Electron e2e specs" holds.
-    config = (E2E / "playwright.config.ts").read_text()
+    config = (E2E / "playwright.config.ts").read_text(encoding="utf-8")
     ignored = re.search(r'RAGON_REAL_E2E === "1" \? \[\] : \[/(.+?)/\]', config)[1]
     assert re.search(ignored, spec.name) and re.search(ignored, "real-app.e2e.ts")
-    assert re.search(r"^test\.skip\(process\.env\.RAGON_REAL_E2E !== \"1\"", spec.read_text(), re.M)
+    assert re.search(
+        r"^test\.skip\(process\.env\.RAGON_REAL_E2E !== \"1\"",
+        spec.read_text(encoding="utf-8"),
+        re.M,
+    )
     # Both new tracked files added by #292 carry explicit @dreamference/desktop CODEOWNERS lines.
-    codeowners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text()
+    codeowners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text(encoding="utf-8")
     assert re.search(
         r"^/desktop/electron/e2e/real-gate-approval\.e2e\.ts\s+@dreamference/desktop\s*$",
         codeowners,
@@ -223,8 +229,8 @@ def test_the_fuse_spec_names_every_fuse_forge_flips():
     flipped = set(
         re.findall(
             r"\[FuseV1Options\.(\w+)\]",
-            (ROOT / "desktop" / "electron" / "forge.config.js").read_text(),
+            (ROOT / "desktop" / "electron" / "forge.config.js").read_text(encoding="utf-8"),
         )
     )
-    spec = (E2E / "real-app.e2e.ts").read_text()
+    spec = (E2E / "real-app.e2e.ts").read_text(encoding="utf-8")
     assert flipped and all(f'{name}: state("{name}")' in spec for name in flipped), flipped

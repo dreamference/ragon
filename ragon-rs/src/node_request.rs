@@ -4,6 +4,7 @@
 //! `ragon-admin node request`.
 
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::io::BufRead;
 use std::io::IsTerminal;
 use std::io::Write;
@@ -79,6 +80,8 @@ pub fn run(flags: &[String]) -> Option<i32> {
         only_looks: other_account(cfg!(windows), &account).is_some(),
         account,
         found: Cell::new(false),
+        files: OnceCell::new(),
+        joined: Cell::new(false),
         stop: Arc::new(AtomicBool::new(false)),
     };
     Some(machine.ask(options, &mut std::io::stdin().lock(), &mut std::io::stdout()))
@@ -120,6 +123,10 @@ struct Machine {
     only_looks: bool,
     /// Whether a primary was on the network.
     found: Cell<bool>,
+    /// What the request found; asking again could wait for the service again.
+    files: OnceCell<NodeFiles>,
+    /// Whether the primary's key was let in by this command.
+    joined: Cell<bool>,
     stop: Arc<AtomicBool>,
 }
 
@@ -127,8 +134,13 @@ impl Machine {
     /// Runs the request. A look answers 0 when there is a primary to ask, 4 when this is to be the first
     /// machine instead, and anything else when there is none and it is not.
     fn ask(&self, options: Options, input: &mut dyn BufRead, out: &mut dyn Write) -> i32 {
-        let flow = Flow::new(self, Console { input, out, stop: self.stop.clone() });
+        let flow = Flow::new(self, Console { input, out: &mut *out, stop: self.stop.clone() });
         let code = if options.join { flow.joining() } else { flow }.run(options.installer);
+        if code == 0 && !self.only_looks {
+            for line in self.files.get().map(|files| node_pairing::still_open_when_paired(files, self.joined.get())).unwrap_or_default() {
+                let _ = writeln!(out, "{line}");
+            }
+        }
         if self.only_looks && self.found.get() { 0 } else { code }
     }
 }
@@ -151,7 +163,8 @@ impl ThisNode for Machine {
     }
 
     fn files(&self) -> Result<NodeFiles, String> {
-        node_pairing::node_files()
+        let files = node_pairing::node_files()?;
+        Ok(self.files.get_or_init(|| files).clone())
     }
 
     fn primaries(&self) -> Vec<Primary> {
@@ -215,7 +228,18 @@ impl ThisNode for Machine {
     }
 
     fn promote(&self, key: &str) -> Result<(), String> {
-        node_pairing::promote(&node_pairing::authorized_keys_path(&self.home), key)
+        let files = self.files();
+        node_pairing::promote(&node_pairing::authorized_keys_path(&self.home), key, || files.and_then(|files| files.follows()))?;
+        self.joined.set(true);
+        Ok(())
+    }
+
+    fn holds(&self, key: &str) -> Result<bool, String> {
+        node_pairing::holds(&node_pairing::authorized_keys_path(&self.home), key)
+    }
+
+    fn lets_in(&self, primary: &str) -> Result<bool, String> {
+        node_pairing::lets_in(&node_pairing::authorized_keys_path(&self.home), primary)
     }
 
     fn unstage(&self, tag: &str) {
@@ -271,6 +295,10 @@ fn held_overlay_name(record: &str, node_id: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "pairing_commands_tests.rs"]
+mod pairing_commands_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -296,6 +324,14 @@ mod tests {
         assert_eq!(run(&["--yes".to_string()]), None, "an unknown word is Usage");
     }
 
+    /// Tracker #1559: a pairing that an installer started named a command that printed the usage.
+    #[test]
+    fn the_command_that_a_pairing_names_needs_no_switch() {
+        let words: Vec<String> = ragon_remote_node::pairing_request::COMMAND.split(' ').map(String::from).collect();
+        assert_eq!(words[..3], ["ragon", "node", "request"]);
+        assert!(Options::parse(&words[3..]).is_some_and(|options| options.switched_on && !options.join));
+    }
+
     #[test]
     fn on_windows_the_job_account_asks_and_no_other() {
         assert_eq!(other_account(true, "ragonjob"), None);
@@ -319,6 +355,8 @@ mod tests {
                 browse,
                 only_looks: true,
                 found: Cell::new(false),
+                files: OnceCell::new(),
+                joined: Cell::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
             };
             let mut said = Vec::new();
@@ -349,6 +387,8 @@ mod tests {
                 browse: Vec::new,
                 only_looks: false,
                 found: Cell::new(false),
+                files: OnceCell::new(),
+                joined: Cell::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
             };
             let options = Options { join, switched_on: true, installer: false };

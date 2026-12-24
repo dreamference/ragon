@@ -148,7 +148,7 @@ def test_the_engine_tests_compare_with_the_last_green_push(
     tmp_path: Path, answer: str, status: int, expected: str
 ) -> None:
     steps = {step.get("id"): step for step in load("engine-ctest")["jobs"]["select"]["steps"]}
-    assert "steps.green.outputs.sha" in steps["paths"]["env"]["BASE"]
+    assert "steps.green.outputs.sha" in steps["paths"]["env"]["BASE_SHA"]
     gh = tmp_path / "gh"
     gh.write_text(f'#!/bin/sh\necho "$@" > "{tmp_path}/args"\necho {answer}\nexit {status}\n')
     gh.chmod(0o755)
@@ -162,3 +162,12 @@ def test_the_engine_tests_compare_with_the_last_green_push(
     assert output.read_text() == f"sha={expected}\n"
     args = (tmp_path / "args").read_text()
     assert "branch=next/1" in args and "event=push" in args and "status=success" in args
+
+
+def test_a_scratch_signing_and_a_catalogue_signing_do_not_wait_for_each_other() -> None:
+    def group(event: str, scratch: str = "") -> object:
+        github = Github(event_name=event, event={"inputs": {"scratch_repo": scratch}})
+        return evaluate(load("adapter-sign")["concurrency"]["group"], github)
+
+    assert group("workflow_dispatch", "dreamference/adapter-sign-scratch") == "adapter-sign-scratch"
+    assert {group("push"), group("workflow_dispatch")} == {"adapter-sign"}

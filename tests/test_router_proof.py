@@ -231,7 +231,7 @@ def test_the_command_line_needs_the_bearer_in_its_variable(monkeypatch, capsys):
 
 
 def test_a_hook_is_a_shell_command_and_reports_its_exit():
-    assert asyncio.run(proof.shell_hook("true")()) is True
+    assert asyncio.run(proof.shell_hook("exit 0")()) is True
     assert asyncio.run(proof.shell_hook("exit 3")()) is False
     assert proof.shell_hook(None) is None
 

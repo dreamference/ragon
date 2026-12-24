@@ -10,6 +10,14 @@ use std::{
 /// that never ends is a red line with what it said, not a job that runs into its own limit.
 const CASE_LIMIT: Duration = Duration::from_secs(600);
 
+/// Whether `home` lies in `root`, by either of their names: a Mac's temporary folder is reached
+/// through a link, and a fixture may name the folder behind it. Without this, such a fixture starts
+/// itself again inside itself (tracker #1808).
+pub(super) fn inside(home: &Path, root: &Path) -> bool {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    home.starts_with(root) || real(home).starts_with(real(root))
+}
+
 /// Spawn only this case. A fixture that re-execs the same test inherits its private home
 /// and can make further overrides. The libtest parent never mutates its own environment.
 pub(super) fn in_child(name: &str) -> bool {
@@ -17,7 +25,7 @@ pub(super) fn in_child(name: &str) -> bool {
         && let Some(root) = case.parent().filter(|root| root.is_absolute())
         && env::var_os("HOME")
             .map(PathBuf::from)
-            .is_some_and(|home| home.starts_with(root))
+            .is_some_and(|home| inside(&home, root))
         && fs::read_to_string(&case).as_deref().ok() == Some(name)
     {
         fs::write(root.join("entered"), []).unwrap();
@@ -73,6 +81,9 @@ pub(super) fn in_child(name: &str) -> bool {
         ("TMPDIR", "tmp"),
         ("TEMP", "tmp"),
         ("TMP", "tmp"),
+        // Without it Windows PowerShell reads every module on the machine before its first cmdlet, as
+        // the module cache is in LOCALAPPDATA (20 to 60 s on GitHub's); its own modules load anyway.
+        ("PSModulePath", "modules"),
     ] {
         let path = root.join(dir);
         fs::create_dir_all(&path).unwrap();

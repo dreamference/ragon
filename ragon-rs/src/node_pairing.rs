@@ -8,15 +8,20 @@
 //! the file is `<profile>\.ssh\authorized_keys`, and its ACL is cut down to that user, SYSTEM and
 //! the administrators, which `StrictModes` demands.
 
+use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
+use std::time::Duration;
+use std::time::Instant;
 
 use base64::Engine;
 use hmac::Mac;
 use ragon_remote_node::cluster_certificate;
 use ragon_remote_node::node_account::{InstalledNode, NodeFiles};
+use ragon_remote_node::primary_pin::named_in;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -25,10 +30,14 @@ pub const KEY_NAME: &str = "ragon-node_ed25519";
 pub const KEY_RESTRICTIONS: &str = "restrict,no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc";
 /// Marks Ragon's lines in `authorized_keys` from the user's own.
 pub const KEY_COMMENT: &str = "ragon-node";
+/// Before it on the line of a primary's key: whose key it is, so that the next primary's replaces it.
+const KEY_PRIMARY: &str = "primary=";
 /// Where the node keeps its authorised keys, below the account's profile. On Windows the profile
 /// is `%USERPROFILE%`; the path does not come from the state layout (that is the service's
 /// ProgramData tree) but from what OpenSSH reads for a non-administrator account.
 pub const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
+/// The lock of that file, beside it.
+const KEYS_LOCK: &str = ".ragon-keys.lock";
 
 /// The name a node's host key is stored under until the node has said its id.
 const PENDING_ALIAS: &str = "ragon-node-pending";
@@ -62,7 +71,74 @@ pub fn authorized_line(public_key: &str, serve_command: &str) -> Result<String, 
     if serve_command.chars().any(|c| matches!(c, '"' | '\n' | '\r')) || serve_command.ends_with('\\') {
         return Err("the forced command cannot be quoted".into());
     }
-    Ok(format!("command=\"{serve_command}\",{KEY_RESTRICTIONS} {} {} {KEY_COMMENT}", fields[0], fields[1]))
+    let primary = named_in(trimmed).map(|id| format!("{KEY_PRIMARY}{id} ")).unwrap_or_default();
+    Ok(format!("command=\"{serve_command}\",{KEY_RESTRICTIONS} {} {} {primary}{KEY_COMMENT}", fields[0], fields[1]))
+}
+
+/// Cuts `text` at the first of `ends` outside quotes, where an escaped quote does not end one.
+fn cut<'a>(text: &'a str, ends: &[char]) -> (&'a str, &'a str) {
+    let (mut quoted, mut before) = (false, ' ');
+    for (index, c) in text.char_indices() {
+        if c == '"' && !(quoted && before == '\\') {
+            quoted = !quoted;
+        } else if !quoted && ends.contains(&c) {
+            return (&text[..index], &text[index + c.len_utf8()..]);
+        }
+        before = c;
+    }
+    (text, "")
+}
+
+/// A line that Ragon wrote: its forced command is `serve-job`, its comment has Ragon's mark. A Linux
+/// node reads them in the same way (dreamference/node/key_line.py); tests/fixtures/node_key_lines.json
+/// holds the cases of both.
+struct KeyLine<'a> {
+    options: &'a str,
+    /// The key's type, its body, and the words of the comment.
+    words: Vec<&'a str>,
+    /// Where Ragon's mark is among them.
+    mark: usize,
+    /// With the prefix of a staged key.
+    tag: &'a str,
+}
+
+impl<'a> KeyLine<'a> {
+    /// Reads a line whatever else its administrator added to it; None when it is not Ragon's.
+    fn read(line: &'a str) -> Option<Self> {
+        let (options, rest) = cut(line.trim(), &[' ', '\t']);
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let mark = words.iter().skip(2).position(|word| *word == KEY_COMMENT)? + 2;
+        let mut left = if options.starts_with('#') { "" } else { options };
+        while !left.is_empty() {
+            let (option, more) = cut(left, &[',']);
+            left = more;
+            let (name, value) = option.split_once('=').unwrap_or((option, ""));
+            let command: Vec<&str> = value.trim_matches('"').split_whitespace().collect();
+            if let [.., "serve-job", "--key", tag] = command[..]
+                && name.eq_ignore_ascii_case("command")
+                && is_tag(tag)
+            {
+                return Some(Self { options, words, mark, tag });
+            }
+        }
+        None
+    }
+
+    /// The primary whose key the line says it is; None when it does not say.
+    fn primary(&self) -> Option<&'a str> {
+        self.words[self.mark - 1].strip_prefix(KEY_PRIMARY).filter(|primary| !primary.is_empty())
+    }
+
+    /// The same line, saying whose key it is.
+    fn naming(&self, primary: &str) -> String {
+        let named = self.words[self.mark - 1].starts_with(KEY_PRIMARY);
+        let kept = self.words[..self.mark - usize::from(named)].join(" ");
+        format!("{} {kept} {KEY_PRIMARY}{primary} {}", self.options, self.words[self.mark..].join(" "))
+    }
+}
+
+fn has_tag(line: &str, tag: &str) -> bool {
+    KeyLine::read(line).is_some_and(|key| key.tag == tag)
 }
 
 /// A short digest of the key, written into its forced command so `unpair` removes that key's line
@@ -83,48 +159,81 @@ fn is_tag(tag: &str) -> bool {
 }
 
 /// The file text after authorising `public_key`: any earlier line of the same key is replaced, the
-/// user's other lines stay, the new one is last.
+/// other lines stay, the new one is last. A former primary's stays too: the new one has saved nothing
+/// yet ([`without_former`]).
 pub fn with_authorised(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<String, String> {
     let tag = key_tag(public_key)?;
     let line = authorized_line(public_key, &serve_command_for(&tag))?;
-    let mut kept: Vec<&str> = existing.lines().filter(|l| !l.contains(&format!("--key {tag}")) && !is_line_of(l, &format!("{PROBE_PREFIX}{tag}"), public_key)).collect();
+    let probe = format!("{PROBE_PREFIX}{tag}");
+    let mut kept: Vec<&str> = existing.lines().filter(|l| !has_tag(l, &tag) && !has_tag(l, &probe)).collect();
     kept.push(&line);
     Ok(kept.join("\n") + "\n")
 }
 
-/// Whether `line` is Ragon's own one for this key, under `tag`.
-fn is_line_of(line: &str, tag: &str, public_key: &str) -> bool {
-    let key: Vec<&str> = public_key.split_whitespace().take(2).collect();
-    line.starts_with("command=\"")
-        && line.contains(&format!("--key {tag}\","))
-        && line.trim_end().ends_with(&format!(" {} {KEY_COMMENT}", key.join(" ")))
+/// The file text without the keys of every primary but `follows`: a node follows one, and lets no
+/// other in.
+fn without_former(existing: &str, follows: &str) -> String {
+    let former = |line: &str| KeyLine::read(line).and_then(|key| key.primary()).is_some_and(|primary| primary != follows);
+    existing.lines().filter(|line| !former(line)).map(|line| format!("{line}\n")).collect()
+}
+
+/// The file text once the primary that `tag`'s line names has saved its pairing; None when nothing
+/// is to be removed, or this node does not follow that primary. `follows` says whom, and is asked only
+/// when there is something to remove.
+fn with_former_ended(existing: &str, tag: &str, follows: impl FnOnce() -> Result<Option<String>, String>) -> Option<String> {
+    let primary = existing.lines().filter_map(KeyLine::read).find(|key| key.tag == tag)?.primary()?;
+    let left = without_former(existing, primary);
+    (left.lines().count() < existing.lines().count() && follows().ok().flatten().as_deref() == Some(primary)).then_some(left)
+}
+
+/// Which keys no pairing removes, since their lines name no primary, and how to do it; None without
+/// one. `but` is the key that is being authorised.
+fn staying_keys(existing: &str, path: &Path, but: &str) -> Option<String> {
+    let but = key_tag(but).unwrap_or_default();
+    let said: Vec<String> = (1..)
+        .zip(existing.lines())
+        .filter_map(|(number, line)| Some((number, KeyLine::read(line)?)))
+        // A staged key opens nothing.
+        .filter(|(_, key)| key.primary().is_none() && key.tag != but && !key.tag.starts_with(PROBE_PREFIX))
+        .map(|(number, key)| format!("line {number} of {}, by `ragon node unauthorize {}`", path.display(), key.tag))
+        .collect();
+    (!said.is_empty()).then(|| {
+        format!("An SSH key paired by an earlier version, or by a machine that is no primary, stays until you remove it here: {}.", said.join("; "))
+    })
 }
 
 /// The file text with a primary's key that may only prove which node answers; None when the key is
 /// authorised in full already, which stays.
 pub fn with_probe(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<Option<String>, String> {
     let tag = key_tag(public_key)?;
-    if existing.lines().any(|line| is_line_of(line, &tag, public_key)) {
+    if existing.lines().any(|line| has_tag(line, &tag)) {
         return Ok(None);
     }
     let probe = format!("{PROBE_PREFIX}{tag}");
     let line = authorized_line(public_key, &serve_command_for(&probe))?;
-    let mut kept: Vec<&str> = existing.lines().filter(|l| !is_line_of(l, &probe, public_key)).collect();
+    let mut kept: Vec<&str> = existing.lines().filter(|l| !has_tag(l, &probe)).collect();
     kept.push(&line);
     Ok(Some(kept.join("\n") + "\n"))
 }
 
-/// The file text after the primary confirmed the membership: the probe line gives way to the full
-/// one. None when it holds neither line, so that nothing is authorised which this node did not stage.
+/// The file text after the primary confirmed the membership, which it has saved: the probe line gives
+/// way to the full one. A full line of an earlier pairing keeps what was added to it, but names its
+/// primary from now on. None when it holds neither line, so that nothing is authorised which this node
+/// did not stage.
 pub fn with_probe_promoted(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<Option<String>, String> {
     let tag = key_tag(public_key)?;
-    if existing.lines().any(|line| is_line_of(line, &tag, public_key)) {
-        return Ok(Some(existing.to_string()));
+    let primary = named_in(public_key);
+    if existing.lines().any(|line| has_tag(line, &tag)) {
+        let named = |line: &str| match (KeyLine::read(line), primary) {
+            (Some(key), Some(primary)) if key.tag == tag && key.primary() != Some(primary) => key.naming(primary),
+            _ => line.to_string(),
+        };
+        Ok(Some(existing.lines().map(|line| named(line) + "\n").collect()))
+    } else if existing.lines().any(|line| has_tag(line, &format!("{PROBE_PREFIX}{tag}"))) {
+        with_authorised(existing, public_key, serve_command_for).map(Some)
+    } else {
+        Ok(None)
     }
-    if !existing.lines().any(|line| is_line_of(line, &format!("{PROBE_PREFIX}{tag}"), public_key)) {
-        return Ok(None);
-    }
-    with_authorised(existing, public_key, serve_command_for).map(Some)
 }
 
 /// The file text after removing the line `tag` wrote, or None when no Ragon line carries it. A
@@ -133,9 +242,8 @@ pub fn without_tag(existing: &str, tag: &str) -> Option<String> {
     if !is_tag(tag) {
         return None;
     }
-    let marker = format!("--key {tag}");
     let lines: Vec<&str> = existing.lines().collect();
-    let kept: Vec<&str> = lines.iter().copied().filter(|l| !(l.contains(&marker) && l.trim_end().ends_with(KEY_COMMENT))).collect();
+    let kept: Vec<&str> = lines.iter().copied().filter(|l| !has_tag(l, tag)).collect();
     if kept.len() == lines.len() {
         return None;
     }
@@ -185,8 +293,25 @@ fn restrict(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Held from reading `authorized_keys` to replacing it, so that two changes cannot undo each other.
+/// The file is the one of `NodeServe.keys_lock` (node_serve.py), which every other writer takes.
+fn keys_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    // Windows locks no file that is open only for appending.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join(KEYS_LOCK))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// The node half of `authorize`: puts the restricted line for `public_key` into `path`.
 pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<(), String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     let text = with_authorised(&existing, public_key, serve_command_for)?;
     write_private(path, &text).map_err(|e| e.to_string())
@@ -194,6 +319,7 @@ pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str)
 
 /// Authorises a primary's key for its first proof only: which node this is ([`with_probe`]).
 pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     // A file that is there but cannot be read holds somebody's keys: it is not written over.
     let existing = match std::fs::read_to_string(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
@@ -205,11 +331,35 @@ pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
     }
 }
 
-/// Authorises a staged key in full, once its primary confirmed the membership.
-pub fn promote(path: &Path, public_key: &str) -> Result<(), String> {
+/// Authorises a staged key in full, once its primary confirmed the membership. The former primary's
+/// goes in the same write when this node `follows` the new one, which is asked under the lock.
+pub fn promote(path: &Path, public_key: &str, follows: impl FnOnce() -> Result<Option<String>, String>) -> Result<(), String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     let existing = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let text = with_probe_promoted(&existing, public_key, &serve_command)?.ok_or("the primary's key is no longer staged here")?;
+    let text = with_former_ended(&text, &key_tag(public_key)?, follows).unwrap_or(text);
     if text == existing { Ok(()) } else { write_private(path, &text).map_err(|e| e.to_string()) }
+}
+
+/// Looks at Ragon's lines in the file at `path` under its lock; without a file there are none.
+fn any_key(path: &Path, wanted: impl Fn(&KeyLine<'_>) -> bool) -> Result<bool, String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().filter_map(KeyLine::read).any(|key| wanted(&key))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Whether this key is authorised here, in full or staged.
+pub fn holds(path: &Path, public_key: &str) -> Result<bool, String> {
+    let tag = key_tag(public_key)?;
+    any_key(path, |key| key.tag.strip_prefix(PROBE_PREFIX).unwrap_or(key.tag) == tag)
+}
+
+/// Whether a key authorised in full here is this primary's, or may be: its line names none.
+pub fn lets_in(path: &Path, primary: &str) -> Result<bool, String> {
+    any_key(path, |key| !key.tag.starts_with(PROBE_PREFIX) && key.primary().is_none_or(|named| named == primary))
 }
 
 /// The node half of `unpair`: true when a line was removed.
@@ -217,6 +367,7 @@ pub fn unauthorize(path: &Path, tag: &str) -> std::io::Result<bool> {
     if !is_tag(tag) {
         return Ok(false);
     }
+    let _lock = keys_lock(path)?;
     let existing = match std::fs::read_to_string(path) {
         Ok(existing) => existing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -227,6 +378,30 @@ pub fn unauthorize(path: &Path, tag: &str) -> std::io::Result<bool> {
     };
     write_private(path, &text)?;
     Ok(true)
+}
+
+/// Removes the former primary's key once the followed one, whose key has this tag, asks for the node's
+/// certificate. It asks after it has saved the pairing, and again every day; before that a pairing may
+/// still fail, and take its own key back.
+fn end_former(tag: &str) {
+    let Some(path) = home().map(|home| authorized_keys_path(&home)) else { return };
+    if !path.is_file() {
+        return;
+    }
+    // Found before the lock: a Windows node may hand its files over to the service first.
+    let files = node_files();
+    if let Err(error) = end_former_in(&path, tag, || files.and_then(|files| files.follows())) {
+        eprintln!("Could not remove the former primary's key: {error}");
+    }
+}
+
+/// [`end_former`] in the file at `path`, where `follows` says whom this node follows. A primary's key is
+/// written only after the pin that names it. So the pin is read (it takes no lock) while the keys are
+/// held: read before, it can be out of date for a newer key.
+fn end_former_in(path: &Path, tag: &str, follows: impl FnOnce() -> Result<Option<String>, String>) -> std::io::Result<()> {
+    let _lock = keys_lock(path)?;
+    let existing = std::fs::read_to_string(path)?;
+    with_former_ended(&existing, tag, follows).map_or(Ok(()), |text| write_private(path, &text))
 }
 
 fn report_unpair(path: &Path, tag: &str) -> i32 {
@@ -661,7 +836,7 @@ pub fn run_serve_job(args: &[String]) -> i32 {
     match served {
         Served::ModelTransfer { key, probe } => crate::node_model_transfer::receive_windows(&key, tag, probe),
         Served::Info => serve_info(),
-        Served::Certificate(operation) => serve_certificate(&operation),
+        Served::Certificate(operation) => serve_certificate(&operation, tag),
         Served::Unpair => {
             let Some(home) = home() else {
                 eprintln!("Could not locate authorized_keys; retry unpair.");
@@ -681,10 +856,10 @@ pub fn run_serve_job(args: &[String]) -> i32 {
 
 /// The two requests a pairing itself needs, which a Mac node's forced command (node_job_macos.rs)
 /// answers here too; None for any other request.
-pub fn serve_pairing(request: &str) -> Option<i32> {
+pub fn serve_pairing(args: &[String], request: &str) -> Option<i32> {
     match split_request(request).and_then(|words| route(&words))? {
         Served::Info => Some(serve_info()),
-        Served::Certificate(operation) => Some(serve_certificate(&operation)),
+        Served::Certificate(operation) => Some(serve_certificate(&operation, serve_key(args).unwrap_or_default())),
         _ => None,
     }
 }
@@ -735,14 +910,100 @@ pub(crate) fn node_files() -> Result<NodeFiles, String> {
     Ok(NodeFiles::Service(service))
 }
 
-fn serve_certificate(operation: &str) -> i32 {
+/// Answers the certificate operation of the primary whose pairing key is `tag`.
+fn serve_certificate(operation: &str, tag: &str) -> i32 {
+    after_former(|| end_former(tag), |began| certificate_answer(operation, began))
+}
+
+/// Ends the former primary's keys, then `serve`s with the time at which the command began: the wait
+/// for the lock of the keys is a part of what the primary waits for (#1902).
+fn after_former<T>(end_former: impl FnOnce(), serve: impl FnOnce(Instant) -> T) -> T {
+    let began = Instant::now();
+    end_former();
+    serve(began)
+}
+
+fn certificate_answer(operation: &str, began: Instant) -> i32 {
     match node_files() {
-        Ok(files) => files.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr()),
+        Ok(files) => {
+            let (mut source, mut out, mut err) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+            serve_and_name(operation, &files, began, &mut source, &mut out, &mut err, still_open)
+        }
         Err(reason) => {
             eprintln!("{reason}");
             1
         }
     }
+}
+
+/// The primary gives the whole command 60 s (`NODE_TIMEOUT_S`, dreamference/node/node_certificate.py).
+const PRIMARY_WAITS: Duration = Duration::from_secs(50);
+/// For everything that follows an installed certificate, together: it only says which web servers to
+/// restart. A closed server looks for its primary on the network before it answers.
+const AFTERWARDS: Duration = Duration::from_secs(12);
+
+/// Answers the certificate operation, and after an installed certificate names the web servers that
+/// did not close: the primary passes these lines on to the person who pairs. `open` gets the time that
+/// is left for it since the command `began`. Whether the node is paired now is what the primary sent:
+/// asking the service again could take longer than the primary waits, for a pairing that worked.
+fn serve_and_name(
+    operation: &str,
+    files: &NodeFiles,
+    began: Instant,
+    source: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    open: impl FnOnce(Duration) -> Vec<String>,
+) -> i32 {
+    if operation != cluster_certificate::INSTALL_OPERATION {
+        return files.serve(operation, source, out, err);
+    }
+    let mut sent = Vec::new();
+    if let Err(error) = source.take(cluster_certificate::MAX_BYTES).read_to_end(&mut sent) {
+        let _ = writeln!(err, "The certificate was not installed: {error}");
+        return 1;
+    }
+    let code = files.serve(operation, &mut sent.as_slice(), out, err);
+    if code == 0 && brings_a_certificate(&sent) {
+        for line in open(PRIMARY_WAITS.saturating_sub(began.elapsed()).min(AFTERWARDS)) {
+            let _ = writeln!(err, "{line}");
+        }
+    }
+    code
+}
+
+/// Whether this installation pairs the node; the primary takes a certificate back with an empty one.
+fn brings_a_certificate(sent: &[u8]) -> bool {
+    let sent: serde_json::Value = serde_json::from_slice(sent).unwrap_or_default();
+    sent["certificate"].as_str().is_some_and(|certificate| !certificate.is_empty())
+}
+
+/// After a request that ended well: what `open` says of this machine's web servers when the node is
+/// paired. The question whether it is and `open` share one limit. `joined`: the primary's key was let
+/// in just now, so a service that fails to say it is told to the person too.
+pub(crate) fn open_when_paired(files: &NodeFiles, joined: bool, within: Duration, open: impl FnOnce(Duration) -> Vec<String>) -> Vec<String> {
+    let until = Instant::now() + within;
+    let files = files.clone();
+    let (tell, told) = std::sync::mpsc::channel();
+    // Not waited for: one that hangs ends with the command.
+    std::thread::spawn(move || tell.send(files.certified()));
+    match told.recv_timeout(within) {
+        Ok(Ok(true)) => open(until.saturating_duration_since(Instant::now())),
+        Ok(Ok(false)) => Vec::new(),
+        Ok(Err(_)) if !joined => Vec::new(),
+        _ => vec!["⚠️ The node's service did not say whether this node is paired, so its web servers were not checked. If it is paired, restart each `ragon web` that was started before the last update.".into()],
+    }
+}
+
+/// The same for [`still_open`], within the time for everything that follows a pairing.
+pub(crate) fn still_open_when_paired(files: &NodeFiles, joined: bool) -> Vec<String> {
+    open_when_paired(files, joined, AFTERWARDS, still_open)
+}
+
+/// A line for each web server of this machine that did not close ([`ragon_web_server::old_servers`]).
+fn still_open(within: Duration) -> Vec<String> {
+    let home = ragon_airgapped::codex_home().unwrap_or_default();
+    ragon_web_server::old_servers::open_here(&ragon_web_server::auth::state_dir(&home), within)
 }
 
 /// `model-receive <key> <bytes>`: the copy on standard input, into the service's models folder
@@ -837,9 +1098,11 @@ pub fn run_node_side(args: &[String]) -> i32 {
             let mut refused_key = None;
             let grant = || authorize(&path, &key, &serve_command).inspect_err(|error| refused_key = Some(error.clone()));
             let pinned = node_files().and_then(|files| files.keep(&key, grant));
+            let staying = || staying_keys(&std::fs::read_to_string(&path).unwrap_or_default(), &path, &key).filter(|_| named_in(&key).is_some());
             match (pinned, refused_key) {
                 (Ok(()), _) => {
                     println!("Authorised for Ragon node operations only ({}).", path.display());
+                    staying().inspect(|staying| println!("{staying}"));
                     0
                 }
                 (Err(_), Some(e)) => {
@@ -848,6 +1111,7 @@ pub fn run_node_side(args: &[String]) -> i32 {
                 }
                 (Err(reason), None) => {
                     eprintln!("❌ {reason}");
+                    staying().inspect(|staying| eprintln!("{staying}"));
                     1
                 }
             }
@@ -987,6 +1251,113 @@ mod tests {
 
     const KEY: &str = "ssh-ed25519 AAAAfirst a";
 
+    /// A node whose service answers `quick` operations with success and nothing else at all.
+    #[cfg(unix)]
+    fn stalled_service(name: &str, quick: &'static str) -> (PathBuf, NodeFiles) {
+        use ragon_remote_node::node_account::{SOCKET_NAME, ServiceNode};
+        // Short: a socket's address is.
+        let state = Path::new("/tmp").join(format!("ragon-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(state.join(SOCKET_NAME)).unwrap();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line).unwrap();
+                if line.split(' ').next() == Some(quick) {
+                    stream.write_all(b"0  \n").unwrap();
+                }
+                held.push(stream);
+            }
+        });
+        let files = NodeFiles::Service(ServiceNode::new(&state));
+        (state, files)
+    }
+
+    /// What `work` returns, and how long it took; it fails when that is longer than a test waits.
+    #[cfg(unix)]
+    fn timed<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> (T, Duration) {
+        let began = Instant::now();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(work()));
+        (told.recv_timeout(Duration::from_secs(10)).expect("the command ends in time"), began.elapsed())
+    }
+
+    const PAIRS: &str = r#"{"token": "t", "certificate": "c", "trust": "t"}"#;
+
+    /// #1486: a web server that was started before an update does not read that the node is paired. A
+    /// service that installs the certificate and then says nothing more does not hold the answer up.
+    #[cfg(unix)]
+    #[test]
+    fn a_pairing_names_the_web_servers_that_stay_open_whatever_the_service_does_afterwards() {
+        let (state, files) = stalled_service("install", "certificate-install");
+        let said = |sent: &'static str, ago: u64| {
+            let files = files.clone();
+            let (answer, took) = timed(move || {
+                let began = Instant::now().checked_sub(Duration::from_secs(ago)).unwrap();
+                let mut err = Vec::new();
+                let open = |within: Duration| vec![format!("⚠️ an open server, {} s", within.as_secs_f32().ceil())];
+                let code = serve_and_name("certificate-install", &files, began, &mut sent.as_bytes(), &mut Vec::new(), &mut err, open);
+                (code, String::from_utf8(err).unwrap())
+            });
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            answer
+        };
+        assert_eq!(said(PAIRS, 0), (0, "⚠️ an open server, 12 s\n".into()));
+        assert_eq!(said(PAIRS, 45), (0, "⚠️ an open server, 5 s\n".into()), "what came before is off the limit");
+        assert_eq!(said(PAIRS, 70), (0, "⚠️ an open server, 0 s\n".into()));
+        let taken_back = r#"{"token": "t", "certificate": "", "trust": ""}"#;
+        assert_eq!(said(taken_back, 0), (0, String::new()), "nothing has to close");
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    /// #1902: another command may hold the lock of the keys while the primary already waits.
+    #[test]
+    fn the_wait_for_the_keys_of_a_former_primary_is_off_the_limit_too() {
+        let held = Duration::from_millis(200);
+        let elapsed = after_former(|| std::thread::sleep(held), |began| began.elapsed());
+        assert!(elapsed >= held, "{elapsed:?}");
+    }
+
+    #[test]
+    fn a_certificate_that_is_not_installed_names_no_web_server() {
+        let home = tempfile::tempdir().unwrap();
+        let files = NodeFiles::Own(home.path().into(), None);
+        for (operation, code) in [("certificate-install", 1), ("certificate-read", 0)] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let open = |_| panic!("{operation}: nothing was installed");
+            assert_eq!(serve_and_name(operation, &files, Instant::now(), &mut PAIRS.as_bytes(), &mut out, &mut err, open), code);
+        }
+    }
+
+    /// The same at this machine's own request, where the service is asked whether the node is paired.
+    #[cfg(unix)]
+    #[test]
+    fn a_service_that_does_not_say_whether_the_node_is_paired_does_not_hold_the_request_up() {
+        let (state, files) = stalled_service("request", "none");
+        let (lines, took) = timed(move || open_when_paired(&files, false, Duration::from_secs(1), |_| panic!("no time is left")));
+        assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(5), "{took:?}");
+        assert!(lines.len() == 1 && lines[0].starts_with("⚠️") && lines[0].contains("did not say whether this node is paired"), "{lines:?}");
+        std::fs::remove_dir_all(&state).unwrap();
+        let gone = NodeFiles::Service(ragon_remote_node::node_account::ServiceNode::new(&state));
+        let ask = |joined| open_when_paired(&gone, joined, Duration::from_secs(5), |_| panic!("not known"));
+        assert_eq!((ask(false).len(), ask(true).len()), (0, 1), "one that is not there matters after a pairing only");
+    }
+
+    #[test]
+    fn a_request_names_open_web_servers_only_on_a_paired_node() {
+        let home = tempfile::tempdir().unwrap();
+        let files = NodeFiles::Own(home.path().into(), None);
+        let named = || open_when_paired(&files, true, AFTERWARDS, |within| vec![format!("open {}", within <= AFTERWARDS)]);
+        assert_eq!(named(), Vec::<String>::new());
+        let folder = cluster_certificate::directory(home.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        [cluster_certificate::NODE_FILE, cluster_certificate::TRUST_FILE].iter().for_each(|name| std::fs::write(folder.join(name), "held").unwrap());
+        assert_eq!(named(), ["open true"]);
+    }
+
     #[test]
     fn pair_asks_a_linux_node_through_ragon_admin_and_a_windows_node_through_ragon() {
         // `ragon node id` is Usage (exit 2) on a Linux or Mac node: ragon-admin must come first.
@@ -1024,7 +1395,8 @@ mod tests {
         let job = Daemon::new("my-node", words.to_vec(), state.to_str().unwrap());
         std::fs::write(daemons.join(format!("{}.plist", label_for("my-node"))), plist(&job)).unwrap();
         let opts = ragon_supervisor::cli::parse(&words[1..]).unwrap();
-        crate::node_link::keep_for_paired_account(Path::new(NODE_HOME), &opts);
+        let places = ragon_remote_node::primary_only::Places::only(&state);
+        crate::node_link::keep_and_tell(Path::new(NODE_HOME), &opts, places);
         let service = InstalledNode::in_plists(&daemons).unwrap().expect("the installed service").service;
         assert_eq!(service.serve("certificate-read", &mut std::io::empty(), &mut Vec::new(), &mut Vec::new()), 0);
         assert!(cluster_certificate::directory(&state).join("node.key").is_file());
@@ -1064,6 +1436,155 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("AAAAfirst").count(), 1);
         assert!(text.contains("AAAAown"));
+    }
+
+    /// Tracker #1559: its pin was deleted by hand, so it never took its key back itself.
+    #[test]
+    fn the_key_of_a_new_primary_takes_the_place_of_the_former_ones() {
+        let d = dir("former");
+        let path = authorized_keys_path(&d);
+        let key = |body: &str, primary: &str| format!("ssh-ed25519 {body} ragon-admin-primary-v1:{primary}:node-n:AAAA");
+        let (first, second, laptop) = (key("AAAAfirst", "node-a"), key("AAAAsecond", "node-b"), "ssh-ed25519 AAAAlaptop c");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "ssh-ed25519 AAAAown primary=node-a ragon-node\n").unwrap();
+        for sender in [laptop, &first] {
+            authorize(&path, sender, &command).unwrap();
+        }
+        let text = || std::fs::read_to_string(&path).unwrap();
+        assert!(text().ends_with(" AAAAfirst primary=node-a ragon-node\n"), "{}", text());
+
+        // Staged only: the new primary has confirmed nothing yet.
+        std::fs::write(&path, with_probe(&text(), &second, &command).unwrap().unwrap()).unwrap();
+        assert!(text().contains("AAAAfirst") && text().contains("--key probe-"));
+        let staged = text();
+        let follows = |primary: &str| Ok(Some(primary.to_string()));
+        let bodies = |text: &str| -> Vec<&'static str> { ["AAAAown", "AAAAlaptop", "AAAAfirst", "AAAAsecond"].into_iter().filter(|b| text.contains(b)).collect() };
+        // One that was overtaken, or does not know whom the node follows, removes nobody's key.
+        for other in [follows("node-c"), Ok(None), Err("the service does not answer".to_string())] {
+            std::fs::write(&path, &staged).unwrap();
+            promote(&path, &second, || other).unwrap();
+            assert_eq!(bodies(&text()), ["AAAAown", "AAAAlaptop", "AAAAfirst", "AAAAsecond"]);
+        }
+        std::fs::write(&path, &staged).unwrap();
+        promote(&path, &second, || follows("node-b")).unwrap();
+        let promoted = text();
+        assert_eq!(bodies(&promoted), ["AAAAown", "AAAAlaptop", "AAAAsecond"]);
+
+        // A laptop's key, or the same primary's again, takes nobody's place.
+        authorize(&path, laptop, &command).unwrap();
+        assert_eq!(bodies(&text()), bodies(&promoted));
+        assert!(unauthorize(&path, &key_tag(&second).unwrap()).unwrap() && !text().contains("AAAAsecond"));
+
+        // A line from before it named its primary is written anew when that primary pairs again.
+        let old = authorized_line("ssh-ed25519 AAAAsecond b", &command(&key_tag(&second).unwrap())).unwrap() + "\n";
+        assert!(with_probe_promoted(&old, &second, &command).unwrap().unwrap().ends_with(" AAAAsecond primary=node-b ragon-node\n"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Tracker #1559: over a login the key is authorised before the new primary has saved anything.
+    #[test]
+    fn a_key_authorised_over_a_login_leaves_the_former_primarys() {
+        let first = "ssh-ed25519 AAAAfirst ragon-admin-primary-v1:node-a:node-n:AAAA";
+        let second = "ssh-ed25519 AAAAsecond ragon-admin-primary-v1:node-b:node-n:AAAA";
+        let text = with_authorised(&with_authorised("", first, &command).unwrap(), second, &command).unwrap();
+        assert!(text.contains("AAAAfirst") && text.contains("AAAAsecond"), "{text}");
+
+        // It goes when the primary that this node follows asks over its own key for the certificate.
+        let (first, second) = (key_tag(first).unwrap(), key_tag(second).unwrap());
+        let ended = |tag: &str, follows: &str| with_former_ended(&text, tag, || Ok(Some(follows.to_string())));
+        assert_eq!(ended(&second, "node-b"), without_tag(&text, &first));
+        assert_eq!(ended(&second, "node-a"), None, "this node follows another");
+        assert_eq!(ended(&first, "node-b"), None, "the former primary asks");
+        let left = without_tag(&text, &first).unwrap();
+        assert_eq!(with_former_ended(&left, &second, || panic!("there is nothing to remove")), None);
+    }
+
+    /// Tracker #1559: node-a's renewal looked, then node-b's pairing was saved, and the renewal removed it.
+    #[test]
+    fn a_renewal_that_overlaps_a_change_of_primary_leaves_the_new_key() {
+        use std::sync::{Mutex, mpsc};
+        let d = dir("overlap");
+        let path = authorized_keys_path(&d);
+        let key = |name: &str| format!("ssh-ed25519 AAAA{name} ragon-admin-primary-v1:node-{name}:node-n:AAAA");
+        // The node followed both others before, so node-b's earlier key is there too.
+        for name in ["x", "b", "a"] {
+            authorize(&path, &key(name), &command).unwrap();
+        }
+        let pin = Mutex::new("node-a".to_string());
+        let (saved, waited) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let (pin, path, key) = (&pin, &path, &key);
+            let looked = move || {
+                let primary = pin.lock().unwrap().clone();
+                scope.spawn(move || {
+                    *pin.lock().unwrap() = "node-b".into();
+                    authorize(path, &key("b"), &command).unwrap();
+                    let _ = saved.send(()); // nobody waits any more once the time was up
+                });
+                // It goes on when the renewal keeps the pairing waiting.
+                let _ = waited.recv_timeout(std::time::Duration::from_secs(1));
+                Ok(Some(primary))
+            };
+            end_former_in(path, &key_tag(&key("a")).unwrap(), looked).unwrap();
+        });
+        let named = || -> Vec<String> {
+            let text = std::fs::read_to_string(&path).unwrap();
+            text.lines().map(|line| KeyLine::read(line).unwrap().primary().unwrap().to_string()).collect()
+        };
+        assert_eq!(named(), ["node-a", "node-b"]);
+
+        // node-a, which is the former one now, removes nothing; node-b's own request removes its key.
+        let follows = || Ok(Some(pin.lock().unwrap().clone()));
+        end_former_in(&path, &key_tag(&key("a")).unwrap(), follows).unwrap();
+        assert_eq!(named(), ["node-a", "node-b"]);
+        end_former_in(&path, &key_tag(&key("b")).unwrap(), follows).unwrap();
+        assert_eq!(named(), ["node-b"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Tracker #1559: a released version wrote no name on its line, so no pairing removes it.
+    #[test]
+    fn a_key_line_without_a_name_is_named_for_removal_by_hand() {
+        let second = "ssh-ed25519 AAAAsecond ragon-admin-primary-v1:node-b:node-n:AAAA";
+        let path = Path::new("/home/x/.ssh/authorized_keys");
+        let old = with_authorised("ssh-ed25519 AAAAown me\n", KEY, &command).unwrap();
+        let text = with_authorised(&old, second, &command).unwrap();
+        let said = staying_keys(&text, path, second).unwrap();
+        assert!(said.contains(&format!("line 2 of {}, by `ragon node unauthorize {}`.", path.display(), key_tag(KEY).unwrap())), "{said}");
+        assert_eq!(staying_keys(&old, path, KEY), None, "the key that is being authorised");
+
+        // A full line that pairs again keeps what was added to it.
+        let limited = old.replace("command=", "from=\"192.0.2.1\",command=");
+        let first = "ssh-ed25519 AAAAfirst ragon-admin-primary-v1:node-a:node-n:AAAA";
+        let promoted = with_probe_promoted(&limited, first, &command).unwrap().unwrap();
+        assert_eq!(promoted, limited.replace(" ragon-node\n", " primary=node-a ragon-node\n"));
+    }
+
+    /// `dreamference/node/key_line.py` answers to the same file.
+    #[test]
+    fn a_key_line_is_read_as_the_linux_node_reads_it() {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/node_key_lines.json")).unwrap();
+        let second = "ssh-ed25519 AAAAsecond ragon-admin-primary-v1:node-b:node-n:AAAA";
+        let own = "ssh-ed25519 AAAAown me\n";
+        let mut wrong = Vec::new();
+        for case in file["cases"].as_array().unwrap() {
+            let (about, line) = (case["about"].as_str().unwrap(), case["line"].as_str().unwrap());
+            let text = format!("{own}{line}\n");
+            let removed = without_tag(&text, case["tag"].as_str().unwrap_or("0123456789abcdef"));
+            if removed.as_deref() != case["tag"].as_str().map(|_| own) {
+                wrong.push(format!("{about}: unpairing leaves {removed:?}"));
+            }
+            // Another primary's pairing takes the place of a line that names one, and of no other.
+            let staged = with_probe(&text, second, &command).unwrap().unwrap();
+            let promoted = with_probe_promoted(&staged, second, &command).unwrap().unwrap();
+            let promoted = with_former_ended(&promoted, &key_tag(second).unwrap(), || Ok(Some("node-b".into()))).unwrap_or(promoted);
+            let names_one = case["primary"].as_str().is_some_and(|primary| !primary.is_empty());
+            let kept = if names_one { own.to_string() } else { format!("{own}{}\n", line.trim_end_matches('\r')) };
+            if promoted != kept + &authorized_line(second, &command(&key_tag(second).unwrap())).unwrap() + "\n" {
+                wrong.push(format!("{about}: another primary's pairing leaves {promoted:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
@@ -1313,7 +1834,7 @@ mod tests {
     #[test]
     fn a_mac_nodes_other_requests_are_not_the_pairings() {
         for request in ["job-list", "status", "unpair", "certificate-read x", "certificate-read; id", "powershell", ""] {
-            assert_eq!(serve_pairing(request), None, "{request:?}");
+            assert_eq!(serve_pairing(&[], request), None, "{request:?}");
         }
     }
 
@@ -1433,6 +1954,43 @@ mod tests {
     }
 
     #[test]
+    fn every_change_of_the_keys_waits_for_the_one_that_goes_on() {
+        type Change = fn(&Path);
+        let changes: [(&str, Change); 4] = [
+            ("authorize", |keys| authorize(keys, KEY, &command).unwrap()),
+            ("stage", |keys| stage(keys, KEY).unwrap()),
+            ("promote", |keys| promote(keys, KEY, || Ok(None)).unwrap()),
+            ("unauthorize", |keys| assert!(unauthorize(keys, &key_tag(KEY).unwrap()).unwrap())),
+        ];
+        for (name, change) in changes {
+            let d = dir(&format!("lock-{name}"));
+            let keys = authorized_keys_path(&d);
+            std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+            let before = match name {
+                "promote" => with_probe("", KEY, &command).unwrap().unwrap(),
+                "unauthorize" => with_authorised("", KEY, &command).unwrap(),
+                _ => String::new(),
+            };
+            std::fs::write(&keys, &before).unwrap();
+            // As `NodeServe.keys_lock` holds it.
+            let held = std::fs::File::create(keys.with_file_name(".ragon-keys.lock")).unwrap();
+            held.lock().unwrap();
+            let own = "ssh-ed25519 AAAAown my laptop\n";
+            std::thread::scope(|scope| {
+                let changing = scope.spawn(|| change(&keys));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                assert!(!changing.is_finished(), "{name} did not wait");
+                std::fs::write(&keys, format!("{own}{before}")).unwrap();
+                held.unlock().unwrap();
+                changing.join().unwrap();
+            });
+            let after = std::fs::read_to_string(&keys).unwrap();
+            assert!(after.starts_with(own) && after != format!("{own}{before}"), "{name}: {after}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
     fn keys_that_cannot_be_read_are_not_written_over() {
         let d = dir("stage");
         let keys = authorized_keys_path(&d);
@@ -1440,9 +1998,31 @@ mod tests {
         assert!(std::fs::read_to_string(&keys).unwrap().contains("--key probe-"), "a new file");
         let unreadable = [&b"ssh-ed25519 AAAAown "[..], &[0xff, 0xfe]].concat();
         std::fs::write(&keys, &unreadable).unwrap();
-        assert!(stage(&keys, KEY).is_err() && promote(&keys, KEY).is_err());
+        assert!(stage(&keys, KEY).is_err() && promote(&keys, KEY, || Ok(None)).is_err());
         assert_eq!(std::fs::read(&keys).unwrap(), unreadable);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Tracker #1559: what a pairing request asks before it says that the primary's key is gone.
+    #[test]
+    fn a_key_is_looked_for_in_full_and_staged() {
+        let d = dir("looked-for");
+        let keys = authorized_keys_path(&d);
+        let key = "ssh-ed25519 AAAAsecond ragon-admin-primary-v1:node-b:node-n:AAAA";
+        let look = || (holds(&keys, key).unwrap(), lets_in(&keys, "node-b").unwrap());
+        assert_eq!(look(), (false, false), "no file");
+        std::fs::write(&keys, "ssh-ed25519 AAAAsecond own\n").unwrap();
+        assert_eq!(look(), (false, false), "a line of the user's own");
+        stage(&keys, key).unwrap();
+        assert_eq!(look(), (true, false), "staged");
+        promote(&keys, key, || Ok(None)).unwrap();
+        assert_eq!((look(), lets_in(&keys, "node-a")), ((true, true), Ok(false)));
+        std::fs::write(&keys, "").unwrap();
+        authorize(&keys, "ssh-ed25519 AAAAlaptop c", &command).unwrap();
+        assert_eq!(look(), (false, true), "a line that names nobody may be the primary's");
+        std::fs::write(&keys, [0xff, 0xfe]).unwrap();
+        assert!(holds(&keys, key).is_err() && lets_in(&keys, "node-b").is_err());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

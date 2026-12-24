@@ -207,10 +207,10 @@ BUILDS_RESCUE: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"
 
 # The primary's watchdog (`ragon-rs/watchdog/`, specs/DREAMFERENCE_PRIMARY_WATCHDOG.md): a workspace
 # member through the launcher's dependency, installed beside `ragon` and never linked onto PATH. Its own
-# `install` puts root's copy in place, only while `[features] primary_watchdog` is on. Linux only yet.
+# `install` puts root's copy in place, only while `[features] primary_watchdog` is on. Not on Windows yet.
 WATCHDOG_PACKAGE: Final[str] = "ragon-primary-watchdog"
 WATCHDOG_BIN_NAME: Final[str] = "ragon-primary-watchdog"
-BUILDS_WATCHDOG: Final[bool] = sys.platform.startswith("linux")
+BUILDS_WATCHDOG: Final[bool] = sys.platform.startswith(("linux", "darwin"))
 
 # Upstream's release profile keeps line tables (`debug = "line-tables-only"`, `strip = false`) so
 # its CI can archive symbols, and strips only when it packages. Built as-is, ragon-codex is 1.4 GB

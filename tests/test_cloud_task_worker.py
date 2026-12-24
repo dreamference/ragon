@@ -184,7 +184,9 @@ def test_a_long_jobs_folder_still_gets_its_socket(tools, tmp_path):
     assert not list(deep.iterdir())
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root opens every folder")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root opens every folder"
+)
 def test_folders_a_task_closed_are_removed_and_links_are_not_followed(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir(mode=0o500)

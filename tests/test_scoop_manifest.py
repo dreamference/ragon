@@ -32,6 +32,7 @@ esac
 """
 
 
+@unittest.skipUnless(shutil.which("jq"), "the release step needs jq")
 class ScoopManifestTests(unittest.TestCase):
     """Run the exact release shell step with no credentials or HTTP calls."""
 

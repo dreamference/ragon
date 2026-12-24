@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ".github/workflows/engine-ctest.yml"
 WINDOWS = ".github/release-engine-windows.json"
 MACOS = ".github/release-engine-macos.json"
+SELECTOR = "scripts/required_ci_jobs.py"
 
 
 def workflow() -> dict:
@@ -47,12 +49,23 @@ def step(script: str, directory: Path, **env: str) -> subprocess.CompletedProces
 
 
 def select(tmp_path: Path, event: str, base: str, head: str) -> str:
+    """Run the selection in the checkout GitHub makes: a pull request's merge, or the head itself."""
+    if event == "pull_request":
+        git(tmp_path, "checkout", "-q", "--detach", base)
+        git(tmp_path, "merge", "-q", "--no-ff", "-m", "merge", head)
+    return selection(tmp_path, event, base, head)
+
+
+def selection(tmp_path: Path, event: str, base: str, head: str) -> str:
     output = tmp_path / f"{event}-output"
+    script = tmp_path / SELECTOR
+    script.parent.mkdir(exist_ok=True)
+    shutil.copy(ROOT / SELECTOR, script)
     selector = workflow()["jobs"]["select"]["steps"][-1]
     result = step(
         selector["run"],
         tmp_path,
-        BASE=base,
+        BASE_SHA=base,
         HEAD_SHA=head,
         GITHUB_EVENT_NAME=event,
         GITHUB_OUTPUT=str(output),
@@ -65,6 +78,8 @@ def test_required_engine_check_receives_release_pushes_and_all_pull_requests() -
     config = workflow()
     assert config[True]["pull_request"] is None
     assert config[True]["push"] == {"branches": ["main", "next/**"]}
+    base = config["jobs"]["select"]["steps"][-1]["env"]["BASE_SHA"]
+    assert "github.event.merge_group.base_sha" in base
     gate = config["jobs"]["engine-ctest"]
     assert gate["needs"] == "select"
     assert "needs.select.result != 'success'" in gate["if"]
@@ -80,10 +95,13 @@ def test_required_engine_check_receives_release_pushes_and_all_pull_requests() -
         (".gitmodules", True),
         (WORKFLOW, True),
         ("scripts/engine_host_ctest.sh", True),
+        ("scripts/engine_ctest_classes", True),
+        ("scripts/engine_ctest_classes.py", True),
+        (SELECTOR, True),
         ("docs/example.md", False),
     ],
 )
-@pytest.mark.parametrize("event", ["push", "pull_request"])
+@pytest.mark.parametrize("event", ["push", "pull_request", "merge_group"])
 def test_selector_uses_changed_paths(tmp_path: Path, path: str, expected: bool, event: str) -> None:
     git(tmp_path, "init", "-q")
     base = commit(tmp_path, "base")
@@ -105,10 +123,12 @@ def test_pin_then_docs_push_reports_only_the_cumulative_pr_check(tmp_path: Path)
     assert checks == {"pull_request": "run=true"}
 
 
-def test_unavailable_diff_runs_engine_tests(tmp_path: Path) -> None:
+@pytest.mark.parametrize("event", ["push", "pull_request", "merge_group", "workflow_dispatch"])
+@pytest.mark.parametrize("base", ["", "missing-base", "0" * 40])
+def test_unavailable_diff_runs_engine_tests(tmp_path: Path, event: str, base: str) -> None:
     git(tmp_path, "init", "-q")
-    head = commit(tmp_path, "docs/example.md")
-    assert select(tmp_path, "pull_request", "missing-base", head) == "run=true"
+    head = commit(tmp_path, "docs/example.md")  # For a pull request: not a merge.
+    assert selection(tmp_path, event, base, head) == "run=true"
 
 
 def test_selector_failure_fails_the_required_check(tmp_path: Path) -> None:
@@ -118,7 +138,7 @@ def test_selector_failure_fails_the_required_check(tmp_path: Path) -> None:
         selector["run"],
         tmp_path,
         GITHUB_EVENT_NAME="workflow_dispatch",
-        BASE="",
+        BASE_SHA="",
         HEAD_SHA="",
         GITHUB_OUTPUT=str(tmp_path),  # A directory cannot receive the step output.
     )
@@ -168,6 +188,8 @@ def test_each_distinct_pin_runs_once_and_unknown_platform_revisions_fail(tmp_pat
     for script in [resolve, run_suite]:
         result = step(script, tmp_path, RUNNER_TEMP=str(tmp_path), PYTHONPATH=str(tmp_path))
         assert result.returncode == 0, result.stderr
+        revisions = tmp_path / "engine-revisions"  # the runner is Linux: no CR at a line's end
+        revisions.write_text(revisions.read_text(), newline="\n")
     assert (tmp_path / "tested").read_text().splitlines() == [first, second, third]
 
     git(engine, "checkout", "-q", "--detach", first)

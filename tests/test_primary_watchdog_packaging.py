@@ -1,4 +1,4 @@
-"""The primary's watchdog (specs/DREAMFERENCE_PRIMARY_WATCHDOG.md, tracker #200) is in every Linux client.
+"""The primary's watchdog (specs/DREAMFERENCE_PRIMARY_WATCHDOG.md, tracker #200) is in every Linux and Mac client.
 
 It is brought and nothing more: its own `install`, run as root with the switch on, starts its service.
 """
@@ -6,6 +6,7 @@ It is brought and nothing more: its own `install`, run as root with the switch o
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -50,10 +51,46 @@ def test_the_release_packs_it_after_its_test_on_the_built_program():
     assert tested < BUILD.index("- name: Package\n")
 
 
-def test_the_installer_brings_it_on_linux_and_neither_links_nor_starts_it():
+@pytest.mark.parametrize(("system", "built"), [("linux", True), ("darwin", True), ("win32", False)])
+def test_a_build_makes_it_where_it_has_repairs(system, built):
+    script = (
+        "import importlib, sys; import dreamference.runner.codex_branded_builder as builder\n"
+        f"sys.platform = {system!r}; print(importlib.reload(builder).BUILDS_WATCHDOG)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, check=True, capture_output=True, text=True
+    )
+    assert done.stdout.strip() == str(built)
+
+
+@pytest.mark.parametrize("system", ["linux", "macos"])
+def test_the_launcher_makes_it_a_member_of_that_systems_build(system):
+    manifest = tomllib.loads((ROOT / "ragon-rs" / "Cargo.toml").read_text(encoding="utf-8"))
+    (rule,) = (
+        rule for rule, part in manifest["target"].items() if WATCHDOG in part["dependencies"]
+    )
+    assert f'target_os = "{system}"' in rule
+
+
+def test_a_mac_release_signs_and_notarises_it():
+    clients = (ROOT / ".github" / "workflows" / "build-clients.yml").read_text(encoding="utf-8")
+    signed = (ROOT / "scripts" / "macos" / "sign_binaries.sh").read_text(encoding="utf-8")
+    for text in (clients, signed):
+        listed = re.search(r"for name in (ragon codex-code-mode-host ragon-search [^;]*);", text)
+        assert listed and WATCHDOG in listed.group(1).split()
+
+
+def test_a_mac_build_runs_it_against_launchd_after_signing_and_before_packing():
+    clients = (ROOT / ".github" / "workflows" / "build-clients.yml").read_text(encoding="utf-8")
+    tested = clients.index('sudo python3 scripts/ci/primary_watchdog_mac.py "$RAGON_BIN"')
+    assert clients.index("scripts/macos/sign_binaries.sh") < tested
+    assert tested < clients.index("- name: Package\n")
+
+
+def test_the_installer_brings_it_and_neither_links_nor_starts_it():
     text = (ROOT / "install.sh").read_text(encoding="utf-8")
-    linux = re.search(r'^\[ "\$\(uname -s\)" = Linux \] && OPTIONAL="([^"]*)"$', text, re.M)
-    assert linux and WATCHDOG in linux.group(1).split()
+    everywhere = re.search(r'^OPTIONAL="([^"]*)"$', text, re.M)
+    assert everywhere and WATCHDOG in everywhere.group(1).split()
     unlinked = re.search(r'case "\$name" in ([a-z|-]+)\) ;; \*\) link', text)
     assert unlinked and WATCHDOG in unlinked.group(1).split("|")
     assert not re.search(rf"{WATCHDOG}\S* (install|setup)", text)

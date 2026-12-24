@@ -96,7 +96,7 @@ def test_the_stand_in_mode_runs_the_adapters_conformance_test(
 
 def test_the_rust_stand_in_tests_exist_for_every_adapter() -> None:
     for test in ("kakao", "wechat_ilink", "wecom"):
-        text = (ROOT / "ragon-rs" / "chat" / "tests" / f"{test}.rs").read_text()
+        text = (ROOT / "ragon-rs" / "chat" / "tests" / f"{test}.rs").read_text(encoding="utf-8")
         assert "async fn the_acceptance_sequence_ping_pong_approve_then_decline" in text
 
 

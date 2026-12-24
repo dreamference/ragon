@@ -20,6 +20,7 @@ fingerprints), then the slow part runs unattended. A failure stops that machine 
 never the others; the summary names, for each machine, what is left and the command for it.
 """
 
+import contextlib
 import datetime
 import getpass
 import json
@@ -49,7 +50,8 @@ from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import READY
-from dreamference.node.node_pairing import NodePairing
+from dreamference.node.key_accounts import UNCONFIRMED
+from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 from dreamference.node.node_self_test import NodeSelfTest
@@ -199,7 +201,7 @@ class NodeProvisioner:
         if not self.hosts and not self._choose_from_network():
             return False
         for host in self.hosts:
-            self._place(host, NodePairing.find(host, browse=False))
+            self._place(host, NodePairing.find_on_record(host))
         return True
 
     def _place(self, host: str, record: dict[str, Any] | None) -> None:
@@ -718,7 +720,11 @@ class NodeProvisioner:
 
     def _step_pair(self, host: str, session: FleetSession) -> bool:
         node_id = self._state(host).get("node_id", "")
-        record = NodePairing.find(node_id, browse=False) if node_id else None
+        known = bool(NODE_ID.fullmatch(node_id))
+        # Both under the lock, so a removal that goes on now has ended, or begins after this look.
+        with NodePairing.member_lock(node_id) if known else contextlib.nullcontext():
+            record = NodePairing.find_on_record(node_id) if known else None
+            begun = NodePairing.removal_begun(record) if record else None
         # The id is what the machine says; its host key must be the one that node's pairing pinned.
         if record is not None and not NodePairing.pin_host_keys(node_id, session.host_key_lines()):
             return self._fail(
@@ -727,10 +733,18 @@ class NodeProvisioner:
                 "its host key is not the paired node's",
                 f"ragon-admin node remove {record['name']}",
             )
-        if record is not None and NodePairing.run(record, "info").returncode == 0:
+        settled = record is not None and record.get(UNCONFIRMED) is not True
+        if record is not None and settled and NodePairing.run(record, "info").returncode == 0:
             self.results[host]["paired_record"] = record
         else:
-            record = NodePairing.pair_over_session(session)
+            # Without the lock a removal could end between the look at the record and the new pairing.
+            with NodePairing.member_lock(node_id) if record else contextlib.nullcontext():
+                if record and not (
+                    NodePairing.same_pairing(NodePairing.stored(node_id), record)
+                    and NodePairing.removal_begun(record) == begun
+                ):
+                    return self._changed_meanwhile(host)
+                record = NodePairing.pair_over_session(session, held=node_id if record else None)
             if record is None:
                 return self._fail(host, "pair", "pairing failed", f"ragon-admin node add {host}")
             self._done(host, "paired")
@@ -743,9 +757,19 @@ class NodeProvisioner:
             "image": self.plan.get("image"),
             "date": datetime.date.today().isoformat(),
         }
-        NodePairing._save(record)
+        if not NodePairing._update(record, "address", "overlay_name", "provisioned"):
+            self.results[host].pop("paired_record", None)
+            return self._changed_meanwhile(host)
         self.results[host].update(paired_record=record, node=record["node"])
         return True
+
+    def _changed_meanwhile(self, host: str) -> bool:
+        return self._fail(
+            host,
+            "pair",
+            "its pairing was removed or paired again meanwhile",
+            f"ragon-admin node add {host}",
+        )
 
     # -- after the session: start and verify through the key (§7.1, steps 11-12) ------------------
 

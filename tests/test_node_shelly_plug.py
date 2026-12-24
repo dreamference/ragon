@@ -72,7 +72,7 @@ def test_power_cycle_holds_the_plug_off_and_waits_for_the_node_port(
             try:
                 with socket.create_connection(node_port.getsockname(), timeout=1):
                     probes.append((True, started))
-            except ConnectionRefusedError:
+            except (ConnectionRefusedError, TimeoutError):  # Windows refuses after 2 s
                 probes.append((False, started))
                 # The node starts listening after the first real refused connection.
                 node_port.listen()

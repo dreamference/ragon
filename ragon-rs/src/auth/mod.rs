@@ -150,10 +150,8 @@ pub async fn ask_who(host: &str, codex_home: &Path) -> Answer {
         .build();
     let Ok(client) = client else { return Answer::Silent };
     let mut answer = Answer::Silent;
-    // On this machine another port is another server (tracker #1604).
-    let tls = if crate::host_is_local(host) { same_port_https(host) } else { same_authority_https(host) };
-    for base in tls.into_iter().chain([host.to_string()]) {
-        let Ok(response) = client.get(format!("{base}/ragon/v1/info")).send().await else { continue };
+    for url in ragon_node_locator::info_urls(host) {
+        let Ok(response) = client.get(url).send().await else { continue };
         let status = response.status();
         if !status.is_success() {
             // A server with TLS may answer the plain request with an error of its own: its first word counts.
@@ -185,7 +183,7 @@ pub fn parse_info(text: &str) -> Option<Info> {
         primary_id: primary_id.to_string(),
         primary_name: field("primary_name").unwrap_or(primary_id).to_string(),
         accounts: json.get("accounts").is_some_and(|v| v.as_bool().unwrap_or(!v.is_null())),
-        follows: field("follows").or(Some(primary_id).filter(|id| *id != node_id)).map(str::to_string),
+        follows: ragon_node_locator::followed(node_id, field("primary_id"), field("follows")).map(str::to_string),
     })
 }
 
@@ -492,22 +490,6 @@ pub fn https_gate_for(http_host: &str, node_name: &str) -> Option<String> {
     Some(format!("https://{name}:{port}"))
 }
 
-/// The same URL over TLS: `http://h:p` -> `https://h:p` (the gate tells TLS from plain by the first
-/// byte, so one port serves both).
-fn same_authority_https(http_host: &str) -> Option<String> {
-    let rest = http_host.trim().trim_end_matches('/').strip_prefix("http://")?;
-    Some(format!("https://{rest}"))
-}
-
-/// [`same_authority_https`] with the port a URL without one has: `http://h` -> `https://h:80`.
-fn same_port_https(http_host: &str) -> Option<String> {
-    let mut url = reqwest::Url::parse(http_host.trim()).ok().filter(|url| url.scheme() == "http")?;
-    let port = url.port_or_known_default();
-    url.set_scheme("https").ok()?;
-    url.set_port(port).ok()?;
-    Some(url.as_str().trim_end_matches('/').to_string())
-}
-
 /// What [`secure_gate`] decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Secured {
@@ -608,7 +590,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
             _ => bail!("{NO_PIN_OVERLAY}"),
         };
     }
-    let Some(tls) = same_authority_https(host).filter(|_| !crate::host_is_local(host)) else {
+    let Some(tls) = ragon_node_locator::over_tls(host).filter(|_| !crate::host_is_local(host)) else {
         return Ok(Secured::AsIs);
     };
     let pin_of = |id: &str| Some(pin::path(codex_home, id)).filter(|path| !id.is_empty() && path.is_file());
@@ -1211,16 +1193,24 @@ mod codex_env_tests {
 mod tests {
     use super::*;
 
+    /// Tracker #1868: as `a_saved_address_with_a_path_is_asked_below_it` of the scheduler.
     #[test]
-    fn the_same_port_is_asked_over_tls_whether_it_is_written_or_not() {
-        for (http, https) in [
-            ("http://127.0.0.1", "https://127.0.0.1:80"),
-            ("http://127.0.0.1:8000/", "https://127.0.0.1:8000"),
-            ("http://[::1]:8000", "https://[::1]:8000"),
-        ] {
-            assert_eq!(same_port_https(http).as_deref(), Some(https));
+    async fn a_machine_is_asked_who_it_is_below_the_path_of_its_address_and_gets_no_password() {
+        use wiremock::matchers::{method, path};
+        let server = wiremock::MockServer::start().await;
+        let info = serde_json::json!({"node_id": "secondary-id", "follows": "primary-id"});
+        wiremock::Mock::given(method("GET"))
+            .and(path("/team/ragon/v1/info"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(info))
+            .mount(&server)
+            .await;
+        let (home, at) = (tempfile::tempdir().unwrap(), server.address());
+        for host in [format!("http://{at}/team"), format!("HTTP://{at}/team/?a#b"), format!("http://user:password@{at}/team")] {
+            let who = who_answers(&host, home.path()).await;
+            assert_eq!(who.and_then(|who| who.follows).as_deref(), Some("primary-id"), "{host}");
         }
-        assert_eq!(same_port_https("https://127.0.0.1:8000"), None);
+        let asked = server.received_requests().await.unwrap();
+        assert!(asked.len() == 3 && asked.iter().all(|request| !request.headers.contains_key("authorization")), "{asked:?}");
     }
 
     #[test]

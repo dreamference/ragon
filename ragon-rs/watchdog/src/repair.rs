@@ -4,8 +4,8 @@
 //! for the sample and once more right before the action. The switch and the primary's role are
 //! [`crate::tick`]'s: with either missing, nothing in here is called.
 //!
-//! `linux` implements [`Machine`] for Linux. On a Mac and on Windows nothing does yet: the program
-//! alerts only and says so.
+//! `linux` and `mac` implement [`Machine`]. On Windows nothing does yet: the program alerts only and
+//! says so.
 
 use crate::service::Platform;
 use crate::status::service_name;

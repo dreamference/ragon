@@ -35,8 +35,15 @@ sudo systemsetup -setremotelogin on
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
 key="$(curl -fsSL "$SITE/coord.pub")"
 case "$key" in ssh-ed25519\ *) ;; *) echo "Unexpected key file."; exit 1 ;; esac
-grep -qsxF "$key" ~/.ssh/authorized_keys || printf '%s\n' "$key" >> ~/.ssh/authorized_keys
-chmod 600 ~/.ssh/authorized_keys
+# Ragon replaces the whole file when it pairs. Its lock keeps this line from being lost meanwhile.
+(
+  umask 077
+  exec 9>>~/.ssh/.ragon-keys.lock
+  if command -v flock >/dev/null 2>&1; then flock -w 60 9 || exit 1
+  else perl -e 'use Fcntl ":flock"; alarm 60; open(my $lock, ">&=9") or exit 1; flock($lock, LOCK_EX) or exit 1' || exit 1; fi
+  grep -qsxF "$key" ~/.ssh/authorized_keys || printf '%s\n' "$key" >> ~/.ssh/authorized_keys
+  chmod 600 ~/.ssh/authorized_keys
+) || { echo "Could not add the coordinator's key. Run this again."; exit 1; }
 
 say "Never sleep, restart after a power cut"
 sudo pmset -a sleep 0 disksleep 0 autorestart 1

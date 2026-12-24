@@ -4,7 +4,6 @@ Every Mac tool is a stand-in in the test's own HOME (sysctl, sw_vers, sudo that 
 on the test's own folders): nothing is read from or written to the machine running the tests.
 """
 
-import fcntl
 import hashlib
 import io
 import json
@@ -1077,6 +1076,8 @@ def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
     installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
     receipt = tmp_path / "mac/lib/remote-login-enabled"
     with (tmp_path / "mac/lib/remote-login.flock").open() as other:
+        import fcntl
+
         fcntl.flock(other, fcntl.LOCK_EX)
         result = undo_remote_login(tmp_path, release_server, "y\n")
     assert result.returncode != 0

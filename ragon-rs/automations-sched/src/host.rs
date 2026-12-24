@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -238,9 +238,61 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path, wave2: bool) -> Option<St
     (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
 }
 
-/// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
-/// answers 401 to a caller without its token and is up).
-pub fn model_answers(host: &str, port: u16) -> bool {
+/// What the scheduler itself asks a model server or a node. It sends them nothing else: every other
+/// request is one of a run, whose `ragon` first proves who is there.
+#[derive(Clone, Copy, Debug)]
+enum Question {
+    /// Who it is, and which primary it follows.
+    Who,
+    /// Whether its model server is up.
+    Health,
+}
+
+/// Where `question` is asked of the machine at the base address `host`, in this order. `None` when it may
+/// not be asked: at a name on the overlay, or the overlay name of one of the nodes `known` here, nothing is
+/// asked before `ragon` has proved who is there. Below the path of the address, as a proxy may serve a
+/// machine there. Nowhere for what is no http or https address.
+///
+/// Nobody asked has proved who it is, so none is sent the user info of the address, and [`asker`] verifies no
+/// certificate: a node's own is trusted under its pin alone, which `ragon` has. An answer opens nothing.
+fn asked_at(question: Question, host: &str, known: &[Option<&Node>]) -> Option<Vec<String>> {
+    let Ok(mut url) = reqwest::Url::parse(host.trim()) else { return Some(Vec::new()) };
+    let name = url.host_str().unwrap_or_default();
+    if known.iter().chain(&[None]).any(|node| locator::is_overlay_name(name, *node)) {
+        return None;
+    }
+    Some(match question {
+        Question::Who => locator::info_urls(host),
+        Question::Health => {
+            if !matches!(url.scheme(), "http" | "https") || url.set_username("").and_then(|()| url.set_password(None)).is_err() {
+                return Some(Vec::new());
+            }
+            let below = format!("{}/health", url.path().trim_end_matches('/'));
+            url.set_path(&below);
+            url.set_query(None);
+            url.set_fragment(None);
+            vec![url.into()]
+        }
+    })
+}
+
+/// The client for `question`. Who a machine is may be asked at two addresses, so each gets less time to connect.
+fn asker(question: Question) -> Option<reqwest::blocking::Client> {
+    let limit = Duration::from_secs(3);
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(if matches!(question, Question::Who) { Duration::from_secs(1) } else { limit })
+        .timeout(limit)
+        .build()
+        .ok()
+}
+
+/// Whether the model server at `host`, on `port` unless it names one, answers `GET /health` (any answer below
+/// 500 counts: the model gate answers 401 to a caller without its token and is up). One that may not be asked
+/// ([`asked_at`]) counts as up while this machine is on the overlay: `ragon` finds out.
+pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>]) -> bool {
     let base = if host.contains("://") {
         host.to_string()
     } else if host.parse::<Ipv6Addr>().is_ok() {
@@ -250,20 +302,9 @@ pub fn model_answers(host: &str, port: u16) -> bool {
     } else {
         format!("http://{host}")
     };
-    let Ok(mut url) = reqwest::Url::parse(&base) else {
-        return false;
-    };
-    url.set_path("/health");
-    url.set_query(None);
-    url.set_fragment(None);
-
-    reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(3))
-        .build()
-        .and_then(|client| client.get(url).send())
-        .is_ok_and(|response| response.status().as_u16() < 500)
+    let Some(urls) = asked_at(Question::Health, &base, known) else { return locator::overlay_up() };
+    let Some(client) = asker(Question::Health) else { return false };
+    urls.into_iter().any(|url| client.get(url).send().is_ok_and(|answer| answer.status().as_u16() < 500))
 }
 
 /// Reads at most `limit` bytes of `body` as UTF-8 text. `None` when it is longer than `limit`, not
@@ -288,12 +329,98 @@ struct Child_ {
 /// Starts or reconnects to the shared server when a due heartbeat finds no listener.
 pub type ConnectAppServer = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 
+/// The model server a scheduler is given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelHost {
+    pub url: String,
+    /// Whether it is an address saved in a file (`vllm_host`), not one typed for this start.
+    pub saved: bool,
+}
+
+impl ModelHost {
+    /// From the variables that the launcher hands to a child (`configured_env` in ragon-rs/src/node.rs).
+    pub fn given(env: &[(String, String)]) -> Option<ModelHost> {
+        ModelHost::read(|name| env.iter().find(|(given, _)| given == name).map(|(_, value)| value.clone()))
+    }
+
+    fn read(value: impl Fn(&str) -> Option<String>) -> Option<ModelHost> {
+        let url = value("DREAMFERENCE_VLLM_HOST").filter(|host| !host.is_empty())?;
+        let saved = locator::is_saved(Some(&url), value(locator::SAVED_HOST_ENV).as_deref());
+        Some(ModelHost { url, saved })
+    }
+
+    /// The `vllm_host` saved in the file that `DREAMFERENCE_CONFIG_PATH` names, else in the one of the person whose
+    /// home is `home`. A scheduler that the system starts gets it from nobody. A repository's own file is not read:
+    /// it may not choose a server.
+    fn in_file(home: &Path) -> Option<ModelHost> {
+        let named = std::env::var_os("DREAMFERENCE_CONFIG_PATH").filter(|path| !path.is_empty()).map(PathBuf::from);
+        let path = named.unwrap_or_else(|| home.join(".config").join("dreamference").join("config.toml"));
+        let file = std::fs::read_to_string(path).ok()?.parse::<toml_edit::DocumentMut>().ok()?;
+        let host = file.get("vllm_host")?.as_str().filter(|host| !host.trim().is_empty())?;
+        Some(ModelHost { url: locator::host_as_url(host), saved: true })
+    }
+}
+
+/// The machine that the `saved` address stands for when that is not the machine at the address: as in
+/// the launcher (`saved_host` and `confirmed` in ragon-rs/src/node.rs), this machine's own stands for
+/// the `primary` it follows, and another node's for the primary which that one `follows`. An unattended
+/// program does not browse, so a primary that is not `known` here is one that leads nowhere and says so.
+fn stands_for(
+    saved: &str,
+    primary: Option<&str>,
+    known: impl FnOnce() -> Option<Node>,
+    is_here: impl FnOnce(&Node) -> bool,
+    follows: impl FnOnce(&Node) -> Option<String>,
+) -> Option<Node> {
+    let url = reqwest::Url::parse(saved.trim()).ok()?;
+    let address = url.host_str()?.trim_matches(['[', ']']).to_string();
+    let at = Node { address, model_port: url.port_or_known_default()?, ..Node::default() };
+    let local = locator::host_is_local(saved);
+    let id = match primary {
+        Some(id) if local || is_here(&at) => id.to_string(),
+        _ if local => return None,
+        _ => follows(&at)?,
+    };
+    let known = known();
+    if id.is_empty() { known } else { Some(locator::its_primary(at, known, |_| Some(id))) }
+}
+
+/// The primary that the machine at the `saved` address says it follows, asked where and in the order the
+/// launcher asks (`ask_who` in ragon-rs/src/auth/mod.rs). What it says only turns this program away from that
+/// machine, to a primary that is known here or to none.
+fn follows(saved: &str, known: &[Option<&Node>]) -> Option<String> {
+    let urls = asked_at(Question::Who, saved, known)?;
+    let client = asker(Question::Who)?;
+    for url in urls {
+        let answer = client.get(url).send().ok().filter(|answer| answer.status().is_success());
+        let text = answer.and_then(|answer| read_bounded(answer, 64 * 1024));
+        let Some(info) = text.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { continue };
+        let Some(own) = info["node_id"].as_str().filter(|id| !id.is_empty()) else { continue };
+        return locator::followed(own, info["primary_id"].as_str(), info["follows"].as_str()).map(str::to_string);
+    }
+    None
+}
+
+/// Whether every address of `node` is one of this machine's.
+fn is_this_machine(node: &Node) -> bool {
+    let found = (node.address.as_str(), node.model_port).to_socket_addrs();
+    let found: Vec<IpAddr> = found.map(|found| found.map(|at| at.ip().to_canonical()).collect()).unwrap_or_default();
+    !found.is_empty() && found.into_iter().all(|ip| ip.is_loopback() || is_own_address(ip))
+}
+
+/// Whether `ip` is an address of this machine: the system then sends from it to itself. Nothing is sent.
+fn is_own_address(ip: IpAddr) -> bool {
+    let any: IpAddr = if ip.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+    let from = UdpSocket::bind((any, 0)).and_then(|socket| socket.connect((ip, 9)).and_then(|()| socket.local_addr()));
+    from.is_ok_and(|from| from.ip() == ip)
+}
+
 /// The machine the scheduler runs on.
 pub struct HostMachine {
     home: PathBuf,
     night_dir: PathBuf,
-    /// The configured model server; without one, [`HostMachine::model_url`] says which it is.
-    model_host: Option<String>,
+    /// The configured model server; [`HostMachine::model_server`] says which one is used.
+    model_host: Option<ModelHost>,
     model_port: u16,
     /// The runner executable beside Ragon, or explicit argv for a synthetic machine.
     run_one: Vec<OsString>,
@@ -319,7 +446,7 @@ impl HostMachine {
         Self {
             home: home.to_path_buf(),
             night_dir: codex_home.join("night"),
-            model_host: std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty()),
+            model_host: ModelHost::read(|name| std::env::var(name).ok()).or_else(|| ModelHost::in_file(home)),
             model_port,
             run_one,
             night_admin: None,
@@ -347,7 +474,7 @@ impl HostMachine {
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
-    pub fn with_model_host(mut self, host: Option<String>) -> Self {
+    pub fn with_model_host(mut self, host: Option<ModelHost>) -> Self {
         if host.is_some() {
             self.model_host = host;
         }
@@ -356,17 +483,38 @@ impl HostMachine {
 
     /// Where the runs' model calls go, read again for each run: the configured server, else on a
     /// client its session's primary or the one it remembers, else loopback, which on the primary is the door itself.
+    /// A saved address may stand for another machine ([`stands_for`]). With the machine, unless the
+    /// address is used as it was configured.
+    fn model_server(&self) -> (String, Option<Node>) {
+        let node = match &self.model_host {
+            Some(host) if host.saved => {
+                let follows = |_: &Node| follows(&host.url, &[self.remembered().as_ref()]);
+                stands_for(&host.url, locator::own_primary().as_deref(), || self.known_primary(), is_this_machine, follows)
+            }
+            Some(_) => None,
+            None => self.known_primary(),
+        };
+        let url = match (&node, &self.model_host) {
+            (Some(node), _) => node.model_url(),
+            (None, Some(host)) => host.url.clone(),
+            (None, None) => format!("http://{}:{}", Ipv4Addr::LOCALHOST, self.model_port),
+        };
+        (url, node)
+    }
+
     fn model_url(&self) -> String {
-        self.model_host.clone().unwrap_or_else(|| {
-            self.known_primary()
-                .map_or_else(|| format!("http://{}:{}", Ipv4Addr::LOCALHOST, self.model_port), |node| node.model_url())
-        })
+        self.model_server().0
+    }
+
+    /// The node this client remembers.
+    fn remembered(&self) -> Option<Node> {
+        locator::remembered_at(&self.codex_home.join(locator::NODE_FILE))
     }
 
     /// The primary of this client: the one of the session that started the scheduler, else the one
     /// this client remembers (`ragon node use`, or the last browse); `None` on a primary.
     fn known_primary(&self) -> Option<Node> {
-        locator::remote_node_beside(locator::remembered_at(&self.codex_home.join(locator::NODE_FILE)))
+        locator::remote_node_beside(self.remembered())
     }
 
     /// Replaces the runner's command line (tests, and a build that names `ragon` by path).
@@ -807,13 +955,8 @@ impl Machine for HostMachine {
     }
 
     fn model_up(&self) -> bool {
-        // A node at its overlay name is asked nothing before `ragon` has proved it is that node.
-        if self.model_host.is_none()
-            && self.known_primary().is_some_and(|node| node.address.eq_ignore_ascii_case(&node.remote))
-        {
-            return true;
-        }
-        model_answers(&self.model_url(), self.model_port)
+        let (url, node) = self.model_server();
+        model_answers(&url, self.model_port, &[node.as_ref(), self.remembered().as_ref()])
     }
 
     fn project_problem(&self, file: &AutomationFile) -> Option<String> {
@@ -1387,5 +1530,116 @@ mod probe_tests {
         std::os::unix::fs::symlink(home.path().join("gone"), home.path().join(".ragon-gpu.lock")).unwrap();
         assert_eq!(benchmark_reason(&night, home.path(), true).as_deref(), Some("the GPU lock state is unknown"));
         assert_ne!(benchmark_reason(&night, home.path(), false).as_deref(), Some("the GPU lock state is unknown"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRIMARY: &str = "primary-id";
+
+    fn known() -> Option<Node> {
+        Some(Node { node: PRIMARY.to_string(), address: "192.0.2.10".to_string(), model_port: 8000, ..Node::default() })
+    }
+
+    /// Where `saved` leads on a machine that has the address 192.0.2.2 and follows `primary`, beside a
+    /// node of the same cluster at 192.0.2.3.
+    fn leads_to(saved: &str, primary: Option<&str>, known: Option<Node>) -> Option<String> {
+        let follows = |at: &Node| (at.address == "192.0.2.3").then(|| PRIMARY.to_string());
+        stands_for(saved, primary, || known, |at| at.address == "192.0.2.2", follows).map(|node| node.address)
+    }
+
+    #[test]
+    fn a_saved_address_leads_where_the_launcher_goes_with_it() {
+        let primary = Some("192.0.2.10".to_string());
+        for own in ["http://127.0.0.1:8000", "http://localhost.:8000", "http://[::1]:8000", "http://192.0.2.2:8000"] {
+            assert_eq!(leads_to(own, Some(PRIMARY), known()), primary, "{own}");
+            assert_eq!(leads_to(own, None, known()), None, "{own}: it follows nobody");
+            let nowhere = leads_to(own, Some(PRIMARY), None).unwrap();
+            assert!(nowhere.ends_with(".invalid"), "{own}: {nowhere}");
+        }
+        for follower in [None, Some(PRIMARY)] {
+            assert_eq!(leads_to("http://192.0.2.3:8000", follower, known()), primary, "another node's");
+            assert_eq!(leads_to("http://192.0.2.50:8000", follower, known()), None, "any other");
+        }
+    }
+
+    /// The pin of a paired Mac or Windows machine is damaged: what the locator then knows leads nowhere,
+    /// or is the machine named in `RAGON_NODE`.
+    #[test]
+    fn a_saved_loopback_beside_a_primary_that_cannot_be_told_is_not_used() {
+        let nowhere = Node { address: "primary-not-known.invalid".to_string(), ..Node::default() };
+        assert_eq!(leads_to("http://127.0.0.1:8000", Some(""), Some(nowhere.clone())), Some(nowhere.address));
+        assert_eq!(leads_to("http://127.0.0.1:8000", Some(""), known()), Some("192.0.2.10".to_string()));
+    }
+
+    #[test]
+    fn this_machines_addresses_are_told_from_others() {
+        let at = |address: &str| Node { address: address.to_string(), model_port: 8000, ..Node::default() };
+        assert!(is_this_machine(&at("localhost")) && is_this_machine(&at("127.0.0.1")));
+        assert!(!is_this_machine(&at("192.0.2.50")) && !is_this_machine(&at("no-such-name.invalid")));
+    }
+
+    /// Tracker #1875.
+    #[test]
+    fn an_overlay_name_is_known_however_it_is_written_and_whether_it_is_remembered_or_not() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join(locator::NODE_FILE), r#"{"node": "x", "address": "192.0.2.7", "remote": "box.vpn.example"}"#).unwrap();
+        let remembered = HostMachine::new(dir.path(), dir.path()).remembered();
+        let known = |address: &str| asked_at(Question::Who, &format!("http://{address}:8000"), &[remembered.as_ref()]).is_none();
+        for name in ["box.vpn.example", "Box.vpn.example.", "ragon-0123abcd-ef01.corp.example"] {
+            assert!(known(name), "{name}");
+        }
+        assert!(!known("192.0.2.7") && !known("node.example."));
+    }
+
+    /// Tracker #1898: every request of the scheduler itself to a model server or a node.
+    #[test]
+    fn what_the_scheduler_asks_by_itself_and_where() {
+        let named = |remote: &str| Node { address: "192.0.2.7".to_string(), remote: remote.to_string(), ..Node::default() };
+        // The model server's node, and the remembered one.
+        let (used, remembered) = (named("used.vpn.example"), named("box.vpn.example"));
+        let known = [Some(&used), None, Some(&remembered)];
+        let asked = |question, host: &str| asked_at(question, host, &known);
+
+        for (host, who, health) in [
+            // This machine itself.
+            ("http://127.0.0.1:8000", &["https://127.0.0.1:8000/ragon/v1/info", "http://127.0.0.1:8000/ragon/v1/info"][..], "http://127.0.0.1:8000/health"),
+            // The own network: by address, by name, over TLS (also with a certificate that the pin alone knows).
+            ("http://192.0.2.7:8000", &["https://192.0.2.7:8000/ragon/v1/info", "http://192.0.2.7:8000/ragon/v1/info"], "http://192.0.2.7:8000/health"),
+            ("http://[2001:db8::7]:8000/", &["https://[2001:db8::7]:8000/ragon/v1/info", "http://[2001:db8::7]:8000/ragon/v1/info"], "http://[2001:db8::7]:8000/health"),
+            ("http://box.local.:8000", &["https://box.local.:8000/ragon/v1/info", "http://box.local.:8000/ragon/v1/info"], "http://box.local.:8000/health"),
+            ("https://192.0.2.7:8000", &["https://192.0.2.7:8000/ragon/v1/info"], "https://192.0.2.7:8000/health"),
+            // Elsewhere, below a path, with a password that nobody gets.
+            ("https://user:password@models.example/team?a#b", &["https://models.example/team/ragon/v1/info"], "https://models.example/team/health"),
+        ] {
+            assert_eq!(asked(Question::Who, host).unwrap(), who, "{host}");
+            assert_eq!(asked(Question::Health, host).unwrap(), [health], "{host}");
+        }
+        for host in ["ftp://192.0.2.7", "no address", ""] {
+            assert_eq!((asked(Question::Who, host), asked(Question::Health, host)), (Some(Vec::new()), Some(Vec::new())), "{host}");
+        }
+        // The overlay, with a node known here and without one.
+        for name in ["box.netbird.selfhosted", "ragon-0123abcd-ef01.corp.example", "box.vpn.example", "used.vpn.example"] {
+            for host in [format!("http://{name}:8000"), format!("https://{name}:8000"), format!("https://user:password@{}.:8000/team/", name.to_uppercase())] {
+                assert!(asked(Question::Who, &host).is_none() && asked(Question::Health, &host).is_none(), "{host}");
+            }
+        }
+        for question in [Question::Who, Question::Health] {
+            assert!(asked_at(question, "https://box.netbird.selfhosted:8000", &[]).is_none(), "{question:?}");
+            assert!(asked_at(question, "http://box.vpn.example:8000", &[]).is_some(), "{question:?}: a name like any other here");
+        }
+    }
+
+    #[test]
+    fn a_host_is_saved_only_when_the_launcher_says_so() {
+        let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect::<Vec<_>>();
+        let (host, mark) = (("DREAMFERENCE_VLLM_HOST", "http://a:1"), locator::SAVED_HOST_ENV);
+        let saved = |pairs: &[(&str, &str)]| ModelHost::given(&env(pairs)).map(|host| host.saved);
+        assert_eq!(saved(&[host, (mark, "http://a:1")]), Some(true));
+        assert_eq!(saved(&[host]), Some(false));
+        assert_eq!(saved(&[host, (mark, "http://b:1")]), Some(false), "typed later");
+        assert_eq!(saved(&[]), None);
     }
 }

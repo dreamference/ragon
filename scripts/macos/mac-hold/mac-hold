@@ -5,6 +5,7 @@
 #   shared  correctness work (output-identity tests, no-weights checks, builds): any number of
 #           shared holds may live together, never beside a timing hold.
 # Every hold has an expiry; a hold whose expiry passed, or whose --pid died, is dropped by the next call.
+# MINUTES can be the word `owner`, with --pid: such a hold ends with its process, whatever the clock says.
 #
 # Compatible with the older convention on these boxes: ~/ragon-gpu.lock taken with `lockf -k -t 0` by
 # ~/cmp-bench/splash/run2.sh and chain.sh. While a mac-hold hold lives, a keeper process holds that lockf
@@ -68,7 +69,7 @@ prune() {
   for f in "$D"/holds/*.hold; do
     [ -f "$f" ] || continue
     exp=$(field "$f" expires); opid=$(field "$f" pid)
-    if [ "${exp:-0}" -le "$t" ] || { [ -n "$opid" ] && ! alive "$opid"; }; then
+    if { [ "$exp" != owner ] && [ "${exp:-0}" -le "$t" ]; } || { [ -n "$opid" ] && ! alive "$opid"; }; then
       rm -f "$f"
     fi
   done
@@ -93,8 +94,9 @@ keeper_pids() {  # pids of our own keepers (they hold the legacy lockf for us)
   ps -axo pid=,command= | grep -F "mac-hold _keep" | grep -v grep | awk '{print $1}'
 }
 
-keeper_pids_of() {  # keeper_pids_of ID: pids (lockf wrapper and its child) of the keeper started for hold ID
-  ps -axo pid=,command= | grep -F "mac-hold _keep" | grep -v grep | awk -v id="$1" -v d="$D" '$NF == id || ($NF == d && $(NF-1) == id) {print $1}'
+keeper_pids_of() {  # keeper_pids_of ID: pids (lockf wrapper and its child) of the keeper of timing hold ID
+  # Not the shared keeper: it carries the id of the first shared hold but serves every one of them.
+  ps -axo pid=,command= | grep -F "mac-hold _keep timing" | grep -v grep | awk -v id="$1" -v d="$D" '$NF == id || ($NF == d && $(NF-1) == id) {print $1}'
 }
 
 kill_pids() {  # kill_pids PID...: TERM, wait up to 5 s for every one to exit, then KILL (by pid only)
@@ -279,7 +281,10 @@ do_hold() {  # do_hold KIND LABEL MINUTES [opts]; prints the id
   done
   case $kind in timing|shared) ;; *) die "KIND is timing or shared";; esac
   case $label in *[!A-Za-z0-9._-]*|"") die "LABEL: letters, digits, . _ - only";; esac
-  case $mins in *[!0-9]*|"") die "MINUTES: a whole number";; esac
+  case $mins in
+    owner) [ -n "$opid" ] || die "MINUTES owner needs --pid";;
+    *[!0-9]*|"") die "MINUTES: a whole number, or owner";;
+  esac
   local deadline=$(( $(now) + wait * 60 )) why id t ahead
   while true; do
     lock_meta; prune; sweep_orphans
@@ -292,7 +297,8 @@ do_hold() {  # do_hold KIND LABEL MINUTES [opts]; prints the id
     fi
     if [ -z "$why" ]; then
       t=$(now); id="$label-$t-$$"
-      { echo "kind=$kind"; echo "label=$label"; echo "start=$t"; echo "expires=$(( t + mins * 60 ))"
+      [ "$mins" = owner ] || mins=$(( t + mins * 60 ))
+      { echo "kind=$kind"; echo "label=$label"; echo "start=$t"; echo "expires=$mins"
         echo "pid=$opid"; echo "fill=$fill"; echo "note=$note"; } > "$D/holds/$id.hold"
       rm -f "$D/requests/$label.req"
       unlock_meta
@@ -366,7 +372,7 @@ do_status() {
   for f in "$D"/holds/*.hold; do
     [ -f "$f" ] || continue
     printf '  %-6s %-34s %s-%s%s%s\n' "$(field "$f" kind)" "$(field "$f" label)" "$(hm "$(field "$f" start)")" \
-      "$(hm "$(field "$f" expires)")" "$( [ "$(field "$f" fill)" = 1 ] && echo ' [fill]')" \
+      "$( [ "$(field "$f" expires)" = owner ] && echo 'end of its owner' || hm "$(field "$f" expires)")" "$( [ "$(field "$f" fill)" = 1 ] && echo ' [fill]')" \
       "$( n=$(field "$f" note); [ -n "$n" ] && echo " $n")"
     local id kp op; id=$(basename "$f" .hold); kp=$(cat "$D/holds/$id.keeper" 2>/dev/null); op=$(field "$f" pid)
     if [ "$(field "$f" kind)" = shared ]; then kp=$(cat "$D/shared-keeper" 2>/dev/null); fi
@@ -391,6 +397,7 @@ do_run() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do opts+=("$1"); shift; done
   [ "${1:-}" = -- ] || die "run needs -- CMD"; shift
   [ $# -gt 0 ] || die "run needs a command"
+  [ "$mins" != owner ] || die "run needs a number of minutes"
   local id rc
   id=$(do_hold "$kind" "$label" "$mins" ${opts[@]+"${opts[@]}"}) || exit $?
   export MAC_HOLD_ID=$id

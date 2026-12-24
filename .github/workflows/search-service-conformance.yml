@@ -1,5 +1,7 @@
 # SC11 on disposable Linux processes with offline search engines and a fresh Forgejo database.
 name: Live sidecar conformance
+# The landing check counts a run by this title (`landing_title` in scripts/required_ci_jobs.py).
+run-name: ${{ github.event_name }} ${{ github.event.pull_request.number || 'none' }} ${{ github.sha }}
 
 on:
   workflow_dispatch:
@@ -86,7 +88,7 @@ jobs:
           cat > ragon-rs/Cargo.toml <<'EOF'
           [workspace]
           members = ["web", "supervisor"]
-          exclude = ["airgapped", "automations", "automations-sched", "safegit"]
+          exclude = ["airgapped", "automations", "automations-sched", "safegit", "search-service"]
           resolver = "3"
           [workspace.dependencies]
           flate2 = "1.1.8"

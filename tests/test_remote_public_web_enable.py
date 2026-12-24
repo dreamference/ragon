@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from conftest import only_its_user_reads
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -288,7 +289,7 @@ def test_an_acceptance_of_another_text_or_through_a_link_asks_again(tmp_path: Pa
     notice = PublicWebFirstNotice(path, ask=lambda _: CONFIRMATION, is_terminal=lambda: True)
     path.write_text("accepted 0000\n")
     assert not notice.accepted() and notice.confirm(NAME, staging=True) and notice.accepted()
-    assert path.stat().st_mode & 0o777 == 0o600
+    assert only_its_user_reads(path)
     link = tmp_path / "link"
     link.symlink_to(path)
     assert not PublicWebFirstNotice(link).accepted()

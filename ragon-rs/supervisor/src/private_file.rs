@@ -5,7 +5,11 @@
 //! Unix: mode 0600 in a folder of mode 0700. Windows: owned by the account that runs this process,
 //! with an access list that names this account alone and inherits nothing. On a volume that keeps
 //! no access lists (FAT, exFAT) nothing is written.
+//!
+//! [`write_public`] replaces a file in the same way that every account may read and only its owner
+//! may change, whatever the folder grants.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -20,13 +24,27 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     };
     fs::create_dir_all(folder)?;
     close_folder(folder)?;
+    replace(folder, name, bytes, create)
+}
+
+/// Replaces `path` with `bytes`, readable by every account of this machine. Its folder must exist
+/// and stays as it is: an account that may not list it still reads the file by its path.
+pub fn write_public(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file's path"));
+    };
+    replace(folder, name, bytes, create_public)
+}
+
+fn replace(folder: &Path, name: &OsStr, bytes: &[u8], create: fn(&Path) -> io::Result<fs::File>) -> io::Result<()> {
+    let path = folder.join(name);
     let count = STAGED.fetch_add(1, Ordering::Relaxed);
     let staging = folder.join(format!(".{}.{}.{count}.tmp", name.to_string_lossy(), std::process::id()));
     let written = create(&staging).and_then(|mut file| {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file); // Windows renames no file that is open.
-        fs::rename(&staging, path)
+        fs::rename(&staging, &path)
     });
     if written.is_err() {
         let _ = fs::remove_file(&staging);
@@ -52,6 +70,15 @@ fn create(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
 }
 
+#[cfg(unix)]
+fn create_public(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = create(path)?;
+    // Not by the mode at creation: the umask would take from it.
+    file.set_permissions(fs::Permissions::from_mode(0o644))?;
+    Ok(file)
+}
+
 /// The descriptor of a private file: `sid` owns it and has full control, nobody else is named and
 /// nothing is inherited. The owner is named too: an administrator's files belong to the whole
 /// Administrators group otherwise, and an owner may always change the access list.
@@ -59,8 +86,25 @@ pub fn sddl(sid: &str) -> String {
     format!("O:{sid}D:P(A;;FA;;;{sid})")
 }
 
+/// The descriptor of a public file: as [`sddl`], and SYSTEM and the administrators have full
+/// control, everyone else reads.
+pub fn public_sddl(sid: &str) -> String {
+    format!("{}(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;WD)", sddl(sid))
+}
+
 #[cfg(windows)]
 fn create(path: &Path) -> io::Result<fs::File> {
+    create_as(path, sddl)
+}
+
+#[cfg(windows)]
+fn create_public(path: &Path) -> io::Result<fs::File> {
+    create_as(path, public_sddl)
+}
+
+/// Makes the file with the descriptor that `sddl` gives for this process's account.
+#[cfg(windows)]
+fn create_as(path: &Path, sddl: fn(&str) -> String) -> io::Result<fs::File> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
@@ -146,6 +190,30 @@ mod tests {
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&path), mode(&folder)), (0o600, 0o700));
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn everyone_reads_a_public_file_and_its_folder_stays_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = scratch("public");
+        assert!(write_public(&folder.join("fact"), b"one").is_err(), "it makes no folder");
+        fs::create_dir_all(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = folder.join("fact");
+        write(&folder.join("in").join("key"), b"secret").unwrap();
+        write_public(&path, b"one").unwrap();
+        write_public(&path, b"two").unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&path), mode(&folder)), (0o644, 0o755));
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2, "no staging file is left");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_public_file_names_who_changes_it_and_lets_everyone_read() {
+        assert_eq!(public_sddl("S-1-5-80-1"), "O:S-1-5-80-1D:P(A;;FA;;;S-1-5-80-1)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;WD)");
     }
 
     /// The access list Windows reports for the file, not the one asked for.

@@ -320,7 +320,7 @@ fn refuse(err: &mut dyn Write) -> i32 {
 #[cfg(target_os = "macos")]
 pub fn run_serve_job(args: &[String]) -> i32 {
     let original = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
-    if let Some(code) = crate::node_pairing::serve_probe(args, &original).or_else(|| crate::node_pairing::serve_pairing(&original)) {
+    if let Some(code) = crate::node_pairing::serve_probe(args, &original).or_else(|| crate::node_pairing::serve_pairing(args, &original)) {
         return code;
     }
     // The node's level; the resolver counts a file it cannot read as `on` (AIRGAPPED §6.5), as

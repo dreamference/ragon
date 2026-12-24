@@ -110,6 +110,22 @@ mod bound_record {
         std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
     }
 
+    /// `config` with every hook command that Windows gets in base64 written out.
+    fn readable(config: &str) -> String {
+        use base64::Engine as _;
+
+        let mut parts = config.split("FromBase64String('");
+        let mut text = parts.next().unwrap().to_string();
+        for part in parts {
+            let (encoded, rest) = part.split_once('\'').unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+            let words: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            text.push_str(&String::from_utf16(&words).unwrap());
+            text.push_str(rest);
+        }
+        text
+    }
+
     #[test]
     fn a_session_registers_its_hooks_only_for_the_setup_of_this_box() {
         let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -125,7 +141,7 @@ mod bound_record {
         let start = || {
             export_setup_env_for(Some("exec"));
             register(codex.path(), false);
-            std::fs::read_to_string(&config).unwrap()
+            readable(&std::fs::read_to_string(&config).unwrap())
         };
 
         let none = start();
@@ -234,5 +250,75 @@ mod bound_record {
         let refreshed = Env::from_process();
         assert_eq!(refreshed.url.as_deref(), Some(updated));
         assert!(refreshed.set_up);
+    }
+
+    /// Puts values of another setup in this process's environment, as a parent process would leave them.
+    fn inherit(state: &Path, names: &[&str]) {
+        // SAFETY: each test runs in its own process and has no worker threads.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state);
+            for name in names {
+                std::env::set_var(name, "inherited");
+            }
+        }
+    }
+
+    fn handed(name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    fn remove(dir: &Path) {
+        std::fs::write(dir.join("state.json"), r#"{"installed": false, "half": null, "peer": "peer", "url": "", "ca_file": ""}"#).unwrap();
+    }
+
+    const SESSION: [&str; 3] = ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR"];
+
+    #[test]
+    fn a_session_is_handed_the_recorded_setup_and_no_inherited_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || {
+            inherit(dir.path(), &SESSION);
+            export_setup_env_for(Some("exec"));
+            SESSION.map(handed)
+        };
+        assert_eq!(start(), [None, None, None], "never set up");
+
+        let url = "http://127.0.0.1:8730";
+        install_loopback(dir.path(), url);
+        let pair = std::fs::read_to_string(dir.path().join("link.bind")).unwrap();
+        assert_eq!(start(), [Some(url.to_string()), None, Some(pair)], "set up without a CA");
+        assert!(Env::from_process().set_up);
+
+        remove(dir.path());
+        assert_eq!(start(), [None, None, None], "removed");
+    }
+
+    #[test]
+    fn an_inherited_paired_flag_reaches_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || {
+            inherit(dir.path(), &["RAGON_ADVISOR_PAIRED"]);
+            export_setup_env_for(Some("exec"));
+            handed("RAGON_ADVISOR_PAIRED")
+        };
+        assert_eq!(start(), None, "never set up");
+        install_loopback(dir.path(), "http://127.0.0.1:8730");
+        assert_eq!(start(), None, "set up");
+        remove(dir.path());
+        assert_eq!(start(), None, "removed");
+    }
+
+    /// The launcher's own start, up to where it hands a command that needs no model to Codex.
+    #[cfg(unix)]
+    #[test]
+    async fn the_launchers_start_replaces_inherited_values() {
+        let dir = tempfile::tempdir().unwrap();
+        install_loopback(dir.path(), "http://127.0.0.1:8730");
+        inherit(dir.path(), &setup::ALL);
+        let codex = clap::Command::new("ragon").subcommand(clap::Command::new("exec"));
+        let args = ["ragon", "exec", "--version"].map(std::ffi::OsString::from).to_vec();
+        ragon_launcher::prepare_args(&codex, args).await.unwrap();
+        assert_eq!(handed("RAGON_ADVISOR_URL").as_deref(), Some("http://127.0.0.1:8730"));
+        assert_eq!((handed("RAGON_ADVISOR_CA"), handed("RAGON_ADVISOR_PAIRED")), (None, None));
     }
 }

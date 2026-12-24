@@ -1349,7 +1349,9 @@ def _wipe(monkeypatch, tag: str) -> tuple[int, list[str]]:
     """Asks for a wipe with a valid token; returns the answer and what would have been deleted."""
     token, wiped = NodeServe.issue_wipe_token(tag), []
     monkeypatch.setattr(sys, "stdin", io.StringIO(token + "\n"))
-    monkeypatch.setattr(NodeRemove, "wipe_here", lambda: wiped.append("data") or True)
+    monkeypatch.setattr(
+        NodeRemove, "wipe_here", lambda keep=(): bool(keep and wiped.append("data")) or True
+    )
     answer = NodeServe.serve("wipe", tag)
     assert NodeServe.consume_wipe_token(tag, token, spend=False) == (answer != 0)
     return answer, wiped
@@ -2195,7 +2197,9 @@ def test_nobody_sets_up_or_starts_a_stage_while_a_removal_deletes(
     revoke = NodeCertificate.revoke
     monkeypatch.setattr(NodeCertificate, "revoke", lambda node: (both(), revoke(node)))
     wipe = NodeRemove.wipe_here
-    monkeypatch.setattr(NodeRemove, "wipe_here", lambda: (both(), wipe())[1])
+    monkeypatch.setattr(
+        NodeRemove, "wipe_here", lambda keep=(): (keep and both(), wipe(keep=keep))[1]
+    )
     if path != "wipe" and not path.startswith("primary"):
         watch.on_delete = both
     watch.on = True
@@ -2287,17 +2291,34 @@ def test_a_windows_wipe_holds_no_file_open_that_it_deletes(env, watch, monkeypat
     folders = [Path.home() / folder.removeprefix("~/") for folder in DATA_FOLDERS]
     left, wipe = [], NodeRemove.wipe_here
 
-    def wiped() -> bool:
+    def wiped(keep=()) -> bool:
         for each in Path("/proc/self/fd").iterdir():
             with contextlib.suppress(OSError):
                 target = each.readlink()
                 left.extend(target for folder in folders if target.is_relative_to(folder))
         left.extend([] if watch.held() else ["no lock"])
-        return wipe()
+        return wipe(keep=keep)
 
     monkeypatch.setattr(NodeRemove, "wipe_here", wiped)
     assert ENDS["wipe"][0](monkeypatch)
     assert left == [] and not any(folder.exists() for folder in folders)
+
+
+def test_a_wipe_that_failed_after_the_stage_ended_can_be_asked_again(watch, monkeypatch):
+    """#1317 with #603: the stage is gone at the second request, and the lock is held for both."""
+    program = Path.home() / ".local/share/dreamference/venv"
+    program.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sys, "prefix", str(program))
+    data = Path.home() / ".cache/dreamference/hub"
+    data.mkdir(parents=True)
+    with monkeypatch.context() as context:
+        context.setattr(shutil, "rmtree", lambda *_, **__: None)
+        assert not ENDS["wipe"][0](monkeypatch)
+    assert watch.scm.image is None and data.is_dir() and program.is_dir()
+    assert PEER_TAG in NodeServe.authorized_keys().read_text()
+    assert ENDS["wipe"][0](monkeypatch)
+    assert PEER_TAG not in NodeServe.authorized_keys().read_text()
+    assert not any((Path.home() / each.removeprefix("~/")).exists() for each in DATA_FOLDERS)
 
 
 def test_removing_an_unrelated_pairing_tells_of_another_profiles_stage(
@@ -2504,6 +2525,9 @@ def test_a_failed_confirmation_leaves_what_is_not_its_own(
     kept = {**windows_pair, "pairing": "another", "membership": "another", "wipe_token": "second"}
     removal = NodePairing.removal_path(windows_pair["node"])
     removal.parent.mkdir(parents=True, exist_ok=True)
+    if meanwhile == "removal opened":  # of the attempt itself, saved before its key was sent
+        NodePairing.record_path(windows_pair["node"]).unlink()
+        NodePairing._publish_provisional(attempt)
     if meanwhile == "removal open":  # so the attempt is not saved, and the older record stays
         NodePairing._save(kept)
         removal.write_text("{}")

@@ -127,7 +127,7 @@ pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 /// copies it to its fixed path.
 pub const RESCUE_COMMAND: &str = "ragon-rescue";
 
-/// The primary's watchdog (`ragon-rs/watchdog/`, Linux only). Its own `install`, run as root, copies it
+/// The primary's watchdog (`ragon-rs/watchdog/`, Linux and macOS). Its own `install`, run as root, copies it
 /// for its service; run again after an update, it copies the new one. Never linked onto PATH.
 pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
 
@@ -798,6 +798,12 @@ pub async fn run() -> anyhow::Result<()> {
     let (install_dir, _) = resolve_launcher_exe()?;
     ensure_self_update_allowed(&install_dir)?;
     update_release().await?;
+    // Last, when every program is the new one. Also on a release that was current already, for
+    // the web servers that an updater without this step left behind.
+    if cfg!(target_os = "macos") && crate::mac_node_update::installed().is_some() {
+        let lines = run_blocking("the web servers were not looked at", || Ok(ragon_web_server::old_servers::restart_replaced())).await;
+        lines.unwrap_or_else(|error| vec![format!("⚠️  {error:#}")]).iter().for_each(|line| println!("{line}"));
+    }
     // An already-current release must also retry a deferred or failed migration.
     #[cfg(target_os = "linux")]
     if let Some(admin) = crate::node_command::admin_path()

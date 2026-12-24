@@ -14,7 +14,6 @@ RAGON_E2E_REQUIRE=1 and both gate variables set until that job is wired to do so
 
 import json
 import os
-import pwd
 import re
 import shutil
 import socket
@@ -25,6 +24,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from conftest import profile_home
 
 from dreamference.accounts import (
     AccountsError,
@@ -147,7 +147,7 @@ def drive(stack, action, **extra):
     # The suite points HOME at a scratch dir; chromium stays where playwright downloaded it.
     env.setdefault(
         "PLAYWRIGHT_BROWSERS_PATH",
-        str(Path(pwd.getpwuid(os.getuid()).pw_dir, ".cache", "ms-playwright")),
+        str(Path(profile_home(), ".cache", "ms-playwright")),
     )
     env.update({"PASSWORD": PASSWORD, "NEW_PASSWORD": NEW_PASSWORD, **extra})
     done = subprocess.run(

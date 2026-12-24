@@ -1,7 +1,9 @@
 """The pinned engine's real-server contracts: hosted jobs only, and no GPU run that is missing may look passed."""
 
+import functools
 import hashlib
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -20,13 +22,18 @@ WORKFLOW = ROOT / ".github/workflows/engine-chat.yml"
 SCRIPT = ROOT / "scripts/engine_hand_run.py"
 PLUGIN = ROOT / "scripts/engine_hand_run_plugin"
 BUILD = ROOT / "scripts/engine_server_build.sh"
+# tiny_chat, whose record the tests below break, stands first.
 CONTRACTS = (
     "tiny_chat",
+    "tiny_app_server",
     "tiny_chat_fields",
     "tiny_context_limit",
     "tiny_drafter",
+    "tiny_drafter_routes",
+    "tiny_http",
     "tiny_kv_pool",
     "tiny_memory_gate",
+    "tiny_repetition",
     "tiny_request_span",
     "tiny_sessions",
     "tiny_structured",
@@ -41,11 +48,10 @@ def workflow() -> dict:
 
 def test_triggers_cover_release_lines_the_engine_pin_and_a_manual_start() -> None:
     events = workflow()[True]  # PyYAML reads the unquoted "on" key as True.
-    assert set(events) == {"push", "pull_request", "workflow_dispatch"}
+    assert set(events) == {"push", "pull_request", "merge_group", "workflow_dispatch"}
     assert set(events["push"]) == {"branches", "paths"}
     assert set(events["push"]["branches"]) == {"main", "next/**"}
-    assert set(events["pull_request"]) == {"paths"}
-    assert events["pull_request"]["paths"] == events["push"]["paths"]
+    assert events["pull_request"] is None
     assert set(events["push"]["paths"]) == {
         "ragon-engine",
         ".gitmodules",
@@ -54,25 +60,68 @@ def test_triggers_cover_release_lines_the_engine_pin_and_a_manual_start() -> Non
         "scripts/engine_hand_run.py",
         "scripts/engine_hand_run_plugin/**",
         "scripts/engine_server_build.sh",
+        "scripts/required_ci_jobs.py",
     }
     inputs = events["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"engine_commit", "results_sha256"}
     assert all(item["required"] and "default" not in item for item in inputs.values())
 
 
-def test_no_job_waits_for_our_runner_or_can_be_skipped() -> None:
+def test_no_job_waits_for_our_runner_and_only_a_green_selection_skips_one() -> None:
     jobs = workflow()["jobs"]
-    assert set(jobs) == {"server-build", "gpu-hand-run"}
-    for job in jobs.values():
+    assert set(jobs) == {"select", "server-build", "gpu-hand-run"}
+    select = jobs.pop("select")
+    assert "needs" not in select
+    assert select["outputs"] == {"run": "${{ steps.paths.outputs.run }}"}
+    for part in [select, *select["steps"]]:
+        assert "if" not in part and "continue-on-error" not in part
+    for job in [select, *jobs.values()]:
         assert job["runs-on"] == "ubuntu-24.04"
-        assert "needs" not in job
-        for part in [job, *job["steps"]]:
+    for job in jobs.values():
+        assert job["needs"] == "select"
+        assert job["if"] == (
+            "${{ !cancelled() && (needs.select.result != 'success' || "
+            "needs.select.outputs.run != 'false') }}"
+        )
+        guard, *steps = job["steps"]
+        assert guard["if"] == (
+            "${{ needs.select.result != 'success' || needs.select.outputs.run != 'true' }}"
+        )
+        rejection = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", guard["run"]],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert rejection.returncode != 0 and "::error::" in rejection.stdout
+        assert "continue-on-error" not in job and "continue-on-error" not in guard
+        for part in steps:
             assert "if" not in part and "continue-on-error" not in part
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_a_push_past_the_filter_and_a_manual_start_run_the_jobs(tmp_path: Path, event: str) -> None:
+    [step] = [s for s in workflow()["jobs"]["select"]["steps"] if s.get("id") == "paths"]
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "head")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts/required_ci_jobs.py", tmp_path / "scripts")
+    env = {
+        **os.environ,
+        "GITHUB_EVENT_NAME": event,
+        "BASE_SHA": "",
+        "HEAD_SHA": git(tmp_path, "rev-parse", "HEAD"),
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+    }
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]], cwd=tmp_path, env=env, check=True
+    )
+    assert (tmp_path / "output").read_text(encoding="utf-8") == "run=true\n"
 
 
 def test_hosted_job_builds_the_server_and_compares_the_contracts() -> None:
     steps = workflow()["jobs"]["server-build"]["steps"]
-    checkout, engine, _dependencies, server, contracts = steps
+    _guard, checkout, engine, _dependencies, server, contracts = steps
     assert checkout["uses"].startswith("actions/checkout@")
     assert engine["run"] == "git submodule update --init --depth 1 ragon-engine"
     assert server["run"] == 'bash scripts/engine_server_build.sh ragon-engine "$RUNNER_TEMP/engine"'
@@ -102,6 +151,17 @@ def test_required_set_must_equal_the_engines_own_list(tmp_path: Path, change: st
     else:
         assert result.returncode == 1
         assert (more[0] if more else str(change)) in result.stdout
+
+
+# What `ragon` is built from, and the builder.
+PROGRAM_SOURCE = ("codex-patches", "contracts", "desktop", "dreamference", "ragon-rs")
+PROGRAM = hashlib.sha256(b"program").hexdigest()
+
+
+@functools.cache
+def program_key() -> str:
+    """The build key of the program of this checkout."""
+    return hand_run.checkout_key()
 
 
 def report(outputs: dict[str, str | None], status: dict[str, str] | None = None) -> bytes:
@@ -136,7 +196,8 @@ def engine_with(folder: Path, contract: str) -> str:
     """An engine checkout whose contracts all hold `contract`, at the commit returned."""
     (folder / "tests/server").mkdir(parents=True)
     for name in CONTRACTS:
-        (folder / f"tests/server/{name}.py").write_text(contract)
+        own = f"\n\n{KNOWN_BUG}" if name == "tiny_http" else ""
+        (folder / f"tests/server/{name}.py").write_text(contract + own)
     # As in the engine: pytest then names a contract's file from this folder, not from the engine's root.
     (folder / "tests/server/pytest.ini").write_text("[pytest]\npython_files = test_*.py\n")
     (folder / ".gitignore").write_text("__pycache__/\n")
@@ -146,6 +207,13 @@ def engine_with(folder: Path, contract: str) -> str:
     return git(folder, "rev-parse", "HEAD")
 
 
+# The one case that may fail, for the bug the script lists with it, and what pytest reports of it.
+KNOWN = "tests/server/tiny_http.py::test_spec_stats_give_each_drafters_verify_time"
+KNOWN_BUG = (
+    "import pytest\n\n@pytest.mark.xfail(strict=True, reason='bug #1314: a gap')\n"
+    "def test_spec_stats_give_each_drafters_verify_time():\n    assert False\n"
+)
+GAP = "xfail: bug #1314: a gap"
 FOUR_CASES = (
     "import pytest\n\n@pytest.mark.parametrize('n', range(3))\ndef test_reply(n):\n    pass\n\n"
     "def test_stream():\n    pass\n"
@@ -160,6 +228,8 @@ def pytest_run(name: str, cases: list[str] = CASES, file: str = "", code: object
     """What a hand run records of a contract's pytest process, all of whose `cases` passed."""
     path = f"tests/server/{file or name}.py"
     reports = [[f"{path}::{case}", phase, "passed"] for case in cases for phase in PHASES]
+    if name == "tiny_http":
+        reports += [[KNOWN, phase, GAP if phase == "call" else "passed"] for phase in PHASES]
     return {"test": name, "exit": code, "reports": reports}
 
 
@@ -172,7 +242,7 @@ def with_chat(*runs: dict) -> list[dict]:
 
 
 class HandRun:
-    """A product commit that pins an engine, with one recorded hand run."""
+    """A product line, and on it the change that pins an engine with one recorded hand run."""
 
     def __init__(self, root: Path, engine: Path) -> None:
         self.root = root
@@ -182,41 +252,111 @@ class HandRun:
         shutil.copytree(engine, root / "ragon-engine")
         self.pin = git(engine, "rev-parse", "HEAD")
         git(root, "init", "-q")
-        git(root, "update-index", "--add", "--cacheinfo", f"160000,{self.pin},ragon-engine")
-        git(root, "commit", "-qm", "fixture")
+        for name in PROGRAM_SOURCE:
+            (root / name).symlink_to(ROOT / name)
+        codex = git(ROOT, "rev-parse", "HEAD:codex")
+        git(root, "update-index", "--add", "--cacheinfo", f"160000,{codex},codex")
+        self.move_pin(OTHER)
+        self.before = self.commit()
+        self.move_pin(self.pin)
         self.folder = root / ".github/engine-hand-runs" / self.pin
         self.folder.mkdir(parents=True)
+
+    def move_pin(self, commit: str) -> None:
+        git(self.root, "update-index", "--add", "--cacheinfo", f"160000,{commit},ragon-engine")
+
+    def commit(self) -> str:
+        """Commit the pin and the records as they are now."""
+        git(
+            self.root,
+            "add",
+            "--all",
+            *(p for p in ("scripts", ".github") if (self.root / p).exists()),
+        )
+        git(self.root, "commit", "--allow-empty", "-qm", "fixture")
+        return git(self.root, "rev-parse", "HEAD")
+
+    def land(self) -> None:
+        """Put what is there now on the line; what follows is another change."""
+        self.before = self.commit()
+
+    def branch(self, name: str, commit: str) -> None:
+        """What GitHub has as this branch."""
+        git(self.root, "update-ref", f"refs/heads/{name}", commit)
 
     def write(self, results: bytes, runs: object = None, **changes: object) -> None:
         """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
         pytests = json.dumps([pytest_run(name) for name in CONTRACTS] if runs is None else runs)
-        self.sha256 = hashlib.sha256(results + pytests.encode()).hexdigest()
-        record = {
-            "engine_commit": self.pin,
-            "tests": list(CONTRACTS),
-            "results_sha256": self.sha256,
-            "ctest_exit": 0,
-        } | changes
+        program = {"ragon_build_key": program_key(), "ragon_sha256": PROGRAM}
+        proven = " ".join(str((program | changes)[name]) for name in program)
+        self.sha256 = hashlib.sha256(results + f"{pytests}{proven}\n".encode()).hexdigest()
+        record = (
+            program
+            | {
+                "engine_commit": self.pin,
+                "tests": list(CONTRACTS),
+                "results_sha256": self.sha256,
+                "ctest_exit": 0,
+            }
+            | changes
+        )
         (self.folder / "results.xml").write_bytes(results)
         (self.folder / "pytest.json").write_text(pytests)
         (self.folder / "record.json").write_text(
             json.dumps({name: value for name, value in record.items() if value is not None})
         )
 
-    def gate(self, event: str = "push", commit: str = "", sha256: str = "") -> str | None:
-        """Run the workflow's own step; None when it passes, else its output."""
-        step = workflow()["jobs"]["gpu-hand-run"]["steps"][-1]
+    def edit(self, **changes: object) -> None:
+        """Change the record alone, as a hand would."""
+        file = self.folder / "record.json"
+        file.write_text(json.dumps(json.loads(file.read_text()) | changes))
+
+    def change_program_source(self) -> None:
+        """Give this product one more patch than the program was built with."""
+        patches = self.root / "codex-patches"
+        patches.unlink()
+        shutil.copytree(ROOT / "codex-patches", patches)
+        (patches / "9999-new.patch").write_text("new")
+
+    def gate(
+        self, event: str = "push", commit: str = "", sha256: str = "", before: str | None = None
+    ) -> str | None:
+        """Run the workflow's own step for the change since `before`; None when it passes, else its output."""
+        _guard, checkout, _engine, _pytest, step = workflow()["jobs"]["gpu-hand-run"]["steps"]
         assert step["env"] == {
+            "BEFORE": "${{ github.event.before }}",
+            "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
             "HAND_RUN_COMMIT": "${{ inputs.engine_commit }}",
             "HAND_RUN_SHA256": "${{ inputs.results_sha256 }}",
         }
         assert "${{" not in step["run"]
+        head = self.commit()
+        if event == "pull_request":  # GitHub checks out the merge of the pull request into its line
+            tree = f"{head}^{{tree}}"
+            head = git(self.root, "commit-tree", tree, "-p", self.before, "-p", head, "-m", "merge")
+        git(self.root, "update-ref", "refs/heads/checked", head)
+        # A checkout as the runner has it: only the commits that actions/checkout was asked for.
+        self.checkout = self.root.with_name(f"checkout-{len(list(self.root.parent.iterdir()))}")
+        depth = f"--depth={checkout['with']['fetch-depth']}"
+        source = self.root.as_uri()
+        subprocess.check_call(
+            ["git", "clone", "-q", depth, "--branch=checked", source, str(self.checkout)]
+        )
+        (self.checkout / "ragon-engine").rmdir()
+        for name in ("ragon-engine", *PROGRAM_SOURCE):
+            source_path, copy = self.root / name, self.checkout / name
+            if source_path.is_symlink():
+                copy.symlink_to(source_path.readlink())
+            else:
+                shutil.copytree(source_path, copy)
         result = subprocess.run(
             ["bash", "-eo", "pipefail", "-c", step["run"]],
-            cwd=self.root,
+            cwd=self.checkout,
             env={
                 "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
                 "GITHUB_EVENT_NAME": event,
+                "BEFORE": (before or self.before) if event == "push" else "",
+                "DEFAULT_BRANCH": "main",
                 "HAND_RUN_COMMIT": commit,
                 "HAND_RUN_SHA256": sha256,
             },
@@ -224,7 +364,8 @@ class HandRun:
             text=True,
             check=False,
         )
-        return None if result.returncode == 0 else result.stdout + result.stderr
+        self.log = result.stdout + result.stderr
+        return None if result.returncode == 0 else self.log
 
 
 @pytest.fixture
@@ -259,7 +400,7 @@ def test_manual_start_must_name_this_pins_run(
     commit = {"pin": recorded.pin, "short": recorded.pin[:12]}.get(commit, commit)
     output = recorded.gate("workflow_dispatch", commit, given)
     assert output and "::error::" in output and error in output
-    assert not (recorded.root / "injected").exists()
+    assert not (recorded.checkout / "injected").exists()
 
 
 BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
@@ -296,7 +437,10 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
         lambda run: run.write(report(PASSES), results_sha256="0" * 64),
         "the record says",
     ),
-    "empty results": (lambda run: run.write(b"<testsuite/>"), "missing in the results: tiny_chat"),
+    "empty results": (
+        lambda run: run.write(b"<testsuite/>"),
+        "missing in the results: tiny_app_server, tiny_chat, ",
+    ),
     "partial list": (
         lambda run: run.write(report(PASSES), tests=CONTRACTS[1:]),
         "missing in the record's test list: tiny_chat",
@@ -317,6 +461,26 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
         lambda run: run.write(report(PASSES), ctest_exit=False),
         "CTest's exit was False, not 0",
     ),
+    "no program digest": (
+        lambda run: run.write(report(PASSES), ragon_sha256=None),
+        "cannot be read: KeyError('ragon_sha256')",
+    ),
+    "no program key": (
+        lambda run: run.write(report(PASSES), ragon_build_key=None),
+        "cannot be read: KeyError('ragon_build_key')",
+    ),
+    "the digest of another program": (
+        lambda run: run.edit(ragon_sha256=hashlib.sha256(b"another").hexdigest()),
+        "the record says",
+    ),
+    "an older program": (
+        lambda run: run.write(report(PASSES), ragon_build_key="064c6b8c737f-000000000000"),
+        "stale: the ragon program has build key '064c6b8c737f-000000000000'",
+    ),
+    "a program source changed since": (
+        lambda run: run.change_program_source(),
+        "stale: the ragon program has build key",
+    ),
     "edited engine": (
         lambda run: (run.root / "ragon-engine/tests/server/tiny_chat.py").write_text("edited"),
         "is not a clean checkout",
@@ -335,6 +499,105 @@ def test_broken_record_is_refused(recorded: HandRun, name: str) -> None:
     output = recorded.gate()
     assert output and error in output, output
     assert "Traceback" not in output
+
+
+NEW_BRANCH = "0" * 40
+NO_FAULT = "No fault, this change moves neither the pin nor its record: stale: the ragon program"
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+@pytest.mark.parametrize("change", ["pin and record", "pin", "record", "an earlier commit"])
+def test_a_change_of_the_pin_or_its_record_needs_the_key_of_the_program(
+    recorded: HandRun, event: str, change: str
+) -> None:
+    recorded.change_program_source()
+    if change == "pin":  # back to an engine whose record is there already
+        recorded.move_pin(OTHER)
+        recorded.land()
+        recorded.move_pin(recorded.pin)
+    elif change == "record":
+        recorded.land()
+        recorded.write(report(PASSES), started="later")
+    elif change == "an earlier commit":  # the pin is not the last commit of the push
+        recorded.commit()
+        recorded.commit()
+    output = recorded.gate(event)
+    assert output and "::error::stale: the ragon program has build key" in output
+    assert "No fault" not in output
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request", "workflow_dispatch"])
+def test_a_later_change_of_the_program_is_one_line_in_the_log(
+    recorded: HandRun, event: str
+) -> None:
+    recorded.land()
+    recorded.change_program_source()
+    recorded.commit()  # so that the commit before the push is not in a checkout of depth 2
+    recorded.commit()
+    assert recorded.gate(event, recorded.pin, recorded.sha256) is None
+    assert recorded.log.count(NO_FAULT) == 1 and "::error::" not in recorded.log
+
+
+@pytest.mark.parametrize("behind", [False, True], ids=["main as it was", "main moved on"])
+def test_a_new_branch_takes_the_pin_of_main_without_its_key(
+    recorded: HandRun, behind: bool
+) -> None:
+    recorded.land()
+    recorded.branch("main", recorded.before)
+    if behind:
+        tree = f"{recorded.before}^{{tree}}"
+        later = git(recorded.root, "commit-tree", tree, "-p", recorded.before, "-m", "later")
+        recorded.branch("main", later)
+    recorded.change_program_source()
+    recorded.commit()
+    recorded.commit()
+    assert recorded.gate(before=NEW_BRANCH) is None
+    assert recorded.log.count(NO_FAULT) == 1 and "::error::" not in recorded.log
+
+
+@pytest.mark.parametrize("pin_in", ["the last commit", "an earlier commit", "another new branch"])
+def test_a_new_branch_that_brings_a_pin_needs_the_key(recorded: HandRun, pin_in: str) -> None:
+    recorded.branch("main", recorded.before)
+    if pin_in != "the last commit":
+        recorded.commit()
+    recorded.change_program_source()
+    if pin_in == "another new branch":  # pushed together with this one
+        recorded.branch("next/0.9.14", recorded.commit())
+    output = recorded.gate(before=NEW_BRANCH)
+    assert output and "::error::stale: the ragon program" in output
+
+
+@pytest.mark.parametrize("main", ["missing", "without a common commit"])
+def test_a_new_branch_that_cannot_be_compared_needs_the_key(recorded: HandRun, main: str) -> None:
+    recorded.land()
+    if main != "missing":
+        tree = f"{recorded.before}^{{tree}}"
+        recorded.branch("main", git(recorded.root, "commit-tree", tree, "-m", "apart"))
+    assert recorded.gate(before=NEW_BRANCH) is None, "the key fits"
+    recorded.change_program_source()
+    output = recorded.gate(before=NEW_BRANCH)
+    assert output and "::error::stale: the ragon program" in output
+
+
+@pytest.mark.parametrize("landed", [False, True], ids=["pin change", "later change"])
+@pytest.mark.parametrize(
+    "name", ["no program digest", "no program key", "the digest of another program"]
+)
+def test_the_program_must_be_named_whatever_changed(
+    recorded: HandRun, name: str, landed: bool
+) -> None:
+    damage, error = BROKEN[name]
+    damage(recorded)
+    if landed:
+        recorded.land()
+        recorded.change_program_source()
+    output = recorded.gate()
+    assert output and error in output, output
+
+
+def test_an_unknown_commit_before_the_push_is_a_fault(recorded: HandRun) -> None:
+    recorded.land()
+    assert recorded.gate(before=OTHER)
 
 
 def edited(change: Callable[[ET.Element], object]) -> bytes:
@@ -397,8 +660,8 @@ UNTRUE: dict[str, tuple[bytes, str]] = {
         "not a CTest report: error in testcase",
     ),
     "CTest counts another row": (
-        edited(lambda suite: suite.set("tests", "11")),
-        "CTest's totals are {'tests': '11'",
+        edited(lambda suite: suite.set("tests", "12")),
+        "CTest's totals are {'tests': '12'",
     ),
     "CTest counts a failure": (
         edited(lambda suite: suite.set("failures", "1")),
@@ -538,6 +801,68 @@ def test_exactly_the_engines_cases_must_have_passed(
     assert result and f"tiny_chat: {error}" in result
 
 
+@pytest.mark.parametrize(
+    ("phase", "outcome"),
+    [
+        ("call", "passed"),
+        ("call", "xpass"),
+        ("call", "xfail"),
+        ("call", "skipped"),
+        ("call", "failed"),
+        ("call", "xfail: a gap"),
+        ("call", "xfail: bug #99: a gap"),
+        ("call", "xfail: bug #13140: a gap"),
+        ("call", "xfail: reason: bug #1314: called in the test"),
+        ("call", "xfail: [NOTRUN] bug #1314: a gap"),
+        ("setup", GAP),
+        ("teardown", GAP),
+    ],
+)
+def test_a_listed_case_must_fail_for_its_own_bug(
+    recorded: HandRun, phase: str, outcome: str
+) -> None:
+    runs = [pytest_run(name) for name in CONTRACTS]
+    [report_of_it] = [row for run in runs for row in run["reports"] if row[:2] == [KNOWN, phase]]
+    report_of_it[2] = outcome
+    recorded.write(report(PASSES), runs)
+    output = recorded.gate()
+    assert output and f"tiny_http: {KNOWN} {outcome} in {phase}" in output
+
+
+def test_the_bug_of_a_listed_case_excuses_no_other(recorded: HandRun) -> None:
+    recorded.write(report(PASSES), with_chat(ending("test_stream", "call", GAP)))
+    output = recorded.gate()
+    assert output and f"tiny_chat: {CHAT}test_stream {GAP} in call" in output
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (KNOWN_BUG, ""),
+        ("test_spec_stats_give", "test_other_stats_give"),
+        ("@pytest.mark.xfail(strict=True, reason='bug #1314: a gap')\n", ""),
+        ("strict=True, ", ""),
+        ("strict=True", "strict=False"),
+        ("strict=True", "condition=True, strict=True"),
+        ("xfail(strict", "xfail(True, strict"),
+        ("#1314", "#1315"),
+        ("#1314", "#13140"),
+        ("reason='bug #1314: a gap'", "raises=AssertionError"),
+    ],
+)
+def test_the_engine_must_mark_the_listed_case_itself(tmp_path: Path, old: str, new: str) -> None:
+    """Read the mark from the engine, before the GPU is used and again when the record is checked."""
+    engine = tmp_path / "engine"
+    commit = engine_with(engine, FOUR_CASES)
+    assert KNOWN in hand_run.source_cases(engine, commit)["tiny_http"]
+    file = engine / "tests/server/tiny_http.py"
+    assert file.read_text().count(old) == 1
+    file.write_text(file.read_text().replace(old, new))
+    git(engine, "commit", "-qam", "changed")
+    with pytest.raises(SystemExit, match=r"#1314.*test_spec_stats_give_each_drafters_verify_time"):
+        hand_run.source_cases(engine, git(engine, "rev-parse", "HEAD"))
+
+
 def test_a_process_of_no_contract_is_refused(recorded: HandRun) -> None:
     recorded.write(report(PASSES), [*with_chat(pytest_run("tiny_chat")), pytest_run("")])
     output = recorded.gate()
@@ -564,16 +889,22 @@ class Build:
         (self.build / "server").mkdir(parents=True)
         (self.build / "server/ragon-serve").write_text("server")
         (self.build / "commit").write_text(self.commit)
+        self.program = root / "ragon/bin/ragon"
+        self.program.parent.mkdir(parents=True)
+        self.program.write_text("program")
+        self.key = root / "ragon/build-key"
+        self.key.write_text(program_key() + "\n")
         self.register()
 
     def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
         python = Path(sys.executable).as_posix()
+        cmake = Path(shutil.which("cmake")).as_posix()
         (self.build / "server/CTestTestfile.cmake").write_text(
             "\n".join(
                 # The engine registers its contracts through CMake's env, which starts Python as a child.
-                f'add_test({name} "{shutil.which("cmake")}" -E env RAGON_SERVE_BIN=server '
+                f'add_test({name} "{cmake}" -E env RAGON_SERVE_BIN=server '
                 f'"{python}" -B -m pytest -q -s {options} -p no:cacheprovider '
-                f'"{self.engine}/tests/server/{name}.py")'
+                f'"{self.engine.as_posix()}/tests/server/{name}.py")'
                 for name in names
             )
         )
@@ -582,7 +913,7 @@ class Build:
         )
 
     def run(self) -> list[str]:
-        return hand_run.run(self.engine, self.build, self.records)
+        return hand_run.run(self.engine, self.build, self.records, self.program)
 
     def gate(self) -> str | None:
         """The workflow's own check of what the last run left, whatever that run itself decided about it."""
@@ -612,11 +943,12 @@ def test_a_complete_hand_run_becomes_the_record(
     folder = built.records / built.commit
     record = json.loads((folder / "record.json").read_text())
     assert record["ctest_exit"] == 0
+    assert (record["ragon_build_key"], record["ragon_sha256"]) == (program_key(), PROGRAM)
     results = (folder / "results.xml").read_text()
     runs = json.loads((folder / "pytest.json").read_text())
     names = ['test_reply[<a> "b" & c]', "test_reply[short test summary info]", "test_contract"]
     assert sorted(runs, key=lambda run: run["test"]) == [
-        pytest_run(name, names) for name in CONTRACTS
+        pytest_run(name, names) for name in sorted(CONTRACTS)
     ]
     assert "x" * 2048 in results
     assert str(Path.home()) not in results and socket.gethostname() not in results
@@ -651,13 +983,28 @@ def test_a_failed_hand_run_writes_no_record_and_can_be_repeated(
 
 
 @needs_ctest
+def test_a_listed_case_that_passes_is_refused(tmp_path: Path) -> None:
+    """Refuse a pass too: the bug is gone, so the mark and the entry have to go."""
+    built = Build(tmp_path, ONE_CASE)
+    file = built.engine / "tests/server/tiny_http.py"
+    file.write_text(file.read_text().replace("assert False", "pass"))
+    git(built.engine, "commit", "-qam", "repaired")
+    built.commit = git(built.engine, "rev-parse", "HEAD")
+    (built.build / "commit").write_text(built.commit)
+    assert "tiny_http: failed" in built.run()
+    assert not built.records.exists()
+
+
+@needs_ctest
 def test_a_hand_run_of_half_the_cases_is_refused(tmp_path: Path) -> None:
     """Narrower discovery reports neither a skip nor a deselection."""
     built = Build(tmp_path, CONTRACT)
     built.register(options="-o python_functions=test_reply")
     problems = built.run()
     assert sorted(problems[:-1]) == [
-        f"{name}: no pass of tests/server/{name}.py::test_contract" for name in CONTRACTS
+        f"{name}: no pass of tests/server/{name}.py::test_contract"
+        + (f", {KNOWN}" if name == "tiny_http" else "")
+        for name in sorted(CONTRACTS)
     ]
     assert not built.records.exists()
 
@@ -673,13 +1020,13 @@ ODD: dict[str, tuple[str, str, str, str | None]] = {
         "@pytest.mark.xfail(reason='gap')\ndef test_last():\n    pass\n",
         "",
         "",
-        "tests/server/tiny_chat.py::test_last xfail in call",
+        "tests/server/tiny_chat.py::test_last xpass in call",
     ),
     "xfail": (
         "@pytest.mark.xfail(reason='gap')\ndef test_last():\n    assert False\n",
         "",
         "",
-        "tests/server/tiny_chat.py::test_last xfail in call",
+        "tests/server/tiny_chat.py::test_last xfail: gap in call",
     ),
     "deselected": (
         "def test_last():\n    pass\n",
@@ -822,8 +1169,8 @@ def test_only_what_pytest_ran_and_passed_counts(tmp_path: Path, name: str) -> No
         built.commit = git(built.engine, "rev-parse", "HEAD")
         (built.build / "commit").write_text(built.commit)
     tests = built.build / "server/CTestTestfile.cmake"
-    options = options.replace("ENGINE", str(built.engine))
-    lines = tests.read_text().replace(f'"{chat}"', f'{options} "{chat}"')
+    options = options.replace("ENGINE", built.engine.as_posix())
+    lines = tests.read_text().replace(f'"{chat.as_posix()}"', f'{options} "{chat.as_posix()}"')
     tests.write_text(f"{lines}\n{registration}\n")
     problems = built.run()
     record = json.loads((built.build / "attempt" / built.commit / "record.json").read_text())
@@ -860,9 +1207,9 @@ def test_a_contract_that_ran_another_file_is_refused(
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(CONTRACT)
     tests = built.build / "server/CTestTestfile.cmake"
-    own = f"{built.engine}/tests/server/tiny_kv_pool.py"
+    own = f"{built.engine.as_posix()}/tests/server/tiny_kv_pool.py"
     assert own in tests.read_text()
-    tests.write_text(tests.read_text().replace(own, str(file)))
+    tests.write_text(tests.read_text().replace(own, file.as_posix()))
     problems = built.run()
     output = "\n".join(problems) if entry == "run" else built.gate()
     if other == "tiny_sessions":
@@ -883,7 +1230,7 @@ def test_a_contract_registered_in_two_directories_is_refused(tmp_path: Path, ent
     again = next(line for line in tests.read_text().splitlines() if "tiny_kv_pool" in line)
     (tests.parent / "more").mkdir()
     (tests.parent / "more/CTestTestfile.cmake").write_text(
-        f'{again}\nset_tests_properties(tiny_kv_pool PROPERTIES WORKING_DIRECTORY "{tests.parent}")\n'
+        f'{again}\nset_tests_properties(tiny_kv_pool PROPERTIES WORKING_DIRECTORY "{tests.parent.as_posix()}")\n'
     )
     tests.write_text(tests.read_text() + "\nsubdirs(more)\n")
     problems = built.run()
@@ -916,11 +1263,48 @@ def test_a_true_pass_is_accepted_whatever_it_prints_and_wherever_it_runs(
     if case == "another working directory":
         with (built.build / "server/CTestTestfile.cmake").open("a") as tests:
             tests.write(
-                f'\nset_tests_properties(tiny_chat PROPERTIES WORKING_DIRECTORY "{built.engine}")\n'
+                f'\nset_tests_properties(tiny_chat PROPERTIES WORKING_DIRECTORY "{built.engine.as_posix()}")\n'
             )
     problems = built.run()
     output = "\n".join(problems) if entry == "run" else built.gate()
     assert not output, output
+
+
+@needs_ctest
+def test_the_contracts_get_the_program_of_the_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller's own RAGON_BIN is not what the record names."""
+    monkeypatch.setenv("RAGON_BIN", "another")
+    program = str((tmp_path / "ragon/bin/ragon").resolve())
+    built = Build(
+        tmp_path,
+        f"import os\n\ndef test_program():\n    assert os.environ['RAGON_BIN'] == {program!r}\n",
+    )
+    assert built.run() == []
+
+
+def test_a_hand_run_without_the_program_does_not_start(tmp_path: Path) -> None:
+    built = Build(tmp_path, CONTRACT)
+    built.program.unlink()
+    assert "name the built ragon program" in built.run()[0]
+    assert not (built.build / "attempt").exists() and not built.records.exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "error"),
+    [(None, "has no build-key"), ("064c6b8c737f-000000000000", "stale: the ragon")],
+)
+def test_a_hand_run_with_another_program_does_not_start(
+    tmp_path: Path, key: str | None, error: str
+) -> None:
+    built = Build(tmp_path, CONTRACT)
+    if key is None:
+        built.key.unlink()
+    else:
+        built.key.write_text(key)
+    assert error in built.run()[0]
+    assert not (built.build / "attempt").exists() and not built.records.exists()
 
 
 @needs_ctest

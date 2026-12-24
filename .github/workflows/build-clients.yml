@@ -167,6 +167,18 @@ jobs:
         # It has no installation to act on here, and says so.
         run: |
           { "$RAGON_BIN/ragon-rescue" --status || true; } | grep "not set up"
+      # Killed, hung, off and foreign services under Ragon's own names, about three minutes. Only on a
+      # disposable Mac: the script refuses one that has anything of Ragon's. Homebrew may own /usr/local/lib
+      # on such a Mac, and `install` refuses a folder that anyone but root can change.
+      - name: Test the primary's watchdog against launchd
+        if: ${{ runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 10
+        run: |
+          if [ -d /usr/local/lib ]; then
+            sudo chown root:wheel /usr/local/lib
+            sudo chmod go-w /usr/local/lib
+          fi
+          sudo python3 scripts/ci/primary_watchdog_mac.py "$RAGON_BIN"
       - name: Test the web commands
         working-directory: ragon-web-rs
         # rustup's shims sit in ~/.cargo/bin when the build installed it, elsewhere when the
@@ -274,7 +286,7 @@ jobs:
         run: |
           staging="$RUNNER_TEMP/ragon-client-${{ matrix.target }}"
           mkdir -p "$staging"
-          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue; do
+          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue ragon-primary-watchdog; do
             if [[ -f "$RAGON_BIN/$name" ]]; then cp -p "$RAGON_BIN/$name" "$staging/"; fi
           done
           ditto -c -k --keepParent "$staging" "$staging.zip"
