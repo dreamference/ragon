@@ -621,6 +621,91 @@ describe("the session and the trust root", () => {
     }
   });
 
+  // Tracker #2430. A primary shows its machine's own authority at the page and the model port, and the
+  // cluster's at its door; the launcher keeps the one that is not the pin beside it.
+  const MACHINE = CA.replace("AAAA", "MMMM");
+  const DOOR = CA.replace("AAAA", "DDDD");
+  it.each([
+    ["first met at its door, used there", "https://primary.example", { "machine-ca.pem": MACHINE }, CA, MACHINE],
+    ["first met at its door, used at its model port", "https://primary.example:8000", { "machine-ca.pem": MACHINE }, MACHINE, MACHINE],
+    ["first met at its model port, used at its door", "https://primary.example", { "door-ca.pem": DOOR }, DOOR, CA],
+    ["used over the VPN", "https://ragon-1.netbird.selfhosted", { "machine-ca.pem": MACHINE }, MACHINE, MACHINE],
+    ["met at an older door", "https://primary.example", {}, CA, CA],
+  ])("asks a primary %s, by the authority each port shows", async (_case, gate, kept, atGate, atPage) => {
+    const { home } = accountFixture();
+    try {
+      fs.writeFileSync(path.join(home, "config.toml"), `chatgpt_base_url = "${gate}/backend-api/"`);
+      for (const [file, pem] of Object.entries(kept)) fs.writeFileSync(path.join(home, "nodes", NODE, file), pem);
+      const seen: [string, string | null][] = [];
+      const { transport } = node(granted);
+      const session = new AdminSession(() => home, home, (request) => {
+        seen.push([request.method, request.ca]);
+        return transport(request);
+      });
+      expect(await answer(session)).toEqual({ ok: true });
+      expect(seen).toEqual([["GET", atGate], ["POST", atPage]]);
+      expect(await session.caFor(NODE)).toBe(atPage);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("asks nobody by a kept authority whose pin is gone", async () => {
+    const { home } = accountFixture();
+    try {
+      fs.rmSync(pinnedCaPath(home, NODE));
+      for (const file of ["machine-ca.pem", "door-ca.pem"]) fs.writeFileSync(path.join(home, "nodes", NODE, file), MACHINE);
+      const transport = vi.fn<AdminTransport>();
+      const session = new AdminSession(() => home, home, transport);
+      expect(await session.state()).toEqual({ wants: null });
+      expect(await session.signIn(server, "signIn", username, "fixture-password")).toMatchObject({ ok: true });
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["its own machine", "a stranger"])("sends the password to the page of a primary met at its door only when it is %s", async (who) => {
+    const { home } = accountFixture();
+    const dir = path.join(home, "tls");
+    fs.mkdirSync(dir);
+    const openssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
+    for (const name of ["cluster", "machine", "stranger"]) {
+      openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", `/CN=${name}`, "-keyout", `${name}.key`, "-out", `${name}.pem`);
+    }
+    const signer = who === "a stranger" ? "stranger" : "machine";
+    fs.writeFileSync(path.join(dir, "ext"), "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n");
+    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=page", "-keyout", "page.key", "-out", "page.csr");
+    openssl("x509", "-req", "-in", "page.csr", "-CA", `${signer}.pem`, "-CAkey", `${signer}.key`, "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "page.pem");
+    const asked: string[] = [];
+    const read = (file: string) => fs.readFileSync(path.join(dir, file));
+    const primary = https.createServer({ key: read("page.key"), cert: read("page.pem") }, (req, res) => {
+      asked.push(req.url ?? "");
+      res.end(granted.body);
+    });
+    try {
+      await new Promise<void>((resolve) => primary.listen(0, "localhost", resolve));
+      const port = String((primary.address() as AddressInfo).port);
+      vi.stubEnv("RAGON_E2E_ADMIN_WEB_PORT", port);
+      vi.resetModules();
+      const fresh = await import("./admin-connection");
+      fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://localhost/backend-api/"');
+      fs.writeFileSync(pinnedCaPath(home, NODE), read("cluster.pem"));
+      fs.writeFileSync(path.join(home, "nodes", NODE, "machine-ca.pem"), read("machine.pem"));
+      const session = new fresh.AdminSession(() => home, home);
+      const atDoor = { request: async () => ({ result: { ...identity, issuer: "https://localhost" } }) };
+      await session.signIn(atDoor, "signIn", username, "fixture-password");
+      const own = who === "its own machine";
+      expect(asked).toEqual(own ? ["/api/auth/login"] : []);
+      expect((await session.target())?.url ?? null).toBe(own ? `https://localhost:${port}` : null);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+      primary.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     [{ status: 400, body: '{"error":"invalid_grant"}' }, { ok: false, reason: "password", seconds: 0 }],
     [{ status: 400, body: '{"error":"invalid_grant"}', headers: { "retry-after": "1" } }, { ok: false, reason: "password", seconds: 1 }],

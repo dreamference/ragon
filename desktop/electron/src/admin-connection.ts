@@ -89,8 +89,9 @@ interface Primary {
   accountSession: number;
 }
 
-/** The primary with what only one question needs of the same read: the launcher's bearer and the node's name. */
+/** The primary with what only one question needs of the same read: the gate's authority, the launcher's bearer and the node's name. */
 interface Snapshot extends Primary {
+  gateCa: string;
   bearer: string;
   nodeName: string;
 }
@@ -107,15 +108,16 @@ function readPrimary(home: string, localHome: string, gate: URL, nodeId: string)
 
     // The local launcher can use loopback HTTP. The web action still needs TLS and uses the
     // machine's own CA, the same fallback the launcher uses for a local node.
-    const ca = pinnedCaFrom(home, nodeId) ??
-      (isLoopback(gate) ? readCa(path.join(localHome, ".local", "share", "dreamference", "tls", "ca.pem")) : null);
-    if (!ca) return null;
+    const own = isLoopback(gate) ? readCa(path.join(localHome, ".local", "share", "dreamference", "tls", "ca.pem")) : null;
+    const ca = machineCaFrom(home, nodeId) ?? own;
+    const gateCa = gateCaFrom(home, nodeId, gate) ?? own;
+    if (!ca || !gateCa) return null;
     const web = new URL(gate);
     web.protocol = "https:";
     web.port = WEB_PORT;
     return {
       gate: gate.origin, url: web.origin, nodeId, ca, user: identity.preferred_username, subject: identity.sub, accountSession: account.sid,
-      bearer, nodeName: account.primary_name || gate.hostname,
+      gateCa, bearer, nodeName: account.primary_name || gate.hostname,
     };
   } catch {
     return null;
@@ -194,7 +196,7 @@ export class AdminSession {
       // The gate answers TLS on the same port where the launcher may use loopback HTTP.
       url.protocol = "https:";
       const reply = await this.transport({
-        url: url.href, method: "GET", ca: primary.ca, body: null,
+        url: url.href, method: "GET", ca: primary.gateCa, body: null,
         headers: { Authorization: `Bearer ${primary.bearer}`, Accept: "application/json" },
       });
       if (reply.status !== 200) return "unknown";
@@ -305,4 +307,24 @@ function readCa(file: string): string | null {
 /** The pinned CA (PEM) of `nodeId`, or null when the node was never pinned. */
 export function pinnedCaFrom(home: string | null, nodeId: string): string | null {
   return home ? readCa(pinnedCaPath(home, nodeId)) : null;
+}
+
+/** A certificate the launcher keeps beside the pin, proven by it: it counts only while there is a pin. */
+function besidePin(home: string, nodeId: string, file: string): string | null {
+  const pin = pinnedCaFrom(home, nodeId);
+  return pin && (readCa(path.join(path.dirname(pinnedCaPath(home, nodeId)), file)) ?? pin);
+}
+
+/**
+ * What the node's own machine shows at its web page and its model port (`pin::of_machine` in the launcher):
+ * its own authority where the pin is the cluster's, because the primary was first met at its door.
+ */
+function machineCaFrom(home: string, nodeId: string): string | null {
+  return besidePin(home, nodeId, "machine-ca.pem");
+}
+
+/** What the primary shows at `gate` (`pin::path_at` in the launcher): the cluster's authority at its door, else its machine's. */
+function gateCaFrom(home: string, nodeId: string, gate: URL): string | null {
+  const isDoor = gate.protocol === "https:" && gate.port === "" && !/\.netbird\.selfhosted\.?$/.test(gate.hostname);
+  return isDoor ? besidePin(home, nodeId, "door-ca.pem") : machineCaFrom(home, nodeId);
 }
