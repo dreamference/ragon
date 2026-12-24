@@ -34,18 +34,22 @@ esac
 
 
 def _supports_gnu_base64() -> bool:
-    """Return whether `base64` on PATH accepts the Linux release runner's `-w0` flag."""
+    """Return whether `base64 -w0 FILE`, the release step's call, prints one encoded line."""
     binary = shutil.which("base64")
     if binary is None:
         return False
-    probe = subprocess.run(
-        [binary, "-w0"],
-        input=b"",
-        capture_output=True,
-        check=False,
-        timeout=5,
-    )
-    return probe.returncode == 0
+    content = b"scoop" * 40
+    with tempfile.TemporaryDirectory() as temp:
+        (Path(temp) / "scoop-ragon.json").write_bytes(content)
+        probe = subprocess.run(
+            [binary, "-w0", "scoop-ragon.json"],
+            cwd=temp,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    return probe.returncode == 0 and probe.stdout == base64.b64encode(content)
 
 
 @unittest.skipUnless(shutil.which("jq"), "the release step needs jq")
