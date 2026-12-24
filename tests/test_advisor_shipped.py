@@ -9,7 +9,14 @@ from types import SimpleNamespace
 
 import pytest
 from advisor_stage_peer import StagePeer, public_line, write_key
-from test_advisor_real import FAKE_STAGE, _chat, _free_port, _tokenizer_json, fake_get
+from test_advisor_real import (
+    FAKE_STAGE,
+    _chat,
+    _free_port,
+    _tokenizer_json,
+    fake_get,
+    needs_proc,
+)
 
 from dreamference.advisor import AdvisorState, HuggingFaceSource, ModelStore
 
@@ -247,6 +254,7 @@ def _stopped(shipped, root: Path) -> None:
     assert not list(root.glob("link.k*")) and not (root / "engine.pid").exists()
 
 
+@needs_proc
 def test_the_shipped_setup_runs_a_real_engine_and_remove_stops_it(
     shipped, paired: Path, tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -281,6 +289,7 @@ def test_the_shipped_setup_runs_a_real_engine_and_remove_stops_it(
         socket.create_connection(("127.0.0.1", process_engine.DEFAULT_PORT), timeout=2)
 
 
+@needs_proc
 @pytest.mark.parametrize("name", ["peer", "new-name"])
 def test_the_shipped_half_1_is_healthy_only_when_half_0_says_so(
     shipped, paired: Path, tmp_path: Path, monkeypatch, capsys, name: str

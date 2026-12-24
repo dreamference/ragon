@@ -33,6 +33,9 @@ from dreamference.advisor import (
     SshLinkProbe,
 )
 
+# The engine finds its processes and their sockets in /proc; the Advisor's node is a DGX Spark.
+needs_proc = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc, which only Linux has")
+
 
 class Response(io.BytesIO):
     """A urllib-like response."""
@@ -205,6 +208,7 @@ def test_engine_refuses_without_link_files_or_peer(tmp_path: Path, root: Path) -
         ProcessAdvisorEngine(root, lambda: None).argv(Path("/m"), 0)
 
 
+@needs_proc
 def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
     spawn = Spawner()
     try:
@@ -221,6 +225,7 @@ def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
         spawn.reap()
 
 
+@needs_proc
 def test_engine_reports_a_dead_start(root: Path) -> None:
     stage = _stage(root / "stage", "import sys\nsys.exit('refused: 12 GB of memory is free')")
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
@@ -230,6 +235,7 @@ def test_engine_reports_a_dead_start(root: Path) -> None:
     assert not (root / "engine.pid").exists()
 
 
+@needs_proc
 def test_a_dead_start_reads_only_the_end_of_a_long_log(root: Path) -> None:
     stage = _stage(root / "stage", "import sys\nprint('x' * (32 << 20))\nsys.exit('refused')")
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
@@ -256,6 +262,7 @@ def test_a_pack_listed_without_sizes_still_needs_its_space(tmp_path: Path) -> No
     assert sizes["stage-0.safetensors"] == 1000
 
 
+@needs_proc
 def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> None:
     root = tmp_path / "fresh"  # no link files: setup must create them
 
@@ -444,6 +451,7 @@ def test_the_default_environment_carries_the_build_pin_and_rejects_other_manifes
     assert ModelStore(pinned_env.root, pinned_env.manifest_sha256).fetch(env.source, 1)
 
 
+@needs_proc
 def test_setup_from_a_normally_paired_state_supplies_the_engine_its_link_files(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -558,6 +566,7 @@ def _far_half_1(folder: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("PATH", f"{ssh.parent}{os.pathsep}{os.environ['PATH']}")
 
 
+@needs_proc
 def test_live_stage_status_requires_its_own_endpoint(root: Path) -> None:
     engine = _own_process_engine(root, 1)
     engine.peer_ready = lambda: True
@@ -586,6 +595,7 @@ s.serve_forever()
 """
 
 
+@needs_proc
 def test_another_process_on_the_port_does_not_make_the_front_healthy(root: Path) -> None:
     engine = _own_process_engine(root, 0)
     with subprocess.Popen([sys.executable, "-c", SERVE_READY], stdout=subprocess.PIPE) as other:
@@ -662,6 +672,7 @@ def _unpair_with_retries(monkeypatch, root: Path, spawn: Spawner, record: Path, 
     assert NodePairing.remove("peer")
 
 
+@needs_proc
 @pytest.mark.parametrize("incoming", [False, True])
 def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
     monkeypatch, tmp_path, incoming
@@ -825,7 +836,7 @@ def test_a_local_only_cleanup_stops_only_the_stage_of_that_node(
     assert set(calls) == ({root} if target_matches else set())
 
 
-@pytest.mark.parametrize("request_line", ["unpair", "wipe"])
+@pytest.mark.parametrize("request_line", ["unpair", pytest.param("wipe", marks=needs_proc)])
 def test_a_running_stage_without_its_peers_key_is_not_left_by_a_removal(
     monkeypatch, tmp_path, request_line, capsys
 ) -> None:
@@ -888,6 +899,7 @@ def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> 
 # ---- half 0's HTTP front ---------------------------------------------------------------------
 
 
+@needs_proc
 def test_a_running_process_without_the_http_path_is_not_healthy(root: Path) -> None:
     """A live process that serves nothing on the endpoint is not healthy, and no start succeeds with it."""
     silent = _own_process_engine(root, 0)
@@ -957,6 +969,7 @@ def _chat(url: str, content: str = "hi") -> tuple[int, dict]:
         return error.code, json.load(error)
 
 
+@needs_proc
 def test_combined_setup_serves_http_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1170,6 +1183,7 @@ def _start_an_answer(box: Box, folder: Path) -> int:
     return int((folder / "answering").read_text())
 
 
+@needs_proc
 @pytest.mark.parametrize("stubborn", [False, True])
 @pytest.mark.parametrize("way", ["remove", "unpair", "replace", "remove after the front died"])
 def test_an_answer_being_computed_is_stopped_before_the_command_returns(
@@ -1221,6 +1235,7 @@ def test_a_process_that_only_reuses_the_group_number_is_left_alone(root: Path) -
         os.kill(member, signal.SIGKILL)
 
 
+@needs_proc
 def test_an_engine_that_cannot_be_stopped_is_reported_and_stays_recorded(
     box, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1239,6 +1254,7 @@ def test_an_engine_that_cannot_be_stopped_is_reported_and_stays_recorded(
     assert one.service.remove() == 0
 
 
+@needs_proc
 def test_setup_fails_when_its_front_cannot_listen(box) -> None:
     one = box()
     with socket.create_server(("127.0.0.1", 0)) as taken:
@@ -1251,6 +1267,7 @@ def test_setup_fails_when_its_front_cannot_listen(box) -> None:
     assert one.engine._pid() is None
 
 
+@needs_proc
 def test_setup_needs_only_its_own_front_not_the_peers_half(box) -> None:
     one = box()
     one.peer.close()  # the other box is set up later
@@ -1258,6 +1275,7 @@ def test_setup_needs_only_its_own_front_not_the_peers_half(box) -> None:
     assert one.service.status() == 1  # at once: the front listens, the other half does not
 
 
+@needs_proc
 def test_a_failed_setup_on_a_fresh_box_puts_everything_back(box) -> None:
     one = box()
     one.peer_address = None  # the peer went away after the link was measured
@@ -1271,6 +1289,7 @@ def test_a_failed_setup_on_a_fresh_box_puts_everything_back(box) -> None:
     assert one.host.target == "multi-user.target"
 
 
+@needs_proc
 def test_a_failed_second_setup_brings_the_first_one_back(box) -> None:
     one = box()
     assert one.service.setup(0, "peer") == 0, one.lines
@@ -1364,6 +1383,7 @@ ProcessAdvisorEngine(root, lambda: None, binary=stage).load(root, 1)
 """
 
 
+@needs_proc
 def test_a_setup_killed_before_the_record_leaves_no_engine(root: Path) -> None:
     # A name of its own: another run on this machine may use the same temporary path.
     stage = _stage(root / f"stage-{uuid.uuid4().hex}", "import time; time.sleep(60)")
@@ -1381,6 +1401,7 @@ def test_a_setup_killed_before_the_record_leaves_no_engine(root: Path) -> None:
 # ---- the model a setup starts with is the one it verified ---------------------------------------
 
 
+@needs_proc
 def test_a_purge_between_the_fetch_and_the_start_fails_the_setup(box) -> None:
     one = box()
     fetched, resume = threading.Event(), threading.Event()
@@ -1427,6 +1448,7 @@ def test_a_purge_during_the_download_ends_it(box) -> None:
     assert one.service.status() == 3 and one.engine._pid() is None
 
 
+@needs_proc
 def test_a_pair_without_its_model_is_not_healthy(box) -> None:
     one = box()
     assert one.service.setup(0, "peer") == 0, one.lines
@@ -1436,6 +1458,7 @@ def test_a_pair_without_its_model_is_not_healthy(box) -> None:
     assert "model: missing (0 bytes)" in one.lines
 
 
+@needs_proc
 @pytest.mark.parametrize(
     "loss", ["a weight file", "a short weight file", "a small file", "one weight more", "the program",
              "another program"],
@@ -1479,6 +1502,7 @@ def test_a_half_that_is_not_whole_is_not_healthy_until_it_is_again(box, loss: st
 # ---- the pair answers only when the other half does ---------------------------------------------
 
 
+@needs_proc
 @pytest.mark.parametrize(
     "peer", ["an open port", "silent", "http", "short", "ack", "other error", "another key"]
 )
@@ -1499,6 +1523,7 @@ def test_a_peer_that_is_no_advisor_stage_does_not_make_the_pair_healthy(box, pee
         assert one.peer.hellos  # it was asked
 
 
+@needs_proc
 def test_the_question_to_the_peer_is_the_links_hello_and_never_takes_its_link(box) -> None:
     one = box()
     assert one.service.setup(0, "peer") == 0, one.lines
@@ -1579,6 +1604,7 @@ def _free(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
     monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(99, 99, free))
 
 
+@needs_proc
 def test_a_disk_without_room_is_refused_before_anything_is_fetched(
     box, monkeypatch: pytest.MonkeyPatch
 ) -> None:
