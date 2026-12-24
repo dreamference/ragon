@@ -3491,8 +3491,13 @@ LINUX_ONLY_TESTS = {
     "test_amd_linux_release_check.py": (
         "the half of the AMD Linux release check that runs on the box needs flock and GNU stat",
         (
+            "test_a_box_that_cannot_be_looked_at_is_refused",
+            "test_a_box_that_holds_anything_of_a_node_is_refused_before_the_first_change",
             "test_a_broken_install_server_start_or_model_list_fails_the_check",
             "test_a_ctest_run_of_fewer_than_25_tests_fails_though_ctest_exits_zero",
+            "test_a_failed_clean_up_is_a_failed_check_that_keeps_what_recovery_needs",
+            "test_a_port_spelled_unlike_the_products_is_refused_before_the_first_change",
+            "test_a_resident_server_on_another_port_is_refused_too",
             "test_ctest_failure_fails",
             "test_default_image_is_the_registry_pinned_digest",
             "test_host_device_gid_is_passed_once_to_docker",
@@ -3501,6 +3506,9 @@ LINUX_ONLY_TESTS = {
             "test_no_install_smoke_requested_fails_unless_explicitly_skipped",
             "test_passes_and_prints_one_line",
             "test_server_stop_runs_only_after_this_smoke_started_one",
+            "test_the_installer_is_told_to_leave_the_host_and_port_8000_alone",
+            "test_the_smoke_removes_all_it_created_and_can_run_again",
+            "test_what_comes_up_during_the_install_is_refused_and_kept",
             "test_wrong_id_fails_non_zero",
         ),
     ),
