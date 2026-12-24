@@ -1,5 +1,6 @@
 """The pinned engine's real-server contracts: hosted jobs only, and no GPU run that is missing may look passed."""
 
+import functools
 import hashlib
 import json
 import shutil
@@ -106,6 +107,17 @@ def test_required_set_must_equal_the_engines_own_list(tmp_path: Path, change: st
         assert (more[0] if more else str(change)) in result.stdout
 
 
+# What `ragon` is built from, and the builder.
+PROGRAM_SOURCE = ("codex-patches", "contracts", "desktop", "dreamference", "ragon-rs")
+PROGRAM = hashlib.sha256(b"program").hexdigest()
+
+
+@functools.cache
+def program_key() -> str:
+    """The build key of the program of this checkout."""
+    return hand_run.checkout_key()
+
+
 def report(outputs: dict[str, str | None], status: dict[str, str] | None = None) -> bytes:
     """A CTest JUnit report."""
     states = {name: (status or {}).get(name, "run") for name in outputs}
@@ -185,6 +197,10 @@ class HandRun:
         self.pin = git(engine, "rev-parse", "HEAD")
         git(root, "init", "-q")
         git(root, "update-index", "--add", "--cacheinfo", f"160000,{self.pin},ragon-engine")
+        for name in PROGRAM_SOURCE:
+            (root / name).symlink_to(ROOT / name)
+        codex = git(ROOT, "rev-parse", "HEAD:codex")
+        git(root, "update-index", "--add", "--cacheinfo", f"160000,{codex},codex")
         git(root, "commit", "-qm", "fixture")
         self.folder = root / ".github/engine-hand-runs" / self.pin
         self.folder.mkdir(parents=True)
@@ -192,18 +208,36 @@ class HandRun:
     def write(self, results: bytes, runs: object = None, **changes: object) -> None:
         """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
         pytests = json.dumps([pytest_run(name) for name in CONTRACTS] if runs is None else runs)
-        self.sha256 = hashlib.sha256(results + pytests.encode()).hexdigest()
-        record = {
-            "engine_commit": self.pin,
-            "tests": list(CONTRACTS),
-            "results_sha256": self.sha256,
-            "ctest_exit": 0,
-        } | changes
+        program = {"ragon_build_key": program_key(), "ragon_sha256": PROGRAM}
+        proven = " ".join(str((program | changes)[name]) for name in program)
+        self.sha256 = hashlib.sha256(results + f"{pytests}{proven}\n".encode()).hexdigest()
+        record = (
+            program
+            | {
+                "engine_commit": self.pin,
+                "tests": list(CONTRACTS),
+                "results_sha256": self.sha256,
+                "ctest_exit": 0,
+            }
+            | changes
+        )
         (self.folder / "results.xml").write_bytes(results)
         (self.folder / "pytest.json").write_text(pytests)
         (self.folder / "record.json").write_text(
             json.dumps({name: value for name, value in record.items() if value is not None})
         )
+
+    def edit(self, **changes: object) -> None:
+        """Change the record alone, as a hand would."""
+        file = self.folder / "record.json"
+        file.write_text(json.dumps(json.loads(file.read_text()) | changes))
+
+    def change_program_source(self) -> None:
+        """Give this product one more patch than the program was built with."""
+        patches = self.root / "codex-patches"
+        patches.unlink()
+        shutil.copytree(ROOT / "codex-patches", patches)
+        (patches / "9999-new.patch").write_text("new")
 
     def gate(self, event: str = "push", commit: str = "", sha256: str = "") -> str | None:
         """Run the workflow's own step; None when it passes, else its output."""
@@ -321,6 +355,26 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
     "exit false": (
         lambda run: run.write(report(PASSES), ctest_exit=False),
         "CTest's exit was False, not 0",
+    ),
+    "no program digest": (
+        lambda run: run.write(report(PASSES), ragon_sha256=None),
+        "cannot be read: KeyError('ragon_sha256')",
+    ),
+    "no program key": (
+        lambda run: run.write(report(PASSES), ragon_build_key=None),
+        "cannot be read: KeyError('ragon_build_key')",
+    ),
+    "the digest of another program": (
+        lambda run: run.edit(ragon_sha256=hashlib.sha256(b"another").hexdigest()),
+        "the record says",
+    ),
+    "an older program": (
+        lambda run: run.write(report(PASSES), ragon_build_key="064c6b8c737f-000000000000"),
+        "stale: the ragon program has build key '064c6b8c737f-000000000000'",
+    ),
+    "a program source changed since": (
+        lambda run: run.change_program_source(),
+        "stale: the ragon program has build key",
     ),
     "edited engine": (
         lambda run: (run.root / "ragon-engine/tests/server/tiny_chat.py").write_text("edited"),
@@ -569,8 +623,11 @@ class Build:
         (self.build / "server").mkdir(parents=True)
         (self.build / "server/ragon-serve").write_text("server")
         (self.build / "commit").write_text(self.commit)
-        self.program = root / "ragon"
+        self.program = root / "ragon/bin/ragon"
+        self.program.parent.mkdir(parents=True)
         self.program.write_text("program")
+        self.key = root / "ragon/build-key"
+        self.key.write_text(program_key() + "\n")
         self.register()
 
     def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
@@ -619,7 +676,7 @@ def test_a_complete_hand_run_becomes_the_record(
     folder = built.records / built.commit
     record = json.loads((folder / "record.json").read_text())
     assert record["ctest_exit"] == 0
-    assert record["ragon_sha256"] == hashlib.sha256(b"program").hexdigest()
+    assert (record["ragon_build_key"], record["ragon_sha256"]) == (program_key(), PROGRAM)
     results = (folder / "results.xml").read_text()
     runs = json.loads((folder / "pytest.json").read_text())
     names = ['test_reply[<a> "b" & c]', "test_reply[short test summary info]", "test_contract"]
@@ -937,7 +994,7 @@ def test_the_contracts_get_the_program_of_the_command_line(
 ) -> None:
     """The caller's own RAGON_BIN is not what the record names."""
     monkeypatch.setenv("RAGON_BIN", "another")
-    program = str((tmp_path / "ragon").resolve())
+    program = str((tmp_path / "ragon/bin/ragon").resolve())
     built = Build(
         tmp_path,
         f"import os\n\ndef test_program():\n    assert os.environ['RAGON_BIN'] == {program!r}\n",
@@ -949,6 +1006,22 @@ def test_a_hand_run_without_the_program_does_not_start(tmp_path: Path) -> None:
     built = Build(tmp_path, CONTRACT)
     built.program.unlink()
     assert "name the built ragon program" in built.run()[0]
+    assert not (built.build / "attempt").exists() and not built.records.exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "error"),
+    [(None, "has no build-key"), ("064c6b8c737f-000000000000", "stale: the ragon")],
+)
+def test_a_hand_run_with_another_program_does_not_start(
+    tmp_path: Path, key: str | None, error: str
+) -> None:
+    built = Build(tmp_path, CONTRACT)
+    if key is None:
+        built.key.unlink()
+    else:
+        built.key.write_text(key)
+    assert error in built.run()[0]
     assert not (built.build / "attempt").exists() and not built.records.exists()
 
 

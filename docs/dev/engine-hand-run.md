@@ -13,13 +13,14 @@ The second job reads `.github/engine-hand-runs/<engine commit>/`:
 | --- | --- | --- |
 | `results.xml` | CTest | one row for each contract, with its output |
 | `pytest.json` | pytest itself | for each pytest process its contract, its exit, and every case with its file and the outcome of setup, call and teardown |
-| `record.json` | the script | engine commit, test list, CTest's exit, the SHA-256 of the server and of the `ragon` program, and `results_sha256`, the SHA-256 of `results.xml` followed by `pytest.json` |
+| `record.json` | the script | engine commit, test list, CTest's exit, the SHA-256 of the server, the build key and the SHA-256 of the `ragon` program, and `results_sha256`, the SHA-256 of `results.xml`, `pytest.json` and the line `<build key> <SHA-256 of the program>` |
 
 `run` loads `scripts/engine_hand_run_plugin/hand_run_cases.py` into every pytest that CTest starts, through `PYTEST_ADDOPTS`. The plugin writes one file per process. CTest tells a test neither its name nor its row, so `run` finds the contract by the command that CTest has registered for it. What a test prints decides nothing.
 
 The check reads the cases from the pinned engine's own `tests/server/tiny_*.py`. Each of them must have passed exactly once, in the engine's own file, in the one pytest process of its contract. The check is red when:
 
 - the pin has no record, or the record is of another commit or does not match its checksum;
+- the record lacks the program's build key or SHA-256, or the build key is not that of the commit under check;
 - a contract or a case is missing, is there twice, or ran from another file;
 - CTest's exit or pytest's exit is not 0, or CTest's totals do not fit the rows;
 - a case was skipped, deselected, failed or marked `xfail`, or CTest cut the output;
@@ -33,6 +34,14 @@ Nor does it show a case that pytest never collected, for example because a `conf
 
 A record is one person's statement. The check finds a record that is incomplete, stale or damaged. It cannot tell who ran the tests, on which machine or with which server; the reviewer of the pin vouches for that.
 
+### Which program ran
+
+`ragon-admin codex build` writes `build-key` beside the program's `bin/`: a digest of all it is built from (the Codex pin, `codex-patches/`, `ragon-rs/`, the automations contract, the web UI, the version and the build profile). `run` reads it there and refuses, before it uses the GPU, a program without one or with another key than its own checkout's. The check computes the key again from the commit under check, by the same rule. The key names files, not a commit, so it stays right when a landing gives the commit another id.
+
+- After the run, no change to these files may land with the pin, or the check is red and the run has to be made again. A change that lands later does not start the check, but the next push that does start it is then red as well. Make the run last.
+- The key does not cover the compiler or the build machine, and nothing ties it to the bytes of the program: a program copied by hand over the built one, beside the old `build-key`, is not noticed. The recorded SHA-256 lets a reviewer compare the two.
+- A changed digest is noticed because `results_sha256` covers it. Someone who writes a whole false record, with a new `results_sha256`, is not found by this check.
+
 ## Make the run
 
 On a GB10, in a checkout of this repository whose `ragon-engine/` is at the commit to prove, with Python's `pytest` installed and the `ragon` program of the same checkout built (`ragon-admin codex build`; [codex-build.md](codex-build.md)). The tests load only the small checkpoints; a model server may stay up if 17 GB of memory is free (`tiny_memory_gate` holds 6 GB for a moment and keeps 10 GB free).
@@ -42,7 +51,7 @@ bash scripts/engine_server_build.sh ragon-engine ~/engine-hand-run      # no GPU
 flock ~/.ling-gpu.lock python3 scripts/engine_hand_run.py run ragon-engine ~/engine-hand-run .github/engine-hand-runs ~/.local/share/dreamference/ragon/bin/ragon
 ```
 
-The last argument is the program. The script hands it to `tiny_app_server` as `RAGON_BIN` and does not start without it. Started without `RAGON_BIN`, for example by a plain `ctest`, that contract is reported as skipped, and a record refuses a skipped contract.
+The last argument is the program. It must stand where the build put it, with its `build-key`. The script hands it to `tiny_app_server` as `RAGON_BIN` and does not start without it. Started without `RAGON_BIN`, for example by a plain `ctest`, that contract is reported as skipped, and a record refuses a skipped contract.
 
 The run stops itself after 570 seconds, and what did not run is then missing from the record. Commit the new folder together with the pin. A run that does not prove every contract writes no record: it leaves what ran in `~/engine-hand-run/attempt/`, and the same command starts again. An existing record is never overwritten; remove its folder first to record that commit again.
 

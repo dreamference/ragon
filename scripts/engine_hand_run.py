@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
 # Kept by hand beside the engine's own list, so that a contract deleted there is noticed as well as a new one.
 REQUIRED = frozenset(
     {
@@ -62,6 +64,41 @@ PHASES = ("setup", "call", "teardown")
 PASSED = "passed"
 # Makes every pytest write down its cases. It has its own folder, so that nothing else gets on the import path.
 PLUGIN = Path(__file__).resolve().with_name("engine_hand_run_plugin") / "hand_run_cases.py"
+
+
+def checkout_key() -> str:
+    """The build key of this checkout's `ragon`, from the builder's own rule.
+
+    `ragon-admin codex build` writes it beside the program. The Codex source is named by its pin and need not be there.
+    """
+    pin = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD:codex"], text=True)
+    # The file alone: its package would import most of the product.
+    file = ROOT / "dreamference/runner/codex_branded_builder.py"
+    spec = importlib.util.spec_from_file_location("ragon_builder", file)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    named = {"source_commit": classmethod(lambda _: pin.strip())}
+    sys.path.insert(0, str(ROOT))  # the builder asks this checkout for its version
+    try:
+        return str(type("Checkout", (module.CodexBrandedBuilder,), named).build_key())
+    finally:
+        sys.path.remove(str(ROOT))
+
+
+def program_problem(key: str) -> str | None:
+    """Why a `ragon` built under `key` is not the program of this checkout, or None.
+
+    The builder's key covers every file the program is built from, so another commit with the same files will do.
+    """
+    if key == (own := checkout_key()):
+        return None
+    return f"stale: the ragon program has build key {key!r}, this checkout's is {own}"
+
+
+def checksum(results: bytes, pytests: bytes, key: str, program: str) -> str:
+    """The SHA-256 of what a record rests on: the two reports and the program's build key and SHA-256."""
+    return hashlib.sha256(results + pytests + f"{key} {program}\n".encode()).hexdigest()
 
 
 def contracts(registered: Path) -> list[str]:
@@ -243,6 +280,7 @@ def check(
         commit, tests, recorded, code = (
             record[key] for key in ("engine_commit", "tests", "results_sha256", "ctest_exit")
         )
+        built, program = (str(record[key]) for key in ("ragon_build_key", "ragon_sha256"))
         listed = [str(name) for name in tests]
         runs = [
             {
@@ -263,14 +301,16 @@ def check(
     problems = []
     if commit != pin:
         problems.append(f"stale: the record is of engine {commit}, this commit pins {pin}")
-    actual = hashlib.sha256(results + pytests).hexdigest()
+    if stale := program_problem(built):
+        problems.append(stale)
+    actual = checksum(results, pytests, built, program)
     if recorded != actual:
         problems.append(
-            f"results.xml and pytest.json have SHA-256 {actual}, the record says {recorded}"
+            f"the run and its program have SHA-256 {actual}, the record says {recorded}"
         )
     if digest is not None and digest != actual:
         problems.append(
-            f"results.xml and pytest.json have SHA-256 {actual}, the manual start names {digest!r}"
+            f"the run and its program have SHA-256 {actual}, the manual start names {digest!r}"
         )
     if type(code) is not int or code != 0:
         problems.append(f"CTest's exit was {code!r}, not 0")
@@ -299,6 +339,14 @@ def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
         ]
     if not program.is_file():
         return [f"{program} is no file: name the built ragon program that tiny_app_server starts"]
+    program = program.resolve()
+    stamp = program.parent.parent / "build-key"
+    if not stamp.is_file():
+        return [f"{program} has no build-key: build it with `ragon-admin codex build`"]
+    key = stamp.read_text(encoding="utf-8").strip()
+    if stale := program_problem(key):
+        return [stale]
+    digest = hashlib.sha256(program.read_bytes()).hexdigest()
     # What cannot be checked afterwards is refused before the GPU is used.
     source_cases(engine, commit)
     attempts = build / "attempt"
@@ -318,7 +366,7 @@ def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
     output.mkdir()
     server = build / "server"
     started = datetime.now(UTC)
-    variables = environment(output) | {"RAGON_BIN": str(program.resolve())}
+    variables = environment(output) | {"RAGON_BIN": str(program)}
     code = subprocess.run(command, cwd=server, env=variables, check=False).returncode
     finished = datetime.now(UTC)
     # CTest tells a test neither its name nor its row, so the registered command says whose pytest it was. Two
@@ -351,9 +399,10 @@ def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
     record = {
         "engine_commit": commit,
         "tests": contracts(build / "registered.json"),
-        "results_sha256": hashlib.sha256((text + pytests).encode()).hexdigest(),
+        "results_sha256": checksum(text.encode(), pytests.encode(), key, digest),
         "server_sha256": hashlib.sha256((build / "server/ragon-serve").read_bytes()).hexdigest(),
-        "ragon_sha256": hashlib.sha256(program.read_bytes()).hexdigest(),
+        "ragon_build_key": key,
+        "ragon_sha256": digest,
         "ctest_exit": code,
         "started": started.isoformat(timespec="seconds"),
         "finished": finished.isoformat(timespec="seconds"),
