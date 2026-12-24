@@ -1,21 +1,21 @@
 diff --git a/codex-rs/app-server/src/extensions.rs b/codex-rs/app-server/src/extensions.rs
 --- a/codex-rs/app-server/src/extensions.rs
 +++ b/codex-rs/app-server/src/extensions.rs
-@@ -95,2 +95,3 @@ pub(crate) fn thread_extensions(
+@@ -95,2 +95,3 @@
      );
 +    ragon_launcher::airgapped::install(&mut builder);
      codex_guardian_v2::install(&mut builder, auth_manager.clone(), thread_manager);
 diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
 --- a/codex-rs/cli/src/main.rs
 +++ b/codex-rs/cli/src/main.rs
-@@ -2051,2 +2051,3 @@ async fn run_debug_prompt_input_command(
+@@ -2051,2 +2051,3 @@
      );
 +    ragon_launcher::airgapped::install(&mut extensions);
      codex_skills_extension::install(&mut extensions, |config: &Config| {
 diff --git a/codex-rs/linux-sandbox/Cargo.toml b/codex-rs/linux-sandbox/Cargo.toml
 --- a/codex-rs/linux-sandbox/Cargo.toml
 +++ b/codex-rs/linux-sandbox/Cargo.toml
-@@ -21,2 +21,3 @@ clap = { workspace = true, features = ["derive"] }
+@@ -21,2 +21,3 @@
  codex-install-context = { workspace = true }
 +ragon-airgapped = { path = "../ragon/airgapped" }
  codex-network-proxy = { workspace = true }
@@ -54,7 +54,7 @@ diff --git a/codex-rs/linux-sandbox/src/linux_run_main.rs b/codex-rs/linux-sandb
 diff --git a/codex-rs/sandboxing/src/policy_transforms.rs b/codex-rs/sandboxing/src/policy_transforms.rs
 --- a/codex-rs/sandboxing/src/policy_transforms.rs
 +++ b/codex-rs/sandboxing/src/policy_transforms.rs
-@@ -667,2 +667,8 @@ pub fn should_require_platform_sandbox(
+@@ -667,2 +667,8 @@
  
 +/// Whether commands under this profile run with no platform sandbox, so nothing could cut their network (Ragon's `/airgapped on` refuses it, like Full Access).
 +pub fn runs_without_platform_sandbox(profile: &PermissionProfile) -> bool {
@@ -66,7 +66,7 @@ diff --git a/codex-rs/sandboxing/src/policy_transforms.rs b/codex-rs/sandboxing/
 diff --git a/codex-rs/sandboxing/src/policy_transforms_tests.rs b/codex-rs/sandboxing/src/policy_transforms_tests.rs
 --- a/codex-rs/sandboxing/src/policy_transforms_tests.rs
 +++ b/codex-rs/sandboxing/src/policy_transforms_tests.rs
-@@ -1402 +1402,17 @@ fn effective_file_system_sandbox_policy_merges_additional_write_roots() {
+@@ -1402 +1402,17 @@
  }
 +
 +#[test]
@@ -87,7 +87,7 @@ diff --git a/codex-rs/sandboxing/src/policy_transforms_tests.rs b/codex-rs/sandb
 diff --git a/codex-rs/tui/src/chatwidget/permission_popups.rs b/codex-rs/tui/src/chatwidget/permission_popups.rs
 --- a/codex-rs/tui/src/chatwidget/permission_popups.rs
 +++ b/codex-rs/tui/src/chatwidget/permission_popups.rs
-@@ -93,3 +93,4 @@ impl ChatWidget {
+@@ -93,3 +93,4 @@
                  .clone()
 -                .or_else(|| guardian_disabled_reason(false));
 +                .or_else(|| guardian_disabled_reason(false))
@@ -96,48 +96,48 @@ diff --git a/codex-rs/tui/src/chatwidget/permission_popups.rs b/codex-rs/tui/src
 diff --git a/codex-rs/tui/src/chatwidget/permissions_menu.rs b/codex-rs/tui/src/chatwidget/permissions_menu.rs
 --- a/codex-rs/tui/src/chatwidget/permissions_menu.rs
 +++ b/codex-rs/tui/src/chatwidget/permissions_menu.rs
-@@ -56,2 +56,3 @@ impl ChatWidget {
+@@ -56,2 +56,3 @@
      ) -> Option<String> {
 +        if let Some(reason) = ragon_launcher::airgapped::full_access_refusal(self.thread_id, preset.id) { return Some(reason); }
          self.config
 diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 --- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 +++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-@@ -539,2 +539,3 @@ impl ChatWidget {
+@@ -539,2 +539,3 @@
              SlashCommand::Night => self.add_plain_history_lines(ragon_launcher::night::command("", &self.config.cwd).into_iter().map(ratatui::text::Line::from).collect()),
 +            SlashCommand::Airgapped => self.add_plain_history_lines(ragon_launcher::airgapped::session_command(self.thread_id, "", codex_sandboxing::policy_transforms::runs_without_platform_sandbox(self.config.permissions.permission_profile())).into_iter().map(ratatui::text::Line::from).collect()),
              SlashCommand::Ide => {
-@@ -782,2 +783,3 @@ impl ChatWidget {
+@@ -782,2 +783,3 @@
              SlashCommand::Night => self.add_plain_history_lines(ragon_launcher::night::command(trimmed, &self.config.cwd).into_iter().map(ratatui::text::Line::from).collect()),
 +            SlashCommand::Airgapped => self.add_plain_history_lines(ragon_launcher::airgapped::session_command(self.thread_id, trimmed, codex_sandboxing::policy_transforms::runs_without_platform_sandbox(self.config.permissions.permission_profile())).into_iter().map(ratatui::text::Line::from).collect()),
              SlashCommand::Voice => match trimmed.to_ascii_lowercase().as_str() {
-@@ -1208,2 +1210,3 @@ impl ChatWidget {
+@@ -1208,2 +1210,3 @@
              | SlashCommand::Night
 +            | SlashCommand::Airgapped
              | SlashCommand::DebugConfig
 diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
 --- a/codex-rs/tui/src/slash_command.rs
 +++ b/codex-rs/tui/src/slash_command.rs
-@@ -17,2 +17,3 @@ pub enum SlashCommand {
+@@ -17,2 +17,3 @@
      Permissions,
 +    Airgapped,
      Keymap,
-@@ -139,2 +140,3 @@ impl SlashCommand {
+@@ -139,2 +140,3 @@
              SlashCommand::Night => "queue a task for the overnight run",
 +            SlashCommand::Airgapped => "set how much of the internet this session may use",
              SlashCommand::Agents => "open the agent command center",
-@@ -178,2 +180,3 @@ impl SlashCommand {
+@@ -178,2 +180,3 @@
                  | SlashCommand::Night
 +                | SlashCommand::Airgapped
                  | SlashCommand::Voice
-@@ -287,2 +290,3 @@ impl SlashCommand {
+@@ -287,2 +290,3 @@
              | SlashCommand::Night
 +            | SlashCommand::Airgapped
              | SlashCommand::Voice
 diff --git a/codex-rs/app-server/Cargo.toml b/codex-rs/app-server/Cargo.toml
 --- a/codex-rs/app-server/Cargo.toml
 +++ b/codex-rs/app-server/Cargo.toml
-@@ -54,2 +54,3 @@ codex-goal-extension = { workspace = true }
+@@ -54,2 +54,3 @@
  codex-git-attribution = { workspace = true }
 +ragon-launcher = { path = "../ragon" }
  codex-guardian-v2 = { workspace = true }

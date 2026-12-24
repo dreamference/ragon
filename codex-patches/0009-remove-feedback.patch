@@ -1,7 +1,7 @@
 diff --git a/codex-rs/tui/src/chatwidget/turn_runtime.rs b/codex-rs/tui/src/chatwidget/turn_runtime.rs
 --- a/codex-rs/tui/src/chatwidget/turn_runtime.rs
 +++ b/codex-rs/tui/src/chatwidget/turn_runtime.rs
-@@ -564,3 +564,3 @@ impl ChatWidget {
+@@ -564,3 +564,3 @@
  
 -        "Conversation interrupted - tell the model what to do differently. Something went wrong? Hit `/feedback` to report the issue.".to_string()
 +        "Conversation interrupted - tell the model what to do differently.".to_string()
@@ -9,7 +9,7 @@ diff --git a/codex-rs/tui/src/chatwidget/turn_runtime.rs b/codex-rs/tui/src/chat
 diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
 --- a/codex-rs/tui/src/slash_command.rs
 +++ b/codex-rs/tui/src/slash_command.rs
-@@ -308,2 +308,4 @@ impl SlashCommand {
+@@ -308,2 +308,4 @@
              SlashCommand::Voice => true,
 +            // Ragon: /feedback uploads session logs to OpenAI, which an air-gapped tool must not do.
 +            SlashCommand::Feedback => false,
