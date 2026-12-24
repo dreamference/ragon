@@ -104,6 +104,7 @@ _CODE_FENCE: Final[str] = "```"
 _ARG_ENABLE_PREFIX_CACHING: Final[str] = "--enable-prefix-caching"
 _ARG_GMAIL: Final[str] = "gmail"
 _ARG_IMAGES: Final[str] = "images"
+_ARG_RENEW: Final[str] = "renew"
 _PROBE_ERRORS: Final[tuple[type[BaseException], ...]] = (
     OSError,
     ValueError,
@@ -1336,7 +1337,7 @@ class DreamferenceCLIController:
 
     @classmethod
     def _run_images(cls, args: argparse.Namespace, config: DreamferenceConfig) -> int:
-        """Runs `ragon-admin images start|stop|status` (specs/DREAMFERENCE_RAGON_ASK.md §6).
+        """Runs `ragon-admin images start|stop|status|renew` (specs/DREAMFERENCE_RAGON_ASK.md §6).
 
         Args:
             args (argparse.Namespace): The parsed arguments.
@@ -1357,19 +1358,38 @@ class DreamferenceCLIController:
                 print(f"❌ Image search did not start. {ImageSearchSidecar.problem}")
                 return 1
             print(f"✅ Image search is running on http://127.0.0.1:{IMAGE_SEARCH_HOST_PORT}")
+            if ImageSearchSidecar.problem:
+                print(f"⚠️  {ImageSearchSidecar.problem}")
             print(
                 "💡 New ragon sessions on this machine get the image_search tool; it needs SearXNG "
                 "(`ragon-admin searxng start`) and the model server."
             )
             return 0
-        if args.images_command == _ARG_STOP:
-            return 0 if ImageSearchSidecar.stop() else 1
+        if args.images_command in (_ARG_STOP, _ARG_RENEW):
+            stop = args.images_command == _ARG_STOP
+            return 0 if (ImageSearchSidecar.stop() if stop else cls._renew_siglip()) else 1
         if args.images_command == _ARG_STATUS:
             for line in ImageSearchSidecar.status_lines():
                 print(line)
             return 0
-        print("usage: ragon-admin images {start,stop,status,mcp}")
+        print("usage: ragon-admin images {start,stop,status,renew,mcp}")
         return 2
+
+    @classmethod
+    def _renew_siglip(cls) -> bool:
+        """Runs `ragon-admin images renew`, silent when there is nothing to replace.
+
+        Returns:
+            bool: False if an older container could not be replaced.
+        """
+        from dreamference.chat.image_search_sidecar import ImageSearchSidecar
+
+        renewed = ImageSearchSidecar.renew_siglip()
+        if renewed:
+            print("✅ The SigLIP pre-filter was replaced: it no longer sends usage statistics.")
+        elif renewed is False:
+            print(f"❌ {ImageSearchSidecar.problem}")
+        return renewed is not False
 
     @classmethod
     def _run_voice(cls, command: str | None) -> int:
@@ -3381,6 +3401,10 @@ class DreamferenceCLIController:
         )
         images_subparsers.add_parser(
             "status", help="Show the containers, the store and whether the tool is offered"
+        )
+        images_subparsers.add_parser(
+            _ARG_RENEW,
+            help="Replace a SigLIP container of an older version, which sends usage statistics",
         )
         images_subparsers.add_parser(
             "mcp", help="Serve the image_search tool over stdio (ragon starts this)"

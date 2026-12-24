@@ -1904,6 +1904,11 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             sg docker -c "$(printf '%q ' "$VENV_DIR/bin/ragon-admin" "$@") < /dev/null"
         fi
     }
+    # An image-search container of 0.9.11 or earlier sends usage statistics to its maker. `server
+    # start` replaces it too, but an update may end without one (#2279).
+    if [ "$existing_admin" = 1 ] && ! with_docker images renew; then
+        step todo "image search: run \`ragon-admin images renew\` once Docker answers; the older container may still send usage statistics to its maker"
+    fi
     # The local file index's run-time files: PDFium, ONNX Runtime and its embedding model, about
     # 320 MB, each pinned and checked (`ragon-admin docs setup`; ragon-docs itself opens no socket).
     case " $INSTALLED " in

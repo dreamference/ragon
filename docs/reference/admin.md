@@ -1702,6 +1702,10 @@ Remove the image search containers; stored images stay.
 
 Show the containers, the store and whether the tool is offered.
 
+#### `ragon-admin images renew`
+
+Replace a SigLIP container of an older version, which sends usage statistics.
+
 #### `ragon-admin images mcp`
 
 Serve the image_search tool over stdio (ragon starts this).
