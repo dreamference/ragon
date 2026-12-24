@@ -16,10 +16,6 @@ ROOT = Path(__file__).resolve().parent.parent
 STEP = "Check that the workflow files equal the default branch's"
 SCRIPT = "scripts/release_workflow_files.py"
 
-pytestmark = pytest.mark.xfail(
-    strict=True, reason="bug #1661: the release's first job does not compare the workflow files"
-)
-
 
 def _step() -> dict:
     workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
@@ -75,7 +71,9 @@ def test_a_differing_workflow_file_stops_the_release_when_live(cut: Path) -> Non
     _commit(cut, ".github/workflows/release.yml", "name: Release 2\n")
     result = _run(cut, "live")
     assert result.returncode == 1, result.stdout + result.stderr
-    assert result.stdout.startswith("::error::1 workflow files differ from origin/main: release.yml.")
+    assert result.stdout.startswith(
+        "::error::1 workflow files differ from origin/main: release.yml."
+    )
     assert "403" in result.stdout
 
 
