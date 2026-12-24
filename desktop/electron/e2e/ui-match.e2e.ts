@@ -207,6 +207,32 @@ test("R2 (Q1): the first message in a project with no folder runs as a chat with
   }
 });
 
+test("the shell's controls are neutral and home shows the model's whole name: a dialog's main button is ink, a button that is on is grey (tracker #79)", async () => {
+  const { page, close } = await open();
+  /** How far the colour's channels are apart: 0 to 6 is a grey, the accent is over 100. */
+  const tint = (selector: string, property: "backgroundColor" | "color") => page.locator(selector).first().evaluate((element, name) => {
+    const [r, g, b] = getComputedStyle(element)[name].match(/[\d.]+/g)!.map(Number);
+    return Math.max(r, g, b) - Math.min(r, g, b);
+  }, property);
+  try {
+    await mode(page, "Ask");
+    const name = page.locator(".model-chip .model-name");
+    await name.waitFor();
+    expect(await name.evaluate((element) => element.scrollWidth - element.clientWidth), "the model's name is cut").toBeLessThanOrEqual(0);
+    await mode(page, "Work");
+    await page.locator(".thread", { hasText: "GB10" }).click();
+    const review = page.locator("main .bar .bar-action[aria-pressed], main .bar .bar-action").last();
+    await review.waitFor();
+    await page.evaluate(() => { const probe = document.createElement("button"); probe.className = "icon bar-action active"; document.querySelector("main .bar")!.append(probe); });
+    expect(await tint("main .bar .bar-action.active", "backgroundColor"), "a bar button that is on").toBeLessThanOrEqual(6);
+    expect(await tint("main .bar .bar-action.active", "color"), "its icon").toBeLessThanOrEqual(6);
+    await page.getByRole("button", { name: "Add project" }).first().dispatchEvent("click");
+    const main = page.locator("[role=dialog] button.primary");
+    await main.waitFor();
+    expect(await tint("[role=dialog] button.primary", "backgroundColor"), "a dialog's main button").toBeLessThanOrEqual(6);
+  } finally { await close(); }
+});
+
 test("home has a New tab button at the header's right end, whose menu opens a tab", async () => {
   const { page, close } = await open();
   try {
