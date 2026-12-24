@@ -196,7 +196,8 @@ def engine_with(folder: Path, contract: str) -> str:
     """An engine checkout whose contracts all hold `contract`, at the commit returned."""
     (folder / "tests/server").mkdir(parents=True)
     for name in CONTRACTS:
-        (folder / f"tests/server/{name}.py").write_text(contract)
+        own = f"\n\n{KNOWN_BUG}" if name == "tiny_http" else ""
+        (folder / f"tests/server/{name}.py").write_text(contract + own)
     # As in the engine: pytest then names a contract's file from this folder, not from the engine's root.
     (folder / "tests/server/pytest.ini").write_text("[pytest]\npython_files = test_*.py\n")
     (folder / ".gitignore").write_text("__pycache__/\n")
@@ -206,6 +207,13 @@ def engine_with(folder: Path, contract: str) -> str:
     return git(folder, "rev-parse", "HEAD")
 
 
+# The one case that may fail, for the bug the script lists with it, and what pytest reports of it.
+KNOWN = "tests/server/tiny_http.py::test_spec_stats_give_each_drafters_verify_time"
+KNOWN_BUG = (
+    "import pytest\n\n@pytest.mark.xfail(strict=True, reason='bug #1314: a gap')\n"
+    "def test_spec_stats_give_each_drafters_verify_time():\n    assert False\n"
+)
+GAP = "xfail: bug #1314: a gap"
 FOUR_CASES = (
     "import pytest\n\n@pytest.mark.parametrize('n', range(3))\ndef test_reply(n):\n    pass\n\n"
     "def test_stream():\n    pass\n"
@@ -220,6 +228,8 @@ def pytest_run(name: str, cases: list[str] = CASES, file: str = "", code: object
     """What a hand run records of a contract's pytest process, all of whose `cases` passed."""
     path = f"tests/server/{file or name}.py"
     reports = [[f"{path}::{case}", phase, "passed"] for case in cases for phase in PHASES]
+    if name == "tiny_http":
+        reports += [[KNOWN, phase, GAP if phase == "call" else "passed"] for phase in PHASES]
     return {"test": name, "exit": code, "reports": reports}
 
 
@@ -791,6 +801,68 @@ def test_exactly_the_engines_cases_must_have_passed(
     assert result and f"tiny_chat: {error}" in result
 
 
+@pytest.mark.parametrize(
+    ("phase", "outcome"),
+    [
+        ("call", "passed"),
+        ("call", "xpass"),
+        ("call", "xfail"),
+        ("call", "skipped"),
+        ("call", "failed"),
+        ("call", "xfail: a gap"),
+        ("call", "xfail: bug #99: a gap"),
+        ("call", "xfail: bug #13140: a gap"),
+        ("call", "xfail: reason: bug #1314: called in the test"),
+        ("call", "xfail: [NOTRUN] bug #1314: a gap"),
+        ("setup", GAP),
+        ("teardown", GAP),
+    ],
+)
+def test_a_listed_case_must_fail_for_its_own_bug(
+    recorded: HandRun, phase: str, outcome: str
+) -> None:
+    runs = [pytest_run(name) for name in CONTRACTS]
+    [report_of_it] = [row for run in runs for row in run["reports"] if row[:2] == [KNOWN, phase]]
+    report_of_it[2] = outcome
+    recorded.write(report(PASSES), runs)
+    output = recorded.gate()
+    assert output and f"tiny_http: {KNOWN} {outcome} in {phase}" in output
+
+
+def test_the_bug_of_a_listed_case_excuses_no_other(recorded: HandRun) -> None:
+    recorded.write(report(PASSES), with_chat(ending("test_stream", "call", GAP)))
+    output = recorded.gate()
+    assert output and f"tiny_chat: {CHAT}test_stream {GAP} in call" in output
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (KNOWN_BUG, ""),
+        ("test_spec_stats_give", "test_other_stats_give"),
+        ("@pytest.mark.xfail(strict=True, reason='bug #1314: a gap')\n", ""),
+        ("strict=True, ", ""),
+        ("strict=True", "strict=False"),
+        ("strict=True", "condition=True, strict=True"),
+        ("xfail(strict", "xfail(True, strict"),
+        ("#1314", "#1315"),
+        ("#1314", "#13140"),
+        ("reason='bug #1314: a gap'", "raises=AssertionError"),
+    ],
+)
+def test_the_engine_must_mark_the_listed_case_itself(tmp_path: Path, old: str, new: str) -> None:
+    """Read the mark from the engine, before the GPU is used and again when the record is checked."""
+    engine = tmp_path / "engine"
+    commit = engine_with(engine, FOUR_CASES)
+    assert KNOWN in hand_run.source_cases(engine, commit)["tiny_http"]
+    file = engine / "tests/server/tiny_http.py"
+    assert file.read_text().count(old) == 1
+    file.write_text(file.read_text().replace(old, new))
+    git(engine, "commit", "-qam", "changed")
+    with pytest.raises(SystemExit, match=r"#1314.*test_spec_stats_give_each_drafters_verify_time"):
+        hand_run.source_cases(engine, git(engine, "rev-parse", "HEAD"))
+
+
 def test_a_process_of_no_contract_is_refused(recorded: HandRun) -> None:
     recorded.write(report(PASSES), [*with_chat(pytest_run("tiny_chat")), pytest_run("")])
     output = recorded.gate()
@@ -910,13 +982,28 @@ def test_a_failed_hand_run_writes_no_record_and_can_be_repeated(
 
 
 @needs_ctest
+def test_a_listed_case_that_passes_is_refused(tmp_path: Path) -> None:
+    """Refuse a pass too: the bug is gone, so the mark and the entry have to go."""
+    built = Build(tmp_path, ONE_CASE)
+    file = built.engine / "tests/server/tiny_http.py"
+    file.write_text(file.read_text().replace("assert False", "pass"))
+    git(built.engine, "commit", "-qam", "repaired")
+    built.commit = git(built.engine, "rev-parse", "HEAD")
+    (built.build / "commit").write_text(built.commit)
+    assert "tiny_http: failed" in built.run()
+    assert not built.records.exists()
+
+
+@needs_ctest
 def test_a_hand_run_of_half_the_cases_is_refused(tmp_path: Path) -> None:
     """Narrower discovery reports neither a skip nor a deselection."""
     built = Build(tmp_path, CONTRACT)
     built.register(options="-o python_functions=test_reply")
     problems = built.run()
     assert sorted(problems[:-1]) == [
-        f"{name}: no pass of tests/server/{name}.py::test_contract" for name in sorted(CONTRACTS)
+        f"{name}: no pass of tests/server/{name}.py::test_contract"
+        + (f", {KNOWN}" if name == "tiny_http" else "")
+        for name in sorted(CONTRACTS)
     ]
     assert not built.records.exists()
 
@@ -932,13 +1019,13 @@ ODD: dict[str, tuple[str, str, str, str | None]] = {
         "@pytest.mark.xfail(reason='gap')\ndef test_last():\n    pass\n",
         "",
         "",
-        "tests/server/tiny_chat.py::test_last xfail in call",
+        "tests/server/tiny_chat.py::test_last xpass in call",
     ),
     "xfail": (
         "@pytest.mark.xfail(reason='gap')\ndef test_last():\n    assert False\n",
         "",
         "",
-        "tests/server/tiny_chat.py::test_last xfail in call",
+        "tests/server/tiny_chat.py::test_last xfail: gap in call",
     ),
     "deselected": (
         "def test_last():\n    pass\n",

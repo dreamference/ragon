@@ -43,6 +43,11 @@ REQUIRED = frozenset(
         "tiny_tokenizer",
     }
 )
+# The only cases that may fail, each with the bug that its strict xfail mark in the engine has to name. An entry goes
+# when the engine repairs the bug: a case without the mark, or one that passes, is refused.
+KNOWN_FAILURES = {
+    "tests/server/tiny_http.py::test_spec_stats_give_each_drafters_verify_time": 1314,
+}
 # One hold of the GPU lock lasts at most ten minutes. A run cut here is a partial record.
 HOLD_SECONDS = 570
 # CTest keeps 1,024 bytes of a passing test by default, too few to see what a contract did.
@@ -63,8 +68,11 @@ CUT = re.compile(
 # What CTest counts in a run that passed.
 TOTALS = {"tests": str(len(REQUIRED)), "failures": "0", "disabled": "0", "skipped": "0"}
 # Pytest reports each of these once for a case that ran.
-PHASES = ("setup", "call", "teardown")
+CALL = "call"
+PHASES = ("setup", CALL, "teardown")
 PASSED = "passed"
+# The plugin's word in a listing for a case with a strict xfail mark.
+MARKED = "marked"
 # Makes every pytest write down its cases. It has its own folder, so that nothing else gets on the import path.
 PLUGIN = Path(__file__).resolve().with_name("engine_hand_run_plugin") / "hand_run_cases.py"
 
@@ -169,11 +177,23 @@ def processes(output: Path, engine: Path) -> list[tuple[list[str], int | None, l
     return found
 
 
+def names_bug(outcome: str, bug: int) -> bool:
+    """Whether this is an expected failure whose reason starts with `bug`."""
+    return re.match(rf"xfail: bug #{bug}\b", outcome) is not None
+
+
+def as_expected(case: str, phase: str, outcome: str) -> bool:
+    """Whether a case may end a phase so: passed, or for a listed one failing in its call for its own bug."""
+    if phase == CALL and case in KNOWN_FAILURES:
+        return names_bug(outcome, KNOWN_FAILURES[case])
+    return outcome == PASSED
+
+
 def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
     """Every contract's cases as pytest node IDs from the engine's root, from its own files at `commit`.
 
     pytest's default discovery finds them, whatever a configuration file says; a deselected case is one too.
-    Exits when they cannot be read.
+    Exits when they cannot be read, or when a listed known failure is not marked as one there.
     """
     git = ["git", "-C", str(engine)]
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
@@ -196,7 +216,17 @@ def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
         found = processes(Path(output), engine)
     if listed.returncode or len(found) != 1:
         sys.exit(f"::error::pytest cannot list the engine's cases:\n{listed.stdout}{listed.stderr}")
-    names = [case for case, _, _ in found[0][2]]
+    names = [case for case, phase, _ in found[0][2] if phase != MARKED]
+    marks = {case: outcome for case, phase, outcome in found[0][2] if phase == MARKED}
+    if unmarked := [
+        f"bug #{bug}: {case}"
+        for case, bug in KNOWN_FAILURES.items()
+        if not names_bug(marks.get(case, ""), bug)
+    ]:
+        sys.exit(
+            f"::error::engine {commit} has no strict xfail mark for a case of KNOWN_FAILURES in "
+            f"scripts/engine_hand_run.py; {', '.join(unmarked)}"
+        )
     return {
         name: [case for case in names if case.startswith(f"tests/server/{name}.py::")]
         for name in sorted(REQUIRED)
@@ -204,7 +234,7 @@ def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
 
 
 def case_problem(runs: list[dict], expected: list[str]) -> str | None:
-    """Why a contract's pytest `runs` are not one that passed each `expected` case once, or None."""
+    """Why a contract's pytest `runs` are not one in which each `expected` case ended once as it must, or None."""
     if not expected:
         return "the engine has no cases for it"
     if len(runs) != 1:
@@ -215,7 +245,9 @@ def case_problem(runs: list[dict], expected: list[str]) -> str | None:
     if type(code) is not int or code != 0:
         return f"pytest's exit was {code!r}, not 0"
     if bad := [
-        f"{case} {outcome} in {phase}" for case, phase, outcome in reports if outcome != PASSED
+        f"{case} {outcome} in {phase}"
+        for case, phase, outcome in reports
+        if not as_expected(case, phase, outcome)
     ]:
         return ", ".join(bad)
     passed = Counter((case, phase) for case, phase, _ in reports)

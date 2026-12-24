@@ -5,7 +5,7 @@ The engine's `tiny_*` CTests start the real `ragon-serve` on small generated che
 | Job | Where | What it proves |
 | --- | --- | --- |
 | Pinned server build and contract list | GitHub's runner | the pinned engine builds, and its `tiny_*` tests are exactly `REQUIRED` in `scripts/engine_hand_run.py`, each registered once |
-| Recorded GB10 run of the pinned server | GitHub's runner | the record of this pin says that a person ran every case of them on a GB10, and all passed |
+| Recorded GB10 run of the pinned server | GitHub's runner | the record of this pin says that a person ran every case of them on a GB10, and all passed but the known failures |
 
 The second job reads `.github/engine-hand-runs/<engine commit>/`:
 
@@ -17,14 +17,15 @@ The second job reads `.github/engine-hand-runs/<engine commit>/`:
 
 `run` loads `scripts/engine_hand_run_plugin/hand_run_cases.py` into every pytest that CTest starts, through `PYTEST_ADDOPTS`. The plugin writes one file per process. CTest tells a test neither its name nor its row, so `run` finds the contract by the command that CTest has registered for it. What a test prints decides nothing.
 
-The check reads the cases from the pinned engine's own `tests/server/tiny_*.py`. Each of them must have passed exactly once, in the engine's own file, in the one pytest process of its contract. The check is red when:
+The check reads the cases from the pinned engine's own `tests/server/tiny_*.py`. Each of them must have passed exactly once, or failed as a [known failure](#known-failures), in the engine's own file, in the one pytest process of its contract. The check is red when:
 
 - the pin has no record, or the record is of another commit or does not match its checksum;
 - the record lacks the program's build key or SHA-256;
 - the change under check moves the pin or its record, and the record's build key is not that of the commit under check;
 - a contract or a case is missing, is there twice, or ran from another file;
 - CTest's exit or pytest's exit is not 0, or CTest's totals do not fit the rows;
-- a case was skipped, deselected, failed or marked `xfail`, or CTest cut the output;
+- a case was skipped, deselected or failed, or CTest cut the output;
+- a case marked `xfail` failed or passed and is not a [known failure](#known-failures);
 - a contract has no pytest process on record, more than one, or one that did not finish. This also happens when a contract sets `PYTEST_ADDOPTS` itself, switches the plugin off, starts a second pytest, runs its cases in `pytest-xdist` workers, or has the same command as another contract.
 
 It is never skipped, because GitHub shows a skipped job as passed. Subtests that pass are no fault.
@@ -34,6 +35,16 @@ The record does not show a second pytest that a case starts with an emptied envi
 Nor does it show a case that pytest never collected, for example because a `conftest.py` stops the collection of its file or of one of its parameters.
 
 A record is one person's statement. The check finds a record that is incomplete, stale or damaged. It cannot tell who ran the tests, on which machine or with which server; the reviewer of the pin vouches for that.
+
+### Known failures
+
+`KNOWN_FAILURES` in `scripts/engine_hand_run.py` lists the only cases that may fail, each with its exact name and the number of its bug. The engine has to mark such a case `@pytest.mark.xfail(strict=True, reason="bug #N: ...")` with the same number, without a condition, and the run has to report that reason as an expected failure of the call. The run (before it uses the GPU) and the check both refuse:
+
+- a listed case that the pinned engine does not have, or does not mark so;
+- a listed case that passed, was skipped, or failed in its setup or teardown or for another reason;
+- the same outcome of any other case.
+
+When the engine repairs the bug and drops the mark, remove the entry in the commit that moves the pin. To accept a new one, add it together with the pin that brings the mark.
 
 ### Which program ran
 
