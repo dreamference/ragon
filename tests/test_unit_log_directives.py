@@ -40,6 +40,8 @@ RUST_UNIT_FILES = {
     "ragon-rs/signal/src/unit.rs": "signal",
     "ragon-rs/sync/src/cli.rs": "sync",
     "ragon-rs/watchdog/src/service.rs": "primary-watchdog",
+    # The boot job that finishes or undoes an interrupted update (ragon-rescue is the launcher's helper).
+    "ragon-rs/update-rollback/src/boot.rs": "launcher",
     "ragon-rs/web/src/cli.rs": "web",
     "ragon-rs/chat/src/cli.rs": "chat",
 }
@@ -61,6 +63,14 @@ RUST_UNIT_READERS = {
         ('.filter_map(|line| line.strip_prefix("ExecStart="));',),
     ),
 }
+# The one file that writes a DROP-IN over a unit that exists already: it changes only which program
+# starts, so the unit under it keeps its own directives. With why, and the exact code lines.
+RUST_UNIT_DROP_INS = {
+    "ragon-rs/update-rollback/src/units.rs": (
+        "puts the version that the update record names in front of a unit's own start command",
+        (r'''"{HEAD}[Service]\nExecStart=\nExecStart={prefix}{rescue} --start={label} -- {command}\n"''',),
+    ),
+}
 # A top-level `#[cfg(test)] mod name {` up to its closing `}` in column 0 (rustfmt's layout). A
 # raw string inside the module with a lone `}` line would end it early: the fixtures after it then
 # count as production code and the guard fails loudly, never quietly.
@@ -80,7 +90,7 @@ def _unlisted_writers(sources: dict[Path, str], writers: set[Path]) -> set[Path]
     for path, text in sources.items():
         if "ExecStart=" not in text or path in writers:
             continue
-        reader = RUST_UNIT_READERS.get(path.as_posix())
+        reader = (RUST_UNIT_READERS | RUST_UNIT_DROP_INS).get(path.as_posix())
         if reader is not None and _production_code_lines(text) == list(reader[1]):
             continue
         unlisted.add(path)
@@ -242,6 +252,17 @@ def test_the_unit_reader_names_execstart_only_to_parse_it(path, reader):
         assert 'strip_prefix("ExecStart=")' in line, f"{path}: {line}"
     found = _production_code_lines((ROOT / path).read_text(encoding="utf-8"))
     assert found == list(lines), f"{path}: production lines naming ExecStart= changed: {found}"
+
+
+@pytest.mark.parametrize("path,drop_in", sorted(RUST_UNIT_DROP_INS.items()))
+def test_the_drop_in_only_replaces_the_start_command(path, drop_in):
+    """It clears the unit's `ExecStart=`, sets its own, and touches no log directive."""
+    reason, lines = drop_in
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert reason.strip()
+    assert _production_code_lines(source) == list(lines)
+    assert all(r"[Service]\nExecStart=\nExecStart=" in line for line in lines)
+    assert not re.search("SyslogIdentifier=|LogExtraFields=|LogRateLimit", source)
 
 
 def test_a_new_unlisted_writer_still_fails():
