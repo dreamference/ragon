@@ -190,7 +190,7 @@ pub fn save_owner_pairing(state_dir: &Path, pairing: &OwnerPairing) -> io::Resul
         return Err(invalid("non-loopback owner pairings must use https://"));
     }
     if let Some(pem) = &pairing.ca_pem {
-        let _ = parse_pinned_roots(pem.as_bytes()).map_err(|e| invalid(&e))?;
+        primary_trust::given(&[Given { pem: pem.as_bytes().to_vec(), node: None }]).map_err(|e| invalid(&e))?;
     }
     if pairing
         .account_id
