@@ -36,7 +36,7 @@ on:
           - github
       windows_engine_runner:
         # The Node engine job only: a JSON runs-on value (a self-hosted runner holding the staged engine,
-        # e.g. '["self-hosted","windows","x64","rel11-win"]'); empty: the WINDOWS_X64_RUNNER box, when the
+        # e.g. '["self-hosted","windows","x64","engine-win"]'); empty: the WINDOWS_X64_RUNNER box, when the
         # x86-64 build runs there. Lets the engine be packed on another box while the x86-64 build is on GitHub.
         description: "Runner for the Windows node engine job only (JSON runs-on; empty: the WINDOWS_X64_RUNNER box when windows_x64_runner is box)"
         type: string
@@ -53,7 +53,7 @@ on:
         default: box
       windows_engine_runner:
         # The Node engine job only: a JSON runs-on value (a self-hosted runner holding the staged engine,
-        # e.g. '["self-hosted","windows","x64","rel11-win"]'); empty: the WINDOWS_X64_RUNNER box, when the
+        # e.g. '["self-hosted","windows","x64","engine-win"]'); empty: the WINDOWS_X64_RUNNER box, when the
         # x86-64 build runs there. Lets the engine be packed on another box while the x86-64 build is on GitHub.
         description: "Runner for the Windows node engine job only (JSON runs-on; empty: the WINDOWS_X64_RUNNER box when windows_x64_runner is box)"
         type: string
@@ -169,6 +169,8 @@ jobs:
         run: |
           pip install --no-deps -e .
           pip install requests rich
+          # For the launcher tests: tests/pairing_live.rs runs the accounts service from this checkout.
+          pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/launcher-tests.txt
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: ${{ matrix.target }}
@@ -303,6 +305,36 @@ jobs:
             if ($null -ne $savedPath) { $envKey.SetValue("Path", "$savedPath;$($env:RAGON_INSTALL_DIR)", $savedKind) }
             $envKey.Close()
           }
+      # The signed path of install.ps1 (Test-Signature -> ssh-keygen.exe -Y verify, under 5.1): the
+      # stand-in release is signed with a key made here, and a copy of install.ps1 trusts that key.
+      # A signed release installs; the same release with SHA256SUMS changed after signing does not.
+      - name: install.ps1 verifies the release signature under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $work = Join-Path $env:RUNNER_TEMP "signed-release"
+          $installDir = Join-Path $env:RUNNER_TEMP "signed-install\bin"
+          foreach ($case in @("signed", "tampered")) {
+            $assets = Join-Path $work "$case-assets"
+            New-Item -ItemType Directory -Force -Path $assets | Out-Null
+            Copy-Item dist\* $assets
+            $flag = if ($case -eq "tampered") { "--tamper" } else { "" }
+            python .github\scripts\sign_fake_release.py $assets (Join-Path $work "$case-keys") $flag
+            if ($LASTEXITCODE -ne 0) { throw "signing the stand-in release failed" }
+            $port = if ($case -eq "tampered") { "8790" } else { "8789" }
+            $server = Start-Process -PassThru -NoNewWindow python -ArgumentList ".github\scripts\fake_release.py", $assets, $port, "dreamference/ragon", "v0.9.99-ci"
+            Start-Sleep -Seconds 3
+            $env:RAGON_RELEASE_API = "http://127.0.0.1:$port"
+            $env:RAGON_INSTALL_DIR = $installDir
+            try {
+              & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work "$case-keys\install.ps1") -Version v0.9.99-ci
+              $code = $LASTEXITCODE
+            } finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+            if ($case -eq "signed" -and $code -ne 0) { throw "a correctly signed release did not install" }
+            if ($case -eq "tampered" -and $code -eq 0) { throw "a release whose SHA256SUMS changed after signing installed" }
+          }
+          # Clear the expected refusal's exit code before the Actions wrapper returns it.
+          $LASTEXITCODE = 0
       # Phase 2 (WINDOWS_ARM §7, §14, §18): the refusal at `on`, the offline account taking a
       # sandboxed command's network away, and the egress audit over ETW, against a stand-in model
       # server. The runner is an administrator, which both the sandbox and ETW need.
@@ -490,6 +522,31 @@ jobs:
           if ($failures.Count -gt 0) { throw ($failures -join "; ") }
           # The refusals left a non-zero $LASTEXITCODE, which the runner would take as the step's result.
           exit 0
+      - name: Launcher hooks complete on Windows
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
+          $workspace = Join-Path $env:RUNNER_TEMP "launcher-hook-work"
+          New-Item -ItemType Directory -Force $workspace | Out-Null
+          $env:DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:8796"
+          $stub = Join-Path $env:GITHUB_WORKSPACE ".github\scripts\stub_model_server.py"
+          $server = Start-Process -PassThru -NoNewWindow python -ArgumentList "`"$stub`"", "8796", "--shell-call", '"Set-Content -LiteralPath hook-probe.txt -Value tool-ran"'
+          try {
+            Start-Sleep -Seconds 3
+            Set-Location $workspace
+            $out = & $ragon -c windows.sandbox=elevated -s workspace-write exec --skip-git-repo-check "Run the shell probe" 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Host $out
+            if ($code -ne 0) { throw "the shell probe session exited $code" }
+            if ($out -match 'hook:[^\r\n]*\bFailed\b') { throw "a launcher hook failed" }
+            foreach ($event in @("PreToolUse", "PostToolUse", "Stop")) {
+              if ($out -notmatch "hook: $event Completed") { throw "$event did not complete" }
+            }
+            if ((Get-Content hook-probe.txt -ErrorAction Stop) -ne "tool-ran") { throw "the shell call did not write the probe" }
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
       # `ragon uninstall` (WINDOWS_ARM section 16.4) on what install.ps1 installed: the folder (the
       # running ragon.exe by a detached step once it exits), the user's Path entry and the mDNS rule.
       # The runner is an administrator, so the firewall step runs without a prompt.
@@ -712,6 +769,9 @@ jobs:
       - name: Work window frontend
         working-directory: desktop/ui
         shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
         run: |
           set -euo pipefail
           npm ci
@@ -728,11 +788,16 @@ jobs:
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
           npm run typecheck
           npm run package
+          # The built bundles hold no credential: fails, never skips, when one is missing.
+          npm run test:bundles
       # The main process's unit tests on Windows (paths compared as the file system
       # has them, `.cmd` stand-ins for ragon, cmd.exe for tasks): they gate the job again.
       - name: Main process unit tests
         working-directory: desktop/electron
         shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
         run: npm test
       # The installer, built with makensis (where it comes from: below).
       - name: Installer
@@ -791,10 +856,22 @@ jobs:
           $env:CODEX_HOME = Join-Path $scratch ".ragon"
           $env:RAGON_APP_AUDIT = "8"
           $env:ELECTRON_ENABLE_LOGGING = "1"
-          $started = Start-Process -FilePath $app -PassThru
-          $null = $started.Handle  # kept, so ExitCode is there after the app has gone
-          if (-not $started.WaitForExit(90000)) { Stop-Process -Id $started.Id -Force; throw "the app did not quit by itself" }
-          if ($started.ExitCode -ne 0) { throw "the app exited with $($started.ExitCode)" }
+          # `ragon app-server` answers the app only once its model server does: a stand-in one.
+          $portFile = Join-Path $env:RUNNER_TEMP "audit-model-port"
+          Remove-Item $portFile -ErrorAction SilentlyContinue
+          $model = Start-Process -FilePath python -ArgumentList "scripts\audit_model_server.py", "`"$portFile`"" -PassThru -NoNewWindow
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            while (-not (Test-Path $portFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            $env:DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:$(Get-Content $portFile -ErrorAction Stop)"
+            $started = Start-Process -FilePath $app -PassThru
+            $null = $started.Handle  # kept, so ExitCode is there after the app has gone
+            if (-not $started.WaitForExit(90000)) { Stop-Process -Id $started.Id -Force; throw "the app did not quit by itself" }
+            if ($started.ExitCode -ne 0) { throw "the app exited with $($started.ExitCode)" }
+          } finally {
+            Stop-Process -Id $model.Id -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:DREAMFERENCE_VLLM_HOST -ErrorAction SilentlyContinue
+          }
           $data = Join-Path $env:LOCALAPPDATA "dev.dreamference.ragon"
           if (-not (Test-Path $data)) { throw "the app wrote no data folder at $data" }
           if (Test-Path (Join-Path $scratch ".local\share\dev.dreamference.ragon")) { throw "the app wrote its data under .local\share" }

@@ -19,7 +19,7 @@ on:
         required: true
         type: string
       prerelease:
-        description: "Mark as a pre-release"
+        description: "Mark as a pre-release (never Latest, never offered by ragon update); required for a suffixed version like 0.9.11-beta.1, refused for a full one"
         type: boolean
         default: false
       draft:
@@ -78,11 +78,15 @@ on:
           - github
       windows_engine_runner:
         # The Node engine job only: a JSON runs-on value (a self-hosted runner holding the staged engine,
-        # e.g. '["self-hosted","windows","x64","rel11-win"]'); empty: the WINDOWS_X64_RUNNER box, when the
+        # e.g. '["self-hosted","windows","x64","engine-win"]'); empty: the WINDOWS_X64_RUNNER box, when the
         # x86-64 build runs there. Lets the engine be packed on another box while the x86-64 build is on GitHub.
         description: "Runner for the Windows node engine job only (JSON runs-on; empty: the WINDOWS_X64_RUNNER box when windows_x64_runner is box)"
         type: string
         default: ""
+      build_desk:
+        description: "Also build the desk environment archives, ragon-desk-<target>.tar.zst (desk-bundles.yml)"
+        type: boolean
+        default: true
       build_clients:
         description: "Also build the client for Intel/AMD Linux and macOS (build-clients.yml)"
         type: boolean
@@ -110,6 +114,12 @@ on:
         options:
           - staged
           - build
+      build_ide_extension:
+        # Off by default until the remaining IDE extension rows land on main, so a release cut
+        # before then does not ship or publish the stub extension on Open VSX.
+        description: "Also build the VS Code family editor extension (.vsix) and upload to Open VSX on a published release"
+        type: boolean
+        default: false
 
 # Read-only by default; only the job that publishes the release may write (security review).
 # Every action is pinned to a commit, with its tag in a comment, so a moved tag cannot
@@ -132,10 +142,22 @@ jobs:
     outputs:
       skip_release_notes: ${{ steps.release-notes.outputs.skip_release_notes }}
     steps:
+      # The release check suites test the packaged app of this run whenever the agent is built.
+      - name: Check that the inputs fit together
+        env:
+          BUILD_RAGON: ${{ inputs.build_ragon }}
+          BUILD_DESKTOP: ${{ inputs.build_desktop }}
+        run: |
+          if [[ "$BUILD_RAGON" == "true" && "$BUILD_DESKTOP" != "true" ]]; then
+            echo "::error::build_ragon needs build_desktop: the release check suites test the packaged app of the same run"
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Check version format and that the tag is free
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::'$VERSION' is not a version like 0.9.0, 0.9.0-rc.1, 0.9.9.2 or 0.9.9.2-rc.1"
@@ -143,6 +165,17 @@ jobs:
           fi
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
             echo "::error::Tag $TAG already exists"
+            exit 1
+          fi
+          # A version with a suffix (0.9.11-beta.2, the weekly pre-release; 0.9.10-rc.1) is published
+          # only as a pre-release, which GitHub never makes Latest and `ragon update` never offers;
+          # a full version never is one. So no typo can put a pre-release in front of stable nodes.
+          if [[ "$VERSION" == *-* && "$PRERELEASE" != "true" ]]; then
+            echo "::error::'$VERSION' is a pre-release version: dispatch with prerelease"
+            exit 1
+          fi
+          if [[ "$VERSION" != *-* && "$PRERELEASE" == "true" ]]; then
+            echo "::error::'$VERSION' is a full version; a pre-release carries a suffix like -beta.1 or -rc.1"
             exit 1
           fi
       # The release's description is the text between the rules of specs/DREAMFERENCE_RELEASE_<version>.md,
@@ -268,18 +301,34 @@ jobs:
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}
       build_clients: ${{ inputs.build_clients }}
+      build_desk: ${{ inputs.build_desk }}
       macos_runner: ${{ inputs.macos_runner }}
       build_mac_preview: ${{ inputs.build_mac_preview }}
       # What mac-clients staged is not built again; empty lists the whole matrix.
       client_targets: ${{ needs.mac-clients.outputs.targets }}
       dmg_arches: ${{ needs.mac-clients.outputs.arches }}
+      build_ide_extension: ${{ inputs.build_ide_extension }}
       # The macOS binaries and the dmgs signed and notarised with the Developer ID once the Apple
       # secrets are in the release environment; unsigned as before while they are not
       # (docs/dev/macos-signing.md).
       sign: true
 
+  # The env-gated conformance suites, switched on, on the release node: a suite that skips or a node
+  # that is not armed fails the release (scripts/release_check_suites.py).
+  # They test the ragon-binaries artifact, which only the ragon build uploads: with build_ragon off
+  # there is nothing to test, the job is skipped and the release does not wait on it.
+  suites:
+    needs: [validate, build]
+    if: ${{ inputs.build_ragon }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-check-suites.yml
+    with:
+      version: ${{ inputs.version }}
+
   release:
-    needs: [validate, build, mac-clients]
+    needs: [validate, build, mac-clients, suites]
     permissions:
       contents: write
       # Build provenance: the OIDC token Sigstore certifies, and the right to store the attestation.
@@ -287,7 +336,7 @@ jobs:
       attestations: write
     # The builds whose inputs are off are skipped inside `build`, which still succeeds; the release
     # goes out without them. Any build that ran and failed fails `build`, and nothing is published.
-    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (needs.suites.result == 'success' || needs.suites.result == 'skipped') }}
     # The signing key lives only in this environment, which only `main` and `release/*` can use: a
     # workflow pushed to any other branch cannot read it. No approval is asked.
     environment: release
@@ -312,8 +361,25 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
-          pattern: '!release-note-row-*'
+          pattern: '!{release-note-row-*,plugins-mirror-egress}'
           merge-multiple: true
+      - name: Require release plugin mirror
+        if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
+        run: test -s artifacts/plugins-mirror.tar.zst
+      # A Linux and Mac pre-release (the weekly 0.9.11-beta.N) carries no Windows file: the Python
+      # distribution's PowerShell scripts (install.ps1, fit.ps1) are left out here, before anything
+      # is checksummed or signed, and the asset check below stops the release if any other Windows
+      # file is left (release_asset_check.py --without-windows).
+      - name: Leave the Windows scripts out of a Linux and Mac pre-release
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+        run: |
+          if [[ "$PRERELEASE" != "true" || "$BUILD_WINDOWS" == "true" ]]; then
+            echo "Windows is part of this release; nothing left out."
+            exit 0
+          fi
+          find artifacts -type f -name '*.ps1' -print -delete
       # The Mac engine built on our own Mac (scripts/mac_engine_stage.py): for the version
       # .github/release-engine-macos.json pins, mac-engine.yml built nothing, and the tarball comes from
       # the draft release the pin names (only a token that can write sees a draft, so here and not in
@@ -364,6 +430,23 @@ jobs:
             mv -- "$file" "$target"
           done
           echo "renamed ${#tilded[@]} files"
+      # Each desk archive's checksum line joins its target's ragon-<target>.sha256sums, the file
+      # `ragon update` checks every archive against. A target whose client is not in this release has
+      # no sums file, so nothing would fetch its desk archive: it is left out.
+      - name: Add the desk archives to the per-target sums
+        run: |
+          shopt -s nullglob
+          for fragment in artifacts/ragon-desk-*.sha256; do
+            name="${fragment##*/}"; target="${name#ragon-desk-}"; target="${target%.sha256}"
+            sums="artifacts/ragon-$target.sha256sums"
+            if [[ -f "$sums" ]]; then
+              cat "$fragment" >> "$sums"
+            else
+              echo "::warning::No client for $target in this release; leaving out ragon-desk-$target.tar.zst"
+              rm -f -- "artifacts/ragon-desk-$target.tar.zst"
+            fi
+            rm -f -- "$fragment"
+          done
       - name: Write and sign SHA256SUMS
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -415,6 +498,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SKIP_RELEASE_NOTES: ${{ needs.validate.outputs.skip_release_notes }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+          BUILD_DESKTOP: ${{ inputs.build_desktop }}
+          BUILD_RAGON: ${{ inputs.build_ragon }}
+          BUILD_CLIENTS: ${{ inputs.build_clients }}
+          DESKTOP_RUNNER: ${{ inputs.desktop_runner }}
         run: |
           prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
           if [[ -z "$prev" ]]; then
@@ -429,7 +518,39 @@ jobs:
           flags=()
           [[ "${{ inputs.allow_fewer_assets }}" == "true" ]] && flags+=(--allow-fewer)
           # The node engines are new in 0.9.10, so the previous release does not name them.
-          flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip" --require "ragon-engine-macos-arm64-${VERSION}.tar.gz")
+          # A pre-release built without Windows (the weekly Linux and Mac one) expects none of the
+          # previous release's Windows assets and no Windows engine; everything else is checked.
+          if [[ "$PRERELEASE" == "true" && "$BUILD_WINDOWS" != "true" ]]; then
+            flags+=(--without-windows)
+          else
+            flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
+            # The node's sidecars (SearXNG, speech, image search): install.ps1 and `ragon update` fetch it.
+            flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
+          fi
+          # install.sh and `ragon update` install the desktop app of the machine's architecture.
+          # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),
+          # and builds the amd64 deb only with build_clients; the required list follows the same inputs.
+          # The previous release's debs of an architecture this release builds no desktop leg for are not
+          # expected either (an x86-only matrix does not have to match v0.9.10's arm64 deb).
+          debs=()
+          if [[ "$BUILD_DESKTOP" == "true" && "$BUILD_RAGON" == "true" ]]; then
+            # The primary desktop leg takes its architecture from the runner (`-arm` is arm64); the x86-64
+            # client leg exists only with build_clients and only beside an arm64 primary leg.
+            if [[ "$DESKTOP_RUNNER" == *-arm ]]; then
+              debs+=(arm64)
+              [[ "$BUILD_CLIENTS" == "true" ]] && debs+=(amd64)
+            else
+              debs+=(amd64)
+            fi
+          fi
+          for arch in arm64 amd64; do
+            if [[ " ${debs[*]} " == *" $arch "* ]]; then
+              flags+=(--require "ragon_${VERSION}_${arch}.deb")
+            else
+              flags+=(--without-deb "$arch")
+            fi
+          done
+          flags+=(--require "ragon-engine-macos-arm64-${VERSION}.tar.gz")
           python3 source/scripts/release_asset_check.py --version "$VERSION" --previous-version "${prev#v}" \
             --previous-assets previous-assets.txt --files artifacts --extra SHA256SUMS SHA256SUMS.sig "${flags[@]}"
       - name: Attest build provenance
@@ -452,7 +573,9 @@ jobs:
         run: |
           # GitHub's generated notes come last (the "Full Changelog" line); --notes-file is prepended.
           flags=(--generate-notes --target "$GITHUB_SHA" --title "Ragon $TAG")
-          [[ "${{ inputs.prerelease }}" == "true" ]] && flags+=(--prerelease)
+          # A pre-release is never Latest: the stable release keeps the label, the download links
+          # and /releases/latest, which install.sh and `ragon update` read.
+          [[ "${{ inputs.prerelease }}" == "true" ]] && flags+=(--prerelease --latest=false)
           [[ "${{ inputs.draft }}" == "true" ]] && flags+=(--draft)
           # merge-multiple keeps each artifact's own subdirectories (deb/), so collect the
           # files themselves; handing gh a directory fails the upload after the release is created.
@@ -514,3 +637,20 @@ jobs:
           [[ -s notes.md ]] && flags+=(--notes-file notes.md)
           printf 'Uploading %s\n' "${files[@]}"
           gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+
+  # The editor extension on Open VSX (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11, Q4): the
+  # .vsix this release now carries, uploaded from this run's artifact once the release is published.
+  # Never for a draft or a pre-release: a version on the registry cannot be replaced. Without the
+  # OVSX_PAT secret it warns and uploads nothing; the .vsix is on the release either way.
+  open-vsx:
+    needs: [release]
+    if: ${{ inputs.build_ide_extension && !failure() && !cancelled() && needs.release.result == 'success' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ide-extension.yml
+    with:
+      version: ${{ inputs.version }}
+      publish: true
+    secrets:
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
