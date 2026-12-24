@@ -131,6 +131,16 @@ async fn run(args: &[String]) -> anyhow::Result<i32> {
     let (env, name) = settings_of(&node, &home).await?;
     match asked {
         Request::Env(shell) => {
+            match user_settings().and_then(|file| user_provider_settings(&file)) {
+                Ok(names) if !names.is_empty() => eprintln!(
+                    "Claude Code's user settings can override these shell exports with {}. Run `ragon claude --settings` to update that file.",
+                    names.join(", ")
+                ),
+                Err(_) => eprintln!(
+                    "Could not check Claude Code's user settings for provider overrides. Use `ragon claude --settings` to inspect and update that file."
+                ),
+                Ok(_) => {}
+            }
             print!("{}", shell_lines(&env, shell));
             Ok(0)
         }
@@ -329,11 +339,12 @@ fn start(program: &Path, args: &[String], env: &[(&'static str, String)], file: 
 fn shell_lines(env: &[(&'static str, String)], shell: Shell) -> String {
     let ca = env.iter().find(|(name, _)| *name == "NODE_EXTRA_CA_CERTS").map(|(_, value)| ("SSL_CERT_FILE", value.clone()));
     let mut lines = String::new();
-    // Both credentials would be sent, and the key in the shell is not this node's.
-    lines.push_str(match shell {
-        Shell::Posix => "unset ANTHROPIC_API_KEY\n",
-        Shell::PowerShell => "Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue\n",
-    });
+    for name in REMOVED {
+        lines.push_str(&match shell {
+            Shell::Posix => format!("unset {name}\n"),
+            Shell::PowerShell => format!("Remove-Item Env:{name} -ErrorAction SilentlyContinue\n"),
+        });
+    }
     for (name, value) in env.iter().cloned().chain(ca) {
         lines.push_str(&match shell {
             Shell::Posix => format!("export {name}='{}'\n", value.replace('\'', r"'\''")),
@@ -341,6 +352,20 @@ fn shell_lines(env: &[(&'static str, String)], shell: Shell) -> String {
         });
     }
     lines
+}
+
+/// Reports only the names of overrides. Empty strings are how Ragon clears these settings.
+fn user_provider_settings(file: &Path) -> anyhow::Result<Vec<&'static str>> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let doc: Value = serde_json::from_str(&text)?;
+    let doc = doc.as_object().context("settings must be an object")?;
+    let Some(env) = doc.get("env") else { return Ok(Vec::new()) };
+    let env = env.as_object().context("settings env must be an object")?;
+    Ok(REMOVED.iter().copied().filter(|name| env.get(*name).is_some_and(|value| value.as_str() != Some(""))).collect())
 }
 
 // -- `--settings` ----------------------------------------------------------------------------------
