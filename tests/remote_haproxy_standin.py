@@ -112,7 +112,7 @@ class StandInHaproxy:
     def _line(section, line, words):
         if isinstance(section, Frontend):
             if words[0] == "bind":
-                section.port = int(words[1].removeprefix(":"))
+                section.port = int(words[1].rpartition(":")[2])
             elif words[:2] == ["use_backend", words[1]] and words[2:4] == ["if", "{"]:
                 assert words[4:6] == ["req.ssl_sni", "-i"] and words[7] == "}", line
                 section.rules.append((words[1], words[6]))

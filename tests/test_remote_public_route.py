@@ -124,8 +124,10 @@ def test_the_box_never_terminates_tls_or_reads_http():
     assert config.count("send-proxy-v2") == 2
     assert [line for line in config.splitlines() if line.strip().startswith("bind")] == [
         "    bind :443",
+        "    bind :::443 v6only",
         "    bind :80",
-    ], "only 443 and 80 are opened on the box"
+        "    bind :::80 v6only",
+    ], "only 443 and 80 are opened on the box, each for IPv4 and IPv6"
     assert "0.0.0.0" not in config and "bind *" not in config
 
 

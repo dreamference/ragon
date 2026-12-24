@@ -14,6 +14,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import time
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
@@ -96,6 +97,8 @@ def _loopback_config(tls: socket.socket, http: socket.socket, tunnel: socket.soc
         r"(?m)^(    server tunnel 127\.0\.0\.1:)\d+",
         rf"\g<1>{tunnel.getsockname()[1]}",
         config.replace("    user haproxy\n    group haproxy\n", "    nbthread 1\n")
+        .replace("    bind :::443 v6only\n", "")
+        .replace("    bind :::80 v6only\n", "")
         .replace("    bind :443\n", f"    bind fd@{tls.fileno()}\n")
         .replace("    bind :80\n", f"    bind fd@{http.fileno()}\n"),
     )
@@ -188,6 +191,40 @@ def test_both_listeners_share_a_cap_of_fifty_connections(tmp_path, http_first: b
         tls.close()
         http.close()
         _assert_shared_cap(stack, tunnel, routes)
+
+
+def _free_port() -> int:
+    """A port that is free for IPv4 and IPv6 at once."""
+    with socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True) as probe:
+        return probe.getsockname()[1]
+
+
+@pytest.mark.skipif(not socket.has_dualstack_ipv6(), reason="no IPv6 on this machine")
+def test_the_relay_listens_for_ipv4_and_ipv6_clients(tmp_path) -> None:
+    """Tracker #1436: the generated bind lines, on free ports in place of 443 and 80."""
+    assert HAPROXY, "RAGON_REQUIRE_HAPROXY is set but haproxy is not on PATH"
+    ports = {"443": _free_port(), "80": _free_port()}
+    config = RemotePublicRoute.haproxy_config(
+        "relay.example.org", "home.example.net", box_log=False, route_secret=SECRET
+    ).replace("    user haproxy\n    group haproxy\n", "    nbthread 1\n")
+    path = tmp_path / "haproxy.cfg"
+    path.write_text(
+        re.sub(r"(?m)^(    bind :(?:::)?)(443|80)\b", lambda m: f"{m[1]}{ports[m[2]]}", config)
+    )
+    with ExitStack() as stack:
+        relay = stack.enter_context(subprocess.Popen([HAPROXY, "-db", "-f", str(path)]))
+        stack.callback(relay.terminate)
+        deadline = time.monotonic() + 10
+        while True:  # haproxy binds every listener before it accepts on any
+            try:
+                socket.create_connection(("127.0.0.1", ports["443"]), timeout=10).close()
+                break
+            except ConnectionRefusedError:
+                assert relay.poll() is None and time.monotonic() < deadline, "no relay"
+                time.sleep(0.05)
+        for port in ports.values():
+            for host in ("127.0.0.1", "::1"):
+                socket.create_connection((host, port), timeout=10).close()
 
 
 @needs_account
