@@ -62,6 +62,32 @@ test("R17: the rail stays beside Settings, its menu opens over the page, and a t
   }
 });
 
+test("Settings stands in the window's frame: its list and its page have the boxes of the chats and the pane (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    const drawn = (selector: string) => page.locator(selector).evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      const { backgroundColor, borderTopColor, borderTopWidth, borderTopLeftRadius, borderBottomRightRadius } = getComputedStyle(el);
+      return { box: [x, y, width, height].map(Math.round), backgroundColor, borderTopColor, borderTopWidth, borderTopLeftRadius, borderBottomRightRadius };
+    });
+    const chats = await drawn(".sidebar > .sidebar-body");
+    const pane = await drawn(".thread-pane");
+    expect(pane.borderTopLeftRadius).toBe("10px");
+    await page.keyboard.press("ControlOrMeta+,");
+    await expect(page.locator(".settings-view")).toBeVisible();
+    expect(await drawn(".settings-sidebar")).toEqual(chats);
+    expect(await drawn(".settings-page")).toEqual(pane);
+    // The search field is a grey pill without a line, and a group's name is as large as its pages.
+    const field = await page.locator(".settings-search input").evaluate((el) => { const s = getComputedStyle(el); return [s.borderTopColor, s.backgroundColor]; });
+    expect(field[0]).toBe("rgba(0, 0, 0, 0)");
+    expect(field[1]).not.toBe("rgb(255, 255, 255)");
+    expect(await page.locator(".settings-group-name").first().evaluate((el) => getComputedStyle(el).fontSize)).toBe("14px");
+    expect(await page.locator(".settings-nav button:not(.selected)").first().evaluate((el) => getComputedStyle(el).color)).toBe(await page.locator(".settings-nav button.selected").evaluate((el) => getComputedStyle(el).color));
+  } finally {
+    await close();
+  }
+});
+
 test("R29: General holds the file and terminal destinations and a Notifications group; no Notifications or Project page", async () => {
   const { page, home, close } = await open();
   try {
