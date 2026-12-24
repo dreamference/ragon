@@ -66,6 +66,7 @@ def _build_synthetic_deb_rig(  # noqa: PLR0913 - one knob per negative control
     caller_attr_current: str = "unconfined",
     ship_suid_helper: bool = False,
     audit_exit_code: int = 0,
+    startup_delay_s: float = 0.0,
 ) -> dict[str, Any]:
     """Create a disposable packaged `.deb` layout, fake `/proc`, `xvfb-run`, and loopback CDP app."""
     usr_lib = tmp_path / "pkg" / "usr" / "lib" / "ragon"
@@ -162,6 +163,8 @@ def _build_synthetic_deb_rig(  # noqa: PLR0913 - one knob per negative control
 
             if EXIT_AT_BOOTSTRAP:
                 sys.exit(1)
+
+            time.sleep({startup_delay_s!r})
 
             my_pid = os.getpid()
             parent_pid = os.getppid()
@@ -511,20 +514,57 @@ def test_smoke_fails_each_negative_control(
 ) -> None:
     smoke = _load_smoke_module()
     rig = _build_synthetic_deb_rig(tmp_path, **kwargs)
+    with pytest.raises(smoke.SmokeFailureError, match=pattern):
+        _run_negative_control(smoke, rig, kwargs)
+
+
+def _run_negative_control(smoke: ModuleType, rig: dict[str, Any], kwargs: dict[str, Any]) -> None:
     timeout_s = 2.0 if "dom_payload" in kwargs or not kwargs.get("query_models", True) else 8.0
     if "write_catalog" in kwargs or "use_external_ragon" in kwargs or "app_attr_current" in kwargs:
         timeout_s = 2.0
+    smoke.LinuxDebAppSmoke.run(
+        rig["wrapper"],
+        require_apparmor=True,
+        timeout_s=timeout_s,
+        apparmor_dir=rig["apparmor_dir"],
+        apparmor_securityfs=rig["securityfs"],
+        userns_sysctl=rig["userns_sysctl"],
+        proc_root=rig["proc_root"],
+        base_env=rig["base_env"],
+    )
+
+
+@pytest.mark.xfail(strict=True, reason="bug #1536: the check window also pays for the app's start")
+@pytest.mark.parametrize(
+    ("kwargs", "pattern"),
+    [
+        (
+            {
+                "dom_payload": {
+                    "url": "app://-/index.html",
+                    "readyState": "complete",
+                    "hasComposer": True,
+                    "hasTextarea": True,
+                    "hasUnreachable": True,
+                    "width": 640,
+                    "height": 100,
+                    "errorBanner": False,
+                }
+            },
+            "error banner",
+        ),
+        ({"write_catalog": False}, "model_catalog\\.json"),
+    ],
+    ids=["error_banner", "model_catalog"],
+)
+def test_smoke_negative_controls_wait_out_a_slow_start(
+    tmp_path: Path, kwargs: dict[str, Any], pattern: str
+) -> None:
+    """A loaded machine starts the app later than the check window is long (tracker #1536)."""
+    smoke = _load_smoke_module()
+    rig = _build_synthetic_deb_rig(tmp_path, startup_delay_s=6.0, **kwargs)
     with pytest.raises(smoke.SmokeFailureError, match=pattern):
-        smoke.LinuxDebAppSmoke.run(
-            rig["wrapper"],
-            require_apparmor=True,
-            timeout_s=timeout_s,
-            apparmor_dir=rig["apparmor_dir"],
-            apparmor_securityfs=rig["securityfs"],
-            userns_sysctl=rig["userns_sysctl"],
-            proc_root=rig["proc_root"],
-            base_env=rig["base_env"],
-        )
+        _run_negative_control(smoke, rig, kwargs)
 
 
 @pytest.mark.parametrize(
