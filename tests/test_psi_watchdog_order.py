@@ -124,6 +124,8 @@ class Host:
         self.guard._stop.set()
         self.guard._thread.join(timeout=10)  # First: until it ends it may add report threads.
         for thread in (self.guard._thread, *self.guard._report_threads.values()):
+            if thread is None or thread.ident is None:
+                continue  # Never started.
             thread.join(timeout=10)
             assert not thread.is_alive()
 
@@ -315,6 +317,319 @@ def test_no_error_from_a_report_thread_costs_the_kill_or_a_report(monkeypatch, h
     assert host.guard.killed
     assert host.record() == ONCE
     assert len(host.outcomes) == 1
+
+
+def _fail_once(monkeypatch, owner, name, error=MemoryError, after=False):
+    """The next call of owner.name on the sampler thread raises, before or after its work."""
+    real, failed = getattr(owner, name), []
+
+    def once(*args, **kwargs):
+        if failed or threading.current_thread().name != "psi-watchdog":
+            return real(*args, **kwargs)
+        failed.append(name)
+        if after:
+            real(*args, **kwargs)
+        raise error("stand-in")
+
+    monkeypatch.setattr(owner, name, once)
+    return failed
+
+
+def _refuses_memory_once(failed):
+    class Refusing(dict):
+        """Refuses the first store of a new name, and the first copy of the names."""
+
+        def __setitem__(self, name, value):
+            if name not in self and "store" not in failed:
+                failed.append("store")
+                raise MemoryError
+            super().__setitem__(name, value)
+
+        def __iter__(self):
+            if "names" not in failed:
+                failed.append("names")
+                raise MemoryError
+            return super().__iter__()
+
+    return Refusing
+
+
+@pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
+def test_noting_a_report_thread_needs_no_memory(host):
+    # A store under a new name may have to grow the dictionary; under a known one it does not.
+    failed = ["names"]
+    host.guard._report_threads = _refuses_memory_once(failed)(host.guard._report_threads)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert failed == ["names"]
+    assert host.guard.killed and host.record() == ONCE
+
+
+@pytest.mark.parametrize("when", ["first", "retry"])
+@pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
+def test_a_hand_out_that_cannot_list_the_reports_costs_nothing(monkeypatch, host, when):
+    failed = ["store", "names"] if when == "retry" else ["store"]
+    host.guard._unclaimed = _refuses_memory_once(failed)(host.guard._unclaimed)
+    host.start()
+    if when == "retry":
+        failed.remove("names")
+    host.pressure.set()
+    host.guard._thread.join(timeout=10)
+
+    assert "names" in failed
+    assert host.guard.killed and host.record() == ONCE
+    assert len(host.outcomes) == 1
+
+
+@pytest.mark.parametrize("step", ["_start_reports", "_sample", "_stopping"])
+def test_no_error_ends_the_sampler(monkeypatch, host, step):
+    failed = _fail_once(monkeypatch, host.guard, step)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert failed
+    assert host.guard.killed and host.record() == ONCE
+
+
+def test_an_error_out_of_the_wait_between_samples_does_not_end_the_sampler(monkeypatch, host):
+    failed = _fail_once(monkeypatch, host.guard._stop, "wait")
+    host.start()
+    assert _within(SOON_S, lambda: failed)
+    host.pressure.set()
+    host.guard._thread.join(timeout=10)
+
+    assert host.guard.killed and host.record() == ONCE
+
+
+@pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
+def test_a_report_thread_that_runs_despite_an_error_gets_no_second(monkeypatch, host):
+    # Thread.start() waits for the new thread, and that wait can run out of memory.
+    start, ran = threading.Thread.start, []
+
+    def runs_and_raises(thread):
+        name = thread.name == "psi-report" and thread._args[0]  # Gone when the thread has ended.
+        start(thread)
+        if name:
+            ran.append(name)
+            if len(ran) == 1:
+                raise MemoryError
+
+    monkeypatch.setattr(threading.Thread, "start", runs_and_raises)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert ran == ["file", "journal", "inbox"]
+    assert host.guard.killed and host.record() == ONCE
+
+
+def test_the_report_of_a_thread_that_died_is_still_sent(monkeypatch, host):
+    real, died = host.guard._await_report, []
+
+    def dies(name):
+        if name in died:
+            real(name)
+        died.append(name)
+
+    monkeypatch.setattr(host.guard, "_await_report", dies)
+    host.start()
+    assert _within(SOON_S, lambda: len(died) == 3)
+    assert _within(SOON_S, lambda: not any(map(host.guard._has_thread, NOTHING)))
+    host.pressure.set()
+    host.guard._thread.join(timeout=10)
+
+    assert host.record() == ONCE
+
+
+# A stop that comes first
+
+
+def test_a_stop_before_the_start_makes_no_thread(monkeypatch, host):
+    made = []
+    _limit_threads(monkeypatch, lambda thread: made.append(thread.name))
+    host.pressure.set()
+    host.guard.stop_requested = True
+
+    assert host.guard.start()
+    assert made == []
+    host.guard.stop()
+    assert not host.guard.tripped
+
+
+@pytest.mark.parametrize("asked_by", ["handler", "stop"])
+def test_a_stop_before_a_sample_takes_none(monkeypatch, host, asked_by):
+    # As the sampler begins to run, and again between two samples.
+    for guard in (host.guard, MemoryPressureWatchdog("model", sample_interval_s=0.01)):
+        samples = []
+
+        def sample(breach, guard=guard, samples=samples):
+            samples.append(breach)
+            guard.tripped = len(samples) > 3  # Ends a sampler that does not look.
+            _ask(guard, asked_by)
+
+        monkeypatch.setattr(guard, "_sample", sample)
+        if guard is host.guard:
+            _ask(guard, asked_by)
+        guard._run()
+        assert len(samples) == (guard is not host.guard)
+        assert _within(SOON_S, lambda guard=guard: not any(map(guard._has_thread, NOTHING)))
+
+
+def _ask(guard, asked_by):
+    if asked_by == "handler":
+        guard.stop_requested = True
+    else:
+        guard._stop.set()
+
+
+@pytest.mark.parametrize("asked_by", ["handler", "stop"])
+@pytest.mark.parametrize("rule", [(0.0, 27.0), (75.0, 0.0)], ids=["avg60", "avg10"])
+def test_a_stop_while_the_pressure_is_read_prevents_the_kill(monkeypatch, host, asked_by, rule):
+    def read():
+        if threading.current_thread().name == "psi-watchdog":
+            _ask(host.guard, asked_by)
+        return rule
+
+    host.guard.trip_duration_s = 0.0
+    monkeypatch.setattr(host.guard, "_run", lambda: host.guard._sample(0.0))
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", read)
+    assert host.guard.start()
+    host.guard._thread.join(timeout=10)
+
+    assert not host.guard.tripped
+    assert host.actions == [] and host.record() == NOTHING
+
+
+def test_a_stop_after_the_kill_began_takes_nothing_back(host):
+    killing = host.hang("signal")
+    host.trip()
+    assert killing.wait(SOON_S)
+    host.guard.stop_requested = True
+    host.release.set()
+    host.guard.stop()
+
+    assert host.guard.killed and host.record() == ONCE
+
+
+def test_a_sampler_that_runs_although_its_start_failed_kills_nothing(monkeypatch, host):
+    # The caller was told that nobody watches, and it may never call stop().
+    start, go = threading.Thread.start, threading.Event()
+    run = host.guard._run
+    monkeypatch.setattr(host.guard, "_run", lambda: go.wait(10) and run())
+
+    def runs_and_raises(thread):
+        start(thread)
+        if thread.name == "psi-watchdog":
+            raise MemoryError
+
+    monkeypatch.setattr(threading.Thread, "start", runs_and_raises)
+    host.pressure.set()
+    with pytest.raises(MemoryError):
+        host.guard.start()
+    sampler = host.guard._thread
+    assert sampler is not None  # stop() waits for it.
+    go.set()
+    sampler.join(timeout=10)
+
+    assert not sampler.is_alive()
+    assert not host.guard.tripped and host.actions == []
+
+
+# The foreground guard
+
+
+@pytest.fixture
+def foreground(monkeypatch, host):
+    """main() with the stand-in guard; gives its SIGTERM handler."""
+    handlers = {}
+    monkeypatch.setattr(psi_watchdog.signal, "signal", handlers.__setitem__)
+    monkeypatch.setattr(psi_watchdog, "MemoryPressureWatchdog", lambda *args, **kwargs: host.guard)
+    monkeypatch.setattr(psi_watchdog, "SAMPLER_CHECK_S", 0.05, raising=False)
+    return lambda: handlers[signal.SIGTERM]()
+
+
+def _main_in_a_thread():
+    codes = []
+    thread = threading.Thread(target=lambda: codes.append(psi_watchdog.main(["m"])), daemon=True)
+    thread.start()
+    return thread, codes
+
+
+def test_the_foreground_guard_exits_with_an_error_when_its_sampler_ends(
+    monkeypatch, host, foreground
+):
+    monkeypatch.setattr(host.guard, "_run", lambda: None)
+    thread, codes = _main_in_a_thread()
+    thread.join(timeout=SOON_S)
+    if not codes:
+        foreground()
+    thread.join(timeout=10)
+
+    assert codes == [psi_watchdog.EXIT_SAMPLER_LOST]
+    assert codes[0] not in (0, 1, 2)
+    assert "stopped sampling" in host.out.getvalue()
+
+
+@pytest.mark.parametrize("tripped", [False, True], ids=["watching", "tripped"])
+def test_the_foreground_guard_stays_until_it_is_stopped(host, foreground, tripped):
+    if tripped:
+        host.pressure.set()
+    thread, codes = _main_in_a_thread()
+    assert _within(SOON_S, lambda: host.sampling.is_set())
+    if tripped:
+        assert _within(SOON_S, lambda: host.record() == ONCE)
+        host.guard._thread.join(timeout=10)
+    time.sleep(0.3)  # Several looks at the sampler.
+    assert codes == []
+    foreground()
+    thread.join(timeout=10)
+
+    assert codes == [int(tripped)]
+
+
+def test_a_stop_during_the_foreground_start_exits_without_an_error(monkeypatch, host, foreground):
+    def read():
+        foreground()
+        return 0.0, 27.0
+
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", read)
+    thread, codes = _main_in_a_thread()
+    thread.join(timeout=10)
+
+    assert codes == [0]
+    assert host.actions == [] and host.out.getvalue() == ""
+
+
+def test_the_stop_is_known_even_if_the_handler_cannot_queue_it(monkeypatch, host, foreground):
+    class Full:
+        def put(self, item):
+            raise MemoryError
+
+    monkeypatch.setattr(psi_watchdog, "SimpleQueue", Full)
+
+    def start():
+        with pytest.raises(MemoryError):
+            foreground()
+        return True
+
+    monkeypatch.setattr(host.guard, "start", start)
+    assert psi_watchdog.main(["model"]) == 0
+
+
+def test_an_error_in_the_foreground_guard_lets_a_trip_finish(monkeypatch, host, foreground):
+    class Broken:
+        def get(self, timeout):
+            assert killing.wait(SOON_S)
+            threading.Timer(0.3, host.release.set).start()
+            raise MemoryError
+
+    monkeypatch.setattr(psi_watchdog, "SimpleQueue", Broken)
+    killing = host.hang("signal")
+    host.pressure.set()
+    with pytest.raises(MemoryError):
+        psi_watchdog.main(["model"])
+
+    assert host.guard.killed and host.record() == ONCE
 
 
 # Stop without a trip

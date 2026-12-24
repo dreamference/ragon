@@ -353,6 +353,114 @@ def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pip
             guard.wait(timeout=10)
 
 
+FOREGROUND_PROCESS = """
+import signal, sys, threading, time
+from pathlib import Path
+from dreamference.vllm_server import psi_watchdog
+
+home, case = Path(sys.argv[1]), sys.argv[2]
+install = signal.signal
+
+def observed(number, handler):
+    def handled(*args):
+        handler(*args)
+        (home / "handled").touch()
+    return install(number, handled)
+
+def pressure():
+    if threading.current_thread() is not threading.main_thread():
+        (home / "sample").touch()
+    elif case == "stop":
+        (home / "reading").touch()
+        until = time.monotonic() + 10
+        while not (home / "handled").exists() and time.monotonic() < until:
+            time.sleep(0.005)
+    return 0.0, 27.0 if case == "stop" else 0.0
+
+start, refused = threading.Thread.start, []
+
+def scheduled(thread):
+    start(thread)
+    if case == "stop" and thread.name == "psi-watchdog":
+        thread.join(3)  # The sampler runs first.
+    if case == "memory" and thread.name == "psi-report" and not refused:
+        import _testcapi
+        refused.append(thread)
+        time.sleep(0.3)  # The main thread and the new one wait by now and allocate nothing.
+        _testcapi.set_nomemory(0, 1)  # The next allocation of this process fails.
+
+signal.signal, threading.Thread.start = observed, scheduled
+psi_watchdog.read_memory_pressure_full = pressure
+psi_watchdog.MemoryPressureWatchdog._ensure_cgroup_resolved = lambda guard: None
+if case == "lost":
+    psi_watchdog.MemoryPressureWatchdog._run = lambda guard: None
+raise SystemExit(psi_watchdog.main(["stand-in"]))
+"""
+
+
+@contextlib.contextmanager
+def _foreground(home, case, **env):
+    with (
+        (home / "out").open("w") as out,
+        subprocess.Popen(
+            [sys.executable, "-u", "-c", FOREGROUND_PROCESS, str(home), case],
+            stdout=out,
+            stderr=out,
+            env={"HOME": str(home), "PATH": str(home), **env},
+            cwd=Path(__file__).parents[1],
+        ) as guard,
+    ):
+        try:
+            yield guard
+        finally:
+            guard.kill()
+
+
+def _appears(path, guard, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not path.exists() and guard.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return path.exists()
+
+
+@linux_only
+def test_a_stop_the_guard_process_took_before_its_sampler_ran_prevents_the_kill(tmp_path):
+    docker = tmp_path / "docker"
+    docker.write_text('#!/bin/sh\n[ "$1" = kill ] && kill -KILL "$TARGET_PID"\n')
+    docker.chmod(0o755)
+    with subprocess.Popen(["sleep", "60"]) as target:
+        try:
+            with _foreground(
+                tmp_path,
+                "stop",
+                TARGET_PID=str(target.pid),
+                DOCKER_HOST=f"unix://{tmp_path}/none",
+            ) as guard:
+                assert _appears(tmp_path / "reading", guard)
+                guard.terminate()
+                code = guard.wait(timeout=20)
+            seen = code, target.poll(), (tmp_path / "out").read_text()
+        finally:
+            target.kill()
+    assert seen == (0, None, "")
+
+
+@linux_only
+def test_the_guard_process_samples_on_after_memory_ran_out_behind_a_report_thread(tmp_path):
+    pytest.importorskip("_testcapi")
+    with _foreground(tmp_path, "memory") as guard:
+        assert _appears(tmp_path / "sample", guard), (tmp_path / "out").read_text()
+        guard.terminate()
+        assert guard.wait(timeout=20) == 0
+
+
+@linux_only
+def test_the_guard_process_without_a_sampler_ends_with_an_error(tmp_path):
+    with _foreground(tmp_path, "lost") as guard:
+        assert guard.wait(timeout=20) == 3
+    assert "stopped sampling" in (tmp_path / "out").read_text()
+
+
 @linux_only
 def test_a_full_disk_costs_only_the_reports_it_holds(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -409,7 +517,7 @@ def test_the_report_threads_end_with_a_watchdog_that_never_fired(monkeypatch):
     monkeypatch.setattr(watchdog, "_ensure_cgroup_resolved", lambda: None)
     assert watchdog.start()
     deadline = time.monotonic() + 10
-    while len(threads := list(watchdog._report_threads.values())) < 3:
+    while not all(threads := list(watchdog._report_threads.values())) or len(threads) < 3:
         assert time.monotonic() < deadline, threads
         time.sleep(0.01)
 
