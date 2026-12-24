@@ -3832,6 +3832,145 @@ def test_a_failed_pairing_takes_no_key_from_another_node_that_is_paired(
     assert NodePairing.stored(NODE) is None and NodePairing.stored(other) is not None
 
 
+class TwoAccounts(KeyHolder):
+    """A node paired as `owner`; `holds` are the accounts on it that have the key."""
+
+    def __init__(self, monkeypatch, failure, gives_back=()):
+        super().__init__(monkeypatch, failure, gives_back)
+        NodePairing.publish({"node": NODE, "name": "spark-1", "user": "owner"})
+        self.holds, self.user = {"owner"}, "guest"
+
+    def over_the_key(self, record, request, **options):
+        done = super().over_the_key(record, request, **options)
+        if request == "unpair" and "key" in self.gives_back:
+            self.holds.discard(record["user"])
+        return done
+
+    def by_name(self, record, *_):
+        self.holds.add(record["user"])
+        return super().by_name(record, *_)
+
+    def run(self, command, input_text=None, timeout=None):
+        done = super().run(command, input_text, timeout)
+        if command.endswith("node authorize"):
+            self.holds.add(self.user)
+        elif "authorize" in command and "session" in self.gives_back:
+            self.holds.discard(self.user)
+        return done
+
+    def pair(self, attempt):
+        if attempt == "by name":
+            return NodePairing.add("spark-1", user=self.user)
+        return NodePairing.pair_over_session(self) is not None
+
+    def on_record(self):
+        kept = NodePairing.stored(NODE)
+        return {kept["user"], *kept.get("other_accounts", {})}
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("failure", ["no answer", "no node id", "reply lost", "no token"])
+@pytest.mark.parametrize("gives_back", [(), ("key",), ("session",)])
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_a_failed_pairing_as_another_account_leaves_no_key_without_a_record(
+    monkeypatch, capsys, attempt, failure, gives_back
+):
+    """#1756: only the first account was on record, and `node remove` left the other one's key."""
+    node = TwoAccounts(monkeypatch, failure, gives_back)
+    assert not node.pair(attempt)
+    assert "guest" in node.known["other_accounts"], "on record before the node can have the key"
+    assert node.on_record() == node.holds
+    kept = NodePairing.stored(NODE)
+    assert kept["user"] == "owner" and NodePairing.is_member(NODE)
+    said = capsys.readouterr().out
+    assert ("The account guest on spark-1 may still have" in said) is ("guest" in node.holds)
+
+    def dropped(record, _request, **_):
+        node.holds.discard(record["user"])
+        return answer(0, "unpaired\n")
+
+    monkeypatch.setattr(NodePairing, "run", dropped)
+    assert NodePairing.forget(kept) == ""
+    assert node.holds == set() and NodePairing.stored(NODE) is None
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_a_pairing_as_another_account_names_the_first_until_its_key_is_gone(monkeypatch, attempt):
+    """#1834: the new record replaced the one that named the first account."""
+    node = TwoAccounts(monkeypatch, "no answer")
+    monkeypatch.setitem(FAILED_ANSWERS, "no answer", answer(0, json.dumps({"node": NODE})))
+    assert node.pair(attempt)
+    assert NodePairing.stored(NODE)["user"] == "guest"
+    assert node.on_record() == node.holds == {"owner", "guest"}
+
+    def only_the_guest(record, request, **_):
+        if record["user"] == "owner":
+            return answer(255, "", "No route to host")
+        node.holds.discard("guest")
+        return answer(0, "unpaired\n")
+
+    monkeypatch.setattr(NodePairing, "run", only_the_guest)
+    warning = NodePairing.forget(NodePairing.stored(NODE))
+    assert "account owner" in warning and "The pairing was kept" in warning
+    assert NodePairing.stored(NODE)["other_accounts"].keys() == {"owner"}
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: answer(0, "unpaired\n"))
+    assert NodePairing.forget(NodePairing.stored(NODE)) == "" and not NodePairing.on_record()
+
+
+@pytest.mark.parametrize(("steps", "named"), [(["node"], True), (["pin"], False)])
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_a_pairing_over_an_open_removal_names_its_account_until_the_node_has_left(
+    monkeypatch, steps, named
+):
+    node = TwoAccounts(monkeypatch, "no answer")
+    removal = NodePairing.removal_path(NODE)
+    removal.parent.mkdir(parents=True, exist_ok=True)
+    removal.write_text(json.dumps({**NodePairing.stored(NODE), "open": steps}))
+    NodePairing.record_path(NODE).unlink()
+    assert not node.pair("by name")
+    assert "guest" in json.loads(removal.read_text())["other_accounts"]
+    monkeypatch.setitem(FAILED_ANSWERS, "no answer", answer(0, json.dumps({"node": NODE})))
+    assert node.pair("by name") and not removal.exists()
+    assert ("owner" in NodePairing.stored(NODE).get("other_accounts", {})) is named
+
+
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_a_login_refused_as_another_account_strikes_out_only_its_own_note(monkeypatch):
+    node = TwoAccounts(monkeypatch, "no answer")
+    monkeypatch.setattr(NodePairing, "authorize_on_node", lambda *_: False)
+    assert not node.pair("by name")
+    assert node.on_record() == {"owner"} and node.asked == []
+    monkeypatch.setattr(NodePairing, "authorize_on_node", node.by_name)
+    assert not node.pair("by name")
+    monkeypatch.setattr(NodePairing, "authorize_on_node", lambda *_: False)
+    assert not node.pair("by name")
+    assert node.on_record() == {"owner", "guest"}, "the attempt before may have left its key"
+
+
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_a_login_refused_after_an_attempt_that_was_kept_leaves_its_record(monkeypatch):
+    node = KeyHolder(monkeypatch, "no answer", ())
+    assert not node.pair("by name")
+    kept = NodePairing.stored(NODE)
+    monkeypatch.setattr(NodePairing, "authorize_on_node", lambda *_: False)
+    assert not node.pair("by name")
+    assert NodePairing.stored(NODE) == kept
+
+
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_an_attempt_that_was_not_confirmed_is_no_paired_node(monkeypatch):
+    """#1756: `node.jobs` counted it as a member and asked it for its jobs."""
+    from dreamference.admin.runner import AdminRunner
+
+    assert not KeyHolder(monkeypatch, "no answer", ()).pair("by name")
+    asked = []
+    monkeypatch.setattr(NodePairing, "run", lambda *given, **_: asked.append(given) or answer())
+    assert AdminRunner.node_jobs_report({})["summary"] == "No node is paired."
+    assert NodePairing.paired() == [] and asked == []
+    assert NodePairing.find("spark-1", browse=False)["node"] == NODE, "`node remove` finds it"
+
+
 def test_a_pairing_that_was_kept_is_finished_by_the_next_attempt(advertised, pairing, monkeypatch):
     node = KeyHolder(monkeypatch, "no answer", ())
     assert not node.pair("by name")
