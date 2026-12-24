@@ -31,6 +31,7 @@ from test_model_gate import _quiet_start
 from test_model_gate_claude import ASK, OLD, Gate
 from test_model_gate_claude_stream import assembled, kinds, stream
 
+from dreamference.chat.api_sidecars import ApiSidecars
 from dreamference.config import airgapped_resolver
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.mcp_server import web_tools
@@ -1068,6 +1069,8 @@ def systemd(units, monkeypatch):
     monkeypatch.setattr(NodeSettings, "claude_api", classmethod(lambda cls: True))
     monkeypatch.setattr(model_gate.ModelGate, "stop", classmethod(lambda cls, port: None))
     monkeypatch.setattr(model_gate.ModelGate, "stop_accounts", classmethod(lambda cls: True))
+    # The same switch asks docker for the API's side services (#921): none runs here.
+    monkeypatch.setattr(ApiSidecars, "state", classmethod(lambda cls, sidecar: ""))
     assert model_gate.ModelGate.start_web() and machine.runs
     return machine
 
