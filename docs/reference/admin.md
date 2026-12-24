@@ -306,7 +306,7 @@ Install the systemd user timer that runs the queue every night.
 
 | Option | Description |
 |---|---|
-| `--window` | HH:MM-HH:MM (default: [night] window, 01:00-07:00) |
+| `--window` | HH:MM-HH:MM (defaults to the configured Night Shift window) |
 
 #### `ragon-admin night disable`
 

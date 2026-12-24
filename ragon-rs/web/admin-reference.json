@@ -9504,7 +9504,7 @@
      "kind": "timeRange",
      "optional": true,
      "pageOnly": false,
-     "help": "HH:MM-HH:MM (default: [night] window, 01:00-07:00)",
+     "help": "HH:MM-HH:MM (defaults to the configured Night Shift window)",
      "helpKey": "night.enable.window"
     }
    },
@@ -16392,7 +16392,7 @@
     {
      "name": "--window",
      "dest": "window",
-     "help": "HH:MM-HH:MM (default: [night] window, 01:00-07:00)"
+     "help": "HH:MM-HH:MM (defaults to the configured Night Shift window)"
     }
    ],
    "action": "night.enable"
