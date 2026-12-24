@@ -115,8 +115,10 @@ fn node() -> Node {
     for dir in ["node/logs", "images", "speech"] {
         std::fs::create_dir(mac.state.join(dir)).unwrap();
     }
-    // A Mac's modes, whatever this machine's umask.
-    for dir in ["usr", "usr/local", "usr/local/lib", "usr/local/lib/ragon", "usr/local/lib/ragon/bin"].map(|dir| root.join(dir)) {
+    // A Mac's modes, whatever this machine's umask, also for the private home that the test runs in.
+    let own = mac.prefix.join("bin");
+    let home = std::env::var_os("RAGON_TEST_CASE_FILE").and_then(|case| Path::new(&case).parent()?.canonicalize().ok()).unwrap_or(root.clone());
+    for dir in own.ancestors().take_while(|dir| dir.starts_with(&home)) {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     write(&mac.logs().join("images.log"), "");
