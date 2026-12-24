@@ -66,7 +66,7 @@ def test_a_task_from_another_machine_waits_too(
 
     def sandbox(command: list[str], extra_env: dict[str, str]) -> list[str]:
         asked.append(extra_env)
-        return ["true"]
+        return [sys.executable, "-c", ""]
 
     monkeypatch.setattr(run, "remote_sandbox", sandbox)
     run.worktree.mkdir(parents=True)
