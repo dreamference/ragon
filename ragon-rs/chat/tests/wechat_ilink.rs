@@ -1477,3 +1477,65 @@ async fn wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_
     assert_eq!(restarted.expect("the bridge started a WeChat that was turned off"), 1);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A primary that answers a redeem with `body` once the test lets it. Returns the home, the chat folder
+/// and the two gates: the redeem arrived, and it may be answered.
+async fn slow_primary(tag: &str, body: fn() -> axum::body::Body) -> (std::path::PathBuf, std::path::PathBuf, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let app = Router::new().route("/ragon/v1/bindings/redeem", axum::routing::post({
+        let (entered, release) = (entered.clone(), release.clone());
+        move || async move {
+            entered.notify_one();
+            release.notified().await;
+            body()
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let gate = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let home = scratch(tag);
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
+    let dir = home.join("chat");
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    config(&gate).save(&dir).unwrap();
+    (home, dir, entered, release)
+}
+
+const REDEEMED: &str = r#"{"username":"member","key":"bound"}"#;
+
+/// Pairs the WeChat user and, while the primary holds its answer, makes `change` to the setup. Whether
+/// the pairing succeeded, and the chat folder.
+async fn wechat_pair_while(tag: &str, body: fn() -> axum::body::Body, change: impl FnOnce(&std::path::Path)) -> (bool, std::path::PathBuf) {
+    let (home, dir, entered, release) = slow_primary(tag, body).await;
+    let user = chat();
+    let (result, ()) = tokio::join!(
+        ragon_chat::bindings::pair(&dir, &home, "wechat", "ABC234", USER, &user),
+        async {
+            tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
+            change(&dir);
+            release.notify_one();
+        }
+    );
+    (result.is_ok(), dir)
+}
+
+#[tokio::test]
+async fn a_wechat_pairing_under_an_unchanged_setup_binds() {
+    let (paired, dir) = wechat_pair_while("pair-same", || REDEEMED.into(), |_| {}).await;
+    assert!(paired);
+    assert_eq!(Bindings::load(&dir).get("wechat", USER).unwrap().username, "member");
+}
+
+/// The redeem reply is bounded: a chunked body past the cap is refused and nothing is bound.
+#[tokio::test]
+async fn oversized_chunked_wechat_pairing_reply_cannot_write_a_binding() {
+    let body = || {
+        let chunks = [Bytes::from_static(REDEEMED.as_bytes()), Bytes::from(vec![b' '; 65536])];
+        axum::body::Body::from_stream(futures::stream::iter(chunks.map(Ok::<_, std::io::Error>)))
+    };
+    let (paired, dir) = wechat_pair_while("pair-big", body, |_| {}).await;
+    assert!(!paired);
+    assert!(!dir.join("bindings.json").exists());
+}
