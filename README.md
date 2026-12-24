@@ -7,315 +7,369 @@ A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthrop
   <img src="images/ragon-logo-light-outlined.svg" alt="Ragon" width="320">
 </picture>
 
-## Match Anthropic and OpenAI on hardware you own.
-
-**A fully local alternative to cloud coding agents.** A coding agent, a chat assistant and a desktop
-app, running entirely on your own node. No cloud. No cloud account. No API bill. No telemetry.
-
-**Performance**, measured on real machines. Each row names the day it was measured and links to the method:
-
-| Platform | Writing speed | Reading speed (32K-token prompt) | Measured | Method |
-|---|---|---|---|---|
-| **NVIDIA DGX Spark**, 128 GB | 68.2 tok/s | about 2,190 tok/s | 2026-11-21 | [method](release/fit-measurements/2026-11-21-nvidia-gb10.md) |
-| **Apple silicon, M5 Max**, 128 GB | 80.6 tok/s | 934 tok/s | 2026-11-30 | [method](release/fit-measurements/2026-11-30-apple-m5-max-128.md) |
-| **Apple silicon, M5 Pro**, 64 GB | 45.6 tok/s | 434 tok/s | 2026-11-23 | [method](release/fit-measurements/2026-11-23-apple-m5-pro-64.md) |
-| **Windows 11 on AMD Ryzen AI Max+ 395**, 128 GB | 38 tok/s | 508 tok/s | 2026-11-30 | [method](release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md) |
-| **Linux on AMD Ryzen AI Max+ 395**, 128 GB | 38.1 tok/s | 450 tok/s | 2026-12-04 | [method](release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md) |
-
-Writing speed is generated tokens per second with the drafter on, the setting Ragon ships; reading
-speed is how fast the model takes in a prompt. A DGX Spark serves ten chats at once (measured 2026-11-30, [method](release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md)).
-The full list of results: [benchmarks on the site](https://ragon.dreamference.ai/#benchmarks).
-
-[**Install**](#install) · [**What you need**](#what-you-need) · [**Platforms**](#platforms) · [**Proof**](#your-code-never-leaves-your-desk) · [**Docs**](https://ragon.dreamference.ai/docs/get-started/installation/) · [**Releases**](https://github.com/dreamference/ragon/releases)
-
+[![GitHub stars](https://img.shields.io/github/stars/dreamference/ragon?style=flat&label=GitHub&color=FFB400)](https://github.com/dreamference/ragon)
 [![Latest release](https://img.shields.io/github/v/release/dreamference/ragon?label=release&color=FF6B35)](https://github.com/dreamference/ragon/releases/latest)
-[![Telemetry: none](https://img.shields.io/badge/telemetry-none-242A32)](https://ragon.dreamference.ai/docs/reference/privacy/)
-[![Runs on DGX Spark, AMD Ryzen AI Max and Apple silicon](https://img.shields.io/badge/runs%20on-DGX%20Spark%2C%20AMD%20Ryzen%20AI%20Max%2C%20Apple%20silicon-555555)](#platforms)
-[![GitHub stars](https://img.shields.io/github/stars/dreamference/ragon?style=flat&color=FFB400)](https://github.com/dreamference/ragon)
-[![License: AGPL v3](https://img.shields.io/badge/license-AGPL%20v3-blue)](LICENSE)
+
+# Match Anthropic and OpenAI on hardware you own.
+
+**Ragon runs AI on your own machine, with no cloud account.**
+
+Runs on DGX Spark, Linux and Windows 11 on AMD Ryzen AI Max, and Apple silicon Mac. Connect from Mac, Windows or Linux.
+
+<a href="https://ragon.dreamference.ai/docs/get-started/installation/"><img src="images/readme/install.svg" alt="Install" height="40"></a>&nbsp;
+<a href="https://ragon.dreamference.ai/docs/get-started/system-requirements/"><img src="images/readme/check-machine.svg" alt="Check if your machine can run Ragon" height="40"></a>&nbsp;
+<a href="https://ragon.dreamference.ai/#hero-demo"><img src="images/readme/live-demo.svg" alt="Live demo" height="40"></a>
+
+<img src="images/readme/plate-nvidia.svg" alt="NVIDIA" width="128" height="72">
+<img src="images/readme/plate-asus.svg" alt="ASUS" width="128" height="72">
+<img src="images/readme/plate-msi.svg" alt="MSI" width="128" height="72">
+<img src="images/readme/plate-dell.svg" alt="Dell" width="128" height="72">
+<img src="images/readme/plate-acer.svg" alt="Acer" width="128" height="72">
+<img src="images/readme/plate-gigabyte.svg" alt="GIGABYTE" width="128" height="72"><br>
+<img src="images/readme/plate-hp.svg" alt="HP" width="128" height="72">
+<img src="images/readme/plate-lenovo.svg" alt="Lenovo" width="128" height="72">
+<img src="images/readme/plate-apple.svg" alt="Apple" width="128" height="72">
+<img src="images/readme/plate-amd.svg" alt="AMD" width="128" height="72">
+<img src="images/readme/plate-acemagic.svg" alt="ACEMAGIC" width="128" height="72">
+<img src="images/readme/plate-bosgame.svg" alt="BOSGAME" width="128" height="72">
 
 **Documentation:** [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
 
-| **0** | **$0** | **262K** |
-|:---:|:---:|:---:|
-| phone-home connections, verified by `audit egress` | per token, forever | tokens of context |
-
 </div>
 
-## Install
-
-One command installs Ragon on Linux and macOS (it checks every download against the release's signed
-`SHA256SUMS` and prints each `sudo` command before running it; [read it first](install.sh) if you like).
-What it installs depends on the machine and the options you pass.
-
-**NVIDIA DGX Spark** (and the compatible machines from Acer, ASUS, Dell, Gigabyte, HP, Lenovo and MSI):
+macOS and Linux
 
 ```bash
-curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh
 ```
 
-You can start it and leave. It asks for your sudo password once, at the start (and whether to install
-pending NVIDIA system updates), sets up the host, offers the machine to your local network, downloads
-the model (~20 GB), starts serving it and ends with a summary of every step. Then point Ragon at a project:
-
-```bash
-cd ~/your-project && ragon    # that's it
-```
-
-**Linux on AMD Ryzen AI Max** (Ubuntu 24.04, kernel with the AMD fixes): the same command. On this chip
-the installer makes the machine a node by itself, after the kernel and graphics-memory checks it prints.
-Setup guide: [Linux on AMD Ryzen AI Max](https://ragon.dreamference.ai/docs/nodes/amd-linux/).
-
-**Apple silicon Mac as a node** (M5 or later, macOS 27.2 or later). Add `--role node`; `--dry-run` runs
-the checks and prints every step without changing anything:
-
-```bash
-curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
-```
-
-It names its one `sudo` step up front. Without `--role node`, a Mac gets the client and the desktop app
-only. Guide: [Apple silicon Mac](https://ragon.dreamference.ai/docs/nodes/mac/).
-
-**Windows 11 on AMD Ryzen AI Max as a node** (x64): in an elevated PowerShell (Run as administrator):
+Windows via PowerShell
 
 ```powershell
-& ([scriptblock]::Create((irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1))) -Role node
+irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex
 ```
 
-Guide: [Windows 11 node](https://ragon.dreamference.ai/docs/nodes/windows/). `-NoModel` provisions the node
-now and leaves the weights for later.
+These commands only check your machine; they install nothing. To install, use the command on the install page: [Install](https://ragon.dreamference.ai/docs/get-started/installation/)
 
-**On your laptop or any other computer, as a client.** It uses the model on your node over your network.
-On Linux (Intel/AMD or Arm) and macOS (Apple silicon or Intel) run the first command above; on a
-machine that is not a node it installs the client and puts the desktop app in place (`--no-app` leaves
-it out). On Windows 11 (x64 or Arm), in PowerShell (an unsigned preview; it installs the desktop app too):
+| Chip and memory | Tier | Fit check: reading | Fit check: writing | Conversations at once | Source date |
+|---|---|---|---|---|---|
+| **NVIDIA DGX Spark**<br>128 GB · Linux | Full node | 2190 tok/s measured | 68.2 tok/s measured | 10 measured | 2026-11-21, 2026-11-30 |
+| **Apple M5**<br>128 GB · macOS 27.2+<br><sub>With Q4 projections on by default, short-answer writing reaches 103.1 tok/s (measured 6 December 2026). No image input yet.</sub> | Full node | 934 tok/s measured | 80.6 tok/s measured | 14 estimated | 2026-11-30 |
+| **Apple M5**<br>64 GB · macOS 27.2+ | Entry node | 434 tok/s measured | 45.6 tok/s measured | 4 estimated | 2026-11-23 |
+| **AMD Ryzen AI Max+ 395**<br>128 GB · Windows<br><sub>Reads and writes 1.6 to 2.0 times as fast as a general local runner on the same machine; warm load is 5.63 s and 32K idle memory is 24.74 GiB (measured 6 December 2026).</sub> | Full node | 508 tok/s measured | 38 tok/s measured | not measured yet | 2026-11-30 |
+| **AMD Ryzen AI Max+ 395**<br>128 GB · Linux | Full node | 450 tok/s measured | 38.1 tok/s measured | 3 estimated | 2026-12-04 |
+| **AMD Ryzen AI Max+ 395**<br>64 GB · Windows | Entry node | 508 tok/s estimated | 38 tok/s estimated | 2 estimated | 2026-11-30 |
 
-```powershell
-irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
-```
+## Measured on our machines
 
-`ragon update` then updates the terminal agent and the app together. The release page's dmg and Windows
-installer are unsigned previews that macOS and Windows stop the first time
-([first-launch steps](https://ragon.dreamference.ai/docs/apps/desktop/install/#other-ways-to-install)).
+Speed and coding-task results for each supported machine, with the method linked beside every figure. The coding-task figure compares configurations on our machines; it is not a leaderboard score.
 
-Already using a coding agent? Paste this into it:
-
-```text
-Install Ragon on this machine from https://github.com/dreamference/ragon (one-line installer in the README), then run ragon-admin server start.
-```
-
-Read the docs: [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
-
-## What you need
-
-| | Runs the model (a node) | Uses a node (a client) |
+| Machine | Speed (tokens per second) | Coding tasks resolved |
 |---|---|---|
-| **Machine** | NVIDIA DGX Spark or a compatible machine; Apple silicon Mac, M5 or later; AMD Ryzen AI Max+ 395 PC | Any Linux (Intel/AMD or Arm), macOS (Apple silicon or Intel) or Windows 11 (x64 or Arm) computer |
-| **Memory** | 128 GB (full speed) or 64 GB (fewer chats at once) | Whatever the computer has |
-| **System** | DGX OS 7 or Ubuntu 24.04; macOS 27.2 or later; Ubuntu 24.04 or Windows 11 on AMD | Linux; macOS 12 or later; Windows 11 |
-| **Disk** | 44 GB free for the model and its files | No model download |
-| **Network** | Internet at install time, for the downloads | Your local network or the remote-access overlay |
-| **Price** | Free: open source (AGPL), free model weights | Free |
+| **DGX Spark** | 4 streams **89.1 tok/s**<br>ragon-serve **54.6 tok/s**<br>SGLang **44.1 tok/s**<br><sub>89.1 tok/s across 4 concurrent streams, paged KV up to 10 sessions, 0.24 s 100K idle return and 0.483 s 8-way fork at 10K (measured 6 December 2026). Single-stream warm decode: 54.6 vs 44.1 tok/s (2026-11-17). [Method](https://ragon.dreamference.ai/docs/reference/benchmarks/)</sub> | **241 / 357**<br><sub>SWE-bench Verified, 357 tasks in 4 slices (2026-11-17; spread 232 to 248). Compares configurations on this machine, not a leaderboard score. [Method](https://ragon.dreamference.ai/docs/reference/swe-bench-history/)</sub> |
+| **Linux on AMD Ryzen AI Max (Strix Halo)** | ragon-serve **45.8 tok/s**<br><sub>45.8 tok/s decode, 450 tok/s 32K prompt read, 1.95 s warm load and 24.1 GiB idle memory at 32K on 128 GB Ubuntu 24.04 (measured 6 December 2026). [Method](https://ragon.dreamference.ai/docs/nodes/amd-linux/)</sub> | <sub>Coding-task results for this machine are not published yet. [Method](release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md)</sub> |
+| **Windows 11 on AMD Ryzen AI Max (Strix Halo)** | ragon-serve **41.9 tok/s**<br><sub>41.9 tok/s single-stream decode (37.9 tok/s 400-token write, 58.4 tok/s across 2 streams), 507 tok/s 32K read, 5.63 s warm load and 24.74 GiB idle memory at 32K on 128 GB (measured 6 December 2026). [Method](release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md)</sub> | <sub>1.6 to 2.0 times the read and write speed of a general local runner on the same machine. [Method](release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md)</sub> |
+| **Apple silicon Mac (M5 Max and M5 Pro)** | M5 Max, 128 GB memory **103.1 tok/s**<br>M5 Pro, 64 GB memory **63.9 tok/s**<br><sub>Full support on macOS 27.2+ with Q4 projections and Neural Engine on by default; short-answer write above, 934 tok/s 32K read on M5 Max, 0.691 s 4-stream first token on M5 Pro (measured 6 December 2026). [Method](release/fit-measurements/2026-11-30-apple-m5-max-128.md)</sub> | **28 / 39**<br><sub>Q4 quality check on M5 Max (measured 6 December 2026). No image input yet. [Method](release/fit-measurements/2026-11-30-apple-m5-max-128.md)</sub> |
 
-Sources: [`release/fit-table.json`](release/fit-table.json), [`install.sh`](install.sh), [`install.ps1`](install.ps1) and
-[System requirements](https://ragon.dreamference.ai/docs/get-started/system-requirements/).
+<sub>--auto-prefix is off by default. On DGX Spark, SGLang is ahead on 4-stream first token and warm turns served (2026-11-17). [Method](specs/DREAMFERENCE_RELEASE_0.9.7.md)</sub>
 
-## Platforms
+## From a failing test to a reviewed change in your repository.
 
-A **node** runs the model; a **client** connects to a node on your network or over the remote-access overlay ([Nodes overview](https://ragon.dreamference.ai/docs/nodes/overview/), [System requirements](https://ragon.dreamference.ai/docs/get-started/system-requirements/)).
+Ask Ragon to trace a bug, run the tests and show the diff. The model and your checkout stay on your machine.
 
-| Platform | Role | Memory & requirements |
-|---|---|---|
-| **NVIDIA DGX Spark and compatible machines** | Node & client | 128 GB unified memory, DGX OS 7 or Ubuntu 24.04 |
-| **Apple silicon Mac** (M5 Max, M5 Pro) | Node | 64 GB (entry tier) or 128 GB (full tier) unified memory; macOS 27.2 or later; Metal `ragon-serve`, Q4 projections and Neural Engine on by default |
-| **Windows 11 on AMD Ryzen AI Max** (Ryzen AI Max+ 395 / Radeon 8060S) | Node | 64 GB (entry tier) or 128 GB (full tier); native HIP `ragon-serve.exe`; text and structured output (image requests refused with HTTP 400) |
-| **Linux on AMD Ryzen AI Max** (Ryzen AI Max+ 395 / Radeon 8060S) | Node | 64 GB (36–40 GB firmware carve-out) or 128 GB (64 GB carve-out), Ubuntu 24.04; `ragon-serve-hip` container; text and structured output (image requests refused with HTTP 400); [setup guide](https://ragon.dreamference.ai/docs/nodes/amd-linux/) |
-| **Linux** (arm64 and x86-64) | Client & desktop app | Any machine; `.deb` unpacked per user |
-| **macOS** (Apple silicon and Intel) | Client & desktop app | macOS 12+; unsigned preview `.dmg` |
-| **Windows 11** (x64 and Arm) | Client & desktop app | Unsigned preview; Smart App Control off |
-| **VS Code family** (`dreamference.ragon`) | Editor extension | VS Code 1.96+ or Open VSX editors; runs installed `ragon` ([VS Code guide](https://ragon.dreamference.ai/docs/ide/)) |
-| **Signal, Matrix, Telegram, Discord** | Phone messengers | Off by default until set up on a Linux node ([Messengers](https://ragon.dreamference.ai/docs/apps/messengers/overview/)) |
+### Fast, with no rate limits and no bill
 
-Starting the model server on a host with 32 GiB of memory is refused in plain words naming the installed memory, the host reserve and what the model needs; such a machine runs the client.
+Run 4 agents at once; paged KV holds up to 10 sessions with true fork and JSON-schema structured output.
 
-## Try these first
+Each has its own session. [Docs: models](https://ragon.dreamference.ai/docs/models/overview/)
 
-```bash
-ragon "explain this repository to me like I'm new on the team"
-ragon "the tests are failing: find out why and fix them"
-ragon "add input validation to the signup form, with tests"
-```
+89.1 tok/s · 4 concurrent streams on DGX Spark (measured 6 December 2026)
 
-Or queue work for tonight, inside a session:
+### Nothing leaves the machine
 
-```text
-/night add upgrade every dependency and fix whatever breaks
-```
+Your code stays on the node.
 
-Ragon works through the queue while you sleep, each task on its own git branch. You review the
-branches over coffee.
-
-## Why switch
-
-| | Cloud coding agents | Ragon |
-|---|---|---|
-| Where your code goes | Their servers | Nowhere |
-| Cloud account needed | Yes | No (local node sign-in only) |
-| Cost per token | Metered | Zero |
-| Rate limits | Yes | No |
-| Works with the network unplugged | No | Yes |
-| You can verify what leaves | No | `ragon-admin audit egress` |
-
----
-
-## Why Ragon
-
-### Your code never leaves your desk
-
-Cloud coding agents send your source code to someone else's servers. Ragon sends it nowhere: the
-model runs on your node, and nothing in Ragon phones home. No usage analytics, no metrics, no cloud
-sign-in, no "anonymous" crash reports. That makes it usable for code you're not allowed to upload:
-client work, regulated data, unreleased products.
-
-**And you can prove it.** One command runs a real Ragon session under `strace` and lists every
-network connection it made:
+Inspect the network destinations yourself. [Docs: privacy](https://ragon.dreamference.ai/docs/reference/privacy/)
 
 ```console
 $ ragon-admin audit egress
 Egress audit: pass
 Network destinations:
-   127.0.0.1:8000             29x  model server
-   127.0.0.1:8767              1x  Gmail search service
-DNS queries: none
-Networked git commands: none
+   none
+Route lookups (UDP connect, nothing sent): none
 ```
 
-Everything stayed on `127.0.0.1`. Not one DNS lookup.
+### Night Shift
 
-Need a hard guarantee? Type `/airgapped on` and every command the agent runs gets an empty network
-namespace from the Linux kernel. It isn't a polite request to the model: there is simply no network
-to reach. [Privacy & security →](https://ragon.dreamference.ai/docs/reference/privacy/)
+Queue tasks before bed.
 
-### Fast, with no rate limits and no bill
+Review each branch in the morning; scheduled automations also run recurring tasks on separate branches. [Docs: Night Shift](https://ragon.dreamference.ai/docs/night-shift/overview/)
 
-A small drafter proposes 12 tokens at a time and the model checks them in one pass, with a
-262K-token context. Run four agents at once and they all keep going: no quota, no "please wait",
-nothing to pay per token, ever.
+### Web search and fetch
 
-### Nothing to configure
+Search the web and read a result.
 
-- **No tuning.** The model, its context length, memory share, kernels and speculative decoding are
-  chosen for each supported node already.
-- **It won't freeze your machine.** On unified-memory machines the GPU and the system share memory, and an
-  oversized model load can lock up the whole box. Ragon checks the host first and watches memory
-  pressure during the load, stopping it before the machine stalls.
-- **Your other machines find it.** Run `ragon-admin node enable` on the node, install the client
-  on a Linux laptop, a Mac or a Windows PC on your network, and `ragon` there finds the node by itself.
-- **Updates are one command:** `ragon update`.
+Air-gapped mode blocks both tools. [Docs: web](https://ragon.dreamference.ai/docs/apps/web/)
 
-## What you get
+### A code index
+
+Find a symbol in your checkout.
+
+Open its definition and callers. [Docs: the terminal agent](https://ragon.dreamference.ai/docs/terminal/overview/)
+
+### Desktop app
+
+Review a proposed file change.
+
+Inspect the diff before you approve it; Admin mode manages nodes, models, accounts and the air gap. [Docs: desktop](https://ragon.dreamference.ai/docs/apps/desktop/use/)
+
+## Everything in the docs
+
+From the first install to running your own node, the guides cover each part of the system.
+
+| Start | Use | Run | Build |
+|---|---|---|---|
+| [Get started](https://ragon.dreamference.ai/docs/get-started/installation/) | [Terminal agent](https://ragon.dreamference.ai/docs/terminal/overview/) | [Night Shift](https://ragon.dreamference.ai/docs/night-shift/overview/) | [Architecture](https://ragon.dreamference.ai/docs/reference/architecture/) |
+| [Accounts](https://ragon.dreamference.ai/docs/nodes/accounts/) | [Web UI](https://ragon.dreamference.ai/docs/apps/web/) | [ragon-admin](https://ragon.dreamference.ai/docs/reference/admin/) | [Benchmarks](https://ragon.dreamference.ai/docs/reference/benchmarks/) |
+| [Desktop app](https://ragon.dreamference.ai/docs/apps/desktop/use/) | [Your documents](https://ragon.dreamference.ai/docs/extend/documents/) | [Models](https://ragon.dreamference.ai/docs/models/overview/) | [SWE-bench history](https://ragon.dreamference.ai/docs/reference/swe-bench-history/) |
+| [Privacy and security](https://ragon.dreamference.ai/docs/reference/privacy/) | [Phone messengers](https://ragon.dreamference.ai/docs/apps/messengers/overview/) | [Node monitoring](https://ragon.dreamference.ai/docs/nodes/monitoring/) | [Roadmap](https://ragon.dreamference.ai/docs/community/roadmap/) |
+|  | [Away from home](https://ragon.dreamference.ai/docs/nodes/remote/) |  |  |
+
+## 5 ways to use Ragon
+
+ragon reads your code, runs commands and tests, and makes changes in your repository, asking before anything risky. Its model runs on your machine.
+
+Guides: [Desktop app ↗](https://ragon.dreamference.ai/docs/apps/desktop/use/) · [Web UI ↗](https://ragon.dreamference.ai/docs/apps/web/)
+
+### Terminal agent
+
+Workflows in the terminal
+
+```bash
+# Start an agent: connects to the local model, then starts the agent session.
+ragon
+
+# A single answer: runs a single turn against the model and prints the answer.
+ragon exec "Reply with the single word: ready"
+
+# First run: writes the config, indexes the folder and runs the 4 first-run steps in order.
+ragon-admin init
+
+# Pause the night: holds the model for 1 hour so you can work; night resume hands it back to the benchmark.
+ragon-admin night pause
+```
+
+### Web UI
+
+Ask and Work in a browser with ragon web: questions with web search, image search and dictation, and agent sessions on your projects, all answered by the same local model. Admin mode manages nodes, models, accounts and the air gap.
+
+### Desktop app
+
+The same Ask and Work in a window of its own, with approvals, diffs and undo for agent sessions. Admin mode, document skills and file attachments in Work.
 
 <img src="docs/assets/desktop/review.png" alt="The desktop app: a Work chat on the left, and beside it the Review pane with the changed lines of one file and a comment being written." width="1280" height="800">
 
 The [desktop app](https://ragon.dreamference.ai/docs/apps/desktop/use/) after a fix: the chat, the changed lines and a comment for the next round.
 
-| | |
-|---|---|
-| **`ragon`, the terminal agent** | Reads your repository, runs commands and tests, edits code, and asks before anything risky. [More →](https://ragon.dreamference.ai/docs/terminal/overview/) |
-| **Night Shift & Scheduled Automations** | `/night add <task>` before bed, or recurring `ragon automations`; each task runs in its own git branch. Nothing is merged or pushed without you. [More →](https://ragon.dreamference.ai/docs/night-shift/overview/) |
-| **Web search and fetch** | Through a private SearXNG on your own machine: no search account, no API key. |
-| **Code and document indexes** | Definitions, callers and impact across your repository (`ragon-code`), plus local search over your PDFs, Office files and mail (`ragon-docs`). [More →](https://ragon.dreamference.ai/docs/extend/documents/) |
-| **Your existing skills & Desk work** | Skills you wrote for Claude Code, Gemini CLI, OpenClaw or Hermes work unchanged; offline Word, Excel, PowerPoint and PDF skills with visual checks and undo are built in. [More →](https://ragon.dreamference.ai/docs/extend/skills/) |
-| **Ask, Work and Admin in a browser** | `ragon web`: questions with web search, image search and dictation, your agent sessions, and **Admin mode**, from this machine or a paired phone. [More →](https://ragon.dreamference.ai/docs/apps/web/) |
-| **Desktop app & VS Code extension** | Ask, Work and Admin in a native window, with approvals, diffs and undo ([Desktop app →](https://ragon.dreamference.ai/docs/apps/desktop/use/)), plus the **Ragon VS Code extension** ([VS Code →](https://ragon.dreamference.ai/docs/ide/)). |
-| **Gmail, Drive, Calendar** (preview) | Read-only, through a sign-in that stays on your machine. Switched off entirely at `/airgapped on`. |
+### Phone messenger
 
-## Runs on DGX Spark and compatible machines
+Send a question from your phone through a messenger you turn on yourself, paired per account; Admin shows bridge and node notices. Every messenger is off until you set it up.
 
-<p>
-  <img src="website/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="136" height="26">&nbsp;&nbsp;&nbsp;
-  <img src="website/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22">&nbsp;&nbsp;&nbsp;
-  <img src="website/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28">
-</p>
+### Another computer
 
-NVIDIA DGX Spark · Acer Veriton GN100 · ASUS Ascent GX10 · Dell Pro Max with NVIDIA Grace Blackwell · Gigabyte AI TOP
-ATOM · HP ZGX Nano · Lenovo ThinkStation PGX · MSI EdgeXpert
+Your other computers on Linux, macOS and Windows 11 can use the model on your DGX Spark, AMD Ryzen AI Max (Linux or Windows 11) or Apple silicon Mac node on your local network.
 
-The compatible machines share the chip, the 128 GB of unified memory and DGX OS 7, so one installer covers them all.
-Ragon is developed and tested daily on the ASUS Ascent GX10; the others are covered by tests. Maker logo sources and trademark notices: [website/assets/brands/NOTICE.md](website/assets/brands/NOTICE.md).
+## Use it from your editor
+
+Ragon works with the editors you already use.
+
+- VS Code
+- JetBrains. The JetBrains plugin is off by default: [guide](https://ragon.dreamference.ai/docs/ide-jetbrains/)<br>
+  <a href="https://www.jetbrains.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="website/assets/brands/jetbrains/jetbrains-mono-white.svg"><img src="website/assets/brands/jetbrains/jetbrains.svg" alt="JetBrains" width="149" height="32"></picture></a><br>
+  <sub>Copyright © 2026 JetBrains s.r.o. JetBrains and the JetBrains logo are trademarks of JetBrains s.r.o.</sub>
+
+```bash
+cd ~/my-project
+ragon
+```
+
+The extensions work with Ragon on this machine. Start Ragon in your project folder: the agent edits your checkout in place, so your editor shows every change at once.
+
+The Ragon extension for VS Code adds a Ragon panel to the editor: your threads, diffs you accept or decline, and approvals. Install it from Open VSX, or offline from the .vsix file on the GitHub release. It uses the ragon already installed on your machine, sends no telemetry and connects only to your machine and your node.
+
+[Install the VS Code extension](https://ragon.dreamference.ai/docs/ide/)
+
+## Install on your platform
+
+Each platform has its own section on the install page, with the command, what happens next and the first command to run.
+
+Read the docs: [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
+
+| NVIDIA DGX Spark node | Linux client · AMD node | Mac client · Mac node | Windows 11 client · AMD node |
+|:---:|:---:|:---:|:---:|
+| <a href="https://ragon.dreamference.ai/docs/get-started/installation/#install-node"><img src="images/readme/install.svg" alt="Install" height="32"></a> | <a href="https://ragon.dreamference.ai/docs/get-started/installation/#install-linux"><img src="images/readme/install.svg" alt="Install" height="32"></a> | <a href="https://ragon.dreamference.ai/docs/get-started/installation/#install-macos"><img src="images/readme/install.svg" alt="Install" height="32"></a> | <a href="https://ragon.dreamference.ai/docs/get-started/installation/#install-windows"><img src="images/readme/install.svg" alt="Install" height="32"></a> |
+
+### Four node platforms
+
+64 GB unified memory runs an entry node; 128 GB runs a full node. Physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). AMD and Apple silicon nodes serve text and code only and refuse image requests.
+
+- NVIDIA DGX Spark (128 GB unified memory, Linux, text and image input)
+- Apple silicon Mac (M5 Max and M5 Pro, 64 GB or 128 GB, macOS 27.2+)
+- Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)
+- Linux on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB, Ubuntu 24.04)
+
+### DGX Spark and compatible machines
+
+These machines share the DGX Spark design: the same chip and 128 GB of unified memory.
+
+- NVIDIA DGX Spark
+- Acer Veriton GN100
+- ASUS Ascent GX10
+- Dell Pro Max with NVIDIA Grace Blackwell
+- Gigabyte AI TOP ATOM
+- HP ZGX Nano
+- Lenovo ThinkStation PGX
+- MSI EdgeXpert
+
+## Your code stays on your desk.
+
+The egress check, audit egress, counts the node's outbound connections, and the count is zero.
+
+| **0** | **262K** | **$0** |
+|:---:|:---:|:---:|
+| phone-home connections | tokens of context | per token |
+
+<!-- comparison:begin -->
+
+## Compared with other coding agents
+
+Each cell about another product quotes that product's own public documentation, read on 2026-12-01. Where the page does not settle a fact, the cell says so.
+
+|  | Ragon | Claude Code | Codex |
+|---|---|---|---|
+| Where the model runs | On your own machine, with no cloud. | The app runs locally and sends data over the network to the model. [Source](https://code.claude.com/docs/en/data-usage) | The CLI runs locally on your computer; see source for the model. [Source](https://github.com/openai/codex) |
+| What leaves your machine | Nothing: the audit counts 0 outbound connections. [Source](https://ragon.dreamference.ai/docs/reference/privacy/) | All prompts and model outputs, over TLS; usage metrics and error reports are described in the source. [Source](https://code.claude.com/docs/en/data-usage) | See source. [Source](https://developers.openai.com/codex/auth) |
+| Account needed | No cloud account; accounts stay on your node. | A Pro, Max, Ultra, Team, Enterprise or Console account. [Source](https://code.claude.com/docs/en/setup) | Sign-in with a ChatGPT plan, or an API key. [Source](https://github.com/openai/codex) |
+| Cost model | No per-token charge; the cost is the machine and its power. | Charged by API token consumption; subscription plans are listed in the source. [Source](https://code.claude.com/docs/en/costs) | Included in ChatGPT plans, with API-key use billed at API rates; see source. [Source](https://developers.openai.com/codex/pricing) |
+| Works offline | Yes, it runs entirely on your machine. | No: an internet connection is required. [Source](https://code.claude.com/docs/en/setup) | See source. [Source](https://developers.openai.com/codex/cli) |
+| Open source | Yes, GNU Affero General Public License v3 or later. [Source](LICENSE) | See source. [Source](https://github.com/anthropics/claude-code) | The repository is licensed under Apache-2.0. [Source](https://github.com/openai/codex) |
+| Platforms | DGX Spark, Linux on AMD Ryzen AI Max, Apple silicon Macs and Windows 11 on AMD Ryzen AI Max; clients on Linux, Mac and Windows 11. | macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. [Source](https://code.claude.com/docs/en/setup) | Install instructions for macOS, Linux and Windows. [Source](https://developers.openai.com/codex/cli) |
+
+<!-- comparison:end -->
 
 ## FAQ
 
-**Is a DGX Spark needed?** No. A DGX Spark or a compatible machine runs the model, and so can Linux on AMD Ryzen AI Max (64 GB or more; [setup guide](https://ragon.dreamference.ai/docs/nodes/amd-linux/)), an Apple silicon Mac (M5 Max or M5 Pro with 64 GB or more) or a Windows 11 PC with AMD Ryzen AI Max (64 GB or more). Your other computers use any node as clients: Linux (Intel/AMD or Arm), macOS (Apple silicon or Intel), and Windows 11 PCs (x64 and Arm, unsigned preview with Smart App Control off).
-
-**Does `/airgapped on` work on a Mac?** Yes, enforced by macOS's own sandbox, with one difference:
-there the level is set when `ragon` starts (`ragon airgapped default on`, then restart), not
-switched inside a running session.
-
-**Is it really free?** Yes. Ragon is open source under the AGPL, and the model's weights are free.
-Your only running cost is the electricity.
-
-**What does a node need besides the machine?** On a DGX Spark: the OS it ships with (DGX OS 7, or Ubuntu 24.04 LTS where the
-vendor offers it), Docker with the NVIDIA Container Toolkit, Python 3 and Git. On plain Ubuntu,
-`ragon-admin host check` tells you what's missing. On macOS and Windows nodes, `ragon-serve` runs natively without Docker; see [System requirements](https://ragon.dreamference.ai/docs/get-started/system-requirements/).
-
-**Does anything ever reach the internet?** Only what you or the agent asks for, such as a web search.
-The full list is below, and `/airgapped on` turns all of it off.
-
-**I found a bug, or something the egress audit flagged.** Please [open an issue](https://github.com/dreamference/ragon/issues).
-Reports from the audit are the most valuable ones we get.
-
 <details>
-<summary><b>What does reach the network, and when</b></summary>
+<summary><b>Do I need a DGX Spark?</b></summary>
 
-Local isn't the same as air-gapped, and Ragon doesn't pretend otherwise. These are the only things
-that leave the machine, and each one happens because you or the agent asked for it:
-
-| When | What is sent | To |
-|---|---|---|
-| Installing, first model start | Container images, packages, model weights | Docker registries, PyPI, Hugging Face, GitHub |
-| The agent or chat searches the web | The search query | Search engines, through SearXNG on your machine |
-| The agent fetches a page | A request for that URL | That website |
-| You connect Gmail, Drive or Calendar | Read-only requests | Google |
-| You run `ragon update` | A release check and download | GitHub |
-
-A search query is written by the model and can contain fragments of your context. At
-`/airgapped on` none of these happen: no search, no fetch, no mail, only the model on your machine.
+A DGX Spark runs the model. Ragon also runs the model on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Apple silicon Macs (M5 Max and M5 Pro, 64 GB or 128 GB) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) are supported. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses [the PowerShell install script](install.ps1)).
 
 </details>
 
 <details>
-<summary><b>The model</b></summary>
+<summary><b>Does it really cost nothing?</b></summary>
 
-Ragon serves one default model, chosen and tuned for supported nodes: **Qwen3.8-27B** in 4-bit NVFP4
-format (`qwen3.8-27b-nvfp4-dflash2`; Q4 projections by default on Apple silicon), served by `ragon-serve` (or SGLang with `--engine sglang` on DGX Spark) with the DFlash2 drafter, a 262K-token
-context and about 20 GB of weights. On a 128 GB DGX Spark, while it serves, roughly 38 GB of the machine's memory stays
-free. Image input works on DGX Spark; Windows, Linux on AMD, and Apple silicon Mac nodes refuse image requests with a clear HTTP 400 message. [More about the model →](https://ragon.dreamference.ai/docs/models/overview/)
+Nothing for the program or for the model. Ragon is open source under the AGPL ([read the LICENSE on GitHub](LICENSE)), and the model's weights are free to use. You pay for the machine and the electricity it uses.
 
 </details>
 
 <details>
-<summary><b>Configuration</b></summary>
+<summary><b>What do I need besides the machine?</b></summary>
 
-Every setting resolves the same way: command-line flag, then `DREAMFERENCE_*` environment variable,
-then `dreamference.toml` (in the project, then `~/.config/dreamference/config.toml`), then the
-built-in default.
-
-```toml
-# dreamference.toml
-vllm_host = "http://localhost:8000"
-model = "qwen3.8-27b-nvfp4-dflash2"
-ragon_airgapped = "on"     # every session starts air-gapped
-ragon_gmail = false        # never offer Gmail to the agent
-```
-
-The web UI and the desktop app are
-set up in [Get started](https://ragon.dreamference.ai/docs/get-started/installation/).
+On DGX Spark: DGX OS 7 or Ubuntu 24.04, Docker with the NVIDIA Container Toolkit, Python 3 and Git. On Linux with AMD Ryzen AI Max, Ubuntu 24.04 with the firmware GPU memory carve-out and Docker. On Apple silicon Macs, macOS 27.2 or later; on Windows 11 with AMD Ryzen AI Max, PowerShell (no Docker needed). `ragon-admin host check` tells you what is missing.
 
 </details>
 
 <details>
-<summary><b>Build from source</b></summary>
+<summary><b>Does anything ever go out to the internet?</b></summary>
+
+Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With `/airgapped on`, all of it is off.
+
+</details>
+
+<details>
+<summary><b>Which model does it run?</b></summary>
+
+Qwen3.8-27B, served by the ragon-serve engine, with a small guessing helper called a drafter (NVFP4 on DGX Spark; HIP on AMD Ryzen AI Max; Metal with Q4 projections and the Neural Engine on by default on Apple silicon). Paged KV, true fork and JSON-schema structured output are built in, and `--auto-prefix` is off by default. AMD and Apple silicon nodes refuse image input.
+
+</details>
+
+<details>
+<summary><b>Can I use a laptop as a client?</b></summary>
+
+Yes. Enable the node on your DGX Spark, AMD Ryzen AI Max (Linux or Windows 11) or Apple silicon Mac, install the client on your laptop and pair the two on your local network.
+
+</details>
+
+<details>
+<summary><b>Can I use Ragon from a browser?</b></summary>
+
+Run `ragon web start` and `ragon web open` on your machine to open Ask and Work in your browser; Admin mode is in the same browser interface for node administrators.
+
+</details>
+
+<details>
+<summary><b>How do Ask and Work differ?</b></summary>
+
+Use Ask for questions. Use Work to run an agent in a project, review its changes and respond when it requests approval (Work includes document skills and file attachments, and Admin manages nodes, models, accounts and backups).
+
+</details>
+
+<details>
+<summary><b>What happens to overnight changes?</b></summary>
+
+Night Shift works on a separate branch; open `/night report` in the morning, review the result and choose whether to apply it. Scheduled automations (`ragon automations`) also run recurring tasks on their own branches without merging or pushing.
+
+</details>
+
+<details>
+<summary><b>Can I keep a session offline?</b></summary>
+
+Turn on `/airgapped on` (or the air-gap switch in Admin) to block network access for sandboxed commands and switch off the built-in web tools.
+
+</details>
+
+<details>
+<summary><b>Where can I inspect the source?</b></summary>
+
+The launcher, the agent tools and the desktop interface are in the [Ragon repository](https://github.com/dreamference/ragon).
+
+</details>
+
+<!-- comparison:begin -->
+
+## How it compares
+
+Compare where each tool runs, how its software is licensed and what its project documents about network use.
+
+|  | Ragon | Ollama | LM Studio | llama.cpp |
+|---|---|---|---|---|
+| Licence | per LICENSE | MIT | not stated (app licence not established) | MIT |
+| Where it runs | on your machine | locally or in the cloud | natively local | locally and in the cloud |
+| Phone-home connections | 0, verified by audit egress | not stated | not stated | not stated |
+
+Sources
+
+- Ollama: [github.com/ollama/ollama](https://github.com/ollama/ollama) (MIT licence); [ollama.com](https://ollama.com) (homepage wording).
+- llama.cpp: [github.com/ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT licence); README wording.
+- LM Studio: [lmstudio.ai](https://lmstudio.ai) (homepage wording "Natively local"; app licence not established).
+
+<!-- comparison:end -->
+
+## Your code stays on your desk, and you can check that it does
+
+<a href="https://ragon.dreamference.ai/docs/get-started/installation/"><img src="images/readme/install.svg" alt="Install" height="40"></a>&nbsp;
+<a href="https://ragon.dreamference.ai/docs/get-started/installation/"><img src="images/readme/docs.svg" alt="Docs" height="40"></a>
+
+---
+
+Ragon by Dreamference: private AI that runs on your own hardware.
+
+[Ragon sends nothing](https://ragon.dreamference.ai/en/privacy/)
+
+Open source under the GNU AGPL v3. NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation; other names are trademarks of their owners. Ragon and Dreamference are not connected with them. Maker logo sources and trademark notices: [NOTICE](website/assets/brands/NOTICE.md).
+
+## Build from source
 
 ```bash
 git clone --recurse-submodules https://github.com/dreamference/ragon.git ragon
@@ -334,38 +388,10 @@ cd ~/my-project && ragon
 no GPU or Docker: `.venv/bin/python -m pytest tests/`. Design specs are in [`specs/`](specs/README.md),
 and [How it works](https://ragon.dreamference.ai/docs/reference/architecture/) explains the pieces.
 
-</details>
-
-## Spread the word
-
-Know someone with a DGX Spark, an Apple silicon Mac or an AMD Ryzen AI Max? Send them this page. If you believe code should stay on the desk
-it was written on, **[star the repo](https://github.com/dreamference/ragon)**: it's how
-other developers find Ragon.
-[Share on X](https://x.com/intent/post?text=Private%20AI%20coding%20agent%20that%20runs%20entirely%20on%20my%20own%20hardware.%20No%20cloud%2C%20no%20account%2C%20no%20telemetry.&url=https%3A%2F%2Fgithub.com%2Fdreamference%2Fragon)
-· [Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2Fdreamference%2Fragon)
-
-Issues and pull requests are welcome, especially anything the egress audit turns up.
-
-## Credits
-
-Ragon began as a fork of the open-source Codex CLI (Apache 2.0) and is growing into the world's
-leading confidential local AI software. It also stands on
-[SGLang](https://github.com/sgl-project/sglang), [vLLM](https://github.com/vllm-project/vllm),
-[SearXNG](https://github.com/searxng/searxng) and the
-[Qwen](https://github.com/QwenLM) models. Thank you to all of them.
-
 ## License
 
-Copyright (C) 2026 Dreamference contributors.
+Copyright (C) 2026 Dreamference contributors. Ragon is free software under the **GNU Affero General Public License v3** or later; see [`LICENSE`](LICENSE). The components it deploys keep their own licences. Ragon began as a fork of the open-source Codex CLI (Apache 2.0) and also stands on [SGLang](https://github.com/sgl-project/sglang), [vLLM](https://github.com/vllm-project/vllm), [SearXNG](https://github.com/searxng/searxng) and the [Qwen](https://github.com/QwenLM) models.
 
-Ragon is free software under the **GNU Affero General Public License v3** or later; the full text
-is in [`LICENSE`](LICENSE). Section 13 is the clause that matters for a fork: if you run a modified
-Ragon and let people use it **over a network**, you must offer them its source.
+## Contributing and security
 
-This covers Ragon's own code. The components it deploys keep their own licences: Codex (Apache
-2.0), SGLang and vLLM (Apache 2.0), and the model under its own weights licence.
-
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Qwen is a trademark of
-Alibaba Cloud. Other names are trademarks of their owners. Ragon and Dreamference are not
-affiliated with, sponsored by or endorsed by any of them; the names and maker logos ([NOTICE](website/assets/brands/NOTICE.md)) say only what Ragon runs on and
-is built from.
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor licence agreement](CLA.md). To report a security problem, see [SECURITY.md](SECURITY.md).

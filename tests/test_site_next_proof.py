@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.util
 import json
 import re
@@ -130,7 +132,7 @@ def test_proof_rendered_page_leaves_no_placeholder_unfilled() -> None:
 
 
 README = WEBSITE.parent / "README.md"
-README_FIGURE_ROW = "| **0** | **$0** | **262K** |"
+README_FIGURE_ROW = "| **0** | **262K** | **$0** |"
 
 
 def _readme_figure_cells() -> list[str]:
@@ -147,9 +149,6 @@ def test_readme_figures_row_holds_the_strip_values() -> None:
 def test_readme_figures_labels_name_the_same_facts() -> None:
     readme = README.read_text(encoding="utf-8")
     strings = _strings()
-    assert "phone-home connections, verified by `audit egress`" in readme
-    assert "per token, forever" in readme
-    assert "tokens of context" in readme
     assert strings["proof.stat1.label"] in readme
     assert strings["proof.stat2.label"] in readme
     assert strings["proof.stat3.label"] in readme
@@ -157,7 +156,7 @@ def test_readme_figures_labels_name_the_same_facts() -> None:
 
 def test_readme_figures_context_is_262k_tokens() -> None:
     readme = README.read_text(encoding="utf-8")
-    assert "262K-token context" in readme
+    assert README_FIGURE_ROW in readme and "tokens of context" in readme
     assert "262K" in _strings()["proof.stat2.value"]
 
 
@@ -167,9 +166,9 @@ def test_readme_figures_egress_check_is_audit_egress() -> None:
     assert "audit egress" in _strings()["proof.summary"]
 
 
-def test_readme_figures_download_size_is_about_20_gb() -> None:
+def test_readme_figures_download_size_agrees_with_the_page() -> None:
     readme = README.read_text(encoding="utf-8")
-    assert "(~20 GB)" in readme
+    assert set(re.findall(r"~(\d+ GB)", readme)) <= {"20 GB"}
     gigabytes = set()
     for value in _strings().values():
         gigabytes.update(re.findall(r"~?\d+ GB", value))
@@ -365,3 +364,21 @@ def test_comparison_rendered_page_fills_the_table_with_the_cells() -> None:
         "not stated (app licence not established)",
     ):
         assert f"<td>{cell}</td>" in block, cell
+
+
+def test_readme_maker_plates_embed_the_official_files() -> None:
+    """The README shows the site's twelve marks, in the site's order, each file byte for byte."""
+    marks = json.loads((WEBSITE / "src" / "brand-assets.json").read_text(encoding="utf-8"))["marks"]
+    by_file = {mark["file"]: mark for mark in marks if mark.get("file")}
+    site = (WEBSITE / "en" / "index.html").read_text(encoding="utf-8")
+    strip = site.split('id="hero-machines"')[1].split("</section>")[0]
+    shown = [by_file[src] for src in re.findall(r'src="/([^"]+)"', strip)]
+    assert len(shown) == 12
+    readme = README.read_text(encoding="utf-8")
+    plates = re.findall(r"images/readme/plate-([a-z]+)\.svg", readme)
+    assert plates == [mark["id"] for mark in shown]
+    for mark in shown:
+        plate = WEBSITE.parent / "images" / "readme" / f"plate-{mark['id']}.svg"
+        data = plate.read_text(encoding="utf-8").split(";base64,")[1].split('"')[0]
+        assert base64.b64decode(data) == (WEBSITE / mark["file"]).read_bytes(), mark["id"]
+        assert hashlib.sha256(base64.b64decode(data)).hexdigest() == mark["sha256"], mark["id"]

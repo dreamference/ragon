@@ -128,7 +128,7 @@
       "date": "2026-12-17",
       "release": "0.9.10",
       "method": "The size of the model's weights as downloaded by the installer.",
-      "evidence": "README.md"
+      "evidence": "dreamference/hardware/model_matrix_registry.py"
     },
     {
       "id": "memory_free_while_serving",
