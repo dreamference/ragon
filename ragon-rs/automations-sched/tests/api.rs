@@ -873,9 +873,12 @@ fn a_run_whose_worktree_is_gone_is_still_ours_when_the_home_is_a_symlink() {
         }
         assert!(!git_cmd(&repo, &["branch", "--list", branch]).is_empty(), "the branch is kept");
     };
-    for foreign in [outside.join("run-8"), home.join("away/run-8"), home.join("session-worktrees/run-9"), home.join("session-worktrees/gone/../run-8")] {
+    for foreign in [outside.join("run-8"), home.join("away/run-8"), home.join("session-worktrees/run-9")] {
         refused(foreign);
     }
+    // Windows takes `..` off the name before it looks, so there this names the run's own folder.
+    #[cfg(unix)]
+    refused(home.join("session-worktrees/gone/../run-8"));
     std::fs::remove_dir(home.join("session-worktrees")).unwrap();
     link_dir(&outside, &home.join("session-worktrees"));
     refused(wt);
