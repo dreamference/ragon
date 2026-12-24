@@ -590,6 +590,8 @@ test.describe("packaged desktop languages", () => {
 
     const mic = page.locator(".icon.mic");
     await mic.click();
+    // The app's own tooltip holds the title of the element under the pointer (titletips.ts): leave the button.
+    await page.mouse.move(0, 0);
     await expect(mic).toHaveAttribute("title", "Parar e escrever o que você disse");
     await expect(mic).toHaveAttribute("aria-label", "Parar de ditar");
     await mic.click();
