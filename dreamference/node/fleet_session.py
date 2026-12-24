@@ -44,6 +44,14 @@ AUTHORIZED_KEYS_ENDS_IN_NEWLINE: Final[str] = (
     "|| echo >> ~/.ssh/authorized_keys; }"
 )
 
+# Takes the lock of `NodeServe.keys_lock` on descriptor 9 for as long as the shell has it open. A Mac
+# has no `flock` command; its perl takes the same lock. With neither, the command fails.
+TAKE_KEYS_LOCK: Final[str] = (
+    "if command -v flock >/dev/null 2>&1; then flock -w 60 9; "
+    'else perl -e \'use Fcntl ":flock"; alarm 60; open(my $lock, ">&=9") or exit 1; '
+    "flock($lock, LOCK_EX) or exit 1'; fi"
+)
+
 
 class FleetSession:
     """One multiplexed SSH login to a machine being provisioned."""
@@ -291,6 +299,18 @@ class FleetSession:
         result = self._spawn(command, capture=not terminal, input_text=input_text, timeout=timeout)
         self._log(command, result, input_note="<password>" if secret_input and input_text else None)
         return result
+
+    @staticmethod
+    def under_keys_lock(script: str) -> str:
+        """Returns a command that changes `~/.ssh/authorized_keys` there, one change at a time.
+
+        Args:
+            script: What reads and changes the file.
+        """
+        return (
+            f"umask 077; mkdir -p ~/.ssh && {{ {{ {TAKE_KEYS_LOCK}; }} && {{ {script}; }}; }} "
+            "9>>~/.ssh/.ragon-keys.lock"
+        )
 
     def run_admin(
         self, arguments: list[str], timeout: int | None = None, docker: bool = False
