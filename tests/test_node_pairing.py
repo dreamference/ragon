@@ -32,6 +32,7 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_serve import NodeServe
 
 REAL_BROWSE = NodeBrowser.browse
+REAL_SUBPROCESS_RUN = subprocess.run
 
 NODE = "11111111-2222-4333-8444-555555555555"
 
@@ -286,14 +287,25 @@ class PushRecording:
         self.needs_sudo = False
         self.failure = None
 
+    @staticmethod
+    def _ssh_keygen(argv):
+        path = Path(argv[-1])
+        if "-R" in argv:
+            alias = argv[argv.index("-R") + 1]
+            kept = [line for line in path.read_text().splitlines() if line.split()[:1] != [alias]]
+            path.write_text("".join(f"{line}\n" for line in kept))
+            return answer()
+        lines = path.read_text().splitlines()
+        return answer(out="\n".join(line for line in lines if line.split()[0] == argv[2]))
+
     def transport(self, argv, **kwargs):
         self.events.append((argv, kwargs))
         if argv[0] == "ssh-keygen":
-            lines = Path(argv[-1]).read_text().splitlines()
-            return answer(out="\n".join(line for line in lines if line.split()[0] == argv[2]))
-        if argv[0] == "systemctl":  # the primary's daily renewal of the certificates
-            assert argv[1] == "--user"
-            return answer()
+            return self._ssh_keygen(argv)
+        if argv[0] == "systemctl" or Path(argv[0]).name.lower() == "sc.exe":
+            if argv[0] == "systemctl":  # the primary's daily renewal of the certificates
+                assert argv[1] == "--user"
+            return answer(0 if argv[0] == "systemctl" else 1060)
         assert argv[0] == "ssh"
         if "-G" in argv:
             return answer(out="fixture config\n")
@@ -314,7 +326,15 @@ class PushRecording:
         from dreamference.node.fleet_session import REMOTE_ADMIN
         from dreamference.node.node_push_session import INSTALL
 
-        if command not in {"info", "true", "certificate-read"}:
+        locked_commands = {
+            "info",
+            "true",
+            "certificate-read",
+            "certificate-install",
+            "cluster-leave",
+            "unpair",
+        }
+        if command not in locked_commands:
             assert "ProxyCommand=false" in argv and "BatchMode=yes" in argv
         setup = {
             "uname -s": answer(out="Linux\n"),
@@ -357,19 +377,36 @@ class PushRecording:
             with patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)):
                 revoked = NodeServe.revoke_push(command.rsplit(" ", 1)[-1])
             return answer(0 if revoked else 1)
-        return self.locked(command, argv)
+        return self.locked(command, argv, kwargs)
 
-    def locked(self, command, argv):
-        assert command in {"info", "true", "certificate-read"}, command
+    def locked(self, command, argv, kwargs=None):
+        locked_commands = {
+            "info",
+            "true",
+            "certificate-read",
+            "certificate-install",
+            "cluster-leave",
+            "unpair",
+        }
+        assert command in locked_commands, command
         assert "ProxyCommand=false" not in argv
         assert "ControlPath=none" in argv
         known_hosts_argument = next(arg for arg in argv if arg.startswith("UserKnownHostsFile="))
         known_hosts = Path(known_hosts_argument.split("=", 1)[1].strip('"'))
-        if (NodePairing.stored(NODE) or {"unconfirmed": True}).get("unconfirmed") is not True:
+        unconfirmed = (NodePairing.stored(NODE) or {"unconfirmed": True}).get("unconfirmed") is True
+        if (
+            command in {"certificate-read", "certificate-install", "cluster-leave", "unpair"}
+            or not unconfirmed
+        ):
             assert known_hosts == NodePairing.known_hosts() or known_hosts.name == "pins"
         else:
             assert known_hosts.name == "verify_known_hosts"
-        assert known_hosts.read_text() == f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n"
+        expected_pin = f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n"
+        if known_hosts == NodePairing.known_hosts() and (
+            not known_hosts.is_file() or known_hosts.read_text() != expected_pin
+        ):
+            return answer(255, err="Host key verification failed.\n")
+        assert known_hosts.read_text() == expected_pin
         assert argv[argv.index("-i") + 1] == str(NodePairing.key_path())
         if self.failure == "interrupt":
             raise KeyboardInterrupt
@@ -388,9 +425,11 @@ class PushRecording:
             return answer(255)
         if PUSH_PUBLIC_KEY.split()[1] not in self.authorized.read_text():
             return answer(255, err=f"{self.target}: Permission denied (publickey).\n")
+        stdin = StringIO((kwargs or {}).get("input") or "")
         output, error = StringIO(), StringIO()
         with (
             patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+            patch.object(sys, "stdin", stdin),
             redirect_stdout(output),
             redirect_stderr(error),
         ):
@@ -4616,3 +4655,142 @@ def test_an_older_record_with_a_stored_address_and_an_old_name_is_checked_in_one
     assert (old.ask(), old.asked) == (0, ["info", "job-list"])
     stored = NodePairing.stored(NODE)
     assert stored["checked_after_upgrade"] is True and stored["name"] == "renamed"
+
+
+_KILLED_PUSH_EXIT = 137
+_KILLED_PUSH_SCRIPT = """
+import os, subprocess, sys
+from pathlib import Path
+from conftest import A_RAGON_ADMIN
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+from tests.test_node_pairing import PUSH_HOST, PUSH_PORT, PUSH_USER, PushRecording
+
+root, stop_after = Path(sys.argv[1]), sys.argv[2]
+recording = PushRecording(root)
+NodeSettings.features = staticmethod(lambda: {NODE_PAIRING_V2: True})
+AccountsService.follow_role = classmethod(lambda cls: None)
+NodeServe.admin_executable = classmethod(lambda cls: A_RAGON_ADMIN)
+NodeServe.info = classmethod(lambda cls: {"node": NodeIdentity.read()})
+
+def transport(argv, **kwargs):
+    result = recording.transport(argv, **kwargs)
+    if argv[0] == "ssh" and argv[-1].endswith(stop_after):
+        os._exit(137)
+    return result
+
+subprocess.run = transport
+NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+"""
+
+
+@pytest.mark.parametrize(
+    ("stop_after", "how"),
+    [
+        ("node authorize", "cli"),
+        ("--follow-primary", "cli"),
+        ("node authorize", "pairing"),
+    ],
+)
+def test_a_killed_push_leaves_a_host_key_that_node_remove_reaches(
+    push_recording, tmp_path, monkeypatch, stop_after, how
+):
+    """#1843: a push killed outright after authorizing the key can be removed at the node."""
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+    from dreamference.node.node_admin_hop import NodeAdminHop
+    from dreamference.node.node_certificate import NodeCertificate
+    from dreamference.node.node_pool_timer import NodePoolTimer
+    from dreamference.node.node_settings import NodeSettings
+    from dreamference.node.removed_nodes import RemovedNodes
+    from dreamference.vllm_server import model_gate
+
+    repo = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "HOME": str(Path.home()),
+        "USERPROFILE": str(Path.home()),
+        "PYTHONPATH": os.pathsep.join([str(repo / "tests"), str(repo)]),
+    }
+    killed = REAL_SUBPROCESS_RUN(
+        [sys.executable, "-c", _KILLED_PUSH_SCRIPT, str(tmp_path), stop_after],
+        cwd=repo / "tests",
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert killed.returncode == _KILLED_PUSH_EXIT, killed.stderr
+    assert (NodePairing.stored(NODE) or {}).get("unconfirmed") is True
+    assert "AAAAfixture" in push_recording.authorized.read_text()
+
+    monkeypatch.setattr(NodeCertificate, "revoke", classmethod(lambda cls, _node_id: None))
+    monkeypatch.setattr(NodePoolTimer, "install", classmethod(lambda cls: True))
+    monkeypatch.setattr(ClusterCertificateTimer, "install", classmethod(lambda cls: True))
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate-state")
+    if how == "cli":
+        with pytest.raises(SystemExit) as ended:
+            DreamferenceCLIController.run_cli(["node", "remove", "--yes", NODE])
+        assert ended.value.code == 0
+    else:
+        assert NodePairing.remove(NODE)
+
+    assert NodePairing.stored(NODE) is None
+    assert RemovedNodes.all() == []
+    assert not NodePairing.known_hosts().exists() or (
+        NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+    )
+    assert "AAAAfixture" not in push_recording.authorized.read_text()
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
+        assert NodeSettings.role() == "single"
+        assert not NodeAdminHop.primary_key_path().exists()
+
+
+def test_a_killed_push_whose_retry_revokes_the_key_leaves_no_host_pin(push_recording, tmp_path):
+    """#1843: a retry that revokes a killed push's key also drops its provisional host pin."""
+    repo = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "HOME": str(Path.home()),
+        "USERPROFILE": str(Path.home()),
+        "PYTHONPATH": os.pathsep.join([str(repo / "tests"), str(repo)]),
+    }
+    killed = REAL_SUBPROCESS_RUN(
+        [sys.executable, "-c", _KILLED_PUSH_SCRIPT, str(tmp_path), "node authorize"],
+        cwd=repo / "tests",
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert killed.returncode == _KILLED_PUSH_EXIT, killed.stderr
+    assert NodePairing.host_alias(NODE) in NodePairing.known_hosts().read_text()
+
+    push_recording.failure = "interrupt"
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert NodePairing.stored(NODE) is None
+    assert not NodePairing.known_hosts().exists()
+    assert not push_recording.authorized.read_text()
+
+
+def test_a_push_whose_provisional_save_fails_leaves_no_host_pin(
+    push_recording, monkeypatch, capsys
+):
+    """#1843: if writing the provisional record fails before authorization, the host pin goes too."""
+
+    def fail_provisional(_cls, _record):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(NodePairing, "_publish_provisional", classmethod(fail_provisional))
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert "could not read or write" in capsys.readouterr().out
+    assert NodePairing.stored(NODE) is None
+    assert not NodePairing.known_hosts().exists()
+    assert not push_recording.authorized.exists()
