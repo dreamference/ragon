@@ -204,6 +204,45 @@ fn cancel_disconnects_a_silent_pair() {
     );
 }
 
+/// Holds what it took while there is no room for it, as the process's stdout does.
+struct Full {
+    out: Terminal,
+    held: Vec<u8>,
+    no_room: usize,
+}
+
+impl Write for Full {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.held.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.out.flushed.is_none() && self.no_room > 0 {
+            self.no_room -= 1;
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.out.write_all(&std::mem::take(&mut self.held))?;
+        self.out.flush()
+    }
+}
+
+#[test]
+fn a_terminal_without_room_for_a_while_gets_every_word_once() {
+    let home = tempfile::tempdir().unwrap();
+    let mut env = ragon_advise::Env::new(home.path());
+    env.stream = true;
+    env.wait = Duration::from_secs(4);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    env.url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    let (tx, rx) = mpsc::channel();
+    let out = Terminal { bytes: Vec::new(), flushed: Some(tx), skip: None };
+    let mut full = Full { out, held: Vec::new(), no_room: 3 };
+    let worker = std::thread::spawn(move || pair(listener, Case::Complete, rx));
+    let result = manual(&env, "fixture", home.path(), &mut full);
+    worker.join().unwrap();
+    assert_eq!((String::from_utf8(full.out.bytes).unwrap(), result), ("first word\n".into(), Ok(())));
+}
+
 #[test]
 fn broken_stream_reports_the_no_answer_fallback() {
     assert_eq!(

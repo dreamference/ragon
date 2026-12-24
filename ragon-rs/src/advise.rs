@@ -63,7 +63,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         Some(question) if !question.starts_with("--") => {
             bind_record(&mut env, &recorded, config.as_deref(), discover);
             let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-            match manual(&env, &args.join(" "), &cwd, &mut std::io::stdout()) {
+            match manual(&env, &args.join(" "), &cwd, &mut ragon_advise::terminal::Stdout) {
                 Ok(()) => 0,
                 Err(reason) => {
                     eprintln!("ragon advise: no advice: {reason}");
@@ -111,19 +111,31 @@ fn answer_hook(
 }
 
 fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: &mut impl Write) -> Result<(), String> {
+    let mut terminal = ragon_advise::terminal::Terminal::new(env, out);
     let mut shown = false;
+    let mut failed = None;
     let answer = ragon_advise::hook::ask_answer(env, question, cwd, |text| {
-        out.write_all(text.as_bytes())?;
-        out.flush()?;
         shown = true;
-        Ok(())
+        terminal.put(text).inspect_err(|error| failed = Some(error.to_string()))
     });
-    if shown { writeln!(out).map_err(|e| e.to_string())?; }
-    let mut answer = answer?;
+    if let Some(reason) = failed {
+        return Err(reason);
+    }
+    let mut answer = match answer {
+        Ok(answer) => answer,
+        Err(reason) => {
+            if shown { terminal.end_line(); }
+            return Err(reason);
+        }
+    };
     if shown { answer.next_step.clear(); }
     let remaining = answer.render();
-    if !shown || !remaining.is_empty() { writeln!(out, "{remaining}").map_err(|e| e.to_string())?; }
-    Ok(())
+    let end = match (shown, remaining.is_empty()) {
+        (true, true) => "\n".to_string(),
+        (true, false) => format!("\n{remaining}\n"),
+        (false, _) => format!("{remaining}\n"),
+    };
+    terminal.put(&end).map_err(|error| error.to_string())
 }
 
 pub fn session_stream_enabled() -> bool {

@@ -193,6 +193,8 @@
 /tests/test_node_uninstall.py                    @dreamference/agent
 /tests/test_node_silence.py                      @dreamference/agent
 /ragon-rs/advise/src/stream.rs                       @dreamference/agent
+/ragon-rs/advise/src/terminal.rs                     @dreamference/agent
+/ragon-rs/advise/tests/terminal.rs                   @dreamference/agent
 /ragon-rs/src/advise/stream_tests.rs                @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/automations/examples/night_cli_probe.rs @dreamference/agent
