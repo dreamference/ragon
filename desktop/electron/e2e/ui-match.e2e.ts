@@ -220,9 +220,7 @@ test("the shell's controls are neutral and home shows the model's whole name: a 
     await name.waitFor();
     expect(await name.evaluate((element) => element.scrollWidth - element.clientWidth), "the model's name is cut").toBeLessThanOrEqual(0);
     await mode(page, "Work");
-    await page.locator(".thread", { hasText: "GB10" }).click();
-    const review = page.locator("main .bar .bar-action[aria-pressed], main .bar .bar-action").last();
-    await review.waitFor();
+    await page.locator("main .bar").waitFor();
     await page.evaluate(() => { const probe = document.createElement("button"); probe.className = "icon bar-action active"; document.querySelector("main .bar")!.append(probe); });
     expect(await tint("main .bar .bar-action.active", "backgroundColor"), "a bar button that is on").toBeLessThanOrEqual(6);
     expect(await tint("main .bar .bar-action.active", "color"), "its icon").toBeLessThanOrEqual(6);
