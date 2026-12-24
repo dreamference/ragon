@@ -185,6 +185,7 @@ fn the_forms_are_parsed_and_the_codex_ones_forwarded() {
 
 #[test]
 fn help_names_every_form_and_only_answers_when_asked() {
+    let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
     for (which, asked) in [("login", &["--help"][..]), ("login", &["status", "-h"]), ("logout", &["--all", "--help"]), ("sessions", &["-h"])] {
         let usage = commands::help(which, &args(asked)).expect("a usage text");
         assert!(usage.starts_with(&format!("usage: ragon {which}")), "{usage}");
