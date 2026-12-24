@@ -4,7 +4,7 @@
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py311"  # python_requires in setup.py
 src = ["."]
 # Python outside dreamference/ and tests/ is out of scope (spec, "Scope").
 extend-exclude = ["codex", "scratch", "desktop", "ragon-rs", "ragon-web-rs", "ragon-code-rs", "site"]
@@ -17,7 +17,7 @@ select = [
     "E", "W",          # pycodestyle (§3.1)
     "F",               # pyflakes (§3.7)
     "I",               # import order (§3.1)
-    "UP",              # modern syntax for 3.12 (§3.1)
+    "UP",              # modern syntax for 3.11 (§3.1)
     "N",               # names (§3.2)
     "A",               # builtins shadowed (§3.2)
     "D",               # docstrings, Google convention (§3.3)
@@ -70,6 +70,7 @@ convention = "google"
 "dreamference/remote/remote_public_web_accounts.py" = ["T201"]
 "dreamference/remote/remote_public_web_enable.py" = ["T201"]
 "dreamference/remote/remote_public_web_first_notice.py" = ["T201"]
+"dreamference/remote/remote_public_web_name.py" = ["T201"]
 "dreamference/remote/remote_public_web_switch.py" = ["T201"]
 # §3.9: `ragon-admin forge`'s commands are console-facing, like the CLI that calls them.
 "dreamference/forge/**" = ["T201"]
@@ -85,7 +86,7 @@ convention = "google"
 "tests/**" = ["D100", "D101", "D102", "D103", "D104", "D105", "D107", "PLR2004", "T201", "ANN401"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.11"
 files = ["dreamference"]
 # Phase 4 raises this package by package to `strict = true` (spec §3.8, §6).
 ignore_missing_imports = true

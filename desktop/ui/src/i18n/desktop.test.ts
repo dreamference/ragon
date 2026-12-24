@@ -5,11 +5,12 @@ import { desktopMessages } from "./desktopMessages";
 import { placeholders } from "./placeholders";
 
 const sameWord: Partial<Record<string, string[]>> = {
-  fr: ["questions", "appearance", "message", "documentation", "services", "keyPlaceTerminal"],
   de: ["status", "keyPlaceTerminal"],
-  es: ["groupGeneral", "keyPlaceTerminal"],
-  id: ["status", "model", "folder", "keyPlaceTerminal", "keyPlaceFile", "editKey", "editThisKey"],
-  pt: ["keyPlaceTerminal"],
+  es: ["groupGeneral", "keyPlaceTerminal", "pageHooks", "sizeMini", "sshAlias", "importPlugins", "fromPlugin"],
+  fr: ["questions", "appearance", "message", "documentation", "services", "keyPlaceTerminal", "pageConfiguration", "pageNotifications", "pageHooks", "pageAgents", "themeMode", "accent", "sizeMini", "sshAlias", "actions", "sshPort", "importInstructions", "importPlugins", "fromPlugin"],
+  id: ["status", "model", "folder", "keyPlaceTerminal", "keyPlaceFile", "editKey", "editThisKey", "themeMode", "sizeMini", "sshAlias", "sshPort", "nodeById", "dataCard", "fromPlugin"],
+  pt: ["keyPlaceTerminal", "pageHooks", "sizeMini", "sshAlias", "importPlugins", "fromPlugin"],
+  sw: ["dataCard"],
   tr: ["model", "keyPlaceTerminal"],
   vi: ["keyPlaceTerminal"],
 };
@@ -33,8 +34,8 @@ describe("desktop languages", () => {
         const translated = desktopLabel(key, locale);
         expect(translated, `${locale}:${key}`).toMatch(/\S/);
         expect(translated.match(placeholders)?.sort(), `${locale}:${key}`).toEqual(source.match(placeholders)?.sort());
-        // These words are the same in both languages. Nigerian Pidgin is English-lexified.
-        if (locale === "pcm" || sameWord[locale]?.includes(key)) continue;
+        // These words are the same in both languages, and Git is a name. Nigerian Pidgin is English-lexified.
+        if (locale === "pcm" || key === "pageGit" || sameWord[locale]?.includes(key)) continue;
         expect(translated.toLowerCase(), `${locale}:${key}`).not.toBe(source.toLowerCase());
       }
     }

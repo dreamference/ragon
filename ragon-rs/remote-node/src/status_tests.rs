@@ -10,6 +10,8 @@ fn scratch(name: &str) -> (PathBuf, RemoteDirs) {
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let dirs = RemoteDirs::unix(&home);
+    // The installer's private state folder: on Windows the CA refuses to make it itself.
+    std::fs::create_dir_all(&dirs.state).unwrap();
     (home, dirs)
 }
 

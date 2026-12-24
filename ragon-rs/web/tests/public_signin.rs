@@ -1268,3 +1268,233 @@ async fn a_sign_in_body_that_never_ends_is_given_up_after_the_deadline() {
     let got = tokio::time::timeout(limit, send(&app, req)).await.expect("given up at the deadline");
     assert_eq!(got.status, 401);
 }
+
+// ---- attacks on the cookie, the token and the sign-in body ----
+
+/// A planted id does not become a session, and every sign-in makes its own.
+#[tokio::test]
+async fn a_sign_in_never_adopts_a_cookie_the_client_brings() {
+    let r = rig();
+    let app = r.app();
+    let planted = "ab".repeat(32);
+    let mut req = login_req("198.51.100.1", "ann", GOOD);
+    req.headers_mut().insert(header::COOKIE, format!("__Host-ragon_session={planted}").parse().unwrap());
+    let got = send(&app, req).await;
+    assert_eq!(got.status, 200);
+    assert_ne!(got.cookie_id(), planted);
+    assert_eq!(send(&app, get_with("/thing", &planted)).await.status, 401, "planted id became a session");
+    // signing in twice makes two ids, never the same one
+    let again = login(&app, "ann", GOOD).await;
+    assert_ne!(again.cookie_id(), got.cookie_id());
+}
+
+/// Names, cases, quotes and lengths near the real cookie open nothing.
+#[tokio::test]
+async fn a_cookie_that_only_looks_like_the_session_is_not_one() {
+    let r = rig();
+    let app = r.app();
+    let (id, _csrf) = signed_in(&r, &app, "ann").await;
+    let upper = id.to_uppercase();
+    let variants = [
+        format!("ragon_session={id}"),
+        format!("__host-ragon_session={id}"),
+        format!("x__Host-ragon_session={id}"),
+        format!("__Host-ragon_session_x={id}"),
+        format!("__Host-ragon_session=\"{id}\""),
+        format!("__Host-ragon_session={upper}"),
+        format!("__Host-ragon_session={id}x"),
+        format!("__Host-ragon_session= {id}x"),
+        format!("__Host-ragon_session={}", &id[..63]),
+        format!("a={id}"),
+        format!("__Host-ragon_session{id}"),
+    ];
+    for v in variants {
+        let req = Request::get("/thing").header(header::COOKIE, v.clone()).body(Body::empty()).unwrap();
+        assert_eq!(send(&app, req).await.status, 401, "accepted: {v}");
+    }
+    // the right cookie still works, also second in a list and after an empty one
+    let req = Request::get("/thing").header(header::COOKIE, format!("a=b; __Host-ragon_session=; __Host-ragon_session={id}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.status, 200);
+}
+
+/// Which of the two people it speaks for cannot be told.
+#[tokio::test]
+async fn a_request_with_two_valid_sessions_gets_neither() {
+    let r = rig();
+    let app = r.app();
+    let (ann, _) = signed_in(&r, &app, "ann").await;
+    let (root, _) = signed_in(&r, &app, "root").await;
+    let req = Request::get("/auth/sessions")
+        .header(header::COOKIE, format!("__Host-ragon_session={ann}; __Host-ragon_session={root}"))
+        .body(Body::empty())
+        .unwrap();
+    let got = send(&app, req).await;
+    assert_eq!(got.status, 401, "ambiguous cookies accepted: {}", got.body);
+}
+
+/// Both still run out on time.
+#[tokio::test]
+async fn a_request_with_two_valid_sessions_keeps_neither_alive() {
+    let r = rig();
+    let app = r.app();
+    let (ann, _) = signed_in(&r, &app, "ann").await;
+    let (root, _) = signed_in(&r, &app, "root").await;
+    let idle = public_session::Config::default().idle_secs;
+    r.advance(idle - 10);
+    let req = Request::get("/thing").header(header::COOKIE, format!("__Host-ragon_session={ann}; __Host-ragon_session={root}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.status, 401);
+    r.advance(20);
+    assert_eq!(send(&app, get_with("/thing", &ann)).await.status, 401, "ann kept alive by a refused request");
+    assert_eq!(send(&app, get_with("/thing", &root)).await.status, 401, "root kept alive by a refused request");
+}
+
+/// The stale session is ended; one session sent twice is still one.
+#[tokio::test]
+async fn a_stale_cookie_does_not_hide_a_valid_one() {
+    let r = rig();
+    let app = r.app();
+    let (ann, _) = signed_in(&r, &app, "ann").await;
+    let (root, _) = signed_in(&r, &app, "root").await;
+    r.accts.inner.lock().unwrap().accounts.get_mut("ann").unwrap().epoch += 1;
+    let req = Request::get("/thing").header(header::COOKIE, format!("__Host-ragon_session={ann}; __Host-ragon_session={root}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.status, 200);
+    assert_eq!(send(&app, get_with("/thing", &ann)).await.status, 401);
+    // the same session presented twice is not ambiguous
+    let req = Request::get("/thing").header(header::COOKIE, format!("__Host-ragon_session={root}; __Host-ragon_session={root}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.status, 200);
+}
+
+/// Empty, foreign, cut, padded, doubled or longer tokens change nothing.
+#[tokio::test]
+async fn a_session_token_is_accepted_only_whole_and_once() {
+    let r = rig();
+    let app = r.app();
+    let (ann, csrf) = signed_in(&r, &app, "ann").await;
+    let (_root, csrf_root) = signed_in(&r, &app, "root").await;
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        ("empty", vec!["".into()]),
+        ("other session", vec![csrf_root.clone()]),
+        ("prefix", vec![csrf[..csrf.len() - 1].to_string()]),
+        ("padded", vec![format!(" {csrf}")]),
+        ("padded tail", vec![format!("{csrf} ")]),
+        ("upper", vec![csrf.to_uppercase()]),
+        ("dup good+bad", vec![csrf.clone(), csrf_root.clone()]),
+        ("dup bad+good", vec![csrf_root.clone(), csrf.clone()]),
+        ("dup good+good", vec![csrf.clone(), csrf.clone()]),
+        ("extended", vec![format!("{csrf}0")]),
+    ];
+    for (what, vals) in cases {
+        let mut b = Request::post("/thing").header(header::COOKIE, format!("__Host-ragon_session={ann}")).header("x-test-addr", "198.51.100.1");
+        for v in &vals {
+            b = b.header("x-ragon-csrf", v.as_str());
+        }
+        let got = send(&app, b.body(Body::empty()).unwrap()).await;
+        let expect_ok = false;
+        assert_eq!(got.status == 200, expect_ok, "csrf case {what}: status {}", got.status);
+    }
+    // good token passes; method override headers do not turn a POST into a GET
+    let ok = send(&app, post_with("/thing", &ann, Some(&csrf), "")).await;
+    assert_eq!(ok.status, 200);
+    let mut o = post_with("/thing", &ann, None, "");
+    o.headers_mut().insert("x-http-method-override", "GET".parse().unwrap());
+    assert_eq!(send(&app, o).await.status, 403, "method override skipped csrf");
+}
+
+/// A WebSocket cannot send headers, so its token travels in the subprotocol.
+#[tokio::test]
+async fn the_subprotocol_token_counts_only_on_an_upgrade_and_only_whole() {
+    let r = rig();
+    let app = r.app();
+    let (ann, csrf) = signed_in(&r, &app, "ann").await;
+    let sub = |p: &str| {
+        Request::post("/ws").header(header::COOKIE, format!("__Host-ragon_session={ann}")).header("sec-websocket-protocol", p.to_string()).body(Body::empty()).unwrap()
+    };
+    // not an upgrade: the subprotocol token must not count
+    assert_eq!(send(&app, sub(&format!("ragon-csrf.{csrf}"))).await.status, 403);
+    let mut up = sub(&format!("ragon-csrf.{csrf}x"));
+    up.headers_mut().insert(header::UPGRADE, "websocket".parse().unwrap());
+    assert_eq!(send(&app, up).await.status, 403, "extended token accepted");
+    let mut up = sub("ragon-csrf.");
+    up.headers_mut().insert(header::UPGRADE, "websocket".parse().unwrap());
+    assert_eq!(send(&app, up).await.status, 403, "empty token accepted");
+}
+
+/// Lists, a NUL in the name, an oversized body and other verbs all fail alike.
+#[tokio::test]
+async fn odd_sign_in_bodies_sign_nobody_in() {
+    let r = rig();
+    let app = r.app();
+    let bodies = [
+        format!(r#"{{"username":"nobody","username":"ann","password":"{GOOD}"}}"#),
+        format!(r#"{{"username":["ann"],"password":"{GOOD}"}}"#),
+        format!(r#"{{"username":"ann\u0000","password":"{GOOD}"}}"#),
+        format!(r#"{{"username":"ann","password":"{GOOD}"}}"#), // escapes decode to ann: allowed, same key
+        format!(r#"[{{"username":"ann","password":"{GOOD}"}}]"#),
+    ];
+    let mut statuses = Vec::new();
+    for b in bodies {
+        let req = Request::post("/auth/login").header("x-test-addr", "198.51.100.5").body(Body::from(b)).unwrap();
+        statuses.push(send(&app, req).await.status);
+    }
+    assert_eq!(statuses[1..3], [401, 401]);
+    assert_eq!(statuses[4], 401);
+    // an oversize body is refused alike (not 413, not a different shape) and costs one failure, not a crash
+    let big = Request::post("/auth/login").header("x-test-addr", "198.51.100.6").body(Body::from(vec![b'a'; 3 << 20])).unwrap();
+    let got = send(&app, big).await;
+    assert_eq!(got.status, 401);
+    // other methods and odd verbs: no sign-in, no counter
+    for m in ["GET", "PUT", "DELETE", "PATCH"] {
+        let req = Request::builder().method(m).uri("/auth/login").header("x-test-addr", "198.51.100.7").body(Body::from(format!(r#"{{"username":"ann","password":"{GOOD}"}}"#))).unwrap();
+        let got = send(&app, req).await;
+        assert!(got.status == 401 && got.header("set-cookie").is_none(), "{m} signed in");
+    }
+}
+
+/// Neither the answer nor its headers tell them apart.
+#[tokio::test]
+async fn a_locked_account_and_a_locked_invented_name_answer_alike() {
+    let r = rig();
+    let app = r.app();
+    for i in 0..10 {
+        send(&app, login_req(&format!("192.0.2.{}", 20 + i), "ann", "not the password!!")).await;
+        send(&app, login_req(&format!("192.0.2.{}", 60 + i), "ghost", "not the password!!")).await;
+    }
+    let real = send(&app, login_req("192.0.2.99", "ann", GOOD)).await;
+    let fake = send(&app, login_req("192.0.2.98", "ghost", GOOD)).await;
+    assert_eq!((real.status, &real.headers, &real.body), (fake.status, &fake.headers, &fake.body));
+    assert!(real.header("retry-after").is_none());
+    let pauses = r.timing.pauses.lock().unwrap().clone();
+    assert!(pauses.iter().all(|p| *p <= 500));
+}
+
+/// Spelled as it is, in capitals, or with a path around it.
+#[tokio::test]
+async fn a_session_handle_ends_no_session_of_another_account() {
+    let r = rig();
+    let app = r.app();
+    let (ann, csrf) = signed_in(&r, &app, "ann").await;
+    let (root, _) = signed_in(&r, &app, "root").await;
+    let list = send(&app, get_with("/auth/sessions", &root)).await.json();
+    let handle = list["sessions"][0]["handle"].as_str().unwrap().to_string();
+    for h in [handle.clone(), handle.to_uppercase(), format!("{handle}%00"), format!("..%2f{handle}"), format!("{handle}/")] {
+        let req = Request::delete(format!("/auth/sessions/{h}")).header(header::COOKIE, format!("__Host-ragon_session={ann}")).header("x-ragon-csrf", csrf.clone()).body(Body::empty()).unwrap();
+        let got = send(&app, req).await;
+        assert_ne!(got.status, 200, "ann ended root's session with handle {h}");
+    }
+    assert_eq!(send(&app, get_with("/thing", &root)).await.status, 200);
+}
+
+/// A primary that cannot be asked refuses the request, and the refusal does not count as use.
+#[tokio::test]
+async fn a_request_refused_because_the_primary_is_silent_keeps_no_session_alive() {
+    let r = rig();
+    let app = r.app();
+    let (ann, _) = signed_in(&r, &app, "ann").await;
+    let idle = public_session::Config::default().idle_secs;
+    r.advance(idle - 10);
+    r.accts.inner.lock().unwrap().upstream_down = true;
+    assert_eq!(send(&app, get_with("/thing", &ann)).await.status, 401);
+    r.accts.inner.lock().unwrap().upstream_down = false;
+    r.advance(20);
+    assert_eq!(send(&app, get_with("/thing", &ann)).await.status, 401);
+}

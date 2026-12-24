@@ -47,6 +47,7 @@ fn serve_with(
     for (name, body) in [
         ("ragon", program(&format!("ragon {}", tag.trim_start_matches('v')))),
         (CODE_MODE_HOST, program("code mode host from the release")),
+        (RESCUE_COMMAND, program("rescue from the release")),
     ] {
         let archive = gz(&body);
         per_target.push_str(&format!("{}  {name}-{target}.gz\n", hex_sha256(&archive)));
@@ -154,6 +155,9 @@ fn a_candidate_release_replaces_the_installed_one_with_everything_it_carries() {
     assert_eq!(version_of(&bin), CANDIDATE);
     let host = std::fs::read_to_string(bin.join(CODE_MODE_HOST)).expect("the host program came too");
     assert!(host.contains("code mode host from the release"));
+    // `ragon update --set-up-rollback` needs it beside `ragon`, on every platform.
+    let rescue = std::fs::read_to_string(bin.join(RESCUE_COMMAND)).expect("the rollback's program came too");
+    assert!(rescue.contains("rescue from the release"));
 }
 
 #[test]
@@ -228,7 +232,7 @@ fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_releas
 mod through_the_record {
     use super::*;
     use crate::update_rollback::{Here, installation_of, rollback};
-    use ragon_update_rollback::machine::{Machine, NO_GUARDS, NOT_YET, Place};
+    use ragon_update_rollback::machine::{Machine, NOT_YET, Place};
     use ragon_update_rollback::{Adopt, Folders, Host, Launch, Layout, Outcome, State, cli, hand_over};
     use std::collections::BTreeMap;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -515,7 +519,7 @@ mod through_the_record {
         assert_eq!(std::fs::read_link(&link).ok(), before);
     }
 
-    /// The machine as this version knows it: no service has a guard on Linux yet.
+    /// The machine as this version knows it: nothing has set it up, so its boot job and its guards are missing.
     #[test]
     fn on_a_real_machine_both_refuse_with_one_line_and_change_nothing() {
         let node = Node::set_up();
@@ -525,7 +529,10 @@ mod through_the_record {
             here.host = None;
             here
         };
-        assert_eq!(node.update(OFFLINE, real()).unwrap_err().to_string(), NO_GUARDS);
+        let refused = node.update(OFFLINE, real()).unwrap_err().to_string();
+        // This test reads the services of the machine it runs on, and some have one that is only root's.
+        let why = ["nothing would run at boot", "only an administrator can read"];
+        assert!(why.iter().any(|why| refused.contains(why)) && refused.lines().count() == 1, "{refused}");
         assert_eq!(node.files(), record);
 
         node.update_to(CANDIDATE).unwrap();
@@ -536,7 +543,7 @@ mod through_the_record {
         assert_eq!(node.files(), both);
         let folders = Folders { generations: node.at("generations"), state: node.at("state") };
         let place = Place::new(ragon_update_rollback::Installed::default(), None);
-        assert!(Machine::new(&folders, &place).can_set_up().unwrap_err().contains("guarded service entries"));
+        assert!(Machine::new(&folders, &place).can_set_up().unwrap_err().contains("guarded containers"));
     }
 
     #[test]

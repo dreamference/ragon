@@ -280,6 +280,13 @@ fn split_base(base: &str) -> Result<(bool, String, String), String> {
     Ok((tls, host, hostport))
 }
 
+/// One spelling of a service address (scheme, lower-case host and port), so a saved record can be
+/// compared with the service a later command names.
+pub fn service_address(base: &str) -> Result<String, String> {
+    let (tls, _, hostport) = split_base(base)?;
+    Ok(format!("{}://{}", if tls { "https" } else { "http" }, hostport.to_ascii_lowercase()))
+}
+
 /// POSTs `body` to the service at `base`; returns the status and the body. `http://` is allowed
 /// for a loopback host only; `https://` is verified against the system's roots. No redirect is
 /// followed (a 3xx is returned as the status and the caller refuses it).

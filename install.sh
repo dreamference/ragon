@@ -1226,10 +1226,10 @@ say "$SIGNATURE_NOTE"
 # ragon-delegate, the delegation plugin's server as a binary of its own, is Linux only too and
 # linked like ragon (see the install loop below).
 REQUIRED="ragon codex-code-mode-host"
-OPTIONAL="ragon-search ragon-fetch ragon-code"
+# ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
+# fixed path.
+OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
-# The update rollback's program, which `ragon update --set-up-rollback` copies to its fixed path.
-[ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-rescue"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -1565,7 +1565,7 @@ fi
 # -- the node --------------------------------------------------------------------------------
 
 if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
-    command -v python3 >/dev/null 2>&1 || fail "the node needs python3 (3.10 or newer) and it was not found."
+    command -v python3 >/dev/null 2>&1 || fail "the node needs python3 (3.11 or newer) and it was not found."
     command -v docker >/dev/null 2>&1 \
         || say "⚠️  docker was not found. The model server runs in Docker; install it before \`ragon-admin server start\`."
 

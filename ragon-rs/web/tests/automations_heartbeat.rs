@@ -529,7 +529,8 @@ run_file.write_text(json.dumps(rec))
     let mut machine = HostMachine::new(&home, &codex_home)
         .with_model_host(Some(format!("http://127.0.0.1:{model_port}")))
         .with_app_server_socket(Some(server.app_server.socket().to_path_buf()))
-        .with_runner(vec![runner_script.into_os_string()]);
+        .with_runner(vec![runner_script.into_os_string()])
+        .with_search_path(""); // the test host's own ragon-admin is not asked
 
     let tick_blocking = |sched: &mut Scheduler, machine: &mut HostMachine, control: &Control, at: i64| {
         tokio::task::block_in_place(|| sched.tick(machine, control, at).unwrap())

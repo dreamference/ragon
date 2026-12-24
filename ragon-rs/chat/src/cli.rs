@@ -1012,7 +1012,7 @@ pub async fn serve_with_dirs(
     if let Some(config) = wecom_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
-        let bot = wecom::start(&config, wecom::WS_URL, dir.clone(), inbound_tx.clone(), out_rx, accounts, chat_language(&text));
+        let bot = wecom::start(&config, wecom::WS_URL, dir.clone(), inbound_tx.clone(), out_rx, accounts, chat_language(&text), airgapped_fn.clone());
         hub.add_adapter("wecom", out_tx);
         adapters += 1;
         eprintln!("ragon chat: WeCom: answering as bot {bot}");

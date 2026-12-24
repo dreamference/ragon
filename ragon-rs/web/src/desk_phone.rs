@@ -418,7 +418,7 @@ mod tests {
     fn nested_files_cannot_displace_a_top_level_result() {
         let desk = dir("crowded");
         std::fs::write(desk.join("report.pdf"), b"report").unwrap();
-        std::fs::File::open(desk.join("report.pdf")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5)).unwrap();
+        std::fs::File::options().write(true).open(desk.join("report.pdf")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5)).unwrap();
         let sub = desk.join("sub");
         std::fs::create_dir(&sub).unwrap();
         for n in 0..100 { std::fs::write(sub.join(format!("{n}.txt")), b"nested").unwrap(); }

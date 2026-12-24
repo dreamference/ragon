@@ -2,7 +2,6 @@
 
 import contextlib
 import os
-import shutil
 import stat
 import sys
 from collections.abc import Callable
@@ -12,6 +11,7 @@ from typing import Final
 from dreamference.remote.cloud_task_rules import ID_RE, WINDOWS
 from dreamference.remote.cloud_task_space import Space
 from dreamference.remote.cloud_task_worker import TaskWorker
+from dreamference.remove_tree import remove_tree
 
 CONTAINER: Final[str] = "ragon-task-"  # and the task's id
 
@@ -104,7 +104,7 @@ class Isolation:
         with contextlib.suppress(FileNotFoundError):
             if os.path.samestat(folder.lstat(), identity):
                 cls._open_folders(folder)
-                shutil.rmtree(folder, onexc=cls._clear_readonly)
+                remove_tree(folder, cls._clear_readonly)
 
     @staticmethod
     def _open_folders(folder: Path) -> None:
