@@ -2779,6 +2779,26 @@ def test_a_failed_setup_clears_an_unreadable_left_over_link_file(env, closed):
     assert AdvisorState.read(env.root).previous_target == DESKTOP
 
 
+@pytest.mark.parametrize("name", LINK_FILES)
+def test_a_failed_setup_keeps_an_installed_link_file_it_cannot_read(env, closed, capsys, name):
+    """#2171: what a setup cannot record it cannot put back, so it refuses before any change."""
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    before = {entry: (env.root / entry).read_bytes() for entry in recorded(env)}
+    assert before.keys() == {*LINK_FILES, "state.json"}
+    sets = list(env.system.sets)
+    env.engine = FailingEngine()
+    unloads: list[bool] = []
+    env.engine.unload = lambda: unloads.append(True)
+    closed.add(env.root / name)
+    capsys.readouterr()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    said = capsys.readouterr().out
+    closed.clear()
+    assert {entry: (env.root / entry).read_bytes() for entry in recorded(env)} == before
+    assert name in said and "Nothing was switched" in said and "put back" not in said
+    assert not unloads and env.system.sets == sets, "the running half was touched"
+
+
 @pytest.mark.parametrize("request_line", ["revoke-push", "cluster-leave", "certificate", "wipe"])
 def test_no_other_request_needs_an_unused_peer_file(inert, closed, request_line, monkeypatch):
     monkeypatch.setattr(NodeCertificateReceiver, "_authorised", lambda sent: ("", ""))

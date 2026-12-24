@@ -3,10 +3,16 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 from dreamference.advisor.link_binding import LINK_FILES
 from dreamference.advisor.state import STATE_NAME, AdvisorState
 from dreamference.advisor.system import HostSystem
+
+UNREADABLE: Final = (
+    "{name} of the installed Advisor cannot be read ({reason}); make it readable, "
+    "or remove the Advisor first with: ragon-admin advisor remove"
+)
 
 
 @dataclass
@@ -20,20 +26,28 @@ class SetupSnapshot:
 
     @classmethod
     def take(cls, root: Path, system: HostSystem | None) -> "SetupSnapshot":
-        """Records them; `system` is None when the setup does not switch the boot target."""
+        """Records them; `system` is None when the setup does not switch the boot target.
+
+        Raises:
+            RuntimeError: A file of an installed Advisor cannot be read, so it could not be put back.
+        """
         state = AdvisorState.read(root)
         kept = (*LINK_FILES, STATE_NAME) if state.installed else (STATE_NAME,)
         files = {
-            name: cls._read(root / name) if name in kept else None
+            name: cls._read(root / name, state.installed) if name in kept else None
             for name in (*LINK_FILES, STATE_NAME)
         }
         return cls(root, state, files, system.default_target() if system else None)
 
     @staticmethod
-    def _read(path: Path) -> bytes | None:
+    def _read(path: Path, installed: bool) -> bytes | None:
         try:
             return path.read_bytes() if path.is_file() else None
-        except OSError:
+        except OSError as error:
+            if installed:
+                raise RuntimeError(
+                    UNREADABLE.format(name=path.name, reason=error.strerror)
+                ) from error
             return None
 
     @staticmethod
