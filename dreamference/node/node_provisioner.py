@@ -50,7 +50,7 @@ from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import READY
-from dreamference.node.node_pairing import NODE_ID, NodePairing
+from dreamference.node.node_pairing import NODE_ID, UNCONFIRMED, NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 from dreamference.node.node_self_test import NodeSelfTest
@@ -732,7 +732,8 @@ class NodeProvisioner:
                 "its host key is not the paired node's",
                 f"ragon-admin node remove {record['name']}",
             )
-        if record is not None and NodePairing.run(record, "info").returncode == 0:
+        settled = record is not None and record.get(UNCONFIRMED) is not True
+        if record is not None and settled and NodePairing.run(record, "info").returncode == 0:
             self.results[host]["paired_record"] = record
         else:
             # Without the lock a removal could end between the look at the record and the new pairing.
