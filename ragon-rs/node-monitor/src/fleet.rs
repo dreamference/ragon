@@ -198,6 +198,9 @@ fn scan_pairings(host: &dyn Host, dir: &str, local: &str) -> WatchedPairings {
         }
         match host.read_regular_file(&format!("{dir}/{file}"), MAX_PAIRING_BYTES) {
             Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+                // The node did not answer through its key yet, so it is no paired node (`UNCONFIRMED` in
+                // dreamference/node/key_accounts.py) and nothing of it is watched.
+                Ok(record) if record.get("unconfirmed") == Some(&Value::Bool(true)) => {}
                 Ok(record)
                     if record.get("node").and_then(Value::as_str) == Some(id)
                         && record
@@ -1182,7 +1185,11 @@ mod tests {
         .file(&format!("{config}/node-id"), PAIR)
         .dir(
             &format!("{config}/nodes"),
-            &["node-a.json", "node-b.json", "unpaired.json"],
+            &["node-a.json", "node-b.json", "unpaired.json", "waiting.json"],
+        )
+        .file(
+            &format!("{config}/nodes/waiting.json"),
+            r#"{"node":"waiting","name":"not confirmed","unconfirmed":true}"#,
         )
         .file(
             &format!("{config}/nodes/node-a.json"),
