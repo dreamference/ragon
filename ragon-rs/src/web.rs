@@ -203,9 +203,12 @@ async fn run_in(args: &[String], codex_home: PathBuf, home: PathBuf) -> i32 {
     let gate = ragon_web_server::RunnerGate::new(std::sync::Arc::new(move || {
         let home = gate_home.clone();
         Box::pin(async move {
-            crate::update::reconcile_missing_runner(&home)
-                .await
-                .can_admit_runs()
+            // On Windows also the sandbox: without it no run would be held as on Linux, none is
+            // admitted, and the app says so. Looked at again until it is set up.
+            crate::airgapped::windows_commands_are_held(&home)
+                && crate::update::reconcile_missing_runner(&home)
+                    .await
+                    .can_admit_runs()
         })
     }));
     // The desk environment first on the `PATH` of a thread that works in a desk folder (desk_path.rs).
