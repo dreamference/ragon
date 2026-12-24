@@ -816,6 +816,8 @@ mod tests {
         assert!(ca.as_ref().unwrap().ends_with(BUNDLE_FILE));
         hand_over(ca.as_deref(), None);
         assert_eq!(users(), ["username=someone"], "beside the remote session");
+        // By its id, not only by the first authority of that file.
+        assert_eq!(crate::proxy::trust_at(&gate).and_then(|trust| trust.node).as_deref(), Some("secondary-id"));
     }
 
     #[test]
