@@ -341,6 +341,7 @@ other developers find Ragon.
 · [Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2Fdreamference%2Fragon)
 
 Issues and pull requests are welcome, especially anything the egress audit turns up.
+Found a security problem? Please report it privately, not in an issue: see [SECURITY.md](SECURITY.md).
 
 ## Credits
 

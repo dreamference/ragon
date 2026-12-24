@@ -46,6 +46,13 @@ NAMED_CRAWLERS: Final[tuple[str, ...]] = (
     "CCBot",
 )
 DEFAULT_LANGUAGE: Final[str] = "en"
+# /.well-known/security.txt (RFC 9116): where to report a vulnerability. The date is fixed so the committed file
+# is stable; tests/test_site_security_txt.py fails 60 days before it, and a new date is at most a year ahead.
+SECURITY_EMAIL: Final[str] = "security@dreamference.ai"
+SECURITY_REPORT_URL: Final[str] = "https://github.com/dreamference/ragon/security/advisories/new"
+SECURITY_POLICY_URL: Final[str] = "https://github.com/dreamference/ragon/blob/main/SECURITY.md"
+SECURITY_TXT_EXPIRES: Final[str] = "2027-12-23T00:00:00Z"
+SECURITY_TXT_PATH: Final[str] = ".well-known/security.txt"
 STRING_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{\{([a-z0-9_.-]+)\}\}")
 # The new front page is built into ``website/next/`` only when this environment variable is "1" (default off).
 NEXT_SWITCH: Final[str] = "WEBSITE_NEXT"
@@ -499,6 +506,7 @@ class WebsiteBuilder:
             cls.sitemap(languages, privacy=True), encoding="utf-8", newline="\n"
         )
         (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8", newline="\n")
+        written.append(cls.write_security_txt(out_dir))
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
 
     @classmethod
@@ -1040,7 +1048,32 @@ class WebsiteBuilder:
         (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8", newline="\n")
         if cls.next_enabled():
             written.extend(cls.build_next(out_dir))
+        written.append(cls.write_security_txt(out_dir))
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
+
+    @classmethod
+    def security_txt(cls) -> str:
+        """Build ``/.well-known/security.txt`` (RFC 9116): contacts in order of preference, policy and expiry.
+
+        Returns:
+            The security.txt text.
+        """
+        return (
+            f"Contact: {SECURITY_REPORT_URL}\n"
+            f"Contact: mailto:{SECURITY_EMAIL}\n"
+            f"Expires: {SECURITY_TXT_EXPIRES}\n"
+            f"Policy: {SECURITY_POLICY_URL}\n"
+            "Preferred-Languages: en\n"
+            f"Canonical: {SITE_URL}/{SECURITY_TXT_PATH}\n"
+        )
+
+    @classmethod
+    def write_security_txt(cls, out_dir: Path) -> Path:
+        """Write ``security.txt`` under ``out_dir``'s ``.well-known/`` and return its path."""
+        path = out_dir / SECURITY_TXT_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(cls.security_txt(), encoding="utf-8", newline="\n")
+        return path
 
     @classmethod
     def sitemap(cls, languages: list[dict[str, Any]], privacy: bool = False) -> str:

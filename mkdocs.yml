@@ -1,7 +1,7 @@
 site_name: Ragon
 site_url: https://ragon.dreamference.ai/docs/
 site_description: An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
-copyright: Ragon by Dreamference · licensed AGPL-3.0-or-later · <a href="/en/privacy/">Ragon sends nothing</a>
+copyright: Ragon by Dreamference · licensed AGPL-3.0-or-later · <a href="/en/privacy/">Ragon sends nothing</a> · <a href="https://github.com/dreamference/ragon/blob/main/SECURITY.md">Security</a>
 
 theme:
   name: material
