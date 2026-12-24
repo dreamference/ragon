@@ -1338,7 +1338,11 @@ class NodePairing:
             cls.settle(node_id)
             verified = cls._verified_push(record)
         if not verified:
-            _say("❌ Could not verify the existing locked pairing.")
+            _say(
+                "❌ Could not verify the existing locked pairing. If the secondary refuses this "
+                "primary's key, end the pairing here and run the same node push again: "
+                f"`ragon-admin node remove {shlex.quote(node_id)} --local-only`"
+            )
             return False
         _say("✅ The secondary is already paired through the locked key.")
         cls._certify(record)  # what a push that was cut off after its record had left to do
@@ -1359,6 +1363,8 @@ class NodePairing:
     def _verified_push(cls, record: dict[str, Any], known_hosts: Path | None = None) -> bool:
         answer = cls.run(record, INFO_OPERATION, known_hosts=known_hosts, timeout=STEP_TIMEOUT)
         if not cls._matches_info(answer, record["node"]):
+            if reason := cls.node_reason(answer.stderr):
+                _say(f"The secondary did not answer through the pairing key. {reason.strip()}")
             return False
         # A shell command that would succeed with an unrestricted key must be refused by serve-job.
         denied = cls.run(record, "true", known_hosts=known_hosts, timeout=STEP_TIMEOUT)
@@ -1621,7 +1627,6 @@ class NodePairing:
 
         tag = NodeServe.key_tag(public_key)
         cls._hold_pin(record["node"])
-        complete = False
         try:
             # Install only the SSH restriction here. Primary trust is committed after
             # a separate connection confirms both the node ID and the forced command.
@@ -1646,9 +1651,9 @@ class NodePairing:
                 return False
             cls._prepare_certificate(record)
             cls.publish(record)
-            complete = True
         finally:
-            if not complete:
+            # The disk decides, also when `publish` is broken off: a saved record needs its key.
+            if not cls.record_path(record["node"]).exists():
                 revoked = session.run(
                     f"{admin} node authorize --revoke-push {tag}", timeout=STEP_TIMEOUT
                 )
