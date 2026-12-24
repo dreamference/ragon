@@ -53,6 +53,7 @@ import { tagActions } from "./pages/dashboard/tagActions";
 import { jobsText } from "./pages/jobs/english";
 import {
   humanActionLabel,
+  isJobActive,
   NO_CANCEL_ACTIONS,
   parseJobRecord,
 } from "./pages/jobs/jobs";
@@ -942,20 +943,35 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     }
     return lines;
   };
-  // `before`: the jobs known when the list was asked for; one started since is newer than the list, not gone from it.
-  const ingestJobs = (rawList: unknown, scopedNode?: string, before?: ReadonlySet<string>) => {
+  // What the page knows of a job may be newer than an answer that arrives: the page started or cancelled it,
+  // or read it, after that answer was asked for. Every question and every such event takes the next number.
+  let moment = 0;
+  const knownAt = new Map<string, number>();
+  const know = (job: Job, at = ++moment) => {
+    jobs.set(job.id, job);
+    knownAt.set(job.id, Math.max(at, knownAt.get(job.id) ?? 0));
+  };
+  const newerThan = (id: string, asked: number) => (knownAt.get(id) ?? 0) > asked;
+  // An answer asked for before the page knew that the job had ended cannot make it run again.
+  const outdated = (answer: Job, asked: number) => {
+    const held = jobs.get(answer.id);
+    return held !== undefined && newerThan(held.id, asked) && isJobActive(answer.state) && !isJobActive(held.state);
+  };
+  // `asked`: the number taken when the list was asked for.
+  const ingestJobs = (rawList: unknown, scopedNode: string, asked: number) => {
     if (!Array.isArray(rawList)) return;
     const seen = new Set<string>();
     for (const item of rawList) {
       const parsed = parseJobRecord(item, resolveActionLabel, (item && typeof item === "object" && typeof (item as ObjectValue).id === "string") ? jobs.get(String((item as ObjectValue).id)) : undefined);
       if (!parsed) continue;
       seen.add(parsed.id);
-      jobs.set(parsed.id, parsed);
+      if (!outdated(parsed, asked)) know(parsed, asked);
     }
     for (const [id, existing] of jobs) {
-      if (scopedNode && existing.node !== scopedNode) continue;
-      if (!seen.has(id) && existing.state !== "cancelling" && (!before || before.has(id))) {
+      if (existing.node !== scopedNode) continue;
+      if (!seen.has(id) && existing.state !== "cancelling" && !newerThan(id, asked)) {
         jobs.delete(id);
+        knownAt.delete(id);
       }
     }
     notifyJobs();
@@ -1018,6 +1034,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       typeof nextCatalogue.messages === "object" &&
       !Array.isArray(nextCatalogue.messages) &&
       Object.hasOwn(nextCatalogue.messages, "admin/v1/operations");
+    const asked = ++moment;
     if (hasOperations) await send({ type: "admin/v1/operations", node: primary })
       .then(reply => {
         if (reply.status === 423) {
@@ -1028,7 +1045,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
           ingestJobs(((reply.body as ObjectValue).items as unknown[]).map(item => {
             const operation = object(item);
             return { ...operation, state: operation.state === "succeeded" ? "done" : operation.state };
-          }), primary);
+          }), primary, asked);
         }
       })
       .catch(() => {});
@@ -1201,7 +1218,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
             nextStateRaw === "cancelled"
           ? nextStateRaw
           : "cancelled";
-    jobs.set(id, { ...latest, state: nextState, cancelError: undefined });
+    know({ ...latest, state: nextState, cancelError: undefined });
     notifyJobs();
   };
 
@@ -1339,7 +1356,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (body.ok !== true) {
         if (typeof body.id === "string" && JOB_ID_RE.test(body.id) && typeof body.state === "string" && Array.isArray(body.children)) {
           const label = request.action;
-          jobs.set(body.id, { id: body.id, node: request.node, label, state: "running", log: [] });
+          know({ id: body.id, node: request.node, label, state: "running", log: [] });
           return { job: body.id, summary: en.started };
         }
         if (typeof body.summary === "string" && typeof body.changed === "boolean") {
@@ -1354,7 +1371,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (typeof body.job === "string") {
         const label = resolveActionLabel(request.action);
         const existing = jobs.get(body.job);
-        jobs.set(body.job, {
+        know({
           id: body.job,
           node: request.node,
           action: request.action,
@@ -1411,8 +1428,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       let failure: unknown;
       for (const node of targetNode !== undefined ? [targetNode] : nodes.map(item => item.id)) {
         try {
-          const before = new Set(jobs.keys());
-          ingestJobs(await listOperations(node), node, before);
+          const asked = ++moment;
+          ingestJobs(await listOperations(node), node, asked);
         } catch (error) {
           failure ??= error;
         }
@@ -1426,14 +1443,18 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (!JOB_ID_RE.test(id)) return jobs.get(id) ?? null;
       // v1 reads an operation under its node: the job's own when this page knows it, else the primary's.
       const node = jobs.get(id)?.node ?? primary;
+      const asked = ++moment;
       const body = successful(await call({ type: "admin/v1/operation", node, job: id }));
       // A log that cannot be read (an older box) leaves the lines already shown; the record still counts.
       const log = await readLog(node, id).catch(() => undefined);
       const parsed = parseJobRecord({ ...body, state: body.state === "succeeded" ? "done" : body.state, ...(log && { log }) }, resolveActionLabel, jobs.get(id));
-      if (!parsed) return jobs.get(id) ?? null;
-      jobs.set(id, parsed);
+      const held = jobs.get(id);
+      if (!parsed) return held ?? null;
+      // The log is read after the state, so its lines count also when the state is outdated.
+      const job = held && outdated(parsed, asked) ? { ...held, log: parsed.log } : parsed;
+      know(job, asked);
       notifyJobs();
-      return parsed;
+      return job;
     },
     cancelJob,
     cancel(id) {

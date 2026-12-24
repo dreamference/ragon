@@ -11,6 +11,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from site_browser import site_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "website"
@@ -72,6 +73,29 @@ def test_the_first_screen_reads_as_the_product_sentence_in_every_language() -> N
             if name not in page[key]
         ]
     assert not wrong, wrong
+
+
+# Words of the informal address. The two requests in the demo are what a person tells Ragon.
+INFORMAL = {
+    "de": r"\b(du|dich|dir|dein(e[mnrs]?)?)\b"
+    r"|(^|[.:;] )(Aktiviere|Bitte|Frage|Führe|Nutze|Öffne|Prüfe|Schalte|Sende|Starte|Stelle|Wähle)\b",
+    "es": r"\b(tú|tus?|te|ti|contigo|tuy[oa]s?|puedes|usas)\b"
+    r"|(^|[.:;] )(Abre|Activa|Busca|Comprueba|Ejecuta [4<]|Elige|Haz|Pide|Pon|Revisa|Selecciona|Usa(?! el ragon))\b",
+}
+ASKED_OF_RAGON = {"hero-demo.test_prompt", "hero-demo.night_prompt"}
+
+
+@pytest.mark.parametrize("language", sorted(INFORMAL))
+def test_the_page_addresses_its_reader_formally_throughout(language: str) -> None:
+    """The approved headline says "Ihnen" and "usted": the texts below it do not change to "du"."""
+    found = [
+        f"{key}: {text}"
+        for file in sorted((WEBSITE / "i18n" / "next").glob(f"*/{language}.json"))
+        for key, text in json.loads(file.read_text(encoding="utf-8")).items()
+        if key not in ASKED_OF_RAGON and re.search(INFORMAL[language], text, re.IGNORECASE)
+    ]
+
+    assert found == []
 
 
 def test_hero_headline_h1_uses_the_title_key_and_is_the_only_h1() -> None:
@@ -255,10 +279,10 @@ def test_demo_slot_has_no_iframe_video_or_hosted_demo(tmp_path: Path) -> None:
 
 def test_demo_workspace_in_headless_browser(tmp_path: Path) -> None:
     """Exercise the rendered section with a real mouse, keyboard and touch, in an isolated profile."""
-    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    chrome = site_browser()
     node = shutil.which("node")
-    if not chrome or not node:
-        pytest.skip("the browser integration test needs Chrome and Node")
+    if not node:
+        pytest.skip("the browser integration test needs Node")
     section = _demo_section(_built_next_page(tmp_path))
     # Exercise the actual built styles and section with just its script: no other
     # page interactions, browser extensions or live services run in this fixture.
@@ -286,10 +310,10 @@ def test_demo_workspace_in_headless_browser(tmp_path: Path) -> None:
 @pytest.mark.parametrize("check", ["pictures", "live-controls"])
 def test_product_picture_rules_and_live_controls(tmp_path: Path, check: str) -> None:
     """Check all built preview pages and walk the additional product controls in Chromium."""
-    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    chrome = site_browser()
     node = shutil.which("node")
-    if not chrome or not node:
-        pytest.skip("the browser integration test needs Chrome and Node")
+    if not node:
+        pytest.skip("the browser integration test needs Node")
     page = _built_next_page(tmp_path)
     # Use the built bundles through file URLs so a test never needs a listening server.
     for path in ("/next/next.js", "/next/next.css"):

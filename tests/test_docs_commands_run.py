@@ -1,4 +1,4 @@
-"""Every copy-paste `ragon ...` command in the docs is parsed by the real launcher.
+"""Every copy-paste `ragon ...` command in the docs and in README.md is parsed by the real launcher.
 
 The launcher's help must describe the documented command path and flags. The release check sets
 RAGON_LAUNCHER_UNDER_TEST to the fresh build; without it the launcher checks skip, or fail where a
@@ -19,29 +19,49 @@ import pytest
 import yaml
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
+README = DOCS.parent / "README.md"
 FENCE = re.compile(r"^(\s*)```(\w*)\s*$")
 PLACEHOLDER = re.compile(r"[\[\]{}…]|\.\.\.")
 SHELL = {"", "sh", "bash", "shell", "console", "zsh"}
 # Documented but not in the launcher yet (ticket in the rel11 cli-docs-parity report).
 KNOWN_GAPS = {("ide", "install")}
+# These work, but no usage text names them yet: `ragon login --help` lists only `status`.
+NO_USAGE = "bug #1504"
+UNLISTED = [
+    ("login", "sessions"),
+    ("login", "status"),
+    ("login", "--reset-pin"),
+    ("ide-bridge", "--features"),
+]
+# `ragon login` looks for a node before it prints its help: this address spares it the search.
+NODE = {"DREAMFERENCE_VLLM_HOST": "http://127.0.0.1:9"}
 # `ragon server` is the Windows and Mac node's supervisor: the Linux launcher refuses it by design.
 PLATFORM_ONLY = {"server": "darwin"}
 # `ragon cloud` answers "not available" until `ragon-admin cloud on` turns it on (docs/nodes/remote.md).
 NEEDS_SETUP = {"cloud"}
 
 
+def _shown_lines(path: Path):
+    """(line number, text) of each line in a shell fence; of the README also each `code span`.
+
+    The README names most of its commands in running text, not in a fence.
+    """
+    inside = shell = False
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        fence = FENCE.match(raw)
+        if fence:
+            inside, shell = not inside, not inside and fence.group(2) in SHELL
+        elif shell:
+            yield number, raw
+        elif not inside and path == README:
+            yield from ((number, span) for span in re.findall(r"`([^`]+)`", raw))
+
+
 def documented_commands() -> list[tuple[str, int, list[str]]]:
-    """(file, line, argv after `ragon`) for each runnable one-line command in a shell fence."""
+    """(file, line, argv after `ragon`) for each runnable one-line command the pages show."""
     found = []
-    for path in sorted(DOCS.rglob("*.md")):
-        inside = False
-        for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            fence = FENCE.match(raw)
-            if fence:
-                inside = not inside and fence.group(2) in SHELL
-                continue
-            if not inside:
-                continue
+    for path in [README, *sorted(DOCS.rglob("*.md"))]:
+        for number, raw in _shown_lines(path):
             line = raw.strip().removeprefix("$ ").strip()
             if (
                 not line.startswith("ragon ")
@@ -56,7 +76,7 @@ def documented_commands() -> list[tuple[str, int, list[str]]]:
             argv = list(takewhile(lambda word: not PLACEHOLDER.search(word), words))
             # `ragon why do the tests fail?` is a prompt for the agent, not a command.
             if argv and not argv[0].startswith("-") and "?" not in line:
-                found.append((str(path.relative_to(DOCS.parent)), number, argv))
+                found.append((os.path.relpath(path, DOCS.parent), number, argv))
     return found
 
 
@@ -81,7 +101,7 @@ def usage(binary: str, words: list[str]) -> str | None:
         text=True,
         timeout=60,
         stdin=subprocess.DEVNULL,
-        env={k: v for k, v in os.environ.items() if k != "RAGON_LAUNCHER_UNDER_TEST"},
+        env={k: v for k, v in os.environ.items() if k != "RAGON_LAUNCHER_UNDER_TEST"} | NODE,
     )
     text = run.stdout + "\n" + run.stderr
     if "usage" in text.lower():
@@ -240,7 +260,9 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
                 return [f"the usage for `{shown} {word}` has no `{path[depth + 1]}` command"]
             scope += " " + _options(child_help or text, f"{word.capitalize()} options:")
             break
-        if len(alternatives) + len(listed) > 1:
+        # `[COMMAND]` beside a `Commands:` list: only the listed words, also when there is one.
+        chosen = listed and re.search(r"[\[<]COMMAND[\]>]", syn)
+        if chosen or len(alternatives) + len(listed) > 1:
             return [f"the usage for `{shown}` has no `{word}` command"]
         if _takes_args(syn):
             # A placeholder positional (`[TARGET]`, `<COMMAND>`): the word is its argument.
@@ -267,12 +289,17 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
     return gaps
 
 
-def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[str]:
+def refusals(
+    binary: str,
+    commands: list[tuple[str, int, list[str]]],
+    gaps: set[tuple[str, ...]] | None = None,
+) -> list[str]:
     """Documented commands whose subcommand path or flags the real launcher does not know."""
     bad = []
+    gaps = KNOWN_GAPS | set(UNLISTED) if gaps is None else gaps
     for name, number, argv in commands:
         if (
-            tuple(argv[:2]) in KNOWN_GAPS
+            tuple(argv[:2]) in gaps
             or PLATFORM_ONLY.get(argv[0], sys.platform) != sys.platform
             or argv[0] in NEEDS_SETUP
         ):
@@ -283,7 +310,10 @@ def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[st
                 break
             path.append(word)
         where = f"{name}:{number}: ragon {' '.join(argv)}"
-        if usage(binary, path[:1]) is None:
+        answer = usage(binary, path[:1])
+        # An unknown word is a prompt to the launcher: it answers with its own top-level help.
+        top_level = "ragon [OPTIONS] [PROMPT]" in (answer or "")
+        if answer is None or (path and top_level and path[0] not in _listed(answer)):
             bad.append(f"{where}: the launcher does not know `ragon {argv[0]}`")
             continue
         bad += [f"{where}: {why}" for why in _usage_gaps(binary, path, argv)]
@@ -308,6 +338,9 @@ def test_the_docs_hold_runnable_commands() -> None:
     assert len({f for f, _, _ in commands}) > 3, (
         "commands must come from more than the commands page"
     )
+    readme = [argv for page, _, argv in commands if page == "README.md"]
+    assert ["update"] in readme
+    assert ["airgapped", "default", "on"] in readme
 
 
 def test_usage_inherits_the_isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -320,6 +353,18 @@ def test_usage_inherits_the_isolated_home(tmp_path: Path, monkeypatch: pytest.Mo
 def test_every_documented_command_and_flag_is_known_to_the_real_launcher() -> None:
     bad = refusals(launcher(), documented_commands())
     assert not bad, "documented commands the launcher refuses:\n" + "\n".join(bad)
+
+
+@pytest.mark.installed_binary
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=NO_USAGE)
+@pytest.mark.parametrize("start", UNLISTED, ids=" ".join)
+def test_the_usage_names_the_documented_command(start: tuple[str, str]) -> None:
+    """When one passes, take it out of UNLISTED: the documented commands are then checked again."""
+    shown = [c for c in documented_commands() if tuple(c[2][:2]) == start]
+    if not shown:
+        raise LookupError(f"no page shows `ragon {' '.join(start)}`")
+    bad = refusals(launcher(), shown, gaps=set())
+    assert not bad, bad
 
 
 @pytest.mark.installed_binary
@@ -344,6 +389,25 @@ def test_a_wrong_flag_or_command_in_any_docs_page_is_caught(
     assert any("owner-pairing" in b and "nonexistent" in b for b in bad), bad
     assert any("web open nonexistent" in b for b in bad), bad
     assert not any("--no-browser" in b for b in bad), bad
+
+
+@pytest.mark.installed_binary
+def test_a_wrong_flag_or_command_in_the_readme_is_caught(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same for the README, in a fence and in running text."""
+    copy = tmp_path / "README.md"
+    copy.write_text(
+        README.read_text(encoding="utf-8")
+        + "\nRun `ragon frobnicate` or `ragon update --no-such-flag`.\n"
+        "```bash\nragon web nonexistent\n```\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "README", copy)
+    bad = refusals(launcher(), [c for c in documented_commands() if c[0].endswith("README.md")])
+    assert len(bad) == 3, bad
+    for wrong in ("frobnicate", "--no-such-flag", "nonexistent"):
+        assert any(wrong in b for b in bad), bad
 
 
 def test_usage_must_name_the_whole_command_path_and_only_the_synopsis_counts(

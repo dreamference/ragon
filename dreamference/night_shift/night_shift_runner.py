@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 MEMORY_RESERVE: Final[int] = 8 * GIB
 
 POLL_S: Final[float] = 5.0
+MARK_POLL_S: Final[float] = 0.01
+MARK_POLLS: Final[int] = 500
 # A code index refresh is skipped when less than this many seconds of its budget remain.
 MIN_INDEX_BUDGET_S: Final[float] = 60.0
 IDLE_POLL_S: Final[float] = 30.0
@@ -179,7 +181,8 @@ class NightShiftRunner:
             auto_ctx, final, admission_refusal if not sent else None, summary
         )
         print(  # noqa: T201 - CLI output
-            f"✅ Night Shift finished: {summary}. Report: {path or f'not written, see {night_dir / "tasks"}'}"
+            f"✅ Night Shift finished: {summary}. "
+            f"Report: {path or 'not written, see ' + str(night_dir / 'tasks')}"
         )
         return 0 if path else 1
 
@@ -520,32 +523,14 @@ class NightShiftRunner:
                 < lane["parallel"]
             ]
             if queue and free:
-                lane, reason = cls._pick_lane(free, ragon_bin, active, settings)
-                if lane is not None and (quiet := BackgroundQuietHours.refusal("night")):
+                started, reason, quiet = cls._start_next(
+                    night_dir, queue, free, active, settings, ragon_bin, end_ts
+                )
+                if quiet:
                     notes.append(f"Not run: {quiet}. Queued tasks stay for the next night.")
                     queue.clear()
                     continue
-                if lane is not None:
-                    task = queue.pop(0)
-                    deadline = min(end_ts, time.time() + settings.task_timeout_s)
-                    # One attempt, or best-of-N (`[night] best_of`): the same slot either way.
-                    run = NightShiftBestOfN.task_run(
-                        night_dir,
-                        task,
-                        settings,
-                        ragon_bin,
-                        deadline,
-                        model_host=lane["host"],
-                        context_budget=lane["budget"],
-                        model_node=lane["name"] if lane.get("node") else None,
-                        window_end=end_ts,
-                    )
-                    run.lane_host = lane["host"]
-                    thread = threading.Thread(
-                        target=run.run, name=f"night-{task['id']}", daemon=True
-                    )
-                    thread.start()
-                    active.append((thread, run))
+                if started:
                     paused_for = None
                     continue
                 # Compared without its numbers: the memory reason carries a free-memory figure that
@@ -558,6 +543,77 @@ class NightShiftRunner:
                     )
                     paused_for = kind
             cls.sleep(POLL_S)
+
+    @classmethod
+    def _start_next(  # noqa: PLR0913
+        cls,
+        night_dir: Path,
+        queue: list[dict[str, Any]],
+        free: list[dict[str, Any]],
+        active: list[tuple],
+        settings: NightShiftSettings,
+        ragon_bin: str,
+        end_ts: float,
+    ) -> tuple[bool, str | None, str | None]:
+        """Starts the first task on a free lane, or says what holds it back.
+
+        The check, the start and the mark in the queue are one step for the cloud tasks and
+        automations, which count this run's tasks before they start.
+
+        Returns:
+            tuple[bool, str | None, str | None]: Whether a task started, else the blocker's reason
+            or the quiet hours'.
+        """
+        with cls.host.agent_runs_still():
+            lane, reason = cls._pick_lane(free, ragon_bin, active, settings)
+            if lane is None:
+                return False, reason, None
+            if quiet := BackgroundQuietHours.refusal("night"):
+                return False, None, quiet
+            task = queue.pop(0)
+            active.append(cls._start_task(night_dir, task, lane, settings, ragon_bin, end_ts))
+            return True, None, None
+
+    @classmethod
+    def _start_task(
+        cls,
+        night_dir: Path,
+        task: dict[str, Any],
+        lane: dict[str, Any],
+        settings: NightShiftSettings,
+        ragon_bin: str,
+        end_ts: float,
+    ) -> tuple[threading.Thread, Any]:
+        """Starts one task on a lane and returns its thread and run once the queue says it runs."""
+        deadline = min(end_ts, time.time() + settings.task_timeout_s)
+        # One attempt, or best-of-N (`[night] best_of`): the same slot either way.
+        run = NightShiftBestOfN.task_run(
+            night_dir,
+            task,
+            settings,
+            ragon_bin,
+            deadline,
+            model_host=lane["host"],
+            context_budget=lane["budget"],
+            model_node=lane["name"] if lane.get("node") else None,
+            window_end=end_ts,
+        )
+        run.lane_host = lane["host"]
+        thread = threading.Thread(target=run.run, name=f"night-{task['id']}", daemon=True)
+        thread.start()
+        cls._until_marked(night_dir, task["id"], thread)
+        return thread, run
+
+    @staticmethod
+    def _until_marked(night_dir: Path, task_id: str, thread: threading.Thread) -> None:
+        """Waits, seconds at most, until the started task says in the queue that it runs."""
+        for _ in range(MARK_POLLS):
+            record = NightShiftQueue.read(night_dir, task_id)
+            if record is None or record.get("status") not in RUNNABLE_STATUSES:
+                return
+            thread.join(MARK_POLL_S)
+            if not thread.is_alive():
+                return
 
     @classmethod
     def _pick_lane(
@@ -667,6 +723,11 @@ class NightShiftRunner:
             unit = run.current_unit
             used = cls.host.scope_memory_current(f"{unit}.scope") if unit else 0
             headroom += max(0, cap - used)
+        try:
+            places = cls.host.agent_run_places()
+        except OSError:
+            return "the machine's other agent runs cannot be read now"
+        headroom += sum(max(0, limit - used) for limit, used in places)
         available = cls.host.mem_available_bytes() - headroom
         if available < MEMORY_RESERVE + cap:
             return (

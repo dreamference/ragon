@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeVar
 
 from dreamference.config.file_lock import FileLock
 
@@ -29,6 +29,8 @@ CANCELLED: Final[str] = "cancelled"
 CANCELLING_STATUSES: Final[tuple] = ("cancel-requested", CANCELLED)
 
 NT: Final[str] = "nt"
+
+T = TypeVar("T")
 
 
 class NightShiftQueue:
@@ -78,7 +80,7 @@ class NightShiftQueue:
         return cls._read(night_dir / "tasks" / f"{task_id}.json")
 
     @classmethod
-    def update[T](cls, night_dir: Path, task_id: str, change: Callable[[dict[str, Any]], T]) -> T:
+    def update(cls, night_dir: Path, task_id: str, change: Callable[[dict[str, Any]], T]) -> T:
         """Changes one task under its lock and writes it back whole.
 
         Args:

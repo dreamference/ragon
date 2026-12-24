@@ -585,6 +585,9 @@ jobs:
           for arch in arm64 amd64; do
             if [[ " ${debs[*]} " == *" $arch "* ]]; then
               flags+=(--require "ragon_${VERSION}_${arch}.deb")
+              # The app bundles the ragon binaries, so this release built the architecture's ragon-rescue.
+              machine=x86_64; [[ "$arch" == arm64 ]] && machine=aarch64
+              flags+=(--require "ragon-rescue-${machine}-unknown-linux-gnu.gz")
             else
               flags+=(--without-deb "$arch")
             fi

@@ -1117,6 +1117,39 @@ fn no_input_starts_a_model_removes_a_cache_or_drains() {
         ] {
             cases.push((key, unit(key, "failed", &[(property, value)]), false));
         }
+        // The guard of update rollback starts the unit's own command, and only its own guard does.
+        let name = key.systemd_unit();
+        let folder = format!("/home/u/.config/systemd/user/{name}.d");
+        let guard = format!("{folder}/zz-ragon-rescue.conf");
+        let two = format!("{folder}/a.conf {guard}");
+        let own = match key {
+            ServiceKey::Chat => "/opt/r/bin/ragon chat serve",
+            ServiceKey::Reporter => "/opt/r/bin/ragon-node-monitor run",
+            _ => "/opt/r/bin/ragon web serve --lan --port 3101",
+        };
+        let rescue = "/usr/local/lib/ragon-generations/ragon-rescue";
+        let started = format!("{rescue} --start=user.{name} -- {own}");
+        for (drop_ins, command, fine) in [
+            (guard.as_str(), started.clone(), true),
+            ("", started.clone(), false),
+            (&two, started.clone(), false),
+            (&guard, own.to_owned(), false),
+            (&guard, format!("/tmp/{started}"), false),
+            (
+                &guard,
+                format!("{rescue} --start=user.other.service -- {own}"),
+                false,
+            ),
+            (
+                &guard,
+                format!("{rescue} --start=user.{name} -- /bin/start-a-model"),
+                false,
+            ),
+            (&guard, format!("{rescue} --start=user.{name} --"), false),
+        ] {
+            let changes = [("DropInPaths", drop_ins), ("ExecStart", &exec(&command))];
+            cases.push((key, unit(key, "failed", &changes), fine && known));
+        }
     }
     let mut restarts = 0;
     for (key, text, may) in &cases {

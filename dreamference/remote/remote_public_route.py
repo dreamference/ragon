@@ -33,6 +33,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Final
 
+from dreamference.link_or_copy import is_link
 from dreamference.remote.remote_box import (
     AS_ROOT,
     HAPROXY_CONFIG,
@@ -212,7 +213,7 @@ class RemotePublicRoute:
     def _publish_secret(path: Path, secret: str) -> None:
         """Publish a complete private credential in its directory."""
         if os.open not in os.supports_dir_fd:
-            if path.parent.is_symlink() or path.parent.is_junction():
+            if is_link(path.parent):
                 raise OSError("the route-secret directory is a link")
             descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
             try:

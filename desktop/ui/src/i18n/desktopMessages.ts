@@ -1,6 +1,8 @@
 import type { AdminLocale } from ".";
+import { settingsEnglish, settingsMessages } from "./settingsMessages";
 
 const english = {
+  ...settingsEnglish,
   automatic: "Automatic",
   home: "Home",
   scheduled: "Scheduled",
@@ -374,6 +376,7 @@ export type DesktopMessage = keyof typeof english;
 export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>> = {
   en: english,
   pt: {
+    ...settingsMessages.pt,
     automatic: "Automático",
     home: "Início",
     scheduled: "Agendado",
@@ -741,6 +744,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Resultados da noite não lidos: {n}",
   },
   zh: {
+    ...settingsMessages.zh,
     automatic: "自动",
     home: "主页",
     scheduled: "计划任务",
@@ -1108,6 +1112,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "未读的夜间结果：{n}",
   },
   hi: {
+    ...settingsMessages.hi,
     automatic: "स्वचालित",
     home: "मुखपृष्ठ",
     scheduled: "निर्धारित",
@@ -1475,6 +1480,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "रात के अपठित नतीजे: {n}",
   },
   es: {
+    ...settingsMessages.es,
     automatic: "Automático",
     home: "Inicio",
     scheduled: "Programadas",
@@ -1842,6 +1848,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Resultados nocturnos sin leer: {n}",
   },
   ar: {
+    ...settingsMessages.ar,
     automatic: "تلقائي",
     home: "الرئيسية",
     scheduled: "المجدولة",
@@ -2209,6 +2216,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "نتائج ليلية غير مقروءة: {n}",
   },
   fr: {
+    ...settingsMessages.fr,
     automatic: "Automatique",
     home: "Accueil",
     scheduled: "Planifiées",
@@ -2576,6 +2584,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Résultats de la nuit non lus : {n}",
   },
   bn: {
+    ...settingsMessages.bn,
     automatic: "স্বয়ংক্রিয়",
     home: "প্রধান পাতা",
     scheduled: "নির্ধারিত",
@@ -2943,6 +2952,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "রাতের অপঠিত ফলাফল: {n}",
   },
   id: {
+    ...settingsMessages.id,
     automatic: "Otomatis",
     home: "Beranda",
     scheduled: "Terjadwal",
@@ -3310,6 +3320,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Hasil malam belum dibaca: {n}",
   },
   ur: {
+    ...settingsMessages.ur,
     automatic: "خودکار",
     home: "مرکزی صفحہ",
     scheduled: "طے شدہ",
@@ -3677,6 +3688,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "رات کے ان پڑھے نتائج: {n}",
   },
   ru: {
+    ...settingsMessages.ru,
     automatic: "Автоматически",
     home: "Главная",
     scheduled: "Запланировано",
@@ -4044,6 +4056,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Непрочитанные ночные результаты: {n}",
   },
   de: {
+    ...settingsMessages.de,
     automatic: "Automatisch",
     home: "Startseite",
     scheduled: "Geplant",
@@ -4411,6 +4424,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Ungelesene Nachtergebnisse: {n}",
   },
   ja: {
+    ...settingsMessages.ja,
     automatic: "自動",
     home: "ホーム",
     scheduled: "予定済み",
@@ -4778,6 +4792,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "未読の夜間の結果: {n}",
   },
   pcm: {
+    ...settingsMessages.pcm,
     automatic: "Automatic",
     home: "Home page",
     scheduled: "Wetin don get time",
@@ -5145,6 +5160,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Night results wey you never read: {n}",
   },
   mr: {
+    ...settingsMessages.mr,
     automatic: "आपोआप",
     home: "मुखपृष्ठ",
     scheduled: "नियोजित",
@@ -5512,6 +5528,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "रात्रीचे न वाचलेले निकाल: {n}",
   },
   vi: {
+    ...settingsMessages.vi,
     automatic: "Tự động",
     home: "Trang chủ",
     scheduled: "Đã lên lịch",
@@ -5879,6 +5896,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Kết quả ban đêm chưa đọc: {n}",
   },
   te: {
+    ...settingsMessages.te,
     automatic: "స్వయంచాలకం",
     home: "ముఖపుట",
     scheduled: "షెడ్యూల్ చేసినవి",
@@ -6246,6 +6264,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "చదవని రాత్రి ఫలితాలు: {n}",
   },
   sw: {
+    ...settingsMessages.sw,
     automatic: "Otomatiki",
     home: "Mwanzo",
     scheduled: "Zilizoratibiwa",
@@ -6613,6 +6632,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Matokeo ya usiku ambayo hayajasomwa: {n}",
   },
   ha: {
+    ...settingsMessages.ha,
     automatic: "Ta atomatik",
     home: "Shafin farko",
     scheduled: "Wadanda aka tsara",
@@ -6980,6 +7000,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     trayNight: "Sakamakon dare da ba a karanta ba: {n}",
   },
   tr: {
+    ...settingsMessages.tr,
     automatic: "Otomatik",
     home: "Ana sayfa",
     scheduled: "Planlananlar",

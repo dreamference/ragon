@@ -481,6 +481,10 @@ async fn a_node_that_gives_no_info_is_not_accused_of_squatting() {
     let closed = socket.local_addr().unwrap();
     let refused = auth::prove_overlay(&resolves_to(closed), OVERLAY, closed.port(), &home, NODE).await.unwrap_err();
     assert!(matches!(refused, OverlayProof::NoAnswer(_)), "{refused:?}");
+    // A session waits for such a primary (FRONTDOOR R47).
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let away = ragon_launcher::node::overlay_session(&resolves_to(closed), Some(&home), &remembered(closed)).await.unwrap_err();
+    assert!(away.is::<ragon_launcher::node::Down>(), "{away}");
 }
 
 #[test]

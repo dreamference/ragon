@@ -682,7 +682,7 @@ async fn the_startup_front_serves_the_sign_in_and_reaches_the_app_only_through_a
     let home = Home::new();
     home.settings(&enabled(true));
     home.certificate(true);
-    let service = ragon_web_server::public_front::service(Arc::new(OneAccount)).unwrap();
+    let service = ragon_web_server::public_front::service(Arc::new(OneAccount), Default::default()).unwrap();
     let app = axum::Router::new().route("/", get(|| async { "the app" })).route("/api/notes", get(|| async { "the notes" }));
     let level = Arc::new(AtomicBool::new(false));
     let gate = level.clone();
@@ -734,4 +734,115 @@ async fn the_startup_front_serves_the_sign_in_and_reaches_the_app_only_through_a
     assert!(tls_raw(tls, get_with("/", Some(&cookie))).await.starts_with("HTTP/1.1 303"));
     assert!(tls_raw(tls, get_with("/api/notes", Some(&cookie))).await.starts_with("HTTP/1.1 401"));
     running.stop().await.unwrap();
+}
+
+trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for S {}
+
+/// A connection that sends no request, past the TLS handshake on the TLS port. None: closed before that.
+async fn silent(addr: SocketAddr, tls: bool) -> Option<Box<dyn Stream>> {
+    let mut tcp = TcpStream::connect(addr).await.unwrap();
+    tcp.write_all(&proxy_v2()).await.ok()?;
+    if !tls {
+        return Some(Box::new(tcp));
+    }
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAny))
+        .with_no_client_auth();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(client)).connect(ServerName::try_from(NAME).unwrap(), tcp).await.ok()?;
+    Some(Box::new(tls))
+}
+
+/// Whether the next silent connection is closed within two seconds.
+async fn closed_soon(addr: SocketAddr, tls: bool) -> bool {
+    let Some(mut stream) = silent(addr, tls).await else { return true };
+    tokio::time::timeout(Duration::from_secs(2), stream.read(&mut [0u8; 1])).await.is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_running_listeners_use_the_limits_of_the_setting() {
+    let home = Home::new();
+    home.certificate(false);
+    for (limits, closed) in [("", false), ("[limits]\nconns_per_addr = 2\n", true), ("[limits]\nunauth_conns_total = 2\n", true)] {
+        home.settings(&format!("{}{limits}", enabled(false)));
+        let running = start(&home, Arc::default()).await.unwrap().expect("started");
+        for (addr, tls) in [(running.http_addr, false), (running.tls_addr().unwrap(), true)] {
+            let _held = [silent(addr, tls).await.expect("the first"), silent(addr, tls).await.expect("the second")];
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(closed_soon(addr, tls).await, closed, "{limits:?}, TLS {tls}");
+        }
+        running.stop().await.unwrap();
+    }
+    home.settings(&format!("{}[limits]\nheader_secs = 1\n", enabled(false)));
+    let running = start(&home, Arc::default()).await.unwrap().expect("started");
+    for (addr, tls) in [(running.http_addr, false), (running.tls_addr().unwrap(), true)] {
+        assert!(closed_soon(addr, tls).await, "a silent visitor is closed after the second that was set, TLS {tls}");
+    }
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_startup_sign_in_uses_the_limits_of_the_setting() {
+    use ragon_web_server::server::{Config, Server};
+    let home = Home::new();
+    home.certificate(false);
+    for (limits, second) in [("", false), ("[limits]\nsignin_per_addr_per_min = 1\n", true)] {
+        home.settings(&format!("{}{limits}", enabled(false)));
+        // Nothing listens on the accounts address: a sign-in fails, and only the rate answers 429.
+        let config = Config { accounts_addr: "127.0.0.1:1".into(), ..Config::for_test(&home.0, home.0.join(".ragon"), 3100) };
+        let front = ragon_web_server::public_front::front(Server::new(config).unwrap(), &home.0).unwrap();
+        let running = public_wiring::start_on(&home.0, front, loopback(), loopback(), Arc::new(|| false), Duration::from_millis(50), Duration::from_millis(25))
+            .await
+            .unwrap()
+            .expect("started");
+        let mut limited = Vec::new();
+        for _ in 0..2 {
+            let answer = tls_raw(running.tls_addr().unwrap(), post_with("/auth/login", None, "", &format!(r#"{{"username":"ann","password":"{GOOD}"}}"#))).await;
+            assert!(answer.starts_with("HTTP/1.1 "), "{answer}");
+            limited.push(answer.starts_with("HTTP/1.1 429"));
+        }
+        assert_eq!(limited, [false, second], "{limits:?}");
+        running.stop().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_that_would_not_be_used_keeps_the_page_closed_and_says_which() {
+    let home = Home::new();
+    home.certificate(false);
+    for (text, named) in [
+        ("[limits]\nconns_per_addr = 0\n", "conns_per_addr"),
+        ("[limits]\nconns_per_addr = -1\n", "limits"),
+        ("[limits]\nconns_per_addr = \"20\"\n", "limits"),
+        ("[limits]\nconnections = 20\n", "connections"),
+        ("[limits]\npair_failures = 30\n", "pair_failures"),
+        ("conns_per_addr = 20\n", "conns_per_addr"),
+        // Numbers of the table that nothing enforces yet.
+        ("[limits]\nturns_per_account = 1\n", "turns_per_account"),
+        ("[limits]\nbody_max = 1000\n", "body_max"),
+        ("[limits]\nupload_file_max = 1000\n", "upload_file_max"),
+        ("[limits]\nupload_account_day_max = 1000\n", "upload_account_day_max"),
+    ] {
+        home.settings(&format!("{}{text}", enabled(false)));
+        match start(&home, Arc::default()).await {
+            Err(reason) => assert!(reason.contains(named), "{text:?}: {reason}"),
+            Ok(_) => panic!("{text:?} was accepted"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_the_page_off_keeps_the_limits_that_were_set() {
+    let home = Home::new();
+    home.certificate(false);
+    home.settings(&format!("{}[limits]\nws_per_account = 3\nconns_per_addr = 7\n", enabled(false)));
+    assert!(start(&home, Arc::new(AtomicBool::new(true))).await.unwrap_err().contains("airgapped"));
+    let off = settings_text(&home);
+    assert!(off.starts_with("enabled = false\n"), "{off}");
+    let kept: toml::Table = toml::from_str(&off).unwrap();
+    let set: toml::Table = toml::from_str("ws_per_account = 3\nconns_per_addr = 7\n").unwrap();
+    assert_eq!(kept["limits"], toml::Value::Table(set), "{off}");
 }

@@ -53,6 +53,10 @@ const HARMLESS: [&str; 9] = [
     "sysinit.target",
     "system.slice",
 ];
+/// Where update rollback (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md §7) puts the guard of a unit, and
+/// the program that guards: it starts the unit's own command from the installed version.
+const GUARD: &str = "zz-ragon-rescue.conf";
+const RESCUE: &str = "/usr/local/lib/ragon-generations/ragon-rescue";
 const BRIDGES: &str = "ragon-signal@*.service";
 
 type Properties = BTreeMap<String, String>;
@@ -133,13 +137,16 @@ impl<'a> Systemd<'a> {
         if own.is_none() || get("FragmentPath") != own.as_deref() {
             return Some("its unit file is not the one Ragon writes".to_owned());
         }
-        if get("DropInPaths") != Some("") {
+        let guard = own.map(|own| format!("{own}.d/{GUARD}"));
+        let drop_ins = get("DropInPaths");
+        let guarded = drop_ins.is_some() && drop_ins == guard.as_deref();
+        if drop_ins != Some("") && !guarded {
             return Some("its unit has a drop-in file".to_owned());
         }
         if EXTRA_COMMANDS
             .iter()
             .any(|key| get(key).is_some_and(|line| !line.is_empty()))
-            || !own_command(service, get("ExecStart").unwrap_or_default())
+            || !own_command(service, get("ExecStart").unwrap_or_default(), guarded)
         {
             return Some("it does not run Ragon's own command alone".to_owned());
         }
@@ -205,8 +212,9 @@ fn blocks(output: io::Result<crate::host::CmdOutput>) -> BTreeMap<String, Proper
         .collect()
 }
 
-/// Whether systemd's `ExecStart` is the one command that Ragon writes into this unit.
-fn own_command(service: ServiceKey, line: &str) -> bool {
+/// Whether systemd's `ExecStart` is the one command that Ragon writes into this unit, behind its guard
+/// if it is `guarded`.
+fn own_command(service: ServiceKey, line: &str, guarded: bool) -> bool {
     let (binary, verb): (&str, &[&str]) = match service {
         ServiceKey::Web => ("ragon", &["web", "serve"]),
         ServiceKey::Chat => ("ragon", &["chat", "serve"]),
@@ -227,6 +235,14 @@ fn own_command(service: ServiceKey, line: &str) -> bool {
         .map(|(words, _)| words.split_whitespace().collect::<Vec<_>>())
     else {
         return false;
+    };
+    let start = format!("--start=user.{}", service.systemd_unit());
+    let (path, words) = match words.as_slice() {
+        words if !guarded => (path, words),
+        [first, "--", program, words @ ..] if path == RESCUE && *first == start => {
+            (*program, words)
+        }
+        _ => return false,
     };
     let Some(options) = words.strip_prefix(verb) else {
         return false;

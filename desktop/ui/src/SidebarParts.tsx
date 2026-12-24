@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { useDesktopText } from "./i18n/desktop";
+import type { DesktopMessage } from "./i18n/desktopMessages";
 import { STATE_LABELS, type AttentionEntry } from "./attention";
 import { Icon, type IconName } from "./icons";
 import type { Thread } from "./protocol/v2/Thread";
@@ -111,7 +112,9 @@ export function AvatarMenu(props: {
   onToggleTheme?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const { text, shared } = useDesktopText();
+  const { text, shared, locale } = useDesktopText();
+  /** English keeps this menu's own small letters; the Help menu's texts are the same words in every other language. */
+  const menuText = (key: DesktopMessage, english: string) => (locale && locale !== "en" ? text(key) : english);
   const [help, setHelp] = useState(false);
   const ref = useDismiss(open, () => { setOpen(false); setHelp(false); });
   const done = (run: () => void) => () => { setOpen(false); setHelp(false); run(); };
@@ -132,16 +135,16 @@ export function AvatarMenu(props: {
           {props.onToggleTheme ? <button role="menuitem" onClick={done(props.onToggleTheme)}><Icon name={props.shownTheme === "dark" ? "sun" : "moon"} size={16} />{props.shownTheme === "dark" ? text("lightTheme") : text("darkTheme")}</button> : null}
           <hr className="chat-menu-sep" />
           <span className="menu-anchor" role="presentation">
-            <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}><Icon name="info" size={16} />Help<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
+            <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}><Icon name="info" size={16} />{text("menuHelp")}<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
             {help ? (
-              <span className="menu submenu" role="menu" aria-label="Help">
-                <button role="menuitem" onClick={done(props.onWhatsNew)}><Icon name="bell" size={16} />What's new</button>
-                <button role="menuitem" onClick={done(props.onShortcuts)}><Icon name="keyboard" size={16} />Keyboard shortcuts<span className="menu-key">{props.shortcutsKey}</span></button>
-                <button role="menuitem" onClick={done(props.onGuide)}><Icon name="file" size={16} />User guide</button>
+              <span className="menu submenu" role="menu" aria-label={text("menuHelp")}>
+                <button role="menuitem" onClick={done(props.onWhatsNew)}><Icon name="bell" size={16} />{menuText("whatsNew", "What's new")}</button>
+                <button role="menuitem" onClick={done(props.onShortcuts)}><Icon name="keyboard" size={16} />{menuText("keyboardShortcuts", "Keyboard shortcuts")}<span className="menu-key">{props.shortcutsKey}</span></button>
+                <button role="menuitem" onClick={done(props.onGuide)}><Icon name="file" size={16} />{text("userGuide")}</button>
               </span>
             ) : null}
           </span>
-          {props.onLogOut ? <button role="menuitem" disabled={props.busy} onClick={done(props.onLogOut)}><Icon name="logOut" size={16} />Log out</button> : null}
+          {props.onLogOut ? <button role="menuitem" disabled={props.busy} onClick={done(props.onLogOut)}><Icon name="logOut" size={16} />{menuText("logOut", "Log out")}</button> : null}
         </span>
       ) : null}
     </span>
