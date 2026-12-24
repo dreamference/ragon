@@ -228,6 +228,25 @@ def test_a_gif_row_that_disagrees_is_red(suite):
     assert gif_problems(suite, [replace(rows[0], case=case)], rules)
 
 
+# -- every row of a picture in a fetched page ----------------------------------------------------
+
+PAGE_PICTURE = (
+    "<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source"
+    ".<ContentBlockSource>.content.<ImageBlockParam>"
+)
+
+
+def test_a_picture_in_a_fetched_page_sent_back_is_not_supported(suite):
+    """The node leaves every picture there out: the public word, and the answer to a real one."""
+    rows = [row for row in conformance.load_rows() if PAGE_PICTURE in row.plain]
+    rules = conformance.load_rules()
+    public = public_table.statuses(rows, rules)
+    assert set(public.values()) == {public_table.UNSUPPORTED}
+    for row, rule in plan_for(rows, rules):
+        assert '"type": "image"' in rule.send + rule.block, row
+        assert not rule.problem(row, suite.verdict(rule, row)), row
+
+
 # -- the switch ------------------------------------------------------------------------------------
 
 
