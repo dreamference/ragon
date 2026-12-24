@@ -294,8 +294,10 @@ describe("the look", () => {
     expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.scheduled-page > \.page-close \{ display: inline-flex; \} \}/);
   });
 
-  it("keeps the model chip within 152px and cuts the model's name, never its effort (tracker #976)", () => {
-    expect(rules).toMatch(/\.model-chip \{ min-width: 0; max-width: min\(100%, 152px\); \}/);
+  it("keeps the model chip within 240px and cuts the model's name, never its effort (tracker #976)", () => {
+    expect(rules).toMatch(/\.model-chip \{ min-width: 0; max-width: min\(100%, 240px\); \}/);
+    // The browser's blue clear mark of a search field is drawn in the text's grey.
+    expect(rules).toMatch(/input\[type="search"\]::-webkit-search-cancel-button \{ appearance: none;[^}]*background: var\(--muted\);/);
     expect(rules).toMatch(/\.model-chip \.model-name \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; \}/);
     expect(rules).toMatch(/\.import-history \{ list-style: none;/);
   });

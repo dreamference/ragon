@@ -5,6 +5,10 @@
 .composer .send.round.primary { background: light-dark(var(--text), #fff); border-color: light-dark(var(--text), #fff); color: var(--canvas); }
 .composer .send.round.primary:hover:not(:disabled) { background: light-dark(var(--text), #fff); filter: none; opacity: 0.82; }
 .composer .send.round.primary:disabled { opacity: 0.35; }
+/* So are a dialog's main button and the browser's own clear mark of a search field (owner answer 12-21/1). */
+button.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
+button.primary:hover:not(:disabled) { background: var(--text); filter: none; opacity: 0.82; }
+input[type="search"]::-webkit-search-cancel-button { appearance: none; width: 14px; height: 14px; margin-inline-start: 6px; background: var(--muted); cursor: pointer; clip-path: polygon(20% 12%, 50% 42%, 80% 12%, 88% 20%, 58% 50%, 88% 80%, 80% 88%, 50% 58%, 20% 88%, 12% 80%, 42% 50%, 12% 20%); }
 .welcome-choice.selected { border-color: var(--text); background: var(--hover); }
 .welcome-buttons button.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
 .welcome-buttons button.primary:disabled { opacity: 0.35; }
