@@ -151,7 +151,8 @@ def test_the_desktop_app_section_has_its_own_heading_and_caption(code: str) -> N
     lang = code or "en"
     html = page(code)
     section = re.search(
-        r'<section id="desktop-app"[^>]*>\s*<header class="section-intro"><h2>([^<]+)</h2><p>(.*?)\s*<a href="/docs/apps/desktop/use/">',
+        r'<section id="desktop-app"[^>]*>\s*<header class="section-intro"><h2>([^<]+)</h2>'
+        r'<p>(.*?)\s*<a href="/docs/apps/desktop/use/">',
         html,
         re.DOTALL,
     )
