@@ -1229,8 +1229,63 @@ pub(crate) const CLIENT_LEFT: &str = "the client of this session left while it w
 /// Whether standard input was a pipe or socket whose other end is closed.
 #[cfg(unix)]
 pub(crate) fn client_left() -> bool {
+    input_ended(libc::STDIN_FILENO)
+}
+
+/// Whether nobody is at the other end of `fd`. No wait, and no data is read.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn input_ended(fd: std::os::fd::RawFd) -> bool {
     // SAFETY: one valid pollfd, and no wait.
-    other_end_closed(libc::STDIN_FILENO, |input| unsafe { libc::poll(input, 1, 0) })
+    other_end_closed(fd, |input| unsafe { libc::poll(input, 1, 0) })
+}
+
+/// The same on macOS, whose `poll` is wrong in two cases: it reports a hangup for a client that only
+/// finished sending and still reads, and none for a named FIFO without a writer.
+#[cfg(target_os = "macos")]
+fn input_ended(fd: std::os::fd::RawFd) -> bool {
+    // SAFETY: one valid pollfd, and no wait.
+    if other_end_closed(fd, |input| unsafe { libc::poll(input, 1, 0) }) {
+        return !still_reads(fd);
+    }
+    fifo_ended(fd)
+}
+
+/// Whether `fd` is a Unix socket that can still be written to: its client waits for the answer. TCP
+/// tells no difference between a client that finished sending and one that left.
+#[cfg(target_os = "macos")]
+fn still_reads(fd: std::os::fd::RawFd) -> bool {
+    // SAFETY: all zeroes is a valid address, and its size is given with it.
+    let family = unsafe {
+        let mut address: libc::sockaddr_storage = std::mem::zeroed();
+        let mut size = size_of_val(&address) as libc::socklen_t;
+        let named = libc::getsockname(fd, (&raw mut address).cast(), &mut size) == 0;
+        named.then_some(libc::c_int::from(address.ss_family))
+    };
+    let mut output = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+    // SAFETY: one valid pollfd, and no wait.
+    family == Some(libc::AF_UNIX) && unsafe { libc::poll(&mut output, 1, 0) } == 1 && output.revents == libc::POLLOUT
+}
+
+/// Whether `fd` is a FIFO at its end. Only `select` tells: it calls it readable with nothing in it.
+/// While data is unread, macOS answers the same with and without a writer, and the client counts as there.
+#[cfg(target_os = "macos")]
+fn fifo_ended(fd: std::os::fd::RawFd) -> bool {
+    // SAFETY: valid buffers of the right types, no wait, and `fd` is standard input, below FD_SETSIZE.
+    unsafe {
+        let mut status: libc::stat = std::mem::zeroed();
+        if libc::fstat(fd, &mut status) != 0 || status.st_mode & libc::S_IFMT != libc::S_IFIFO {
+            return false;
+        }
+        let mut readable: libc::fd_set = std::mem::zeroed();
+        libc::FD_SET(fd, &mut readable);
+        let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
+        let none = std::ptr::null_mut();
+        // The data is counted last: what arrives in between only says that the client is there.
+        let mut unread: libc::c_int = 0;
+        libc::select(fd + 1, &mut readable, none, none, &mut now) == 1
+            && libc::ioctl(fd, libc::FIONREAD, &mut unread) == 0
+            && unread == 0
+    }
 }
 
 /// Whether the other end of `fd` is closed, as `poll` tells it. Linux reports a hangup whatever it is
@@ -4708,8 +4763,7 @@ mod tests {
         use std::os::fd::AsRawFd;
         fn check(mut ours: impl Read + AsRawFd, mut theirs: impl Write, kind: &str) {
             let fd = ours.as_raw_fd();
-            // SAFETY: the call that `client_left` makes: one valid pollfd, and no wait.
-            let left = || other_end_closed(fd, |input| unsafe { libc::poll(input, 1, 0) });
+            let left = || input_ended(fd);
             assert!(!left(), "{kind}: open");
             theirs.write_all(b"request").unwrap();
             assert!(!left(), "{kind}: open, unread data");
@@ -4724,6 +4778,60 @@ mod tests {
         check(ours, theirs, "pipe");
         let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         check(ours, theirs, "socket");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn a_client_that_finished_sending_and_still_reads_has_not_left() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        for request in ["", "request"] {
+            let (mut ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            theirs.write_all(request.as_bytes()).unwrap();
+            theirs.shutdown(std::net::Shutdown::Write).unwrap();
+            assert!(!input_ended(ours.as_raw_fd()), "it waits for its answer, sent: {request:?}");
+            ours.write_all(b"answer").unwrap();
+            let mut answer = [0; 6];
+            theirs.read_exact(&mut answer).unwrap();
+            assert_eq!(&answer, b"answer");
+            drop(theirs);
+            assert!(input_ended(ours.as_raw_fd()), "closed, sent: {request:?}");
+            let mut data = String::new();
+            ours.read_to_string(&mut data).unwrap();
+            assert_eq!(data, request);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn a_fifo_whose_last_writer_closed_is_a_client_that_left() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input");
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid path that ends in a zero byte.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut ours = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path).unwrap();
+        let fd = ours.as_raw_fd();
+        let writer = || std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let (mut theirs, other) = (writer(), writer());
+        assert!(!input_ended(fd), "open");
+        drop(other);
+        assert!(!input_ended(fd), "one writer is left");
+        theirs.write_all(b"request").unwrap();
+        assert!(!input_ended(fd), "open, unread data");
+        drop(theirs);
+        // macOS has no call that tells this one from an open FIFO.
+        assert_eq!(input_ended(fd), !cfg!(target_os = "macos"), "closed, unread data");
+        // The data alone: macOS forgets the end of a FIFO once a read has returned it.
+        let mut data = [0; 7];
+        ours.read_exact(&mut data).unwrap();
+        assert_eq!(&data, b"request");
+        assert!(input_ended(fd) && input_ended(fd), "closed, and asked again");
+        let _again = writer();
+        assert!(!input_ended(fd), "a new writer");
     }
 
     #[test]
