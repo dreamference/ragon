@@ -204,24 +204,38 @@ pub fn access(path: &Path) -> Result<Access, String> {
     look(path, false)
 }
 
-/// As [`access`], but of a folder above the state folder (`above`) only who may move what is in it:
-/// see [`MOVES`]. With the sticky bit, as `/tmp` has it, the mode lets others add to it but not move
-/// what is not theirs.
-fn look(path: &Path, above: bool) -> Result<Access, String> {
-    let told = |why: String| format!("{}: it or its access list cannot be read: {why}", path.display());
-    let there = path.symlink_metadata().map_err(|e| told(e.to_string()))?;
+/// Opens a file or folder without following a link at its name: a link or a pipe there, and another
+/// file that took its place meanwhile, are errors. Root reads and changes what lies in a folder of
+/// the service's account through this.
+///
+/// # Errors
+/// [`std::io::ErrorKind::InvalidInput`] for what is neither a file nor a folder.
+pub(crate) fn open_unfollowed(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    let there = path.symlink_metadata()?;
     if !there.is_file() && !there.is_dir() {
-        return Err(format!("{}: it is neither a file nor a folder", path.display()));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is neither a file nor a folder"));
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(target_os = "macos")]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, mac::OPEN_FLAGS);
-    let file = options.open(path).map_err(|e| told(e.to_string()))?;
-    let data = file.metadata().map_err(|e| told(e.to_string()))?;
+    let file = options.open(path)?;
+    let data = file.metadata()?;
     if (data.dev(), data.ino()) != (there.dev(), there.ino()) {
-        return Err(told("another file took its place".into()));
+        return Err(std::io::Error::other("another file took its place"));
     }
+    Ok((file, data))
+}
+
+/// As [`access`], but of a folder above the state folder (`above`) only who may move what is in it:
+/// see [`MOVES`]. With the sticky bit, as `/tmp` has it, the mode lets others add to it but not move
+/// what is not theirs.
+fn look(path: &Path, above: bool) -> Result<Access, String> {
+    let told = |why: String| format!("{}: it or its access list cannot be read: {why}", path.display());
+    let (file, data) = open_unfollowed(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidInput => format!("{}: {e}", path.display()),
+        _ => told(e.to_string()),
+    })?;
     let mut aces = if above && data.mode() & 0o1000 != 0 { Vec::new() } else { mode_entries(data.mode(), data.gid()) };
     #[cfg(target_os = "macos")]
     aces.extend(mac::entries(&file, above).map_err(|e| told(e.to_string()))?);
@@ -280,11 +294,14 @@ fn close_with(state_dir: &Path, service: u32, before: Option<u32>, look: impl Fn
         Ok(seen)
     };
     close_between_looks(state_dir, &trusted, judged, || {
-        std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o755)).map_err(|e| told("chmod", e))?;
-        std::os::unix::fs::chown(state_dir, Some(service), None).map_err(|e| told("chown", e))?;
+        // Through the open folder: where the service's account may move it, a link put in its
+        // place gets neither the mode nor the owner.
+        let (folder, _) = open_unfollowed(state_dir).map_err(|e| told("open", e))?;
+        folder.set_permissions(std::fs::Permissions::from_mode(0o755)).map_err(|e| told("chmod", e))?;
+        std::os::unix::fs::fchown(&folder, Some(service), None).map_err(|e| told("chown", e))?;
         // The mode leaves an access list as it is; one that lets nobody else write is kept.
         if cfg!(target_os = "macos") && nobody_else_writes(&look(state_dir, false)?.aces, &trusted).is_err() {
-            let out = std::process::Command::new("/bin/chmod").arg("-N").arg(state_dir).output().map_err(|e| told("take the access list off", e))?;
+            let out = std::process::Command::new("/bin/chmod").args(["-h", "-N"]).arg(state_dir).output().map_err(|e| told("take the access list off", e))?;
             if !out.status.success() {
                 return Err(format!("{}: chmod -N: {}", state_dir.display(), String::from_utf8_lossy(&out.stderr).trim()));
             }
