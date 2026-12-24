@@ -921,7 +921,7 @@ class VLLMServerManager:
             cmd = self._docker_run_prefix(port, gpu_memory_utilization, recipe, None)
             telemetry = (
                 ModelGate.telemetry_volumes()
-                if RagonServeLaunchBuilder.takes_telemetry(recipe)
+                if RagonServeLaunchBuilder.takes_telemetry(docker_image)
                 else []
             )
             cmd.extend(telemetry)

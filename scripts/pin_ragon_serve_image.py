@@ -9,8 +9,10 @@ is the `sha256:...` digest GHCR gave `docker push`. The script rewrites QWEN38_R
 QWEN38_RAGON_IMAGE and QWEN38_RAGON_ENGINE_FEATURES in dreamference/hardware/model_matrix_registry.py
 and nothing else, so the pin moves in one reviewable diff; the prose around the constants and the
 tests that name the old commit (tests/test_ragon_serve_engine.py) are updated by hand.
-`--platform strix-halo-linux` moves only QWEN38_RAGON_HIP_IMAGE (the ragon-serve-hip digest); the
-engine commit and features stay the GB10 pin's. `--check` validates the arguments and prints the diff without
+`--platform strix-halo-linux` moves the HIP image's own constants: QWEN38_RAGON_HIP_IMAGE (the
+ragon-serve-hip digest), QWEN38_RAGON_HIP_ENGINE_COMMIT (a published commit with the image's source tree)
+and QWEN38_RAGON_HIP_TELEMETRY (whether --features names telemetry); the other features stay the GB10
+pin's. Name telemetry only after tracker #1800. `--check` validates the arguments and prints the diff without
 writing. Never runs Docker or the network.
 """
 
@@ -43,7 +45,7 @@ def repin(text: str, commit: str, digest: str, features: list[str], platform: st
         commit: The full 40-character ragon-engine commit.
         digest: The image digest, `sha256:` and 64 hex characters.
         features: The engine features that commit has (a subset of KNOWN_FEATURES).
-        platform: `gb10` (the three pin constants) or `strix-halo-linux` (the HIP digest only).
+        platform: `gb10` (the three pin constants) or `strix-halo-linux` (the HIP image's three).
 
     Raises:
         ValueError: When an argument is malformed or a constant is not found exactly once.
@@ -67,7 +69,14 @@ def repin(text: str, commit: str, digest: str, features: list[str], platform: st
         ),
     )
     if platform == "strix-halo-linux":
-        edits = ((r'(ghcr\.io/dreamference/ragon-serve-hip@)sha256:[0-9a-f]{64}(")', digest),)
+        edits = (
+            (r'(QWEN38_RAGON_HIP_ENGINE_COMMIT: Final\[str\] = ")[0-9a-f]{40}(")', commit),
+            (r'(ghcr\.io/dreamference/ragon-serve-hip@)sha256:[0-9a-f]{64}(")', digest),
+            (
+                r"(QWEN38_RAGON_HIP_TELEMETRY: Final\[bool\] = )(?:True|False)()",
+                str("telemetry" in features),
+            ),
+        )
     elif platform != "gb10":
         raise ValueError(f"unknown platform {platform!r}; known: gb10, strix-halo-linux")
     for pattern, value in edits:
