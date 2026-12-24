@@ -357,7 +357,7 @@ class PushRecording:
         assert "ControlPath=none" in argv
         known_hosts_argument = next(arg for arg in argv if arg.startswith("UserKnownHostsFile="))
         known_hosts = Path(known_hosts_argument.split("=", 1)[1].strip('"'))
-        if NodePairing.record_path(NODE).is_file():
+        if (NodePairing.stored(NODE) or {"unconfirmed": True}).get("unconfirmed") is not True:
             assert known_hosts == NodePairing.known_hosts() or known_hosts.name == "pins"
         else:
             assert known_hosts.name == "verify_known_hosts"
@@ -1275,8 +1275,12 @@ def test_a_pushed_primary_removes_the_key_of_the_former_one(push_recording, fail
     if failure:
         append = NodePairing._append_host_keys
 
-        def refuse(*_args, **_kwargs):
-            raise OSError("No space left on device")
+        publish = NodePairing.publish
+
+        def refuse(record, *, confirmed=True):
+            if confirmed:
+                raise OSError("No space left on device")
+            publish(record, confirmed=False)
 
         def append_to_probe_only(path, *args):
             return append(path, *args) if path.name == "verify_known_hosts" else False
@@ -1327,7 +1331,8 @@ def test_a_push_broken_off_while_its_record_is_published_keeps_its_key(
 
     def break_off(*args, **kwargs):
         original(*args, **kwargs)
-        raise KeyboardInterrupt
+        if kwargs.get("confirmed", True):  # not at the record from before the key is sent
+            raise KeyboardInterrupt
 
     removal = NodePairing.removal_path(NODE)  # of the node's last pairing, still open
     removal.parent.mkdir(parents=True, exist_ok=True)
@@ -3758,15 +3763,19 @@ class KeyHolder(Session):
         return FAILED_ANSWERS[self.failure]
 
     def by_name(self, record, _key, _identity=None):
-        self.key = True
+        self.key, self.known = True, NodePairing.stored(NODE)
+        if self.failure == "no token":
+            return None
         record["wipe_token"] = "new"
-        return self.failure != "reply lost"
+        return None if self.failure == "reply lost" else True
 
     def run(self, command, input_text=None, timeout=None):
         if command.endswith("hostname"):
             return self.id_answer
         if command.endswith("node authorize"):
-            self.key = True
+            self.key, self.known = True, NodePairing.stored(NODE)
+            if self.failure == "no token":
+                return answer(255, "✅ Authorised for", "Connection reset")
             lost = self.failure == "reply lost"
             return answer(255 if lost else 0, f"{node_pairing.WIPE_TOKEN_PREFIX}new\n")
         return self.drops("session", "unpaired")
@@ -3778,7 +3787,7 @@ class KeyHolder(Session):
 
 
 @pytest.mark.parametrize("attempt", ATTEMPTS)
-@pytest.mark.parametrize("failure", [*FAILED_ANSWERS, "reply lost"])
+@pytest.mark.parametrize("failure", [*FAILED_ANSWERS, "reply lost", "no token"])
 @pytest.mark.parametrize("gives_back", [(), ("key",), ("key", "cut"), ("session",)])
 @pytest.mark.usefixtures("advertised", "pairing")
 def test_a_failed_first_pairing_leaves_no_key_without_a_record(
@@ -3788,12 +3797,14 @@ def test_a_failed_first_pairing_leaves_no_key_without_a_record(
     node = KeyHolder(monkeypatch, failure, gives_back)
     assert not node.pair(attempt)
     kept = NodePairing.stored(NODE)
+    assert node.known is not None, "the attempt is on record before the node can have the key"
     assert (kept is not None) == node.key
     said = capsys.readouterr().out
     if kept is None:
         assert "pairing removed" in said
     else:
-        assert kept["wipe_token"] == "new" and "the pairing is kept" in said
+        assert kept.get("wipe_token") == (None if failure == "no token" else "new")
+        assert "the pairing is kept" in said
         assert "pairing removed" not in said and f"ragon-admin node remove {NODE}" in said
         assert not NodePairing.is_member(NODE), "nobody has confirmed which machine this is"
 
@@ -3851,3 +3862,119 @@ def test_a_mac_or_windows_node_gives_the_key_back_by_its_own_command(pairing):
     tag = NodeServe.key_tag(NodePairing.ensure_key())
     assert session.commands[-1][0] == f"ragon node unauthorize {tag}"
     assert NodePairing.stored(NODE) is None
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_a_pairing_that_ends_while_the_key_is_sent_stays_on_record(monkeypatch, capsys, attempt):
+    """#1756: the process ends in the middle, and the node goes on with the key."""
+    node = KeyHolder(monkeypatch, "no token", ())
+
+    def ends(*_, **__):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(NodePairing, "_keep_new_token", ends)
+    with pytest.raises(KeyboardInterrupt):
+        node.pair(attempt)
+    assert node.key and NodePairing.stored(NODE) is not None and not NodePairing.is_member(NODE)
+    assert "the pairing is kept" in capsys.readouterr().out
+
+
+UNTAKEN = {
+    "wrong password": answer(255, "", "owner@192.0.2.7: Permission denied (publickey,password)."),
+    "off": answer(255, "", "ssh: connect to host 192.0.2.7 port 22: No route to host"),
+    "no such name": answer(255, "", "ssh: Could not resolve hostname spark-1: Name not known"),
+    "another host key": answer(255, "", "Host key verification failed."),
+    "refused": answer(1, "❌ This node follows another primary.\n"),
+}
+OPEN_ENDED = {
+    "cut": answer(255, "", "client_loop: send disconnect: Broken pipe"),
+    "given up": answer(124),
+    "failed after the key": answer(1, "✅ Authorised for Ragon node operations only (x).\n"),
+    "killed": answer(137),
+}
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("end", [*UNTAKEN, *OPEN_ENDED])
+def test_only_a_key_that_was_certainly_not_taken_leaves_no_record(
+    advertised, pairing, monkeypatch, attempt, end
+):
+    """#1756: a wrong password leaves nothing here, an end that says nothing leaves the record."""
+    asked = []
+
+    def unreachable(_record, request, **_):
+        asked.append(request)
+        return answer(255, "", "u@h: Permission denied (publickey).")
+
+    monkeypatch.setattr(NodePairing, "run", unreachable)
+    said = {**UNTAKEN, **OPEN_ENDED}[end]
+    if attempt == "by name":
+        monkeypatch.setattr(NodePairing, "authorize_on_node", AUTHORIZE_ON_NODE)
+        monkeypatch.setattr(node_pairing.subprocess, "run", lambda *_, **__: said)
+        assert not NodePairing.add("spark-1", user="owner")
+    else:
+
+        class Login(Session):
+            def run(self, command, input_text=None, timeout=None):
+                sent = super().run(command, input_text, timeout)
+                return answer(255) if "--revoke-push" in command else sent
+
+        assert NodePairing.pair_over_session(Login(answer(0, f"{NODE}\nspark-1\n"), said)) is None
+    # A key refused right after a cut connection proves nothing: the node may still be at it.
+    assert (NodePairing.stored(NODE) is not None) == (end in OPEN_ENDED)
+    assert asked == (["unpair"] if end in OPEN_ENDED else [])
+
+
+def _push_without_the_word(push_recording, monkeypatch, revoked):
+    """A push whose connection ends after the key is installed and before the node says so."""
+    from dreamference.node.node_push_session import NodePushSession
+
+    run, known, refused = NodePushSession.run, [], {"back": not revoked}
+
+    def cut(self, command, *args, **options):
+        if command.endswith("node authorize"):
+            known.append(NodePairing.stored(NODE))
+            run(self, command, *args, **options)
+            return answer(255, "", "Connection reset")
+        if "--revoke-push" in command and refused["back"]:
+            return answer(255, "", "Connection reset")
+        return run(self, command, *args, **options)
+
+    over_the_key = NodePairing.run
+
+    def offline(record, request, **options):
+        return answer(255) if request == "unpair" else over_the_key(record, request, **options)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(NodePushSession, "run", cut)
+        broken.setattr(NodePairing, "run", offline)
+        assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    [before] = known
+    assert before is not None and before["unconfirmed"] is True
+
+
+@pytest.mark.parametrize("revoked", [True, False])
+def test_a_push_without_the_nodes_word_leaves_no_key_without_a_record(
+    push_recording, monkeypatch, revoked, capsys
+):
+    """#1756: the same for a push; the next one finishes it."""
+    _push_without_the_word(push_recording, monkeypatch, revoked)
+    kept, has_key = NodePairing.stored(NODE), "AAAAfixture" in push_recording.authorized.read_text()
+    assert (kept is not None) == has_key == (not revoked)
+    assert not NodePairing.is_member(NODE)
+    # `node remove` asks over the key, so the host key that the login used has to be known.
+    assert NodePairing.known_hosts().exists() is not revoked
+    assert ("the pairing is kept" in capsys.readouterr().out) is not revoked
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert NodePairing.is_member(NODE) and "unconfirmed" not in NodePairing.stored(NODE)
+
+
+def test_a_push_leaves_the_unconfirmed_record_of_another_account(push_recording, capsys):
+    """#1756: that record is all that is known here of the key which the other account may have."""
+    other = {"node": NODE, "name": "n", "user": "someone-else", "unconfirmed": True}
+    NodePairing.publish(other, confirmed=False)
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert "already has a pairing" in capsys.readouterr().out
+    assert NodePairing.stored(NODE)["user"] == "someone-else"
+    assert not push_recording.authorized.exists()
