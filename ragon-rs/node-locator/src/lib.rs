@@ -399,11 +399,12 @@ pub fn own_primary() -> Option<String> {
 }
 
 /// [`own_primary`] for the account whose home is `home`. A node without Python (macOS, Windows)
-/// keeps its primary only with the key it pinned at pairing.
+/// keeps its primary only with the key it pinned at pairing. The id is empty when that pin is there
+/// but names nobody ([`announced_primary`]): it follows a primary then, though not which.
 pub fn own_primary_at(home: &Path) -> Option<String> {
     match node_role(home) {
         NodeRole::Secondary { primary_id } => Some(primary_id),
-        NodeRole::Single if cfg!(any(windows, target_os = "macos")) => pinned_primary(home),
+        NodeRole::Single if cfg!(any(windows, target_os = "macos")) => announced_primary(home),
         NodeRole::Single | NodeRole::Primary => None,
     }
 }
@@ -567,7 +568,10 @@ pub fn as_client(
 ) -> (bool, Option<Node>) {
     match primary {
         None => (is_node, remembered),
-        Some(id) => (false, remembered.filter(|node| node.node == id)),
+        Some(id) => (
+            false,
+            remembered.filter(|node| !id.is_empty() && node.node == id),
+        ),
     }
 }
 
