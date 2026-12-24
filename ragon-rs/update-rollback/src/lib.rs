@@ -113,6 +113,11 @@ impl Layout {
         self.state.join("open-paths")
     }
 
+    /// How the last rollback that an Admin job asked for ended.
+    fn answer(&self) -> PathBuf {
+        self.state.join("rollback-answer.json")
+    }
+
     fn lock(&self) -> PathBuf {
         self.state.join("update.lock")
     }

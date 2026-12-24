@@ -552,6 +552,8 @@ fn the_undo_takes_everything_back_and_can_be_repeated() {
             assert!(code == 1 && out.contains(words), "{kind}: {out}");
         }
         assert!(machine.files() == before && machine.closed && machine.guarded);
+        let answer = machine.layout.state.join("rollback-answer.json");
+        fs::write(&answer, "{}").unwrap();
         // The switch may be off by now.
         let (code, out) = machine.cli(false, &["--undo", "--yes"], None);
         assert!(
@@ -562,6 +564,7 @@ fn the_undo_takes_everything_back_and_can_be_repeated() {
         for kept in [
             &machine.layout.generation(N1),
             &machine.layout.state.join("saved"),
+            &answer,
         ] {
             assert!(!kept.exists(), "{kind}: {}", kept.display());
         }

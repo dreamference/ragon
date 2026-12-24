@@ -1,3 +1,4 @@
+use crate::cli::{by_job, told};
 use crate::files::{self, Change, Launch, Manifest};
 use crate::record::{Attempt, Generation, Operation, Record, State, check_id};
 use crate::{Host, Layout, Result};
@@ -7,6 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const OFF: &str = "Update rollback is off ([features] update_rollback), so no previous version is kept. Nothing was changed.";
 pub const NOT_SET_UP: &str = "Update rollback is not set up on this machine, and this version cannot set it up yet. Nothing was changed.";
+
+/// How an operation ended, in [`Record::result`].
+const DONE: &str = "done";
+const UNHEALTHY: &str = "unhealthy";
+const RETURNED: &str = "returned: ";
+const NOT_STARTED: &str = "not started: ";
 
 /// The watchdog may go back until this many seconds after an update, and in the last one still.
 pub const WATCHDOG_WINDOW_S: u64 = 1800;
@@ -250,6 +257,40 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             offer["needs_administrator"] = self.host.needs_administrator().into();
         }
         offer
+    }
+
+    /// How the rollback of an Admin job ended, for the page that waits for it. The answer kept by
+    /// [`Engine::keep_answer`] counts first; the record tells the end of one that was cut off, because
+    /// the next boot finishes it without knowing the job.
+    pub(crate) fn answer(&self, job: &str) -> serde_json::Value {
+        let kept = std::fs::read(self.layout.answer())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(|kept| kept["job"] == job);
+        if let Some(kept) = kept {
+            return serde_json::json!({ "ended": true, "done": kept["done"], "line": kept["line"] });
+        }
+        let ended = Record::read(self.layout)
+            .ok()
+            .flatten()
+            .filter(|record| record.asked_by == by_job(job))
+            .and_then(ended);
+        match ended.map(told) {
+            Some((line, code)) => {
+                serde_json::json!({ "ended": true, "done": code == 0, "line": line })
+            }
+            None => serde_json::json!({ "ended": false }),
+        }
+    }
+
+    /// Kept until the next Admin job asks: a refusal leaves no trace in the record.
+    pub(crate) fn keep_answer(&mut self, job: &str, done: bool, line: &str) -> Result<()> {
+        let kept = serde_json::json!({ "job": job, "done": done, "line": line });
+        let path = self.layout.answer();
+        files::with_room(&self.layout.reserve(), || {
+            files::atomic_write(&path, kept.to_string().as_bytes())
+        })
+        .map_err(|error| files::at(&path, error))
     }
 
     /// What a rollback would do, or why none is possible. Changes nothing.
@@ -535,12 +576,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         }
         record.activated = self.host.now().unwrap_or(0);
         record.watchdog = None;
-        record.result = if unhealthy.is_some() {
-            "unhealthy"
-        } else {
-            "done"
-        }
-        .into();
+        record.result = if unhealthy.is_some() { UNHEALTHY } else { DONE }.into();
         settle(&mut record);
         self.write(&record)?;
         self.host.open();
@@ -580,7 +616,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         if record.operation == Some(Operation::Update) {
             record.leftovers.push(target(&record).id);
         }
-        record.result = format!("returned: {why}");
+        record.result = format!("{RETURNED}{why}");
         settle(&mut record);
         self.write(&record)?;
         self.host.open();
@@ -618,16 +654,13 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         if record.operation == Some(Operation::Update) {
             record.leftovers.push(target(&record).id);
         }
-        record.result = format!("not started: {why}");
+        record.result = format!("{NOT_STARTED}{why}");
         settle(&mut record);
         match self.write(&record) {
             Ok(()) => self.clean_up(&mut record),
             Err(error) => return format!("{why}; then {error}"),
         }
-        format!(
-            "{why}. Version {} stays installed.",
-            record.installed.version
-        )
+        stays(why, &record.installed)
     }
 
     fn repair(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
@@ -827,6 +860,30 @@ pub(crate) fn settled(record: Record) -> Result<Record> {
         }
         _ => Err("an update or rollback is unfinished; run ragon-rescue --resume".into()),
     }
+}
+
+/// How the last operation of a record ended; `None` while it runs.
+fn ended(record: Record) -> Option<Result<Outcome>> {
+    match record.state {
+        State::Stable => {}
+        State::Repair => return Some(settled(record).map(|_| Outcome::Nothing)),
+        _ => return None,
+    }
+    let result = record.result.as_str();
+    Some(if result == DONE {
+        Ok(Outcome::Done)
+    } else if result == UNHEALTHY {
+        Ok(Outcome::Unhealthy("it failed its health check".into()))
+    } else if let Some(why) = result.strip_prefix(RETURNED) {
+        Ok(Outcome::Returned(why.into()))
+    } else {
+        let why = result.strip_prefix(NOT_STARTED).unwrap_or(result);
+        Err(stays(why, &record.installed))
+    })
+}
+
+fn stays(why: &str, installed: &Generation) -> String {
+    format!("{why}. Version {} stays installed.", installed.version)
 }
 
 fn target(record: &Record) -> Generation {
