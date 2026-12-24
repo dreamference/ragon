@@ -249,7 +249,8 @@ CLAUDE_KNOWN = (
         UNSUPPORTED,
     ),
     (
-        r"messages\.<\w+MessageParam>\.content\.(<(Request)?Document(Block|BlockParam)>\.source"
+        r"messages\.<\w+MessageParam>\.content\.((<(Request)?Document(Block|BlockParam)>"
+        r"|<WebFetchToolResultBlockParam>\.content\.<WebFetchBlockParam>\.content)\.source"
         r"\.<ContentBlockSource>\.content\.)?<ImageBlockParam>\.source\.<Base64ImageSource>"
         r"\.media_type\.=image/gif",
         UNSUPPORTED,
