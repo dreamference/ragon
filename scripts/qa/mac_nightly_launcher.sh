@@ -34,13 +34,8 @@ HOLD="${MAC_HOLD_BIN:-$HOME/bin/mac-hold}"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 export TZ=UTC
 mkdir -p "$DIR/logs"
-# The run's own log: a retry in the same minute must not read an earlier run's results. Only the part that
-# works under the hold is told the name; a run never takes one from its environment.
-if [ "${1:-}" = --inner ]; then
-    STAMP="${MAC_NIGHTLY_STAMP:?the run that started this names its log}"
-else
-    STAMP="$(date -u +%Y%m%dT%H%M%S)-$$"
-fi
+# The run's own log: a retry in the same minute must not read an earlier run's results.
+STAMP="$(date -u +%Y%m%dT%H%M%S)-$$"
 LOG="$DIR/logs/run-$STAMP.log"
 START=$(date +%s)
 COMMIT="-"
@@ -141,42 +136,75 @@ engine() {
     echo "engine ok: $line, $targets programs built"
 }
 
-# Ends the build's process group and returns once it is empty. A compiler started after the first signal is
-# in the group too, so it cannot be missed.
-stop_build() {
-    trap '' TERM
-    local i
-    kill -TERM -- "-$BUILD" 2>/dev/null
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 -- "-$BUILD" 2>/dev/null || return 0
-        sleep 0.5
-    done
-    while kill -KILL -- "-$BUILD" 2>/dev/null; do sleep 0.2; done
+BUILD="" ID="" OURS=""
+
+# Sets OURS to the live process groups of the build. Ninja gives every command a group of its own, so the
+# build is all descendants of its shell, and whoever is in a group that was theirs at the last look: a
+# compiler whose parent has ended is nobody's descendant any more. This script's own group is never one.
+look() {
+    local now
+    until now="$(ps -axo pid=,ppid=,pgid=,stat= | awk -v root="$BUILD" -v known="$OURS" -v self="$$" '
+        BEGIN { n = split(known, k, " "); for (i = 1; i <= n; i++) group[k[i]] = 1; tree[root] = 1 }
+        { pid[NR] = $1; parent[NR] = $2; pgid[NR] = $3; if ($1 == self) own = $3 }
+        $4 ~ /^Z/ { pid[NR] = 0 }
+        END {
+            do {
+                more = 0
+                for (i = 1; i <= NR; i++) if (pid[i] && !(pid[i] in tree) && ((parent[i] in tree) || (pgid[i] in group))) {
+                    tree[pid[i]] = 1; more = 1
+                }
+            } while (more)
+            if (!NR) exit 1   # no answer from ps is not an empty list
+            for (i = 1; i <= NR; i++) if ((pid[i] in tree) && pgid[i] != own && !(pgid[i] in out)) {
+                out[pgid[i]] = 1; printf "%s ", pgid[i]
+            }
+        }')"; do sleep 1; done
+    OURS="$now"
 }
 
-# Under the hold. The time limit is kept here and not by the hold, which would stop only this shell.
-if [ "${1:-}" = --inner ]; then
-    set -m   # a process group of its own for the build
-    {
-        inner
-        irc=$?
-        # The engine's build runs after a red launcher too: neither hides the other.
-        engine
-        echo "INNER-RC=$irc"
-    } </dev/null >>"$LOG" 2>&1 &
-    BUILD=$!
-    set +m
-    trap 'stop_build; exit 143' TERM
-    while kill -0 "$BUILD" 2>/dev/null; do
-        if [ $(( $(date +%s) - START )) -ge $((MINUTES * 60)) ]; then
-            stop_build
-            exit 124
-        fi
-        sleep 1
+signal_build() { # signal: to every group of the build
+    local group
+    for group in $OURS; do kill "-$1" -- "-$group" 2>/dev/null; done
+}
+
+# Stops every process of the build where it is, so that none starts another one unseen, then sends the signal.
+halt_and() { # signal
+    local before=none
+    look
+    while [ "$OURS" != "$before" ]; do
+        before="$OURS"
+        signal_build STOP
+        look
     done
-    stop_build   # nothing the build left behind outlives the hold
-    exit 0
-fi
+    signal_build "$1"
+    signal_build CONT
+}
+
+# Ends the whole build and returns once nothing of it is left.
+stop_build() {
+    [ -n "$BUILD" ] || return 0
+    local i
+    halt_and TERM
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        look
+        [ -n "$OURS" ] || break
+        sleep 0.5
+    done
+    while [ -n "$OURS" ]; do
+        halt_and KILL
+        sleep 0.2
+        look
+    done
+    BUILD=""
+}
+
+# The build first, then the hold.
+end_build() {
+    trap '' TERM INT HUP
+    stop_build
+    [ -z "$ID" ] || "$HOLD" release "$ID" >/dev/null 2>&1
+    ID=""
+}
 
 # One run at a time: a lock directory with the pid; a dead pid's lock is taken over.
 LOCK="$DIR/lock"
@@ -190,7 +218,8 @@ if ! mkdir "$LOCK" 2>/dev/null; then
     mkdir "$LOCK" || { result skip "lock busy"; exit 3; }
 fi
 echo $$ > "$LOCK/pid"
-trap 'rm -rf "$LOCK"' EXIT
+trap 'end_build; rm -rf "$LOCK"' EXIT
+trap 'end_build; result fail "stopped by a signal"; exit 1' TERM INT HUP
 
 # By hand: the engine's half alone, on standard output. It uses the night's checkout, so it takes the same lock.
 if [ "${1:-}" = --engine ]; then
@@ -198,21 +227,42 @@ if [ "${1:-}" = --engine ]; then
     exit
 fi
 
-# A shared mac-hold: refused (rc 75) while a timing hold lives. It is taken for ten minutes more than the time
-# limit, so it cannot end while the build is being stopped (rc 124).
-export MAC_NIGHTLY_STAMP="$STAMP"
+# A shared mac-hold: refused (rc 75) while a timing hold lives. This script gives it back, once the build has
+# ended. Its own end is 30 days away and only for a Mac that went down in the night: a Mac that slept past an
+# earlier one would wake up with a running build and no hold. It also ends when this script is gone (--pid).
 if [ -x "$HOLD" ]; then
-    "$HOLD" run shared mac-nightly-launcher "$((MINUTES + 10))" -- bash "$0" --inner >"$LOG.hold" 2>&1
+    "$HOLD" release mac-nightly-launcher >/dev/null 2>&1   # left by a night the Mac went down in
+    ID="$("$HOLD" hold shared mac-nightly-launcher 43200 --pid $$ --note "until its build has ended" 2>"$LOG.hold")"
     hrc=$?
     if [ $hrc -eq 75 ]; then
         result skip "the Mac holds a timing hold (mac-hold refused a shared one)"
         exit 3
     fi
-else
-    bash "$0" --inner >/dev/null 2>&1
-    hrc=$?
+    [ -n "$ID" ] || { result skip "mac-hold gave no hold (rc $hrc), see $LOG.hold"; exit 3; }
 fi
-if [ $hrc -eq 124 ]; then
+
+set -m   # a process group of its own for the build
+{
+    trap - EXIT TERM INT HUP
+    inner
+    irc=$?
+    # The engine's build runs after a red launcher too: neither hides the other.
+    engine
+    echo "INNER-RC=$irc"
+} </dev/null >>"$LOG" 2>&1 &
+BUILD=$!
+set +m
+late=0
+while kill -0 "$BUILD" 2>/dev/null; do
+    if [ $(( $(date +%s) - START )) -ge $((MINUTES * 60)) ]; then
+        late=1
+        break
+    fi
+    look
+    sleep 1
+done
+end_build   # also after a build that ended by itself: nothing it left behind outlives the hold
+if [ $late = 1 ]; then
     result fail "time limit of $MINUTES minutes reached"
     exit 1
 fi
