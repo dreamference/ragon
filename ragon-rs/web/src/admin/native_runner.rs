@@ -2902,6 +2902,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(file).unwrap(), "ragon_airgapped = \"on\"\n");
     }
 
+    /// Admin itself names its policy file for an exporter whose home folder is another one, at every change,
+    /// also without the exporter; what it cannot name it does not report as done (#1784, #1692). Not on a
+    /// machine whose environment puts the state elsewhere: a test does not write there.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_of_the_air_gap_names_the_policy_file_for_the_export() {
+        if std::env::var_os("XDG_STATE_HOME").is_some() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let policy = home.path().join(".config/dreamference/config.toml");
+        let name = home.path().join(".local/state/dreamference/logs/telemetry-export/admin-policy");
+        for level in ["on", "off"] {
+            let _ = std::fs::remove_file(&name);
+            let answer = action_airgap_set(home.path(), &json!({ "level": level }));
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert_eq!(std::fs::read_to_string(&name).ok().as_deref(), policy.to_str(), "{level}");
+        }
+        std::fs::remove_dir_all(home.path().join(".local")).unwrap();
+        std::fs::write(home.path().join(".local"), "no folder").unwrap();
+        for level in ["on", "off"] {
+            let answer = action_airgap_set(home.path(), &json!({ "level": level }));
+            assert_eq!((&answer["ok"], &answer["refused"]), (&json!(false), &json!("export")), "{answer}");
+            assert!(std::fs::read_to_string(&policy).unwrap().contains(level), "the policy itself is saved");
+        }
+    }
+
     /// #1562: also between two runs of the export, when none holds its lock.
     #[test]
     fn a_status_never_says_on_while_the_air_gap_is_not_confirmed() {
