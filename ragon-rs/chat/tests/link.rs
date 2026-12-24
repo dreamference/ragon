@@ -218,25 +218,66 @@ async fn node_attachment_uploads_a_wav_to_the_speech_service() {
     assert_eq!(attachments::heard_notice(&text), "Heard: Orange kite overhead");
 }
 
+struct RunningWeb {
+    port: u16,
+    stop: tokio::sync::oneshot::Sender<()>,
+    serving: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl RunningWeb {
+    async fn start(dir: &Path, codex_home: &Path) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state_dir = auth::state_dir(codex_home);
+        let config = Config {
+            launch: Launch { ragon: fake_ragon(dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+            ..Config::for_test(dir, codex_home.to_path_buf(), port)
+        };
+        let server = Server::new(config).unwrap();
+        // What `ragon web serve` writes, so clients find the port.
+        std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let serving = tokio::spawn(server::serve(server, vec![listener], async move {
+            let _ = stopped.await;
+        }));
+        Self { port, stop, serving }
+    }
+
+    async fn restart(self, dir: &Path, codex_home: &Path) -> Self {
+        let preferred_port = self.port;
+        self.stop().await;
+        Self::restart_after_stop(dir, codex_home, preferred_port).await
+    }
+
+    async fn restart_after_stop(dir: &Path, codex_home: &Path, preferred_port: u16) -> Self {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", preferred_port)).await.unwrap();
+        let state_dir = auth::state_dir(codex_home);
+        let config = Config {
+            launch: Launch { ragon: fake_ragon(dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+            ..Config::for_test(dir, codex_home.to_path_buf(), preferred_port)
+        };
+        let server = Server::new(config).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let serving = tokio::spawn(server::serve(server, vec![listener], async move {
+            let _ = stopped.await;
+        }));
+        Self { port: preferred_port, stop, serving }
+    }
+
+    async fn stop(self) {
+        let _ = self.stop.send(());
+        self.serving.await.unwrap().unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_back_and_a_restart_is_survived() {
     let scratch = scratch("e2e");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
     let codex_home = scratch.dir.join("home");
     let state_dir = auth::state_dir(&codex_home);
-    let config = Config {
-        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
-        ..Config::for_test(&scratch.dir, codex_home.clone(), port)
-    };
-    let mut app_server = fake_app_server(&config.socket).await;
-    let server = Server::new(config).unwrap();
-    // What `ragon web serve` writes, so clients find the port.
-    std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
-        let _ = stopped.await;
-    }));
+    let socket = Config::for_test(&scratch.dir, codex_home.clone(), 0).socket;
+    let mut app_server = fake_app_server(&socket).await;
+    let web = RunningWeb::start(&scratch.dir, &codex_home).await;
 
     let (agent, commands) = AgentHandle::channel();
     let (events_tx, events) = mpsc::unbounded_channel();
@@ -314,18 +355,7 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
     assert_eq!(next_out(&mut out).await, Outbound::Message { chat: "telegram:7".into(), markdown: "Done.".into() });
 
     // `ragon web` restarts: its sessions were in memory, so the bridge must sign in again.
-    let _ = stop.send(());
-    serving.await.unwrap().unwrap();
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
-    let config = Config {
-        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
-        ..Config::for_test(&scratch.dir, codex_home.clone(), port)
-    };
-    let server = Server::new(config).unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
-        let _ = stopped.await;
-    }));
+    let web = web.restart(&scratch.dir, &codex_home).await;
     // In-process, the old server's tab outlives its listener; a real restart ends the process.
     // Closing the agent's side ends the tab, and the bridge must find the new server.
     reply.send(json!("close")).unwrap();
@@ -346,8 +376,116 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
     assert_eq!(frame["method"], "turn/start");
     assert_eq!(frame["params"]["input"][0]["text"], "And the cache?");
 
-    let _ = stop.send(());
-    serving.await.unwrap().unwrap();
+    web.stop().await;
+}
+
+/// Tracker #1564: if another listener takes `ragon web`'s ephemeral port between stopping and
+/// restarting, the restart takes a free port, updates `server.json`, and the link signs in to the
+/// moved server and resumes the active thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_link_restart_takes_a_free_port_when_the_previous_port_is_in_use() {
+    let scratch = scratch("e2e-port-taken");
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    let socket = Config::for_test(&scratch.dir, codex_home.clone(), 0).socket;
+    let mut app_server = fake_app_server(&socket).await;
+    let web = RunningWeb::start(&scratch.dir, &codex_home).await;
+    let old_port = web.port;
+
+    let (agent, commands) = AgentHandle::channel();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let (link_tx, mut from_link) = mpsc::unbounded_channel::<Value>();
+    let (connected_tx, mut connected) = mpsc::unbounded_channel::<()>();
+    tokio::spawn(async move {
+        while let Some(event) = from_link.recv().await {
+            let is_connected = event["method"] == ragon_chat::agent::CONNECTED;
+            if events_tx.send(event).is_err() {
+                break;
+            }
+            if is_connected {
+                let _ = connected_tx.send(());
+            }
+        }
+    });
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: None }, commands, link_tx));
+    let mut hub = Hub::new(HubConfig::new(scratch.dir.join("chat")), agent, Box::new(|| false));
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialized");
+    connected_settled(&mut connected).await;
+
+    inbound.send(Inbound::Text { chat: "telegram:7".into(), text: "Clean the build folder".into() }).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/start");
+    reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "thr-1" } } })).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/name/set");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "turn/start");
+    reply.send(json!({ "id": frame["id"], "result": { "turn": { "id": "turn-1" } } })).unwrap();
+    reply
+        .send(json!({ "method": "item/agentMessage/delta", "params": { "threadId": "thr-1", "turnId": "turn-1", "itemId": "m", "delta": "Done." } }))
+        .unwrap();
+    reply.send(json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } } })).unwrap();
+    assert_eq!(next_out(&mut out).await, Outbound::TurnEnded { chat: "telegram:7".into() });
+    assert_eq!(next_out(&mut out).await, Outbound::Message { chat: "telegram:7".into(), markdown: "Done.".into() });
+
+    // Another listener takes the previous port between `ragon web` stopping and starting again.
+    web.stop().await;
+    let squatter = match tokio::net::TcpListener::bind(("127.0.0.1", old_port)).await {
+        Ok(listener) => Some(listener),
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => None,
+        Err(err) => panic!("could not occupy previous port {old_port}: {err}"),
+    };
+    let (release_squatter, squatter_done) = tokio::sync::oneshot::channel::<()>();
+    let squatting = tokio::spawn(async move {
+        if let Some(squatter) = squatter {
+            tokio::pin!(squatter_done);
+            loop {
+                tokio::select! {
+                    _ = &mut squatter_done => break,
+                    accepted = squatter.accept() => {
+                        if let Ok((stream, _)) = accepted {
+                            drop(stream);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let web = RunningWeb::restart_after_stop(&scratch.dir, &codex_home, old_port).await;
+    assert_ne!(web.port, old_port);
+    assert_eq!(ragon_web_server::cli::running_port(&state_dir), web.port);
+
+    reply.send(json!("close")).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialized");
+    connected_settled(&mut connected).await;
+
+    inbound.send(Inbound::Text { chat: "telegram:7".into(), text: "And the cache?".into() }).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/resume");
+    assert_eq!(frame["params"]["threadId"], "thr-1");
+    reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "thr-1" } } })).unwrap();
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "turn/start");
+    assert_eq!(frame["params"]["input"][0]["text"], "And the cache?");
+
+    let _ = release_squatter.send(());
+    squatting.await.unwrap();
+    web.stop().await;
 }
 
 /// A group's task through the real `ragon web`: its policy starts the work in the checkout it made
