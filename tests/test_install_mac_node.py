@@ -1440,6 +1440,10 @@ def test_a_mac_whose_daemon_keeps_the_primarys_key_ends_the_join(
         assert saved(tmp_path, "install-kind") == "join\n" and BY_HAND not in result.stdout
         renew = "ragon-admin node certificates --renew" in result.stdout
         assert renew == (code == "1" and not stopped)
+        # The last line agrees with the steps above it.
+        assert ("works for its primary once the certificate" in result.stdout) == renew
+        assert ("This machine works for its primary now" in result.stdout) != renew
+        assert "works alone until it is added" not in result.stdout
         assert ("This Mac was added to the cluster." in result.stdout) == stopped
         # The access to the folder is as the daemon left it.
         assert kept.stat().st_mode & 0o777 == 0

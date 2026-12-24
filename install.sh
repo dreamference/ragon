@@ -1054,7 +1054,7 @@ INSTALL_KIND="first"   # first, or join: a node of a primary that is already the
 UNFINISHED=""          # a file that is there while the first install of a node on Linux is unfinished
 KIND_ANSWERED=0        # 1: somebody answered the question
 NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
-PAIRED=0               # 1: the machine is a node of the primary it was to join
+PAIRED=0               # 1: the machine is a node of the primary it was to join; 2: all but its certificate
 GOING_ON=""            # what a run says that goes on with an earlier "Add to my cluster"
 NODE_CONFIG="$HOME/.config/dreamference"
 # There from the answer "Add to my cluster" until this machine is paired, or is the first one after all.
@@ -1965,6 +1965,7 @@ mac_join_cluster() {
     esac
     # It follows a primary now, and a new request would be refused. Only the last step is missing.
     if has_role || mac_daemon_pinned; then
+        PAIRED=2
         rm -f "$JOINING"
         step todo "this Mac follows its primary now, but the pairing is not complete: the primary sends the certificate within a day, or at once with \`ragon-admin node certificates --renew\` there"
         return 0
@@ -2195,6 +2196,8 @@ if [ "$ROLE" = "node" ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"
     elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 1 ]; then
         say "🎉 Done. This machine works for its primary now; use \`ragon\` on your other computers as before."
+    elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 2 ]; then
+        say "🎉 Installed. This Mac works for its primary once the certificate is here: the line with 👉 says how."
     elif [ "$INSTALL_KIND" = join ] && [ "$MAC_NODE" = 1 ]; then
         say "🎉 Installed. This Mac works alone until it is added to the cluster: the line with 👉 says how."
     elif [ "$INSTALL_KIND" = join ]; then
