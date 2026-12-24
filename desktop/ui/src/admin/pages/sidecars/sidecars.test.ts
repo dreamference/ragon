@@ -94,14 +94,19 @@ describe("A51 Sidecars & Air-Gap model and page", () => {
     expect(memberInitial?.overrideTier).toBe("environment");
     expect(memberInitial?.lastAudit).toBeNull();
 
-    // Switching primary air-gap ON persists and blocks Net actions while keeping local voice.start live.
+    // Switching primary air-gap ON persists and blocks every action that starts something online.
     const setOn = await transport.run({ node: "primary", action: "airgap.set", inputs: { level: "on" } });
     expect("stepUp" in setOn ? false : setOn.ok !== false).toBe(true);
     expect((await loadSidecars(transport, "primary"))?.level).toBe("on");
     const refusedSearx = await transport.run({ node: "primary", action: "searxng.start", inputs: {} });
     expect("stepUp" in refusedSearx ? true : refusedSearx.ok).toBe(false);
-    const localVoice = await transport.run({ node: "primary", action: "voice.start", inputs: {} });
-    expect("stepUp" in localVoice ? undefined : localVoice.job).toBeTruthy();
+    for (const [action, inputs] of [["images.start", { noSiglip: true }], ["voice.start", {}]] as const) {
+      const refused = await transport.run({ node: "primary", action, inputs });
+      expect("stepUp" in refused ? "" : refused.refused, action).toBe("airgapped");
+    }
+    // Stopping a service and starting the local daemon stay possible.
+    const localDaemon = await transport.run({ node: "primary", action: "codex.start", inputs: {} });
+    expect("stepUp" in localDaemon ? false : localDaemon.ok !== false).toBe(true);
 
     // Member held by stricter environment tier refuses lowering to `off` and stays `on`.
     // Lowering to `off` is danger (owner Q76b): nothing runs before the step-up.

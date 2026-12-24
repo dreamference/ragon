@@ -2089,7 +2089,7 @@ function syntheticSidecarsAdmin() {
 
   const netActions = new Set([
     "searxng.start", "searxng.status", "google.start", "google.stop", "google.status",
-    "code.setup", "docs.setup", "desktop.install",
+    "code.setup", "docs.setup", "desktop.install", "images.start", "voice.start",
   ]);
   const longActions = new Set([
     "searxng.start", "images.start", "voice.start", "code.setup", "docs.setup", "desktop.install",
@@ -2344,7 +2344,7 @@ for (const host of ["web", "electron"]) {
       }
       await page.getByText(/engines: 4 ok/).waitFor();
 
-      // Switch air-gap ON (`change` risk): disables Net actions with "This node is air-gapped." while local voice job still runs.
+      // Switch air-gap ON (`change` risk): disables Net actions with "This node is air-gapped.", image search and voice among them.
       await button("Turn on air-gap").click();
       await page.getByText("Air-gap switched on for this node.").waitFor();
       assert.equal(await button("Start SearXNG").isDisabled(), true);
@@ -2356,14 +2356,13 @@ for (const host of ["web", "electron"]) {
       await page.getByText("ragon-admin desktop install", { exact: true }).waitFor();
       await page.getByText("This node is air-gapped.").first().waitFor();
 
-      // Local non-Net sidecar (`voice.start`) still starts a job while air-gapped.
+      // Starting image search or voice pulls an image and goes online (tracker #2332): no job, the button is off.
       // F20: a running service shows Stop up front; Start and Restart sit in its folded "More actions and settings".
       const voiceMore = page.locator("details.admin-sidecar-more", { has: page.locator(":scope > summary", { hasText: "Voice" }) }).first();
       if (!(await voiceMore.evaluate(element => element.open))) await voiceMore.locator(":scope > summary").click();
-      await button("Start voice sidecar").click();
-      await dialog.getByRole("heading", { name: "Start voice sidecar on Primary" }).waitFor();
-      await dialog.getByRole("button", { name: "Close", exact: true }).click();
-      assert.equal(fixture.jobs.length, 1);
+      assert.equal(await button("Start voice sidecar").isDisabled(), true);
+      assert.equal(await button("Start image search").isDisabled(), true);
+      assert.equal(fixture.jobs.length, 0);
 
       // Direct forged Net request while air-gapped is refused by backend with zero new jobs.
       const forgedNet = await page.evaluate(async ({ hostName, primaryId }) => {
@@ -2384,7 +2383,7 @@ for (const host of ["web", "electron"]) {
         return { status: reply.status, body: await reply.json() };
       }, { hostName: host, primaryId: PRIMARY });
       assert.equal(forgedNet.body.ok, false);
-      assert.equal(fixture.jobs.length, 1);
+      assert.equal(fixture.jobs.length, 0);
 
       // Turning air-gap OFF is `danger` (owner Q76b): the password and the node's typed name, both.
       const turnOff = async (node, password) => {
