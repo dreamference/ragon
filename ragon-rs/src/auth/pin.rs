@@ -187,6 +187,25 @@ impl Replaced {
     }
 }
 
+/// Remembers `presented` in place of `former`, the certificate this computer holds for the primary
+/// `node_id` and under which that primary itself named the new one: no question is left to ask.
+///
+/// # Errors
+/// The store cannot be written, the certificate is too large for it, or another process changed the pin.
+pub(crate) fn succeed(codex_home: &Path, host: &str, node_id: &str, former: &[u8], presented: &str) -> anyhow::Result<PathBuf> {
+    storable(node_id, presented)?;
+    let record = name_file(codex_home, host);
+    let _names = lock_pins(&record)?;
+    let target = path(codex_home, node_id);
+    let _lock = lock_pins(&target)?;
+    if held_matches(&target, presented)? != Some(true) {
+        anyhow::ensure!(held_matches(&target, &String::from_utf8_lossy(former))? == Some(true), "The certificate of {node_id} was changed by another program. Try again.");
+        write_private(&target, presented.as_bytes())?;
+    }
+    write_private(&record, node_id.as_bytes())?;
+    Ok(target)
+}
+
 /// The bytes (DER) of `pem`; `None` unless it is one whole certificate and nothing but white space
 /// around it. What is cut off, labelled as something else or more than one is never half read.
 fn der(pem: &str) -> Option<Vec<u8>> {

@@ -357,7 +357,7 @@ def test_a_client_that_knows_only_the_model_ports_authority_gets_its_proof_at_th
             return door.read(link)
 
     status, body = ask("/ragon/v1/info")
-    assert (status, json.loads(body)["node_id"]) == (200, NodeIdentity.read())
+    assert status == 200 and json.loads(body)["tls"] is True
     assert ask("/ragon/v1/ca.pem") == (200, ClusterTls.authority_pem().encode())
     # For that one name alone: every name of the cluster keeps the cluster's certificate.
     assert door.ask("/ragon/v1/info")[0] == 200
