@@ -69,6 +69,15 @@ impl Home {
         command
     }
 
+    /// Returns when `ended` waits for the next export's answer.
+    fn is_asked(&self) {
+        let end = Instant::now() + SOON;
+        while find(self.0.path(), "air-gap-asked").is_none() {
+            assert!(Instant::now() < end, "it never asked");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn settings(&self) -> Option<PathBuf> {
         find(self.0.path(), "settings.json")
     }
@@ -353,6 +362,8 @@ fn an_air_gap_that_was_not_confirmed_holds_every_export_until_one_reads_it_as_on
     };
     home.policy("ragon_airgapped = \"on\"\n");
     let ended = home.command("ended").spawn().unwrap();
+    // An export that begins before the question is held by the policy file, and says that first.
+    home.is_asked();
     let mut next = overridden();
     assert!(error(&ended.wait_with_output().unwrap()).contains("DREAMFERENCE_RAGON_AIRGAPPED"));
     assert!(
@@ -483,11 +494,7 @@ fn an_air_gap_whose_request_was_ended_holds_the_export_too() {
     assert!(home.enable("https://192.0.2.7").status.success());
     home.policy("ragon_airgapped = \"on\"\n");
     let mut ended = home.command("ended").spawn().unwrap();
-    let end = Instant::now() + SOON;
-    while find(home.0.path(), "air-gap-asked").is_none() {
-        assert!(Instant::now() < end, "it never asked");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    home.is_asked();
     ended.kill().unwrap();
     ended.wait().unwrap();
     assert_eq!(
