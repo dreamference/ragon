@@ -6219,4 +6219,63 @@ mod tests {
         }
         assert!(passed.is_empty(), "a former primary passed for:\n{}", passed.join("\n"));
     }
+
+    /// Tracker #2507: nor do the clients that a session, the relay and the desktop installer make for
+    /// themselves take a former primary for the one whose authority they hold.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    async fn no_client_of_its_own_takes_a_former_primary_at_the_clusters_name() {
+        if std::env::var_os("RAGON_TEST_DOOR_CASE").is_none() {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
+            let mut run = std::process::Command::new("python3");
+            run.arg(&fixture).arg("former").arg(std::env::current_exe().unwrap());
+            let end = run.args(["--exact", "node::tests::no_client_of_its_own_takes_a_former_primary_at_the_clusters_name", "--nocapture"]).output().unwrap();
+            assert!(end.status.success(), "{}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+            return;
+        }
+        crate::destination::without_vpn();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let port: u16 = std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap();
+        crate::auth::switcher::save_entry(&home, "fixture-id", serde_json::json!({})).unwrap();
+        let pin = crate::auth::pin::path(&home, "fixture-id");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::copy(home.join("cluster.pem"), &pin).unwrap();
+        let info = async |client: reqwest::Client, gate: &str| crate::auth::fetch_info(&client, gate).await.is_some();
+        // Whether the client of that name reaches whoever answers at `host` and `port`.
+        let reached = async |client: &str, host: &str, port: u16| {
+            let gate = format!("https://{host}:{port}");
+            let url = reqwest::Url::parse(&gate).unwrap();
+            match client {
+                "a remote session" => {
+                    let plan = crate::remote_attach::prepare(std::env::consts::OS, &home, "fixture-id", &format!("wss://{host}:{port}/"), Some("a-key"), None).unwrap();
+                    info(crate::remote_attach::pinned_client(&plan).unwrap(), &gate).await
+                }
+                "a relay command" => {
+                    let account = crate::relay_cmd::Account { home: home.clone(), bearer: "a-key".into(), primary: "fixture-id".into() };
+                    let nobody: crate::auth::Resolver<'_> = &|_| panic!("no VPN name is asked for");
+                    info(crate::relay_cmd::relay_client(url, &account, nobody).await.unwrap().1, &gate).await
+                }
+                "the relay's forwarder" => {
+                    let (id, tls) = crate::relay_forward::primary_tls(url.as_str()).unwrap();
+                    assert_eq!(id, "fixture-id");
+                    let tcp = tokio::net::TcpStream::connect((host, port)).await.unwrap();
+                    let name = rustls::pki_types::ServerName::try_from(host.to_string()).unwrap();
+                    tokio_rustls::TlsConnector::from(tls).connect(name, tcp).await.is_ok()
+                }
+                _ => info(crate::app::installer_client(&url, &home, Some(&pin), Duration::from_secs(5)).unwrap(), &gate).await,
+            }
+        };
+        let mut passed = Vec::new();
+        for client in ["a remote session", "a relay command", "the relay's forwarder", "the desktop installer"] {
+            for (host, port) in [("fixture.local", 443), ("ragon.local", 443), ("fixture.local", port), ("ragon.local", port)] {
+                assert!(reached(client, host, port).await, "{client} reaches the primary itself at {host}:{port}");
+                std::fs::write(home.join("former"), "").unwrap();
+                if reached(client, host, port).await {
+                    passed.push(format!("{client} at {host}:{port}"));
+                }
+                std::fs::remove_file(home.join("former")).unwrap();
+            }
+        }
+        assert!(passed.is_empty(), "a former primary passed for:\n{}", passed.join("\n"));
+    }
 }
