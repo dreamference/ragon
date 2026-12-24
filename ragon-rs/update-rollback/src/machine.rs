@@ -329,14 +329,8 @@ impl Machine<'_> {
                     }
                     containers::convert(data, state, self.docker_tool)?;
                 }
-                // At boot Docker may not run yet. Then the service does it, as soon as Docker does.
-                Starts::Restore if !self.docker_runs() => {}
-                Starts::Restore => {
-                    containers::restore(data, state, self.docker_tool)?;
-                    for unit in units {
-                        self.with_unit(unit, |job| job.remove())?;
-                    }
-                }
+                // Not while a record is there: a container that is made then gets the policy `no`.
+                Starts::Restore => {}
             }
         }
         Ok(())
@@ -349,8 +343,8 @@ impl Machine<'_> {
     }
 
     /// What `ragon-containers.service` does: start the containers that no person stopped, if the record
-    /// lets anything start. Without a record the set-up was undone before Docker ran; then they get
-    /// their restart policies back too.
+    /// lets anything start. Without a record the set-up was undone. Then they get their restart policies
+    /// back too, and after the next boot the service goes.
     #[cfg(target_os = "linux")]
     pub fn start_containers(&self) -> Result<()> {
         let Some(data) = &self.docker else {
@@ -361,12 +355,13 @@ impl Machine<'_> {
             let may = || crate::entry(&layout).map(|_| ());
             return containers::start(data, &layout.state, self.docker_tool, may);
         }
-        let started = containers::start(data, &layout.state, self.docker_tool, || Ok(()));
-        containers::restore(data, &layout.state, self.docker_tool)?;
-        for unit in [containers::SERVICE, containers::WATCH] {
-            self.with_unit(unit, |job| job.remove())?;
+        if containers::give_back(data, &layout.state, self.docker_tool, &self.boot()?)? {
+            for unit in [containers::SERVICE, containers::WATCH] {
+                self.with_unit(unit, |job| job.remove())?;
+            }
+            containers::forget(&layout.state)?;
         }
-        started
+        Ok(())
     }
 
     fn starts(&self, what: Starts) -> Result<()> {
@@ -605,6 +600,22 @@ impl Host for Machine<'_> {
     }
     fn now(&self) -> Option<u64> {
         None
+    }
+    #[cfg(target_os = "linux")]
+    fn left(&mut self) -> Result<()> {
+        if self.docker.is_none() {
+            return Ok(());
+        }
+        // Also if the set-up did not come that far: a container that was made meanwhile needs the service.
+        containers::open_undo(&self.place.layout(self.folders).state)?;
+        for unit in [containers::SERVICE, containers::WATCH] {
+            self.with_unit(unit, |job| job.enable())?;
+        }
+        // At boot Docker may not run yet. Then the service does it, as soon as Docker does.
+        if self.docker_runs() {
+            self.start_containers()?;
+        }
+        Ok(())
     }
     fn boot(&self) -> Result<String> {
         os::boot().map_err(|error| format!("this boot has no name: {error}"))

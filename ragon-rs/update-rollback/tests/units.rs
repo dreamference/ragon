@@ -25,6 +25,8 @@ thread_local! {
     static DOCKER: RefCell<PathBuf> = RefCell::default();
     /// Whether Docker runs and answers.
     static DOCKER_RUNS: Cell<bool> = const { Cell::new(true) };
+    /// How often it started something: every start has a time of its own.
+    static STARTS: Cell<u32> = const { Cell::new(0) };
     /// What was started, by name.
     static STARTED: RefCell<Vec<String>> = RefCell::default();
 }
@@ -176,7 +178,12 @@ impl Linux {
         let config = serde_json::json!({"ID": id, "Name": format!("/{name}"), "RestartCount": 0,
             "HasBeenStartedBefore": true, "HasBeenManuallyStopped": false, "Config": {"Labels": null},
             "State": {"Running": false, "ExitCode": 1, "StartedAt": "2026-12-24T01:00:00.123456789Z"}});
-        let retries = i32::from(policy == "on-failure");
+        let (policy, retries) = policy.split_once(':').unwrap_or((policy, "1"));
+        let retries = if policy == "on-failure" {
+            retries.parse().unwrap()
+        } else {
+            0
+        };
         DOCKER.set(self.base().join("docker"));
         let host = serde_json::json!({"NetworkMode": "host", "RestartPolicy": {"Name": policy, "MaximumRetryCount": retries}});
         fs::write(folder.join("config.v2.json"), config.to_string()).unwrap();
@@ -198,6 +205,29 @@ impl Linux {
         STARTED.take();
         let said = self.machine().start_containers();
         (STARTED.take(), said)
+    }
+
+    /// The set-up is undone, as `ragon-rescue` does it.
+    fn leave(&self) -> Result<()> {
+        self.machine().guard_starts(false)?;
+        let _ = fs::remove_file(self.layout().record());
+        self.machine().left()
+    }
+
+    fn leaves_nothing(&self) {
+        for item in fs::read_dir(self.layout().state).unwrap() {
+            let name = item.unwrap().file_name().into_string().unwrap();
+            assert!(!name.starts_with("containers."), "{name}");
+        }
+    }
+
+    /// The next start of the machine.
+    fn boots(&self) {
+        let undone = self.layout().state.join("containers.undone");
+        let mut text: serde_json::Value =
+            serde_json::from_slice(&fs::read(&undone).unwrap()).unwrap();
+        text["boot"] = "the one before".into();
+        fs::write(undone, text.to_string()).unwrap();
     }
 
     fn define(&self, name: &str, service: &str) {
@@ -355,6 +385,14 @@ fn docker(args: &[&str]) -> Result<String> {
             if config["Image"] == "gone" {
                 return Err("No such image".into());
             }
+            let count = STARTS.replace(STARTS.get() + 1);
+            change(&folder(id), "config.v2.json", |config| {
+                config["HasBeenStartedBefore"] = true.into();
+                config["HasBeenManuallyStopped"] = false.into();
+                config["RestartCount"] = 0.into();
+                config["State"] = serde_json::json!({"Running": true, "ExitCode": 0,
+                    "StartedAt": format!("2026-12-24T09:{:02}:{:02}.5Z", count / 60, count % 60)});
+            });
             let name = config["Name"].to_string();
             STARTED.with_borrow_mut(|started| started.push(name.trim_matches(['"', '/']).into()));
         }
@@ -480,13 +518,17 @@ fn the_undo_leaves_the_units_as_they_were() {
         assert!(now.len() > before.len());
     }
     for _ in 0..2 {
-        linux.machine().guard_starts(false).unwrap();
+        linux.leave().unwrap();
+        linux.boots();
+        assert_eq!(linux.started(), (vec![], Ok(())));
         assert_eq!(linux.files(), before);
     }
     // One that was uninstalled meanwhile does not come back.
     linux.machine().guard_starts(true).unwrap();
     fs::remove_file(linux.unit(WEB)).unwrap();
-    linux.machine().guard_starts(false).unwrap();
+    linux.leave().unwrap();
+    linux.boots();
+    assert_eq!(linux.started(), (vec![], Ok(())));
     let mut left = before;
     left.remove(&linux.unit(WEB));
     assert_eq!(linux.files(), left);
@@ -769,12 +811,113 @@ fn a_container_keeps_its_policy_in_the_record_and_gets_it_back() {
     fs::write(system.join(WATCH), text).unwrap();
 
     for _ in 0..2 {
-        linux.machine().guard_starts(false).unwrap();
+        linux.leave().unwrap();
         assert_eq!(policies(), before);
-        assert_eq!(linux.files(), files);
     }
-    for name in ["containers.ask", "containers.stopped", "containers.json"] {
-        assert!(!linux.layout().state.join(name).exists(), "{name}");
+    // Set up and undone again, all in one boot.
+    linux.record(State::Adopting);
+    linux.machine().guard_starts(true).unwrap();
+    assert_eq!(policies(), [&before[0], none, none, &before[3]]);
+    linux.leave().unwrap();
+    assert_eq!(policies(), before);
+    linux.boots();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    assert_eq!((policies(), linux.files()), (before, files));
+    linux.leaves_nothing();
+}
+
+/// Somebody asked for a container while the record was there, and Docker makes it when the undo is over.
+/// The service finds it at the latest after the next boot, and only then it goes.
+#[test]
+fn a_container_that_is_made_during_the_undo_gets_its_policy_too() {
+    for guarded in [true, false] {
+        let linux = Linux::new();
+        linux.record(State::Adopting);
+        linux.container("b1", "dreamference-matrix", "always");
+        let files = linux.files();
+        if guarded {
+            linux.machine().guard_starts(true).unwrap();
+        }
+        linux.leave().unwrap();
+        linux.container("b1", "dreamference-matrix", "no");
+        let made = linux.container("c1", "dreamference-searxng", "no");
+        change(&made, "config.v2.json", |config| {
+            config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+        });
+        assert!(linux.base().join("system").join(CONTAINERS).exists());
+        // By this file the service finds the installation.
+        assert!(linux.layout().state.join("containers.json").exists());
+        linux.boots();
+        assert_eq!(
+            linux.started(),
+            (vec!["dreamference-searxng".into()], Ok(()))
+        );
+        assert!(linux.policy("c1").contains("unless-stopped"));
+        // A person has changed this one since the undo.
+        assert!(linux.policy("b1").contains("\"no\""));
+        assert_eq!(linux.files(), files);
+        linux.leaves_nothing();
+    }
+}
+
+/// The guard against a full memory stops a model behind Docker's back. The undo does not load it again.
+#[test]
+fn the_undo_keeps_a_container_down_that_the_memory_guard_stopped() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    linux.container("b1", "dreamference-vllm-8000", "unless-stopped");
+    linux.container("b2", "dreamference-matrix", "unless-stopped");
+    linux.machine().guard_starts(true).unwrap();
+    fs::write(
+        linux.layout().state.join("containers.stopped"),
+        "dreamference-vllm-8000 2026-12-24T01:30:00Z\n",
+    )
+    .unwrap();
+    linux.leave().unwrap();
+    assert_eq!(STARTED.take(), ["dreamference-matrix"]);
+    linux.boots();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    // Docker starts nothing with this policy.
+    assert!(linux.policy("b1").contains("\"no\""));
+    assert!(linux.policy("b2").contains("unless-stopped"));
+}
+
+/// `on-failure:2` means two more attempts, as Docker counts them, until somebody starts it.
+#[test]
+fn a_container_that_keeps_failing_is_started_only_as_often_as_its_policy_says() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    let folder = linux.container("b1", "dreamference-matrix", "on-failure:2");
+    let tried = linux.container("b2", "dreamference-stt", "on-failure:2");
+    change(&tried, "config.v2.json", |config| {
+        config["RestartCount"] = 1.into();
+    });
+    linux.machine().guard_starts(true).unwrap();
+    let fails = |folder: &Path| {
+        change(folder, "config.v2.json", |config| {
+            config["State"]["ExitCode"] = 1.into();
+        });
+    };
+    let mut rounds = Vec::new();
+    for _ in 0..4 {
+        rounds.push(linux.started().0.len());
+        fails(&folder);
+        fails(&tried);
+    }
+    // The second one had failed once before the set-up.
+    assert_eq!(rounds, [2, 1, 0, 0]);
+    docker(&["start", "b1"]).unwrap();
+    fails(&folder);
+    assert_eq!(
+        linux.started(),
+        (vec!["dreamference-matrix".into()], Ok(()))
+    );
+    // Without a number there is no end.
+    linux.container("b1", "dreamference-matrix", "on-failure:0");
+    linux.machine().guard_starts(true).unwrap();
+    for _ in 0..4 {
+        assert_eq!(linux.started().0, ["dreamference-matrix"]);
+        fails(&folder);
     }
 }
 
@@ -858,8 +1001,7 @@ fn an_undo_before_docker_runs_is_finished_with_docker() {
         config["HasBeenManuallyStopped"] = true.into();
     });
     DOCKER_RUNS.set(false);
-    linux.machine().guard_starts(false).unwrap();
-    fs::remove_file(linux.layout().record()).unwrap();
+    linux.leave().unwrap();
     assert!(linux.base().join("system").join(CONTAINERS).exists());
     let (started, said) = linux.started();
     assert!(started.is_empty() && said.is_err());
@@ -870,7 +1012,27 @@ fn an_undo_before_docker_runs_is_finished_with_docker() {
         (vec!["dreamference-vllm-8000".into()], Ok(()))
     );
     assert_eq!(["b1", "b2"].map(|id| linux.policy(id)), before);
+    // The service goes after one more boot. Docker starts them now.
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    linux.boots();
+    assert_eq!(linux.started(), (vec![], Ok(())));
     assert_eq!(linux.files(), files);
+    linux.leaves_nothing();
+}
+
+/// The boot job undoes a set-up that was cut off, and Docker was first: it has seen the policy `no`.
+#[test]
+fn an_undo_after_docker_has_started_starts_the_containers_itself() {
+    let linux = Linux::new();
+    linux.record(State::Leaving);
+    linux.container("b1", "dreamference-vllm-8000", "unless-stopped");
+    let stopped = linux.container("b2", "dreamference-matrix", "unless-stopped");
+    linux.machine().guard_starts(true).unwrap();
+    change(&stopped, "config.v2.json", |config| {
+        config["HasBeenManuallyStopped"] = true.into();
+    });
+    linux.leave().unwrap();
+    assert_eq!(STARTED.take(), ["dreamference-vllm-8000"]);
 }
 
 #[test]

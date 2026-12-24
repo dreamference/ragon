@@ -10,7 +10,7 @@ use crate::boot::Tool;
 use crate::files::{self, at};
 use crate::{Result, os};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,10 @@ pub(crate) const ASK: &str = "containers.ask";
 /// The same, a line `<container> <UTC time>` for each stop that Docker did not see. The guard against a
 /// full memory kills processes and not the container.
 pub(crate) const STOPPED: &str = "containers.stopped";
+/// Beside the record, how often this has started a container that kept failing.
+const TRIES: &str = "containers.tries";
+/// The same, from the undo of the set-up until the next boot. See [`give_back`].
+const UNDONE: &str = "containers.undone";
 /// On a container that was made while a record exists: the policy it would have without one.
 const LABEL: &str = "ragon.restart";
 /// No real file of stops comes near this.
@@ -50,6 +54,9 @@ struct Config {
     has_been_manually_stopped: bool,
     #[serde(default)]
     has_been_started_before: bool,
+    /// Docker's own count of the starts since the last one that somebody asked for.
+    #[serde(default)]
+    restart_count: u32,
 }
 
 #[derive(Default, Deserialize)]
@@ -98,6 +105,28 @@ struct Saved {
 }
 
 type AllSaved = BTreeMap<String, Saved>;
+
+/// How often a container was started again without anybody asking for it, up to the start at `started`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Tries {
+    started: String,
+    count: u32,
+}
+
+/// What is written down beside the record.
+struct Notes {
+    saved: AllSaved,
+    /// The last stop of each container that Docker did not see, by its name.
+    stopped: BTreeMap<String, String>,
+    tries: BTreeMap<String, Tries>,
+}
+
+/// The undo has given these containers back in this boot.
+#[derive(Default, Serialize, Deserialize)]
+struct Undone {
+    boot: String,
+    containers: BTreeSet<String>,
+}
 
 /// A container of Ragon.
 struct Container {
@@ -169,9 +198,9 @@ pub(crate) fn convert(data: &Path, state: &Path, docker: Tool) -> Result<()> {
         };
         saved.insert(found.id.clone(), old);
     }
-    let path = state.join(SAVED);
-    let bytes = serde_json::to_vec_pretty(&saved).map_err(|error| at(&path, error))?;
-    files::atomic_write(&path, &bytes).map_err(|error| at(&path, error))?;
+    write(&state.join(SAVED), &saved)?;
+    // Of an earlier set-up whose undo has not seen a boot since.
+    files::forget(&state.join(UNDONE))?;
     for (found, _) in &starting {
         docker(&["update", "--restart=no", &found.id])?;
     }
@@ -189,18 +218,55 @@ pub(crate) fn open_to(state: &Path, account: &str) -> Result<()> {
     Ok(())
 }
 
-/// Give each container back what it had, or what it was made for, and forget what was written down.
-/// Repeatable.
-pub(crate) fn restore(data: &Path, state: &Path, docker: Tool) -> Result<()> {
-    let saved = read_saved(state)?;
+/// Without this file the service does not know that there is something to give back.
+pub(crate) fn open_undo(state: &Path) -> Result<()> {
+    let path = state.join(SAVED);
+    if path.exists() {
+        return Ok(());
+    }
+    write(&path, &AllSaved::new())
+}
+
+/// After the undo, when the record is gone: start what is due, as Docker found the policy `no` at its own
+/// start, and give each container back what it had, or what it was made for. One that the guard against a
+/// full memory has stopped keeps `no`: Docker did not see that stop and would start it.
+///
+/// A container that is being made at this moment can still get the policy `no`, because a record was there
+/// when somebody asked. So this counts as done only in another `boot`, and until then the service stays.
+/// Returns whether it is done; then [`forget`] is next. Repeatable.
+pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> Result<bool> {
+    let path = state.join(UNDONE);
+    let mut undone: Undone = read(&path)?.unwrap_or_default();
+    let mut notes = Notes::read(state)?;
+    let mut faults = Vec::new();
     for found in all(data)? {
-        if let Some(restart) = found.restart(&saved)
-            && found.policy.starts().is_none()
-        {
+        // Once given back, the policy belongs to whoever changes it.
+        if !undone.containers.insert(found.id.clone()) {
+            continue;
+        }
+        let Some(restart) = found.restart(&notes) else {
+            continue;
+        };
+        if found.is_due(&restart, &notes) {
+            faults.extend(found.start(data, state, docker, &restart, &mut notes).err());
+        }
+        if found.policy.starts().is_none() && !found.is_killed(&notes) {
             docker(&["update", &format!("--restart={restart}"), &found.id])?;
         }
     }
-    [ASK, STOPPED, SAVED]
+    let done = !undone.boot.is_empty() && undone.boot != boot;
+    undone.boot = boot.into();
+    write(&path, &undone)?;
+    // Without them the node monitor asks nothing, and a stop is told to Docker alone.
+    for name in [ASK, STOPPED, TRIES] {
+        files::forget(&state.join(name))?;
+    }
+    said(&faults).map(|()| done)
+}
+
+/// Forget what was written down.
+pub(crate) fn forget(state: &Path) -> Result<()> {
+    [UNDONE, SAVED]
         .iter()
         .try_for_each(|name| files::forget(&state.join(name)))
 }
@@ -213,20 +279,22 @@ pub(crate) fn start(
     docker: Tool,
     may: impl Fn() -> Result<()>,
 ) -> Result<()> {
-    let (saved, stopped) = (read_saved(state)?, read_stopped(state)?);
+    let mut notes = Notes::read(state)?;
     let mut faults = Vec::new();
     for found in all(data)? {
-        let Some(restart) = found.restart(&saved) else {
+        let Some(restart) = found.restart(&notes) else {
             continue;
         };
-        if !found.is_due(&restart, &stopped) {
+        if !found.is_due(&restart, &notes) {
             continue;
         }
         may()?;
-        if let Err(why) = docker(&["start", &found.id]) {
-            faults.push(format!("{} was not started: {why}", found.name));
-        }
+        faults.extend(found.start(data, state, docker, &restart, &mut notes).err());
     }
+    said(&faults)
+}
+
+fn said(faults: &[String]) -> Result<()> {
     if faults.is_empty() {
         return Ok(());
     }
@@ -235,23 +303,82 @@ pub(crate) fn start(
 
 impl Container {
     /// The policy without the set-up.
-    fn restart(&self, saved: &AllSaved) -> Option<String> {
+    fn restart(&self, notes: &Notes) -> Option<String> {
         let label = || self.config.config.labels.as_ref()?.get(LABEL).cloned();
         self.policy
             .starts()
-            .or_else(|| Some(saved.get(&self.id)?.restart.clone()))
+            .or_else(|| Some(notes.saved.get(&self.id)?.restart.clone()))
             .or_else(label)
     }
 
-    /// As Docker decides it when it starts, for the policy `unless-stopped`; `always` too respects a stop.
-    fn is_due(&self, restart: &str, stopped: &BTreeMap<String, String>) -> bool {
+    /// The guard against a full memory stopped it, and nobody has started it since.
+    fn is_killed(&self, notes: &Notes) -> bool {
         let started = self.config.state.started_at.get(..SECONDS);
-        let killed = stopped.get(&self.name).zip(started);
-        let killed = killed.is_some_and(|(stop, started)| stop.as_str() >= started);
+        let killed = notes.stopped.get(&self.name).zip(started);
+        killed.is_some_and(|(stop, started)| stop.as_str() >= started)
+    }
+
+    /// As Docker decides it when it starts, for the policy `unless-stopped`; `always` too respects a stop.
+    fn is_due(&self, restart: &str, notes: &Notes) -> bool {
         self.config.has_been_started_before
             && !self.config.has_been_manually_stopped
-            && !killed
+            && !self.is_killed(notes)
             && (!restart.starts_with("on-failure") || self.config.state.exit_code != 0)
+            && limit(restart).is_none_or(|limit| self.tries(notes) < limit)
+    }
+
+    /// How often it was started again. A start by a person begins anew.
+    fn tries(&self, notes: &Notes) -> u32 {
+        let ours = notes.tries.get(&self.id);
+        ours.filter(|ours| ours.started == self.config.state.started_at)
+            .map_or(self.config.restart_count, |ours| ours.count)
+    }
+
+    /// Docker counts from 0 after every `docker start`, so the ones for a policy with a limit are counted here.
+    fn start(
+        &self,
+        data: &Path,
+        state: &Path,
+        docker: Tool,
+        restart: &str,
+        notes: &mut Notes,
+    ) -> Result<()> {
+        let fault = |why| format!("{} was not started: {why}", self.name);
+        docker(&["start", &self.id]).map_err(fault)?;
+        if limit(restart).is_none() {
+            return Ok(());
+        }
+        let file = data
+            .join("containers")
+            .join(&self.id)
+            .join("config.v2.json");
+        let started = read::<Config>(&file)?.map(|now| now.state.started_at);
+        // It ran already.
+        let Some(started) = started.filter(|now| *now != self.config.state.started_at) else {
+            return Ok(());
+        };
+        let count = self.tries(notes) + 1;
+        notes
+            .tries
+            .insert(self.id.clone(), Tries { started, count });
+        let folder = data.join("containers");
+        notes.tries.retain(|id, _| folder.join(id).exists());
+        write(&state.join(TRIES), &notes.tries)
+    }
+}
+
+/// The number of `on-failure:<number>`.
+fn limit(restart: &str) -> Option<u32> {
+    restart.strip_prefix("on-failure:")?.parse().ok()
+}
+
+impl Notes {
+    fn read(state: &Path) -> Result<Self> {
+        Ok(Self {
+            saved: read_saved(state)?,
+            stopped: read_stopped(state)?,
+            tries: read(&state.join(TRIES))?.unwrap_or_default(),
+        })
     }
 }
 
@@ -259,7 +386,7 @@ fn read_saved(state: &Path) -> Result<AllSaved> {
     Ok(read(&state.join(SAVED))?.unwrap_or_default())
 }
 
-/// The last stop of each container that Docker did not see. A line that says nothing is passed over.
+/// A line that says nothing is passed over.
 fn read_stopped(state: &Path) -> Result<BTreeMap<String, String>> {
     let path = state.join(STOPPED);
     let text = match files::read_foreign(&path, MAX_STOPPED) {
@@ -313,6 +440,11 @@ fn all(data: &Path) -> Result<Vec<Container>> {
 
 fn is_ours(name: &str) -> bool {
     name == "ragon-forge" || name.starts_with("dreamference-")
+}
+
+fn write(path: &Path, content: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(content).map_err(|error| at(path, error))?;
+    files::atomic_write(path, &bytes).map_err(|error| at(path, error))
 }
 
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
