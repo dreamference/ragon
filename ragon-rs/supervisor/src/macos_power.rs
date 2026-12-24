@@ -14,6 +14,45 @@ pub const NODE_SETTINGS: [(&str, &str); 3] = [("sleep", "0"), ("autorestart", "1
 /// The file in the state directory that keeps the values from before the install.
 pub const SAVED_FILE: &str = "pmset-before.txt";
 
+/// Keeps what `current` (`pmset -g custom`) says of the mains settings in `state_dir`, once: a
+/// reinstall keeps the values from before the first one. `writer` is who writes and may have written
+/// that file, root.
+///
+/// # Errors
+/// The settings cannot be read, or not be written.
+#[cfg(unix)]
+pub fn keep_saved(state_dir: &std::path::Path, writer: u32, current: impl FnOnce() -> Result<String, String>) -> Result<(), String> {
+    let told = |e: std::io::Error| format!("cannot save the power settings in {}: {e}", state_dir.display());
+    if read_saved(state_dir, writer).map_err(told)?.is_none() {
+        let text = saved_text(&parse_custom_ac(&current()?));
+        // Takes the place of a link or of another account's file, and writes through neither.
+        crate::private_file::write_public(&state_dir.join(SAVED_FILE), text.as_bytes()).map_err(told)?;
+    }
+    Ok(())
+}
+
+/// The settings [`keep_saved`] wrote there; `None` when there is no file of `writer`'s: nothing, a
+/// link, or what the service's account, which owns the folder, put there itself.
+///
+/// # Errors
+/// What is there could not be looked at or read.
+#[cfg(unix)]
+pub fn read_saved(state_dir: &std::path::Path, writer: u32) -> std::io::Result<Option<Vec<(String, String)>>> {
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::fs::MetadataExt;
+    let (mut file, data) = match crate::state_folder::open_unfollowed(&state_dir.join(SAVED_FILE)) {
+        Ok(opened) => opened,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !data.is_file() || data.uid() != writer {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(Some(parse_saved(&text)))
+}
+
 /// `pmset` arguments that apply the node's settings to the charger (mains) profile.
 pub fn set_args() -> Vec<String> {
     let mut args = vec!["-c".to_string()];
@@ -270,5 +309,36 @@ displaysleep         10\n";
         let ups = Battery { charge: None, admitting: true };
         let starting = "name: ragon-node\nstate: starting\n";
         assert_eq!(status_on_battery(starting, &ups), "name: ragon-node\nstate: starting\ncharge: none\nadmission: open\n");
+    }
+
+    /// #1827: the state folder is the service account's, which may put a link at the file's name, one
+    /// that leads nowhere yet too; root runs the install and the uninstall.
+    #[cfg(unix)]
+    #[test]
+    fn the_saved_settings_go_through_no_link_and_are_kept_once() {
+        use std::os::unix::fs::MetadataExt;
+        let base = std::env::temp_dir().join(format!("ragon-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let me = std::fs::metadata(&base).unwrap().uid();
+        let before = || Ok("AC Power:\n sleep 10\n womp 0\n".to_string());
+        let values = parse_custom_ac("AC Power:\n sleep 10\n womp 0\n");
+        assert!(!values.is_empty());
+        for exists in [false, true] {
+            let (state, outside) = (base.join(format!("state-{exists}")), base.join(format!("outside-{exists}")));
+            std::fs::create_dir(&state).unwrap();
+            if exists {
+                std::fs::write(&outside, "sleep 99\n").unwrap();
+            }
+            std::os::unix::fs::symlink(&outside, state.join(SAVED_FILE)).unwrap();
+            assert_eq!(read_saved(&state, me).unwrap(), None, "what a link names is not read");
+            keep_saved(&state, me, before).unwrap();
+            assert_eq!(std::fs::read_to_string(&outside).ok(), exists.then(|| "sleep 99\n".to_string()), "nothing is written there");
+            assert_eq!(read_saved(&state, me).unwrap(), Some(values.clone()));
+            keep_saved(&state, me, || Ok("AC Power:\n sleep 0\n".into())).unwrap();
+            assert_eq!(read_saved(&state, me).unwrap(), Some(values.clone()), "the values from before the first install stay");
+            assert_eq!(read_saved(&state, me + 1).unwrap(), None, "a file that the writer did not write is not its word");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
