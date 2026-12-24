@@ -139,6 +139,16 @@ jobs:
           mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
           trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
           cargo test --release --manifest-path ragon-rs/watchdog/Cargo.toml
+      # The limits a scheduled run is held to here, and the scheduler that starts it (#1350).
+      - name: Test scheduled automations
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
+          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
+          for crate in automations-runner automations-sched; do
+            cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml"
+          done
       - name: Test the Windows sidecars for the nightly gate
         if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash
@@ -242,6 +252,7 @@ jobs:
           # It has no installation to act on here, and says so.
           { "$bin/ragon-rescue.exe" --status || true; } | grep "not set up"
           "$bin/ragon-primary-watchdog.exe" --version
+          test -f "$bin/ragon-automation-run-one.exe"
       - name: Sign and verify Windows client programs
         shell: pwsh
         env:
@@ -494,6 +505,32 @@ jobs:
           $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
           if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
           Remove-Item -Recurse -Force (Split-Path (Split-Path $other))
+      # A saved automation through the installed ragon and its sandbox (#1350), then the server that runs
+      # them at their time: `ragon web start` makes the task of the sign-in; `ragon uninstall`, below, takes
+      # both away.
+      - name: Scheduled automations run on Windows
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "ragon-install\bin"
+          $env:RAGON_BIN = Join-Path $dir "ragon.exe"
+          if (-not (Test-Path (Join-Path $dir "ragon-automation-run-one.exe"))) { throw "install.ps1 brought no runner" }
+          Rename-Item ragon-rs\Cargo.toml Cargo.toml.launcher
+          cargo test --release --manifest-path ragon-rs\automations-runner\Cargo.toml --test scheduled_app_server -- --ignored --nocapture
+          $code = $LASTEXITCODE
+          Rename-Item ragon-rs\Cargo.toml.launcher Cargo.toml
+          if ($code -ne 0) { throw "the scheduled run failed (exit $code)" }
+          & $env:RAGON_BIN web start
+          if ($LASTEXITCODE -ne 0) { throw "ragon web start failed (exit $LASTEXITCODE)" }
+          Get-ScheduledTask -TaskName "Ragon web (*" | Get-ScheduledTaskInfo | Format-List TaskName, LastRunTime, LastTaskResult
+          if (@(Get-ScheduledTask -TaskName "Ragon web (*").Count -ne 1) { throw "no task starts the web server at the next sign-in" }
+          $tick = Join-Path $env:USERPROFILE ".ragon\ragon-automations\scheduler.json"
+          for ($i = 0; $i -lt 90 -and -not (Test-Path $tick); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Test-Path $tick)) {
+            Get-Content (Join-Path $env:USERPROFILE ".ragon\web\web.log") -ErrorAction SilentlyContinue
+            throw "the scheduler does not run"
+          }
+          Get-Content $tick
       # What the sandbox refuses (tests/test_sandbox_binary.py is the Linux one): under
       # workspace-write a command writes inside its workspace and not beside it, and a path the
       # permission profile denies cannot be read. The same commands with the sandbox off must do
@@ -791,6 +828,7 @@ jobs:
           }
           $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
           if (($userPath -split ";") -contains $dir) { throw "the install folder is still on the user's PATH" }
+          if (Get-ScheduledTask -TaskName "Ragon web (*" -ErrorAction SilentlyContinue) { throw "the web server's task is still there" }
           $rules = @(Get-NetFirewallRule | Where-Object { $_.Name -like "Ragon-mDNS-*" } | Where-Object { ($_ | Get-NetFirewallApplicationFilter).Program -eq $program })
           if ($rules.Count -ne 0) { throw "the mDNS rule for $program is still there" }
 
