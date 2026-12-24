@@ -298,3 +298,27 @@ def test_the_ca_is_the_pinned_one_on_a_secondary(monkeypatch, tmp_path):
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda c: "p-1"))
     monkeypatch.setattr(AccountsSecondary, "ca_path", classmethod(lambda c, node_id: pinned))
     assert ForgeOauthClient.ca_file() == pinned
+
+
+@pytest.mark.parametrize(
+    ("issuer", "shown"),
+    [
+        ("https://primary.local:8000", "machine-ca.pem"),
+        ("https://primary.local", "door-ca.pem"),
+        ("https://ragon-0123abcd.netbird.selfhosted", "machine-ca.pem"),
+    ],
+)
+def test_the_container_trusts_the_authority_that_the_issuers_port_shows(monkeypatch, issuer, shown):
+    """Tracker #2476: the pin of a node first met at the door is its cluster's authority."""
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+    from dreamference.node.node_settings import NodeSettings
+
+    folder = AccountsSecondary.ca_path("p-1").parent
+    folder.mkdir(parents=True)
+    for name in ("ca.pem", "machine-ca.pem", "door-ca.pem"):
+        (folder / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda c: "p-1"))
+    monkeypatch.setattr(module.socket, "getaddrinfo", lambda *a, **k: [])
+    ForgeSettings.update_state(**{module.STATE_TRUST: issuer})
+    _hosts, mounts, _env = ForgeOauthClient.container_arguments()
+    assert mounts == [(str(folder / shown), "/etc/ragon-ca/ca.pem")]
