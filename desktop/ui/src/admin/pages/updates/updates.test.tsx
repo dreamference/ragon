@@ -54,7 +54,7 @@ async function page(rollback: unknown, answers: Answer[] = [], session = admin) 
 }
 
 const section = () => host.querySelector(".admin-rollback");
-const button = () => host.querySelector<HTMLButtonElement>('.admin-rollback [data-ask-id="update.rollback"]');
+const button = () => host.querySelector<HTMLButtonElement>('.admin-rollback [data-ask-id="updates.rollback"]');
 const legacyForm = () => host.querySelector(".admin-rollback") === null && host.textContent!.includes("Roll back an update");
 const click = (element: Element | null | undefined) => act(async () => { (element as HTMLElement).click(); });
 const inDialog = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("dialog .dialog-buttons button")]
