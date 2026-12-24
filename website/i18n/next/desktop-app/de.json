@@ -1,3 +1,5 @@
 {
+  "desktop-app.title": "Sitzungen, nebeneinanderliegende Diffs und Commits in einem Fenster",
+  "desktop-app.body": "Halten Sie Projekte und Gespräche links geöffnet, kommentieren, stagen oder verwerfen Sie Abschnitte rechts und committen oder pushen Sie direkt aus derselben Ansicht.",
   "desktop-app.alt": "Ein Desktop-Fenster mit einer Liste von Sitzungen und einem Diff"
 }

@@ -1,3 +1,5 @@
 {
+  "desktop-app.title": "Threads, side-by-side diffs and commits wey dey one window",
+  "desktop-app.body": "Keep projects and tori for left side, put comment for hunk or stage and comot lines for right side, and fit commit or push from dat same screen.",
   "desktop-app.alt": "Desktop window wey get list of sessions and one diff"
 }
