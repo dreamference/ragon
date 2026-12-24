@@ -34,6 +34,8 @@ Once it is set up, a line at the start of each new session on that machine names
 - The same command has failed three times. If it still fails after the advice, the session asks once more and then tells you what was tried.
 - The session is about to stop, files have changed, and a test ran or the last message reads as finished. The advisor can send the session back to work once.
 
+While a session in the terminal waits for the advisor, its status line begins with “Alt+S to skip”. Press `Alt+S` and the session goes on at once without the advice. The key is not offered in a session on another machine (`--remote`), or in the desktop and web windows.
+
 To change this for every session, set the level in `~/.config/dreamference/config.toml`. `node` names the paired node that `ragon advise --status` looks for first; a session still asks only the advisor that was set up on its machine. Give each advisor node its own name: when two of them share the name you set, neither is asked.
 
 ```toml
