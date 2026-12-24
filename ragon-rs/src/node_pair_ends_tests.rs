@@ -24,6 +24,7 @@ end() {
     lost) exit 255;;
     no) echo "it cannot" >&2; exit 1;;
     denied) denied;;
+    gone) echo "ssh: connect to host there port 2200: No route to host" >&2; exit 255;;
     killed) kill -9 $PPID; exit 255;;
     ctrl-c) kill -INT $PPID; sleep 1; exit 255;;
   esac
@@ -37,7 +38,7 @@ echo "$user $step" >> "$PAIR_TEST_DIR/asked"
 cat "$record" > "$PAIR_TEST_DIR/at-$step" 2> /dev/null
 case $step in
   authorize)
-    case $PAIR_TEST_AUTHORIZE in no|denied) ;; *) touch "$key";; esac
+    case $PAIR_TEST_AUTHORIZE in no|denied|gone) ;; *) touch "$key";; esac
     end "$PAIR_TEST_AUTHORIZE"; echo "Authorised for Ragon node operations only (there).";;
   info)
     [ -e "$key" ] || denied
@@ -169,11 +170,11 @@ fn without_a_record_no_key_is_sent() {
 #[test]
 fn a_node_that_did_not_take_the_key_leaves_no_record() {
     let play = Play::new();
-    for end in ["no", "denied"] {
+    for end in ["no", "denied", "gone"] {
         assert!(!play.pair(&[("authorize", end)]).ok);
         assert!(play.record().is_none(), "{end}");
     }
-    assert_eq!(play.asked(), ["anna authorize", "anna authorize"]);
+    assert_eq!(play.asked(), ["anna authorize"; 3]);
 }
 
 #[test]
