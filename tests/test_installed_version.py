@@ -152,6 +152,22 @@ def test_the_paths_are_those_of_the_set_up() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        ("ragon-web-rs/src/bin/ragon-search.rs", "ragon-search"),
+        ("ragon-web-rs/src/bin/ragon-fetch.rs", "ragon-fetch"),
+        ("ragon-code-rs/src/main.rs", "ragon-code"),
+    ],
+)
+def test_a_command_beside_ragon_asks_before_it_reads_its_arguments(source: str, name: str) -> None:
+    """`tests/typed.rs` of `ragon-rs/update-rollback` tests what the call does."""
+    text = (Path(__file__).resolve().parents[1] / source).read_text(encoding="utf-8")
+    main = text[text.index("\nfn main() -> ExitCode {\n") :].splitlines()[2:]
+    first = next(line.strip() for line in main if not line.strip().startswith("//"))
+    assert first == f'ragon_update_rollback::hand_over_at_start("{name}");'
+
+
 def test_the_command_line_asks_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """`main` asks before it reads its arguments, and only for a typed command."""
     from dreamference.cli import dreamference_cli_controller as cli

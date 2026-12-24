@@ -111,16 +111,35 @@ pub struct Holder {
     pub accounts: bool,
 }
 
-/// Asks the machine at `host` who it is (`/ragon/v1/info`; over TLS not verified yet, else plain, as
-/// the document is public): only to turn away from a machine, never to trust one. `None` for a
-/// server without that document, one that does not answer, and an address on the VPN, where a node
-/// proves itself instead ([`prove_overlay`]).
+/// What a machine says when it is asked who it is ([`ask_who`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Holder(Holder),
+    /// It has no such document, or one without an id: an older node, or another program's server.
+    NoId,
+    /// It would not say. Ragon's own gate gives the document to everybody.
+    Refused,
+    /// It does not answer, or it was not asked.
+    Silent,
+}
+
+/// The [`Holder`] at `host` when it says who it is ([`ask_who`]).
 pub async fn who_answers(host: &str, codex_home: &Path) -> Option<Holder> {
+    match ask_who(host, codex_home).await {
+        Answer::Holder(holder) => Some(holder),
+        Answer::NoId | Answer::Refused | Answer::Silent => None,
+    }
+}
+
+/// Asks the machine at `host` who it is (`/ragon/v1/info`; over TLS not verified yet, else plain, as
+/// the document is public): only to turn away from a machine, never to trust one. An address on the
+/// VPN is not asked: a node proves itself there instead ([`prove_overlay`]).
+pub async fn ask_who(host: &str, codex_home: &Path) -> Answer {
     let host = host.trim().trim_end_matches('/');
     if crate::proxy::is_overlay_host(host) {
-        return None;
+        return Answer::Silent;
     }
-    let route = crate::destination::require_direct(host, codex_home).ok()?;
+    let Ok(route) = crate::destination::require_direct(host, codex_home) else { return Answer::Silent };
     let client = route
         .apply(reqwest::Client::builder())
         .no_proxy()
@@ -128,17 +147,30 @@ pub async fn who_answers(host: &str, codex_home: &Path) -> Option<Holder> {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(1))
         .timeout(Duration::from_secs(3))
-        .build()
-        .ok()?;
-    for base in same_authority_https(host).into_iter().chain([host.to_string()]) {
-        if let Some(text) = fetch(&client, &format!("{base}/ragon/v1/info")).await
-            && let Some(info) = parse_info(&text)
-        {
-            let own_primary = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|json| json["primary_id"] == info.node_id.as_str());
-            return Some(Holder { node_id: info.node_id, name: info.node_name, follows: info.follows, own_primary, accounts: info.accounts });
+        .build();
+    let Ok(client) = client else { return Answer::Silent };
+    let mut answer = Answer::Silent;
+    // On this machine another port is another server (tracker #1604).
+    let tls = if crate::host_is_local(host) { same_port_https(host) } else { same_authority_https(host) };
+    for base in tls.into_iter().chain([host.to_string()]) {
+        let Ok(response) = client.get(format!("{base}/ragon/v1/info")).send().await else { continue };
+        let status = response.status();
+        if !status.is_success() {
+            // A server with TLS may answer the plain request with an error of its own: its first word counts.
+            if answer == Answer::Silent {
+                answer = if status == reqwest::StatusCode::NOT_FOUND { Answer::NoId } else { Answer::Refused };
+            }
+            continue;
         }
+        let Some(text) = document_text(response).await else { continue };
+        let Some(info) = parse_info(&text) else {
+            answer = Answer::NoId;
+            continue;
+        };
+        let own_primary = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|json| json["primary_id"] == info.node_id.as_str());
+        return Answer::Holder(Holder { node_id: info.node_id, name: info.node_name, follows: info.follows, own_primary, accounts: info.accounts });
     }
-    None
+    answer
 }
 
 /// Reads the info document; `None` when it is not one (an older node answers something else).
@@ -465,6 +497,15 @@ pub fn https_gate_for(http_host: &str, node_name: &str) -> Option<String> {
 fn same_authority_https(http_host: &str) -> Option<String> {
     let rest = http_host.trim().trim_end_matches('/').strip_prefix("http://")?;
     Some(format!("https://{rest}"))
+}
+
+/// [`same_authority_https`] with the port a URL without one has: `http://h` -> `https://h:80`.
+fn same_port_https(http_host: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(http_host.trim()).ok().filter(|url| url.scheme() == "http")?;
+    let port = url.port_or_known_default();
+    url.set_scheme("https").ok()?;
+    url.set_port(port).ok()?;
+    Some(url.as_str().trim_end_matches('/').to_string())
 }
 
 /// What [`secure_gate`] decided.
@@ -1169,6 +1210,18 @@ mod codex_env_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_port_is_asked_over_tls_whether_it_is_written_or_not() {
+        for (http, https) in [
+            ("http://127.0.0.1", "https://127.0.0.1:80"),
+            ("http://127.0.0.1:8000/", "https://127.0.0.1:8000"),
+            ("http://[::1]:8000", "https://[::1]:8000"),
+        ] {
+            assert_eq!(same_port_https(http).as_deref(), Some(https));
+        }
+        assert_eq!(same_port_https("https://127.0.0.1:8000"), None);
+    }
 
     #[test]
     fn client_onboarding_switch_requires_an_explicit_true() {

@@ -115,6 +115,13 @@ async fn drop_selection(home: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// Leaves a selection for the daemon's next start to drop.
+async fn drop_later(home: &Path) -> anyhow::Result<()> {
+    // As in `lock`: a plain folder here would stop every later `daemon` command on Windows.
+    codex_uds::prepare_private_socket_directory(state(home)).await.context("could not prepare the daemon's folder")?;
+    crate::node_pairing::write_private(&state(home).join(DROP_LATER), "").context("could not note the old daemon package")
+}
+
 /// Before the daemon may be started: drops a selection an update had to leave because a chat was at
 /// work. A daemon that still runs keeps it, unless this command restarts it.
 pub(crate) async fn settle(home: &Path, words: &[String]) {
@@ -263,21 +270,22 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
         json!({ "status": status, "managedCodexPath": ragon, "installedVersion": installed, "runningVersion": running, "message": message })
     };
     let changed = |changed: bool| if changed { "updated" } else { "noUpdate" };
-    let left_alone = |running: Option<String>, why: String| -> anyhow::Result<Value> {
-        if selected {
-            crate::node_pairing::write_private(&state(home).join(DROP_LATER), "").context("could not note the old daemon package")?;
-        }
-        Ok(answer(
+    let daemon = daemon(home).await;
+    if selected && matches!(daemon, Daemon::Working { .. } | Daemon::Silent(_)) {
+        drop_later(home).await?;
+    }
+    let left_alone = |running: Option<String>, why: String| {
+        answer(
             changed(selected || installed != before || running.is_some() && running != installed),
             running,
             format!("{why}, so the daemon was not restarted. It uses the installed ragon when it is next started."),
-        ))
+        )
     };
-    match daemon(home).await {
+    match daemon {
         Daemon::Working { version, chats } => {
-            left_alone(Some(version), if chats == 1 { "A chat is at work".into() } else { format!("{chats} chats are at work") })
+            Ok(left_alone(Some(version), if chats == 1 { "A chat is at work".into() } else { format!("{chats} chats are at work") }))
         }
-        Daemon::Silent(why) => left_alone(None, format!("The daemon did not say whether a chat is at work ({why})")),
+        Daemon::Silent(why) => Ok(left_alone(None, format!("The daemon did not say whether a chat is at work ({why})"))),
         Daemon::Stopped => {
             if selected {
                 drop_selection(home).await?;
@@ -364,6 +372,9 @@ fn run_script(script: &[u8], home: &Path, ragon: &Path) -> anyhow::Result<()> {
 /// A new process, so that the daemon is the updated binary and Codex takes its own lock. It has
 /// this terminal's environment, which decides who may share the daemon (daemon_env.rs).
 fn restart(ragon: &Path) -> anyhow::Result<Option<String>> {
+    // The daemon would hold this command's own output open, and who reads it would wait for its end.
+    #[cfg(windows)]
+    ragon_supervisor::cli::keep_std_handles_from_children();
     let output = Command::new(ragon)
         .args(["app-server", "daemon", "restart"])
         .stdin(Stdio::null())
@@ -449,6 +460,22 @@ mod tests {
         drop_selection(home.path()).await.unwrap();
         assert_eq!(std::fs::read_to_string(state(home.path()).join("daemon.pid")).unwrap(), "app-server-daemon/daemon.pid");
         assert!(state(home.path()).join("app-server.pid").is_file());
+    }
+
+    /// A daemon that does not answer may have no folder yet, and Windows refuses one that is not
+    /// private to the user, for good.
+    #[test]
+    async fn a_selection_left_for_later_makes_the_daemons_folder_private() {
+        let home = tempfile::tempdir().unwrap();
+        drop_later(home.path()).await.unwrap();
+        assert!(exists(&state(home.path()).join(DROP_LATER)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(state(home.path())).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        drop_selection(home.path()).await.unwrap();
+        assert!(!exists(&state(home.path()).join(DROP_LATER)));
     }
 
     #[test]

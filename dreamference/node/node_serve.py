@@ -7,6 +7,7 @@ operation is carried out by this node's own `ragon-admin`, with its own host-saf
 Nothing sent from outside can skip them.
 """
 
+import contextlib
 import getpass
 import hashlib
 import hmac
@@ -19,7 +20,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
@@ -35,6 +36,9 @@ from dreamference.node.node_pairing import (
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.old_way_nodes import FOLLOWS
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
+
+if TYPE_CHECKING:
+    from dreamference.advisor.own_stage import OwnStage
 
 WINDOWS: Final[str] = "win32"
 WINDOWS_OS: Final[str] = "nt"
@@ -317,8 +321,9 @@ class NodeServe:
     def wipe(cls, token: str, key_tag: str) -> int:
         """Deletes this node's Ragon data for the key that holds the wipe token.
 
-        Remove the key before deleting data. If replacing authorized_keys fails, the
-        installation and the token are available for retry.
+        The advisor stage of this node ends first. Remove the key before deleting data. If the stage
+        does not stop or replacing authorized_keys fails, the installation and the token are
+        available for retry.
 
         Args:
             token: What the caller sent.
@@ -327,13 +332,24 @@ class NodeServe:
         Returns:
             int: 0 once wiped, else 1.
         """
-        from dreamference.node.node_remove import NodeRemove
+        from dreamference.advisor.stage_stop_error import StageStopError
 
         if not cls.consume_wipe_token(key_tag, token, spend=False):
             _say("not wiped: this key holds no valid wipe token")
             return 1
         try:
-            cls.unauthorize(key_tag)
+            with cls.stage_ended(key_tag, wipe=True):
+                return cls._wipe_here(token, key_tag)
+        except StageStopError as error:
+            _say(f"not wiped: {str(error).rstrip('.')}; retry wipe")
+            return 1
+
+    @classmethod
+    def _wipe_here(cls, token: str, key_tag: str) -> int:
+        from dreamference.node.node_remove import NodeRemove
+
+        try:
+            cls._drop_authorized_key(key_tag)
         except OSError:
             _say("not wiped: could not update authorized_keys; retry wipe")
             return 1
@@ -396,18 +412,70 @@ class NodeServe:
         return True
 
     @classmethod
+    def _stage_interval(
+        cls, tag: str, *, end: bool, wipe: bool = False
+    ) -> contextlib.AbstractContextManager[str]:
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+
+        # A probe key pairs nothing yet, so no stage is set up with it.
+        removed = "" if tag.startswith(PAIRING_PROBE_PREFIX) else tag
+
+        def recorded(stage: "OwnStage") -> str:
+            key = stage.peer_key()
+            return cls.key_tag(key) if key else ""
+
+        root = Path.home() / STATE_REL
+        return LinkAuthorization.interval(root, removed, recorded, end=end, wipe=wipe)
+
+    @classmethod
+    def stage_stopped(cls, tag: str) -> contextlib.AbstractContextManager[str]:
+        """Runs its body with the advisor stage set up with a paired key stopped, its setup kept.
+
+        Raises:
+            StageStopError: It does not stop, or nothing proves whose it is; the body did not run.
+        """
+        return cls._stage_interval(tag, end=False)
+
+    @classmethod
+    def stage_ended(cls, tag: str, *, wipe: bool = False) -> contextlib.AbstractContextManager[str]:
+        """Runs its body once the advisor setup made with a paired key is gone.
+
+        The body deletes what the removal takes away. After a refusal all of it is still here, so
+        that the same request can be sent again.
+
+        Args:
+            tag: The key's tag.
+            wipe: The body deletes this node's data too, so its stage stops whichever key it was
+                set up with.
+
+        Raises:
+            StageStopError: The stage does not stop, or nothing proves whose it is; the body did not
+                run.
+        """
+        return cls._stage_interval(tag, end=True, wipe=wipe)
+
+    @classmethod
     def unauthorize(cls, tag: str) -> bool:
-        """Removes one paired key's line.
+        """Removes one paired key's line, once the advisor stage set up with that key has stopped.
 
         Args:
             tag: The key's tag, as `authorize` wrote it.
 
         Returns:
             bool: True if a line was removed.
+
+        Raises:
+            OSError: The stage does not stop, nothing proves whether it belongs to this key, or the
+                file cannot be written. The key stays, so that the same request can be sent again.
         """
-        path = cls.authorized_keys()
         if not re.fullmatch(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""):
             return False
+        with cls.stage_ended(tag):
+            return cls._drop_authorized_key(tag)
+
+    @classmethod
+    def _drop_authorized_key(cls, tag: str) -> bool:
+        path = cls.authorized_keys()
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except FileNotFoundError:
@@ -448,23 +516,44 @@ class NodeServe:
 
     @classmethod
     def revoke_push(cls, tag: str) -> bool:
+        """Carries out `node authorize --revoke-push`; says why the key stays when its stage does."""
+        from dreamference.advisor.stage_stop_error import StageStopError
+
+        try:
+            return cls.drop_push(tag)
+        except StageStopError as error:
+            _say(str(error), stream=sys.stderr)
+            return False
+
+    @classmethod
+    def drop_push(cls, tag: str) -> bool:
         """Removes the provisional push key and its wipe token, including on retry.
 
-        The key goes last: over it a removal that was cut off is asked for again.
+        The stage stops first and the key goes last: over it a removal that was cut off is asked for
+        again.
+
+        Raises:
+            OSError: As `unauthorize`; the wipe token and the key stay.
         """
         if not re.fullmatch(r"[0-9a-f]{16}", tag):
             return False
-        path = cls.wipe_tokens()
-        if path.is_file():
-            lines = path.read_text().splitlines(keepends=True)
-            kept = [line for line in lines if not line.startswith(f"{tag} ")]
-            if kept != lines:
-                staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-                staging.write_text("".join(kept))
-                staging.chmod(0o600)
-                staging.replace(path)
-        cls.unauthorize(tag)
+        with cls.stage_ended(tag):
+            cls._drop_wipe_token(tag)
+            cls._drop_authorized_key(tag)
         return True
+
+    @classmethod
+    def _drop_wipe_token(cls, tag: str) -> None:
+        path = cls.wipe_tokens()
+        if not path.is_file():
+            return
+        lines = path.read_text().splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith(f"{tag} ")]
+        if kept != lines:
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("".join(kept))
+            staging.chmod(0o600)
+            staging.replace(path)
 
     @classmethod
     def serve(cls, request: str | None, key_tag: str | None = None) -> int:
@@ -494,6 +583,8 @@ class NodeServe:
         code = cls.node_operation(operation, arguments, key_tag)
         if code is None:
             code = cls.routed_operation(operation, arguments)
+        if code is None:
+            code = cls.advisor_operation(operation, arguments, key_tag)
         if code is None:
             _say(REFUSAL, stream=sys.stderr)
             return 2
@@ -539,16 +630,47 @@ class NodeServe:
             return cls.set_model(arguments[0])
         if operation in (WIPE_OPERATION, LEAVE_OPERATION) and not arguments:
             return cls.removal(operation, key_tag or "")
-        if operation == UNPAIR_OPERATION and not arguments:
-            try:
-                removed = cls.unauthorize(key_tag or "")
-            except (OSError, UnicodeError):
-                _say("Could not update authorized_keys; retry unpair.", stream=sys.stderr)
-                removed = False
-            else:
-                _say("unpaired" if removed else "no such key")
-            return 0 if removed else 1
+        if operation in (UNPAIR_OPERATION, *CERTIFICATE_OPERATIONS) and not arguments:
+            return cls._pairing_operation(operation, key_tag or "")
         return None
+
+    @classmethod
+    def _pairing_operation(cls, operation: str, key_tag: str) -> int:
+        """Answers `unpair` and the certificate's requests; why it refuses is on standard error."""
+        if operation in CERTIFICATE_OPERATIONS:
+            from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+
+            return NodeCertificateReceiver.serve(operation, sys.stdin, key_tag)
+        from dreamference.advisor.stage_stop_error import StageStopError
+        from dreamference.advisor.stage_unproven_error import StageUnprovenError
+
+        try:
+            removed = cls.unauthorize(key_tag)
+        except StageUnprovenError as error:
+            _say(str(error), stream=sys.stderr)
+        except StageStopError as error:
+            _say(f"{str(error).rstrip('.')}. The key was kept; retry unpair.", stream=sys.stderr)
+        except (OSError, UnicodeError):
+            _say("Could not update authorized_keys; retry unpair.", stream=sys.stderr)
+        else:
+            _say("unpaired" if removed else "no such key")
+            return 0 if removed else 1
+        return 1
+
+    @staticmethod
+    def advisor_operation(
+        operation: str, arguments: list[str], key_tag: str | None = None
+    ) -> int | None:
+        """Answers the Advisor pair's fixed requests, which `NodeAdvisorServe` lists.
+
+        Returns:
+            int | None: The exit code, or None when this is not one of them.
+        """
+        if not operation.startswith("advisor-"):
+            return None
+        from dreamference.node.node_advisor_serve import NodeAdvisorServe
+
+        return NodeAdvisorServe.serve(operation, arguments, key_tag)
 
     @classmethod
     def routed_operation(cls, operation: str, arguments: list[str]) -> int | None:
@@ -571,13 +693,8 @@ class NodeServe:
             return cls.git_service(operation, arguments[0])
         if operation.startswith("job-"):
             return cls.job_operation(operation, arguments)
-        if (
-            operation.startswith(("night-", "forge-", "power-", "admin-"))
-            or (operation in CERTIFICATE_OPERATIONS and not arguments)
-            or (
-                operation == MONITOR_STATUS_OPERATION
-                and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
-            )
+        if operation.startswith(("night-", "forge-", "power-", "admin-")) or (
+            operation == MONITOR_STATUS_OPERATION and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
         ):
             return cls.subsystem_operation(operation, arguments)
         return None
@@ -614,10 +731,6 @@ class NodeServe:
         Returns:
             int: The subsystem's exit code.
         """
-        if operation in CERTIFICATE_OPERATIONS:
-            from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
-
-            return NodeCertificateReceiver.serve(operation, sys.stdin)
         if operation == MONITOR_STATUS_OPERATION:
             from dreamference.node.node_monitor_status import NodeMonitorStatus
 

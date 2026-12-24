@@ -23,6 +23,8 @@ ego-tree = "0.11"
 encoding_rs = "0.8.42"
 # The air-gap reader, the one every component uses (specs/DREAMFERENCE_RAGON_AIRGAPPED.md §6.5).
 ragon-airgapped = { path = "../ragon-rs/airgapped" }
+# Which version a command at an old path starts (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md §7).
+ragon-update-rollback = { path = "../ragon-rs/update-rollback" }
 regex = "1.13.1"
 scraper = "0.27.0"
 serde = { version = "1.0.229", features = ["derive"] }

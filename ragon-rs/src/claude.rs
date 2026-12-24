@@ -304,6 +304,8 @@ fn start(program: &Path, args: &[String], env: &[(&'static str, String)], file: 
         command.env_remove(name);
     }
     command.envs(env.iter().map(|(name, value)| (name, value)));
+    // Its commands (ragon-search and the like) use the primary this session went to.
+    command.envs(crate::node::session_env());
     // The node is never asked through a proxy (proxy.rs).
     let now = |name: &str| std::env::var(name).ok();
     let direct = crate::proxy::merged(now("NO_PROXY").as_deref(), now("no_proxy").as_deref(), &[gate.to_string()]);

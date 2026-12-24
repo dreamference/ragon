@@ -4,180 +4,38 @@ Every expected-to-fail mark that names a bug has its line in ``tests/known_bugs.
 has its mark. Also the outcome rules of ``scripts/known_bugs_rust.py``, with stand-in cargo output.
 """
 
-import ast
 import importlib.util
-import re
+import os
 import subprocess
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Final
 
 import pytest
 
 REPO: Final[Path] = Path(__file__).resolve().parents[1]
-LIST: Final[str] = "tests/known_bugs.txt"
-
-_SPEC = importlib.util.spec_from_file_location(
-    "known_bugs_rust", REPO / "scripts/known_bugs_rust.py"
-)
-runner = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(runner)
-
-BUG: Final[re.Pattern[str]] = re.compile(r"\bbug\s*#(\d+)", re.IGNORECASE)
-TS_MARK: Final[re.Pattern[str]] = re.compile(
-    r"^[ \t]*(?:test|it)\.(?:fails|failing)\s*\(\s*(['\"`])((?:\\.|(?!\1).)*)\1", re.MULTILINE
-)
-TS_SUFFIXES: Final[tuple[str, ...]] = (".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs")
-FOREIGN: Final[frozenset[str]] = frozenset(
-    {"codex", "vendor", "vendored", "third_party", "node_modules"}
-)
-
-Entry = tuple[int, str, str]
 
 
-def _decorated(tree: ast.Module) -> dict[int, str]:
-    """Map every node inside a function's decorators to the function's name (``Class::name`` in a class)."""
-    owners: dict[int, str] = {}
-    waiting: list[tuple[ast.AST, str]] = [(tree, "")]
-    while waiting:
-        node, scope = waiting.pop()
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.ClassDef):
-                waiting.append((child, f"{scope}{child.name}::"))
-                continue
-            for decorator in getattr(child, "decorator_list", []):
-                owners.update(dict.fromkeys(map(id, ast.walk(decorator)), scope + child.name))
-            waiting.append((child, scope))
-    return owners
+def _script(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, REPO / f"scripts/{name}.py")
+    script = importlib.util.module_from_spec(spec)
+    sys.modules[name] = script  # known_bugs imports the runner by this name
+    spec.loader.exec_module(script)
+    return script
 
 
-def _said(call: ast.Call) -> str:
-    """Every string an ``xfail`` call gives as its condition or reason."""
-    given = [*call.args, *(keyword.value for keyword in call.keywords if keyword.arg == "reason")]
-    parts = (part for value in given for part in ast.walk(value) if isinstance(part, ast.Constant))
-    return " ".join(part.value for part in parts if isinstance(part.value, str))
-
-
-def _bug_mark(call: ast.Call) -> int | str:
-    """The bug number of a well-written mark, else what is wrong with it."""
-    keywords = {keyword.arg: getattr(keyword.value, "value", None) for keyword in call.keywords}
-    match = re.match(r"bug #(\d+): \S", str(keywords.get("reason")))
-    if not match:
-        return 'write reason="bug #N: <reported error>"'
-    if keywords.get("strict") is not True:
-        return "a bug mark needs strict=True, or a fix would hide behind it"
-    return int(match.group(1))
-
-
-def python_marks(path: str, text: str) -> tuple[list[Entry], list[str]]:
-    """The bug marks of a Python source. Read from the syntax tree, so strings and comments are not marks."""
-    tree = ast.parse(text)
-    owners = _decorated(tree)
-    marks: list[Entry] = []
-    errors: list[str] = []
-    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
-        if getattr(call.func, "attr", None) != "xfail" or not BUG.search(_said(call)):
-            continue
-        number = _bug_mark(call)
-        if isinstance(number, str):
-            errors.append(f"{path}:{call.lineno}: {number}")
-        elif id(call) not in owners:
-            errors.append(
-                f"{path}:{call.lineno}: put the bug mark in the decorators of the test function itself"
-            )
-        else:
-            marks.append((number, path, owners[id(call)]))
-    return marks, errors
-
-
-def typescript_marks(path: str, text: str) -> list[Entry]:
-    """The bug marks of a TypeScript or JavaScript source: the number is in the title or the line above."""
-    marks: list[Entry] = []
-    for match in TS_MARK.finditer(text):
-        title = match.group(2)
-        above = text[: match.start()].splitlines()[-1:]
-        found = BUG.search(title) or (
-            above and above[0].lstrip().startswith("//") and BUG.search(above[0])
-        )
-        if found:
-            marks.append((int(found.group(1)), path, title))
-    return marks
-
-
-def rust_entries(path: str, text: str) -> tuple[list[Entry], list[str]]:
-    """The bug marks of a Rust source, found as the known-bugs runner finds them."""
-    marks, errors = runner.rust_marks(path, text)
-    return [(mark.issue, mark.path, mark.name) for mark in marks], errors
-
-
-def scan(sources: dict[str, str]) -> tuple[set[Entry], list[str]]:
-    """Every bug mark of the given sources (path to content) and every malformed one."""
-    marks: set[Entry] = set()
-    errors: list[str] = []
-    for path, text in sources.items():
-        if path.endswith(".py"):
-            found, wrong = python_marks(path, text) if "xfail" in text else ([], [])
-        elif path.endswith(".rs"):
-            found, wrong = rust_entries(path, text)
-        else:
-            found, wrong = typescript_marks(path, text), []
-        marks.update(found)
-        errors += wrong
-    return marks, errors
-
-
-def listed(text: str) -> tuple[set[Entry], list[str]]:
-    """The entries of ``known_bugs.txt``."""
-    entries: set[Entry] = set()
-    errors: list[str] = []
-    for number, line in enumerate(text.splitlines(), 1):
-        if not line.strip() or line.startswith("#"):
-            continue
-        match = re.fullmatch(r"(\d+) ([^\s:]+)::(.*\S)", line)
-        if match:
-            entries.add((int(match.group(1)), match.group(2), match.group(3)))
-        else:
-            errors.append(f"{LIST}:{number}: not '<issue number> <repo path>::<test name>'")
-    return entries, errors
-
-
-def differences(sources: dict[str, str], text: str) -> list[str]:
-    """What is wrong between the marks in ``sources`` and the list ``text``; empty when they agree."""
-    marks, errors = scan(sources)
-    entries, wrong = listed(text)
-    errors += wrong
-    errors += [
-        f"missing in {LIST}: {n} {path}::{name}" for n, path, name in sorted(marks - entries)
-    ]
-    errors += [
-        f"stale line in {LIST}, no such mark: {n} {path}::{name}"
-        for n, path, name in sorted(entries - marks)
-    ]
-    return errors
-
-
-def repository_sources() -> dict[str, str]:
-    """Ragon's own Python, Rust and TypeScript sources: never ``codex/`` or a vendored tree."""
-    names = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        cwd=REPO,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.split("\0")
-    sources: dict[str, str] = {}
-    for name in names:
-        file = REPO / name
-        if (
-            name.endswith((".py", ".rs", *TS_SUFFIXES))
-            and not FOREIGN & set(Path(name).parts)
-            and file.is_file()
-        ):
-            sources[name] = file.read_text(encoding="utf-8", errors="replace")
-    return sources
+runner = _script("known_bugs_rust")
+known_bugs = _script("known_bugs")
+LIST: Final[str] = known_bugs.LIST
+differences = known_bugs.differences
 
 
 def test_every_bug_mark_is_listed_and_every_line_has_its_mark() -> None:
-    assert differences(repository_sources(), (REPO / LIST).read_text(encoding="utf-8")) == []
+    assert (
+        differences(known_bugs.repository_sources(), (REPO / LIST).read_text(encoding="utf-8"))
+        == []
+    )
 
 
 def test_the_list_is_merged_by_union() -> None:
@@ -270,6 +128,269 @@ def test_marks_that_name_no_bug_are_left_alone() -> None:
 def test_a_rust_bug_mark_written_another_way_is_an_error() -> None:
     [error] = differences({"ragon-rs/b.rs": "#[ignore = " + '"bug #9: lost"]\nfn b() {}\n'}, "")
     assert "write the mark as" in error
+
+
+# `drop-stale`, on disposable repositories with the project's own merge rule.
+
+PY_MARK: Final[str] = '@pytest.mark.xfail(strict=True, reason="bug #7: lost")\n'
+FORMS: Final[dict[str, tuple[str, str, str]]] = {
+    "tests/old.py": (PY_MARK, "def test_old():\n    pass\n", "7 tests/old.py::test_old\n"),
+    "ragon-rs/old.rs": ("#[ignore" + ' = "bug #7"]\n', "fn old() {}\n", "7 ragon-rs/old.rs::old\n"),
+    "desktop/old.test.ts": (
+        "// bug #7\ntest" + ".fails",
+        '("keeps it", () => {});\n',
+        "7 desktop/old.test.ts::keeps it\n",
+    ),
+}
+KEEP: Final[str] = "# header\n\n"
+OTHER: Final[str] = "8 tests/other.py::test_other\n"
+OTHER_MARKED: Final[str] = PY_MARK.replace("#7", "#8") + "def test_other():\n    pass\n"
+
+
+class Checkout:
+    """A disposable repository whose list is merged as in this one."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.git("init", "-q", "--template=", "--initial-branch=base")
+        self.git("config", "user.name", "fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "core.autocrlf", "false")
+        self.commit({".gitattributes": f"{LIST} merge=union\n"})
+
+    def git(self, *args: str, code: int = 0) -> str:
+        done = subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True)
+        assert done.returncode == code, done.stderr
+        return done.stdout
+
+    def commit(self, files: dict[str, str]) -> None:
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes(text.encode())
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "Step")
+
+    def rows(self) -> str:
+        return (self.root / LIST).read_bytes().decode()
+
+    def drop_stale(self) -> subprocess.CompletedProcess[str]:
+        script = [sys.executable, str(REPO / "scripts/known_bugs.py")]
+        return subprocess.run(
+            [*script, "drop-stale", "--repo", str(self.root)],
+            capture_output=True,
+            text=True,
+            timeout=60,  # a named pipe has no end (#1696)
+        )
+
+
+@pytest.fixture
+def merged(tmp_path: Path) -> Checkout:
+    return Checkout(tmp_path)
+
+
+@pytest.mark.parametrize("fix_first", [True, False])
+@pytest.mark.parametrize("path", FORMS)
+def test_a_row_that_a_merge_brought_back_is_dropped(
+    merged: Checkout, path: str, fix_first: bool
+) -> None:
+    mark, test, row = FORMS[path]
+    merged.commit({path: mark + test, LIST: KEEP + row})
+    merged.git("switch", "-q", "-c", "fix")
+    merged.commit(
+        {path: test.replace("(", "test(", 1) if path.endswith(".ts") else test, LIST: KEEP}
+    )
+    merged.git("switch", "-q", "-c", "more", "base")
+    merged.commit({"tests/other.py": OTHER_MARKED, LIST: KEEP + row + OTHER})
+    onto, other = ("fix", "more") if fix_first else ("more", "fix")
+    merged.git("switch", "-q", onto)
+    merged.git("merge", "-q", "--no-commit", "--no-ff", other)
+    assert row in merged.rows()
+
+    done = merged.drop_stale()
+    assert (done.returncode, merged.rows()) == (0, KEEP + OTHER), done.stderr
+    assert done.stdout == f"dropped {row}"
+    assert merged.drop_stale().stdout == ""
+
+
+@pytest.mark.parametrize("path", FORMS)
+def test_a_renewed_row_stays_while_its_test_has_the_mark(merged: Checkout, path: str) -> None:
+    mark, test, row = FORMS[path]
+    merged.commit({path: mark + test, LIST: KEEP + row})
+    merged.git("switch", "-q", "-c", "line")
+    merged.commit({path: test, LIST: KEEP})
+    fix = merged.git("rev-parse", "HEAD").strip()
+    merged.git("switch", "-q", "-c", "renewed", "base")
+    merged.commit({"tests/other.py": OTHER_MARKED, LIST: KEEP + row + OTHER})
+    merged.git("cherry-pick", fix)
+    merged.commit({path: mark + test, LIST: KEEP + row + OTHER})
+    merged.git("rebase", "-q", "line")
+    before = merged.rows()
+    assert row in before and OTHER in before
+
+    done = merged.drop_stale()
+    assert (done.returncode, done.stdout, merged.rows()) == (0, "", before), done.stderr
+
+
+def test_a_renamed_test_loses_its_old_row_only(merged: Checkout) -> None:
+    mark, test, row = FORMS["tests/old.py"]
+    new = row.replace("test_old", "test_new")
+    merged.commit(
+        {"tests/old.py": mark + test.replace("test_old", "test_new"), LIST: KEEP + row + new}
+    )
+    assert merged.drop_stale().returncode == 0
+    assert merged.rows() == KEEP + new
+
+
+def test_dropping_never_adds_or_hides_a_mark_without_a_row(merged: Checkout) -> None:
+    mark, test, row = FORMS["tests/old.py"]
+    merged.commit({"tests/old.py": mark + test, "tests/other.py": OTHER_MARKED, LIST: OTHER})
+    assert merged.drop_stale().returncode == 0
+    assert merged.rows() == OTHER
+    sources = known_bugs.repository_sources(merged.root)
+    assert differences(sources, merged.rows()) == [f"missing in {LIST}: {row.strip()}"]
+
+
+def test_the_other_lines_stay_byte_for_byte(merged: Checkout) -> None:
+    kept = f"# é\r\n\n{OTHER}{OTHER}# end"
+    text = kept.replace("# end", "9 tests/gone.py::test_gone\r\n# end")
+    merged.commit({"tests/other.py": OTHER_MARKED, LIST: text})
+    # A file that is not in the tree keeps no row alive.
+    gone = PY_MARK.replace("#7", "#9") + "def test_gone():\n    pass\n"
+    (merged.root / "tests/gone.py").write_text(gone, encoding="utf-8")
+    assert merged.drop_stale().returncode == 0
+    assert merged.rows() == kept
+
+
+@pytest.mark.parametrize(
+    ("files", "said"),
+    [
+        ({"tests/bad.py": "xfail = (\n"}, "cannot be parsed"),
+        ({"tests/bad.py": PY_MARK.replace("strict=True, ", "") + "def test_a(): pass\n"}, "strict"),
+        ({"ragon-rs/bad.rs": "#[ignore" + ' = "bug #7: lost"]\nfn a() {}\n'}, "write the mark as"),
+        ({LIST: "7 tests/gone.py::test_gone\n<<<<<<< ours\n"}, "not '<issue number>"),
+    ],
+)
+def test_a_tree_that_cannot_be_read_changes_nothing(
+    merged: Checkout, files: dict[str, str], said: str
+) -> None:
+    merged.commit({LIST: "7 tests/gone.py::test_gone\n", **files})
+    before = merged.rows()
+    done = merged.drop_stale()
+    assert (done.returncode, merged.rows()) == (known_bugs.UNREADABLE, before)
+    assert said in done.stderr
+
+
+def test_a_tracked_file_that_is_not_on_disk_changes_nothing(merged: Checkout) -> None:
+    """A sparse checkout: the row's test has its mark in the commit (#1625)."""
+    kept = "7 tests/test_kept.py::test_kept\n"
+    files = {"tests/test_kept.py": PY_MARK + "def test_kept(): pass\n", "tests/test_other.py": ""}
+    merged.commit({LIST: kept, **files})
+    merged.git("sparse-checkout", "set", "--no-cone", "/*", "!/tests/test_kept.py")
+    done = merged.drop_stale()
+    assert (done.returncode, merged.rows()) == (known_bugs.UNREADABLE, kept)
+    assert "tests/test_kept.py is in the index and not a readable file on disk" in done.stderr
+    # A test that the merge deletes is gone from the index too, and so is its row.
+    merged.git("sparse-checkout", "disable")
+    merged.git("rm", "-q", "tests/test_kept.py")
+    assert (merged.drop_stale().returncode, merged.rows()) == (0, "")
+
+
+KEPT: Final[str] = "7 tests/test_kept.py::test_kept\n"
+STALE: Final[str] = "7 tests/test_gone.py::test_gone\n"
+ON_DISK: Final = (
+    "file",
+    "missing",
+    "sparse",
+    "folder",
+    "link",
+    "dangling link",
+    pytest.param(
+        "pipe", marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+    ),
+)
+
+
+def put(checkout: Checkout, name: str, how: str) -> None:
+    """Make the committed file ``name`` what ``how`` says on disk; the index stays as it is."""
+    file, elsewhere = checkout.root / name, checkout.root / "elsewhere"
+    if how == "sparse":
+        checkout.git("sparse-checkout", "set", "--no-cone", "/*", f"!/{name}")
+    elif how != "file":
+        if how == "link":
+            elsewhere.write_bytes(file.read_bytes())
+        file.unlink()
+        if how == "folder":
+            file.mkdir()
+        elif how == "pipe":
+            os.mkfifo(file)
+        elif how.endswith("link"):
+            file.symlink_to(elsewhere)
+
+
+def on_disk(checkout: Checkout, name: str) -> tuple[bool, bool, bytes]:
+    """What is there: a link, a folder, the content that a reader gets."""
+    file = checkout.root / name
+    return file.is_symlink(), file.is_dir(), file.read_bytes() if file.is_file() else b"-"
+
+
+@pytest.mark.parametrize("how", ON_DISK)
+@pytest.mark.parametrize("tracked", [True, False])
+def test_the_index_decides_whether_there_is_a_list(
+    merged: Checkout, tracked: bool, how: str
+) -> None:
+    """Every state of the list itself (#1625): the one with a row to drop is worked on, no other is touched."""
+    merged.commit({LIST: KEPT + STALE, "tests/test_kept.py": PY_MARK + "def test_kept(): pass\n"})
+    put(merged, LIST, how)
+    if not tracked:
+        merged.git("rm", "-q", "--cached", "--sparse", "--", LIST)
+    index, before = merged.git("ls-files", "-s"), on_disk(merged, LIST)
+    done = merged.drop_stale()
+    works = tracked and how == "file"
+    assert done.returncode == (known_bugs.UNREADABLE if tracked and not works else 0)
+    assert on_disk(merged, LIST) == ((False, False, KEPT.encode()) if works else before)
+    assert done.stderr.startswith(f"{LIST} is unchanged: ") == (tracked and not works)
+    assert (done.stdout, merged.git("ls-files", "-s")) == (f"dropped {STALE}" * works, index)
+
+
+@pytest.mark.parametrize("how", ON_DISK)
+@pytest.mark.parametrize("tracked", [True, False])
+def test_the_index_decides_which_marks_count(merged: Checkout, tracked: bool, how: str) -> None:
+    """Every state of a marked source (#1625): its row goes only when the commit would not have the source."""
+    name = "tests/test_kept.py"
+    merged.commit({LIST: KEPT, name: PY_MARK + "def test_kept(): pass\n"})
+    put(merged, name, how)
+    if not tracked:
+        merged.git("rm", "-q", "--cached", "--sparse", "--", name)
+    done = merged.drop_stale()
+    readable = how in ("file", "link")
+    assert done.returncode == (0 if readable or not tracked else known_bugs.UNREADABLE)
+    assert merged.rows() == (KEPT if tracked else "")
+    said = f"{LIST} is unchanged: {name} is in the index and not a readable file on disk\n"
+    assert done.stderr == ("" if readable or not tracked else said)
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"])
+def test_a_mark_is_found_with_every_line_end(merged: Checkout, end: str) -> None:
+    """The mark of a TypeScript test is on the line above it (#1694)."""
+    marked, test, row = FORMS["desktop/old.test.ts"]
+    merged.commit(
+        {LIST: row, "desktop/old.test.ts": ("let a = 1;\n" + marked + test).replace("\n", end)}
+    )
+    assert (merged.drop_stale().returncode, merged.rows()) == (0, row)
+
+
+def test_a_list_that_is_no_text_stays_as_it_is(merged: Checkout) -> None:
+    merged.commit({LIST: KEPT})
+    (merged.root / LIST).write_bytes(b"\xff" + KEPT.encode())
+    done = merged.drop_stale()
+    assert done.returncode == known_bugs.UNREADABLE and done.stderr.startswith(
+        f"{LIST} is unchanged"
+    )
+    assert (merged.root / LIST).read_bytes() == b"\xff" + KEPT.encode()
+
+
+def test_a_tree_without_a_list_has_nothing_to_drop(merged: Checkout) -> None:
+    assert merged.drop_stale().returncode == 0
 
 
 # The known-bugs runner, with a stand-in for cargo.

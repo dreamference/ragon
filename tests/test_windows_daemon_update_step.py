@@ -22,6 +22,7 @@ STEP = "Daemon updates through the primary"
 STAND_IN = f"""#!{sys.executable}
 import json, sys
 if sys.argv[1:] == ["app-server", "daemon", "update"]:
+    sys.stderr.buffer.write("\N{WARNING SIGN} not a letter of the system's code page".encode())
     print(json.dumps({{"status": "unsupported", "message": {UNSUPPORTED!r}}}))
 """
 ONLY_INSTALLED = """
@@ -70,6 +71,9 @@ def test_the_other_user_runs_the_tests_with_the_steps_settings_and_packages(tmp_
     start = tmp_path / "start.py"
     start.write_text(program.replace("$work", str(tmp_path)).replace("\\", "/"))
     assert '$words = "`"$start`" tests/test_daemon_update.py ' in run
+    # Windows puts what Start-Process -Credential starts in a job no process may outlive, and the
+    # daemon must; the job of a scheduled task lets one leave (#1637).
+    assert "-Credential" not in run and "Register-ScheduledTask" in run
 
     words = (
         f"tests/test_daemon_update.py -q -rs -p no:cacheprovider --basetemp {tmp_path / 'pytest'}"
@@ -77,7 +81,9 @@ def test_the_other_user_runs_the_tests_with_the_steps_settings_and_packages(tmp_
     done = subprocess.run(
         [sys.executable, str(start), *words.split(), "-k", "test_with_the_switch_off"],
         cwd=ROOT,
-        env={"PATH": os.defpath, "HOME": str(tmp_path), "PYTHONPATH": str(tmp_path)},
+        # A system whose code page is not UTF-8, as Windows': the messages of `ragon` always are (#1640).
+        env={"PATH": os.defpath, "HOME": str(tmp_path), "PYTHONPATH": str(tmp_path)}
+        | {"LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"},
         capture_output=True,
         text=True,
         timeout=120,

@@ -35,3 +35,204 @@ fn an_unknown_flag_is_a_usage_error_not_a_question() {
     assert_eq!(run_cli(&args(&["--bogus"])), 2);
     assert_eq!(run_cli(&args(&["--bogus", "is this a question?"])), 2);
 }
+
+mod bound_record {
+    use ragon_advise::Env;
+    use ragon_advise::setup::{self, Setup};
+    use ragon_advise::stub::{Mode, Stub};
+    use ragon_launcher::advise::{Discovery, PairedAdvisor, bind_record, export_setup_env_for, register, status};
+    use ragon_launcher::node::{Advert, Node};
+    use std::path::{Path, PathBuf};
+
+    fn advert(name: &str, address: &str) -> Advert {
+        Advert {
+            node: Node { node: name.into(), name: name.into(), address: address.into(), model_port: 8000, ..Node::default() },
+            advisor: true,
+            ..Advert::default()
+        }
+    }
+
+    fn installed(url: &str, ca: &str) -> Setup {
+        Setup { installed: true, url: url.into(), ca_file: ca.into(), pair: Some("pair-1".into()) }
+    }
+
+    fn env() -> ragon_advise::Env {
+        let home = std::env::temp_dir().join("ragon-advise-bound-record-test");
+        ragon_advise::Env::new(&home)
+    }
+
+    #[test]
+    fn the_resolved_record_must_be_the_recorded_setup() {
+        let pin = PathBuf::from("/pins/box-a/ca.pem");
+        let found = || Discovery { paired: vec![PairedAdvisor { advert: advert("box-a", "box-a.test"), pin: pin.clone() }], unpaired: Vec::new() };
+        let mut same = env();
+        bind_record(&mut same, &installed("https://box-a.test:8000", "/pins/box-a/ca.pem"), None, found);
+        assert!(same.set_up && same.paired && same.url.as_deref() == Some("https://box-a.test:8000"));
+        assert_eq!(same.ca_file, Some(pin.clone()));
+        // A legitimately paired discovery result for another address or CA is not what the setup recorded.
+        let mut other_address = env();
+        bind_record(&mut other_address, &installed("https://box-z.test:8000", "/pins/box-a/ca.pem"), None, found);
+        assert!(other_address.url.is_none() && !other_address.paired);
+        let mut other_ca = env();
+        bind_record(&mut other_ca, &installed("https://box-a.test:8000", "/pins/box-b/ca.pem"), None, found);
+        assert!(other_ca.url.is_none() && other_ca.ca_file.is_none());
+        // Nothing resolves: the handed address stays unverified.
+        let mut none = env();
+        bind_record(&mut none, &installed("https://box-a.test:8000", "/pins/box-a/ca.pem"), None, || Discovery { paired: Vec::new(), unpaired: Vec::new() });
+        assert!(none.set_up && none.url.is_none() && !none.paired, "set up, but nothing to call");
+    }
+
+    #[test]
+    fn a_verified_loopback_setup_needs_no_advertisement() {
+        let local = installed("http://127.0.0.1:8730", "");
+        let mut current = env();
+        bind_record(&mut current, &local, None, || panic!("a local advisor does not browse"));
+        assert!(current.set_up && current.paired && current.ca_file.is_none());
+        assert_eq!(current.url.as_deref(), Some(local.url.as_str()));
+
+        let mut unverified = env();
+        let unverified_setup = Setup { pair: None, ..local };
+        bind_record(&mut unverified, &unverified_setup, None, || panic!("an unverified setup does not browse"));
+        assert!(!unverified.set_up && !unverified.paired && unverified.url.is_none());
+    }
+
+    fn install_loopback(dir: &Path, url: &str) {
+        install_with_peer(dir, url, b"ssh-ed25519 fixture peer key");
+    }
+
+    fn install_with_peer(dir: &Path, url: &str, peer_key: &[u8]) {
+        let key = b"fixture local key";
+        std::fs::write(dir.join("link.key"), key).unwrap();
+        std::fs::write(dir.join("link.peers"), peer_key).unwrap();
+        let digest = setup::binding_digest("peer", url, "", b"", key, peer_key);
+        std::fs::write(dir.join("link.bind"), digest).unwrap();
+        let state = serde_json::json!({"installed": true, "half": 0, "peer": "peer", "url": url, "ca_file": ""});
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_session_registers_its_hooks_only_for_the_setup_of_this_box() {
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // SAFETY: this test runs in its own process and has no worker threads.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("RAGON_ADVISOR_HOME", codex.path().join("advisor"));
+        }
+        // A session of an earlier release remembered a node that advertises an advisor.
+        ragon_advise::resolve::remember(&codex.path().join("advisor"), "advisor-box");
+        let config = codex.path().join("config.toml");
+        std::fs::write(&config, "model = \"m\"\n").unwrap();
+        let start = || {
+            export_setup_env_for(Some("exec"));
+            register(codex.path(), false);
+            std::fs::read_to_string(&config).unwrap()
+        };
+
+        let none = start();
+        assert!(!none.contains("advise --hook"), "nothing is set up on this box: {none}");
+
+        install_loopback(state.path(), "http://127.0.0.1:8730");
+        let on = start();
+        assert!(on.contains("advise --hook PostToolUse") && on.contains("advise --hook Stop"), "{on}");
+        assert!(on.contains("Advisor on this box is reviewing"), "{on}");
+        assert!(std::env::var_os("RAGON_ADVISOR_NODE").is_none(), "this box is not a node name");
+
+        // Half 1 only listens for the link; its sessions have nobody to ask.
+        install_loopback(state.path(), "");
+        let half_1 = start();
+        assert!(!half_1.contains("advise --hook") && half_1.contains("model = \"m\""), "{half_1}");
+
+        install_loopback(state.path(), "http://127.0.0.1:8730");
+        assert!(start().contains("advise --hook Stop"));
+        std::fs::remove_file(state.path().join("state.json")).unwrap();
+        let removed = start();
+        assert!(!removed.contains("advise --hook"), "the hooks of an earlier session go: {removed}");
+    }
+
+    #[test]
+    fn a_standalone_question_uses_the_verified_local_setup() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: this test runs in its own process, and sets the state directory before starting the stub.
+        unsafe { std::env::set_var("RAGON_ADVISOR_STATE_DIR", dir.path()) };
+        let stub = Stub::start(Mode::Normal, Vec::new());
+        install_loopback(dir.path(), &stub.url());
+        assert!(std::env::var_os("RAGON_ADVISOR_URL").is_none());
+
+        assert_eq!(super::run_cli(&super::args(&["What changed?"])), 0);
+        assert_eq!(stub.completions(), 1);
+
+        // Air-gap keeps the advisor of this box, bound to the paired peer, and nothing unverified.
+        unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "on") };
+        assert!(ragon_launcher::advise::air_gap_on());
+        assert_eq!(super::run_cli(&super::args(&["What changed?"])), 0);
+        assert_eq!(stub.completions(), 2);
+        std::fs::remove_file(dir.path().join("link.bind")).unwrap();
+        assert_eq!(super::run_cli(&super::args(&["What changed?"])), 1);
+        assert_eq!(stub.completions(), 2, "a setup that does not verify is never called");
+    }
+
+    #[test]
+    fn status_names_the_advisor_set_up_on_this_box() {
+        let local = installed("http://127.0.0.1:8730", "");
+        for airgap in [false, true] {
+            let mut env = env();
+            env.airgap = airgap;
+            let text = status(&env, &local, None, || panic!("the advisor of this box is not browsed for"));
+            assert!(text.contains("advisor node: this box") && text.contains("ragon-admin advisor setup"), "{text}");
+            assert!(text.contains("a session consults it"), "{text}");
+        }
+    }
+
+    #[test]
+    fn status_without_a_setup_does_not_promise_that_a_session_consults_a_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut off = Env::new(dir.path());
+        off.set_up = false;
+        let found = || Discovery { paired: vec![PairedAdvisor { advert: advert("box-a", "box-a.test"), pin: PathBuf::from("/pins/box-a/ca.pem") }], unpaired: Vec::new() };
+        let text = status(&off, &Setup::default(), None, found);
+        assert!(text.contains("advisor node: box-a"), "{text}");
+        assert!(text.contains("a session does not consult it") && text.contains("ragon-admin advisor setup"), "{text}");
+        assert!(!text.contains("a session consults it"), "{text}");
+    }
+
+    #[test]
+    fn the_advise_child_rejects_another_peer_set_up_at_the_same_address() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: this test runs in its own process and has no worker threads.
+        unsafe { std::env::set_var("RAGON_ADVISOR_STATE_DIR", dir.path()) };
+        let url = "http://127.0.0.1:8730";
+        install_loopback(dir.path(), url);
+        export_setup_env_for(Some("exec"));
+        assert!(Env::from_process().set_up);
+
+        install_with_peer(dir.path(), url, b"ssh-ed25519 another peer key");
+        export_setup_env_for(Some("advise"));
+        assert!(!Env::from_process().set_up, "the session was started under the earlier pairing");
+
+        export_setup_env_for(Some("exec"));
+        assert!(Env::from_process().set_up, "a new session takes the new pairing");
+    }
+
+    #[test]
+    fn the_advise_child_rejects_a_setup_changed_after_parent_export() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: this test runs in its own process and has no worker threads.
+        unsafe { std::env::set_var("RAGON_ADVISOR_STATE_DIR", dir.path()) };
+        let original = "http://127.0.0.1:8730";
+        install_loopback(dir.path(), original);
+        export_setup_env_for(Some("exec"));
+        assert!(Env::from_process().set_up);
+
+        let updated = "http://127.0.0.1:8731";
+        install_loopback(dir.path(), updated);
+        export_setup_env_for(Some("advise"));
+        let inherited = Env::from_process();
+        assert_eq!(inherited.url.as_deref(), Some(original));
+        assert!(!inherited.set_up);
+
+        export_setup_env_for(Some("exec"));
+        let refreshed = Env::from_process();
+        assert_eq!(refreshed.url.as_deref(), Some(updated));
+        assert!(refreshed.set_up);
+    }
+}

@@ -51,6 +51,8 @@ struct Args {
 }
 
 fn main() -> ExitCode {
+    // Before anything is read: this may be the program of another version.
+    ragon_update_rollback::hand_over_at_start("ragon-search");
     let args = Args::parse();
     let level = ragon_web::level();
     if let Some(message) = ragon_web::refusal_now() {

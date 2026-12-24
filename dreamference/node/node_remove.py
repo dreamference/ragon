@@ -178,15 +178,28 @@ class NodeRemove:
                 gone = "unknown" if now is None else "paired_again"
                 message = MESSAGES[f"node.remove.{gone}"].format(name=label)
                 return cls.answer(False, False, [], [], message)
-            if (
-                wipe
-                and now.get(WIPE_CONFIRMED) is not True
-                and (failure := cls._confirm_wipe(now, label))
-            ):
-                return failure
-            result, removal = cls._take_out(now, store, local_only=local_only)
+            result, removal = cls._remove_member(now, store, wipe=wipe, local_only=local_only)
         # The node is told and the others get the list without the lock: each takes it itself.
         return result if removal is None else cls._follow_up(removal, label, result)
+
+    @classmethod
+    def _remove_member(
+        cls, record: dict[str, Any], store: "AccountsStore", *, wipe: bool, local_only: bool
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """The part of `remove` under the node's `member_lock`; returns what `_take_out` does."""
+        wiped = record.get(WIPE_CONFIRMED) is True
+        try:  # before a wipe or a revocation: neither can be taken back
+            stopped = NodePairing.stop_stage(record)
+        except OSError as error:
+            return cls.answer(False, wiped, [], ["pairing"], str(error)), None
+        failure = cls._confirm_wipe(record, record["name"]) if wipe and not wiped else None
+        if failure:
+            result, removal = failure, None
+        else:
+            result, removal = cls._take_out(record, store, local_only=local_only)
+        if not result["removed"]:
+            result["message"] += stopped
+        return result, removal
 
     @classmethod
     def _take_out(
@@ -194,34 +207,52 @@ class NodeRemove:
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Revokes what a node has and ends its pairing; `remove` has wiped it if that was asked.
 
+        The stage was free to start again while the node was asked. So it is stopped once more, and
+        nobody can start it until all is revoked here.
+
         Returns:
             tuple[dict[str, Any], dict[str, Any] | None]: The answer so far, and the removal that
             goes on without the lock; None when the answer is final.
         """
-        node_id, label = str(record["node"]), record["name"]
-        wiped = record.get(WIPE_CONFIRMED) is True
-        removal = None
+        label, wiped = record["name"], record.get(WIPE_CONFIRMED) is True
         told = not (wiped or local_only)
-        if NodeCertificate.is_primary():
-            try:
-                removal = RemovedNodes.begin(record, ask_node=told)
-            except FAILURES as error:
-                why = str(error) or type(error).__name__
-                message = MESSAGES["node.remove.not_revoked"].format(name=label, why=why)
-                return cls.answer(False, wiped, [], [CLUSTER_CERTIFICATE], message), None
-        revoked, failed = cls._revoke(node_id, store)
-        if not cls._end_approval(record, store):
-            failed.append(PAIRING_APPROVAL)
-        if removal is not None:
-            revoked.insert(0, CLUSTER_CERTIFICATE)
+        try:
+            with NodePairing.stage_stopped(record):
+                removal, revoked, failed, why = cls._revoke_here(record, store, ask_node=told)
+        except OSError as error:
+            return cls.answer(False, wiped, [], ["pairing"], str(error)), None
         if failed:
-            message = MESSAGES["node.remove.failed"].format(name=label)
-            return cls.answer(False, wiped, revoked, failed, message), None
+            return cls.answer(False, wiped, revoked, failed, why), None
         if removal is not None and told:
             result = cls._leave(removal, label, revoked)
         else:
             result = cls.finish(record, label, wiped, revoked, local_only=local_only)
         return result, removal if result["removed"] else None
+
+    @classmethod
+    def _revoke_here(
+        cls, record: dict[str, Any], store: "AccountsStore", *, ask_node: bool
+    ) -> tuple[dict[str, Any] | None, list[str], list[str], str]:
+        """Revokes all that this machine gave a node, and asks no other machine.
+
+        Returns:
+            tuple[dict[str, Any] | None, list[str], list[str], str]: The removal, on a primary; what
+            was revoked; what failed; and the message for a failure.
+        """
+        label, removal = record["name"], None
+        if NodeCertificate.is_primary():
+            try:
+                removal = RemovedNodes.begin(record, ask_node=ask_node)
+            except FAILURES as error:
+                why = str(error) or type(error).__name__
+                message = MESSAGES["node.remove.not_revoked"].format(name=label, why=why)
+                return None, [], [CLUSTER_CERTIFICATE], message
+        revoked, failed = cls._revoke(str(record["node"]), store)
+        if not cls._end_approval(record, store):
+            failed.append(PAIRING_APPROVAL)
+        if removal is not None:
+            revoked.insert(0, CLUSTER_CERTIFICATE)
+        return removal, revoked, failed, MESSAGES["node.remove.failed"].format(name=label)
 
     @classmethod
     def _follow_up(
@@ -407,7 +438,7 @@ class NodeRemove:
             )
         record[WIPE_CONFIRMED] = True
         try:
-            NodePairing._save(record)
+            NodePairing._update(record)
         except OSError:
             return cls.answer(
                 False,
@@ -504,8 +535,12 @@ class NodeRemove:
 
         Registration rechecks the fleet pairing after saving, so one more sweep finds them all.
         """
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+
         try:
-            if cls.remove_owner_pairings(node_id) and OWNER_PAIRING not in result["revoked"]:
+            with LinkAuthorization.lock(Path.home() / STATE_REL):
+                found = cls.remove_owner_pairings(node_id)
+            if found and OWNER_PAIRING not in result["revoked"]:
                 result["revoked"].append(OWNER_PAIRING)
         except OSError:
             result["failed"].append(OWNER_PAIRING)

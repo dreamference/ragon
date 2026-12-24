@@ -544,6 +544,8 @@ fn with_hooks_in(
     if windows {
         // The launcher's own hook lines start their program without PowerShell (patch 0060).
         let _ = codex_hooks::RAGON_DIRECT.set(crate::compaction::direct_windows_hook);
+        // Everybody else's start in the session's folder, whatever its name (patch 0061).
+        let _ = codex_hooks::RAGON_LINE.set(crate::compaction::windows_hook_line_in);
     }
     let mut plan = plan;
     // Desk work hooks (`ragon desk snapshot` pre-write undo capture and `ragon desk look-hook`
@@ -1376,6 +1378,16 @@ mod tests {
         }
     }
 
+    /// The snapshot hook runs before every edit: Codex starts `ragon` itself for it, also from a
+    /// folder with spaces in its name.
+    #[test]
+    fn the_windows_snapshot_hook_starts_ragon_without_a_shell() {
+        let exe = r"C:\Program Files\Ragon\ragon.exe";
+        let (program, args) = crate::compaction::direct_windows_hook(&snapshot_group(Path::new(exe), true).handlers[0].command).unwrap();
+        assert_eq!(program, exe);
+        assert_eq!(args[..2], ["desk", "snapshot"]);
+    }
+
     /// A trusted hook made of our line with a logging command in front is the user's own: the
     /// shell writes the log, and the hook ends with the shell's exit status.
     #[test]
@@ -1401,6 +1413,60 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&log).unwrap_or_default().trim(), "run", "{outcome:?}");
         assert!(outcome.should_block, "{outcome:?}");
         assert_eq!(outcome.block_reason.as_deref(), Some(if cfg!(windows) { "no" } else { "from the shell" }));
+    }
+
+    /// A stand-in for Windows PowerShell 5.1 in the parts that matter here: it begins in its own
+    /// folder when the name of the one it was started in has brackets, it knows the start of a line
+    /// of `windows_hook_line_in`, a doubled quote being one quote, and it refuses a script whose
+    /// `using` is not its first statement.
+    #[cfg(unix)]
+    const POWERSHELL_5: &str = r#"#!/bin/bash
+case "$PWD" in *[][]*) cd "$(dirname "$0")";; esac
+line=$3 before= two="''" one="'"
+case "$line" in "Set-Location -LiteralPath '"*)
+    path=${line#*"'"}; path=${path%%"'; "*}
+    cd "${path//$two/$one}"; line=${line#*"'; "} before="Set-Location; ";;
+esac
+case "$line" in '$ragon = '*)
+    line=${line#*"'"}; line=${line%%"'; "*}; line=${line//$two/$one} before=;;
+esac
+case "$before$line" in "using "*) line=${line#*; };; *"using "*) exit 1;; esac
+eval "$line"
+"#;
+
+    /// A user's own deny hook that names a file relatively refuses the call in any folder,
+    /// brackets in its name included (ragon-tracker#1356).
+    #[test]
+    fn a_users_deny_hook_finds_its_file_in_a_folder_with_brackets() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let (shell, line) = {
+            use std::os::unix::fs::PermissionsExt;
+            let shell = root.path().join("powershell.exe");
+            std::fs::write(&shell, POWERSHELL_5).unwrap();
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (shell.display().to_string(), "grep permissionDecision answer")
+        };
+        #[cfg(windows)]
+        let (shell, line) = ("powershell.exe".to_string(), "findstr permissionDecision answer");
+        for name in ["b plain", "b [x]", "b's ü & [x]", "[ab]", "it''s [1]"] {
+            let folder = root.path().join(name);
+            refusing_program(&folder);
+            // PowerShell takes a `using` only as the first statement of a script.
+            let mut lines = vec![line.to_string(), format!("using namespace System.IO; {line}")];
+            if cfg!(windows) {
+                // The event comes from `$input`, the answer from a file with an absolute name.
+                let answer = crate::compaction::powershell_literal(&folder.join("answer").to_string_lossy());
+                lines.push(format!(
+                    "$event = $input | ConvertFrom-Json; if ($event.tool_name -eq 'Bash') {{ [IO.File]::ReadAllText({answer}) }}"
+                ));
+            }
+            for line in lines {
+                let outcome = run_hook(line.clone(), (&shell, &["-NoProfile", "-Command"]), &folder);
+                assert!(outcome.should_block, "{name}: {line}: {outcome:?}");
+                assert_eq!(outcome.block_reason.as_deref(), Some("no"), "{name}: {line}");
+            }
+        }
     }
 
     #[test]

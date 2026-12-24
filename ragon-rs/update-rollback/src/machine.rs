@@ -22,12 +22,10 @@ use std::path::{Path, PathBuf};
 
 /// What the set-up needs on a real machine and this version does not have (§7 of the spec). An
 /// update through the record is named where an update stops on a machine that is set up.
-pub const MISSING: &str = if cfg!(windows) {
-    "guarded service entries and an update through the record"
-} else if cfg!(target_os = "linux") {
+pub const MISSING: &str = if cfg!(target_os = "linux") {
     "guarded containers"
 } else {
-    "a guarded start of the desktop app and an update through the record"
+    "an update through the record"
 };
 /// Why a rollback goes no further than its checks.
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";

@@ -147,15 +147,19 @@ class RemovedNodes:
 
     @classmethod
     def detach(cls, removal: dict[str, Any]) -> None:
-        """Ends the pairing of a node whose keys are revoked.
+        """Ends the pairing of a node whose keys are revoked, and the advisor stage set up with it.
 
         Raises:
-            OSError: The record could not be removed, or it is of a new pairing.
+            OSError: The stage does not stop, the record could not be removed, or it is of a new
+                pairing.
         """
         node_id = str(removal["node"])
-        with NodePairing.node_lock(node_id):
+
+        def still() -> None:
             if cls._stored(removal) is None:
                 raise OSError("the node was paired again meanwhile")
+
+        with NodePairing.stage_ended(removal, still):
             (NodePairing.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
             NodePairing.record_path(node_id).unlink(missing_ok=True)
 
@@ -356,7 +360,7 @@ class RemovedNodes:
         ):
             answer = cls._ask_to_leave(removal)
         if answer.returncode == 0:
-            return True, ""
+            return True, cls._left_there(removal, answer)
         if answer.returncode == FORCED_COMMAND_REFUSAL_EXIT:
             # An older release, or a Mac or Windows node: it can only let go of this machine's key,
             # and takes no other request afterwards. So its certificate has to be gone first.
@@ -366,9 +370,15 @@ class RemovedNodes:
                 return False, NOT_REACHED
             answer = NodePairing.run(removal, UNPAIR_OPERATION, timeout=NODE_TIMEOUT_S)
             if answer.returncode == 0:
-                return True, CANNOT
+                return True, "; ".join(filter(None, [CANNOT, cls._left_there(removal, answer)]))
         said = " ".join((answer.stderr or "").split())[-MAX_REASON:]
         return False, KEY_REFUSED if PERMISSION_DENIED in said.lower() else said or NOT_REACHED
+
+    @staticmethod
+    def _left_there(removal: dict[str, Any], answer: subprocess.CompletedProcess[str]) -> str:
+        """What is left to do by hand on a node that left, as a part of a sentence."""
+        said = NodePairing.left_over_there(str(removal["name"]), answer).removesuffix(".")
+        return said[:1].lower() + said[1:]
 
     @staticmethod
     def _ask_to_leave(removal: dict[str, Any]) -> subprocess.CompletedProcess[str]:

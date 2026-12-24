@@ -2987,7 +2987,7 @@ LINUX_ONLY_TESTS = {
         ),
     ),
     "test_remote_access.py": (
-        "remote access needs OpenSSL 3 (x509 -ext, req -addext); the system openssl of macOS is LibreSSL 3.3",
+        "these run `openssl` itself; on Windows they have not been tried",
         (
             "test_a_certificate_for_the_overlay_name_is_kept_until_it_is_due",
             "test_a_handshake_tells_the_node_from_a_stranger_and_from_nothing",
@@ -2995,9 +2995,10 @@ LINUX_ONLY_TESTS = {
             "test_the_cas_folders_are_private_and_names_compare_as_dns_names_do",
             "test_with_the_public_certificate_443_must_serve_exactly_the_installed_leaf",
         ),
+        "darwin",
     ),
     "test_remote_certificate_inventory.py": (
-        "remote access needs OpenSSL 3 (x509 -ext, req -addext); the system openssl of macOS is LibreSSL 3.3",
+        "these run `openssl` itself; on Windows they have not been tried",
         (
             "test_box_only_setup_does_not_report_old_control_plane_files",
             "test_inventory_checks_model_and_overlay_certificates_without_reading_keys",
@@ -3005,6 +3006,7 @@ LINUX_ONLY_TESTS = {
             "test_overlay_anchor_excluded_subtree_takes_precedence_over_permitted_scope",
             "test_overlay_anchor_requires_critical_dns_scope",
         ),
+        "darwin",
     ),
 }
 

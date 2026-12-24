@@ -1515,11 +1515,11 @@ Set up, check or remove the Advisor (two-box larger model).
 
 #### `ragon-admin advisor setup`
 
-Measure the link, fetch this box's half of the model, switch to text-only.
+Measure the link, download the model (every box keeps all its weight files), switch to text-only. Needs the Advisor's engine program, which releases do not include yet: without it, setup says so and changes nothing.
 
 | Option | Description |
 |---|---|
-| `--half` | Which half of the model this box fetches (0 or 1) One of: `0`, `1`. |
+| `--half` | Which half of the model this box runs (0 or 1) One of: `0`, `1`. |
 | `--peer` | The other advisor box. |
 | `--keep-desktop` | Do not switch the box to text-only. |
 

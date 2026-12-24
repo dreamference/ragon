@@ -20,6 +20,10 @@ from dreamference.node.node_certificate_receiver import PENDING_KEY, NodeCertifi
 from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
 OTHER_PAIRING: Final[str] = "this node was paired again since"
+# Short, for the primary shows the end of what the node said, and asks again by itself.
+STAGE_UNPROVEN: Final[str] = (
+    "its Advisor stage has no matching record; run `ragon-admin advisor remove` on it"
+)
 LEAVE_PURPOSE: Final[str] = "ragon-cluster-leave-v1"
 MAX_BYTES: Final[int] = 64 * 1024
 COMPLETION_FILE: Final[str] = "pairing-completion.json"
@@ -50,7 +54,7 @@ class NodeLeave:
 
     @classmethod
     def leave(cls, pin: Path, key_tag: str) -> None:
-        """Deletes the cluster's secrets and stops following its primary.
+        """Stops the advisor stage, deletes the cluster's secrets and stops following its primary.
 
         The pin and then the primary's SSH key go last: until then the primary can ask again.
 
@@ -59,12 +63,22 @@ class NodeLeave:
             key_tag: The tag of the primary's pairing key.
 
         Raises:
+            StageStopError: The stage does not stop, or nothing proves whether it was set up with
+                that primary (`StageUnprovenError`); nothing was deleted.
             OSError: Something could not be deleted.
         """
+        from dreamference.node.node_serve import NodeServe
+
+        with NodeServe.stage_ended(key_tag):
+            cls._forget_cluster(pin)
+            NodeSettings.set_pairing("")
+            NodeServe.drop_push(key_tag)
+
+    @classmethod
+    def _forget_cluster(cls, pin: Path) -> None:
         from dreamference.accounts.accounts_migrate import AccountsMigrate
         from dreamference.node.move_primary import STATE_DIR
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
-        from dreamference.node.node_serve import NodeServe
 
         if pin.is_file():
             primary = NodeSettings.pinned_primary() or NodeAdminRuntime.read_pin(pin)[0]
@@ -79,8 +93,6 @@ class NodeLeave:
             AccountsMigrate.advertise()
             AccountsMigrate.follow_role()
             pin.unlink()
-        NodeSettings.set_pairing("")
-        NodeServe.revoke_push(key_tag)
 
     @classmethod
     def _check(cls, sent: object, pin: Path) -> None:
@@ -111,6 +123,7 @@ class NodeLeave:
         Returns:
             int: 0 when this machine left its cluster, 1 when not (the reason is on standard error).
         """
+        from dreamference.advisor.stage_unproven_error import StageUnprovenError
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
         try:
@@ -122,7 +135,8 @@ class NodeLeave:
                     cls._check(sent, pin)
                 cls.leave(pin, key_tag)
         except (ClusterTlsError, OSError, ValueError) as error:
-            sys.stderr.write(f"This node did not leave its cluster: {error}\n")
+            why = STAGE_UNPROVEN if isinstance(error, StageUnprovenError) else error
+            sys.stderr.write(f"This node did not leave its cluster: {why}\n")
             return 1
         sys.stdout.write("left\n")
         return 0

@@ -23,6 +23,7 @@ import contextlib
 import errno
 import hashlib
 import hmac
+import http.client
 import io
 import json
 import os
@@ -391,28 +392,38 @@ def _container_prereqs_ready() -> tuple[bool, str]:
     return True, ""
 
 
-def _enrol_over_http(port: int) -> dict[str, Any]:
+def _enrol_over_https(port: int, pin: str) -> dict[str, Any]:
     """Enrol `laptop` against a running `RemoteEnrolment.serve` listener and return its bundle."""
     proof = hmac.new(
         ENROL_CODE.encode("ascii"),
         f"ragon-enrol-client|{ENROL_NONCE}".encode(),
         hashlib.sha256,
     ).hexdigest()
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/ragon/enrol",
-        data=json.dumps({"nonce": ENROL_NONCE, "proof": proof, "client": "laptop"}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
+    body = json.dumps({"nonce": ENROL_NONCE, "proof": proof, "client": "laptop"}).encode("utf-8")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    # The fixture checks the issued pin before sending the proof.
+    context.verify_mode = ssl.CERT_NONE
+    client = http.client.HTTPSConnection("127.0.0.1", port, timeout=20, context=context)
     deadline = time.monotonic() + 10.0
-    while True:
-        try:
-            with urllib.request.urlopen(request, timeout=20) as reply:
-                answer = json.loads(reply.read())
+    try:
+        while time.monotonic() < deadline:
+            try:
+                client.connect()
                 break
-        except urllib.error.URLError as error:
-            if not isinstance(error.reason, ConnectionRefusedError) or time.monotonic() >= deadline:
-                raise
-            time.sleep(0.05)
+            except ConnectionRefusedError:
+                time.sleep(0.05)
+        else:
+            raise TimeoutError("Pairing fixture did not start listening")
+        assert isinstance(client.sock, ssl.SSLSocket)
+        digest = hashlib.sha256(client.sock.getpeercert(binary_form=True)).digest()
+        assert base64.urlsafe_b64encode(digest).decode().rstrip("=") == pin
+        client.request("POST", "/ragon/enrol", body, {"Content-Type": "application/json"})
+        with client.getresponse() as reply:
+            assert reply.status == 200
+            answer = json.loads(reply.read())
+    finally:
+        client.close()
     expected_mac = hmac.new(
         ENROL_CODE.encode("ascii"),
         f"ragon-enrol-server|{ENROL_NONCE}|{answer['bundle']}".encode(),
@@ -625,6 +636,7 @@ def _start_overlay_containers(
 
 def _enrol_laptop_setup_key(record: dict[str, Any], token: str) -> str:
     enrol_port = _free_port()
+    tls, pin = RemoteEnrolment.pairing_tls()
     enrol_outcome: dict[str, str] = {}
     enrol_thread = threading.Thread(
         target=lambda: enrol_outcome.update(
@@ -634,12 +646,13 @@ def _enrol_laptop_setup_key(record: dict[str, Any], token: str) -> str:
                 port=enrol_port,
                 minutes=1,
                 host="127.0.0.1",
+                tls=tls,
             )
         )
     )
     enrol_thread.start()
     try:
-        bundle = _enrol_over_http(enrol_port)
+        bundle = _enrol_over_https(enrol_port, pin)
     finally:
         enrol_thread.join(timeout=15)
     assert enrol_outcome.get("outcome") == "enrolled:laptop"

@@ -21,11 +21,7 @@ from typing import Final
 from cryptography import x509
 
 from dreamference.node.service_key import set_windows_acl
-from dreamference.remote.remote_certificate_authority import (
-    CA_DAYS,
-    NEW_EC_KEY,
-    RemoteCertificateAuthority,
-)
+from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_settings import RemoteSettings
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -111,28 +107,11 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
         # An existing key (a name change regenerates it at the same path) is made owner-only
         # before openssl runs, so an old explicit ACL cannot outlive the rewrite or a failure.
         cls.protect(cls.ca_key().parent, cls.ca_key())
-        result = cls._run(
-            [
-                "openssl",
-                "req",
-                "-x509",
-                *NEW_EC_KEY,
-                "-nodes",
-                "-days",
-                str(CA_DAYS),
-                "-subj",
-                "/O=Ragon/CN=Ragon node Matrix CA",
-                "-keyout",
-                str(cls.ca_key()),
-                "-out",
-                str(cls.ca_certificate()),
-                "-addext",
-                "basicConstraints=critical,CA:TRUE,pathlen:0",
-                "-addext",
-                "keyUsage=critical,keyCertSign,cRLSign",
-                "-addext",
-                f"nameConstraints={cls.matrix_constraints(names)}",
-            ]
+        result = cls.make_ca(
+            "Ragon node Matrix CA",
+            cls.matrix_constraints(names),
+            cls.ca_key(),
+            cls.ca_certificate(),
         )
         if result.returncode != 0:
             LOG.error(

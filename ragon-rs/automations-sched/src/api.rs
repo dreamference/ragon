@@ -820,6 +820,7 @@ impl Api {
             machine: Some(self.machine.clone()),
             thread_id,
             turn_id: None,
+            person_turns: Default::default(),
             worktree,
             branch,
             diff_stat,

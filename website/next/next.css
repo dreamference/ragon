@@ -342,6 +342,8 @@ main > section {
   #cta h2 { padding-block: 56px; }
   #cta .cta-install { padding-block: 72px; }
 }
+.desktop-app { padding: 0; }
+.desktop-app > img { display: block; width: 100%; height: auto; border-block-start: 1px solid var(--color-line); }
 .docs-map .section-intro { grid-template-columns: 7fr 5fr; }
 .docs-map .docs-map-title { font-size: 30px; line-height: 1.2; margin: 0; }
 .docs-map .section-intro > * { padding-block: 40px; }

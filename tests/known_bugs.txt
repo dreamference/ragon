@@ -4,12 +4,3 @@
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
 65 tests/test_ask_pilot_checkpoint_paths.py::test_capture_reads_raw_utf8_jsonl_with_utf8_mode_disabled
 53 tests/test_siglip_onnx_backend.py::test_text_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_text
-1343 ragon-rs/automations-runner/tests/runner.rs::a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_start
-1343 ragon-rs/automations-runner/tests/runner.rs::a_person_who_chooses_never_during_a_heartbeat_keeps_that_choice
-1343 ragon-rs/automations-runner/tests/runner.rs::a_heartbeat_whose_app_server_went_away_does_not_claim_the_chat_stopped_asking
-1343 ragon-rs/automations-runner/tests/runner.rs::a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_start
-1343 ragon-rs/automations-runner/tests/runner.rs::a_person_who_chooses_never_during_a_heartbeat_keeps_that_choice
-1343 ragon-rs/automations-runner/tests/runner.rs::a_heartbeat_whose_app_server_went_away_does_not_claim_the_chat_stopped_asking
-487 ragon-rs/src/remote_join.rs::the_enrolment_request_keeps_the_pairing_code_private
-1401 tests/test_admin_exec.py::test_the_log_of_a_host_setup_job_shows_what_was_done
-1416 desktop/ui/src/settingscards.test.tsx::Devices says that a phone signs in with a Ragon username and password

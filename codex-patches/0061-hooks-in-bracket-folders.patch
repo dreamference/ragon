@@ -1,0 +1,16 @@
+diff --git a/codex-rs/hooks/src/engine/command_runner.rs b/codex-rs/hooks/src/engine/command_runner.rs
+--- a/codex-rs/hooks/src/engine/command_runner.rs
++++ b/codex-rs/hooks/src/engine/command_runner.rs
+@@ -219,2 +219,4 @@
+ 
++    let line = crate::RAGON_LINE.get().and_then(|at| at(&runtime.shell.program, command_line, cwd));
++    let command_line = line.as_deref().unwrap_or(command_line);
+     let mut command = build_command(&runtime.shell, command_line, &runtime.environment, env);
+diff --git a/codex-rs/hooks/src/lib.rs b/codex-rs/hooks/src/lib.rs
+--- a/codex-rs/hooks/src/lib.rs
++++ b/codex-rs/hooks/src/lib.rs
+@@ -24,2 +24,4 @@
+ pub static RAGON_DIRECT: std::sync::OnceLock<RagonDirect> = std::sync::OnceLock::new();
++/// Ragon: the line this shell runs in this folder instead of a hook's own, or None.
++pub static RAGON_LINE: std::sync::OnceLock<fn(&str, &str, &std::path::Path) -> Option<String>> = std::sync::OnceLock::new();
+ 

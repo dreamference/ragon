@@ -560,6 +560,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         std::process::exit(compat_print::run(&user_args).await);
     }
     let subcommand = first_positional(command, &user_args);
+    // The advisor's variables come from its setup state only, set when a session starts; the
+    // `advise` hook a session starts keeps what its parent handed it (advise.rs).
+    advise::export_setup_env_for(subcommand.map(|index| user_args[index].as_str()));
     if let Some((name, reason)) = removed_command(&user_args, subcommand) {
         bail!("`ragon {name}` is not available: {reason}.");
     }
@@ -1342,8 +1345,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The test guard and the finish check, when switched on, for every session, `exec` included
     // (guard.rs); before the notice, which shows their lines.
     guard::register(&codex_home, tui);
-    // The advisor's hooks and RAGON_ADVISOR_NODE, when an advisor node is known (advise.rs).
-    advise::register(&codex_home, tui, configured.level == airgapped::Level::On);
+    // The advisor's hooks, when the setup recorded on this box has an advisor to ask (advise.rs).
+    advise::register(&codex_home, tui);
     let one_shot = subcommand
         .and_then(|index| command.find_subcommand(&user_args[index]))
         .is_some_and(|found| matches!(found.get_name(), "exec" | "review"));
@@ -1416,8 +1419,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = windows_tls::with_git_openssl(args, &user_args, airgapped::full_access_selected(&user_args));
     // A desk folder's commands find the desk environment first (desk_path.rs); a code project's do not.
     let args = desk_path::with_desk_path(args, &user_args, &codex_home, &code_index::session_dir(&user_args), app_server);
-    // The node this session picked as the least loaded of several, for the commands it runs
-    // (node.rs, owner Q108): they would otherwise browse again and might land on another.
+    // The node this session went to, for the commands it runs (node.rs): they would otherwise go by
+    // what `node.json` says when they start.
     let args = node::with_session_node(args);
     // The vendor's channels stay shut whatever a project's `.codex/config.toml` says (plugins.rs).
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());

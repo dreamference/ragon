@@ -50,6 +50,8 @@ impl Host for FakeHost {
 #[derive(Clone)]
 enum Turn {
     BrowserEvents(Vec<Value>),
+    /// Only these events, and no end: the heartbeat's message joined a turn that was already running.
+    Joined(Vec<Value>),
     /// Completes with this final message; `touch` writes a file into the thread's folder first.
     Complete { text: &'static str, touch: bool },
     /// A failed turn.
@@ -66,8 +68,6 @@ enum Turn {
     Stuck,
     /// The server goes away after turn/start.
     Close,
-    /// The server takes the policy sent behind turn/start, announces it, and then goes away.
-    CloseAfterSettings,
     /// Commits a new file in the thread's folder, then completes.
     Commit,
     /// Overwrites `a.txt` in the thread's folder, then completes.
@@ -91,12 +91,14 @@ struct Stub {
     resume_cwd: Option<PathBuf>,
     /// Approval policy reported on `thread/resume`.
     resume_approval: Value,
-    /// How many `thread/settings/update` requests are refused before one is taken.
-    settings_refusals: usize,
     /// The policies announced with `thread/settings/updated` while the turn runs.
     policies_announced: Vec<&'static str>,
+    /// Somebody starts a turn in the chat right after `thread/resume`.
+    busy_after_resume: bool,
     turn: Turn,
     warning_record: Option<PathBuf>,
+    /// The store and the turn that a person's tab claims before `turn/start` is answered.
+    person_claims: Option<(PathBuf, &'static str)>,
 }
 
 impl Stub {
@@ -110,15 +112,44 @@ impl Stub {
             thread_read: Ok(json!({"id": "thr-x", "status": {"type": "idle"}})),
             resume_cwd: None,
             resume_approval: json!("never"),
-            settings_refusals: 0,
             policies_announced: Vec::new(),
+            busy_after_resume: false,
             turn,
             warning_record: None,
+            person_claims: None,
         }
     }
 }
 
 type Log = Arc<Mutex<Vec<Value>>>;
+
+/// What the app-server tells of a message that entered a turn; `client_id` is its sender's own.
+fn user_message(thread: &str, turn: &str, client_id: &str) -> Value {
+    json!({"method": "item/started", "params": {"threadId": thread, "turnId": turn, "item": {
+        "type": "userMessage", "id": "m", "clientId": client_id, "content": []}}})
+}
+
+fn asks(id: u64, thread: &str) -> Value {
+    json!({"id": id, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread, "turnId": "turn1"}})
+}
+
+fn finished_item(thread: &str, turn: &str, item: Value) -> Value {
+    json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "item": item}})
+}
+
+/// A command that never ends: only work uses up a heartbeat's time limit, not a wait for the model.
+fn command_runs(thread: &str) -> Value {
+    json!({"method": "item/started", "params": {"threadId": thread, "turnId": "turn1", "item": {
+        "type": "commandExecution", "id": "cmd1", "status": "inProgress"}}})
+}
+
+/// The requests the runner answered, all of them with "no one is available to answer".
+fn declined(log: &Log) -> Vec<u64> {
+    everything_sent(log).iter().filter(|m| m.get("method").is_none()).map(|m| {
+        assert_eq!(m["error"]["message"], "no one is available to answer", "{m}");
+        m["id"].as_u64().unwrap()
+    }).collect()
+}
 
 fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
     let (to_server, from_client) = mpsc::channel::<Value>();
@@ -128,7 +159,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
     thread::spawn(move || {
         let mut cwd = PathBuf::new();
         let mut active_thread_id = "thr1".to_owned();
-        let mut settings_refusals = stub.settings_refusals;
+        let mut resumed = false;
         while let Ok(msg) = from_client.recv() {
             seen.lock().unwrap().push(msg.clone());
             let (Some(method), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id")) else {
@@ -150,6 +181,9 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     }
                     reply(json!({"config": {"sandbox_mode": stub.default_mode}, "origins": {}}));
                 }
+                "thread/read" if resumed && stub.busy_after_resume => {
+                    reply(json!({"thread": {"id": active_thread_id, "status": {"type": "active", "activeFlags": []}}}));
+                }
                 "thread/read" => match &stub.thread_read {
                     Ok(thread_val) => reply(json!({"thread": thread_val})),
                     Err(err_msg) => {
@@ -158,6 +192,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                 },
                 "thread/resume" => {
                     active_thread_id = params["threadId"].as_str().unwrap_or("thr-x").to_owned();
+                    resumed = true;
                     let thread_obj = match &stub.thread_read {
                         Ok(v) if v.is_object() => v.clone(),
                         _ => json!({"id": active_thread_id, "status": {"type": "idle"}}),
@@ -173,18 +208,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     }
                     reply(res);
                 }
-                "thread/settings/update" if settings_refusals > 0 => {
-                    settings_refusals -= 1;
-                    let _ = to_client.send(json!({"id": id, "error": {"code": -32000, "message": "settings are busy"}}));
-                }
-                "thread/settings/update" => {
-                    reply(json!({}));
-                    if matches!(stub.turn, Turn::CloseAfterSettings) {
-                        let settings = json!({"approvalPolicy": params["approvalPolicy"]});
-                        let _ = to_client.send(json!({"method": "thread/settings/updated", "params": {"threadId": active_thread_id, "threadSettings": settings}}));
-                        return;
-                    }
-                }
+                "thread/settings/update" => reply(json!({})),
                 "thread/start" => {
                     if let Some(path) = &stub.warning_record {
                         let record: ragon_automations::RunRecord = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -202,10 +226,20 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     reply(json!({"thread": {"id": "thr1"}, "sandbox": sandbox, "approvalPolicy": policy}));
                 }
                 "turn/start" => {
+                    if let Some((home, turn)) = &stub.person_claims {
+                        assert!(AutomationStore::new(home).claim_turn_for_person("daily-check", "run-1", turn).unwrap());
+                    }
                     if let Some(tid) = params.get("threadId").and_then(Value::as_str) {
                         active_thread_id = tid.to_owned();
                     }
                     reply(json!({"turn": {"id": "turn1", "status": "inProgress"}}));
+                    if let (Some(client_id), false) = (params["clientUserMessageId"].as_str(), matches!(stub.turn, Turn::Joined(_))) {
+                        // The message is complete at once: what follows is a wait for the model.
+                        let shown = user_message(&active_thread_id, "turn1", client_id);
+                        let whole = finished_item(&active_thread_id, "turn1", shown["params"]["item"].clone());
+                        let _ = to_client.send(shown);
+                        let _ = to_client.send(whole);
+                    }
                     let tid = active_thread_id.clone();
                     for policy in &stub.policies_announced {
                         let _ = to_client.send(json!({"method": "thread/settings/updated", "params": {"threadId": tid, "threadSettings": {"approvalPolicy": policy}}}));
@@ -236,10 +270,15 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                         Turn::Stuck => command("item/started"),
                         Turn::BrowserEvents(events) => {
                             for event in events {
-                                to_client.send(event.clone()).unwrap();
+                                let _ = to_client.send(event.clone());
                             }
                             said("Status page is up");
                             done("completed", None);
+                        }
+                        Turn::Joined(events) => {
+                            for event in events {
+                                let _ = to_client.send(event.clone());
+                            }
                         }
                         Turn::Complete { text, touch } => {
                             if *touch {
@@ -273,7 +312,6 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                             done("completed", None);
                         }
                         Turn::Close => return,
-                        Turn::CloseAfterSettings => {}
                         Turn::Commit => {
                             std::fs::write(cwd.join("c.txt"), "c").unwrap();
                             git(&cwd, &["add", "."]);
@@ -1307,109 +1345,203 @@ fn heartbeat_resumes_bound_same_machine_thread_sends_envelope_and_tracks_no_find
     assert!(rec_plain.findings && !rec_plain.archived);
 }
 
-/// The methods and approval policies of the requests that carry one, in order.
-fn policies_sent(log: &Log) -> Vec<(String, Value)> {
-    log.lock().unwrap().iter()
-        .filter(|m| m["params"].get("approvalPolicy").is_some())
-        .map(|m| (m["method"].as_str().unwrap().to_owned(), m["params"]["approvalPolicy"].clone()))
-        .collect()
+/// What the runner sent, once the stub has read all of it.
+fn everything_sent(log: &Log) -> Vec<Value> {
+    for _ in 0..500 {
+        if Arc::strong_count(log) == 1 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    log.lock().unwrap().clone()
 }
 
 #[test]
-fn a_heartbeat_runs_unattended_and_the_chat_keeps_its_own_approval_policy() {
-    // A policy may be an object: the chat gets back exactly what it had, however the turn ends.
+fn a_heartbeat_never_sends_an_approval_policy() {
     let granular = json!({"granular": {"sandbox_approval": true, "rules": false, "mcp_elicitations": true}});
     let quiet = Turn::Complete { text: "NO_FINDINGS", touch: false };
-    for (own, turn, state) in [
-        (json!("on-request"), quiet.clone(), RunState::Done),
-        (granular, quiet, RunState::Done),
-        (json!("untrusted"), Turn::Fail, RunState::Failed),
-        (json!("on-request"), Turn::Close, RunState::Failed),
+    for (own, shown, turn, state) in [
+        (json!("on-request"), "on-request", quiet.clone(), RunState::Done),
+        (granular, "granular", quiet.clone(), RunState::Done),
+        (json!("never"), "never", quiet, RunState::Done),
+        (json!("untrusted"), "untrusted", Turn::Fail, RunState::Failed),
+        (json!("on-request"), "on-request", Turn::Close, RunState::Failed),
     ] {
         let fx = fixture();
         let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
         let mut stub = Stub::new(turn);
-        stub.resume_approval = own.clone();
+        stub.resume_approval = own;
         let (rec, log, _) = go(&fx, &beat, stub, false, None);
         assert_eq!(rec.state, state, "{rec:?}");
-        assert_eq!(rec.approval_policy.as_deref(), Some("never"));
-        let sent = policies_sent(&log);
-        assert_eq!(sent.first(), Some(&("turn/start".to_owned(), json!("never"))));
-        if state == RunState::Done {
-            // At once for the open chat, and after the turn for the chat's file.
-            let back = ("thread/settings/update".to_owned(), own);
-            assert_eq!(sent[1..], [back.clone(), back]);
-            assert_eq!(sent_thread(&log, "thread/settings/update"), "thr-x");
-            assert!(rec.error.is_none() && !rec.findings, "{rec:?}");
+        assert!(rec.approval_policy.as_deref().is_some_and(|p| p.contains(shown)), "{rec:?}");
+        let sent = everything_sent(&log);
+        assert!(sent.iter().any(|m| m["method"] == "turn/start"));
+        for message in &sent {
+            assert!(!has_key(message, "approvalPolicy") && message["method"] != "thread/settings/update", "{message}");
         }
     }
 }
 
-fn sent_thread(log: &Log, method: &str) -> String {
-    sent(log, method).unwrap()["threadId"].as_str().unwrap().to_owned()
-}
-
 #[test]
 fn an_approval_asked_in_a_heartbeat_is_declined_at_once() {
-    let fx = fixture();
-    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
-    let mut stub = Stub::new(Turn::Approval);
-    stub.resume_approval = json!("on-request");
-    let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
-    assert_eq!(rec.error.as_deref(), Some("time limit reached"), "it never waited for a person: {rec:?}");
-    let log = log.lock().unwrap();
-    let answer = log.iter().find(|m| m["id"] == 900).expect("the request was answered");
-    assert_eq!(answer["error"]["message"], "no one is available to answer");
-}
-
-#[test]
-fn a_heartbeat_changes_no_policy_when_never_is_forbidden_or_already_set() {
-    // Forbidden: the chat's own policy applies and the run waits, as an interactive chat would (Q10).
-    let fx = fixture();
-    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
-    let mut stub = Stub::new(Turn::Approval);
-    stub.resume_approval = json!("on-request");
-    stub.requirements = json!({"allowedApprovalPolicies": ["on-request"]});
-    let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
-    assert_eq!(rec.error.as_deref(), Some("needs approval at the time limit"));
-    assert_eq!(rec.approval_policy.as_deref(), Some("on-request"));
-    assert!(policies_sent(&log).is_empty());
-
-    let fx = fixture();
-    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
-    let (rec, log, _) = go(&fx, &beat, Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false }), false, None);
-    assert_eq!(rec.state, RunState::Done);
-    assert!(policies_sent(&log).is_empty());
-}
-
-#[test]
-fn a_chat_left_without_its_approval_policy_is_reported() {
-    for (refusals, requests, told) in [(1, 2, false), (2, 3, false), (3, 3, true)] {
+    // Also where the requirements forbid `never`: nobody is there to answer either way.
+    for requirements in [Value::Null, json!({"allowedApprovalPolicies": ["on-request"]})] {
         let fx = fixture();
         let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
-        let mut stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
+        let mut stub = Stub::new(Turn::Approval);
         stub.resume_approval = json!("on-request");
-        stub.settings_refusals = refusals;
-        let (rec, log, _) = go(&fx, &beat, stub, false, None);
-        assert_eq!(rec.state, RunState::Done);
-        assert_eq!(policies_sent(&log).len(), 1 + requests, "asked once more after a refusal");
-        assert_eq!(rec.findings, told, "{rec:?}");
-        assert_eq!(rec.error.is_some_and(|e| e.contains("choose its permissions again")), told);
+        stub.requirements = requirements;
+        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
+        assert_eq!(rec.error.as_deref(), Some("time limit reached"), "it never waited for a person: {rec:?}");
+        let sent = everything_sent(&log);
+        let answer = sent.iter().find(|m| m["id"] == 900).expect("the request was answered");
+        assert_eq!(answer["error"]["message"], "no one is available to answer");
     }
 }
 
 #[test]
-fn a_policy_chosen_while_a_heartbeat_runs_stays() {
-    for (announced, last) in [(vec!["never"], "on-request"), (vec!["never", "on-request", "untrusted"], "untrusted")] {
+fn what_a_heartbeats_helper_chats_ask_is_declined_too() {
+    let activity = |kind: &str, helper: &str| json!({"type": "subAgentActivity", "kind": kind, "agentThreadId": helper});
+    let tool = |tool: &str, helper: &str| json!({"type": "collabAgentToolCall", "tool": tool, "receiverThreadIds": [helper]});
+    let (rec, log) = beat_with(Turn::BrowserEvents(vec![
+        asks(931, "thr-helper"), // before the runner knows whose it is
+        finished_item("thr-x", "turn1", activity("started", "thr-helper")),
+        asks(932, "thr-helper"),
+        finished_item("thr-helper", "turn7", tool("spawnAgent", "thr-second")),
+        asks(933, "thr-second"),
+        // Another chat, its helper, and helpers an earlier turn of this chat started: a person answers
+        // those, also when the heartbeat writes to them or waits for them.
+        asks(941, "thr-other"),
+        finished_item("thr-other", "turn8", activity("started", "thr-theirs")),
+        asks(942, "thr-theirs"),
+        finished_item("thr-x", "turn1", activity("completed", "thr-earlier")),
+        finished_item("thr-x", "turn1", activity("interacted", "thr-earlier")),
+        finished_item("thr-x", "turn1", tool("sendInput", "thr-earlier")),
+        finished_item("thr-x", "turn1", tool("resumeAgent", "thr-earlier")),
+        finished_item("thr-x", "turn1", tool("wait", "thr-earlier")),
+        asks(943, "thr-earlier"),
+        finished_item("thr-x", "turn0", tool("spawnAgent", "thr-before")),
+        asks(944, "thr-before"),
+    ]), None);
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+    assert_eq!(declined(&log), [931, 932, 933]);
+}
+
+/// One heartbeat in a chat that asks for approval.
+fn beat_with(turn: Turn, limit: Option<Duration>) -> (ragon_automations::RunRecord, Log) {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut stub = Stub::new(turn);
+    stub.resume_approval = json!("on-request");
+    let (rec, log, _) = go(&fx, &beat, stub, false, limit);
+    (rec, log)
+}
+
+#[test]
+fn a_heartbeat_leaves_a_turn_alone_that_was_running_when_its_message_arrived() {
+    let own = || user_message("thr-x", "turn1", "ragon-heartbeat:run-1");
+    let work = finished_item("thr-x", "turn1", json!({"type": "agentMessage", "text": "Working on it."}));
+    for already_there in [user_message("thr-x", "turn1", "composer-1"), work] {
+        // What it asks and what its helper asks stay open, also when that came first.
+        let (rec, log) = beat_with(Turn::Joined(vec![
+            asks(951, "thr-x"),
+            asks(952, "thr-helper"),
+            already_there,
+            finished_item("thr-x", "turn1", json!({"type": "subAgentActivity", "kind": "started", "agentThreadId": "thr-helper"})),
+            own(),
+            asks(953, "thr-x"),
+        ]), Some(ms(600)));
+        assert_eq!(rec.state, RunState::Skipped, "{rec:?}");
+        assert!(rec.skip_reason.as_deref().unwrap().contains("joined the turn that was running"), "{rec:?}");
+        assert_eq!((rec.turn_id, rec.error), (None, None), "the turn is not the heartbeat's");
+        assert_eq!(declined(&log), [0; 0]);
+        assert!(everything_sent(&log).iter().all(|m| m["method"] != "turn/interrupt"));
+    }
+}
+
+#[test]
+fn what_a_heartbeat_asks_before_its_message_shows_is_declined_after_it() {
+    let (rec, log) = beat_with(Turn::Joined(vec![
+        json!({"method": "item/started", "params": {"threadId": "thr-x", "turnId": "turn1", "item": {"type": "contextCompaction"}}}),
+        asks(954, "thr-x"),
+        user_message("thr-x", "turn1", "ragon-heartbeat:run-1"),
+        user_message("thr-x", "turn1", "composer-2"), // somebody adds to the heartbeat's turn
+        command_runs("thr-x"),
+        asks(955, "thr-x"),
+    ]), Some(ms(600)));
+    assert_eq!(rec.state, RunState::TimedOut, "{rec:?}");
+    assert_eq!(rec.turn_id.as_deref(), Some("turn1"));
+    assert_eq!(declined(&log), [954, 955]);
+}
+
+/// The web interface waits five seconds for the run to say whose turn it is, then claims it for the
+/// person and hands the request to a tab. A run that comes to it later leaves the tab the only one.
+#[test]
+fn a_heartbeat_answers_nothing_in_a_turn_a_tab_was_given() {
+    for (claimed, answered) in [("turn1", vec![]), ("turn0", vec![956, 957])] {
         let fx = fixture();
         let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
-        let mut stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
+        let mut stub = Stub::new(Turn::Joined(vec![
+            asks(956, "thr-x"),
+            user_message("thr-x", "turn1", "ragon-heartbeat:run-1"),
+            command_runs("thr-x"),
+            asks(957, "thr-x"),
+        ]));
         stub.resume_approval = json!("on-request");
-        stub.policies_announced = announced;
-        let (rec, log, _) = go(&fx, &beat, stub, false, None);
-        assert_eq!(rec.state, RunState::Done);
-        assert_eq!(policies_sent(&log).last().unwrap().1, json!(last));
+        stub.person_claims = Some((fx.codex_home.clone(), claimed));
+        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
+        assert_eq!(declined(&log), answered, "{rec:?}");
+        let saved = fx.store.load_run("daily-check", "run-1").unwrap();
+        assert!(saved.person_turns.keys().eq([claimed]), "the run's own saves keep the claim");
+        assert_eq!(saved.turn_id, rec.turn_id);
+        if claimed == "turn1" {
+            assert_eq!((rec.state, rec.turn_id.as_deref()), (RunState::Skipped, None), "{rec:?}");
+            assert!(rec.skip_reason.as_deref().unwrap().contains("answered by a person"), "{rec:?}");
+            assert!(everything_sent(&log).iter().all(|m| m["method"] != "turn/interrupt"));
+        } else {
+            assert_eq!(rec.turn_id.as_deref(), Some("turn1"), "another turn of the chat");
+        }
     }
+}
+
+#[test]
+fn a_heartbeat_looks_at_the_chat_again_right_before_it_sends() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
+    stub.busy_after_resume = true;
+    let (rec, log, _) = go(&fx, &beat, stub, false, None);
+    assert_eq!(rec.skip_reason.as_deref(), Some("the target thread is mid-turn"), "{rec:?}");
+    assert!(everything_sent(&log).iter().all(|m| m["method"] != "turn/start"));
+}
+
+#[test]
+fn what_other_chats_ask_never_crowds_out_a_heartbeats_helper() {
+    let started = finished_item("thr-x", "turn1", json!({"type": "subAgentActivity", "kind": "started", "agentThreadId": "thr-helper"}));
+    // Answered by the people they were for, or gone with their turn.
+    let mut events = Vec::new();
+    for id in 1000..1070 {
+        events.push(asks(id, "thr-other"));
+        events.push(if id % 2 == 0 {
+            json!({"method": "serverRequest/resolved", "params": {"threadId": "thr-other", "requestId": id}})
+        } else {
+            json!({"method": "turn/completed", "params": {"threadId": "thr-other", "turn": {"id": "turn1", "status": "completed"}}})
+        });
+    }
+    events.extend([asks(961, "thr-helper"), started.clone()]);
+    let (rec, log) = beat_with(Turn::BrowserEvents(events), None);
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+    assert_eq!(declined(&log), [961]);
+
+    // All still open: the heartbeat ends as failed, and none of them is answered or forgotten silently.
+    let mut events: Vec<Value> = (1000..1064).map(|id| asks(id, "thr-other")).collect();
+    events.extend([asks(961, "thr-helper"), started]);
+    let (rec, log) = beat_with(Turn::BrowserEvents(events), None);
+    assert_eq!(rec.state, RunState::Failed, "{rec:?}");
+    assert!(rec.error.as_deref().unwrap().contains("more than 64 requests"), "{rec:?}");
+    assert_eq!(declined(&log), [0; 0]);
+    let stop = everything_sent(&log).into_iter().find(|m| m["method"] == "turn/interrupt").expect("its own turn is stopped");
+    assert_eq!(stop["params"], json!({"threadId": "thr-x", "turnId": "turn1"}));
 }
 
 /// A runner that is killed mid-turn: once it has read the answer to `turn/start` it reads and writes
@@ -1443,14 +1575,14 @@ impl Transport for KilledRunner {
     }
 }
 
+/// Bug #1343: a heartbeat writes no policy into the chat, so a killed one leaves nothing to put back.
 #[test]
-#[ignore = "bug #1343"]
 fn a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_start() {
     let fx = fixture();
     let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
-    let mut stub = Stub::new(Turn::CloseAfterSettings);
+    let mut stub = Stub::new(Turn::Close);
     stub.resume_approval = json!("on-request");
-    let (server, _) = spawn_stub(stub);
+    let (server, first) = spawn_stub(stub);
     let input = RunInput {
         store: &fx.store,
         automation: &beat,
@@ -1468,43 +1600,35 @@ fn a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_star
     }));
     assert!(died.is_err(), "the first runner was meant to die mid-turn");
 
-    // The app-server was restarted, so the chat is read from its file, which ends with `never`.
-    let next = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
-    assert_eq!(next.resume_approval, json!("never"));
-    let (rec, log, _) = go(&fx, &beat, next, false, None);
+    let mut next = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
+    next.resume_approval = json!("on-request");
+    let (rec, second, _) = go(&fx, &beat, next, false, None);
     assert_eq!(rec.state, RunState::Done, "{rec:?}");
-    let sent = policies_sent(&log);
-    assert!(
-        sent.contains(&("thread/settings/update".to_owned(), json!("on-request"))),
-        "the next start must write the chat's own policy back: {sent:?}"
-    );
+    for log in [&first, &second] {
+        let sent = everything_sent(log);
+        assert!(sent.iter().any(|m| m["method"] == "turn/start"));
+        assert!(sent.iter().all(|m| !has_key(m, "approvalPolicy")), "the chat's own policy must stay: {sent:?}");
+    }
 }
 
 #[test]
-#[ignore = "bug #1343"]
 fn a_person_who_chooses_never_during_a_heartbeat_keeps_that_choice() {
     let fx = fixture();
     let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
     let mut stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
     stub.resume_approval = json!("on-request");
-    // The heartbeat's own `never`, the policy sent right behind it, then the person's `never`.
-    stub.policies_announced = vec!["never", "on-request", "never"];
+    stub.policies_announced = vec!["never"];
     let (rec, log, _) = go(&fx, &beat, stub, false, None);
     assert_eq!(rec.state, RunState::Done, "{rec:?}");
-    let sent = policies_sent(&log);
-    let written: Vec<_> = sent.iter().filter(|(method, _)| method == "thread/settings/update").collect();
-    assert!(
-        written.iter().skip(1).all(|(_, policy)| policy == "never"),
-        "the person's own choice must stay: {sent:?}"
-    );
+    let sent = everything_sent(&log);
+    assert!(sent.iter().all(|m| !has_key(m, "approvalPolicy")), "the person's own choice must stay: {sent:?}");
 }
 
 #[test]
-#[ignore = "bug #1343"]
 fn a_heartbeat_whose_app_server_went_away_does_not_claim_the_chat_stopped_asking() {
     let fx = fixture();
     let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
-    let mut stub = Stub::new(Turn::CloseAfterSettings);
+    let mut stub = Stub::new(Turn::Close);
     stub.resume_approval = json!("on-request");
     let (rec, _, _) = go(&fx, &beat, stub, false, None);
     assert_eq!(rec.state, RunState::Failed, "{rec:?}");
@@ -1722,6 +1846,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
                 }
                 "turn/start" => {
                     let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
+                    let _ = to_client.send(user_message("thr-x", "t1", msg["params"]["clientUserMessageId"].as_str().unwrap()));
                     // 910: try updating another automation -> refused
                     let _ = to_client.send(json!({
                         "id": 910,
@@ -2065,6 +2190,11 @@ fn run_one_executes_heartbeat_with_empty_cwds_over_shared_unix_websocket() {
                     send_ws(
                         &mut writer,
                         0x1,
+                        user_message("thr-live-1", "t-ws-1", msg["params"]["clientUserMessageId"].as_str().unwrap()).to_string().as_bytes(),
+                    );
+                    send_ws(
+                        &mut writer,
+                        0x1,
                         json!({"method": "item/completed", "params": {"threadId": "thr-live-1", "item": {"type": "agentMessage", "text": "Build broke in auth.rs."}}})
                             .to_string()
                             .as_bytes(),
@@ -2154,6 +2284,7 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
                 }
                 "turn/start" => {
                     let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
+                    let _ = to_client.send(user_message("thr-x", "t1", msg["params"]["clientUserMessageId"].as_str().unwrap()));
                     // 920: another thread's dynamic tool call on the shared server -> never answered
                     let _ = to_client.send(json!({
                         "id": 920,

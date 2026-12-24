@@ -1,0 +1,36 @@
+"""Entry point of the detached advisor serving process: `python -m dreamference.advisor.http_server`."""
+
+import argparse
+import json
+import signal
+import sys
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+
+from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+from dreamference.advisor.http_constants import DEFAULT_PORT
+from dreamference.advisor.pair_readiness import PairReadiness
+from dreamference.advisor.stage_generator import StageGenerator
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point of the detached serving process."""
+    parser = argparse.ArgumentParser(prog="advisor-http")
+    parser.add_argument("--stage-argv", required=True, help="the stage-0 command as a JSON list")
+    parser.add_argument("--ckpt", required=True)
+    parser.add_argument("--root", required=True, help="the advisor directory of the setup")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    args = parser.parse_args(argv)
+    # A stop unwinds the folder that holds the question being answered.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    with tempfile.TemporaryDirectory(prefix="advisor-", ignore_cleanup_errors=True) as scratch:
+        stage_argv = json.loads(args.stage_argv)
+        generator = StageGenerator(stage_argv, Path(args.ckpt), scratch=scratch)
+        readiness = PairReadiness.of(stage_argv, Path(args.root))
+        AdvisorHttpServer(generator, readiness.ready, args.port).serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
