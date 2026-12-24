@@ -47,8 +47,8 @@ async function announcer(): Promise<Bonjour> {
   return bonjour;
 }
 
-/** A model server that counts the connections it accepts, whatever is asked over them. */
-async function countingModel(port: number) {
+/** A model server that counts the connections it accepts, whatever is asked over them. Its answer says whose it is. */
+async function countingModel(port: number, answer: string) {
   const seen = { connections: 0, turns: 0 };
   const server = http.createServer((req, res) => {
     req.resume().on("end", () => {
@@ -58,12 +58,12 @@ async function countingModel(port: number) {
       } else if (req.method === "POST" && req.url?.startsWith("/v1/responses")) {
         seen.turns += 1;
         const usage = { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 };
-        const item = { type: "message", role: "assistant", id: "msg-1", content: [{ type: "output_text", text: "from the primary" }] };
+        const item = { type: "message", role: "assistant", id: "msg-1", content: [{ type: "output_text", text: answer }] };
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.end([
           { type: "response.created", response: { id: "resp-1" } },
           { type: "response.output_item.added", item: { ...item, content: [] } },
-          { type: "response.output_text.delta", item_id: item.id, delta: "from the primary" },
+          { type: "response.output_text.delta", item_id: item.id, delta: answer },
           { type: "response.output_item.done", item },
           { type: "response.completed", response: { id: "resp-1", usage } },
         ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
@@ -188,8 +188,8 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
   // the ragon that runs on the node. One connection to it, whatever it asks, is a failure.
   it.runIf(isolated)("sends every client's requests to the primary and none to a node", async () => {
     const [primaryId, nodeId] = [`primary-${randomUUID()}`, `node-${randomUUID()}`];
-    const node = await countingModel(8000);
-    let primary = await countingModel(8100);
+    const node = await countingModel(8000, "from the node");
+    let primary = await countingModel(8100, "from the primary");
     // One responder for each machine: to stop one service of a responder takes its others off the network too.
     const publish = async (id: string, port: number, place: Record<string, string>) => {
       const machine = await announcer();
@@ -314,7 +314,7 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
       for (const { client, code, text } of waiting) expect(code, `${client} ended: ${text}`).toBeUndefined();
       expect(node.seen.connections, waiting.map(({ text }) => text).join("\n")).toBe(0);
 
-      primary = await countingModel(8100);
+      primary = await countingModel(8100, "from the primary");
       primaryOff = await publish(primaryId, 8100, { cluster: "acceptance" });
       await Promise.all(waiting.map(ended));
       await heard((message) => message.method === "turn/completed" && message.params?.turn?.status === "completed");
@@ -344,7 +344,7 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
   // Last: it takes every other machine off the network.
   it.runIf(isolated)("does not use this machine's own model when only a node of a cluster answers", async () => {
     await new Promise<void>((done) => publisher!.unpublishAll(() => done()));
-    const own = await countingModel(8000);
+    const own = await countingModel(8000, "from this machine");
     const txt = { proto: "1", node: member, state: "ready", main: "1", role: "node", primary: office };
     await once(publisher!.publish({ name: member, host: `${member}.local`, type: "ragon-node", port: 9, txt, probe: false }), "up");
     try {
