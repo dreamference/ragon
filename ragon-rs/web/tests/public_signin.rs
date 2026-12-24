@@ -1629,3 +1629,56 @@ async fn a_forge_attachment_counts_the_bytes_of_its_files_and_a_git_push_counts_
         assert_eq!(posted_as(&app, "/forge/ann/repo/issues", &ann, 601, declared, Some("Application/JSON")).await, 413);
     }
 }
+
+/// A form of parts with these headers (without the empty line after them) and lengths.
+fn form_of(boundary: &str, parts: &[(&str, usize)]) -> Vec<u8> {
+    let part = |(headers, len): &(&str, usize)| format!("--{boundary}\r\n{headers}\r\n\r\n{}\r\n", "x".repeat(*len));
+    format!("{}--{boundary}--\r\n", parts.iter().map(part).collect::<String>()).into_bytes()
+}
+
+#[tokio::test]
+async fn only_the_file_name_of_the_content_disposition_makes_a_part_a_file() {
+    let limits = public_limits::Config {
+        body_max: 600,
+        upload_file_max: 100,
+        upload_account_day_max: 100,
+        signin_per_addr_per_min: 10_000,
+        ..Default::default()
+    };
+    let r = rig_with(limits, public_session::Config::default(), 500);
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    let media = "multipart/form-data; boundary=b7";
+    // One byte over a file's size: a file is refused, a field is not.
+    let fields = [
+        r#"Content-Disposition: form-data; name="filename""#,
+        r#"Content-Disposition: form-data; name=filename"#,
+        r#"Content-Disposition: form-data; name="a; filename=b""#,
+        r#"Content-Disposition: form-data; name="a\"; filename=\"b""#,
+        "Content-Disposition: form-data; name=\"a\"\r\nX-Note: a; filename=\"b\"",
+    ];
+    let files = [
+        r#"Content-Disposition: form-data; name="a"; filename="b""#,
+        r#"content-disposition:form-data;name=a;FileName=b"#,
+        r#"Content-Disposition: form-data; name="a"; filename*=UTF-8''b"#,
+        r#"Content-Disposition: form-data; name="a"; filename*0="b"; filename*1="c""#,
+        r#"Content-Disposition: form-data; name="a\"; b"; filename = "c""#,
+        "Content-Disposition: form-data; name=\"a\";\r\n filename=\"b\"",
+    ];
+    for declared in [true, false] {
+        for headers in fields {
+            assert_eq!(attached(&app, &ann, media, form_of("b7", &[(headers, 101)]), declared).await, 200, "{headers}");
+        }
+        for headers in files {
+            assert_eq!(attached(&app, &ann, media, form_of("b7", &[(headers, 101)]), declared).await, 413, "{headers}");
+        }
+        // The boundary is read the same way.
+        let quoted = r#"multipart/form-data; boundary="b;7""#;
+        assert_eq!(attached(&app, &ann, quoted, form_of("b;7", &[(files[0], 101)]), declared).await, 413);
+    }
+    // Ten bytes of the day are left: two files of five fit beside a field called `filename`.
+    assert_eq!(attached(&app, &ann, media, form_of("b7", &[(files[0], 90)]), true).await, 200);
+    let three = form_of("b7", &[(files[0], 5), (fields[0], 5), (files[0], 5)]);
+    assert_eq!(attached(&app, &ann, media, three.clone(), true).await, 200);
+    assert_eq!(attached(&app, &ann, media, three, false).await, 413, "the day is used up");
+}

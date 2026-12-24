@@ -431,9 +431,12 @@ pub trait TurnSlots: Send + Sync {
     fn unanswered(&self, place: u64);
     /// The places the app-server can be asked about by now.
     fn askable(&self) -> Vec<Place>;
-    /// `thread` runs the detached review of `place`, whose answer was lost; false when the account
-    /// holds a place there already.
-    fn found(&self, place: u64, thread: &str) -> bool;
+    /// The app-server runs nothing for `place`: given back, unless it changed since `askable` told it.
+    fn idle(&self, place: &Place);
+    /// `thread` runs and may be the detached review of `place`, whose answer was lost: the place is
+    /// that thread's from now on. False when another place of the account holds the thread. A place
+    /// that changed since `askable` told it stays as it is, and the answer is true: it is taken.
+    fn found(&self, place: &Place, thread: &str) -> bool;
 }
 
 /// A place, for asking the app-server about it.
@@ -442,6 +445,9 @@ pub struct Place {
     pub thread: String,
     /// The review runs in a thread forked from `thread`, whose name was never told.
     pub detached: bool,
+    /// How often the place had changed when it was told. Asking takes a while, and another tab may
+    /// settle the place meanwhile.
+    pub changes: u64,
 }
 
 /// Carries the [`PublicSocket`] of an upgrade from `authorize` to the `/ws` handler, which takes it.

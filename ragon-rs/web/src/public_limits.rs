@@ -797,6 +797,11 @@ impl Limiter {
         true
     }
 
+    /// Counts a turn that runs already, past the limit too.
+    pub fn turn_running(&mut self, account: &str) {
+        *self.turns.entry(name_key(account)).or_insert(0) += 1;
+    }
+
     pub fn turn_end(&mut self, account: &str) {
         let k = name_key(account);
         if let Some(c) = self.turns.get_mut(&k) {

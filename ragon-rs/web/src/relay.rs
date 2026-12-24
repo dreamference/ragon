@@ -211,9 +211,12 @@ impl PublicTurns {
         let detached = method == "review/start" && request.pointer("/params/delivery").and_then(Value::as_str) == Some("detached");
         let mut taken = self.slots.take(thread, detached);
         if taken.is_none() {
-            for place in self.slots.askable() {
+            // Each place is read anew before it is asked about: settling one can change another.
+            let mut seen = HashSet::new();
+            while let Some(place) = self.slots.askable().into_iter().find(|place| !seen.contains(&place.id)) {
+                seen.insert(place.id);
                 if !still_runs(server, self.slots.as_ref(), &place).await {
-                    self.slots.give_back(place.id);
+                    self.slots.idle(&place);
                 }
             }
             taken = self.slots.take(thread, detached);
@@ -292,7 +295,7 @@ async fn still_runs(server: &Server, slots: &dyn crate::public::TurnSlots, place
             let text = |path: &str| answer.pointer(path).and_then(Value::as_str);
             let active = text("/result/thread/status/type") == Some("active");
             let forked = [text("/result/thread/forkedFromId"), text("/result/thread/parentThreadId")].contains(&Some(place.thread.as_str()));
-            if active && (!place.detached || (forked && slots.found(place.id, thread))) {
+            if active && (!place.detached || (forked && slots.found(place, thread))) {
                 runs = true;
                 break;
             }
