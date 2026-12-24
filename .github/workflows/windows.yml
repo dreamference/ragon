@@ -268,6 +268,9 @@ jobs:
           # `ragon server start|status|stop` and the restarts, the supervisor over its stand-in engine.
           cargo test --release -p ragon-supervisor --test drills
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
+          cargo test --release -p ragon-chat --lib hooks::tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The desk PATH through a real Windows sandbox (tracker #277). The gate fails the test instead of
       # skipping it when there is no ragon.
       - name: Desk sandbox against the built ragon
