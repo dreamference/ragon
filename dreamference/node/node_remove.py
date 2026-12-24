@@ -94,11 +94,11 @@ MESSAGES: Final[dict[str, str]] = {
     "node.remove.by_hand": "{name} is removed and its certificate is revoked, but {why}.",
     "node.remove.not_confirmed": (
         f"{{name}} is removed and its certificate is revoked, but it {NOT_CONFIRMED} ({{why}}). "
-        "It is asked every minute to delete them. If it is gone for good: {give_up}"
+        "{again} If it is gone for good: {give_up}"
     ),
     "node.remove.paired_since": (
-        "{name} was removed and its certificate revoked. It has been paired again since, so nothing "
-        "more was asked of it."
+        "{name} was removed and its certificate revoked. It was paired again since, and what it has "
+        "now is the new pairing's."
     ),
     "node.remove.given_up": (
         "{name} is not asked any more. The cluster's secrets may still be on it; its certificate is "
@@ -106,8 +106,8 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "node.remove.read": "{name} is removed; nothing is open any more.",
     "node.remove.ask_again": (
-        "{name} is removed already. Ask it again to delete the cluster's secrets on it?\n"
-        "  Lost: the cluster's certificate, keys and account copies on it.\n"
+        f"{{name}} is removed already, but it {NOT_CONFIRMED}. Ask it again?\n"
+        "  Lost: the cluster's certificate, keys and account copies, if they are still on it.\n"
         "  Kept on it: its projects, sessions, models and the Ragon install."
     ),
     "node.remove.secrets_unknown": "The cluster's secrets may still be on it.",
@@ -117,7 +117,10 @@ MESSAGES: Final[dict[str, str]] = {
     "node.remove.list_later": (
         "These nodes did not confirm the new revocation list and get it from the daily run: {names}."
     ),
-    "node.remove.no_timer": ("This machine does not ask by itself; run: ragon-admin node check"),
+    "node.remove.timer": "It is asked every minute to delete them.",
+    "node.remove.no_timer": (
+        "This machine does not ask it again by itself; run `ragon-admin node check` for that."
+    ),
     "node.remove.row": "The gate's list could not be written ({why}); run: ragon-admin node check",
     "node.remove.ask": (
         "Remove {name} from the cluster?\n"
@@ -379,7 +382,7 @@ class NodeRemove:
         with cls._no_long_search():
             told = NodePoolCheck.each({node_id: partial(RemovedNodes.tell, removal)}, TELL_S)
         left, remark = told.get(node_id, (False, "it did not answer in time"))
-        if left and NodePairing.stored(node_id) is not None:
+        if left and NodePairing.is_member(node_id):
             message = MESSAGES["node.remove.paired_since"].format(name=label)
             result = cls.answer(True, False, revoked, [], message)
             result["unconfirmed"] = []
@@ -391,11 +394,10 @@ class NodeRemove:
             result = cls.answer(True, False, ["pairing", "host-key", *revoked], [], message)
             result["unconfirmed"] = []
             return result
+        again = MESSAGES["node.remove.timer" if NodePoolTimer.install() else "node.remove.no_timer"]
         message = MESSAGES["node.remove.not_confirmed"].format(
-            name=label, why=remark, give_up=RemovedNodes.give_up_command(removal)
+            name=label, why=remark, again=again, give_up=RemovedNodes.give_up_command(removal)
         )
-        if not NodePoolTimer.install():
-            message = f"{message} {MESSAGES['node.remove.no_timer']}"
         result = cls.answer(True, False, revoked, [], message)
         result["unconfirmed"] = [CLUSTER_SECRETS]
         return result
