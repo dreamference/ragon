@@ -525,6 +525,17 @@ fn every_message_names_the_command_that_works() {
     }
 }
 
+/// Tracker #1559: it named the start of another service, without `sudo`, whatever was wrong.
+#[cfg(unix)]
+#[test]
+fn a_request_beside_a_stopped_service_names_its_start() {
+    use crate::node_account::ServiceNode;
+    let mut machine = Machine::new();
+    machine.service = Some(NodeFiles::Service(ServiceNode::new(Path::new("/tmp/no service")).named("my-node")));
+    let (code, said) = part(&machine, "", false, |flow| flow.run(false));
+    assert!(code == 1 && said.contains("`sudo ragon server start --name my-node --state-dir '/tmp/no service'`"), "{code} {said}");
+}
+
 /// Tracker #1559: the key is there but could not be written: that is one for a retry.
 #[test]
 fn a_used_request_whose_key_cannot_be_written_is_kept() {

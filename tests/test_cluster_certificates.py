@@ -816,6 +816,7 @@ def test_a_node_installs_only_what_its_own_primary_signed(nodes):
     node.pin.unlink()
     result = node.serve("certificate-install", _package(NODE, good, trust))
     assert result.returncode == 1 and "follows no primary: add the node again" in result.stderr
+    assert f"`ragon-admin node add {NODE}`" in result.stderr  # tracker #1559
     node.pin.write_bytes(pin)
     result = node.serve("certificate-install", _package(NODE, good, trust))
     assert result.returncode == 0, result.stderr

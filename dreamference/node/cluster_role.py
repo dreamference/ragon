@@ -267,7 +267,7 @@ class ClusterRole:
             people = export.write(out)
         cls._say(
             f"✅ {people} user(s) and their folders are in {out}. It holds password hashes: keep it"
-            " private.\nOn a primary, `ragon-admin node user import` reads its users.json."
+            " private.\nOn a primary, `ragon-admin node user import users.json` adds them from it."
         )
         if args.without_homes and (left := export.homes()):
             cls._say(f"⚠️  Not in it, as you asked: the homes of {', '.join(left.values())}.")

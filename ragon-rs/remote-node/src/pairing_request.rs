@@ -308,7 +308,7 @@ impl<'a> Flow<'a> {
         let id = match self.available(id, record.as_ref()) {
             Ok(id) => id,
             Err(_) if installer => return 0,
-            Err(problem) => return self.console.said(problem, 1),
+            Err(problem) => return self.console.said(&problem, 1),
         };
         if let Some(record) = record
             && let Some(finished) = self.resume(record)
@@ -325,20 +325,18 @@ impl<'a> Flow<'a> {
 
     /// This node's id, or why it cannot ask. A node that joins may have none: it can still be the first
     /// machine, and only a request needs the id.
-    fn available(&self, id: Option<String>, record: Option<&Record>) -> Result<Option<String>, &'static str> {
+    fn available(&self, id: Option<String>, record: Option<&Record>) -> Result<Option<String>, String> {
         if !self.node.enabled() {
-            return Err("Node pairing requests are switched off.");
+            return Err("Node pairing requests are switched off.".into());
         }
-        let Ok(follows) = self.follows() else {
-            return Err("This node's service does not answer. Start it with `ragon server start`, then try again.");
-        };
+        let follows = self.follows().map_err(|reason| format!("This machine cannot ask for a pairing: {}.", printable(&reason)))?;
         // Stopped after the last step but one: this node follows the primary of its open request.
         let finishing = record.is_some_and(|record| follows.as_ref() == Some(&record.primary_id));
         let id = id.filter(|id| wire::is_node_id(id));
         if (id.is_none() && !self.joining) || (follows.is_some() && !finishing) {
-            return Err(NOT_ALONE);
+            return Err(NOT_ALONE.into());
         }
-        if self.node.terminal() { Ok(id) } else { Err("Open a terminal to request pairing.") }
+        if self.node.terminal() { Ok(id) } else { Err("Open a terminal to request pairing.".into()) }
     }
 
     /// Asks for the primary and checks both ends.
