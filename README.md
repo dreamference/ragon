@@ -222,7 +222,7 @@ nothing to pay per token, ever.
 | **Web search and fetch** | Through a private SearXNG on your own machine: no search account, no API key. |
 | **Code and document indexes** | Definitions, callers and impact across your repository (`ragon-code`), plus local search over your PDFs, Office files and mail (`ragon-docs`). [More →](https://ragon.dreamference.ai/docs/extend/documents/) |
 | **Your existing skills & Desk work** | Skills you wrote for Claude Code, Gemini CLI, OpenClaw or Hermes work unchanged; offline Word, Excel, PowerPoint and PDF skills with visual checks and undo are built in. [More →](https://ragon.dreamference.ai/docs/extend/skills/) |
-| **Ask, Work and Admin in a browser** | `ragon web`: questions with web search, image search and dictation, your agent sessions, and **Admin mode**, from this machine or a paired phone. [More →](https://ragon.dreamference.ai/docs/apps/web/) |
+| **Ask, Work and Admin in a browser** | `ragon web`: questions with web search, image search and dictation, your agent sessions, and **Admin mode**, from this machine or a phone signed in to your account. [More →](https://ragon.dreamference.ai/docs/apps/web/) |
 | **Desktop app & VS Code extension** | Ask, Work and Admin in a native window, with approvals, diffs and undo ([Desktop app →](https://ragon.dreamference.ai/docs/apps/desktop/use/)), plus the **Ragon VS Code extension** ([VS Code →](https://ragon.dreamference.ai/docs/ide/)). |
 | **Gmail, Drive, Calendar** (preview) | Read-only, through a sign-in that stays on your machine. Switched off entirely at `/airgapped on`. |
 

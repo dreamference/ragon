@@ -75,7 +75,7 @@
  "features.h310": "🧩 既存のスキルがそのまま使えます",
  "features.p11": "Claude Code、Gemini CLI、OpenClaw、Hermes 用に書いたスキルが、そのまま動きます。",
  "features.h312": "💬 ブラウザで使う Ask",
- "features.p13": "Web 検索、画像検索、音声入力を使った質問と、エージェントのセッションを、このマシンやペアリングしたスマートフォンから、同じローカルモデルで利用できます。",
+ "features.p13": "Web 検索、画像検索、音声入力を使った質問と、エージェントのセッションを、このマシンやアカウントでサインインしたスマートフォンから、同じローカルモデルで利用できます。",
  "features.h314": "🪟 デスクトップアプリ <span class=\"tag\">プレビュー</span>",
  "features.p15": "Ask と Work が 1 つのウィンドウに。DGX Spark、Mac、Linux、Windows で使えます。承認付きのエージェントセッション、レビューペイン、ワークツリー、元に戻す機能を備えています。",
  "features.h316": "📬 Gmail、Drive、Calendar <span class=\"tag\">プレビュー</span>",

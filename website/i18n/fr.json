@@ -75,7 +75,7 @@
  "features.h310": "🧩 Vos skills existantes",
  "features.p11": "Les skills que vous avez déjà écrites pour Claude Code, Gemini CLI, OpenClaw ou Hermes fonctionnent telles quelles.",
  "features.h312": "💬 Ask, dans un navigateur",
- "features.p13": "Des questions avec recherche web, recherche d'images et dictée, et vos sessions d'agent, depuis cette machine ou un téléphone appairé, sur le même modèle local.",
+ "features.p13": "Des questions avec recherche web, recherche d'images et dictée, et vos sessions d'agent, depuis cette machine ou un téléphone connecté à votre compte, sur le même modèle local.",
  "features.h314": "🪟 Application de bureau <span class=\"tag\">preview</span>",
  "features.p15": "Ask et Work dans une seule fenêtre, sur le DGX Spark, un Mac, Linux ou Windows : sessions d'agent avec approbations, volet de revue, worktrees et annulation.",
  "features.h316": "📬 Gmail, Drive, Calendar <span class=\"tag\">preview</span>",

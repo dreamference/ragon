@@ -75,7 +75,7 @@
  "features.h310": "🧩 The skills you already have",
  "features.p11": "Skills you wrote for Claude Code, Gemini CLI, OpenClaw or Hermes work here as they are.",
  "features.h312": "💬 Ask, in a browser",
- "features.p13": "Questions with web search, image search and speaking instead of typing, and your helper sessions too, from this machine or from a phone you have paired with it. It all uses the same model on your machine.",
+ "features.p13": "Questions with web search, image search and speaking instead of typing, and your helper sessions too, from this machine or from a phone signed in to your account. It all uses the same model on your machine.",
  "features.h314": "🪟 Desktop app <span class=\"tag\">preview</span>",
  "features.p15": "Ask and Work in one window, on the DGX Spark, a Mac, Linux or Windows. The helper's sessions ask your approval, and there is a pane for reviewing changes, separate working copies, and undo.",
  "features.h316": "📬 Gmail, Drive, Calendar <span class=\"tag\">preview</span>",
