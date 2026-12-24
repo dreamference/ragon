@@ -127,7 +127,7 @@ pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 /// copies it to its fixed path.
 pub const RESCUE_COMMAND: &str = "ragon-rescue";
 
-/// The primary's watchdog (`ragon-rs/watchdog/`, Linux and macOS). Its own `install`, run as root, copies it
+/// The primary's watchdog (`ragon-rs/watchdog/`, every system). Its own `install`, run as root or administrator, copies it
 /// for its service; run again after an update, it copies the new one. Never linked onto PATH.
 pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
 
@@ -1386,7 +1386,6 @@ where
                 | MONITOR_COMMAND
                 | AUTOMATIONS_RUNNER_COMMAND
                 | AUTOMATIONS_CLI_COMMAND
-                | WATCHDOG_COMMAND
         ) && !cfg!(target_os = "linux")
         {
             continue;
