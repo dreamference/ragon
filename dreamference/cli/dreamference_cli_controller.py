@@ -3958,11 +3958,7 @@ class DreamferenceCLIController:
         print(outcome["message"])
         unconfirmed = outcome.get("unconfirmed")
         # A node that is off is removed all the same; the message says what is still on it.
-        complete = (
-            not unconfirmed
-            or unconfirmed == ["cluster-secrets"]
-            or (args.local_only and unconfirmed == ["node-key"])
-        )
+        complete = not set(unconfirmed or ()) - {"cluster-secrets", "node-key"}
         return 0 if outcome["removed"] and complete else 1
 
     @staticmethod
