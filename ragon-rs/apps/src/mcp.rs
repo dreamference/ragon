@@ -88,7 +88,7 @@ impl Backend for Live {
 
     fn sends_allowed(&self) -> bool {
         std::env::var(SEND_CARD_ENV).is_ok_and(|value| value.trim() == "1")
-            && crate::desk_work_enabled(ragon_airgapped::user_config_file().as_deref())
+            && crate::desk_work_enabled(ragon_airgapped::codex_home().as_deref())
     }
 
     fn post(&self, path: &str, meta: &str, body: &[u8]) -> Result<(u16, String), http::PostError> {

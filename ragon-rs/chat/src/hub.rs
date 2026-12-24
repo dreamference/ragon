@@ -3933,7 +3933,7 @@ impl Hub {
             self.airgapped = (self.airgap)();
             self.airgap_read = now;
             if let Some(file) = &self.config.settings_file {
-                self.config.settings = ChatSettings::load_from(Some(file));
+                self.config.settings = ChatSettings::load_for(self.config.browser_home.as_deref(), Some(file));
             }
         }
         self.withhold_sealed();

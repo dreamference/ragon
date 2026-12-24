@@ -151,9 +151,14 @@ def test_stage_projects_the_primary_desk_switch_without_copying_user_configurati
     tmp_path, monkeypatch
 ):
     from dreamference.chat.gmail_search_service import DESK_WORK_FLAG, DESK_WORK_ON
+    from dreamference.config.config_path_resolver import ConfigPathResolver
 
     user_config = tmp_path / "user.toml"
-    monkeypatch.setattr(module.ConfigPathResolver, "user_path", lambda: user_config)
+    codex_home = tmp_path / ".ragon"
+    codex_home.mkdir()
+    codex_config = codex_home / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", lambda: user_config)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
     folder = tmp_path / "mount"
     flag = folder / DESK_WORK_FLAG
     assert GoogleService.stage(str(folder))
@@ -161,12 +166,17 @@ def test_stage_projects_the_primary_desk_switch_without_copying_user_configurati
 
     user_config.write_text("[features]\ndesk_work = true\n", encoding="utf-8")
     assert GoogleService.stage(str(folder))
-    assert flag.read_bytes() == DESK_WORK_ON
-    assert not (folder / user_config.name).exists()
-
-    user_config.write_text("[features]\ndesk_work = false\n", encoding="utf-8")
-    assert GoogleService.stage(str(folder))
     assert not flag.exists()
+
+    codex_config.write_text("[features]\ndesk_work = true\n", encoding="utf-8")
+    assert GoogleService.stage(str(folder))
+    assert flag.read_bytes() == DESK_WORK_ON
+    assert not (folder / codex_config.name).exists()
+
+    for off in ("[features]\ndesk_work = false\n", '[features]\ndesk_work = "true"\n'):
+        codex_config.write_text(off, encoding="utf-8")
+        assert GoogleService.stage(str(folder))
+        assert not flag.exists()
 
 
 def test_stage_reports_an_unwritable_folder(tmp_path):

@@ -676,6 +676,11 @@ async fn start_session(
     let user_config_path = dirs.user_config_for(environment);
     let mut settings = hub_config_in(&user_config_path, data_dir);
     settings.browser_home = Some(environment.codex_home.clone());
+    settings.settings.desk_work = ragon_web_server::chat_settings::ChatSettings::load_for(
+        Some(&environment.codex_home),
+        None,
+    )
+    .desk_work;
     let mut hub = Hub::new(
         settings,
         agent,
