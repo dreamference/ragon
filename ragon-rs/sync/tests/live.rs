@@ -246,13 +246,22 @@ async fn a_phone_follows_a_turn_on_the_laptop_answers_its_approval_steers_and_st
     let stop = heard(&mut heard_rx, |v| v["method"] == "turn/interrupt").await;
     assert_eq!(stop["params"]["turnId"], "turn-1");
     assert_eq!(state_of(&base, &phone, sent["command"]["id"].as_u64().unwrap()).await["state"], "done");
+    // Ragon stopped the turn: the phone is told why, once, and nothing of the excluded thread's.
+    let reason = |thread: &str| json!({ "method": "warning", "params": { "threadId": thread, "message": format!("The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume {thread}") } });
+    say.send(reason(HIDDEN)).unwrap();
+    say.send(reason(T)).unwrap();
     // When the turn ends, the next message starts a turn, with the model chosen.
     say.send(json!({ "method": "turn/completed", "params": { "threadId": T, "turn": { "id": "turn-1" } } })).unwrap();
     for _ in 0..50 {
-        if follow(&base, &phone, 0).await["running"] == false {
+        seen = follow(&base, &phone, 0).await;
+        if seen["running"] == false {
             break;
         }
     }
+    let told: Vec<&Value> = seen["events"].as_array().unwrap().iter().map(|e| &e["message"]).filter(|m| m["method"] == "warning").collect();
+    assert_eq!(told, [&reason(T)]);
+    // Asked of the hub itself: its route answers nothing for a thread it does not store.
+    assert!(server.sync_live().unwrap().follow(HIDDEN, 0).events.is_empty(), "the stop reason of a thread kept on its device");
     let (_, sent) = command(&base, &phone, json!({ "kind": "send", "thread": T, "text": "now the docs", "model": "fake-model" })).await;
     let start = heard(&mut heard_rx, |v| v["method"] == "turn/start").await;
     assert_eq!((start["params"]["model"].as_str(), start["params"]["threadId"].as_str()), (Some("fake-model"), Some(T)));
