@@ -630,6 +630,9 @@ fn the_real_service_manager_runs_the_version_that_the_record_names() {
         wait_for(|| state(&name).0 == 1);
     };
 
+    for folder in [&folders.state, &folders.generations] {
+        fs::create_dir_all(folder).unwrap();
+    }
     machine().prepare_rescue(&layout).unwrap();
     write_record(&layout, State::Adopting);
     machine().guard_starts(true).unwrap();
@@ -702,6 +705,13 @@ struct Gone<'a>(&'a Folders, &'a Path, &'a str);
 
 impl Drop for Gone<'_> {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            let log = "Get-EventLog -LogName Application -Source Ragon -Newest 5 -ErrorAction SilentlyContinue";
+            println!(
+                "{}",
+                powershell(&format!("({log}).ReplacementStrings; exit 0"))
+            );
+        }
         for args in [["stop", self.2], ["delete", self.2]] {
             let _ = Command::new(system("sc.exe")).args(args).output();
         }

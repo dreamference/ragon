@@ -1160,12 +1160,22 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-      # Without the launcher's manifest above it, the crate builds alone (as in job `tools`).
+      # Without the launcher's manifest above it, each crate builds alone (as in job `tools`).
+      - name: A guarded service starts the version that the update record names
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f ragon-rs/Cargo.toml
+          cd ragon-rs/update-rollback
+          # The examples are the programs that the tests start.
+          cargo build --examples
+          cargo test --test services -- --include-ignored --nocapture | tee services.log
+          grep -q "^test result: ok. 9 passed" services.log
       - name: A killed engine comes back under start, service and task
         shell: bash
         run: |
           set -euo pipefail
-          rm ragon-rs/Cargo.toml
+          rm -f ragon-rs/Cargo.toml
           cd ragon-rs/supervisor
           for drill in a_started_server_comes_back_after_a_kill_and_answers \
             registered::a_service_brings_a_killed_engine_back_and_status_says_so \
