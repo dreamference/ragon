@@ -320,25 +320,33 @@ class CloudTasks:
         state.setdefault("environments", {})
         return state
 
-    def save(self, state: dict[str, Any]) -> None:
-        """Write the state atomically with owner-only permissions.
+    @contextlib.contextmanager
+    def changing(self, wait: float = STORE_WAIT_S) -> Iterator[dict[str, Any]]:
+        """The one way to change the store: the state as it is on the disk now, under its lock.
 
-        How a task ended stands: where another process stored an end since `state` was read, `state`
-        takes it over.
+        Change what it gives and `save` it before leaving. Nothing that another process stored comes
+        between the read and the write, so no older picture of a task is written back. A task that
+        has ended stays as it was stored; only `make_room` and `fit` drop it, for new ones.
+
+        Raises:
+            OSError: The lock cannot be had now, whatever the reason, or the store cannot be read.
+            ValueError: The store is not usable.
+        """
+        with self._starts(wait=wait) as held:
+            if not held:
+                raise BlockingIOError("the cloud store is in use")
+            yield self.load()
+
+    def save(self, state: dict[str, Any]) -> None:
+        """Write the state atomically with owner-only permissions; called inside `changing`.
 
         Raises:
             OSError: It cannot be written now, or another process holds the store.
-            ValueError: It is over the limit, or the stored one is not usable.
+            ValueError: It is over the limit.
         """
         with self._starts(wait=STORE_WAIT_S) as held:
             if not held:
                 raise BlockingIOError("the cloud store is in use")
-            for identifier, stored in self.load()["tasks"].items():
-                task = state["tasks"].get(identifier)
-                if not (isinstance(task, dict) and isinstance(stored, dict)):
-                    continue
-                if stored.get("status") in FINAL and stored["status"] != task.get("status"):
-                    state["tasks"][identifier] = stored
             self._write(state)
 
     def _write(self, state: dict[str, Any]) -> None:
@@ -372,34 +380,30 @@ class CloudTasks:
             return None
         if not isinstance(setup_script, str) or not bounded_text(setup_script, SETUP_LIMIT):
             return None
-        state = self.load()
         identifier = "env_" + secrets.token_hex(6)
-        state["environments"][identifier] = {
-            "id": identifier,
-            "label": label,
-            "repo_url": repo_url,
-            "setup_script": setup_script,
-        }
-        self.save(state)
+        with self.changing() as state:
+            state["environments"][identifier] = {
+                "id": identifier,
+                "label": label,
+                "repo_url": repo_url,
+                "setup_script": setup_script,
+            }
+            self.save(state)
         return identifier
 
     def remove_environment(self, identifier: str) -> bool:
         """Remove an environment when it exists and no pending or running task uses it."""
         if not isinstance(identifier, str) or not ID_RE.fullmatch(identifier):
             return False
-        state = self.load()
-        if identifier not in state["environments"]:
-            return False
-        in_use = any(
-            isinstance(t, dict)
-            and t.get("environment_id") == identifier
-            and t.get("status") in (PENDING, RUNNING)
-            for t in state["tasks"].values()
-        )
-        if in_use:
-            return False
-        state["environments"].pop(identifier, None)
-        self.save(state)
+        with self.changing() as state:
+            in_use = any(
+                self._open(task) and task.get("environment_id") == identifier
+                for task in state["tasks"].values()
+            )
+            if in_use or identifier not in state["environments"]:
+                return False
+            state["environments"].pop(identifier)
+            self.save(state)
         return True
 
     @classmethod
@@ -448,13 +452,16 @@ class CloudTasks:
 
     def bind_account(self, user: str, identifier: str, subject: str | None) -> None:
         """Note the sender's account on a new task and its attempts: their model calls count for it."""
-        state = self.load()
-        task = self.owned(user, state, identifier)
-        if task is None or subject is None:
+        if subject is None:
             return
-        for job in (task, *self.sibling_jobs(state, task)):
-            job["account"] = subject
-        self.save(state)
+        with self.changing() as state:
+            task = self.owned(user, state, identifier)
+            if task is None:
+                return
+            for job in (task, *self.sibling_jobs(state, task)):
+                if self._open(job):
+                    job["account"] = subject
+            self.save(state)
 
     def model_caller(self, token: str, own: set[str]) -> dict[str, Any] | None:
         """The running task a model token belongs to: its `user` and `account`; None for any other.
@@ -494,6 +501,10 @@ class CloudTasks:
             return self.not_found(route)
         parts = [p for p in tail.split("/") if p][1 if tail.startswith("wham/") else 2 :]
         try:
+            if parts == ["tasks"] and method == POST:
+                with self.changing() as state:
+                    self.expire(state)
+                    return self.create(user, state, body)
             state = self.load()
         except (OSError, ValueError):
             return 503, {
@@ -506,8 +517,6 @@ class CloudTasks:
                 if method == GET
                 else self.not_found(route)
             )
-        if parts == ["tasks"] and method == POST:
-            return self.create(user, state, body)
         if method != GET:
             return self.not_found(route)
         if parts == ["tasks", "list"]:
@@ -942,8 +951,7 @@ class CloudTasks:
         """Pause in-progress task clocks across a primary restart until each node is seen again."""
         if not self.enabled():
             return
-        with contextlib.suppress(OSError, ValueError):
-            state = self.load()
+        with contextlib.suppress(OSError, ValueError), self.changing() as state:
             changed = False
             for task in state["tasks"].values():
                 if (
@@ -960,21 +968,23 @@ class CloudTasks:
 
     def sync_away(self, away: set[str]) -> None:
         """Pause expiry while a task's placed node is away, and resume when it returns (S25)."""
-        try:
-            state = self.load()
-        except (OSError, ValueError):
-            return
         now = self.clock()
-        changed = False
-        for task in state["tasks"].values():
-            if not isinstance(task, dict) or task.get("status") != RUNNING:
-                continue
-            if self._update_pause(task, task.get("node_id") in away, now):
-                changed = True
-        if changed:
-            # A store that is full or cannot be written must not fail the request that ran this.
-            with contextlib.suppress(OSError, ValueError):
-                self.save(state)
+
+        def update(state: dict[str, Any]) -> bool:
+            changed = False
+            for task in state["tasks"].values():
+                if isinstance(task, dict) and task.get("status") == RUNNING:
+                    changed |= self._update_pause(task, task.get("node_id") in away, now)
+            return changed
+
+        # A store that is full or cannot be written must not fail the request that ran this, and
+        # one with nothing to note is not locked.
+        with contextlib.suppress(OSError, ValueError):
+            if not update(self.load()):
+                return
+            with self.changing() as state:
+                if update(state):
+                    self.save(state)
 
     @staticmethod
     def _update_pause(task: dict[str, Any], is_away: bool, now: float) -> bool:
@@ -1026,8 +1036,17 @@ class CloudTasks:
             self._is_file(folder / LOCAL_REPORTS_DIR / name) for folder in folders
         )
 
+    def _may_have_result(self, identifier: str) -> bool:
+        """`_result_waits`, and True when that cannot be told now."""
+        try:
+            return self._result_waits(identifier)
+        except OSError:
+            return True
+
     def expire(self, state: dict[str, Any]) -> None:
         """End every unpaused task that has run past its limit as an error (saved on change).
+
+        Outside `changing`, `state` becomes the state as it is stored then.
 
         The time a job waits for its place on this machine is not its running time. One that finished
         in time and whose result waits, as on a full disk, is not ended, nor is one of which that
@@ -1040,12 +1059,12 @@ class CloudTasks:
             self._ends(identifier, task, now) for identifier, task in state["tasks"].items()
         ):
             return
-        current = self._has_turn()
-        with contextlib.suppress(OSError, ValueError), self._starts(wait=0) as held:
-            if held:
-                if not current:
-                    state["tasks"].update(self.load()["tasks"])
-                self._end_overdue(state, now)
+        if self._has_turn():
+            self._end_overdue(state, now)
+            return
+        with contextlib.suppress(OSError, ValueError), self.changing(wait=0) as current:
+            self._end_overdue(current, now)
+            state.update(current)
 
     def _ends(self, identifier: str, task: dict[str, Any], now: float) -> str | None:
         """Why a task has to end now; None while it may go on or that cannot be told."""
@@ -1064,13 +1083,12 @@ class CloudTasks:
             if error is None:
                 continue
             if error not in (NO_WORKER, NO_PLACE) or self._ends_wait(identifier, task):
-                task.update(status=FAILED, error=error, updated_at=now, secret=None)
-                task.pop(STARTING_DIFF, None)
-                task.pop(MODEL_TOKEN, None)
+                task.update(status=FAILED, error=error, updated_at=now)
+                self._drop_job(task)
                 changed = True
         if changed:
             # A store that is full or cannot be written must not fail the read that noticed the
-            # expiry; the next write that works keeps it.
+            # expiry; the next look ends it again.
             with contextlib.suppress(OSError, ValueError):
                 self.save(state)
 
@@ -1135,31 +1153,33 @@ class CloudTasks:
             yield True
             return
         with contextlib.ExitStack() as stack:
-            held, failed = True, None
-            # Where the folder cannot be locked there is no start to agree with (no `fcntl`, no spool).
-            with contextlib.suppress(ImportError, OSError):
-                import fcntl  # noqa: F401
-
-                try:
-                    folder = os.open(self.store_dir(), os.O_RDONLY | os.O_DIRECTORY)
-                except (FileNotFoundError, NotADirectoryError):
+            held = True
+            try:
+                folder = os.open(self.store_dir(), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            except (FileNotFoundError, NotADirectoryError):
+                pass  # no store and no spool: there is nobody to agree with
+            except OSError:
+                if wait:
                     raise
-                except OSError as error:
-                    held, failed = False, error
-                    raise
+                held = False
+            else:
                 stack.callback(os.close, folder)
                 held = self._lock(folder, wait)
-            if wait and failed is not None:
-                raise failed
             self._turn.held = held
             stack.callback(setattr, self._turn, "held", False)
             yield held
 
     @staticmethod
     def _lock(folder: int, wait: float) -> bool:
-        """Lock an open folder; False when another process has it for longer than `wait` seconds."""
-        import fcntl
+        """Lock an open folder; False when that fails, for any reason, for longer than `wait` seconds.
 
+        Raises:
+            OSError: It cannot be locked, for a caller that waits without an end.
+        """
+        try:
+            import fcntl
+        except ImportError:
+            return True  # no cloud task runs on such a machine
         if wait == math.inf:
             fcntl.flock(folder, fcntl.LOCK_EX)
             return True
@@ -1167,7 +1187,7 @@ class CloudTasks:
         while True:
             try:
                 fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            except OSError:  # held by another process, or no lock to be had now (ENOLCK)
                 if time.monotonic() >= end:
                     return False
                 time.sleep(STORE_RETRY_S)
@@ -1385,17 +1405,37 @@ class CloudTasks:
             return False
         environment = state["environments"].get(task["environment_id"])
         node = await place(user) if environment else None
-        # No await between a load and its save below: a create or report saved while `place` or
-        # `launch` ran is never overwritten, because each step reloads and changes this task only.
-        state = self.load()
+        # No await inside `changing`: what was stored while `place` or `launch` ran stands.
+        with self.changing() as state:
+            job = self._job_for(user, identifier, state, node)
+        if job is None or node is None:
+            return False
+        accepted = await launch(node, job)
+        self.settle(user, identifier, RUNNING if accepted else FAILED)
+        return accepted
+
+    def _job_for(
+        self, user: str, identifier: str, state: dict[str, Any], node: str | None
+    ) -> dict[str, Any] | None:
+        """Mark a pending task as running on `node`; its job document, or None when it does not run.
+
+        Args:
+            user: The task's owner.
+            identifier: The task id.
+            state: What `changing` gave; it is saved here.
+            node: The machine that runs it; None when none can.
+        """
         self.expire(state)
         task = self.owned(user, state, identifier)
-        if task is None or task["status"] != PENDING or not environment:
-            return False
+        if task is None or task["status"] != PENDING:
+            return None
+        environment = state["environments"].get(task["environment_id"])
+        if not environment:
+            return None
         secret = task.get("secret")
         if not (node and secret and isinstance(node, str) and ID_RE.fullmatch(node)):
-            self.settle(user, identifier, FAILED)
-            return False
+            self._settle(state, task, FAILED)
+            return None
         job = {
             "task_id": identifier,
             "repo_url": environment["repo_url"],
@@ -1409,8 +1449,8 @@ class CloudTasks:
         if STARTING_DIFF in task:
             job[STARTING_DIFF] = task.pop(STARTING_DIFF)
             if len(json.dumps(job).encode()) > JOB_BODY_LIMIT:
-                self.settle(user, identifier, FAILED)
-                return False
+                self._settle(state, task, FAILED)
+                return None
         # Running before the hand-over, so a fast node's report is not refused as "not running".
         now = self.clock()
         task.update(
@@ -1422,9 +1462,7 @@ class CloudTasks:
             paused_s=0.0,
         )
         self.save(state)
-        accepted = await launch(node, job)
-        self.settle(user, identifier, RUNNING if accepted else FAILED)
-        return accepted
+        return job
 
     def settle(self, user: str, identifier: str, status: str) -> None:
         """After the hand-over: drop the secret, and fail the task when the node refused it.
@@ -1432,17 +1470,27 @@ class CloudTasks:
         A node that was told that the task's hour begins has the job, whatever its answer says here:
         its worker may be running it.
         """
-        state = self.load()
-        task = self.owned(user, state, identifier)
-        if task is None:
-            return
+        with self.changing() as state:
+            task = self.owned(user, state, identifier)
+            if task is not None and self._open(
+                task
+            ):  # how one ended stands, with all that was stored with it
+                self._settle(state, task, status)
+
+    def _settle(self, state: dict[str, Any], task: dict[str, Any], status: str) -> None:
+        """`settle` for an open task of the state that `changing` gave."""
+        self._drop_job(task)
+        begun = STARTED_AT in task and not task.get(START_CLAIMED)
+        if status == FAILED and not begun and not self._may_have_result(task["id"]):
+            task.update(status=FAILED, error=NOT_TAKEN, updated_at=self.clock())
+        self.save(state)
+
+    @staticmethod
+    def _drop_job(task: dict[str, Any]) -> None:
+        """Forget what only the job's hand-over needs."""
         task["secret"] = None
         task.pop(STARTING_DIFF, None)
         task.pop(MODEL_TOKEN, None)
-        begun = STARTED_AT in task and not task.get(START_CLAIMED)
-        if status == FAILED and task["status"] in (PENDING, RUNNING) and not begun:
-            task.update(status=FAILED, error=NOT_TAKEN, updated_at=self.clock())
-        self.save(state)
 
     def report(
         self, node_id: str, identifier: str, secret: str, document: object
@@ -1457,10 +1505,8 @@ class CloudTasks:
         ):
             return self.not_found("report")
         try:
-            # From the read to the write: neither another gate nor the end of the hour comes between.
-            with self._starts(wait=STORE_WAIT_S) as held:
-                if held:
-                    return self._take_report(self.load(), node_id, identifier, secret, document)
+            with self.changing() as state:
+                return self._take_report(state, node_id, identifier, secret, document)
         except (OSError, ValueError):
             pass
         return HTTP_UNAVAILABLE, {
@@ -1470,7 +1516,7 @@ class CloudTasks:
     def _take_report(
         self, state: dict[str, Any], node_id: str, identifier: str, secret: str, document: object
     ) -> tuple[int, dict[str, Any]]:
-        """`report`, once nobody else can change the store."""
+        """`report`, for the state that `changing` gave."""
         candidate = state["tasks"].get(identifier)
         if (
             isinstance(candidate, dict)
@@ -1542,6 +1588,7 @@ class CloudTasks:
         status, turns, diff, error = checked
         now = self.clock()
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=now)
+        self._drop_job(task)
         try:
             if not self.fit(task["user"], state, task["id"]):
                 self._compact_report(state, task, diff)
