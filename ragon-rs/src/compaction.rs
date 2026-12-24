@@ -1231,35 +1231,83 @@ mod tests {
         assert_eq!(windows_hook_line_in(SHELL, &ours, Path::new(r"C:\w\[x]")), None);
     }
 
+    /// Hooks that put the event in `$input` themselves (ragon-tracker#1546).
+    const ASSIGNS_INPUT: [&str; 4] = [
+        "$input = [Console]::In.ReadToEnd(); $input.Trim()",
+        "using namespace System.IO\n${INPUT}=[Console]::In.ReadToEnd(); $input.Trim()",
+        "if ($true) { $input = [Console]::In.ReadToEnd() | ConvertFrom-Json }; if ($input.tool -eq 1) { '{\"tool\": 1}' }",
+        "$input = $input | ConvertFrom-Json; if ($input.tool -eq 1) { '{\"tool\": 1}' }",
+    ];
+
+    #[test]
+    fn a_hook_that_assigns_input_is_wrapped_in_every_folder() {
+        let folder = Path::new(r"C:\w\plain");
+        for shell in ["powershell.exe", r"C:\Program Files\PowerShell\7\pwsh.exe", "pwsh"] {
+            for line in ASSIGNS_INPUT {
+                let sent = windows_hook_line_in(shell, line, folder).unwrap();
+                assert!(sent.starts_with("$ragon = '") && sent.ends_with(WINDOWS_USER_HOOK), "{sent}");
+            }
+            for line in ["$input | findstr tool", "$x = $input", "$input_text = 1", "input = 1", "'ü$input'", "$input.tool -eq 1"] {
+                assert_eq!(windows_hook_line_in(shell, line, folder), None, "{line}");
+            }
+        }
+        assert_eq!(windows_hook_line_in("cmd.exe", ASSIGNS_INPUT[0], folder), None);
+        // PowerShell 7 starts in the right folder, whatever its name is.
+        let sent = windows_hook_line_in("pwsh.exe", ASSIGNS_INPUT[0], Path::new(r"C:\w\[x]")).unwrap();
+        assert!(!sent.contains("Set-Location"), "{sent}");
+    }
+
+    /// Runs `line` as Codex's hook runner does; its exit code, output and error text.
+    #[cfg(windows)]
+    fn run_powershell(shell: &str, line: &str, folder: &Path) -> (Option<i32>, String, String) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new(shell)
+            .args(["-NoProfile", "-Command", line])
+            .current_dir(folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A hook that reads nothing may be gone before its input is written.
+        let _ = child.stdin.take().unwrap().write_all(b"{\"tool\": 1}\n");
+        let output = child.wait_with_output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+        (output.status.code(), text(&output.stdout), text(&output.stderr))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_users_windows_hook_that_assigns_input_gets_the_event() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["plain", "b's [x]"].map(|name| root.path().join(name)) {
+            std::fs::create_dir(&folder).unwrap();
+            for shell in ["powershell.exe", "pwsh.exe"] {
+                if shell == "pwsh.exe" && std::process::Command::new(shell).arg("-Version").output().is_err() {
+                    continue; // PowerShell 7 is not part of Windows.
+                }
+                for line in ASSIGNS_INPUT {
+                    let sent = windows_hook_line_in(shell, line, &folder).unwrap_or(line.to_string());
+                    let (code, printed, error) = run_powershell(shell, &sent, &folder);
+                    assert_eq!((code, printed.as_str()), (Some(0), "{\"tool\": 1}"), "{shell}: {line}: {error}");
+                }
+            }
+        }
+    }
+
     /// A user's hook in a folder with brackets in its name prints and ends as the same hook does in
     /// a plain folder, under the real Windows PowerShell.
     #[cfg(windows)]
     #[test]
     fn a_users_windows_hook_keeps_its_output_and_exit_code_in_a_folder_with_brackets() {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-
         let root = tempfile::tempdir().unwrap();
         let (plain, brackets) = (root.path().join("plain"), root.path().join("b's [x]"));
         for folder in [&plain, &brackets] {
             std::fs::create_dir(folder).unwrap();
             std::fs::write(folder.join("answer"), "deny\r\n").unwrap();
         }
-        let run = |line: &str, folder: &Path| {
-            let mut child = Command::new("powershell.exe")
-                .args(["-NoProfile", "-Command", line])
-                .current_dir(folder)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            // A hook that reads nothing may be gone before its input is written.
-            let _ = child.stdin.take().unwrap().write_all(b"{\"tool\": 1}\n");
-            let output = child.wait_with_output().unwrap();
-            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
-            (output.status.code(), text(&output.stdout), text(&output.stderr))
-        };
         for (line, code, printed) in [
             ("findstr deny answer", 0, "deny"),
             ("using namespace System.IO; [Path]::GetFileName('a/b'); Get-Content answer", 0, "b\r\ndeny"),
@@ -1282,7 +1330,7 @@ mod tests {
             ("findstr tool", 0, "{\"tool\": 1}"),
         ] {
             let sent = windows_hook_line_in("powershell.exe", line, &brackets).unwrap();
-            let (own, ours) = (run(line, &plain), run(&sent, &brackets));
+            let (own, ours) = (run_powershell("powershell.exe", line, &plain), run_powershell("powershell.exe", &sent, &brackets));
             for (status, stdout, stderr) in [&own, &ours] {
                 assert_eq!((*status, stdout.as_str()), (Some(code), printed), "{line}: {stderr}");
             }
