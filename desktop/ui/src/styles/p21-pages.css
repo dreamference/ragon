@@ -57,7 +57,7 @@
 .page-hero-actions { display: none; gap: 8px; justify-content: center; }
 .work.sidebar-hidden .page-hero-actions { display: flex; }
 @media (max-width: 760px) { .page-hero-actions { display: flex; } }
-.page-hero .night-timer { font-size: 12px; margin-top: 12px; }
+.scheduled-page > .night-timer { max-width: 760px; margin: 16px auto; font-size: 12px; text-align: center; }
 .page-hero-icon { display: inline-flex; }
 .clock-rim { fill: light-dark(#e2574c, #d8584d); }
 .clock-dial { fill: light-dark(#fffaf0, #f3ecdd); }
@@ -134,7 +134,7 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 .card-button.on { color: var(--accent-text); }
 .plugin-add { max-width: 760px; margin: 0 auto 8px; }
 @media (max-width: 720px) { .card-grid { grid-template-columns: 1fr; } }
-.page-hero .night-timer.off, .page-hero .night-timer.unsupported { color: var(--muted); }
+.scheduled-page > .night-timer:is(.off, .unsupported) { color: var(--muted); }
 .scheduled-page .night-archive h3 { font-size: 16px; font-weight: 400; }
 .scheduled-page .night-archive { max-width: 760px; margin-left: auto; margin-right: auto; }
 
