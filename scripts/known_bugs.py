@@ -166,23 +166,35 @@ def _tracked(repo: Path, *options: str) -> list[str]:
     return [name for name in done.stdout.split("\0") if name]
 
 
+def _read(repo: Path, name: str) -> bytes:
+    """The content of a file that the index has.
+
+    Raises:
+        UnreadableTreeError: It is not a readable file on disk, as in a sparse checkout.
+    """
+    try:
+        return (repo / name).read_bytes()
+    except OSError as error:
+        raise UnreadableTreeError(
+            f"{name} is in the index and not a readable file on disk"
+        ) from error
+
+
 def repository_sources(repo: Path = REPO, *, untracked: bool = True) -> dict[str, str]:
     """Ragon's own Python, Rust and TypeScript sources: never ``codex/`` or a vendored tree.
 
     Raises:
         UnreadableTreeError: Without ``untracked`` the tree is the one that a commit holds, and a file of
-            it is not on disk, as in a sparse checkout, so nobody can say which marks it carries.
+            it cannot be read from disk, so nobody can say which marks it carries.
     """
     others = ("--others", "--exclude-standard") if untracked else ()
     sources: dict[str, str] = {}
     for name in _tracked(repo, "--cached", *others):
-        file = repo / name
         if not name.endswith((".py", ".rs", *TS_SUFFIXES)) or FOREIGN & set(Path(name).parts):
             continue
-        if not untracked and not (file.is_file() or file.is_symlink()):
-            raise UnreadableTreeError(f"{name} is in the index and not on disk")
-        if file.is_file():
-            sources[name] = file.read_text(encoding="utf-8", errors="replace")
+        if not untracked or (repo / name).is_file():
+            text = _read(repo, name).decode("utf-8", errors="replace")
+            sources[name] = text.replace("\r\n", "\n")
     return sources
 
 
@@ -204,7 +216,8 @@ def without_stale_rows(sources: dict[str, str], text: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Drop the stale rows of a checkout's list.
+    """Drop the stale rows of a checkout's list. Only a list that the index has is one; another file with
+    its name is left alone.
 
     Returns:
         int: 0 when every row that is left has its mark, `UNREADABLE` when the tree cannot be read;
@@ -216,15 +229,15 @@ def main(argv: list[str] | None = None) -> int:
         "--repo", type=Path, default=REPO, help="the checkout (this one by default)"
     )
     repo = parser.parse_args(argv).repo
+    if LIST not in _tracked(repo, "--cached", "--", LIST):
+        return 0
     file = repo / LIST
     try:
-        if not file.is_file():
-            if _tracked(repo, "--cached", "--", LIST):
-                raise UnreadableTreeError(f"{LIST} is in the index and not on disk")
-            return 0
-        before = file.read_bytes().decode("utf-8")
+        if file.is_symlink():
+            raise UnreadableTreeError("it is a link")
+        before = _read(repo, LIST).decode("utf-8")
         after = without_stale_rows(repository_sources(repo, untracked=False), before)
-    except UnreadableTreeError as error:
+    except (UnreadableTreeError, UnicodeDecodeError) as error:
         print(f"{LIST} is unchanged: {error}", file=sys.stderr)
         return UNREADABLE
     if after != before:

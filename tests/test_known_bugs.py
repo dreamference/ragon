@@ -284,36 +284,83 @@ def test_a_tracked_file_that_is_not_on_disk_changes_nothing(merged: Checkout) ->
     merged.git("sparse-checkout", "set", "--no-cone", "/*", "!/tests/test_kept.py")
     done = merged.drop_stale()
     assert (done.returncode, merged.rows()) == (known_bugs.UNREADABLE, kept)
-    assert "tests/test_kept.py is in the index and not on disk" in done.stderr
+    assert "tests/test_kept.py is in the index and not a readable file on disk" in done.stderr
     # A test that the merge deletes is gone from the index too, and so is its row.
     merged.git("sparse-checkout", "disable")
     merged.git("rm", "-q", "tests/test_kept.py")
     assert (merged.drop_stale().returncode, merged.rows()) == (0, "")
 
 
-@pytest.mark.parametrize("how", ["sparse", "deleted", "a folder"])
-def test_a_tracked_list_that_is_not_on_disk_is_an_error(merged: Checkout, how: str) -> None:
-    """Nothing was looked at, so the answer is not "nothing to drop" (#1625)."""
-    source = PY_MARK + "def test_kept(): pass\n"
-    row = "7 tests/test_kept.py::test_kept\n"
-    merged.commit({LIST: row, "tests/test_kept.py": source, "app/a.txt": ""})
+KEPT: Final[str] = "7 tests/test_kept.py::test_kept\n"
+STALE: Final[str] = "7 tests/test_gone.py::test_gone\n"
+ON_DISK: Final[tuple[str, ...]] = ("file", "missing", "sparse", "folder", "link", "dangling link")
+
+
+def put(checkout: Checkout, name: str, how: str) -> None:
+    """Make the committed file ``name`` what ``how`` says on disk; the index stays as it is."""
+    file, elsewhere = checkout.root / name, checkout.root / "elsewhere"
     if how == "sparse":
-        merged.git("sparse-checkout", "set", "--cone", "app")
-    else:
-        (merged.root / LIST).unlink()
-    if how == "a folder":
-        (merged.root / LIST).mkdir()
+        checkout.git("sparse-checkout", "set", "--no-cone", "/*", f"!/{name}")
+    elif how != "file":
+        if how == "link":
+            elsewhere.write_bytes(file.read_bytes())
+        file.unlink()
+        if how == "folder":
+            file.mkdir()
+        elif how.endswith("link"):
+            file.symlink_to(elsewhere)
+
+
+def on_disk(checkout: Checkout, name: str) -> tuple[bool, bool, bytes]:
+    """What is there: a link, a folder, the content that a reader gets."""
+    file = checkout.root / name
+    return file.is_symlink(), file.is_dir(), file.read_bytes() if file.is_file() else b"-"
+
+
+@pytest.mark.parametrize("how", ON_DISK)
+@pytest.mark.parametrize("tracked", [True, False])
+def test_the_index_decides_whether_there_is_a_list(
+    merged: Checkout, tracked: bool, how: str
+) -> None:
+    """Every state of the list itself (#1625): the one with a row to drop is worked on, no other is touched."""
+    merged.commit({LIST: KEPT + STALE, "tests/test_kept.py": PY_MARK + "def test_kept(): pass\n"})
+    put(merged, LIST, how)
+    if not tracked:
+        merged.git("rm", "-q", "--cached", "--sparse", "--", LIST)
+    index, before = merged.git("ls-files", "-s"), on_disk(merged, LIST)
     done = merged.drop_stale()
-    assert done.returncode == known_bugs.UNREADABLE
-    assert done.stderr == f"{LIST} is unchanged: {LIST} is in the index and not on disk\n"
-    assert merged.git("show", f":{LIST}") == row
+    works = tracked and how == "file"
+    assert done.returncode == (known_bugs.UNREADABLE if tracked and not works else 0)
+    assert on_disk(merged, LIST) == ((False, False, KEPT.encode()) if works else before)
+    assert done.stderr.startswith(f"{LIST} is unchanged: ") == (tracked and not works)
+    assert (done.stdout, merged.git("ls-files", "-s")) == (f"dropped {STALE}" * works, index)
 
 
-def test_a_tracked_source_with_a_folder_in_its_place_changes_nothing(merged: Checkout) -> None:
-    merged.commit({LIST: "", "tests/test_kept.py": PY_MARK + "def test_kept(): pass\n"})
-    (merged.root / "tests/test_kept.py").unlink()
-    (merged.root / "tests/test_kept.py").mkdir()
-    assert merged.drop_stale().returncode == known_bugs.UNREADABLE
+@pytest.mark.parametrize("how", ON_DISK)
+@pytest.mark.parametrize("tracked", [True, False])
+def test_the_index_decides_which_marks_count(merged: Checkout, tracked: bool, how: str) -> None:
+    """Every state of a marked source (#1625): its row goes only when the commit would not have the source."""
+    name = "tests/test_kept.py"
+    merged.commit({LIST: KEPT, name: PY_MARK + "def test_kept(): pass\n"})
+    put(merged, name, how)
+    if not tracked:
+        merged.git("rm", "-q", "--cached", "--sparse", "--", name)
+    done = merged.drop_stale()
+    readable = how in ("file", "link")
+    assert done.returncode == (0 if readable or not tracked else known_bugs.UNREADABLE)
+    assert merged.rows() == (KEPT if tracked else "")
+    said = f"{LIST} is unchanged: {name} is in the index and not a readable file on disk\n"
+    assert done.stderr == ("" if readable or not tracked else said)
+
+
+def test_a_list_that_is_no_text_stays_as_it_is(merged: Checkout) -> None:
+    merged.commit({LIST: KEPT})
+    (merged.root / LIST).write_bytes(b"\xff" + KEPT.encode())
+    done = merged.drop_stale()
+    assert done.returncode == known_bugs.UNREADABLE and done.stderr.startswith(
+        f"{LIST} is unchanged"
+    )
+    assert (merged.root / LIST).read_bytes() == b"\xff" + KEPT.encode()
 
 
 def test_a_tree_without_a_list_has_nothing_to_drop(merged: Checkout) -> None:
