@@ -882,6 +882,7 @@
 /tests/test_web_signin_release_check.py       @dreamference/nodes @dreamference/security
 /scripts/web_signin_browser_run.py            @dreamference/nodes @dreamference/security
 /scripts/desktop_signin_release_check.py      @dreamference/release @dreamference/desktop
+/tests/test_desktop_signin_release_check.py   @dreamference/release @dreamference/desktop
 /scripts/placement_box_proof.py                  @dreamference/nodes
 /tests/test_placement_box_proof.py               @dreamference/nodes
 /tests/test_auth_e2e_script.py                   @dreamference/nodes @dreamference/security
