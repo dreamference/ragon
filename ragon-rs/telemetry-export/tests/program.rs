@@ -495,6 +495,122 @@ fn an_air_gap_whose_request_was_ended_holds_the_export_too() {
     );
 }
 
+/// #1784: an export confirmed the air gap, and then the supervisor is started again with a value of the
+/// environment that says off. That value does not lift what the policy file says; a changed file does.
+/// No record is given to any of these exporters: the collector's address is not of this machine.
+#[test]
+fn an_air_gap_that_an_export_confirmed_holds_the_ones_started_under_an_override() {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.policy("ragon_airgapped = \"on\"\n");
+    let next = Running::of(&mut home.command("run"));
+    assert_eq!(next.says(), "held: the machine is air-gapped");
+    assert!(home.command("ended").output().unwrap().status.success());
+    drop(next);
+    // The second one is the ordinary restart.
+    for _ in 0..2 {
+        is_held_by_the_policy_file(&home);
+    }
+    // Set off by whatever wrote the file, without Admin.
+    let run = Running::of(&mut home.overridden());
+    assert!(run.says().starts_with("held: "));
+    home.policy("ragon_airgapped = \"off\"\n");
+    assert_eq!(run.says(), "ready");
+    assert_eq!(find(home.0.path(), "air-gap-not-confirmed"), None);
+}
+
+/// #1692: Admin did not find this program when it set the air gap on, so nobody was asked and nothing
+/// but the policy was written. The program is back when the export is switched on.
+#[test]
+fn an_air_gap_set_on_while_the_program_was_missing_holds_the_first_export_under_an_override() {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.config("[features]\ntelemetry = true\n");
+    home.policy("ragon_airgapped = \"on\"\n");
+    assert_eq!(find(home.0.path(), "air-gap-unanswered"), None);
+    home.config(ON);
+    is_held_by_the_policy_file(&home);
+}
+
+/// The next export, started with an "off" that only its environment says, may not connect.
+fn is_held_by_the_policy_file(home: &Home) {
+    let run = Running::of(&mut home.overridden());
+    let said = run.says();
+    assert!(
+        said.starts_with("held: ") && said.contains("DREAMFERENCE_RAGON_AIRGAPPED"),
+        "{said}"
+    );
+    run.has_no_socket();
+    let status = home.status();
+    assert_eq!(status["running"], false, "{status}");
+    assert_eq!(status["allowed"], false, "{status}");
+}
+
+/// #1701: the air gap was confirmed with the export switched off, and then set off in the terminal,
+/// which writes the policy file and tells nobody. That is no refusal.
+#[test]
+fn an_air_gap_set_off_in_the_policy_file_before_any_export_answered_holds_nothing() {
+    let home = confirmed_with_the_switch_off_and_then_off_in_the_file();
+    let run = Running::of(&mut home.command("run"));
+    is_not_refused(&home, &run);
+}
+
+/// The same where the environment says off as well: it agrees with the file.
+#[test]
+fn an_air_gap_set_off_in_the_policy_file_holds_nothing_under_an_override_either() {
+    let home = confirmed_with_the_switch_off_and_then_off_in_the_file();
+    let run = Running::of(&mut home.overridden());
+    is_not_refused(&home, &run);
+}
+
+fn confirmed_with_the_switch_off_and_then_off_in_the_file() -> Home {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.config("[features]\ntelemetry = true\n");
+    home.policy("ragon_airgapped = \"on\"\n");
+    assert!(home.command("ended").output().unwrap().status.success());
+    home.policy("ragon_airgapped = \"off\"\n");
+    home.config(ON);
+    home
+}
+
+fn is_not_refused(home: &Home, run: &Running) {
+    assert_eq!(run.says(), "ready");
+    // The supervisor starts no exporter while the first of them is there.
+    for name in ["air-gap-not-confirmed", "air-gap-unanswered"] {
+        assert_eq!(find(home.0.path(), name), None);
+    }
+    assert_eq!(home.status()["not_confirmed"], serde_json::Value::Null);
+}
+
+/// The export reads another policy file than the one Admin wrote, because its home folder is another
+/// one: its "off" is not the admin's, and stays a refusal.
+#[cfg(unix)]
+#[test]
+fn an_off_from_another_policy_file_than_the_admins_is_still_a_refusal() {
+    let home = Home::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let state = home.0.path().join("state");
+    let word = |word: &str| {
+        let mut command = home.command(word);
+        command.env("XDG_STATE_HOME", &state);
+        command
+    };
+    assert!(enabled(word("enable"), "https://192.0.2.7").status.success());
+    home.config("[features]\ntelemetry = true\n");
+    home.policy("ragon_airgapped = \"on\"\n");
+    assert!(word("ended").output().unwrap().status.success());
+    home.config(ON);
+    let mut run = word("run");
+    run.env("HOME", elsewhere.path())
+        .env("CODEX_HOME", home.0.path().join(".ragon"));
+    let run = Running::of(&mut run);
+    assert_eq!(
+        run.says(),
+        "held: the air gap is not confirmed: the telemetry export still reads the air gap as off"
+    );
+}
+
 /// Ruling 3 of #185: "off" is said after the export that ran has let go.
 #[test]
 fn disable_returns_only_when_no_export_runs() {
