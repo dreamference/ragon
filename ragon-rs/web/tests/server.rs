@@ -1131,7 +1131,6 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
 /// GR-9 end to end: a session signed in with `profile=answers` is held to the profile on the real
 /// websocket (relay.rs applies it to real traffic, not only to the Policy stub) and opens no HTTP route.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "issue 1515: a request on an answers-only thread is refused after it is opened")]
 async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() {
     let scratch = scratch("ws-answers");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

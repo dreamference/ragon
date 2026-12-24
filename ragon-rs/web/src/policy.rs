@@ -751,7 +751,7 @@ impl Policy {
     fn answers_thread(&self, thread_id: &str, prompts: &dyn PromptSource) -> bool {
         prompts.owns_answers_thread(thread_id) && prompts
             .scratch_folder_of(thread_id)
-            .is_some_and(|folder| folder.rsplit('/').next().unwrap_or_default().starts_with(&format!("{}-", self.answers_only.folder)))
+            .is_some_and(|folder| folder_name(&folder).starts_with(&format!("{}-", self.answers_only.folder)))
     }
 
     /// The answers-only profile (GR-9, GR-13). Nothing the caller wrote is forwarded as written: each
@@ -1077,7 +1077,7 @@ impl Policy {
 
     /// The prompt with a config of its own whose threads live in `folder` (`<prompt>-<hex>`, ask.rs).
     fn prompt_of_folder(&self, folder: &str) -> Option<&str> {
-        let base = folder.rsplit('/').next().unwrap_or(folder);
+        let base = folder_name(folder);
         self.prompt_thread_config.keys().map(String::as_str).find(|prompt| base.starts_with(&format!("{prompt}-")))
     }
 
@@ -1090,6 +1090,11 @@ impl Policy {
         params.insert("cwd".to_string(), Value::String(folder));
         params.insert("sandbox".to_string(), Value::String(self.scratch_sandbox.clone()));
     }
+}
+
+/// The last part of a folder's path, by this system's separators (Windows: `\\?\C:\...\ask\answers-<hex>`).
+fn folder_name(folder: &str) -> &str {
+    std::path::Path::new(folder).file_name().and_then(|name| name.to_str()).unwrap_or_default()
 }
 
 /// The thread whose air-gap level decides a request in `airgappedRefusedRequests`: its `threadId`.
@@ -2245,6 +2250,11 @@ mod tests {
         let config = |folder| policy.vet_outgoing(&message, &mut HashSet::new(), &Folder(folder)).unwrap()["params"].get("config").cloned();
         assert_eq!(config("/scratch/chat-1a2b").unwrap()["approval_policy"], "never");
         assert_eq!(config("/scratch/chatter-1a2b"), None);
+        #[cfg(windows)]
+        {
+            assert_eq!(config(r"\\?\C:\Users\u\.ragon\ask\chat-1a2b").unwrap()["approval_policy"], "never");
+            assert_eq!(config(r"\\?\C:\Users\u\.ragon\ask\chatter-1a2b"), None);
+        }
     }
 
     #[test]
