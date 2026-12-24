@@ -305,3 +305,92 @@ def test_power_refuses_wrong_target_busy_node_and_missing_ticket_key(
     res = Act.node_reboot({"name": OWN, "force": True})
     assert res["ok"] is False
     assert "signing key" in res["summary"]
+
+
+def test_failed_older_update_and_rollback_report_when_programs_changed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #1984: failed older update.rollback, update.roll and update.run report changed=True when programs changed."""
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
+
+    # 1a. update.rollback over two nodes where the first goes back and the second fails: changed=True.
+    Act._write_state_json(UPDATE_ROLL_FILE, {"nodes": [PEER, THIRD, OWN]})
+    monkeypatch.setattr(
+        Act,
+        "_local_rollback",
+        classmethod(lambda _c: {"ok": True, "fields": {"version": "0.9.10", "changed": True}}),
+    )
+    monkeypatch.setattr(
+        Act, "REMOTE_NODE_CALL", lambda _n, _s, _p: {"ok": False, "summary": "peer down"}
+    )
+    rb_partial = Act.update_rollback({})
+    assert rb_partial["ok"] is False
+    assert rb_partial["fields"]["stoppedOn"] == THIRD
+    assert rb_partial["fields"]["changed"] is True
+
+    # 1b. update.rollback failing on the first node before any binary changes: changed=False.
+    rb_first_fail = Act.update_rollback({"nodes": [PEER, OWN]})
+    assert rb_first_fail["ok"] is False
+    assert rb_first_fail["fields"]["stoppedOn"] == PEER
+    assert rb_first_fail["fields"]["changed"] is False
+
+    # 1c. update.roll failing on the second node after the first updated: changed=True.
+    monkeypatch.setattr(
+        Act,
+        "REMOTE_NODE_CALL",
+        lambda _n, _s, _p: {"ok": True, "fields": {"version": "0.9.11", "changed": True}},
+    )
+    monkeypatch.setattr(
+        Act,
+        "update_run",
+        classmethod(
+            lambda _c, _i: {"ok": False, "summary": "bad sig", "fields": {"changed": False}}
+        ),
+    )
+    roll_partial = Act.update_roll({"nodes": [OWN, PEER]})
+    assert roll_partial["ok"] is False
+    assert roll_partial["fields"]["stoppedOn"] == OWN
+    assert roll_partial["fields"]["changed"] is True
+    monkeypatch.undo()
+
+    # 2. Real update.run that modifies programs, fails, and whose undo fails too: changed=True.
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    ragon = bin_dir / "ragon"
+    ragon.write_text("#!/bin/sh\necho 'ragon 0.9.10'\n", encoding="utf-8")
+    ragon.chmod(0o755)
+    monkeypatch.setattr(Act, "_ragon_executable", staticmethod(lambda: str(ragon)))
+    monkeypatch.setattr(
+        Act,
+        "_installed_version",
+        classmethod(
+            lambda _c: "0.9.11" if "0.9.11" in ragon.read_text(encoding="utf-8") else "0.9.10"
+        ),
+    )
+
+    def failing_update_with_broken_backup(binary: str) -> tuple[bool, str]:
+        Path(binary).write_text("#!/bin/sh\necho 'ragon 0.9.11'\n", encoding="utf-8")
+        (bin_dir / ".ragon.rollback").unlink()
+        return False, "post-swap check failed"
+
+    monkeypatch.setattr(Act, "UPDATE_RUNNER", failing_update_with_broken_backup)
+    failed_run = Act.update_run({})
+    assert failed_run["ok"] is False
+    assert failed_run["fields"]["previousVersion"] == "0.9.10"
+    assert failed_run["fields"]["version"] == "0.9.11"
+    assert failed_run["fields"]["changed"] is True
+
+    # Clear pending state and test lost update-previous.json during failed update.run as well.
+    (Act._admin_state_dir() / "update-pending.json").unlink(missing_ok=True)
+    ragon.write_text("#!/bin/sh\necho 'ragon 0.9.10'\n", encoding="utf-8")
+
+    def failing_update_with_lost_record(binary: str) -> tuple[bool, str]:
+        Path(binary).write_text("#!/bin/sh\necho 'ragon 0.9.11'\n", encoding="utf-8")
+        (Act._admin_state_dir() / UPDATE_PREV_FILE).unlink(missing_ok=True)
+        return False, "interrupted after swap"
+
+    monkeypatch.setattr(Act, "UPDATE_RUNNER", failing_update_with_lost_record)
+    lost_run = Act.update_run({})
+    assert lost_run["ok"] is False
+    assert lost_run["fields"]["changed"] is True
