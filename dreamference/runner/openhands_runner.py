@@ -15,6 +15,7 @@ from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.runner.openhands_installer import OPENHANDS_IMAGE, OpenHandsInstaller
 from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
 from dreamference.vllm_server import VLLMServerManager
+from dreamference.vllm_server.vllm_server_manager import TELEMETRY_OPT_OUT_ARGS
 
 # Where the OpenHands web UI is published on the host: 3001.
 OPENHANDS_HOST_PORT: Final[int] = 3001
@@ -123,6 +124,12 @@ class OpenHandsRunner:
             "LLM_API_KEY=gb10-local-token",
             "-e",
             f"WORKSPACE_BASE={cwd}",
+            # OpenHands reports to PostHog; its web page and start script read their own names.
+            *TELEMETRY_OPT_OUT_ARGS,
+            "-e",
+            "VITE_DO_NOT_TRACK=1",
+            "-e",
+            "AGENT_CANVAS_DISABLE_TELEMETRY=1",
             "-v",
             "/var/run/docker.sock:/var/run/docker.sock",
             "-v",

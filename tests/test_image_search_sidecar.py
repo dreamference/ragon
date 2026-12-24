@@ -51,6 +51,8 @@ class FakeDocker:
         if argv[:2] == ["docker", "inspect"]:
             name, fmt = argv[2], argv[4]
             value = self.states.get(name, "") if "State" in fmt else self.networks.get(name, "")
+            if "Config.Env" in fmt:  # created by this version, with the usage statistics off
+                value = "VLLM_NO_USAGE_STATS=1\nDO_NOT_TRACK=1"
             return subprocess.CompletedProcess(
                 argv, 0 if name in self.states else 1, value + "\n", ""
             )

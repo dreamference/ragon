@@ -249,11 +249,15 @@ class ImageSearchSidecar:
         Returns:
             List[str]: The argv, on the sidecar network, its weights in a named volume.
         """
+        # Imported here: the web tools load this module without the model server's.
+        from dreamference.vllm_server.vllm_server_manager import TELEMETRY_OPT_OUT_ARGS
+
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("image-search"), "--name", SIGLIP_CONTAINER_NAME,
             *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "-v", f"{SIGLIP_CONTAINER_NAME}-cache:/app/.cache",
             "-p", f"127.0.0.1:{SIGLIP_PORT}:{SIGLIP_PORT}",
+            *TELEMETRY_OPT_OUT_ARGS,
             SIGLIP_IMAGE, "v2", "--engine", "torch", "--model-id", SIGLIP_MODEL_ID,
             "--port", str(SIGLIP_PORT),
         ]  # fmt: skip
@@ -272,20 +276,45 @@ class ImageSearchSidecar:
         return bool(mode) and mode != SIDECAR_NETWORK
 
     @classmethod
+    def _siglip_reports_usage(cls) -> bool:
+        """Tells whether the existing SigLIP container lacks the usage-statistics opt-out.
+
+        Returns:
+            bool: True if it was created without it, by an older version, and must be recreated.
+        """
+        from dreamference.vllm_server.vllm_server_manager import CONTAINER_TELEMETRY_OPT_OUT
+
+        result = subprocess.run(
+            [
+                "docker", "inspect", SIGLIP_CONTAINER_NAME,
+                "--format", "{{range .Config.Env}}{{println .}}{{end}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )  # fmt: skip
+        wanted = {f"{name}={value}" for name, value in CONTAINER_TELEMETRY_OPT_OUT.items()}
+        return not wanted <= set(result.stdout.splitlines())
+
+    @classmethod
     def start_siglip(cls) -> bool:
-        """Runs the SigLIP server, best-effort: a stopped one is started, one elsewhere replaced.
+        """Runs the SigLIP server, best-effort: a stopped one is started.
+
+        One on another network, or without the usage-statistics opt-out, is replaced.
 
         Returns:
             bool: True if it is running once this returns.
         """
-        if cls._off_network(SIGLIP_CONTAINER_NAME):
+        state = cls.state(SIGLIP_CONTAINER_NAME)
+        if state and (cls._off_network(SIGLIP_CONTAINER_NAME) or cls._siglip_reports_usage()):
             subprocess.run(
                 ["docker", "rm", "-f", SIGLIP_CONTAINER_NAME],
                 capture_output=True,
                 timeout=60,
                 check=False,
             )
-        state = cls.state(SIGLIP_CONTAINER_NAME)
+            state = cls.state(SIGLIP_CONTAINER_NAME)
         if state == RUNNING:
             return True
         if state:

@@ -39,6 +39,9 @@ if argv[:2] == ["network", "inspect"]:
     sys.exit(0 if argv[2] in state["networks"] else 1)
 if argv[:2] == ["network", "create"]:
     state["networks"].append(argv[2]); save(); sys.exit(0)
+if argv[0] == "inspect" and "Config.Env" in argv[-1] and argv[1] in state["containers"]:
+    print("\\n".join(state.get("env", {{}}).get(argv[1], [])))
+    sys.exit(0)
 if argv[0] == "inspect":
     box = state["containers"].get(argv[1])
     if box is None:
@@ -55,6 +58,9 @@ if argv[0] == "run":
     if os.environ.get("FAKE_DOCKER_RUN_FAILS"):
         fail("docker: " + os.environ["FAKE_DOCKER_RUN_FAILS"])
     state["containers"][name] = {{"status": "running", "network": network}}
+    # Beside the containers, whose entries tests compare whole.
+    pairs = zip(argv, argv[1:])
+    state.setdefault("env", {{}})[name] = [value for flag, value in pairs if flag == "-e"]
     save(); print("0123456789ab"); sys.exit(0)
 if argv[0] == "start":
     if argv[1] not in state["containers"]:
