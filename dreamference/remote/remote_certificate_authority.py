@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Final
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import set_windows_acl
@@ -420,6 +421,8 @@ class RemoteCertificateAuthority:
                 "openssl",
                 "x509",
                 "-req",
+                # LibreSSL signs with SHA-1 unasked, and OpenSSL refuses such a certificate.
+                "-sha256",
                 "-in",
                 str(request),
                 "-CA",
@@ -448,7 +451,7 @@ class RemoteCertificateAuthority:
     def ensure_certificate(
         cls, label: str, names: list[str], renew_before_days: int = 60
     ) -> tuple[Path, Path] | None:
-        """Keeps a server certificate for `names`, issuing a new one when it is due.
+        """Keeps a server certificate for `names`; one that is due, or signed with SHA-1, is issued again.
 
         Args:
             label: The file name under `certs/` (`matrix`).
@@ -465,7 +468,7 @@ class RemoteCertificateAuthority:
             expires = cls.expiry(certificate)
             parsed = cls.read_certificate(certificate)
             covered = False
-            if parsed is not None:
+            if parsed is not None and not isinstance(parsed.signature_hash_algorithm, hashes.SHA1):
                 try:
                     san = parsed.extensions.get_extension_for_class(x509.SubjectAlternativeName)
                     present = {n.lower() for n in san.value.get_values_for_type(x509.DNSName)}
