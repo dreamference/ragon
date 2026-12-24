@@ -10,6 +10,8 @@
 //!   a request has had no answer for the provider's `stream_idle_timeout_ms`, and when twice that time
 //!   brought no event whatever was retried. The terminal, web and desktop apps stay open: only the
 //!   turn is interrupted, through Codex's thread manager ([`register`]). `ragon exec` exits 1.
+//!   In those apps only the turns on Ragon's own provider end so; another provider's waits are
+//!   Codex's, as they were.
 //! - `ragon exec`, where nobody may be watching, also ends when the node could not be reached for
 //!   [`NETWORK_WAIT_ENV`] / `ragon_network_wait_seconds` (10 minutes; `0` is no limit). Elsewhere
 //!   Codex shows that it waits for the network, and ending that stays with the person.
@@ -61,8 +63,8 @@ const SLEPT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Limits {
-    /// The wait for an answer to start: the provider's idle timeout.
-    answer: Duration,
+    /// The wait for an answer to start: the provider's idle timeout; `None` ends nothing.
+    answer: Option<Duration>,
     /// The wait for a node that cannot be reached.
     network: Option<Duration>,
 }
@@ -151,11 +153,11 @@ impl Wait {
         {
             return Due::Unreachable(quiet);
         }
-        let silent = match self.phase {
-            Phase::Sent(at) => since(at) >= limits.answer,
-            Phase::Answering => quiet >= limits.answer * 2,
+        let silent = limits.answer.is_some_and(|limit| match self.phase {
+            Phase::Sent(at) => since(at) >= limit,
+            Phase::Answering => quiet >= limit * 2,
             Phase::Idle | Phase::Failed => false,
-        };
+        });
         if silent {
             return Due::Silent(quiet);
         }
@@ -279,37 +281,37 @@ impl Silence {
         self.with(thread, |wait| *wait = Wait::new(Instant::now()));
     }
 
-    /// Puts every thread of a conversation to rest and names them: a sub-agent's silence ends the
-    /// whole turn, as in `exec`, and is said once.
-    fn rest_all(&self, session: &str) -> Vec<String> {
+    /// What is due for `thread`, with its node, its conversation and the threads whose turns end;
+    /// `None` once it asks nothing of the node.
+    ///
+    /// A sub-agent's silence ends the whole turn, as in `exec`. The watcher that finds it puts every
+    /// thread of the conversation to rest before it lets go of the lock, so no other one, a silent
+    /// sibling's above all, says or ends the same again.
+    fn look(&self, thread: &str) -> Option<(Due, String, String, Vec<String>)> {
         let mut threads = locked(&self.threads);
-        let members = threads.iter_mut().filter(|(_, entry)| entry.session == session);
-        members
-            .map(|(thread, entry)| {
+        let entry = threads.get_mut(thread)?;
+        if entry.wait.phase == Phase::Idle {
+            entry.watched = false;
+            return None;
+        }
+        let due = entry.wait.due(Instant::now(), &entry.limits);
+        let (node, session) = (entry.node.clone(), entry.session.clone());
+        let mut members = Vec::new();
+        if matches!(due, Due::Silent(_) | Due::Unreachable(_)) {
+            for (id, entry) in threads.iter_mut().filter(|(_, entry)| entry.session == session) {
                 entry.wait = Wait::new(Instant::now());
-                thread.clone()
-            })
-            .collect()
+                members.push(id.clone());
+            }
+        }
+        Some((due, node, session, members))
     }
 
     /// Looks once a second until the thread asks nothing of the node any more.
     async fn watch(self: Arc<Self>, thread: String) {
         loop {
             tokio::time::sleep(TICK).await;
-            let (due, node, session) = {
-                let mut threads = locked(&self.threads);
-                let Some(entry) = threads.get_mut(&thread) else { return };
-                if entry.wait.phase == Phase::Idle {
-                    entry.watched = false;
-                    return;
-                }
-                (
-                    entry.wait.due(Instant::now(), &entry.limits),
-                    entry.node.clone(),
-                    entry.session.clone(),
-                )
-            };
-            let ends = matches!(due, Due::Silent(_) | Due::Unreachable(_));
+            let Some((due, node, session, members)) = self.look(&thread) else { return };
+            let ends = !members.is_empty();
             // A program reading `exec --json` would take the notice for an error.
             if ends || (due == Due::Notice && !json_output()) {
                 self.sink.emit_warning(ExtensionWarning {
@@ -319,8 +321,6 @@ impl Silence {
                 });
             }
             if ends {
-                // Whether or not the turn could be ended, this is said once and not every second.
-                let members = self.rest_all(&session);
                 if is_exec() {
                     interrupt().await;
                 } else {
@@ -380,7 +380,8 @@ impl ThreadLifecycleContributor<Config> for Silence {
             });
             let entry = Thread {
                 limits: Limits {
-                    answer: provider.stream_idle_timeout(),
+                    answer: (is_exec() || input.config.model_provider_id == crate::PROVIDER)
+                        .then(|| provider.stream_idle_timeout()),
                     network: network.flatten(),
                 },
                 node: crate::auth::node_label(provider.base_url.as_deref().unwrap_or_default()),
@@ -497,7 +498,7 @@ mod tests {
     use super::*;
 
     const LIMITS: Limits = Limits {
-        answer: Duration::from_secs(900),
+        answer: Some(Duration::from_secs(900)),
         network: Some(Duration::from_secs(600)),
     };
 
@@ -522,6 +523,17 @@ mod tests {
             run(&mut wait, t, 1..=900, &LIMITS),
             [(30, Due::Notice), (900, Due::Silent(secs(900)))]
         );
+    }
+
+    #[test]
+    fn without_a_limit_for_the_answer_a_silent_node_is_only_noticed() {
+        let limits = Limits { answer: None, network: None };
+        let t = Instant::now();
+        let mut wait = Wait::new(t);
+        wait.sent(t);
+        assert_eq!(run(&mut wait, t, 1..=2000, &limits), [(30, Due::Notice)]);
+        wait.answering();
+        assert_eq!(run(&mut wait, t, 2001..=4000, &limits), []);
     }
 
     #[test]
@@ -586,7 +598,8 @@ mod tests {
             let mut wait = Wait::new(Instant::now());
             wait.sent(Instant::now());
             let (session, node) = (session.to_string(), String::new());
-            Thread { limits: LIMITS, node, session, wait, watched: true }
+            let limits = Limits { answer: Some(Duration::ZERO), network: None };
+            Thread { limits, node, session, wait, watched: true }
         };
         let silence = Silence {
             sink: Arc::new(codex_extension_api::NoopExtensionEventSink),
@@ -596,7 +609,8 @@ mod tests {
                 ("other".to_string(), thread("other")),
             ])),
         };
-        let mut ended = silence.rest_all("root");
+        let (due, _, session, mut ended) = silence.look("agent").unwrap();
+        assert!(matches!(due, Due::Silent(_)) && session == "root");
         ended.sort();
         assert_eq!(ended, ["agent", "root"]);
         let threads = locked(&silence.threads);
@@ -623,7 +637,7 @@ mod tests {
             let mut wait = Wait::new(Instant::now());
             wait.sent(Instant::now());
             let (session, node) = ("root".to_string(), "box".to_string());
-            let limits = Limits { answer: Duration::ZERO, network: None };
+            let limits = Limits { answer: Some(Duration::ZERO), network: None };
             Thread { limits, node, session, wait, watched: true }
         };
         let sink = Arc::new(SlowSink::default());
