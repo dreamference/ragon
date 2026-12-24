@@ -16,7 +16,7 @@ use crate::manager::Control;
 #[cfg(windows)]
 use crate::services::Entries;
 #[cfg(target_os = "linux")]
-use crate::units::{UnitFolder, Units, account_of};
+use crate::units::{Runs, UnitFolder, Units, account_of};
 use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os, stopping};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -189,6 +189,9 @@ pub struct Machine<'a> {
     /// Docker's own folder. `None`: no node, or no Docker, so nothing that Docker could start.
     #[cfg(target_os = "linux")]
     pub docker: Option<PathBuf>,
+    /// `docker`.
+    #[cfg(target_os = "linux")]
+    pub docker_tool: Tool,
     #[cfg(windows)]
     pub services: &'a dyn Services,
     /// `systemctl`, `launchctl` or `schtasks`.
@@ -225,6 +228,8 @@ impl<'a> Machine<'a> {
                 .venv
                 .as_ref()
                 .and_then(|_| containers::data_folder()),
+            #[cfg(target_os = "linux")]
+            docker_tool: containers::tool,
             #[cfg(windows)]
             services: &os::ServiceManager,
             tool: boot::tool,
@@ -236,18 +241,27 @@ impl<'a> Machine<'a> {
     fn with_job<T>(&self, work: impl FnOnce(&Job) -> Result<T>) -> Result<T> {
         #[cfg(target_os = "linux")]
         if self.has_units() {
-            return work(&Job {
-                name: boot::UNIT,
-                rescue: &self.folders.rescue(),
-                folder: self.units.first().map(|folder| &folder.drop_ins),
-                tool: self.tool,
-            });
+            return self.with_unit(boot::UNIT, work);
         }
         work(&Job {
             name: boot::NAME,
             rescue: &self.folders.rescue(),
             #[cfg(unix)]
             folder: self.entries.first(),
+            #[cfg(target_os = "linux")]
+            state: &self.place.layout(self.folders).state,
+            tool: self.tool,
+        })
+    }
+
+    /// A unit of ours for systemd.
+    #[cfg(target_os = "linux")]
+    fn with_unit<T>(&self, name: &str, work: impl FnOnce(&Job) -> Result<T>) -> Result<T> {
+        work(&Job {
+            name,
+            rescue: &self.folders.rescue(),
+            folder: self.units.first().map(|folder| &folder.drop_ins),
+            state: &self.place.layout(self.folders).state,
             tool: self.tool,
         })
     }
@@ -279,7 +293,7 @@ impl Machine<'_> {
         self.entries.is_empty() && !self.units.is_empty()
     }
 
-    /// No container starts without asking the record. This version changes no restart policy.
+    /// No container starts without asking the record.
     #[cfg_attr(
         not(target_os = "linux"),
         expect(
@@ -288,12 +302,69 @@ impl Machine<'_> {
             reason = "only Linux has containers"
         )
     )]
-    fn containers(&self) -> Result<()> {
+    fn containers(&self, what: Starts) -> Result<()> {
         #[cfg(target_os = "linux")]
         if let Some(data) = &self.docker {
-            containers::check(data)?;
+            let state = &self.place.layout(self.folders).state;
+            // The service first: a container without its policy needs it.
+            let units = [containers::SERVICE, containers::WATCH];
+            match what {
+                Starts::Check => containers::can_convert(data, self.docker_tool)?,
+                Starts::Verify => {
+                    for unit in units {
+                        self.with_unit(unit, |job| job.verify())?;
+                    }
+                    containers::check(data)?;
+                }
+                Starts::Guard => {
+                    for folder in &self.units {
+                        if let Runs::Account(account) = &folder.runs {
+                            containers::open_to(state, &account.name)?;
+                        }
+                    }
+                    for unit in units {
+                        self.with_unit(unit, |job| job.enable())?;
+                    }
+                    containers::convert(data, state, self.docker_tool)?;
+                }
+                // At boot Docker may not run yet. Then the service does it, as soon as Docker does.
+                Starts::Restore if !self.docker_runs() => {}
+                Starts::Restore => {
+                    containers::restore(data, state, self.docker_tool)?;
+                    for unit in units {
+                        self.with_unit(unit, |job| job.remove())?;
+                    }
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Asked of systemd: to ask `docker` would start Docker, and wait for it.
+    #[cfg(target_os = "linux")]
+    fn docker_runs(&self) -> bool {
+        (self.tool)(&["is-active", "docker.service"]).is_ok_and(|now| now.trim() == "active")
+    }
+
+    /// What `ragon-containers.service` does: start the containers that no person stopped, if the record
+    /// lets anything start. Without a record the set-up was undone before Docker ran; then they get
+    /// their restart policies back too.
+    #[cfg(target_os = "linux")]
+    pub fn start_containers(&self) -> Result<()> {
+        let Some(data) = &self.docker else {
+            return Ok(());
+        };
+        let layout = self.place.layout(self.folders);
+        if layout.record().exists() {
+            let may = || crate::entry(&layout).map(|_| ());
+            return containers::start(data, &layout.state, self.docker_tool, may);
+        }
+        let started = containers::start(data, &layout.state, self.docker_tool, || Ok(()));
+        containers::restore(data, &layout.state, self.docker_tool)?;
+        for unit in [containers::SERVICE, containers::WATCH] {
+            self.with_unit(unit, |job| job.remove())?;
+        }
+        started
     }
 
     fn starts(&self, what: Starts) -> Result<()> {
@@ -470,7 +541,7 @@ impl Host for Machine<'_> {
         self.starts(Starts::Verify)?;
         self.with_job(|job| job.verify())?;
         #[cfg(unix)]
-        self.containers()?;
+        self.containers(Starts::Verify)?;
         Ok(())
     }
     /// Refuses as long as one part is missing, so no record is written that could not be undone.
@@ -483,7 +554,7 @@ impl Host for Machine<'_> {
         }
         self.starts(Starts::Check)?;
         #[cfg(unix)]
-        self.containers()?;
+        self.containers(Starts::Check)?;
         self.boot()?;
         fence::check(&self.place.layout(self.folders)).map_err(|why| {
             format!("Update rollback cannot be set up here: {why}. Nothing was changed.")
@@ -513,8 +584,14 @@ impl Host for Machine<'_> {
         if on {
             // The guards first: they refuse before they change anything.
             self.starts(Starts::Guard)?;
-            return self.with_job(|job| job.enable());
+            self.with_job(|job| job.enable())?;
+            #[cfg(unix)]
+            self.containers(Starts::Guard)?;
+            return Ok(());
         }
+        // Last the boot job, which repeats an undo that was interrupted.
+        #[cfg(unix)]
+        self.containers(Starts::Restore)?;
         self.starts(Starts::Restore)?;
         self.remove_job()
     }
