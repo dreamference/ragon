@@ -52,6 +52,8 @@ def test_every_language_has_the_band_strings(code: str) -> None:
     assert all(value.strip() for value in strings.values())
     assert "[[companies_price]]" in strings["companies.business_price"]
     assert "[[companies_minimum]]" in strings["companies.business_terms"]
+    assert "[[companies_enterprise_price]]" in strings["companies.enterprise_price"]
+    assert "[[companies_enterprise_minimum]]" in strings["companies.enterprise_terms"]
     # Price and minimum are written once, in the builder; no string repeats them.
     assert not [k for k, v in strings.items() if re.search(r"\b15 ?USD|10[,. \u00a0]?000", v)]
     assert "0.9.13" in strings["companies.available"]
@@ -89,7 +91,7 @@ def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
             in full
         )
     assert "Windows" not in strings["companies.page_trust_audit"]
-    assert f"{BUILDER.COMPANIES_PRICE_USD} USD" in band or str(BUILDER.COMPANIES_PRICE_USD) in band
+    assert re.search(r"(?<!\d)2[,.\u00a0]400", band)
 
 
 def test_the_address_is_written_in_one_source_file() -> None:
@@ -125,11 +127,14 @@ def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
         "enterprise_text",
         "available",
     ):
-        text = (
-            ENGLISH[f"companies.{key}"]
-            .replace("[[companies_price]]", str(BUILDER.COMPANIES_PRICE_USD))
-            .replace("[[companies_minimum]]", f"{BUILDER.COMPANIES_MINIMUM_USD:,}")
-        )
+        text = ENGLISH[f"companies.{key}"]
+        for name, amount in (
+            ("price", BUILDER.COMPANIES_PRICE_USD),
+            ("minimum", BUILDER.COMPANIES_MINIMUM_USD),
+            ("enterprise_price", BUILDER.COMPANIES_ENTERPRISE_PRICE_USD),
+            ("enterprise_minimum", BUILDER.COMPANIES_ENTERPRISE_MINIMUM_USD),
+        ):
+            text = text.replace(f"[[companies_{name}]]", f"{amount:,}")
         assert text in plain, key
     assert SITE_LINK in part
     # The band sits where the page has it: before the closing call to action.
@@ -265,8 +270,8 @@ def test_the_page_is_complete_in_every_language(code: str) -> None:
         else:
             assert "data-release" not in cells
     assert f"mailto:{BUILDER.COMPANIES_EMAIL}" in page
-    assert str(BUILDER.COMPANIES_PRICE_USD) in page
-    assert re.search(r"10[,.\u00a0]000", page)
+    for amount in ("2.400", "15.000", "4.800", "50.000"):
+        assert re.search(amount.replace(".", "[,.\u00a0]"), page), amount
     home = f"/{code}/"
     assert f'href="{home}#install"' in page
     assert f'href="{builder.privacy_path(code)}"' in page
