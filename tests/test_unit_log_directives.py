@@ -68,7 +68,9 @@ RUST_UNIT_READERS = {
 RUST_UNIT_DROP_INS = {
     "ragon-rs/update-rollback/src/units.rs": (
         "puts the version that the update record names in front of a unit's own start command",
-        (r'''"{HEAD}[Service]\nExecStart=\nExecStart={prefix}{rescue} --start={label} -- {command}\n"''',),
+        (
+            r'''"{HEAD}[Service]\nExecStart=\nExecStart={prefix}{rescue} --start={label} -- {command}\n"''',
+        ),
     ),
 }
 # A top-level `#[cfg(test)] mod name {` up to its closing `}` in column 0 (rustfmt's layout). A
