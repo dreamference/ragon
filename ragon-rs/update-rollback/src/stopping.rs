@@ -257,10 +257,7 @@ pub(crate) fn healthy(
     started: bool,
     look: impl Fn() -> Result<Vec<u32>>,
 ) -> bool {
-    if !started {
-        return look().is_ok();
-    }
-    wait(patience, || {
+    let look_twice = || {
         let first = look()?;
         sleep(patience / 120);
         if look()? == first {
@@ -268,8 +265,17 @@ pub(crate) fn healthy(
         } else {
             Err("a service started again".into())
         }
-    })
-    .is_ok()
+    };
+    let found = if started {
+        wait(patience, look_twice)
+    } else {
+        look().map(|_| ())
+    };
+    // What comes back says only which version failed.
+    if let Err(why) = &found {
+        eprintln!("⚠️  {why}");
+    }
+    found.is_ok()
 }
 
 #[cfg(test)]
