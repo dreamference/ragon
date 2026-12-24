@@ -60,6 +60,11 @@ KEY_PRIMARY: Final[str] = "primary="
 UNPAIR_CONFIRMED: Final[str] = "unpair_confirmed"
 UNPAIRED: Final[str] = "unpaired"  # what a node prints once it has dropped the key
 SSH_FAILED: Final[int] = 255  # ssh's own exit code: no login, or a connection that was cut
+KEY_REFUSED: Final[str] = (
+    "{name} refuses this primary's pairing key. It may be unpaired or wiped already, by a request "
+    "whose answer was lost, or it was set up again; this machine cannot check which. The pairing "
+    "was kept here."
+)
 PAIRED_AGAIN: Final[str] = "{name} was removed or paired again meanwhile; a new pairing was kept."
 REMOVAL_GOES_ON: Final[str] = "The removal of {name} is not finished yet and goes on."
 LOCAL_ONLY_GUIDANCE: Final[str] = (
@@ -1104,6 +1109,20 @@ class NodePairing:
         lines = [line.strip() for line in cls._whole_lines(answer.stdout).splitlines()]
         said = any(line == word or line.startswith(f"{word};") for line in lines)
         return answer.returncode == 0 or (answer.returncode == SSH_FAILED and said)
+
+    @staticmethod
+    def key_refused(answer: subprocess.CompletedProcess) -> bool:
+        """Tells whether the node's SSH server refused the pairing key, so no request arrived.
+
+        A node that has dropped the key does so, and so does one that was set up again. A file that
+        the node may not write is another matter, and so is a key that ssh cannot read here.
+        """
+        lines = (answer.stderr or "").lower().splitlines()
+        return (
+            answer.returncode == SSH_FAILED
+            and any(f": {PERMISSION_DENIED} (" in line for line in lines)
+            and not any(line.startswith("load key ") for line in lines)
+        )
 
     @classmethod
     def _hold_pin(cls, node_id: str) -> None:
@@ -2194,7 +2213,12 @@ class NodePairing:
             # Before `unpair`: afterwards the node takes no request from here.
             withdrawn = NodeCertificate.withdraw(record)
             answer = cls.run(record, "unpair")
-            if answer.returncode != 0:
+            if cls.key_refused(answer):
+                return (
+                    f"⚠️  {KEY_REFUSED.format(name=record['name'])}"
+                    f"{cls.local_only_guidance(record['name'])}{stopped}"
+                )
+            if not cls.confirmed(answer, UNPAIRED):
                 return (
                     f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
                     f"{cls.node_reason(answer.stderr)}"

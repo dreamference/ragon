@@ -29,8 +29,8 @@ from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_leave import LEAVE_PURPOSE, OTHER_PAIRING
 from dreamference.node.node_pairing import (
     FORCED_COMMAND_REFUSAL_EXIT,
-    PERMISSION_DENIED,
     PIN_IN_USE,
+    UNPAIRED,
     NodePairing,
 )
 from dreamference.node.node_settings import PAIRING_ID
@@ -51,6 +51,7 @@ REASON: Final[str] = "why"
 READ: Final[str] = "read"  # a person has the reason; it goes with the last step
 REMOVED_AT: Final[str] = "removed_at"
 MAX_REASON: Final[int] = 200
+LEFT: Final[str] = "left"  # what a node prints once it has left (`NodeLeave.serve`)
 NOT_REACHED: Final[str] = "it did not answer"
 PIN_LATER: Final[str] = "this machine still has its host key, and tries every minute to forget it"
 PIN_HELD: Final[str] = (
@@ -359,7 +360,7 @@ class RemovedNodes:
             removal, NodeCertificate.pairing_there(removal)
         ):
             answer = cls._ask_to_leave(removal)
-        if answer.returncode == 0:
+        if NodePairing.confirmed(answer, LEFT):
             return True, cls._left_there(removal, answer)
         if answer.returncode == FORCED_COMMAND_REFUSAL_EXIT:
             # An older release, or a Mac or Windows node: it can only let go of this machine's key,
@@ -369,10 +370,10 @@ class RemovedNodes:
             if cls._pairing_again(removal):
                 return False, NOT_REACHED
             answer = NodePairing.run(removal, UNPAIR_OPERATION, timeout=NODE_TIMEOUT_S)
-            if answer.returncode == 0:
+            if NodePairing.confirmed(answer, UNPAIRED):
                 return True, "; ".join(filter(None, [CANNOT, cls._left_there(removal, answer)]))
         said = " ".join((answer.stderr or "").split())[-MAX_REASON:]
-        return False, KEY_REFUSED if PERMISSION_DENIED in said.lower() else said or NOT_REACHED
+        return False, KEY_REFUSED if NodePairing.key_refused(answer) else said or NOT_REACHED
 
     @staticmethod
     def _left_there(removal: dict[str, Any], answer: subprocess.CompletedProcess[str]) -> str:

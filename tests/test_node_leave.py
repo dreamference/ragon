@@ -354,6 +354,29 @@ def test_a_node_that_refuses_the_key_stays_listed_with_the_way_out(paired, monke
     assert "takes no request from this primary" in line and "--local-only" in line
 
 
+def test_a_node_that_cannot_write_its_files_is_not_said_to_have_left(paired, monkeypatch):
+    """#1751: its own "Permission denied" was taken for ssh's, so it "has left already"."""
+    denied = "This node did not leave its cluster: [Errno 13] Permission denied: 'node.pem'"
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: answer(1, err=denied))
+    assert remove(NAME, "--yes") == 0
+    [line] = RemovedNodes.lines()
+    assert denied in line and "takes no request from this primary" not in line
+
+
+@pytest.mark.parametrize(("operation", "word"), [("cluster-leave", "left"), ("unpair", "unpaired")])
+def test_a_node_whose_last_word_arrived_has_left(paired, monkeypatch, operation, word):
+    """#1751: the connection was cut after it, and the node refuses the key from then on."""
+
+    def cut(_record, request, **_):
+        if request == operation:
+            return answer(255, f"{word}\n", "Connection reset by peer")
+        return answer(2 if request == "cluster-leave" else 0, "{}")
+
+    monkeypatch.setattr(NodePairing, "run", cut)
+    assert remove(NAME, "--yes") == 0
+    assert not [entry for entry in RemovedNodes.all() if "node" in entry["open"]]
+
+
 def test_a_node_leaves_only_for_the_primary_it_follows(paired):
     node = paired[NODE]
     before = tree(node.home)
