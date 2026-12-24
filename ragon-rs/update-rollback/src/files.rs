@@ -566,6 +566,36 @@ pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
     os::private(OpenOptions::new().create(true).truncate(false).write(true)).open(path)
 }
 
+/// The lock at `path`, when whoever has it is done. After `patience` it refuses and names that program,
+/// which has written its number into the file.
+#[cfg(target_os = "linux")]
+pub(crate) fn wait(path: &Path, patience: std::time::Duration) -> Result<Lock> {
+    let mut file = open_lock(path).map_err(|error| at(path, error))?;
+    let end = std::time::Instant::now() + patience;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::Error(error)) => return Err(at(path, error)),
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() >= end => {
+                let who = fs::read_to_string(path).unwrap_or_default();
+                return Err(format!(
+                    "another ragon-rescue is at work on the containers (process {}). Nothing was changed; try again when it is done",
+                    who.trim()
+                ));
+            }
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+    let who = std::process::id().to_string();
+    let written = file
+        .set_len(0)
+        .and_then(|()| file.write_all(who.as_bytes()));
+    let lock = Lock(file);
+    written.map(|()| lock).map_err(|error| at(path, error))
+}
+
 pub(crate) fn take(file: File, path: &Path) -> Result<Lock> {
     match file.try_lock() {
         Ok(()) => Ok(Lock(file)),

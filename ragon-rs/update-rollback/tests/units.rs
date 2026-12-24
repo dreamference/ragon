@@ -218,7 +218,8 @@ impl Linux {
     fn leaves_nothing(&self) {
         for item in fs::read_dir(self.layout().state).unwrap() {
             let name = item.unwrap().file_name().into_string().unwrap();
-            assert!(!name.starts_with("containers."), "{name}");
+            let is_lock = name == "containers.lock";
+            assert!(is_lock || !name.starts_with("containers."), "{name}");
         }
     }
 
@@ -1236,6 +1237,128 @@ fn a_policy_that_a_person_took_away_stays_away_wherever_the_undo_stops() {
         }
     }
     assert!(points > 40, "{points}");
+}
+
+/// A labelled container of an undo that is almost done: only the last run of the service is missing. A person
+/// has taken its policy away.
+fn before_the_last_run() -> Linux {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Adopting);
+    let folder = linux.container("b1", "dreamference-searxng", "no");
+    change(&folder, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+    });
+    linux.machine().guard_starts(true).unwrap();
+    linux.leave().unwrap();
+    docker(&["update", "--restart=no", "b1"]).unwrap();
+    change(&folder, "config.v2.json", |config| {
+        config["State"]["Running"] = false.into();
+    });
+    linux.boots();
+    linux
+}
+
+/// A run by hand has found the installation, and then the service finishes the undo before it goes on.
+#[test]
+fn a_run_that_another_one_overtakes_changes_nothing() {
+    let linux = before_the_last_run();
+    let base = linux.base();
+    let code = rescue::run_on(
+        &linux.folders,
+        |_| Ok(()),
+        &|machine| {
+            assert_eq!(linux.started(), (vec![], Ok(())));
+            linux.leaves_nothing();
+            replaced(&base, machine)
+        },
+        &["--containers"],
+        &mut cli::Io {
+            input: &mut std::io::empty(),
+            out: &mut Vec::new(),
+            terminal: false,
+        },
+    );
+    assert_eq!((code, STARTED.take()), (0, vec![]));
+    assert!(linux.policy("b1").contains("\"no\""));
+}
+
+/// The service, a try by hand and a set-up wait for each other.
+#[test]
+fn nothing_touches_the_containers_while_another_run_does() {
+    type Run = fn(&Linux);
+    let runs: [Run; 4] = [
+        |linux| assert_eq!(linux.started(), (vec![], Ok(()))),
+        |linux| linux.machine().prepare_rescue(&linux.layout()).unwrap(),
+        |linux| linux.machine().guard_starts(true).unwrap(),
+        |linux| linux.machine().guard_starts(false).unwrap(),
+    ];
+    for (which, run) in runs.into_iter().enumerate() {
+        let linux = before_the_last_run();
+        let state = linux.layout().state;
+        let lock = fs::File::open(state.join("containers.lock")).unwrap();
+        lock.lock().unwrap();
+        let undone = state.join("containers.undone");
+        let before = fs::read(&undone).unwrap();
+        let (say, done) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            // Here, so that a failure ends the other run too.
+            let lock = lock;
+            scope.spawn(|| {
+                DOCKER.set(linux.base().join("docker"));
+                run(&linux);
+                say.send(()).unwrap();
+            });
+            let wait = std::time::Duration::from_millis(300);
+            assert!(done.recv_timeout(wait).is_err(), "{which}");
+            assert_eq!(fs::read(&undone).unwrap(), before, "{which}");
+            // The other run ends the undo.
+            fs::remove_file(state.join("containers.json")).unwrap();
+            fs::remove_file(&undone).unwrap();
+            lock.unlock().unwrap();
+            done.recv().unwrap();
+        });
+        assert!(linux.policy("b1").contains("\"no\""), "{which}");
+        // A set-up has made again what the other run took away.
+        assert_eq!(state.join("containers.json").exists(), which > 0, "{which}");
+    }
+}
+
+/// The wait has an end. Then the run says who is at work, and nothing goes on without the lock.
+#[test]
+fn a_run_that_waited_long_enough_names_the_one_at_work() {
+    let linux = before_the_last_run();
+    let path = linux.layout().state.join("containers.lock");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        std::process::id().to_string()
+    );
+    let lock = fs::File::open(&path).unwrap();
+    lock.lock().unwrap();
+    let undone = linux.layout().state.join("containers.undone");
+    let before = fs::read(&undone).unwrap();
+    let machine = || Machine {
+        lock_patience: std::time::Duration::from_millis(100),
+        ..linux.machine()
+    };
+    let layout = linux.layout();
+    for said in [
+        machine().start_containers(),
+        machine().prepare_rescue(&layout),
+        machine().guard_starts(true),
+        machine().guard_starts(false),
+    ] {
+        let why = said.unwrap_err();
+        assert!(
+            why.contains(&format!("(process {})", std::process::id())),
+            "{why}"
+        );
+    }
+    assert_eq!(fs::read(&undone).unwrap(), before);
+    assert!(linux.policy("b1").contains("\"no\""));
+    drop(lock);
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    linux.leaves_nothing();
 }
 
 /// The same for a set-up that comes in the boot of the undo, and stops at any step.

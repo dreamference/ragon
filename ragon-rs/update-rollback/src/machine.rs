@@ -193,6 +193,9 @@ pub struct Machine<'a> {
     /// `docker`.
     #[cfg(target_os = "linux")]
     pub docker_tool: Tool,
+    /// How long to wait for another run that is at work on the containers.
+    #[cfg(target_os = "linux")]
+    pub lock_patience: Duration,
     #[cfg(windows)]
     pub services: &'a dyn Services,
     #[cfg(windows)]
@@ -233,6 +236,8 @@ impl<'a> Machine<'a> {
                 .and_then(|_| containers::data_folder()),
             #[cfg(target_os = "linux")]
             docker_tool: containers::tool,
+            #[cfg(target_os = "linux")]
+            lock_patience: Duration::from_secs(120),
             #[cfg(windows)]
             services: &os::ServiceManager,
             #[cfg(windows)]
@@ -325,13 +330,17 @@ impl Machine<'_> {
                 }
                 // Restored when the record is gone: until then a new container gets the policy `no`.
                 Starts::Guard => {
+                    let _held = files::wait(&state.join(containers::LOCK), self.lock_patience)?;
                     self.open_containers()?;
                     for name in containers::unsure(data, state)? {
                         eprintln!("⚠️  {name}");
                     }
                     containers::convert(data, state, self.docker_tool)?;
                 }
-                Starts::Restore => self.open_containers()?,
+                Starts::Restore => {
+                    let _held = files::wait(&state.join(containers::LOCK), self.lock_patience)?;
+                    self.open_containers()?;
+                }
             }
         }
         Ok(())
@@ -371,9 +380,14 @@ impl Machine<'_> {
             return Ok(());
         };
         let layout = self.place.layout(self.folders);
+        let _held = files::wait(&layout.state.join(containers::LOCK), self.lock_patience)?;
         if layout.record().exists() {
             let may = || crate::entry(&layout).map(|_| ());
             return containers::start(data, &layout.state, self.docker_tool, may);
+        }
+        // Another run has finished the undo since this one was asked for.
+        if !layout.state.join(containers::SAVED).exists() {
+            return Ok(());
         }
         let given = containers::give_back(data, &layout.state, self.docker_tool, &self.boot()?);
         let mut unsure = containers::unsure(data, &layout.state)?;
@@ -608,7 +622,10 @@ impl Host for Machine<'_> {
         files::install_program(&to, &bytes).map_err(|error| files::at(&to, error))?;
         self.place.write(&layout.state)?;
         #[cfg(target_os = "linux")]
-        self.open_containers()?;
+        if self.docker.is_some() {
+            let _held = files::wait(&layout.state.join(containers::LOCK), self.lock_patience)?;
+            self.open_containers()?;
+        }
         Ok(())
     }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
