@@ -301,7 +301,7 @@ V156,V157	settings-keyboard-shortcuts	.key-line .link-button	count	0
 L035,V154	settings-keyboard-shortcuts	.shortcut-table .setting-note	count	>=10
 L035,V154	settings-keyboard-shortcuts	.table-card	borderTopLeftRadius	20px
 L035	settings-keyboard-shortcuts	.key-line .icon	borderTopLeftRadius	12.5px
-V159	settings-keyboard-shortcuts	.shortcut-find input	h	36
+V159	settings-keyboard-shortcuts	.shortcut-find input	h	32
 V159	settings-keyboard-shortcuts	.shortcut-find svg	count	2
 V160	settings-keyboard-shortcuts	.setting-card-title	fontSize	14px
 V131	settings-appearance	.mode-thumbnail	count	3
