@@ -1,5 +1,7 @@
 """gmail_send_file and drive_upload on the Google service side (DESK_WORK §8.1a)."""
 
+import base64
+import email
 import io
 import json
 import threading
@@ -218,4 +220,34 @@ def test_malformed_mailbox_refuses_the_whole_send_before_construction(monkeypatc
     result = GmailSearchService.send_file({**MAIL, "to": ["valid@site.example", address]}, b"%PDF")
     assert "plain email addresses" in result["error"]
     message.assert_not_called()
+    assert not sent
+
+
+def _message(sent):
+    raw = json.loads(sent[0].data)["raw"]
+    return email.message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("subject", "Hi\u2028Bcc: x@y.co"),
+        ("subject", "Hi\x0bthere"),
+        ("subject", "Hi\x85there"),
+        ("name", "l\u2029.pdf"),
+    ],
+)
+def test_a_subject_or_name_with_a_separator_is_refused_not_a_crash(monkeypatch, field, value):
+    sent = connect(monkeypatch, [GMAIL_SCOPE])
+    assert "error" in GmailSearchService.send_file({**MAIL, field: value}, b"%PDF")
+    assert not sent
+
+
+def test_an_attachment_name_loses_its_directories(monkeypatch):
+    sent = connect(monkeypatch, [GMAIL_SCOPE])
+    got = GmailSearchService.send_file({**MAIL, "name": "../../x.pdf"}, b"%PDF")
+    assert got["sent"] is True and got["file"] == "x.pdf"
+    assert _message(sent).get_payload()[1].get_filename() == "x.pdf"
+    sent.clear()
+    assert "error" in GmailSearchService.send_file({**MAIL, "name": "dir/"}, b"%PDF")
     assert not sent

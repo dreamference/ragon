@@ -1302,7 +1302,10 @@ class GmailSearchService:
         ):
             return {"error": f"to must list 1 to {MAX_RECIPIENTS} plain email addresses."}
         subject, body, name = (str(meta.get(k) or "") for k in ("subject", "body", "name"))
-        if any(c in subject + name for c in "\r\n") or not name:
+        # A name is the last component only; a subject or name with any unprintable character
+        # (line and paragraph separators, VT, NEL included) is refused, not sent.
+        name = name.replace("\\", "/").rsplit("/", 1)[-1]
+        if not name or not (subject + name).isprintable():
             return {
                 "error": "The subject and the file name must be one line, and the file needs a name."
             }
