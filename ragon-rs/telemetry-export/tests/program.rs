@@ -59,16 +59,14 @@ impl Home {
     }
 
     fn enable(&self, collector: &str) -> Output {
-        let mut child = self.command("enable").spawn().unwrap();
-        let text = serde_json::json!({
-            "collector": collector, "token": "0123456789abcdef", "owner_confirmed": true,
-        });
-        let _ = child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(text.to_string().as_bytes());
-        child.wait_with_output().unwrap()
+        enabled(self.command("enable"), collector)
+    }
+
+    /// A `run` whose environment beats what the policy file says.
+    fn overridden(&self) -> Command {
+        let mut command = self.command("run");
+        command.env("DREAMFERENCE_RAGON_AIRGAPPED", "off");
+        command
     }
 
     fn settings(&self) -> Option<PathBuf> {
@@ -85,6 +83,19 @@ impl Home {
         let out = self.command("status").output().unwrap();
         serde_json::from_slice(&out.stdout).unwrap()
     }
+}
+
+fn enabled(mut enable: Command, collector: &str) -> Output {
+    let mut child = enable.spawn().unwrap();
+    let text = serde_json::json!({
+        "collector": collector, "token": "0123456789abcdef", "owner_confirmed": true,
+    });
+    let _ = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.to_string().as_bytes());
+    child.wait_with_output().unwrap()
 }
 
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -385,6 +396,77 @@ fn an_air_gap_set_off_again_lets_the_export_go_on() {
     assert!(home.command("lifted").output().unwrap().status.success());
     assert_eq!(run.says(), "ready");
     assert_eq!(home.status()["not_confirmed"], serde_json::Value::Null);
+}
+
+/// #1692: with a switch off there is no next export to ask, and the air gap is confirmed without an
+/// answer. The first export after it is switched on again owes that answer before it may connect.
+/// No record is given to it: the collector's address is not of this machine.
+#[test]
+fn an_air_gap_confirmed_with_a_switch_off_still_needs_the_next_exports_answer() {
+    for off in [
+        "[features]\ntelemetry = true\n",
+        "[features]\ntelemetry_export = true\n",
+        "[features\n",
+    ] {
+        let home = Home::new();
+        assert!(home.enable("https://192.0.2.7").status.success());
+        home.config(off);
+        home.policy("ragon_airgapped = \"on\"\n");
+        assert!(home.command("ended").output().unwrap().status.success());
+        // Nobody can send, so there is nothing to warn of yet.
+        assert_eq!(home.status()["not_confirmed"], serde_json::Value::Null);
+        home.config(ON);
+        // The second one is the ordinary restart.
+        for _ in 0..2 {
+            let run = Running::of(&mut home.overridden());
+            let said = run.says();
+            assert!(
+                said.starts_with("held: the air gap is not confirmed: an environment value"),
+                "{off:?}: {said}"
+            );
+            run.has_no_socket();
+            let status = home.status();
+            assert_eq!(status["running"], false, "{status}");
+            let why = status["not_confirmed"].as_str().unwrap_or_default();
+            assert!(why.contains("DREAMFERENCE_RAGON_AIRGAPPED"), "{status}");
+        }
+        assert!(home.command("lifted").output().unwrap().status.success());
+        let run = Running::of(&mut home.overridden());
+        assert_eq!(run.says(), "ready");
+    }
+}
+
+/// The same without a collector at that time: one that is set later by a process with the override.
+#[test]
+fn an_air_gap_confirmed_without_a_collector_holds_one_that_is_set_under_an_override() {
+    let home = Home::new();
+    home.policy("ragon_airgapped = \"on\"\n");
+    assert!(home.command("ended").output().unwrap().status.success());
+    let mut enable = home.command("enable");
+    enable.env("DREAMFERENCE_RAGON_AIRGAPPED", "off");
+    assert!(enabled(enable, "https://192.0.2.7").status.success());
+    let run = Running::of(&mut home.overridden());
+    let said = run.says();
+    assert!(
+        said.starts_with("held: the air gap is not confirmed"),
+        "{said}"
+    );
+}
+
+/// The ordinary machine, without an override: the next export's own reading is the answer.
+#[test]
+fn an_air_gap_confirmed_with_the_switch_off_is_settled_by_an_export_that_reads_it_as_on() {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.config("[features]\ntelemetry = true\n");
+    home.policy("ragon_airgapped = \"on\"\n");
+    assert!(home.command("ended").output().unwrap().status.success());
+    home.config(ON);
+    let run = Running::of(&mut home.command("run"));
+    assert_eq!(run.says(), "held: the machine is air-gapped");
+    assert_eq!(home.status()["not_confirmed"], serde_json::Value::Null);
+    home.policy("ragon_airgapped = \"off\"\n");
+    assert_eq!(run.says(), "ready");
 }
 
 /// Ruling 3 of #185: "off" is said after the export that ran has let go.
