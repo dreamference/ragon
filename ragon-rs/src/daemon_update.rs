@@ -395,6 +395,10 @@ mod tests {
     /// A home with these files. The daemon's folder is made as Codex makes it: Windows refuses one
     /// that others can open.
     async fn home(files: &[&str]) -> tempfile::TempDir {
+        // A socket's path has at most 104 bytes on a Mac, which the case's own folder there fills.
+        #[cfg(unix)]
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        #[cfg(not(unix))]
         let home = tempfile::tempdir().unwrap();
         if files.iter().any(|file| file.starts_with("app-server-daemon/")) {
             codex_uds::prepare_private_socket_directory(state(home.path())).await.unwrap();
