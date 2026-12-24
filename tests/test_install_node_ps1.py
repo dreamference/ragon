@@ -486,3 +486,17 @@ def test_the_look_for_a_primary_is_made_in_the_installers_own_console() -> None:
     body = INSTALL.split("function Invoke-NodeLook(", 1)[1].split("\n}", 1)[0]
     assert "-NoNewWindow -Wait -PassThru" in body and "| Out-" not in body
     assert "Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }" in INSTALL
+
+
+def test_only_the_uninstall_removes_the_primarys_watchdog() -> None:
+    """Tracker #2072: it stayed behind as a service of the system account, with its program."""
+    assert "$NodeSshdConfig ([bool]$RemoveData) $true\n" in INSTALL
+    # The clean-up of an install that failed: the watchdog did not come with it.
+    assert "Uninstall-RagonNode $Paths $Tools $Hooks $SshdConfig $NewState | Out-Null" in INSTALL
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    body = body[: body.index("\n}\n")]
+    assert body.index("Remove-NodeWatchdog") < body.index('"server", "uninstall"')
+    service = (ROOT / "ragon-rs/watchdog/src/windows/install.rs").read_text()
+    names = (ROOT / "ragon-rs/watchdog/src/service.rs").read_text() + service
+    for name in ("Ragon-Primary-Watchdog", "ragon-primary-watchdog"):
+        assert name in names and name in INSTALL

@@ -2105,5 +2105,16 @@
   "admin.updates.updatesText.stale": "Bu düğümdeki sürümler değişti. Hiçbir şey geri alınmadı. İki sürümü kontrol edip yeniden deneyin.",
   "admin.updates.updatesText.disabled": "Güncellemeyi geri alma bu düğümde kapatıldı. Hiçbir şey değiştirilmedi.",
   "admin.updates.updatesText.conflict": "Bu düğümde bir güncelleme veya geri alma tamamlanmadı. Hiçbir şey değiştirilmedi.",
-  "admin.updates.updatesText.failed": "Geri alma başlamadı."
+  "admin.updates.updatesText.failed": "Geri alma başlamadı.",
+  "admin.shell.en.serverRequests": "Süren istekler",
+  "admin.shell.en.serverRequestCounts": "{active} etkin, {waiting} bekliyor",
+  "admin.shell.en.serverRequestCountsOnly": "Bu düğüm yalnızca sayıları bildirir, istek başına bir satır bildirmez.",
+  "admin.shell.en.serverNoRequests": "Şu anda istek yok.",
+  "admin.shell.en.serverRequestsMore": "Yalnızca ilk {shown} istek gösteriliyor.",
+  "admin.shell.en.serverRequestRow": "{id}: {done} / {total} okundu ({share}), önbellekten {cached}, üretilen {generated}",
+  "admin.shell.en.serverRequestWaited": "{seconds} sn bekledi",
+  "admin.shell.en.serverRequestReasons.queue": "sırada",
+  "admin.shell.en.serverRequestReasons.memory": "bellek bekliyor",
+  "admin.shell.en.serverRequestReasons.session": "oturum bekliyor",
+  "admin.shell.en.serverRequestReasons.other": "bekliyor"
 }

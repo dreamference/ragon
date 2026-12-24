@@ -2105,5 +2105,16 @@
   "admin.updates.updatesText.stale": "Die Versionen auf diesem Knoten haben sich geändert. Es wurde nichts zurückgesetzt. Prüfen Sie die beiden Versionen und versuchen Sie es erneut.",
   "admin.updates.updatesText.disabled": "Das Zurücksetzen von Aktualisierungen wurde auf diesem Knoten ausgeschaltet. Es wurde nichts geändert.",
   "admin.updates.updatesText.conflict": "Eine Aktualisierung oder ein Zurücksetzen dieses Knotens ist nicht abgeschlossen. Es wurde nichts geändert.",
-  "admin.updates.updatesText.failed": "Das Zurücksetzen wurde nicht gestartet."
+  "admin.updates.updatesText.failed": "Das Zurücksetzen wurde nicht gestartet.",
+  "admin.shell.en.serverRequests": "Laufende Anfragen",
+  "admin.shell.en.serverRequestCounts": "{active} aktiv, {waiting} wartend",
+  "admin.shell.en.serverRequestCountsOnly": "Dieser Knoten meldet nur Anzahlen, keine Zeile je Anfrage.",
+  "admin.shell.en.serverNoRequests": "Im Moment keine Anfragen.",
+  "admin.shell.en.serverRequestsMore": "Nur die ersten {shown} Anfragen werden angezeigt.",
+  "admin.shell.en.serverRequestRow": "{id}: {done} von {total} gelesen ({share}), {cached} aus dem Cache, {generated} erzeugt",
+  "admin.shell.en.serverRequestWaited": "{seconds} s gewartet",
+  "admin.shell.en.serverRequestReasons.queue": "in der Warteschlange",
+  "admin.shell.en.serverRequestReasons.memory": "wartet auf Speicher",
+  "admin.shell.en.serverRequestReasons.session": "wartet auf eine Sitzung",
+  "admin.shell.en.serverRequestReasons.other": "wartet"
 }

@@ -30,6 +30,7 @@ import re
 import secrets
 import stat
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from itertools import islice
@@ -95,6 +96,8 @@ CREATE_LIMIT: Final[int] = 1 << 20
 JOB_LIMIT_S: Final[float] = 3600.0
 # How long a task may wait for its place among the primary's agent runs before it ends as an error.
 WAIT_LIMIT_S: Final[float] = 86400.0
+STORE_WAIT_S: Final[float] = 2.0  # a request waits so long for another process to leave the store
+STORE_RETRY_S: Final[float] = 0.01
 STATUS_STEP_S: Final[float] = 5.0
 LIST_MAX: Final[int] = 100
 LIST_DEFAULT: Final[int] = 20
@@ -231,12 +234,18 @@ class CloudTasks:
         """
         self.state_dir = Path(state_dir)
         self.clock = clock
+        self._turn = threading.local()  # its `held`: this thread has the lock of `_starts`
 
     # -- the file ---------------------------------------------------------------------------
 
     @staticmethod
     def read_file(path: Path, limit: int) -> bytes:
-        """Read bounded data from the same regular file inspected before opening."""
+        """Read bounded data from the same regular file inspected before opening.
+
+        Raises:
+            ValueError: When it is no regular file or is over the limit.
+            OSError: When it cannot be read now, also because it changed meanwhile.
+        """
         before = path.lstat()
         if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
             raise ValueError("unusable cloud file")
@@ -244,10 +253,10 @@ class CloudTasks:
         with os.fdopen(os.open(path, flags), "rb") as stream:
             opened = os.fstat(stream.fileno())
             if not os.path.samestat(before, opened) or opened.st_size > limit:
-                raise ValueError("cloud file changed")
+                raise OSError("cloud file changed")
             data = stream.read(opened.st_size + 1)
         if len(data) != opened.st_size:
-            raise ValueError("cloud file changed during read")
+            raise OSError("cloud file changed during read")
         return data
 
     @classmethod
@@ -287,30 +296,60 @@ class CloudTasks:
         return isinstance(features, dict) and features.get("remote_sessions") is True
 
     def store_dir(self) -> Path:
-        """Writable subfolder for mutable state when present (Docker `:ro` gate), else `state_dir`."""
+        """Writable subfolder for mutable state when present (Docker `:ro` gate), else `state_dir`.
+
+        Raises:
+            OSError: When it cannot be told now whether it is present: the other one is not the store.
+        """
         sub = self.state_dir / STORE_DIR
         try:
             info = sub.lstat()
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             return self.state_dir
         return sub if stat.S_ISDIR(info.st_mode) else self.state_dir
 
     def load(self) -> dict[str, Any]:
         """The saved state; an absent file is empty, an unreadable one raises (fail closed)."""
-        path = self.store_dir() / STATE_FILE
-        if not path.exists() and (self.state_dir / STATE_FILE).exists():
-            path = self.state_dir / STATE_FILE
-        try:
-            state = self.read_document(path, STATE_LIMIT)
-        except FileNotFoundError:
-            return {"environments": {}, "tasks": {}}
+        state: Any = {"environments": {}, "tasks": {}}
+        for folder in dict.fromkeys((self.store_dir(), self.state_dir)):
+            with contextlib.suppress(FileNotFoundError):
+                state = self.read_document(folder / STATE_FILE, STATE_LIMIT)
+                break
         if not isinstance(state, dict) or not isinstance(state.get("tasks"), dict):
             raise ValueError("cloud state is not usable")
         state.setdefault("environments", {})
         return state
 
+    @contextlib.contextmanager
+    def changing(self, wait: float = STORE_WAIT_S) -> Iterator[dict[str, Any]]:
+        """The one way to change the store: the state as it is on the disk now, under its lock.
+
+        Change what it gives and `save` it before leaving. Nothing that another process stored comes
+        between the read and the write, so no older picture of a task is written back. A task that
+        has ended stays as it was stored; only `make_room` and `fit` drop it, for new ones.
+
+        Raises:
+            OSError: The lock cannot be had now, whatever the reason, or the store cannot be read.
+            ValueError: The store is not usable.
+        """
+        with self._starts(wait=wait) as held:
+            if not held:
+                raise BlockingIOError("the cloud store is in use")
+            yield self.load()
+
     def save(self, state: dict[str, Any]) -> None:
-        """Write the state atomically with owner-only permissions."""
+        """Write the state atomically with owner-only permissions; called inside `changing`.
+
+        Raises:
+            OSError: It cannot be written now, or another process holds the store.
+            ValueError: It is over the limit.
+        """
+        with self._starts(wait=STORE_WAIT_S) as held:
+            if not held:
+                raise BlockingIOError("the cloud store is in use")
+            self._write(state)
+
+    def _write(self, state: dict[str, Any]) -> None:
         path = self.store_dir() / STATE_FILE
         temp = path.with_name(f"{STATE_FILE}.{secrets.token_hex(4)}")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -341,34 +380,30 @@ class CloudTasks:
             return None
         if not isinstance(setup_script, str) or not bounded_text(setup_script, SETUP_LIMIT):
             return None
-        state = self.load()
         identifier = "env_" + secrets.token_hex(6)
-        state["environments"][identifier] = {
-            "id": identifier,
-            "label": label,
-            "repo_url": repo_url,
-            "setup_script": setup_script,
-        }
-        self.save(state)
+        with self.changing() as state:
+            state["environments"][identifier] = {
+                "id": identifier,
+                "label": label,
+                "repo_url": repo_url,
+                "setup_script": setup_script,
+            }
+            self.save(state)
         return identifier
 
     def remove_environment(self, identifier: str) -> bool:
         """Remove an environment when it exists and no pending or running task uses it."""
         if not isinstance(identifier, str) or not ID_RE.fullmatch(identifier):
             return False
-        state = self.load()
-        if identifier not in state["environments"]:
-            return False
-        in_use = any(
-            isinstance(t, dict)
-            and t.get("environment_id") == identifier
-            and t.get("status") in (PENDING, RUNNING)
-            for t in state["tasks"].values()
-        )
-        if in_use:
-            return False
-        state["environments"].pop(identifier, None)
-        self.save(state)
+        with self.changing() as state:
+            in_use = any(
+                self._open(task) and task.get("environment_id") == identifier
+                for task in state["tasks"].values()
+            )
+            if in_use or identifier not in state["environments"]:
+                return False
+            state["environments"].pop(identifier)
+            self.save(state)
         return True
 
     @classmethod
@@ -417,13 +452,16 @@ class CloudTasks:
 
     def bind_account(self, user: str, identifier: str, subject: str | None) -> None:
         """Note the sender's account on a new task and its attempts: their model calls count for it."""
-        state = self.load()
-        task = self.owned(user, state, identifier)
-        if task is None or subject is None:
+        if subject is None:
             return
-        for job in (task, *self.sibling_jobs(state, task)):
-            job["account"] = subject
-        self.save(state)
+        with self.changing() as state:
+            task = self.owned(user, state, identifier)
+            if task is None:
+                return
+            for job in (task, *self.sibling_jobs(state, task)):
+                if self._open(job):
+                    job["account"] = subject
+            self.save(state)
 
     def model_caller(self, token: str, own: set[str]) -> dict[str, Any] | None:
         """The running task a model token belongs to: its `user` and `account`; None for any other.
@@ -463,6 +501,10 @@ class CloudTasks:
             return self.not_found(route)
         parts = [p for p in tail.split("/") if p][1 if tail.startswith("wham/") else 2 :]
         try:
+            if parts == ["tasks"] and method == POST:
+                with self.changing() as state:
+                    self.expire(state)
+                    return self.create(user, state, body)
             state = self.load()
         except (OSError, ValueError):
             return 503, {
@@ -475,8 +517,6 @@ class CloudTasks:
                 if method == GET
                 else self.not_found(route)
             )
-        if parts == ["tasks"] and method == POST:
-            return self.create(user, state, body)
         if method != GET:
             return self.not_found(route)
         if parts == ["tasks", "list"]:
@@ -911,8 +951,7 @@ class CloudTasks:
         """Pause in-progress task clocks across a primary restart until each node is seen again."""
         if not self.enabled():
             return
-        with contextlib.suppress(OSError, ValueError):
-            state = self.load()
+        with contextlib.suppress(OSError, ValueError), self.changing() as state:
             changed = False
             for task in state["tasks"].values():
                 if (
@@ -929,21 +968,23 @@ class CloudTasks:
 
     def sync_away(self, away: set[str]) -> None:
         """Pause expiry while a task's placed node is away, and resume when it returns (S25)."""
-        try:
-            state = self.load()
-        except (OSError, ValueError):
-            return
         now = self.clock()
-        changed = False
-        for task in state["tasks"].values():
-            if not isinstance(task, dict) or task.get("status") != RUNNING:
-                continue
-            if self._update_pause(task, task.get("node_id") in away, now):
-                changed = True
-        if changed:
-            # A store that is full or cannot be written must not fail the request that ran this.
-            with contextlib.suppress(OSError, ValueError):
-                self.save(state)
+
+        def update(state: dict[str, Any]) -> bool:
+            changed = False
+            for task in state["tasks"].values():
+                if isinstance(task, dict) and task.get("status") == RUNNING:
+                    changed |= self._update_pause(task, task.get("node_id") in away, now)
+            return changed
+
+        # A store that is full or cannot be written must not fail the request that ran this, and
+        # one with nothing to note is not locked.
+        with contextlib.suppress(OSError, ValueError):
+            if not update(self.load()):
+                return
+            with self.changing() as state:
+                if update(state):
+                    self.save(state)
 
     @staticmethod
     def _update_pause(task: dict[str, Any], is_away: bool, now: float) -> bool:
@@ -969,45 +1010,85 @@ class CloudTasks:
             return True
         return False
 
+    @staticmethod
+    def _is_file(path: Path) -> bool:
+        """Whether a file is there. Not `Path.is_file`: from Python 3.14 on it hides a failed look.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
+        try:
+            return stat.S_ISREG(path.lstat().st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
     def _result_waits(self, identifier: str) -> bool:
-        """Whether this machine's runner has left a result that the store could not take yet."""
+        """Whether this machine's runner has left a result that the store could not take yet.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
         name = f"{identifier}.json"
-        folders = {self.store_dir(), self.state_dir}
+        # In the order in which a result moves; its old place goes only when it is in the next one.
+        folders = dict.fromkeys((self.state_dir, self.store_dir()))
         held = self.state_dir / LOCAL_CLAIMS_DIR / (identifier + HELD_RESULT)
-        return held.is_file() or any(
-            (folder / LOCAL_REPORTS_DIR / name).is_file() for folder in folders
+        return self._is_file(held) or any(
+            self._is_file(folder / LOCAL_REPORTS_DIR / name) for folder in folders
         )
+
+    def _may_have_result(self, identifier: str) -> bool:
+        """`_result_waits`, and True when that cannot be told now."""
+        try:
+            return self._result_waits(identifier)
+        except OSError:
+            return True
 
     def expire(self, state: dict[str, Any]) -> None:
         """End every unpaused task that has run past its limit as an error (saved on change).
 
-        The time a job waits for its place on this machine is not its running time. One that finished
-        in time and whose result waits, as on a full disk, is not ended. While the runner decides
-        whether a job starts, nothing ends here; the next look does it.
-        """
-        if not any(self._open(task) for task in state["tasks"].values()):
-            return
-        with self._starts(wait=False) as held:
-            if held:
-                self._end_overdue(state)
+        Outside `changing`, `state` becomes the state as it is stored then.
 
-    def _end_overdue(self, state: dict[str, Any]) -> None:
+        The time a job waits for its place on this machine is not its running time. One that finished
+        in time and whose result waits, as on a full disk, is not ended, nor is one of which that
+        cannot be told now. What ends is decided under the lock, by the state that is stored then:
+        another gate may have stored a result meanwhile. While somebody else has the lock, nothing
+        ends here; the next look does it.
+        """
         now = self.clock()
+        if not any(
+            self._ends(identifier, task, now) for identifier, task in state["tasks"].items()
+        ):
+            return
+        if self._has_turn():
+            self._end_overdue(state, now)
+            return
+        with contextlib.suppress(OSError, ValueError), self.changing(wait=0) as current:
+            self._end_overdue(current, now)
+            state.update(current)
+
+    def _ends(self, identifier: str, task: dict[str, Any], now: float) -> str | None:
+        """Why a task has to end now; None while it may go on or that cannot be told."""
+        if not self._open(task):
+            return None
+        try:
+            error = self._overdue(identifier, task, now)
+            return None if error is None or self._result_waits(identifier) else error
+        except OSError:
+            return None  # the next look can tell
+
+    def _end_overdue(self, state: dict[str, Any], now: float) -> None:
         changed = False
         for identifier, task in state["tasks"].items():
-            error = self._overdue(identifier, task, now) if self._open(task) else None
-            if (
-                error is not None
-                and not self._result_waits(identifier)
-                and (error not in (NO_WORKER, NO_PLACE) or self._ends_wait(identifier, task))
-            ):
-                task.update(status=FAILED, error=error, updated_at=now, secret=None)
-                task.pop(STARTING_DIFF, None)
-                task.pop(MODEL_TOKEN, None)
+            error = self._ends(identifier, task, now)
+            if error is None:
+                continue
+            if error not in (NO_WORKER, NO_PLACE) or self._ends_wait(identifier, task):
+                task.update(status=FAILED, error=error, updated_at=now)
+                self._drop_job(task)
                 changed = True
         if changed:
             # A store that is full or cannot be written must not fail the read that noticed the
-            # expiry; the next write that works keeps it.
+            # expiry; the next look ends it again.
             with contextlib.suppress(OSError, ValueError):
                 self.save(state)
 
@@ -1057,25 +1138,65 @@ class CloudTasks:
         return isinstance(task, dict) and task.get("status") in (PENDING, RUNNING)
 
     @contextlib.contextmanager
-    def _starts(self, *, wait: bool) -> Iterator[bool]:
-        """Hold the lock under which a job's start and the end of its wait are decided.
+    def _starts(self, *, wait: float) -> Iterator[bool]:
+        """Hold the lock under which a job's start and every task's end are decided and stored.
 
         Args:
-            wait: Whether to wait for it; the answer is False when another process holds it.
+            wait: How many seconds to wait for it; the answer is False when another process holds it
+                still, or, without a wait, when the folder cannot be opened now. A thread that has
+                the lock gets it again.
+
+        Raises:
+            OSError: When the folder cannot be opened now and the caller waits for the lock.
         """
+        if self._has_turn():
+            yield True
+            return
         with contextlib.ExitStack() as stack:
             held = True
-            # Where the folder cannot be locked there is no start to agree with (no `fcntl`, no spool).
-            with contextlib.suppress(ImportError, OSError):
-                import fcntl
-
-                folder = os.open(self.store_dir(), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                folder = os.open(self.store_dir(), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            except (FileNotFoundError, NotADirectoryError):
+                pass  # no store and no spool: there is nobody to agree with
+            except OSError:
+                if wait:
+                    raise
+                held = False
+            else:
                 stack.callback(os.close, folder)
-                try:
-                    fcntl.flock(folder, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-                except BlockingIOError:
-                    held = False
+                held = self._lock(folder, wait)
+            self._turn.held = held
+            stack.callback(setattr, self._turn, "held", False)
             yield held
+
+    @staticmethod
+    def _lock(folder: int, wait: float) -> bool:
+        """Lock an open folder; False when that fails, for any reason, for longer than `wait` seconds.
+
+        Raises:
+            OSError: It cannot be locked, for a caller that waits without an end.
+        """
+        try:
+            import fcntl
+        except ImportError:
+            return True  # no cloud task runs on such a machine
+        if wait == math.inf:
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            return True
+        end = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:  # held by another process, or no lock to be had now (ENOLCK)
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(STORE_RETRY_S)
+            else:
+                return True
+
+    def _has_turn(self) -> bool:
+        """Whether this thread holds the lock of `_starts`."""
+        return getattr(self._turn, "held", False)
 
     def _overdue(self, identifier: str, task: dict[str, Any], now: float) -> str | None:
         """Why an open task has to end now, None while it may go on: the one rule for its limits.
@@ -1083,6 +1204,9 @@ class CloudTasks:
         A job waits until its unit is known to be up; then its hour begins. A start that is only
         claimed may have no unit: such a job still waits, and the claim keeps the end of its day
         off for an hour at most, since the unit may be up without the runner having said so.
+
+        Raises:
+            OSError: When it cannot be told now whether the job is in the spool or when it started.
         """
         if task.get("paused_at") is not None:
             return None
@@ -1091,7 +1215,7 @@ class CloudTasks:
         # The spool first: a job leaves it only when its worker takes it, and its hour begins.
         # One that was ended there and is not reported yet did not begin either.
         spool = self.state_dir / SPOOL_DIR
-        spooled = any((spool / (identifier + suffix)).exists() for suffix in (JOB, ENDED))
+        spooled = any(self._is_file(spool / (identifier + suffix)) for suffix in (JOB, ENDED))
         start, before, up = self._start_of(identifier, task)
         known = start >= float(task["created_at"])
         ran = self._ran(task, now, start, before) if known else self._ran(task, now)
@@ -1119,6 +1243,9 @@ class CloudTasks:
         """When the runner started the task's job, how long its clock stood before, and if it is up.
 
         The first two are 0 when the runner did not say; the third is whether the job's unit was seen.
+
+        Raises:
+            OSError: When it cannot be told now what the runner said.
         """
         if STARTED_AT in task:
             up = not task.get(START_CLAIMED)
@@ -1127,7 +1254,7 @@ class CloudTasks:
             raw = self.read_file(self.state_dir / SPOOL_DIR / (identifier + SEEN), START_LIMIT)
             words = raw.decode("ascii").split()
             begun, paused = (float(word) for word in words[:2])
-        except (OSError, ValueError):
+        except (FileNotFoundError, NotADirectoryError, ValueError):
             return 0.0, 0.0, False
         if not (math.isfinite(begun) and math.isfinite(paused)):
             return 0.0, 0.0, False
@@ -1157,7 +1284,7 @@ class CloudTasks:
             OSError: The store cannot be read, or the start cannot be noted.
             ValueError: The store is not usable.
         """
-        with self._starts(wait=True):
+        with self._starts(wait=math.inf):
             task, now = self.job_task(identifier), self.clock()
             if task is None:
                 may = now - came < WAIT_LIMIT_S
@@ -1174,7 +1301,7 @@ class CloudTasks:
         For a task that another machine keeps, the note only says that the unit was seen: that machine
         counts the hour.
         """
-        with contextlib.suppress(OSError, ValueError), self._starts(wait=True):
+        with contextlib.suppress(OSError, ValueError), self._starts(wait=math.inf):
             if not self._start_of(identifier, {})[2]:
                 task = self.job_task(identifier)
                 self._write_start(directory, identifier, self.clock(), task, up=True)
@@ -1194,16 +1321,24 @@ class CloudTasks:
         return task.get("paused_at") is None and ran >= JOB_LIMIT_S
 
     def unit_seen(self, identifier: str) -> bool:
-        """Whether the unit of a job was seen up on this machine since its last start."""
+        """Whether the unit of a job was seen up on this machine since its last start.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
         return self._start_of(identifier, {})[2]
 
     def start_noted(self, identifier: str) -> bool:
-        """Whether a job's start is claimed or noted on this machine."""
+        """Whether a job's start is claimed or noted on this machine.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
         return self._start_of(identifier, {})[0] > 0
 
     def forget_start(self, directory: int, identifier: str) -> None:
         """Take back the claim of a start that did not happen: the job waits again."""
-        with contextlib.suppress(OSError), self._starts(wait=True):
+        with contextlib.suppress(OSError), self._starts(wait=math.inf):
             self._write_private_text(directory, identifier + SEEN, "")
 
     @classmethod
@@ -1270,17 +1405,37 @@ class CloudTasks:
             return False
         environment = state["environments"].get(task["environment_id"])
         node = await place(user) if environment else None
-        # No await between a load and its save below: a create or report saved while `place` or
-        # `launch` ran is never overwritten, because each step reloads and changes this task only.
-        state = self.load()
+        # No await inside `changing`: what was stored while `place` or `launch` ran stands.
+        with self.changing() as state:
+            job = self._job_for(user, identifier, state, node)
+        if job is None or node is None:
+            return False
+        accepted = await launch(node, job)
+        self.settle(user, identifier, RUNNING if accepted else FAILED)
+        return accepted
+
+    def _job_for(
+        self, user: str, identifier: str, state: dict[str, Any], node: str | None
+    ) -> dict[str, Any] | None:
+        """Mark a pending task as running on `node`; its job document, or None when it does not run.
+
+        Args:
+            user: The task's owner.
+            identifier: The task id.
+            state: What `changing` gave; it is saved here.
+            node: The machine that runs it; None when none can.
+        """
         self.expire(state)
         task = self.owned(user, state, identifier)
-        if task is None or task["status"] != PENDING or not environment:
-            return False
+        if task is None or task["status"] != PENDING:
+            return None
+        environment = state["environments"].get(task["environment_id"])
+        if not environment:
+            return None
         secret = task.get("secret")
         if not (node and secret and isinstance(node, str) and ID_RE.fullmatch(node)):
-            self.settle(user, identifier, FAILED)
-            return False
+            self._settle(state, task, FAILED)
+            return None
         job = {
             "task_id": identifier,
             "repo_url": environment["repo_url"],
@@ -1294,8 +1449,8 @@ class CloudTasks:
         if STARTING_DIFF in task:
             job[STARTING_DIFF] = task.pop(STARTING_DIFF)
             if len(json.dumps(job).encode()) > JOB_BODY_LIMIT:
-                self.settle(user, identifier, FAILED)
-                return False
+                self._settle(state, task, FAILED)
+                return None
         # Running before the hand-over, so a fast node's report is not refused as "not running".
         now = self.clock()
         task.update(
@@ -1307,9 +1462,7 @@ class CloudTasks:
             paused_s=0.0,
         )
         self.save(state)
-        accepted = await launch(node, job)
-        self.settle(user, identifier, RUNNING if accepted else FAILED)
-        return accepted
+        return job
 
     def settle(self, user: str, identifier: str, status: str) -> None:
         """After the hand-over: drop the secret, and fail the task when the node refused it.
@@ -1317,17 +1470,27 @@ class CloudTasks:
         A node that was told that the task's hour begins has the job, whatever its answer says here:
         its worker may be running it.
         """
-        state = self.load()
-        task = self.owned(user, state, identifier)
-        if task is None:
-            return
+        with self.changing() as state:
+            task = self.owned(user, state, identifier)
+            if task is not None and self._open(
+                task
+            ):  # how one ended stands, with all that was stored with it
+                self._settle(state, task, status)
+
+    def _settle(self, state: dict[str, Any], task: dict[str, Any], status: str) -> None:
+        """`settle` for an open task of the state that `changing` gave."""
+        self._drop_job(task)
+        begun = STARTED_AT in task and not task.get(START_CLAIMED)
+        if status == FAILED and not begun and not self._may_have_result(task["id"]):
+            task.update(status=FAILED, error=NOT_TAKEN, updated_at=self.clock())
+        self.save(state)
+
+    @staticmethod
+    def _drop_job(task: dict[str, Any]) -> None:
+        """Forget what only the job's hand-over needs."""
         task["secret"] = None
         task.pop(STARTING_DIFF, None)
         task.pop(MODEL_TOKEN, None)
-        begun = STARTED_AT in task and not task.get(START_CLAIMED)
-        if status == FAILED and task["status"] in (PENDING, RUNNING) and not begun:
-            task.update(status=FAILED, error=NOT_TAKEN, updated_at=self.clock())
-        self.save(state)
 
     def report(
         self, node_id: str, identifier: str, secret: str, document: object
@@ -1342,11 +1505,18 @@ class CloudTasks:
         ):
             return self.not_found("report")
         try:
-            state = self.load()
+            with self.changing() as state:
+                return self._take_report(state, node_id, identifier, secret, document)
         except (OSError, ValueError):
-            return 503, {
-                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
-            }
+            pass
+        return HTTP_UNAVAILABLE, {
+            "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+        }
+
+    def _take_report(
+        self, state: dict[str, Any], node_id: str, identifier: str, secret: str, document: object
+    ) -> tuple[int, dict[str, Any]]:
+        """`report`, for the state that `changing` gave."""
         candidate = state["tasks"].get(identifier)
         if (
             isinstance(candidate, dict)
@@ -1389,8 +1559,13 @@ class CloudTasks:
         now, claimed = self.clock(), bool(task.get(START_CLAIMED))
         if claim and claimed and self._ran(task, now) >= WAIT_LIMIT_S:
             return self.not_running()
-        if self._overdue(task["id"], task, now) is not None:
-            return self.not_running()
+        try:
+            if self._overdue(task["id"], task, now) is not None:
+                return self.not_running()
+        except OSError:
+            return HTTP_UNAVAILABLE, {
+                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+            }
         if not claim and not claimed and STARTED_AT in task:
             return HTTP_OK, {"ok": True}  # said twice: the hour has begun
         paused = float(task.get("paused_s", 0.0))
@@ -1413,6 +1588,7 @@ class CloudTasks:
         status, turns, diff, error = checked
         now = self.clock()
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=now)
+        self._drop_job(task)
         try:
             if not self.fit(task["user"], state, task["id"]):
                 self._compact_report(state, task, diff)
@@ -1470,8 +1646,8 @@ class CloudTasks:
 
     def record_notice(self, task: dict[str, Any], now: float) -> None:
         """Append one bounded completion notice for `ragon web` and the messenger bridges (S24)."""
-        path = self.store_dir() / NOTICES_FILE
         with contextlib.suppress(OSError, ValueError):
+            path = self.store_dir() / NOTICES_FILE
             if path.is_symlink():
                 return
             outbox = self.load_notices()
@@ -1515,11 +1691,11 @@ class CloudTasks:
         Args:
             own: The ids this machine's tasks were placed under (`LOCAL_NODE` before a pairing).
 
-        A result stays for the next pass only while the store cannot take it; a settled, malformed
-        or unknown one is dropped, as a node drops one its primary refuses.
+        A result stays for the next pass while it cannot be read or the store cannot take it; a
+        settled, malformed or unknown one is dropped, as a node drops one its primary refuses.
         """
-        folder = self.store_dir() / LOCAL_REPORTS_DIR
         try:
+            folder = self.store_dir() / LOCAL_REPORTS_DIR
             paths = sorted(path for path in folder.glob("*.json"))
         except OSError:
             return 0
@@ -1537,7 +1713,9 @@ class CloudTasks:
         """The store's answer to one left result, under whichever of this machine's ids fits."""
         try:
             left = self.read_document(path, REPORT_BODY_LIMIT)
-        except (OSError, ValueError):
+        except OSError:
+            return HTTP_UNAVAILABLE
+        except ValueError:
             return HTTP_BAD
         if not isinstance(left, dict) or not {"task_id", "secret", "report"} <= left.keys():
             return HTTP_BAD

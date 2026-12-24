@@ -22,7 +22,7 @@ diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
 diff --git a/codex-rs/cli/src/mcp_cmd.rs b/codex-rs/cli/src/mcp_cmd.rs
 --- a/codex-rs/cli/src/mcp_cmd.rs
 +++ b/codex-rs/cli/src/mcp_cmd.rs
-@@ -97,3 +97,3 @@ pub struct GetArgs {
+@@ -97,3 +97,3 @@
  #[derive(Debug, clap::Parser)]
 -#[command(override_usage = "codex mcp add [OPTIONS] <NAME> (--url <URL> | -- <COMMAND>...)")]
 +#[command(override_usage = "ragon mcp add [OPTIONS] <NAME> (--url <URL> | -- <COMMAND>...)")]
@@ -30,7 +30,7 @@ diff --git a/codex-rs/cli/src/mcp_cmd.rs b/codex-rs/cli/src/mcp_cmd.rs
 diff --git a/codex-rs/exec/src/cli.rs b/codex-rs/exec/src/cli.rs
 --- a/codex-rs/exec/src/cli.rs
 +++ b/codex-rs/exec/src/cli.rs
-@@ -12,3 +12,3 @@ use std::path::PathBuf;
+@@ -12,3 +12,3 @@
      version,
 -    override_usage = "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]"
 +    override_usage = "ragon exec [OPTIONS] [PROMPT]\n       ragon exec [OPTIONS] <COMMAND> [ARGS]"
@@ -43,7 +43,7 @@ diff --git a/codex-rs/exec/src/event_processor_with_human_output.rs b/codex-rs/e
 -                    "codex".style(self.italic).style(self.magenta),
 +                    "ragon".style(self.italic).style(self.magenta),
                      text
-@@ -218,3 +218,3 @@ impl EventProcessor for EventProcessorWithHumanOutput {
+@@ -218,3 +218,3 @@
          const VERSION: &str = env!("CARGO_PKG_VERSION");
 -        eprintln!("OpenAI Codex v{VERSION}\n--------");
 +        eprintln!("Ragon v{}\n--------", option_env!("RAGON_VERSION").unwrap_or(VERSION));
@@ -56,7 +56,7 @@ diff --git a/codex-rs/exec/src/event_processor_with_human_output.rs b/codex-rs/e
 diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
 --- a/codex-rs/tui/src/chatwidget.rs
 +++ b/codex-rs/tui/src/chatwidget.rs
-@@ -2044,3 +2044,3 @@ impl Drop for ChatWidget {
+@@ -2044,3 +2044,3 @@
  
 -const PLACEHOLDER: &str = "Ask Codex to do anything";
 +const PLACEHOLDER: &str = "Ask Ragon to do anything";
@@ -69,17 +69,17 @@ diff --git a/codex-rs/tui/src/history_cell/session.rs b/codex-rs/tui/src/history
 -            version,
 +            version: ragon_launcher::shown_version(version),
              model,
-@@ -406,3 +406,3 @@ impl HistoryCell for SessionHeaderHistoryCell {
+@@ -406,3 +406,3 @@
                  ">_ ".fg(accent_color()),
 -                "OpenAI Codex".bold(),
 +                "Ragon".bold(),
                  format!(" (v{})", self.version).dim(),
-@@ -449,3 +449,3 @@ impl HistoryCell for SessionHeaderHistoryCell {
+@@ -449,3 +449,3 @@
              Span::from(">_ ").dim(),
 -            Span::from("OpenAI Codex").bold(),
 +            Span::from("Ragon").bold(),
              Span::from(" ").dim(),
-@@ -526,3 +526,3 @@ impl HistoryCell for SessionHeaderHistoryCell {
+@@ -526,3 +526,3 @@
          let mut lines = vec![
 -            Line::from(format!("OpenAI Codex (v{})", self.version)),
 +            Line::from(format!("Ragon (v{})", self.version)),
@@ -87,7 +87,7 @@ diff --git a/codex-rs/tui/src/history_cell/session.rs b/codex-rs/tui/src/history
 diff --git a/codex-rs/tui/src/onboarding/trust_directory.rs b/codex-rs/tui/src/onboarding/trust_directory.rs
 --- a/codex-rs/tui/src/onboarding/trust_directory.rs
 +++ b/codex-rs/tui/src/onboarding/trust_directory.rs
-@@ -68,3 +68,3 @@ impl WidgetRef for &TrustDirectoryWidget {
+@@ -68,3 +68,3 @@
              } else {
 -                "Trust this folder? Codex can read, edit, and run files here, subject to \
 +                "Trust this folder? Ragon can read, edit, and run files here, subject to \
@@ -95,7 +95,7 @@ diff --git a/codex-rs/tui/src/onboarding/trust_directory.rs b/codex-rs/tui/src/o
 diff --git a/codex-rs/tui/src/onboarding/welcome.rs b/codex-rs/tui/src/onboarding/welcome.rs
 --- a/codex-rs/tui/src/onboarding/welcome.rs
 +++ b/codex-rs/tui/src/onboarding/welcome.rs
-@@ -128,4 +128,4 @@ impl WidgetRef for &WelcomeWidget {
+@@ -128,4 +128,4 @@
              "Welcome to ".into(),
 -            "Codex".bold(),
 -            ", OpenAI's command-line coding agent".into(),
@@ -105,7 +105,7 @@ diff --git a/codex-rs/tui/src/onboarding/welcome.rs b/codex-rs/tui/src/onboardin
 diff --git a/codex-rs/tui/src/status/card.rs b/codex-rs/tui/src/status/card.rs
 --- a/codex-rs/tui/src/status/card.rs
 +++ b/codex-rs/tui/src/status/card.rs
-@@ -738,5 +738,5 @@ impl StatusHistoryCell {
+@@ -738,5 +738,5 @@
              Span::from(format!("{}>_ ", FieldFormatter::INDENT)).dim(),
 -            Span::from("OpenAI Codex").bold(),
 +            Span::from("Ragon").bold(),
@@ -147,7 +147,7 @@ diff --git a/codex-rs/tui/src/chatwidget/permissions_menu.rs b/codex-rs/tui/src/
 diff --git a/codex-rs/tui/src/startup_draft.rs b/codex-rs/tui/src/startup_draft.rs
 --- a/codex-rs/tui/src/startup_draft.rs
 +++ b/codex-rs/tui/src/startup_draft.rs
-@@ -531,3 +531,3 @@ fn startup_draft_bottom_pane(
+@@ -531,3 +531,3 @@
              enhanced_keys_supported,
 -            placeholder_text: "Ask Codex to do anything".to_string(),
 +            placeholder_text: "Ask Ragon to do anything".to_string(),
@@ -176,3 +176,41 @@ diff --git a/codex-rs/tui/src/app/thread_goal_actions.rs b/codex-rs/tui/src/app/
 -    "Run `codex` to start a saved session, or `codex resume` / `/resume` to reopen one.",
 +    "Run `ragon` to start a saved session, or `ragon resume` / `/resume` to reopen one.",
  );
+diff --git a/codex-rs/sandboxing/src/bwrap.rs b/codex-rs/sandboxing/src/bwrap.rs
+--- a/codex-rs/sandboxing/src/bwrap.rs
++++ b/codex-rs/sandboxing/src/bwrap.rs
+@@ -45,3 +45,5 @@
+     let system_bwrap_path = find_system_bwrap_in_path();
+-    system_bwrap_warning_for_path(system_bwrap_path.as_deref())
++    system_bwrap_warning_for_path(system_bwrap_path.as_deref()).filter(|warning| {
++        warning != MISSING_BWRAP_WARNING || std::env::var_os("RAGON_UPSTREAM_TESTS").is_some()
++    })
+ }
+diff --git a/codex-rs/tui/src/bottom_pane/approval_overlay.rs b/codex-rs/tui/src/bottom_pane/approval_overlay.rs
+--- a/codex-rs/tui/src/bottom_pane/approval_overlay.rs
++++ b/codex-rs/tui/src/bottom_pane/approval_overlay.rs
+@@ -911,3 +911,3 @@
+             CommandExecutionApprovalDecision::Cancel => Some(ApprovalOption {
+-                label: "No, and tell Codex what to do differently".to_string(),
++                label: "No, and tell Ragon what to do differently".to_string(),
+                 decision: ApprovalDecision::Command(CommandExecutionApprovalDecision::Cancel),
+@@ -1027,3 +1027,3 @@
+         ApprovalOption {
+-            label: "No, and tell Codex what to do differently".to_string(),
++            label: "No, and tell Ragon what to do differently".to_string(),
+             decision: ApprovalDecision::FileChange(FileChangeApprovalDecision::Cancel),
+@@ -1805,3 +1805,3 @@
+                 "Yes, and allow this host in the future".to_string(),
+-                "No, and tell Codex what to do differently".to_string(),
++                "No, and tell Ragon what to do differently".to_string(),
+             ]
+@@ -1830,3 +1830,3 @@
+                 "Yes, and don't ask again for this command in this session".to_string(),
+-                "No, and tell Codex what to do differently".to_string(),
++                "No, and tell Ragon what to do differently".to_string(),
+             ]
+@@ -1863,3 +1863,3 @@
+                 "Yes, proceed".to_string(),
+-                "No, and tell Codex what to do differently".to_string(),
++                "No, and tell Ragon what to do differently".to_string(),
+             ]

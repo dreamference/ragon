@@ -26,8 +26,13 @@ impl System for Real {
         api::show(name)
     }
 
-    fn restart(&mut self, name: &str, limit: Duration) -> bool {
-        api::restart(name, limit).is_ok()
+    fn restart(
+        &mut self,
+        name: &str,
+        limit: Duration,
+        allowed: &mut dyn FnMut() -> bool,
+    ) -> io::Result<Option<()>> {
+        api::restart(name, limit, allowed)
     }
 
     fn is_protected(&self, program: &Path) -> bool {
@@ -104,6 +109,15 @@ impl Windows {
     }
 }
 
+/// The node's role, while the switch is on.
+fn switched_role(home: &Path) -> Role {
+    if settings(home).primary_watchdog {
+        role(home)
+    } else {
+        Role::Unknown
+    }
+}
+
 /// Little is left when a tenth of the memory is, or 8 GiB of a large one.
 fn low_pressure(all: u64, free: u64) -> bool {
     free >= (all / 10).min(8 * GIB)
@@ -139,11 +153,7 @@ impl Machine for Windows {
 
     /// With the switch: this is asked again right before every action.
     fn role(&mut self) -> Role {
-        if settings(&self.home).primary_watchdog {
-            role(&self.home)
-        } else {
-            Role::Unknown
-        }
+        switched_role(&self.home)
     }
 
     fn now(&mut self) -> u64 {
@@ -173,7 +183,9 @@ impl Machine for Windows {
         if !self.may_repair() || self.role() != Role::Primary {
             return RequestResult::Refused;
         }
-        self.services.restart(service)
+        let home = &self.home;
+        self.services
+            .restart(service, &mut || switched_role(home) == Role::Primary)
     }
 
     fn settled(&mut self, service: Service) -> bool {

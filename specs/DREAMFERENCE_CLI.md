@@ -172,6 +172,7 @@ ragon-admin run "PROMPT" [--model MODEL] [--draft-model DRAFT_MODEL] [--agent â€
 1. **NVIDIA GB10 Hardware Status:** GB10 qualification, GPU name, driver version, total / used / available unified memory, architecture.
 2. **vLLM & Agent Status:**
    - vLLM health and served models;
+   - while a server runs (also one that is loading or too busy for the health check), its engine in the words of `main-model inspect`: ragon-serve with the ragon-engine commit, SGLang or vLLM with the image; read from the running container, and `unknown (...)` with the reason when that cannot be read or the server is on another machine;
    - active agent runner (default CODEX), configured model, tensorize status, draft model;
    - HF token presence;
    - prefix caching / chunked prefill, multi-step scheduling, KV cache dtype (`from model recipe` unless overridden), tool-call parser;

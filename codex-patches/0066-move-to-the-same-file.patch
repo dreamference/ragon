@@ -1,0 +1,162 @@
+diff --git a/codex-rs/apply-patch/Cargo.toml b/codex-rs/apply-patch/Cargo.toml
+--- a/codex-rs/apply-patch/Cargo.toml
++++ b/codex-rs/apply-patch/Cargo.toml
+@@ -23,2 +23,3 @@ codex-utils-absolute-path = { workspace = true }
+ codex-utils-path-uri = { workspace = true }
++ragon-same-file = { path = "../ragon/same-file" }
+ similar = { workspace = true }
+diff --git a/codex-rs/apply-patch/src/invocation.rs b/codex-rs/apply-patch/src/invocation.rs
+--- a/codex-rs/apply-patch/src/invocation.rs
++++ b/codex-rs/apply-patch/src/invocation.rs
+@@ -24,2 +24,4 @@ use codex_utils_path_uri::PathConvention;
+ use codex_utils_path_uri::PathUri;
++use ragon_same_file::SameFile;
++use ragon_same_file::compare;
+ use std::str::Utf8Error;
+@@ -275,2 +277,10 @@ async fn try_verify_apply_patch_args(
+                 .await?;
++                let mut move_path = move_path
++                    .map(|path| effective_cwd.join(&path.to_string_lossy()))
++                    .transpose()?;
++                if let Some(dest) = &move_path
++                    && let Ok(SameFile::Yes) = compare(&path, dest, fs, /*follow_symlinks*/ true, sandbox).await
++                {
++                    move_path = None;
++                }
+                 changes.insert(
+@@ -279,5 +289,3 @@ async fn try_verify_apply_patch_args(
+                         unified_diff,
+-                        move_path: move_path
+-                            .map(|path| effective_cwd.join(&path.to_string_lossy()))
+-                            .transpose()?,
++                        move_path,
+                         new_content: contents,
+diff --git a/codex-rs/apply-patch/src/lib.rs b/codex-rs/apply-patch/src/lib.rs
+--- a/codex-rs/apply-patch/src/lib.rs
++++ b/codex-rs/apply-patch/src/lib.rs
+@@ -23,2 +23,4 @@ use codex_utils_path_uri::PathUri;
+ use codex_utils_path_uri::PathUriParseError;
++use ragon_same_file::SameFile;
++use ragon_same_file::Step;
+ pub use parser::Hunk;
+@@ -503,2 +505,13 @@ async fn apply_hunks_to_files(
+ 
++    let mut steps = Vec::new();
++    for hunk in hunks {
++        let path = hunk.resolve_path(cwd)?;
++        steps.push(match hunk {
++            Hunk::AddFile { .. } => Step::Add(path),
++            Hunk::DeleteFile { .. } => Step::Delete(path),
++            Hunk::UpdateFile { move_path: Some(dest), .. } => Step::Move(path, cwd.join(&dest.to_string_lossy())?),
++            Hunk::UpdateFile { .. } => Step::Edit(path),
++        });
++    }
++    ragon_same_file::ensure_nothing_lost(&steps, fs, sandbox).await?;
+     for hunk in hunks {
+@@ -515,3 +528,3 @@ async fn apply_hunks_to_files(
+                 )
+-                .await;
++                .await?;
+                 try_write!(
+@@ -548,2 +561,3 @@ async fn apply_hunks_to_files(
+                     .ok();
++                ragon_same_file::ensure_recorded(&path_uri, deleted_content.is_some(), fs, follow_symlinks, sandbox).await?;
+                 if deleted_content.is_none() {
+@@ -618,4 +632,20 @@ async fn apply_hunks_to_files(
+                 .await?;
+-                if let Some(dest) = move_path {
+-                    let dest_uri = cwd.join(&dest.to_string_lossy())?;
++                let dest_uri = move_path.as_ref().map(|dest| cwd.join(&dest.to_string_lossy())).transpose()?;
++                let same_file = match &dest_uri {
++                    Some(dest) => ragon_same_file::compare(&path_uri, dest, fs, follow_symlinks, sandbox).await?,
++                    None => SameFile::Yes,
++                };
++                if let (SameFile::NewCase, Some(dest)) = (same_file, &dest_uri) {
++                    ragon_same_file::rename_case(&path_uri, dest, &original_contents, &new_contents, fs, follow_symlinks, sandbox, &mut delta.exact).await?;
++                    delta.changes.push(AppliedPatchChange {
++                        path: path_uri,
++                        change: AppliedPatchFileChange::Update {
++                            move_path: dest_uri,
++                            old_content: original_contents,
++                            overwritten_move_content: None,
++                            new_content: new_contents,
++                        },
++                    });
++                    modified.push(affected_path);
++                } else if let (SameFile::No, Some(dest_uri)) = (same_file, dest_uri) {
+                     let overwritten_move_content = read_optional_file_text_for_delta(
+@@ -627,3 +657,6 @@ async fn apply_hunks_to_files(
+                     )
+-                    .await;
++                    .await?;
++                    if let Some(old) = &overwritten_move_content {
++                        ragon_same_file::replace(&dest_uri, old, &new_contents, fs, follow_symlinks, sandbox, &mut delta.exact).await?;
++                    } else {
+                     try_write!(
+@@ -638,2 +671,3 @@ async fn apply_hunks_to_files(
+                     );
++                    }
+                     let dest_write_change_index = delta.changes.len();
+@@ -646,2 +680,16 @@ async fn apply_hunks_to_files(
+                     });
++                    // A hard link or a second mount: the write went into the source as well.
++                    if ragon_same_file::wrote_into_source(&path_uri, &original_contents, &new_contents, fs, follow_symlinks, sandbox).await? {
++                        delta.changes[dest_write_change_index] = AppliedPatchChange {
++                            path: path_uri,
++                            change: AppliedPatchFileChange::Update {
++                                move_path: None,
++                                old_content: original_contents,
++                                overwritten_move_content: None,
++                                new_content: new_contents,
++                            },
++                        };
++                        modified.push(affected_path);
++                        continue;
++                    }
+                     ensure_not_directory(&path_uri, fs, follow_symlinks, sandbox)
+@@ -682,2 +730,3 @@ async fn apply_hunks_to_files(
+                     }
++                    ragon_same_file::ensure_kept(&dest_uri, &new_contents, fs, follow_symlinks, sandbox).await?;
+                     delta.changes[dest_write_change_index] = AppliedPatchChange {
+@@ -767,3 +816,3 @@ async fn read_optional_file_text_for_delta(
+     exact: &mut bool,
+-) -> Option<String> {
++) -> io::Result<Option<String>> {
+     note_existing_path_delta_support(path, fs, follow_symlinks, sandbox, exact).await;
+@@ -773,8 +822,11 @@ async fn read_optional_file_text_for_delta(
+     {
+-        Ok(content) => Some(content),
+-        Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+-        Err(_) => {
+-            *exact = false;
+-            None
+-        }
++        Ok(content) => Ok(Some(content)),
++        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
++        Err(error) => Err(io::Error::new(
++            error.kind(),
++            format!(
++                "{} exists and cannot be read as text, so it was not replaced: {error}",
++                path.inferred_native_path_string()
++            ),
++        )),
+     }
+@@ -1390,3 +1442,3 @@ mod tests {
+     #[tokio::test]
+-    async fn test_unreadable_destinations_return_inexact_delta() {
++    async fn test_unreadable_destinations_are_not_replaced() {
+         let dir = tempdir().unwrap();
+@@ -1403,3 +1455,3 @@ mod tests {
+             let mut stderr = Vec::new();
+-            let delta = apply_patch(
++            let failure = apply_patch(
+                 &patch,
+@@ -1412,5 +1464,6 @@ mod tests {
+             .await
+-            .unwrap();
++            .unwrap_err();
+ 
+-            assert!(!delta.is_exact());
++            assert!(failure.delta().is_empty());
++            assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, 0xfd]);
+         }

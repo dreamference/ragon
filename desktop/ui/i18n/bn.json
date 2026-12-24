@@ -2105,5 +2105,16 @@
   "admin.updates.updatesText.stale": "এই নোডের সংস্করণগুলো বদলে গেছে। কিছুই রোল ব্যাক করা হয়নি। দুটি সংস্করণ দেখে আবার চেষ্টা করুন।",
   "admin.updates.updatesText.disabled": "এই নোডে আপডেট রোলব্যাক বন্ধ করা হয়েছে। কিছুই বদলানো হয়নি।",
   "admin.updates.updatesText.conflict": "এই নোডের একটি আপডেট বা রোলব্যাক শেষ হয়নি। কিছুই বদলানো হয়নি।",
-  "admin.updates.updatesText.failed": "রোলব্যাক শুরু হয়নি।"
+  "admin.updates.updatesText.failed": "রোলব্যাক শুরু হয়নি।",
+  "admin.shell.en.serverRequests": "চলমান অনুরোধ",
+  "admin.shell.en.serverRequestCounts": "{active}টি সক্রিয়, {waiting}টি অপেক্ষায়",
+  "admin.shell.en.serverRequestCountsOnly": "এই নোড শুধু সংখ্যা জানায়, প্রতিটি অনুরোধের জন্য আলাদা সারি নয়।",
+  "admin.shell.en.serverNoRequests": "এই মুহূর্তে কোনো অনুরোধ নেই।",
+  "admin.shell.en.serverRequestsMore": "শুধু প্রথম {shown}টি অনুরোধ দেখানো হচ্ছে।",
+  "admin.shell.en.serverRequestRow": "{id}: {total}-এর মধ্যে {done} পড়া হয়েছে ({share}), ক্যাশ থেকে {cached}, তৈরি হয়েছে {generated}",
+  "admin.shell.en.serverRequestWaited": "{seconds} সেকেন্ড অপেক্ষা করেছে",
+  "admin.shell.en.serverRequestReasons.queue": "কিউতে আছে",
+  "admin.shell.en.serverRequestReasons.memory": "মেমরির অপেক্ষায়",
+  "admin.shell.en.serverRequestReasons.session": "সেশনের অপেক্ষায়",
+  "admin.shell.en.serverRequestReasons.other": "অপেক্ষায়"
 }

@@ -9,6 +9,8 @@ import {
   applyFolder,
   canActOnWorktree,
   isNightAutomation,
+  isNightResult,
+  runTitle,
   type AutomationRun,
   type AutomationRunDiff,
   type AutomationView,
@@ -28,11 +30,15 @@ export interface AutomationRunBannerProps {
   /** Back to Scheduled, where the details are shown in Work. */
   onOpenScheduled?: () => void;
   onDismiss?: () => void;
+  /** `[features] night_in_scheduled`: a Night Shift run by its task's words, with its transcript. */
+  night?: boolean;
+  /** Opens the run's chat in Work, where it is not shown over it. */
+  onOpenChat?: (thread: string) => void;
 }
 
 export function AutomationRunBanner(props: AutomationRunBannerProps) {
   const { run, automation, notice, onRunUpdated } = props;
-  const [tab, setTab] = useState<"message" | "diff">(run.final_message || run.error ? "message" : "diff");
+  const [tab, setTab] = useState<"message" | "diff" | "transcript">(run.final_message || run.error ? "message" : "diff");
   const [diffData, setDiffData] = useState<AutomationRunDiff | null>(props.initialDiff ?? null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,7 +55,20 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
     return () => { shown = false; };
   }, [run.run_id, run.branch, props.initialDiff]);
 
-  const title = automation?.file?.name?.trim() || run.automation_id;
+  const night = props.night && isNightResult(run);
+  const title = night ? runTitle(run, automation) : automation?.file?.name?.trim() || run.automation_id;
+  /** The Night Shift task whose kept files the transcript is read from: the queue's, else the archive's. */
+  const task = night ? run.night_task_id : null;
+  const [kept, setKept] = useState<{ transcript: string | null; session: string | null } | null>(null);
+  useEffect(() => {
+    if (!task) return;
+    let shown = true;
+    const none = { transcript: null, session: null };
+    bridge.night.details(task).catch(() => none).then((live) => (live.transcript || live.session ? live : bridge.night.details(task, true).catch(() => none)))
+      .then((answer) => { if (shown) setKept(answer); });
+    return () => { shown = false; };
+  }, [task]);
+  const chat = run.thread_id ?? kept?.session;
   const isNight = isNightAutomation(automation, run);
   const canWorktree = canActOnWorktree(run);
   const effectiveBranch = run.branch ?? diffData?.branch ?? null;
@@ -127,6 +146,8 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
         <button className={tab === "diff" ? "selected" : ""} aria-pressed={tab === "diff"} onClick={() => setTab("diff")}>
           Diff
         </button>
+        {task ? <button className={tab === "transcript" ? "selected" : ""} aria-pressed={tab === "transcript"} onClick={() => setTab("transcript")}>Transcript</button> : null}
+        {task && chat && props.onOpenChat ? <button className="link-button" onClick={() => props.onOpenChat?.(chat)}>Open as a chat</button> : null}
       </nav>
 
       {tab === "message" ? (
@@ -137,6 +158,8 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
         ) : (
           <p className="empty small">The run left no final message.</p>
         )
+      ) : tab === "transcript" ? (
+        kept?.transcript ? <pre className="night-transcript">{kept.transcript}</pre> : <p className="empty small">{kept ? "No transcript was kept." : "Reading the run…"}</p>
       ) : unread !== null ? (
         <p className="planned-note" role="alert">The changes could not be read: {unread}</p>
       ) : diffData === null ? (

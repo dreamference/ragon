@@ -14,6 +14,8 @@ mod linux;
 mod local;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(any(target_os = "macos", test))]
+mod mac_acl;
 pub mod manifest;
 mod policy;
 pub mod program;

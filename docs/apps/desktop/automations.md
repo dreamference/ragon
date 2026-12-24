@@ -41,6 +41,16 @@ Automations in the app are switched off by default. Without the switch, **Schedu
 - **Discard** saves a snapshot and removes the run's worktree and branch.
 - **Pin** keeps the worktree. **Archive** takes the run off the list.
 
+### Night Shift's results in the same list
+
+To read each [Night Shift](../../night-shift/overview.md) result there too, once, instead of in a table of its own, add this line under `[features]` and open the app again:
+
+```toml
+night_in_scheduled = true
+```
+
+Select a result to read its last message, its changes and its transcript in place. **Apply** writes into the project the task was for.
+
 ## Pause or delete one
 
 Use **Run now**, **Pause**, **Edit** or **Delete** beside the automation. If nothing runs, `ragon automations doctor` says why.

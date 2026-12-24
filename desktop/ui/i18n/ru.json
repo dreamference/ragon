@@ -2105,5 +2105,16 @@
   "admin.updates.updatesText.stale": "Версии на этом узле изменились. Откат не выполнен. Проверьте обе версии и попробуйте снова.",
   "admin.updates.updatesText.disabled": "Откат обновлений на этом узле был выключен. Ничего не изменено.",
   "admin.updates.updatesText.conflict": "Обновление или откат этого узла не завершены. Ничего не изменено.",
-  "admin.updates.updatesText.failed": "Откат не начался."
+  "admin.updates.updatesText.failed": "Откат не начался.",
+  "admin.shell.en.serverRequests": "Текущие запросы",
+  "admin.shell.en.serverRequestCounts": "Активно: {active}, ожидает: {waiting}",
+  "admin.shell.en.serverRequestCountsOnly": "Этот узел сообщает только количество, без строки для каждого запроса.",
+  "admin.shell.en.serverNoRequests": "Сейчас запросов нет.",
+  "admin.shell.en.serverRequestsMore": "Показаны только первые запросы: {shown}.",
+  "admin.shell.en.serverRequestRow": "{id}: прочитано {done} из {total} ({share}), из кэша {cached}, создано {generated}",
+  "admin.shell.en.serverRequestWaited": "ожидание {seconds} с",
+  "admin.shell.en.serverRequestReasons.queue": "в очереди",
+  "admin.shell.en.serverRequestReasons.memory": "ожидает память",
+  "admin.shell.en.serverRequestReasons.session": "ожидает сеанс",
+  "admin.shell.en.serverRequestReasons.other": "ожидает"
 }

@@ -1,6 +1,8 @@
 """Run explicitly on a disposable Linux Docker host.
 
-Run `python3 tests/psi_watchdog_box.py direct`, then repeat with `socket`.
+Run `python3 tests/psi_watchdog_box.py direct`, then repeat with `socket`. With
+`--restart unless-stopped` the target gets the model server's restart policy, and the proof then
+watches for 60 s that it stays down and that a second container beside it is untouched.
 
 Requires cgroup v2 with PSI, local Docker access as an unprivileged user, and the
 python:3.12-slim image already present. Run this proof outside the normal pytest suite.
@@ -18,13 +20,15 @@ import tempfile
 import threading
 import time
 import uuid
-from importlib.util import module_from_spec, spec_from_file_location
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 MEMORY_LIMIT = 64 * 1024**2
 STARTUP_TIMEOUT = 15
 KILL_BUDGET = 12
+STAY_DOWN_S = 60
 WORKLOAD = """
 import os
 import sys
@@ -52,19 +56,25 @@ with open("/pressure.bin", "rb", buffering=0) as backing:
 
 
 def _load_watchdog():
-    source = Path(__file__).resolve().parents[1] / "dreamference/vllm_server/psi_watchdog.py"
-    spec = spec_from_file_location("psi_watchdog", source)
-    assert spec is not None and spec.loader is not None
-    watchdog = module_from_spec(spec)
-    spec.loader.exec_module(watchdog)
-    return watchdog
+    """Imports the watchdog from this checkout without the packages around it.
+
+    Their own imports need the product's dependencies, which a disposable host does not have.
+    """
+    root = Path(__file__).resolve().parents[1]
+    for name in ("dreamference", "dreamference.config", "dreamference.vllm_server"):
+        package = ModuleType(name)
+        package.__path__ = [str(root.joinpath(*name.split(".")))]
+        sys.modules[name] = package
+    return import_module("dreamference.vllm_server.psi_watchdog")
 
 
 def _docker(*args: str) -> str:
     return subprocess.check_output(["docker", *args], text=True, timeout=STARTUP_TIMEOUT).strip()
 
 
-def _verify_kill(module, name: str, container: subprocess.Popen, direct: bool) -> None:
+def _verify_kill(
+    module, name: str, container_id: str, container: subprocess.Popen, direct: bool
+) -> None:
     assert container.stdin is not None and container.stdout is not None
     ready, _, _ = select.select([container.stdout], [], [], STARTUP_TIMEOUT)
     assert ready and container.stdout.readline() == "ready\n", "memory hog did not start"
@@ -82,6 +92,7 @@ def _verify_kill(module, name: str, container: subprocess.Popen, direct: bool) -
     watchdog._ensure_cgroup_resolved()
     assert watchdog._cgroup_procs is not None, "watchdog could not resolve the container cgroup"
     assert watchdog._direct_kill_ok is direct, "unexpected signal permissions"
+    assert watchdog._container_id == container_id
     cgroup = Path(watchdog._cgroup_procs).parent
     pids = {int(pid) for pid in (cgroup / "cgroup.procs").read_text().split()}
     assert len(pids) == 2, pids
@@ -108,7 +119,8 @@ def _verify_kill(module, name: str, container: subprocess.Popen, direct: bool) -
     )
     assert signals == (pids if direct else set()), signals
     # After direct SIGKILLs, the watchdog may use the CLI to clear the restart policy.
-    allowed_updates = [(["docker", "update", "--restart=no", name], frozenset(pids))]
+    update = ["docker", "update", "--restart=no", watchdog._container_id]
+    allowed_updates = [(update, frozenset(pids))]
     assert not spawns or (direct and spawns == allowed_updates), spawns
     # Docker may already have removed the empty scope.
     with contextlib.suppress(FileNotFoundError):
@@ -150,58 +162,92 @@ def _wait_for_kill(module, cgroup: Path, watchdog, container: subprocess.Popen) 
 
 
 def _prepare_backing_file() -> Path:
-    # Read clean pages inside the cgroup. A burst of dirty pages can OOM before PSI trips.
+    # A sparse file: reading it fills the page cache with clean pages and never waits for the disk,
+    # which on a busy host kept the load below the limit. Dirty pages could OOM before PSI trips.
     backing = Path(os.environ["HOME"]) / "pressure.bin"
-    chunk = bytes(1024**2)
     with backing.open("wb") as stream:
-        for _ in range(96):
-            stream.write(chunk)
-        stream.flush()
-        os.fsync(stream.fileno())
-        os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        stream.truncate(96 * 1024**2)
     backing.chmod(0o444)
     return backing
 
 
-def _run(module, direct: bool) -> None:
+def _state(container_id: str) -> tuple:
+    state, restarts = json.loads(
+        _docker("inspect", "--format", "[{{json .State}}, {{.RestartCount}}]", container_id)
+    )
+    return state["Running"], state["StartedAt"], restarts
+
+
+def _verify_stays_down(target: str, bystander: str, before: tuple) -> None:
+    killed = _state(target)
+    assert not killed[0], killed
+    deadline = time.monotonic() + STAY_DOWN_S
+    while time.monotonic() < deadline:
+        assert _state(target) == killed, (killed, _state(target))
+        assert _state(bystander) == before, (before, _state(bystander))
+        time.sleep(1)
+    policy = _docker("inspect", "--format", "{{.HostConfig.RestartPolicy.Name}}", target)
+    print(f"down for {STAY_DOWN_S}s, restarts={killed[2]}, policy now={policy}; bystander up")
+
+
+def _run(module, direct: bool, restart: str) -> None:
     name = f"psi-watchdog-box-{uuid.uuid4().hex}"
     user = f"{os.getuid()}:{os.getgid()}" if direct else "0:0"
     backing = _prepare_backing_file()
-    container_id = _docker(
-        "create",
-        "--interactive",
+    bystander = _docker(
+        "run",
+        "--rm",  # Docker removes it itself if it cannot start.
+        "--detach",
         "--pull=never",
         "--name",
-        name,
+        f"{name}-bystander",
         "--network=none",
-        "--read-only",
-        f"--mount=type=bind,src={backing},dst=/pressure.bin,readonly",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "--restart=no",
-        "--pids-limit=16",
-        "--cpus=0.5",
-        f"--memory={MEMORY_LIMIT}",
-        f"--memory-swap={MEMORY_LIMIT}",
-        "--user",
-        user,
+        "--memory=64m",
         "python:3.12-slim",
-        "python",
-        "-u",
-        "-c",
-        WORKLOAD,
+        "sleep",
+        "300",
     )
-    with subprocess.Popen(
-        ["docker", "start", "--attach", "--interactive", container_id],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-    ) as container:
-        try:
-            _verify_kill(module, name, container, direct)
-        finally:
-            # Remove our container before Popen waits, even when the proof fails.
-            _docker("rm", "-f", container_id)
+    # Whatever fails from here on, our containers are removed, the last one first.
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(_docker, "rm", "-f", bystander)
+        before = _state(bystander)
+        container_id = _docker(
+            "create",
+            "--interactive",
+            "--pull=never",
+            "--name",
+            name,
+            "--network=none",
+            "--read-only",
+            f"--mount=type=bind,src={backing},dst=/pressure.bin,readonly",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            f"--restart={restart}",
+            "--pids-limit=16",
+            "--cpus=0.5",
+            f"--memory={MEMORY_LIMIT}",
+            f"--memory-swap={MEMORY_LIMIT}",
+            "--user",
+            user,
+            "python:3.12-slim",
+            "python",
+            "-u",
+            "-c",
+            WORKLOAD,
+        )
+        cleanup.callback(_docker, "rm", "-f", container_id)
+        container = cleanup.enter_context(
+            subprocess.Popen(
+                ["docker", "start", "--attach", "--interactive", container_id],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+        )
+        cleanup.callback(container.kill)  # The client; Popen waits for it on the way out.
+        _verify_kill(module, name, container_id, container, direct)
+        if restart != "no":
+            _verify_stays_down(container_id, bystander, before)
 
 
 if __name__ == "__main__":
@@ -211,6 +257,7 @@ if __name__ == "__main__":
         raise SystemExit("Use unprivileged Linux with cgroup v2.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kill_path", choices=("direct", "socket"))
+    parser.add_argument("--restart", choices=("no", "unless-stopped"), default="no")
     args = parser.parse_args()
     with (
         tempfile.TemporaryDirectory() as home,
@@ -225,4 +272,4 @@ if __name__ == "__main__":
         ),
     ):
         module = _load_watchdog()
-        _run(module, direct=args.kill_path == "direct")
+        _run(module, direct=args.kill_path == "direct", restart=args.restart)

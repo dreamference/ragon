@@ -221,6 +221,7 @@ _MAIL_LABEL: Final[str] = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 ADDRESS_PATTERN: Final[re.Pattern[str]] = re.compile(
     rf"{_MAIL_ATOM}(?:\.{_MAIL_ATOM})*@{_MAIL_LABEL}(?:\.{_MAIL_LABEL})+"
 )
+CONTENT_TYPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z]+/[a-z0-9][a-z0-9.+-]{0,99}$")
 NOT_CONNECTED_MESSAGE: Final[str] = (
     "Gmail is not connected. Connect it with /apps in ragon, which opens this machine's Google sign-in."
 )
@@ -1302,7 +1303,10 @@ class GmailSearchService:
         ):
             return {"error": f"to must list 1 to {MAX_RECIPIENTS} plain email addresses."}
         subject, body, name = (str(meta.get(k) or "") for k in ("subject", "body", "name"))
-        if any(c in subject + name for c in "\r\n") or not name:
+        # A name is the last component only; a subject or name with any unprintable character
+        # (line and paragraph separators, VT, NEL included) is refused, not sent.
+        name = name.replace("\\", "/").rsplit("/", 1)[-1]
+        if not name or not (subject + name).isprintable():
             return {
                 "error": "The subject and the file name must be one line, and the file needs a name."
             }
@@ -1322,7 +1326,8 @@ class GmailSearchService:
         message["From"] = account["email"]
         message["Subject"] = subject
         message.set_content(body)
-        kind, _, sub = str(meta.get("type") or "application/octet-stream").partition("/")
+        content_type = cls.safe_content_type(meta.get("type"))
+        kind, _, sub = content_type.partition("/")
         message.add_attachment(
             data, maintype=kind or "application", subtype=sub or "octet-stream", filename=name
         )
@@ -1348,6 +1353,25 @@ class GmailSearchService:
             }
         return {"sent": True, "to": recipients, "from": account["email"], "file": name}
 
+    @staticmethod
+    def safe_content_type(value: object) -> str:
+        """Return the caller's content type if it is one plain type, else plain bytes.
+
+        Used by both sends, so a type never reaches a mail or a Drive multipart header unchecked.
+
+        Args:
+            value: The caller's `type`.
+
+        Returns:
+            The type, or `application/octet-stream`.
+        """
+        content_type = value if isinstance(value, str) else ""
+        if not CONTENT_TYPE_PATTERN.fullmatch(content_type) or content_type.startswith(
+            ("multipart/", "message/")
+        ):
+            return "application/octet-stream"
+        return content_type
+
     @classmethod
     def upload_file(cls, meta: dict[str, Any], data: bytes) -> dict[str, Any]:
         """Uploads one new file to Drive (see `send_file` for who may call it).
@@ -1368,7 +1392,7 @@ class GmailSearchService:
         if not accounts:
             return {"error": NOT_CONNECTED_MESSAGE}
         return GoogleDriveUpload.upload(
-            accounts, name, str(meta.get("type") or "application/octet-stream"), data
+            accounts, name, cls.safe_content_type(meta.get("type")), data
         )
 
     @classmethod

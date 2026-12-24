@@ -62,14 +62,15 @@ export const DEFAULT_DESK_FOLDER_LABEL = "~/Documents/Ragon/";
 
 /** Create the default after the user picks it. Both commands use fixed arguments relative to home. */
 export async function ensureDeskFolder(client: RpcClient, home: string): Promise<string> {
-  const target = joinPath(home, "Documents/Ragon");
+  const windows = /^[A-Za-z]:[\\/]/.test(home) || home.startsWith("\\\\");
+  // As git spells it on Windows: the folder is looked up among the roots git names.
+  const target = windows ? joinPath(home, "Documents/Ragon").replaceAll("/", "\\") : joinPath(home, "Documents/Ragon");
   try {
     await client.request("fs/readDirectory", { path: target });
     return target;
   } catch {
     // The creation command also reports permission errors.
   }
-  const windows = /^[A-Za-z]:[\\/]/.test(home) || home.startsWith("\\\\");
   const result = (await client.request("command/exec", {
     command: windows ? ["cmd.exe", "/d", "/c", "mkdir", "Documents\\Ragon"] : ["mkdir", "-p", "Documents/Ragon"],
     cwd: home,

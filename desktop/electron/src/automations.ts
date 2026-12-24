@@ -1360,10 +1360,19 @@ export async function localWebSession(codexHome: string, fresh = false, renew?: 
 
 /** `[features] scheduled_view`: the runs, their actions and other machines' automations in Scheduled. Off by default. */
 export function scheduledViewEnabled(codexHome: string | null): boolean {
+  return featuresOn(codexHome, "scheduled_view");
+}
+
+/** `[features] night_in_scheduled`: Night Shift's results are runs like the others. Off by default; only with `scheduled_view`. */
+export function nightInScheduledEnabled(codexHome: string | null): boolean {
+  return featuresOn(codexHome, "scheduled_view", "night_in_scheduled");
+}
+
+function featuresOn(codexHome: string | null, ...names: string[]): boolean {
   if (codexHome === null) return false;
   try {
     const { features } = parseToml(fs.readFileSync(path.join(codexHome, "config.toml"), "utf8"));
-    return isObject(features) && features.scheduled_view === true;
+    return isObject(features) && names.every((name) => features[name] === true);
   } catch {
     return false;
   }

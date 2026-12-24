@@ -844,7 +844,7 @@ class NightShiftAutomations:
             lid = str(legacy.get("id", ""))
             if lid and lid not in seen_ids:
                 results.append(legacy)
-        return sorted(results, key=lambda item: str(item.get("created") or ""))
+        return sorted(results, key=NightShiftRecurring.created_order)
 
     @classmethod
     def _trash_template_dirs_unlocked(cls, codex_home: Path, template_id: str, now: int) -> bool:

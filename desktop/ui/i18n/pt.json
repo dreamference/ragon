@@ -2105,5 +2105,16 @@
   "admin.updates.updatesText.stale": "As versões deste nó mudaram. Nada foi revertido. Verifique as duas versões e tente de novo.",
   "admin.updates.updatesText.disabled": "A reversão de atualizações foi desativada neste nó. Nada foi alterado.",
   "admin.updates.updatesText.conflict": "Uma atualização ou reversão deste nó não terminou. Nada foi alterado.",
-  "admin.updates.updatesText.failed": "A reversão não começou."
+  "admin.updates.updatesText.failed": "A reversão não começou.",
+  "admin.shell.en.serverRequests": "Pedidos em curso",
+  "admin.shell.en.serverRequestCounts": "{active} ativos, {waiting} em espera",
+  "admin.shell.en.serverRequestCountsOnly": "Este nó só indica os totais, não uma linha por pedido.",
+  "admin.shell.en.serverNoRequests": "Não há pedidos neste momento.",
+  "admin.shell.en.serverRequestsMore": "Só são mostrados os primeiros {shown} pedidos.",
+  "admin.shell.en.serverRequestRow": "{id}: lidos {done} de {total} ({share}), em cache {cached}, gerados {generated}",
+  "admin.shell.en.serverRequestWaited": "esperou {seconds} s",
+  "admin.shell.en.serverRequestReasons.queue": "na fila",
+  "admin.shell.en.serverRequestReasons.memory": "à espera de memória",
+  "admin.shell.en.serverRequestReasons.session": "à espera de uma sessão",
+  "admin.shell.en.serverRequestReasons.other": "em espera"
 }

@@ -2105,5 +2105,16 @@
   "admin.updates.updatesText.stale": "اس نوڈ پر ورژن بدل گئے ہیں۔ کچھ واپس نہیں لیا گیا۔ دونوں ورژن دیکھیں اور دوبارہ کوشش کریں۔",
   "admin.updates.updatesText.disabled": "اس نوڈ پر اپ ڈیٹ کی واپسی بند کر دی گئی تھی۔ کچھ تبدیل نہیں ہوا۔",
   "admin.updates.updatesText.conflict": "اس نوڈ کی کوئی اپ ڈیٹ یا واپسی مکمل نہیں ہوئی۔ کچھ تبدیل نہیں ہوا۔",
-  "admin.updates.updatesText.failed": "واپسی شروع نہیں ہوئی۔"
+  "admin.updates.updatesText.failed": "واپسی شروع نہیں ہوئی۔",
+  "admin.shell.en.serverRequests": "جاری درخواستیں",
+  "admin.shell.en.serverRequestCounts": "{active} فعال، {waiting} منتظر",
+  "admin.shell.en.serverRequestCountsOnly": "یہ نوڈ صرف تعداد بتاتا ہے، ہر درخواست کی الگ سطر نہیں۔",
+  "admin.shell.en.serverNoRequests": "اس وقت کوئی درخواست نہیں ہے۔",
+  "admin.shell.en.serverRequestsMore": "صرف پہلی {shown} درخواستیں دکھائی گئی ہیں۔",
+  "admin.shell.en.serverRequestRow": "{id}: {total} میں سے {done} پڑھے گئے ({share})، کیش سے {cached}، تیار کیے گئے {generated}",
+  "admin.shell.en.serverRequestWaited": "{seconds} سیکنڈ انتظار کیا",
+  "admin.shell.en.serverRequestReasons.queue": "قطار میں",
+  "admin.shell.en.serverRequestReasons.memory": "میموری کا منتظر",
+  "admin.shell.en.serverRequestReasons.session": "سیشن کا منتظر",
+  "admin.shell.en.serverRequestReasons.other": "منتظر"
 }
