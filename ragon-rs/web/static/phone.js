@@ -14,12 +14,18 @@
   // Everything the node sends is filed by thread id: a log and the approvals still waiting. Only the
   // attached thread is drawn, so an event of one session never shows under another's title.
   const logs = new Map(), approvals = new Map();
-  // Notifications: off until the user switches them on here, raised only while the page is in the
-  // background, from the page's own relay socket. No push service is involved, so a closed or
-  // suspended page raises none. The tap carries the thread id; the node that owns it answers.
+  // Notifications: off until the user switches them on here. This node pushes them to the browser, so
+  // they reach a suspended or closed page (phone_push.rs, phone-sw.js). A browser without push gets
+  // the ones the page itself raises from its own socket while it runs in the background.
   const NOTIFY_KEY = "ragon-phone-notify", THREAD = /^[A-Za-z0-9._:-]{1,200}$/;
   const names = new Map();
-  let notifying = false, worker = null;
+  let notifying = false, worker = null, pushed = false;
+  // The linked computer this page is open on, from its address; null for this node.
+  let host = null;
+  const address = () => {
+    const m = /^#(?:host=([^&]+)&)?thread=([^&]+)$/.exec(location.hash || "");
+    return m && THREAD.test(m[2]) && (m[1] === undefined || THREAD.test(m[1])) ? { host: m[1] ?? null, thread: m[2] } : null;
+  };
   const threadOf = (m) => { const p = m.params || {}; return p.threadId || (p.thread && p.thread.id) || ""; };
 
   function say(node, text) { node.textContent = text; }
@@ -43,10 +49,17 @@
       call({ type: "work/send", message: { id, method, params } }).catch((e) => { pending.delete(id); reject(e); });
     });
   }
-  const canNotify = () => notifying && worker && document.hidden && Notification.permission === "granted";
+  const canNotify = () => notifying && !pushed && worker && document.hidden && Notification.permission === "granted";
   async function notificationsAllowed() {
     const r = await fetch("/api/phone/route", { cache: "no-store" });
     return r.ok && (await jsonOr(r, null))?.notifications === true;
+  }
+  // Whether the node lets this browser open a session on `on` (null: this node) now.
+  async function mayOpen(on) {
+    if (!await notificationsAllowed()) return false;
+    if (on === null) return true;
+    const r = await fetch("/api/phone/push?host=" + encodeURIComponent(on), { cache: "no-store" });
+    return r.ok && (await jsonOr(r, null))?.allowed === true;
   }
   async function notify(kind, id) {
     if (!canNotify()) return;
@@ -54,17 +67,28 @@
     try {
       if (!await notificationsAllowed() || !canNotify()) return;
       const body = kind === "approval" ? "An approval is waiting." : "A turn finished.";
-      await worker.showNotification("Ragon", { body, tag: kind + ":" + id, renotify: true, data: { thread: id } });
+      await worker.showNotification("Ragon", { body, tag: [kind, host || "", id].join("|"), renotify: true, data: { host, thread: id } });
     } catch { say($("notifyout"), "Could not show the notification."); }
   }
-  async function open(id) {
-    if (typeof id !== "string" || !THREAD.test(id)) return;
+  // A tap on a notification opens exactly the computer and the thread it names, or nothing.
+  async function open(id, on) {
+    if (typeof id !== "string" || !THREAD.test(id) || (on !== null && !(typeof on === "string" && THREAD.test(on)))) return;
     try {
-      if (await notificationsAllowed()) await attach(id, names.get(id) || id);
+      if (localStorage.getItem(NOTIFY_KEY) !== "on" || !await mayOpen(on)) {
+        say($("route"), "That session cannot be opened from this device now.");
+        return;
+      }
+      if (stopped || on !== host) {
+        // This page's socket is gone, or is another computer's: load the page again at the address.
+        location.hash = "#" + (on === null ? "" : "host=" + on + "&") + "thread=" + id;
+        location.reload();
+        return;
+      }
+      await attach(id, names.get(id) || id);
     } catch (e) { say($("route"), e.message); }
   }
   function showSwitch() {
-    say($("notify"), notifying ? "Stop notifying me" : "Notify me while this page is in the background");
+    say($("notify"), notifying ? "Stop notifying me" : "Notify me when a session needs me");
   }
   // The permission question is asked only from the button.
   async function subscribe(ask) {
@@ -74,6 +98,35 @@
     await navigator.serviceWorker.register("/phone-sw.js", { scope: "/phone" });
     worker = await navigator.serviceWorker.ready;
     notifying = true;
+    await push();
+  }
+  // Gives this browser's push subscription to the node, which forgets it when it restarts.
+  async function push() {
+    pushed = false;
+    if (!worker.pushManager) return say($("notifyout"), "This browser notifies only while this page runs in the background.");
+    try {
+      const r = await fetch("/api/phone/push", { cache: "no-store" });
+      const key = r.ok ? (await jsonOr(r, null))?.key : null;
+      if (typeof key !== "string") throw new Error("the node gave no key");
+      const bytes = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+      let mine = await worker.pushManager.getSubscription();
+      const old = mine && new Uint8Array(mine.options.applicationServerKey || []);
+      if (mine && (old.length !== bytes.length || old.some((b, i) => b !== bytes[i]))) { await mine.unsubscribe(); mine = null; }
+      mine ||= await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
+      const kept = await fetch("/api/phone/push", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(mine) });
+      if (!kept.ok) throw new Error((await jsonOr(kept, null))?.error || "the node refused");
+      pushed = true;
+    } catch (e) {
+      say($("notifyout"), "Only while this page runs in the background: " + e.message);
+    }
+  }
+  async function unsubscribe() {
+    notifying = pushed = false;
+    localStorage.removeItem(NOTIFY_KEY);
+    const told = await fetch("/api/phone/push", { method: "DELETE" }).then((r) => r.ok, () => false);
+    // Without its subscription the browser takes no push, whatever the node still holds.
+    const ended = worker?.pushManager ? await worker.pushManager.getSubscription().then((mine) => !mine || mine.unsubscribe()) : true;
+    if (!told && !ended) throw new Error("Could not switch the notifications off. Try again.");
   }
   function notifications() {
     if (typeof Notification === "undefined" || typeof navigator === "undefined" || !navigator.serviceWorker) {
@@ -83,15 +136,14 @@
     }
     $("notify").hidden = false;
     navigator.serviceWorker.addEventListener("message", (event) => {
-      if (event.data?.type === "ragon-open") open(event.data.thread);
+      if (event.data?.type === "ragon-open") open(event.data.thread, event.data.host ?? null);
     });
     showSwitch();
     $("notify").onclick = async () => {
       say($("notifyout"), "");
       try {
         if (notifying) {
-          notifying = false;
-          localStorage.removeItem(NOTIFY_KEY);
+          await unsubscribe();
         } else {
           await subscribe(true);
           localStorage.setItem(NOTIFY_KEY, "on");
@@ -174,11 +226,14 @@
           f.error ? w.reject(new Error(f.error)) : w.resolve(f.result);
         } else if (f.event && f.event.channel === "work://message") {
           onMessage(f.event.payload || {});
+        } else if (f.event && f.event.channel === "work://exit" && host !== null) {
+          stopped = "The linked computer is not connected any more. Reload to try again.";
+          ws.close();
         }
       };
       ws.onopen = async () => {
         try {
-          await call({ type: "work/start" });
+          await call(host === null ? { type: "work/start" } : { type: "work/start", host });
           await send("initialize", { clientInfo: { name: "ragon-phone", title: "Ragon phone page", version: "1" } });
           await call({ type: "work/send", message: { method: "initialized" } });
           resolve();
@@ -315,12 +370,23 @@
     $("refresh").onclick = () => sessions().catch((e) => say($("route"), e.message));
     $("send").onclick = () => speak().catch((e) => say($("route"), e.message));
     $("task").onclick = () => task().catch((e) => say($("taskout"), e.message));
+    // A tap after the page was closed opens it with the computer and the thread in the address.
+    const tapped = j.notifications === true ? address() : null;
+    if (tapped && tapped.host !== null) {
+      if (localStorage.getItem(NOTIFY_KEY) === "on" && await mayOpen(tapped.host)) {
+        host = tapped.host;
+        say($("route"), "Connected by " + j.route + ", on a linked computer");
+        $("back").hidden = false;
+        $("back").onclick = () => { location.hash = ""; location.reload(); };
+      } else {
+        location.hash = "";
+        say($("route"), "That session cannot be opened from this device now.");
+      }
+    }
     sessions().catch((e) => say($("route"), e.message));
     if (j.notifications === true) {
       notifications();
-      // A tap after the page was closed opens it with the thread in the address.
-      const linked = /^#thread=(.+)$/.exec(location.hash || "");
-      if (linked) open(linked[1]);
+      if (tapped && tapped.host === host) open(tapped.thread, host);
     }
   }
   start().catch((e) => say($("route"), e.message));

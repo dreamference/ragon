@@ -118,7 +118,7 @@ struct BrowserDevice(String);
 struct AppSession;
 
 #[derive(PartialEq, Eq)]
-enum BrowserDeviceStatus {
+pub(crate) enum BrowserDeviceStatus {
     Alive,
     Refused,
     Unavailable,
@@ -231,6 +231,8 @@ pub struct Server {
     pub primary: Arc<crate::primary_only::Primary>,
     /// Optional override for the primary gate's `cloud-notices.json` outbox.
     cloud_notices_file: std::sync::OnceLock<PathBuf>,
+    /// The browsers that asked for the phone page's notifications (phone_push.rs).
+    pub push: crate::phone_push::Push,
 }
 
 /// Why this node has nothing to sign a call to its own primary with.
@@ -334,6 +336,7 @@ impl Server {
             node_dir: std::sync::OnceLock::new(),
             primary: Default::default(),
             cloud_notices_file: std::sync::OnceLock::new(),
+            push: Default::default(),
             config,
         }))
     }
@@ -773,7 +776,7 @@ impl Server {
         self.browser_device_status(cookie).await == BrowserDeviceStatus::Alive
     }
 
-    async fn browser_device_status(&self, cookie: &str) -> BrowserDeviceStatus {
+    pub(crate) async fn browser_device_status(&self, cookie: &str) -> BrowserDeviceStatus {
         use BrowserDeviceStatus::{Alive, Refused, Unavailable};
         let Some(account) = self.served_account() else { return Refused };
         if !browser_cookie_shaped(cookie) {
@@ -1008,6 +1011,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/phone.js", get(phone_js))
         .route("/phone-sw.js", get(phone_sw_js))
         .route("/api/phone/route", get(phone_route))
+        .route("/api/phone/push", get(phone_push_state).post(phone_push_add).delete(phone_push_remove))
         .route("/api/phone/cloud-task", post(phone_cloud_task))
         .route("/login", get(login))
         .route("/signin", get(signin_page))
@@ -1503,6 +1507,73 @@ async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap, from
     }
 }
 
+/// The checks of `/api/phone/push`, and the browser it is for: a person's account sign-in, never on the
+/// internet route, and nothing at all while `remote_sessions` is off.
+fn phone_push_check(server: &Server, headers: &HeaderMap, from_public: bool, changes: bool, browser: Option<axum::Extension<BrowserDevice>>) -> Result<String, Response> {
+    let route = phone_check(server, "/api/phone/push", headers, from_public, changes)?;
+    if !crate::phone::notifications_on(&server.config.codex_home) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    browser.filter(|_| route != crate::phone::Route::Internet).map(|browser| browser.0.0)
+        .ok_or_else(|| json_response(StatusCode::FORBIDDEN, json!({ "error": "Notifications need your own sign-in, on the LAN or your overlay." })))
+}
+
+/// This node's key for the browser, and whether a session on `?host=` (this node without it) may be
+/// opened now: what the page asks before it opens a tapped thread and the worker before it shows one.
+async fn phone_push_state(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, browser: Option<axum::Extension<BrowserDevice>>, axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>) -> Response {
+    if let Err(refused) = phone_push_check(&server, &headers, from_public.is_some(), false, browser) {
+        return refused;
+    }
+    let host = match query.get("host") {
+        None => true,
+        Some(host) => crate::phone_hosts::id_ok(host) && crate::phone_hosts::is_linked(&server, host).await,
+    };
+    // Read after the question to the primary, which takes a moment.
+    let facts = crate::phone_hosts::Facts {
+        switch: crate::phone::notifications_on(&server.config.codex_home),
+        page: crate::phone::page_on(&server.config.state_dir),
+        signed_in: true,
+        host,
+    };
+    match server.push.public_key(&server.config.state_dir) {
+        Ok(key) => json_response(StatusCode::OK, json!({ "allowed": facts.may_open(), "key": key })),
+        Err(why) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": why })),
+    }
+}
+
+/// Switches the notifications of this browser on, with the subscription its push service gave it.
+async fn phone_push_add(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, browser: Option<axum::Extension<BrowserDevice>>, body: axum::body::Body) -> Response {
+    let cookie = match phone_push_check(&server, &headers, from_public.is_some(), true, browser) {
+        Ok(cookie) => cookie,
+        Err(refused) => return refused,
+    };
+    let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
+    if public_airgap_on() {
+        return fail(StatusCode::FORBIDDEN, "/airgapped is on: nothing is sent to a push service.");
+    }
+    let Ok(body) = axum::body::to_bytes(body, crate::phone_push::SUBSCRIPTION_MAX).await else {
+        return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
+    };
+    let Some(subscription) = serde_json::from_slice(&body).ok().and_then(|body| crate::phone_push::Subscription::read(&body)) else {
+        return fail(StatusCode::BAD_REQUEST, "Not a subscription of a push service Ragon knows.");
+    };
+    if !server.push.add(&cookie, subscription) {
+        return fail(StatusCode::TOO_MANY_REQUESTS, "Too many browsers are notified already.");
+    }
+    json_response(StatusCode::OK, json!({ "ok": true }))
+}
+
+/// Switches them off again.
+async fn phone_push_remove(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, browser: Option<axum::Extension<BrowserDevice>>) -> Response {
+    match phone_push_check(&server, &headers, from_public.is_some(), true, browser) {
+        Ok(cookie) => {
+            server.push.remove(&cookie);
+            json_response(StatusCode::OK, json!({ "ok": true }))
+        }
+        Err(refused) => refused,
+    }
+}
+
 /// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
 /// made on loopback with the page's own fields only and the node's own credential for the account it
 /// serves; the page's credential is not passed on.
@@ -1991,7 +2062,10 @@ async fn websocket(
     let limit = socket_message_max(answers, public.as_ref().map(|hold| hold.message_max));
     let upgrade = upgrade.max_message_size(limit);
     let upgrade = if public.is_some() || answers { upgrade.max_frame_size(limit) } else { upgrade };
-    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, answers, watch, public))
+    let overlay = server.public_host(header_str(&headers, header::HOST));
+    let route = crate::phone::route_of(crate::phone::host_of(&headers), overlay, server.through_proxy(&headers) && !overlay);
+    let local_route = route != crate::phone::Route::Internet;
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, answers, watch, public, local_route))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
@@ -2996,6 +3070,15 @@ pub async fn serve_with(
         }
         Ok(())
     }));
+    let mut stopped = stop.subscribe();
+    let push = server.clone();
+    tasks.push(tokio::spawn(async move {
+        tokio::select! {
+            _ = stopped.recv() => {}
+            () = crate::phone_push::listen(push) => {}
+        }
+        Ok(())
+    }));
     shutdown.await;
     let _ = stop.send(());
     server.app_sessions.stop();
@@ -3045,7 +3128,7 @@ mod tests {
         let body = axum::body::to_bytes(open.into_body(), 1024).await.unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            json!({"route": "internet", "risk": crate::phone::RISK_SENTENCE})
+            json!({"route": "internet", "risk": crate::phone::RISK_SENTENCE, "notifications": false})
         );
     }
 
