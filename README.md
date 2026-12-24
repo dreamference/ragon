@@ -363,7 +363,7 @@ Ragon stays free and open source. Companies that want someone to answer can buy 
 | Plan | Price | What you get |
 |---|---|---|
 | Community | Free | Questions and bug reports go to the [public issue tracker](https://github.com/dreamference/ragon/issues). No reply time is promised. |
-| Business | 15 USD per user per month. Introductory price, billed yearly. Minimum 10,000 USD a year. | Support in business hours, with a reply within one working day. Security notices, and the long-term support release once there is one. Available from the 0.9.13 release. |
+| Business | 15 USD per user per month. Introductory price, billed yearly. Minimum 10,000 USD a year. | Support in business hours, with a reply within one working day. Security notices, and long-term support from the 1.0 release. Available from the 0.9.13 release. |
 | Enterprise | Contact us | Faster response, a named engineer, and help with roll-out and company sign-in. Available from the 0.9.13 release. |
 
 The email address is on the [product site](https://ragon.dreamference.ai/#companies).
