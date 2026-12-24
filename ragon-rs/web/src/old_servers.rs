@@ -102,7 +102,7 @@ impl WebServer {
 
     /// Whether it answers other than a server that is closed to all but the node's primary; None when
     /// it runs and that cannot be found out. One without a listener may be about to open it.
-    fn open(&self, until: Instant) -> Option<bool> {
+    fn open(&self, alive: Alive, until: Instant) -> Option<bool> {
         let address = SocketAddr::from(([127, 0, 0, 1], self.port));
         let mut stream = loop {
             match TcpStream::connect_timeout(&address, CONNECT) {
@@ -136,20 +136,45 @@ impl WebServer {
     }
 }
 
-/// Whether the process is still there. Windows: not known, and a server there says its process and port
-/// only once it listens, so one that takes no connection has ended.
+/// Whether the process with this number is still there.
+type Alive = fn(u32) -> bool;
+
+#[cfg(unix)]
 fn alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
-        // SAFETY: signal 0 is sent to nobody; the call only says whether it could be.
-        let there = unsafe { libc::kill(pid, 0) } == 0;
-        there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    // SAFETY: signal 0 is sent to nobody; the call only says whether it could be.
+    let there = unsafe { libc::kill(pid, 0) } == 0;
+    there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// A server that was ended by force leaves its number in the state folder and Windows gives it out
+/// again, so a process that is known to run another program is not the server.
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    program_of(pid).is_some_and(|program| program.is_none_or(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("ragon.exe"))))
+}
+
+/// The program of a process that runs, None inside when Windows does not say it; None when there is
+/// no such process.
+#[cfg(windows)]
+fn program_of(pid: u32) -> Option<Option<PathBuf>> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    let (mut code, mut path) = (0, [0u16; 1024]);
+    let mut length = path.len() as u32;
+    // SAFETY: the handle is checked before it is used and closed once; the calls write into locals,
+    // the path at most `length` characters.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process == 0 {
+            return (GetLastError() == ERROR_ACCESS_DENIED).then_some(None);
+        }
+        let ended = GetExitCodeProcess(process, &mut code) != 0 && code != STILL_ACTIVE as u32;
+        let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length) != 0;
+        CloseHandle(process);
+        (!ended).then(|| named.then(|| String::from_utf16_lossy(&path[..length as usize]).into()))
     }
 }
 
@@ -184,15 +209,17 @@ fn restarted(servers: &[WebServer], restart: impl Fn(u32) -> bool) -> Vec<String
 /// the person (`NODE_SAYS`, dreamference/node/node_certificate.py). `state` is the folder of this
 /// account's own server, the only one that can be asked about on Windows. It ends within [`LOOK`], or `within`.
 pub fn open_here(state: &Path, within: Duration) -> Vec<String> {
-    let until = Instant::now() + LOOK.min(within);
-    let servers = if cfg!(windows) {
-        Some(own(state).into_iter().collect())
-    } else {
-        by(until, &beside(running)).flatten()
-    };
-    servers.map_or_else(
+    let state = state.to_owned();
+    // The folder may lie on a network share, so reading it can hang as `ps` can.
+    let look = move || if cfg!(windows) { Some(own(&state).into_iter().collect()) } else { running() };
+    not_closed(look, alive, Instant::now() + LOOK.min(within))
+}
+
+/// The lines about the servers that `look` finds; one line when it finds out nothing until then.
+fn not_closed(look: impl FnOnce() -> Option<Vec<WebServer>> + Send + 'static, alive: Alive, until: Instant) -> Vec<String> {
+    by(until, &beside(look)).flatten().map_or_else(
         || vec!["⚠️ This node is paired, but the web servers that run there could not be listed. Restart each `ragon web` that was started before the last update.".into()],
-        |servers| named(servers, until),
+        |servers| named(servers, alive, until),
     )
 }
 
@@ -213,10 +240,10 @@ fn by<T>(until: Instant, told: &Receiver<T>) -> Option<T> {
     told.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
 }
 
-fn named(servers: Vec<WebServer>, until: Instant) -> Vec<String> {
+fn named(servers: Vec<WebServer>, alive: Alive, until: Instant) -> Vec<String> {
     let ask = |server: WebServer| {
         let asked = server.clone();
-        (server, beside(move || asked.open(until)))
+        (server, beside(move || asked.open(alive, until)))
     };
     let asked: Vec<_> = servers.into_iter().map(ask).collect();
     asked.into_iter().filter_map(|(server, told)| line(&server, by(until, &told).flatten())).collect()
@@ -334,7 +361,7 @@ mod tests {
         ended.wait().unwrap();
         let nobody = WebServer { port: free_port(), pid: ended.id(), ..old.clone() };
         let other_refusal = answering("403 Forbidden\r\n\r\nthis host name is not served");
-        let lines = named(vec![closed, old.clone(), nobody, other_refusal.clone()], Instant::now() + LOOK);
+        let lines = named(vec![closed, old.clone(), nobody, other_refusal.clone()], alive, Instant::now() + LOOK);
         assert_eq!(lines.len(), 2, "{lines:?}");
         for (line, server) in lines.iter().zip([old, other_refusal]) {
             assert!(line.starts_with("⚠️"), "the primary passes it on: {line}");
@@ -356,7 +383,7 @@ mod tests {
         let any_port = WebServer { port: 0, ..here.clone() };
         let not_yet = WebServer { port: free_port(), ..here.clone() };
         for (server, what) in [(any_port, "a port that the system picked"), (not_yet, "no listener yet"), (here, "an answer without a word")] {
-            let lines = named(vec![server], Instant::now() + Duration::from_secs(1));
+            let lines = named(vec![server], alive, Instant::now() + Duration::from_secs(1));
             assert!(lines.len() == 1 && lines[0].starts_with("⚠️") && lines[0].contains("could not be checked"), "{what}: {lines:?}");
             assert!(lines[0].contains("sudo launchctl kickstart -k gui/501/ai.dreamference.ragon-web"), "{what}: {lines:?}");
         }
@@ -370,7 +397,7 @@ mod tests {
             answer_at(std::net::TcpListener::bind(("127.0.0.1", port)).unwrap(), "401 Unauthorized\r\n\r\nsign in");
         });
         let starting = WebServer { port, pid: std::process::id(), ..answering("") };
-        let lines = named(vec![starting], Instant::now() + LOOK);
+        let lines = named(vec![starting], alive, Instant::now() + LOOK);
         assert!(lines.len() == 1 && lines[0].contains("is not closed"), "{lines:?}");
     }
 
@@ -388,8 +415,66 @@ mod tests {
         });
         let closed = answering("403 Forbidden\r\n\r\n{\"error\":{\"code\":\"primary_only\"}}");
         let (tell, told) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tell.send(named(vec![slow.clone(), closed, slow], Instant::now() + Duration::from_secs(1))));
+        std::thread::spawn(move || tell.send(named(vec![slow.clone(), closed, slow], alive, Instant::now() + Duration::from_secs(1))));
         let lines = told.recv_timeout(Duration::from_secs(4)).expect("it ends at its limit");
         assert!(lines.len() == 2 && lines.iter().all(|line| line.contains("could not be checked")), "{lines:?}");
+    }
+}
+
+/// What does not depend on how the system lists its processes, so on Windows too.
+#[cfg(test)]
+mod everywhere {
+    use super::*;
+
+    /// A state folder with what a server on `port` wrote there.
+    fn state(pid: u32, port: u16) -> tempfile::TempDir {
+        let state = tempfile::tempdir().unwrap();
+        std::fs::write(state.path().join("server.json"), format!("{{\"pid\": {pid}, \"port\": {port}}}")).unwrap();
+        state
+    }
+
+    fn lines_of(state: &Path, alive: Alive) -> Vec<String> {
+        let state = state.to_owned();
+        not_closed(move || Some(own(&state).into_iter().collect()), alive, Instant::now() + Duration::from_secs(1))
+    }
+
+    /// It writes the port it was asked for, and with 0 that is not the one it listens on.
+    #[test]
+    fn a_pairing_names_this_accounts_server_on_a_port_the_system_picked() {
+        let state = state(4711, 0);
+        let lines = lines_of(state.path(), |pid| pid == 4711);
+        assert!(lines.len() == 1 && lines[0].contains("could not be checked") && lines[0].contains("process 4711"), "{lines:?}");
+        assert_eq!(lines_of(state.path(), |_| false), Vec::<String>::new(), "it has ended");
+        assert_eq!(lines_of(&state.path().join("none"), |_| true), Vec::<String>::new(), "there never was one");
+    }
+
+    /// The state folder may lie on a network share that does not answer.
+    #[test]
+    fn a_state_folder_that_does_not_answer_does_not_hold_the_pairing_up() {
+        let (tell, told) = channel();
+        std::thread::spawn(move || {
+            let stalled = || {
+                std::thread::sleep(Duration::from_secs(30));
+                None
+            };
+            tell.send(not_closed(stalled, |_| true, Instant::now() + Duration::from_millis(500)))
+        });
+        let lines = told.recv_timeout(Duration::from_secs(10)).expect("it ends at its limit");
+        assert!(lines.len() == 1 && lines[0].contains("could not be listed"), "{lines:?}");
+    }
+
+    /// Asked of the real system.
+    #[test]
+    fn a_process_is_there_until_it_ends() {
+        let mut child = Command::new(std::env::current_exe().unwrap()).arg("--list").stdout(Stdio::null()).spawn().unwrap();
+        child.wait().unwrap();
+        #[cfg(unix)]
+        assert!(alive(std::process::id()) && !alive(child.id()));
+        #[cfg(windows)]
+        {
+            assert_eq!(program_of(std::process::id()), Some(std::env::current_exe().ok()));
+            assert_eq!(program_of(child.id()), None);
+            assert!(!alive(std::process::id()), "another program has the number now");
+        }
     }
 }
