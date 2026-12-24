@@ -8,7 +8,8 @@
 //! `<codex_home>/web/device-cookie`.
 //!
 //! HTTPS trusts only pinned CAs: `<codex_home>/web/primary-ca.pem`, else the CAs pinned when this
-//! computer joined a node (`<codex_home>/nodes/<id>/{ca,web-ca}.pem`). A configured
+//! computer joined a node (`<codex_home>/nodes/<id>/{ca,web-ca}.pem`; in place of `ca.pem` the file
+//! beside it for the authority that the port shows, when there is one). A configured
 //! `http://` LAN primary is moved to HTTPS on the same port when `primary-ca.pem` is there, or
 //! when its certificate verifies against a join pin; a file in `web/https-primaries` then remembers it, so it
 //! is never spoken to in plaintext again. A LAN primary this computer holds no matching CA for
@@ -362,7 +363,7 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
     if let Some(config) = provisioned {
         return Ok(Some((config, name)));
     }
-    let joined = joined_node_cas(codex_home);
+    let joined = joined_node_cas(codex_home, &endpoint.host, endpoint.port);
     if endpoint.https {
         if joined.is_empty() {
             return Err("HTTPS primary requires web/primary-ca.pem or the CA of a joined node".into());
@@ -444,14 +445,18 @@ fn answers_tls(config: &Arc<rustls::ClientConfig>, name: &ServerName<'static>, a
     true
 }
 
-/// The CA pins written when this computer joined a node. A damaged one is left out.
-fn joined_node_cas(codex_home: &Path) -> Vec<Vec<u8>> {
+/// The CA pins written when this computer joined a node, of each the one that `port` of `host` shows
+/// (`authority_file`). A damaged one is left out.
+fn joined_node_cas(codex_home: &Path, host: &str, port: u16) -> Vec<Vec<u8>> {
     let Ok(nodes) = std::fs::read_dir(codex_home.join("nodes")) else {
         return Vec::new();
     };
     nodes
         .flatten()
-        .flat_map(|node| ["ca.pem", "web-ca.pem"].map(|file| node.path().join(file)))
+        .flat_map(|node| {
+            let pin = ragon_node_locator::authority_file(&node.path().join("ca.pem"), host, port);
+            [pin, node.path().join("web-ca.pem")]
+        })
         .filter_map(|path| read_ca(&path).ok().flatten())
         .filter(|pem| tls_config(std::slice::from_ref(pem)).is_ok())
         .collect()
