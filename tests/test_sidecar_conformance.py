@@ -711,6 +711,17 @@ def test_a_silent_netstat_with_an_unread_port_proxy_refuses(monkeypatch):
         live.listening("forge", process=proc, system=system)
 
 
+def test_a_silent_netstat_and_no_interface_listed_refuses(monkeypatch):
+    system, proc, _ = _silent_netstat_node(monkeypatch, set())
+    system.net_if_addrs = dict
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    with (
+        pytest.warns(UserWarning, match="netstat printed nothing"),
+        pytest.raises(ValueError, match="no network interface is listed"),
+    ):
+        live.listening("forge", process=proc, system=system)
+
+
 def test_port_probe_tells_a_held_port_from_a_free_one():
     with socket.create_server((sc.LOOPBACK, 0)) as server:
         port = server.getsockname()[1]

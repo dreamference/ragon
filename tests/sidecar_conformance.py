@@ -974,10 +974,16 @@ def _port_held(address: str, port: int) -> bool:
 
 
 def _probe_listeners(system, ports: set[int], owned: set) -> list[tuple[str, int]]:
-    """What may listen on `ports` beyond loopback and is not `owned`, asked address by address."""
+    """What may listen on `ports` beyond loopback and is not `owned`, asked address by address.
+
+    A machine that has only loopback interfaces has nothing beyond loopback; one that lists no
+    interface at all has told nothing, which refuses.
+    """
     import psutil
 
     interfaces = getattr(system, "net_if_addrs", psutil.net_if_addrs)()
+    if not interfaces:
+        raise ValueError("netstat printed nothing and no network interface is listed")
     addresses = {
         found.address
         for name, all_found in interfaces.items()
@@ -985,8 +991,6 @@ def _probe_listeners(system, ports: set[int], owned: set) -> list[tuple[str, int
         for found in all_found
         if found.family in (socket.AF_INET, socket.AF_INET6)
     }
-    if not addresses:
-        raise ValueError("netstat printed nothing and no network address is left to probe")
     held = []
     for address in sorted(addresses):
         wildcards = ("::",) if ":" in address else ("0.0.0.0", "::")
