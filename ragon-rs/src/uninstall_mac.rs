@@ -363,7 +363,7 @@ impl Mac {
         if is(&own) != Is::Absent {
             refused.extend([(&self.prefix, Is::Folder), (&self.prefix.join("bin"), Is::Folder), (&own, Is::File)].iter().filter_map(|(path, wanted)| self.unsound(path, *wanted)));
         }
-        if self.has_watchdog() && is(&self.watchdog) != Is::Absent {
+        if self.has_watchdog(false) && is(&self.watchdog) != Is::Absent {
             refused.extend([(&self.prefix, Is::Folder), (&self.watchdog, Is::File)].iter().filter_map(|(path, wanted)| self.unsound(path, *wanted)));
             refused.dedup();
         }
@@ -433,11 +433,15 @@ impl Mac {
         self.prefix.join("bin").join("ragon")
     }
 
-    /// Whether this node has the primary's watchdog, or what an uninstall of it left. It is one a Mac, at its
-    /// fixed place, and watches a node of the default prefix only; a copy in another prefix is a file like any other.
-    fn has_watchdog(&self) -> bool {
+    /// Whether this node has the primary's watchdog, or what an uninstall of it left; its own folder counts when
+    /// that goes too (`purge`). It is one a Mac, at its fixed place, and watches a node of the default prefix
+    /// only; a copy in another prefix is a file like any other.
+    fn has_watchdog(&self, purge: bool) -> bool {
         self.watchdog.parent() == Some(&self.prefix)
-            && (is(&self.watchdog) != Is::Absent || is(&self.plist(WATCHDOG_LABEL)) != Is::Absent || self.loaded(WATCHDOG_LABEL) != Ok(false))
+            && (is(&self.watchdog) != Is::Absent
+                || is(&self.plist(WATCHDOG_LABEL)) != Is::Absent
+                || self.loaded(WATCHDOG_LABEL) != Ok(false)
+                || purge && is(&self.watchdog_data) != Is::Absent)
     }
 
     /// The installer's record that it switched Remote Login on: an empty folder of root's.
@@ -488,12 +492,15 @@ impl Mac {
         let record = self.record().unwrap_or_default();
         let made = self.made(record.as_ref());
         let mut plan = Vec::new();
-        if self.has_watchdog() {
+        if self.has_watchdog(false) {
             plan.push(if is(&self.watchdog) == Is::Absent {
                 format!("the service of the primary's watchdog, whose program is gone ({WATCHDOG_LABEL})")
             } else {
                 format!("the primary's watchdog and its service ({} uninstall)", self.watchdog.display())
             });
+        }
+        if purge && self.has_watchdog(true) && is(&self.watchdog_data) != Is::Absent {
+            plan.push(format!("--purge: the key and the records of the primary's watchdog ({})", self.watchdog_data.display()));
         }
         for (label, _) in DAEMONS {
             let plist = self.plist(label);
@@ -551,7 +558,7 @@ impl Mac {
             self.daemons(exe, record.is_some(), &mut report);
         }
         if !report.left.is_empty() {
-            report.left.push("everything else of the node: it stays while a daemon could not be taken down".into());
+            report.left.push("everything else of the node: it stays until that is gone".into());
             return report;
         }
         self.remote_login(&mut report);
@@ -570,29 +577,33 @@ impl Mac {
         report
     }
 
-    /// The watchdog removes its own service and program; no record names them. Its program goes also when the
-    /// service could not, so the service is asked for afterwards, and by a next run without the program.
+    /// The watchdog removes its own service and program, and its own folder with `--purge`; no record names them.
+    /// The program of an older copy goes also when the rest could not, so what is left is looked for afterwards,
+    /// and by a next run without the program. While any of it is there, this run has failed.
     fn unwatch(&self, purge: bool, report: &mut Report) {
-        if !self.has_watchdog() {
+        if !self.has_watchdog(purge) {
             return;
         }
-        let mut said = None;
         if is(&self.watchdog) != Is::Absent {
             let program = self.watchdog.to_string_lossy();
             let words: Vec<&str> = [&*program, "uninstall"].into_iter().chain(purge.then_some("--purge")).collect();
-            if let Err(why) = self.root(&words) {
-                if is(&self.watchdog) != Is::Absent {
-                    return report.left.push(format!("the primary's watchdog: {why}; remove it with: sudo {}", words.join(" ")));
-                }
-                said = Some(why);
+            if let Err(why) = self.root(&words)
+                && is(&self.watchdog) != Is::Absent
+            {
+                return report.left.push(format!("the primary's watchdog: {why}; remove it with: sudo {}", words.join(" ")));
             }
         }
         if let Err(why) = self.unload(WATCHDOG_LABEL) {
             return report.left.push(format!("the service of the primary's watchdog, {WATCHDOG_LABEL}: {why}"));
         }
         self.delete(&self.plist(WATCHDOG_LABEL), report);
-        if let Some(why) = said.filter(|_| report.left.is_empty()) {
-            report.kept.push(format!("whatever the watchdog's own uninstall could not remove; the program and the service are gone. It said: {why}"));
+        if purge && is(&self.watchdog_data) != Is::Absent {
+            let data = self.watchdog_data.to_string_lossy();
+            let removed = self.root(&["rm", "-rf", &data]);
+            if is(&self.watchdog_data) != Is::Absent {
+                let why = removed.err().unwrap_or_else(|| "it is still there".into());
+                report.left.push(format!("the key and the records of the primary's watchdog, {data}: {why}"));
+            }
         }
     }
 
@@ -810,7 +821,8 @@ impl Mac {
                 if model {
                     report.kept.push(format!("{} (the model, and {} that names it; --node --purge removes both)", self.node().display(), path.display()));
                 }
-                self.root(&["sh", "-c", "printf %s \"$1\" > \"$2.new\" && chmod 0644 \"$2.new\" && mv \"$2.new\" \"$2\"", "sh", &text, &path.to_string_lossy()])
+                let put = format!("printf %s \"$2\" | {{ {}; }}", install_record::PUT);
+                self.root(&["sh", "-c", &put, "sh", &path.to_string_lossy(), &text])
             } else {
                 self.root(&["rm", "-f", &path.to_string_lossy()])
             };

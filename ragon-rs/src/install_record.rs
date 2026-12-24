@@ -28,6 +28,10 @@ pub const ENGINE_NAME: &str = ".install-record";
 /// The first line; a later format has another number.
 pub const HEADER: &str = "ragon-install-record\t1";
 
+/// Shell that puts its input in place as the record `$1`, for a record that root writes: through a new file
+/// whose name nothing has, whole or not at all, for all to read. install.sh has the same as `RECORD_PUT`.
+pub const PUT: &str = r#"new="$(mktemp "$1.XXXXXX")" || exit 1; cat > "$new" && chmod 0644 "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }"#;
+
 /// What the record says of one path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Made {
@@ -111,30 +115,37 @@ impl Record {
     }
 }
 
+/// Puts a record in place, whole or not at all, through a new file whose name nothing has: the folder may
+/// be shared, and what is in it is not Ragon's to write over.
+fn put(record: &Path, text: &str) -> std::io::Result<()> {
+    let dir = record.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut new = tempfile::Builder::new().prefix("ragon-install-record.").tempfile_in(dir)?;
+    new.write_all(text.as_bytes())?;
+    // Whatever the umask: the uninstaller reads it, and refuses a record that others can write.
+    #[cfg(unix)]
+    new.as_file().set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    new.persist(record).map(drop).map_err(|error| error.error)
+}
+
 /// Begins the record of an install that was made before there was one, with these lines, an `older`
 /// one among them: it names what an update puts in place, and says nothing of the rest. One that is there stays.
 pub fn begin(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result<()> {
     if std::fs::symlink_metadata(record).is_ok() {
         return Ok(());
     }
-    // Whole or not at all: a record without its header is refused.
-    let new = record.with_extension("new");
     let mut text = format!("{HEADER}\n");
     text.extend(lines.iter().map(|(kind, value, path)| format!("{kind}\t{value}\t{path}\n")));
-    std::fs::write(&new, text)?;
-    // Whatever the umask: the uninstaller refuses a record that others can write.
-    #[cfg(unix)]
-    std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
-    std::fs::rename(&new, record)
+    put(record, &text)
 }
 
 /// Notes files and links that are about to be put in place, as (kind, value, path), in a record that is
-/// there; without one there is none to keep. A file without Ragon's header is somebody else's and stays as it is.
+/// there; without one there is none to keep. A file without Ragon's header, or a link, is somebody else's and
+/// stays as it is.
 pub fn note(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result<()> {
-    let text = match std::fs::read(record) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let text = match std::fs::symlink_metadata(record) {
+        Ok(meta) if meta.is_file() => std::fs::read(record)?,
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => return Ok(()),
     };
     if std::str::from_utf8(&text).map_or(true, |text| Record::parse(text).is_err()) {
         return Ok(());
@@ -162,13 +173,10 @@ pub fn write_engine(folder: &Path) -> std::io::Result<()> {
     }
     let mut text = format!("{HEADER}\n");
     walk(folder, folder, &mut text)?;
-    let record = folder.join(ENGINE_NAME);
-    std::fs::write(&record, text)?;
-    // The uninstaller trusts no list that others can write, whatever the umask of the update was.
+    put(&folder.join(ENGINE_NAME), &text)?;
+    // The uninstaller trusts no list in a folder that others can write, whatever the umask of the update was.
     #[cfg(unix)]
-    for (path, mode) in [(folder, 0o755), (&record, 0o644)] {
-        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
-    }
+    std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     Ok(())
 }
 
