@@ -68,6 +68,8 @@ struct Node {
     port: u16,
     /// The folder of the supervisor that starts this server, if one does.
     node_dir: Option<PathBuf>,
+    /// What a supervisor gives this server besides that.
+    given: Vec<(String, String)>,
 }
 
 impl Drop for Node {
@@ -88,7 +90,7 @@ impl Node {
             std::fs::write(home.join(".config/dreamference/node-advertise.json"), text).unwrap();
         }
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Node { log: dir.join(format!("{name}.log")), home, child: None, port, node_dir: None }
+        Node { log: dir.join(format!("{name}.log")), home, child: None, port, node_dir: None, given: Vec::new() }
     }
 
     fn command(&self, args: &str, pages: &str) -> Command {
@@ -101,6 +103,8 @@ impl Node {
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env_remove("RAGON_NODE_DIR")
+            .env_remove("RAGON_NODE_STATE_DIR")
+            .envs(self.given.iter().cloned())
             .stdin(Stdio::null());
         if let Some(dir) = &self.node_dir {
             command.env("RAGON_NODE_DIR", dir);
@@ -508,6 +512,47 @@ fn a_node_that_its_service_paired_is_closed_too() {
     later.wait_serving();
     closed(&later);
     drop(later);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tracker #1968: two services keep their folders in one, and the server took the one with the usual
+/// name for its own. Each server gets what the supervisor of its service gives a sidecar.
+#[test]
+fn a_server_goes_by_the_pairing_of_the_service_that_started_it() {
+    use ragon_remote_node::primary_pin;
+    use ragon_supervisor::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+    let dir = scratch("two-services");
+    let policy = Policy::parse(include_str!("../../supervisor/sidecars/policy.json"), "policy").unwrap();
+    let mut wrong = Vec::new();
+    for (case, paired) in ["node", "two"].into_iter().enumerate() {
+        let root = dir.join(format!("root-{case}"));
+        let state = root.join(paired);
+        let (pin, folder) = (primary_pin::path(&state), cluster_certificate::directory(&state));
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+        for file in [TRUST_FILE, NODE_FILE] {
+            std::fs::write(folder.join(file), "x").unwrap();
+        }
+        for service in ["node", "two"] {
+            let own = root.join(service);
+            std::fs::create_dir_all(&own).unwrap();
+            // A sidecar of a descriptor, and one that the launcher hands over: its folder is the service's own.
+            for data_root in [&root, &own] {
+                let folders = Folders { install: PathBuf::new(), data_root: data_root.clone(), state: own.clone() };
+                let plan = Descriptor::process("web", &["ragon".into()]).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders);
+                let mut node = Node::new(&dir, &format!("web-{case}-{service}-{}", data_root == &root), None);
+                node.given = ragon_supervisor::sidecar_run::base_env(&plan.unwrap());
+                node.serve("");
+                node.wait_serving();
+                let status = request(node.port, "GET", "/").status;
+                if status != if service == paired { 403 } else { 401 } {
+                    wrong.push(format!("{paired} is paired, {service} started it in {data_root:?}: {status}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

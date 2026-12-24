@@ -83,6 +83,8 @@ windows-sys = { version = "0.52", features = [
 [dev-dependencies]
 # The bridge's own way to ask on the answers-only link (tests/answers_real.rs).
 ragon-signal = { path = "../signal" }
+# What a node's service gives the servers it starts (tests/primary_only.rs).
+ragon-supervisor = { path = "../supervisor" }
 tempfile = "3"
 # A CA and a server certificate for the HTTPS test (tests/server.rs); the Codex workspace's version.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

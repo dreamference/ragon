@@ -44,7 +44,7 @@ use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use ragon_remote_node::node_account::{FoundNode, InstalledNode, Unsure};
-use ragon_remote_node::primary_only::{self, LOOKUP, Places, Said, certified};
+use ragon_remote_node::primary_only::{self, LOOKUP, Places, STATE_DIR_VAR, Said, certified};
 use serde_json::{Value, json};
 
 use crate::node_sidecars;
@@ -177,9 +177,12 @@ fn say_unread(reason: Option<&String>) {
 }
 
 /// The state folder of the service that started this server; None for a server that no supervisor
-/// started. It is in the folder the supervisor names to its sidecars.
+/// started. The supervisor names it to its sidecars; one from before 0.9.12 names only the folder it is in.
 fn service_folder() -> Option<PathBuf> {
     let root = node_sidecars::node_dir_from(std::env::var_os(node_sidecars::NODE_DIR_VAR))?;
+    if let Some(state) = node_sidecars::node_dir_from(std::env::var_os(STATE_DIR_VAR)) {
+        return Some(state);
+    }
     let installed = match InstalledNode::find() {
         Ok(node) => node.map(|node| node.state).into_iter().collect(),
         Err(unsure) => {
