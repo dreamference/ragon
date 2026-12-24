@@ -569,11 +569,15 @@ mod tests {
         ];
         for airgap in [false, true] {
             env.airgap = airgap;
-            for setup in &setups {
+            for (index, setup) in setups.iter().enumerate() {
                 resolve::remember(home.path(), "advisor-box");
                 // The hooks ask nobody when the node that resolves is not the recorded one.
                 let mut consult = env.clone();
                 bind_record(&mut consult, setup, None, found);
+                if index == 1 || index == 2 {
+                    // Another address, or the pin of another device, than the setup recorded.
+                    assert_eq!((consult.paired, consult.url.as_deref()), (false, None), "{setup:?}");
+                }
                 let asks = session_advisor(&env, setup).filter(|_| airgap || consult.url.is_some());
                 let text = status(&env, setup, None, found);
                 assert_eq!(text.contains("a session consults it"), asks.is_some(), "{setup:?} airgap {airgap}: {text}");
