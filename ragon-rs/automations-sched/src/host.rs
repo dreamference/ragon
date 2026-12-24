@@ -884,7 +884,9 @@ impl HostMachine {
         if let Some(best_of) = sidecar.best_of {
             cmd.args(["--best-of", &best_of.to_string()]);
         }
-        cmd.arg(&file.prompt)
+        // After `--`: a prompt that starts with a dash is still the task, never an option.
+        cmd.arg("--")
+            .arg(&file.prompt)
             .current_dir(repo)
             .env("CODEX_HOME", &self.codex_home)
             .env("HOME", &self.home)
