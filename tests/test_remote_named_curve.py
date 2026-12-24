@@ -3,7 +3,8 @@
 macOS's own openssl (LibreSSL) writes the curve's numbers unless it is asked for the name, and signs a
 request with SHA-1 unless it is asked for more; OpenSSL refuses both. A stand-in `openssl` first on PATH
 does the same here: it runs the real one, with the explicit encoding and SHA-1 unless the caller asked
-otherwise, and like LibreSSL it takes the wish for the name only after the curve.
+otherwise, and like LibreSSL it takes the wish for the name only after the curve. As LibreSSL 2.8.3
+(macOS 12.3) it also refuses `-addext` and the curve as a `-pkeyopt` (ragon-tracker #1538).
 """
 
 import logging
@@ -21,8 +22,9 @@ from dreamference.remote import RemoteAccess, RemoteCertificateAuthority
 ROOT = Path(__file__).resolve().parents[1]
 BOX = "remote.example.org"
 NAME = "ragon-0b6f3f6e.netbird.selfhosted"
-CURVE = re.compile(r"ec_paramgen_curve:[\w-]+")
+CURVE = re.compile(r"ec_paramgen_curve:[\w-]+|\"ecparam\",\s*\"-name\",\s*\"\w+\"")
 NAMED = "ec_param_enc:named_curve"
+ASKED = re.compile(rf"{NAMED}|\"-param_enc\",\s*\"named_curve\"")
 # Runs only as root on a Linux cluster member, whose openssl is OpenSSL.
 LINUX_ONLY = {"dreamference/vllm_server/host_root_helper.py"}
 
@@ -31,19 +33,22 @@ needs_openssl = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def libre(tmp_path, monkeypatch):
-    """Puts the stand-in first on PATH, with a scratch home."""
+@pytest.fixture(params=["2.8.3", "3.3.6"])
+def libre(request, tmp_path, monkeypatch):
+    """Puts the stand-in for this LibreSSL first on PATH, with a scratch home."""
     real = shutil.which("openssl")
     folder = tmp_path / "bin"
     folder.mkdir()
     program = folder / "openssl"
     program.write_text(
         f"""#!/bin/sh
+old={"1" if request.param == "2.8.3" else ""}
 curve= named= sign= digest=
 for word in "$@"; do
     case $word in
-        ec_paramgen_curve:*) curve=1 ;;
+        -addext) [ ! "$old" ] || {{ echo "unknown option -addext" >&2; exit 1; }} ;;
+        ec_paramgen_curve:*)
+            [ ! "$old" ] || {{ echo "parameter error \\"$word\\"" >&2; exit 1; }}; curve=1 ;;
         {NAMED}) [ "$curve" ] || {{ echo "parameter error" >&2; exit 1; }}; named=1 ;;
         -req) sign=1 ;;
         -sha256) digest=1 ;;
@@ -115,17 +120,16 @@ def test_every_openssl_call_that_makes_an_ec_key_asks_for_the_name():
         if not _comment(text, match.start())
     }
     assert len(calls) >= 5, "the search finds the known calls"
-    wrong = [place for place, rest in calls.items() if NAMED not in rest]
+    wrong = [place for place, rest in calls.items() if not ASKED.search(rest)]
     assert not wrong, f"ask for {NAMED} after the curve"
 
 
 def _old(monkeypatch, make):
-    """Makes certificates as a version before the fix did: without asking for the name."""
+    """Makes certificates as a version before the fix did: with the curve's numbers in the key."""
     module = "dreamference.remote.remote_certificate_authority.NEW_EC_KEY"
-    old = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256")
+    old = ("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout")
     with monkeypatch.context() as before:
-        before.setattr(module, old)
-        before.setattr("dreamference.chat.matrix_certificate_authority.NEW_EC_KEY", old)
+        before.setattr(module, (*old, "-param_enc", "explicit"))
         return make()
 
 
@@ -178,7 +182,9 @@ def test_a_server_certificate_signed_with_sha1_is_issued_again(monkeypatch):
     run = authority._run
     with monkeypatch.context() as before:
         before.setattr(
-            authority, "_run", lambda command: run([word for word in command if word != "-sha256"])
+            authority,
+            "_run",
+            lambda command, *text: run([word for word in command if word != "-sha256"], *text),
         )
         certificate, _ = authority.ensure_certificate("matrix", [NAME])
     assert _digest(certificate) == "sha1"
