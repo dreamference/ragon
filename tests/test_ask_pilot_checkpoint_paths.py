@@ -119,7 +119,7 @@ def run_capture(tmp_path, source, mode, output):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The pilot proof uses the POSIX C locale")
-def test_capture_rejects_raw_utf8_jsonl_with_utf8_mode_disabled(tmp_path):
+def test_capture_writes_the_same_file_with_utf8_mode_on_and_off(tmp_path):
     payload = "café 日本語 العربية".encode()
     source = tmp_path / "train.jsonl"
     source.write_bytes(b'{"text": "' + payload + b'"}\n')
@@ -134,18 +134,12 @@ def test_capture_rejects_raw_utf8_jsonl_with_utf8_mode_disabled(tmp_path):
     assert bytes(record["ids"]) == payload
     assert record["chosen"].encode("utf-8") == payload
 
-    rejected = tmp_path / "rejected.json"
-    failing = run_capture(tmp_path, source, "0", rejected)
-    assert failing.returncode == 1, failing.stderr
-    assert b"in rows" in failing.stderr
-    assert b"UnicodeDecodeError: 'ascii' codec can't decode byte 0xc3" in failing.stderr
-    assert not rejected.exists()
+    locale_file = tmp_path / "locale.json"
+    other = run_capture(tmp_path, source, "0", locale_file)
+    assert other.returncode == 0, other.stderr
+    assert locale_file.read_bytes() == output_bytes
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #65: UnicodeDecodeError: 'ascii' codec can't decode byte 0xc3 in rows() (Path.open without encoding)",
-)
 @pytest.mark.skipif(sys.platform == "win32", reason="The pilot proof uses the POSIX C locale")
 def test_capture_reads_raw_utf8_jsonl_with_utf8_mode_disabled(tmp_path):
     payload = "café 日本語 العربية".encode()
