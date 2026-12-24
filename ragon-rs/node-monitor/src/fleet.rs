@@ -23,6 +23,10 @@ const STORE_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const STORE_RETRY_MAX: Duration = Duration::from_secs(15);
 const MAX_STORE_FAILURES: u32 = 6;
 const PAIRING_RESOLVER: &str = "import json,sys; from dreamference.node.node_pairing import NodePairing; print(json.dumps(NodePairing.model_probe_addresses(sys.argv[1:])))";
+/// Looks for each node on the network for 5 s, not for a minute: one that is off is asked next time.
+const OLDER_PAIRINGS_CHECK: &str = "from dreamference.node.node_pairing import NodePairing; NodePairing.resolve_wait_s = 5; NodePairing.check_older_pairings()";
+/// Room for `MAX_NODES` that all say nothing.
+const OLDER_PAIRINGS_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const UNREACHABLE_AFTER: u8 = 3;
 const MAX_NODES: usize = 50;
 const PROBE_WORKERS: usize = 13;
@@ -102,8 +106,26 @@ impl<'a> RealFleetHost<'a> {
         watched_inventory(self.host)
     }
 
+    /// Has the pairings of an older release checked, as the cluster door does at its start (#1871). A
+    /// primary that runs only the monitor has nobody else to start it.
+    fn check_older_pairings(&self) {
+        if !older_pairings(self.host) {
+            return;
+        }
+        let args = ["-c", OLDER_PAIRINGS_CHECK];
+        if let Err(error) =
+            self.host
+                .run_model_resolver(&self.python, &args, OLDER_PAIRINGS_TIMEOUT)
+        {
+            eprintln!("the check of older pairings did not end: {error}");
+        }
+    }
+
     /// Run separately from the local sampler, retrying transient store errors and returning persistent ones.
     pub fn run_db(&self, db: &std::path::Path) -> io::Result<()> {
+        // First, and not beside the lookups: the service's memory has room for two Python programs, and
+        // the health pull starts one too.
+        self.check_older_pairings();
         let mut runner = FleetRunner::new();
         let clock = LookupClock::new(self.host, self.now());
         loop {
@@ -173,7 +195,30 @@ fn primary_pairings(host: &dyn Host, config_dir: &str) -> Option<WatchedPairings
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(_) => return None,
     };
-    Some(scan_pairings(host, &format!("{config_dir}/nodes"), local.trim()))
+    Some(scan_pairings(
+        host,
+        &format!("{config_dir}/nodes"),
+        local.trim(),
+    ))
+}
+
+/// Whether this machine is a primary with a paired node that `NodePairing.check_older_pairings` would
+/// ask (`KeyAccounts.unchecked` in dreamference/node/key_accounts.py).
+fn older_pairings(host: &dyn Host) -> bool {
+    let Some(config_dir) = host.home().map(|home| format!("{home}/.config/dreamference")) else {
+        return false;
+    };
+    let paired = primary_pairings(host, &config_dir).unwrap_or_default();
+    paired.active.iter().any(|id| {
+        host.read_regular_file(&format!("{config_dir}/nodes/{id}.json"), MAX_PAIRING_BYTES)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .is_some_and(|record| {
+                record.get("membership").is_none()
+                    && record["old_way"] != false
+                    && record["checked_after_upgrade"] != true
+            })
+    })
 }
 
 fn scan_pairings(host: &dyn Host, dir: &str, local: &str) -> WatchedPairings {
