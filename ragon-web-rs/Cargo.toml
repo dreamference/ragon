@@ -23,6 +23,8 @@ ego-tree = "0.11"
 encoding_rs = "0.8.42"
 # The air-gap reader, the one every component uses (specs/DREAMFERENCE_RAGON_AIRGAPPED.md §6.5).
 ragon-airgapped = { path = "../ragon-rs/airgapped" }
+# Whom the installed node's service follows (its followed_primary).
+ragon-supervisor = { path = "../ragon-rs/supervisor" }
 # Which version a command at an old path starts (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md §7).
 ragon-update-rollback = { path = "../ragon-rs/update-rollback" }
 regex = "1.13.1"

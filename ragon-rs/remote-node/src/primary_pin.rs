@@ -11,6 +11,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
+pub use ragon_supervisor::followed_primary::{PIN_FILE, pin_path as path};
+use ragon_supervisor::followed_primary::is_node_id;
 use ragon_supervisor::job_cli::base64_url_decode;
 use ragon_supervisor::json::{self, Value};
 use ragon_supervisor::private_file;
@@ -20,7 +22,6 @@ use x509_parser::x509::SubjectPublicKeyInfo;
 
 use crate::cluster_certificate::ClusterNode;
 
-pub const PIN_FILE: &str = "primary-jwt.pub.pem";
 /// What the comment of a primary's pairing key starts with.
 pub const PIN_COMMENT: &str = "ragon-admin-primary-v1";
 const PIN_HEADER: &str = "Primary-Node: ";
@@ -30,7 +31,6 @@ const PEM_LINE: usize = 64;
 const MIN_KEY_BITS: usize = 2048;
 /// A token is a few hundred bytes; a longer one is refused before any of it is decoded.
 const TOKEN_MAX: usize = 16_384;
-const NODE_ID_MAX: usize = 64;
 
 /// A primary's id (empty in a pin from before the id was kept) and its public key (PEM).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,20 +39,9 @@ pub struct Pin {
     pub pem: String,
 }
 
-/// Where the pin of the account whose home is `home` is kept.
-pub fn path(home: &Path) -> PathBuf {
-    home.join(".config").join("dreamference").join(PIN_FILE)
-}
-
 /// The home that [`path`] made this path of.
 fn home_of(path: &Path) -> Option<&Path> {
     path.ancestors().nth(3)
-}
-
-pub(crate) fn is_node_id(id: &str) -> bool {
-    id.len() <= NODE_ID_MAX
-        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 impl Pin {
