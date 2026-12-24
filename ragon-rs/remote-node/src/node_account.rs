@@ -36,7 +36,7 @@ use ragon_supervisor::line_word::{decode, encode};
 
 use crate::cluster_certificate::{ClusterNode, MAX_BYTES, NODE_FILE, OPERATIONS, PENDING_KEY, READ_OPERATION, TRUST_FILE, directory};
 use crate::pairing_request::CERTIFICATE_COMES;
-use crate::primary_only::certified;
+use crate::primary_only::{certified, tell, turn};
 use crate::primary_pin::{self, Pin};
 
 /// The socket in the service's state folder.
@@ -188,7 +188,18 @@ impl NodeKeeper {
         stream.write_all(format!("{code} {} {}\n", encode(&out), encode(&err)).as_bytes())
     }
 
+    /// What the other accounts read of the pairing ([`crate::primary_only::published`]) is said
+    /// before this answers. A certificate is written only once that file says that the node is
+    /// closed ([`ClusterNode::told_in`]), so whatever fails here leaves at most a node that is
+    /// closed until the service's next look.
     fn answer(&self, what: &str, input: &str) -> (i32, String, String) {
+        let _turn = turn();
+        let answer = self.done(what, input);
+        let _ = tell(&self.home, &self.home);
+        answer
+    }
+
+    fn done(&self, what: &str, input: &str) -> (i32, String, String) {
         let id = fs::read_to_string(&self.id_file).ok().map(|id| id.trim().to_string());
         let pin = primary_pin::path(&self.home);
         let done = match what {
@@ -200,7 +211,7 @@ impl NodeKeeper {
             ADMISSIBLE => primary_pin::admissible(&pin, input, id.as_deref()).map(|pin| pin.primary),
             _ => {
                 let (mut out, mut err) = (Vec::new(), Vec::new());
-                let code = ClusterNode::new(&self.home, id).serve(what, &mut input.as_bytes(), &mut out, &mut err);
+                let code = ClusterNode::new(&self.home, id).told_in(&self.home).serve(what, &mut input.as_bytes(), &mut out, &mut err);
                 let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
                 return (code, text(out), text(err));
             }
@@ -219,7 +230,7 @@ impl NodeKeeper {
         let mut said = String::new();
         primary_pin::take_over(pin, field("pin"), id.as_deref(), || {
             if !field("own").is_empty() {
-                said = ClusterNode::new(&self.home, id.clone()).take_over(field("own"), field("trust")).err().unwrap_or_default();
+                said = ClusterNode::new(&self.home, id.clone()).told_in(&self.home).take_over(field("own"), field("trust")).err().unwrap_or_default();
             }
         })?;
         Ok(said)

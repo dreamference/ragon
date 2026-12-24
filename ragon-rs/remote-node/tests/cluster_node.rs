@@ -134,10 +134,14 @@ impl Primary {
     }
 
     fn package(&self, node_id: &str, certificate: &str, trust: &str) -> String {
+        self.package_as(PRIMARY, node_id, certificate, trust)
+    }
+
+    fn package_as(&self, primary: &str, node_id: &str, certificate: &str, trust: &str) -> String {
         let end = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 60;
         let digest = sent_digest(certificate, trust).unwrap();
         let claims = format!(
-            r#"{{"iss":"ragon-primary","purpose":"ragon-cluster-certificate-v1","primary":"{PRIMARY}","node":"{node_id}","digest":"{digest}","exp":{end}}}"#
+            r#"{{"iss":"ragon-primary","purpose":"ragon-cluster-certificate-v1","primary":"{primary}","node":"{node_id}","digest":"{digest}","exp":{end}}}"#
         );
         let signed = format!("{}.{}", base64(br#"{"alg":"RS256"}"#, b"-_"), base64(claims.as_bytes(), b"-_"));
         let mut signature = vec![0; self.0.public_modulus_len()];
@@ -903,6 +907,107 @@ fn a_node_that_runs_as_a_service_account_answers_its_primary_and_refuses_the_oth
     assert_eq!(said, serve(&node.state.0, INSTALL_OPERATION, &foreign).unwrap_err());
     node.serve(INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
     assert_eq!(doors.engine_port(), None, "detached");
+}
+
+/// The package with which the primary installs a certificate for the key that the node holds now.
+#[cfg(unix)]
+fn certificate_for(node: &Installed, (primary, id): (&Primary, &str), authority: &Authority) -> String {
+    let asked = json::parse(&node.serve(READ_OPERATION, "").unwrap()).unwrap();
+    let certificate = authority.node(asked.get("request").and_then(Value::as_str).unwrap(), NODE, 1, 40);
+    primary.package_as(id, NODE, &certificate, &authority.trust(1, &[]))
+}
+
+/// Nobody calls `NodeDoors::follow` here: what a web server of another account reads is said when
+/// the command answers, not at the service's next look.
+#[cfg(unix)]
+#[test]
+fn a_pairing_is_told_to_the_other_accounts_before_the_command_answers() {
+    let node = Installed::new("told-now", administers);
+    let (first, second, authority) = (Primary::new(), Primary::new(), Authority::new());
+    let told = || published(&node.state.0);
+    let files = NodeFiles::Service(node.service.clone());
+    for (primary, id) in [(&first, PRIMARY), (&second, OTHER)] {
+        node.service.keep(&primary.pairing_key(id, NODE), || Ok(())).unwrap();
+        assert_eq!(told(), None, "it holds no certificate yet");
+        node.serve(INSTALL_OPERATION, &certificate_for(&node, (primary, id), &authority)).unwrap();
+        assert_eq!(told(), Some(Ok(id.into())), "the certificate is answered for");
+        // The same primary pairs again, and its key is not authorised: nothing opens.
+        node.service.keep(&primary.pairing_key(id, NODE), || Err("no space".into())).unwrap_err();
+        node.serve(INSTALL_OPERATION, "{}").unwrap_err();
+        assert_eq!(told(), Some(Ok(id.into())));
+        node.serve(INSTALL_OPERATION, &primary.package_as(id, NODE, "", "")).unwrap();
+        files.leave().unwrap();
+        assert_eq!(told(), None, "removed");
+        assert!(node.state.0.join(FACT_FILE).exists(), "said, not left out");
+    }
+
+    // The pairing that a Windows account kept itself, handed over.
+    let (earlier, _primary, _authority) = paired("told-earlier");
+    assert_eq!(node.service.take_over(&earlier.0).unwrap(), "");
+    assert_eq!(told(), Some(Ok(PRIMARY.into())), "taken over");
+}
+
+/// The service looks at the same moment as a command changes the pairing.
+#[cfg(unix)]
+#[test]
+fn a_look_of_the_service_never_takes_back_what_a_pairing_said() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let node = Installed::new("told-race", administers);
+    let (primary, authority) = (Primary::new(), Authority::new());
+    node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
+    let (quiet, _ports) = doors(&node.state.0, 1, |_, _| false);
+    let mut doors = quiet.told_in(&node.state.0);
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let ended = done.clone();
+    let looks = std::thread::spawn(move || while !ended.load(Ordering::SeqCst) { doors.follow(false) });
+    let mut opened = Vec::new();
+    for round in 0..60 {
+        node.serve(INSTALL_OPERATION, &certificate_for(&node, (&primary, PRIMARY), &authority)).unwrap();
+        for _ in 0..20 {
+            if published(&node.state.0).is_none() { opened.push(round) }
+        }
+        node.serve(INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
+    }
+    done.store(true, Ordering::SeqCst);
+    looks.join().unwrap();
+    assert!(opened.is_empty(), "open after the certificate was answered for: {opened:?}");
+}
+
+/// The other accounts cannot be told: then the node is not paired either.
+#[cfg(unix)]
+#[test]
+fn a_pairing_that_cannot_be_told_is_refused() {
+    let node = Installed::new("told-not", administers);
+    let (primary, authority, fact) = (Primary::new(), Authority::new(), node.state.0.join(FACT_FILE));
+    node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
+    let package = certificate_for(&node, (&primary, PRIMARY), &authority);
+    let _ = fs::remove_file(&fact);
+    fs::create_dir_all(fact.join("in the way")).unwrap(); // stops root too
+    let refused = node.serve(INSTALL_OPERATION, &package).unwrap_err();
+    assert!(refused.contains(FACT_FILE), "{refused}");
+    assert!(!ragon_remote_node::primary_only::certified(&node.state.0));
+    fs::remove_dir_all(&fact).unwrap();
+    assert_eq!(node.serve(INSTALL_OPERATION, &package).unwrap(), "installed\n", "the primary asks again");
+    assert_eq!(published(&node.state.0), Some(Ok(PRIMARY.into())));
+}
+
+/// A paired node starts and cannot replace the file, which says "not paired" from before.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_replaced_never_says_that_a_paired_node_is_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, _primary, _authority) = paired("told-stale");
+    let state = Folder::new("told-stale-state");
+    ragon_remote_node::primary_only::publish(&state.0, None).unwrap();
+    let mode = |mode| fs::set_permissions(&state.0, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    assert!(fs::write(state.0.join("probe"), "").is_err(), "this test needs an account that is not root");
+    let (quiet, _ports) = doors(&home.0, 1, |_, _| false);
+    let mut doors = quiet.told_in(&state.0);
+    assert!(matches!(published(&state.0), Some(Err(_))), "{:?}", published(&state.0));
+    mode(0o755);
+    doors.follow(true);
+    assert_eq!(published(&state.0), Some(Ok(PRIMARY.into())), "the next look names it");
 }
 
 #[cfg(unix)]
