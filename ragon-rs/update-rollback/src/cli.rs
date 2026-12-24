@@ -4,7 +4,7 @@ use crate::engine::{Engine, Outcome, Plan};
 use crate::{Host, Result};
 use std::io::{BufRead, Write};
 
-const USAGE: &str = "usage: ragon-rescue --rollback [--yes | --check [--json] | --watchdog=<update>] | --status | --resume";
+const USAGE: &str = "usage: ragon-rescue --rollback [--yes | --check [--json] | --watchdog=<update>] | --status | --resume | --undo [--yes]";
 pub(crate) const PREPARED: &str = "Update rollback is prepared. Restart this machine to finish.";
 
 pub struct Io<'a> {
@@ -24,6 +24,14 @@ pub fn run<H: Host + ?Sized>(
     if args == ["--status"] {
         say(io, &engine.status().to_string());
         return 0;
+    }
+    if let ["--undo", rest @ ..] = args
+        && (rest.is_empty() || rest == ["--yes"])
+    {
+        let result = undo(engine, !rest.is_empty(), io);
+        let code = i32::from(result.is_err());
+        say(io, &result.unwrap_or_else(|why| why));
+        return code;
     }
     // The watchdog's request has this one form, and nobody to ask.
     let update = match args {
@@ -93,6 +101,23 @@ fn rollback<H: Host + ?Sized>(
         }
     }
     engine.rollback(&plan, asked_by)
+}
+
+fn undo<H: Host + ?Sized>(engine: &mut Engine<H>, yes: bool, io: &mut Io) -> Result<String> {
+    if !yes {
+        if !io.terminal {
+            return Err("There is no terminal to ask on. Add --yes to take the set-up back without the question. Nothing was changed.".into());
+        }
+        say(
+            io,
+            "This is for removing Ragon: every kept version is deleted, and the programs at the old paths are again those of the day of the set-up.",
+        );
+        if !agreed(io, "Take the set-up of update rollback back? [y/N] ") {
+            return Err("Nothing was changed.".into());
+        }
+    }
+    engine.undo()?;
+    Ok("Done: update rollback is no longer set up. Remove Ragon now, or install it again.".into())
 }
 
 fn check<H: Host + ?Sized>(engine: &Engine<H>, json: bool, io: &mut Io) -> i32 {

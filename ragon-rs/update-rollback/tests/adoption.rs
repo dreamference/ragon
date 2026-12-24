@@ -4,7 +4,9 @@
 
 mod support;
 
-use ragon_update_rollback::{Folders, Installed, Layout, Outcome, State, hand_over, program};
+use ragon_update_rollback::{
+    Folders, Installed, Layout, NOT_SET_UP, Operation, Outcome, State, hand_over, program,
+};
 use std::fs;
 use std::path::Path;
 use support::{Machine, N, N1, N2, at_every_point, version_of};
@@ -460,6 +462,93 @@ fn c5_an_undo_that_cannot_finish_says_so_and_is_tried_again() {
     assert_eq!(machine.running.as_deref(), Some(N));
     assert!(matches!(machine.resume(), Ok(Outcome::Returned(_))));
     assert_untouched(&machine);
+}
+
+/// Before Ragon is removed: afterwards the uninstallers of every version work, because nothing is closed
+/// and nothing starts from the kept versions.
+#[test]
+fn the_undo_takes_everything_back_and_can_be_repeated() {
+    for (kind, prepare) in KINDS {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = prepare(root.path());
+        machine.set_up();
+        machine.update(true, N1).unwrap();
+        let before = machine.files();
+        for (answer, words) in [(None, "no terminal"), (Some("n\n"), "Nothing was changed")] {
+            let (code, out) = machine.cli(true, &["--undo"], answer);
+            assert!(code == 1 && out.contains(words), "{kind}: {out}");
+        }
+        assert!(machine.files() == before && machine.closed && machine.guarded);
+        // The switch may be off by now.
+        let (code, out) = machine.cli(false, &["--undo", "--yes"], None);
+        assert!(
+            code == 0 && out.contains("no longer set up"),
+            "{kind}: {out}"
+        );
+        assert_untouched(&machine);
+        for kept in [
+            &machine.layout.generation(N1),
+            &machine.layout.state.join("saved"),
+        ] {
+            assert!(!kept.exists(), "{kind}: {}", kept.display());
+        }
+        assert!(machine.old_versions().iter().all(|version| version == N));
+        machine.old_updater(N2, 1).unwrap();
+        let (code, out) = machine.cli(true, &["--undo", "--yes"], None);
+        assert_eq!((code, out), (1, format!("{NOT_SET_UP}\n")), "{kind}");
+    }
+}
+
+#[test]
+fn an_undo_waits_for_an_unfinished_operation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = mac_node(root.path());
+    machine.set_up();
+    let mut unfinished = machine.record();
+    unfinished.state = State::Held;
+    unfinished.operation = Some(Operation::Update);
+    unfinished.target = Some(unfinished.installed.clone());
+    let held = serde_json::to_string(&unfinished).unwrap();
+    fs::write(machine.layout.record(), &held).unwrap();
+    let (code, out) = machine.cli(true, &["--undo", "--yes"], None);
+    assert!(code == 1 && out.contains("unfinished"), "{out}");
+    assert_eq!(fs::read_to_string(machine.layout.record()).unwrap(), held);
+}
+
+#[test]
+fn an_undo_that_loses_power_anywhere_is_finished_by_the_boot_job() {
+    let prepared = |root: &Path| {
+        let mut machine = mac_node(root);
+        machine.set_up();
+        machine.update(true, N1).unwrap();
+        machine
+    };
+    let points = at_every_point(
+        prepared,
+        |machine| match machine.cli(true, &["--undo", "--yes"], None) {
+            (0, _) => Ok(Outcome::Nothing),
+            (_, out) => panic!("{out}"),
+        },
+        |machine, point| {
+            machine.restart();
+            match machine.resume() {
+                // The power went before the first write: nothing was undone.
+                Ok(Outcome::Nothing) => {
+                    assert_eq!(point, 0);
+                    assert!(machine.guarded && machine.closed);
+                }
+                outcome => {
+                    let last = outcome
+                        .as_ref()
+                        .is_err_and(|why| why.contains("not set up"));
+                    assert!(last || matches!(outcome, Ok(Outcome::Returned(_))));
+                    assert_untouched(machine);
+                    assert!(!machine.layout.generation(N1).exists());
+                }
+            }
+        },
+    );
+    assert!(points > 4, "only {points} points");
 }
 
 #[test]
