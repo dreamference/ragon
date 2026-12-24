@@ -52,6 +52,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from queue import SimpleQueue
 from shutil import which
 from typing import Final
 
@@ -775,12 +776,14 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.flush()
 
     watchdog = MemoryPressureWatchdog(args[0], on_trip=_report)
-    # Before the start, because the first sample may already trip.
-    signal.signal(signal.SIGTERM, lambda *_: watchdog._stop.set())
+    # Before the start, because the first sample may already trip. A handler runs in the main thread,
+    # inside whatever it waits for: a SimpleQueue allows that, an Event would wait for its own lock.
+    stop_asked: SimpleQueue[None] = SimpleQueue()
+    signal.signal(signal.SIGTERM, lambda *_: stop_asked.put(None))
     if not watchdog.start():
         sys.stdout.write("the kernel does not expose /proc/pressure/memory\n")
         return 2
-    watchdog._stop.wait()
+    stop_asked.get()
     watchdog.stop()
     return 1 if watchdog.tripped else 0
 
