@@ -357,6 +357,19 @@ def test_claude_env_warns_about_user_provider_settings(place, ragon, configured)
     assert settings.read_text() == original
 
 
+def test_claude_env_says_when_it_cannot_read_the_user_settings(place, ragon):
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"env": fixture-broken')
+    done = here.run([here.program, "claude", "--env", "sh"])
+    assert done.returncode == 0, done.stderr
+    assert "export ANTHROPIC_BASE_URL=" in done.stdout
+    assert "Could not check Claude Code's user settings" in done.stderr
+    assert "fixture-broken" not in done.stderr
+    assert settings.read_text() == '{"env": fixture-broken'
+
+
 @pytest.mark.parametrize(
     "name", ["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_OAUTH_TOKEN"]
 )
