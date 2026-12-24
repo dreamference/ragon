@@ -1033,6 +1033,7 @@
 /desktop/ui/src/fonts.css                        @dreamference/desktop
 /desktop/ui/src/pause.test.ts                    @dreamference/desktop
 /desktop/ui/src/queueplace.test.tsx              @dreamference/desktop
+/desktop/ui/src/nodesilence.test.tsx             @dreamference/desktop
 /desktop/ui/src/browserCardReads.test.tsx            @dreamference/desktop
 /ragon-rs/web/policy.json                        @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/access-token.json          @dreamference/web @dreamference/security
