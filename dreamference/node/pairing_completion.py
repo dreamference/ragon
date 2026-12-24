@@ -44,6 +44,8 @@ class PairingCompletion:
         """Binds the verified primary identity and the installer's authenticated POST adapter."""
         self.primary_id = primary_id
         self.post = post
+        # The primary has the membership, and its key is not here: only a new request pairs.
+        self.key_gone = False
 
     def complete(
         self,
@@ -189,12 +191,23 @@ class PairingCompletion:
             status == HTTPStatus.OK
             and answer.get("status") == PAIRING_COMPLETED
             and answer.get("id") == request_id
-            and NodeServe.finish_pairing(key)
+            and self._promoted(key, attempt, path)
             and NodeAdminRuntime.follow_authorized_primary(self.primary_id, request_id)
         )
         if paired:
             self._install_certificate(answer)
         return paired
+
+    def _promoted(self, key: str, attempt: dict[str, str], path: Path) -> bool:
+        """Lets the primary in, now that it has the membership; notes when its key is gone."""
+        if NodeServe.finish_pairing(key):
+            return True
+        self.key_gone = NodeAdminRuntime.unfollow_without_key(
+            self.primary_id, lambda: not NodeServe.holds(key)
+        )
+        if self.key_gone:
+            self._clear_attempt(path, attempt)
+        return False
 
     @staticmethod
     def _certificate_request() -> dict[str, str]:

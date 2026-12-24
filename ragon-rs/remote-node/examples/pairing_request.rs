@@ -3,7 +3,8 @@
 //! An empty node id or host key is a machine without one.
 //!
 //! The person's answers come on standard input. What the launcher does to the authorized keys is
-//! written to `<home>/steps`, one line for each step; a file `<home>/stop` is Ctrl-C.
+//! written to `<home>/steps`, one line for each step; a file `<home>/stop` is Ctrl-C. While there is a
+//! file `<home>/key-gone`, the authorized keys hold no key of the primary.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -69,7 +70,16 @@ impl ThisNode for Machine {
         self.step(&format!("stage {key}"))
     }
     fn promote(&self, key: &str) -> Result<(), String> {
+        if self.home.join("key-gone").exists() {
+            return Err("the primary's key is no longer staged here".into());
+        }
         self.step(&format!("promote {key}"))
+    }
+    fn holds(&self, _key: &str) -> Result<bool, String> {
+        Ok(!self.home.join("key-gone").exists())
+    }
+    fn lets_in(&self, _primary: &str) -> Result<bool, String> {
+        Ok(!self.home.join("key-gone").exists())
     }
     fn unstage(&self, tag: &str) {
         self.step(&format!("unstage {tag}")).expect("the steps");
