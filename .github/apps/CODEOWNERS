@@ -1407,6 +1407,7 @@
 /tests/test_accounts_bindings_lockout.py         @dreamference/quality
 /tests/test_accounts_device_wrong_attempts_on_settled_rows.py  @dreamference/nodes @dreamference/security
 /tests/test_move_primary_helpers.py            @dreamference/quality
+/tests/test_platform_without_wmi.py           @dreamference/quality
 /.github/workflows/landing-required-ci.yml  @dreamference/release
 /scripts/required_ci_jobs.py                 @dreamference/release
 /tests/test_required_ci_jobs.py              @dreamference/release
