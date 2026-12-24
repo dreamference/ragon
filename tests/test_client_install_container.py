@@ -161,7 +161,7 @@ def _install_fake_docker(tmp_path: Path) -> tuple[Path, Path, Path]:
         'plat_idx = args.index("--platform")\n'
         'assert args[plat_idx + 1] == "linux/arm64", args\n'
         'user_idx = args.index("--user")\n'
-        'assert args[user_idx + 1] == "client", args\n'
+        'assert args[user_idx + 1] == "user", args\n'
         "mounts = {}\n"
         "i = 1\n"
         "while i < len(args):\n"
@@ -182,11 +182,11 @@ def _install_fake_docker(tmp_path: Path) -> tuple[Path, Path, Path]:
         "script = cmd[-1]\n"
         "for dest, host in sorted(mounts.items(), key=lambda kv: -len(kv[0])):\n"
         "    script = script.replace(dest, host)\n"
-        'script = script.replace("/home/client", str(home))\n'
+        'script = script.replace("/home/user", str(home))\n'
         "env = {\n"
         '    "HOME": str(home),\n'
         '    "TMPDIR": str(home.parent),\n'
-        '    "USER": "client",\n'
+        '    "USER": "user",\n'
         '    "PATH": f"{ctools}:{os.environ[\'PATH\']}",\n'
         '    "RAGON_PCI_DEVICES": str(pci),\n'
         "}\n"
