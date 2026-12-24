@@ -25,6 +25,8 @@ pub const COMMON_DIR: &str = "/Library/Application Support/Ragon/.config/dreamfe
 /// The file there, and in the state folder, that says whom the node follows
 /// (ragon_remote_node::primary_only).
 pub const FACT_FILE: &str = "follows.json";
+/// Its one entry: the id of the primary, null while the node is not paired.
+pub const FACT_KEY: &str = "primary";
 /// The directory of the system daemons' plists.
 pub const DAEMONS_DIR: &str = "/Library/LaunchDaemons";
 /// The directory of the agents every login session loads (root's, so the user cannot change it).

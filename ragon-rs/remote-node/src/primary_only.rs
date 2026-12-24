@@ -31,7 +31,7 @@ pub const PRIMARY_ONLY: &str = "This machine is a node of a Ragon cluster and se
 /// pin does not say which, null while the node is not paired. It holds no secret; the node
 /// announces the same id on the network.
 pub const FACT_FILE: &str = ragon_supervisor::macos_launchd::FACT_FILE;
-const FACT_KEY: &str = "primary";
+const FACT_KEY: &str = ragon_supervisor::macos_launchd::FACT_KEY;
 /// How long a program may go by what it found out about which node is installed here.
 pub const LOOKUP: Duration = Duration::from_secs(5);
 

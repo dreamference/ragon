@@ -1618,7 +1618,7 @@ mod mac {
             let _ = std::fs::remove_file(&saved);
         }
         // The pairing stays in the state folder; its service says it again when it is installed again.
-        common_folder::forget(Path::new(launchd::NODE_HOME))
+        common_folder::uninstalled(Path::new(launchd::NODE_HOME), &opts.state_dir)
             .map_err(|e| format!("cannot delete {} in {}: {e}", launchd::FACT_FILE, launchd::COMMON_DIR))?;
         println!("removed {}; the state directory {} is kept", launchd::label_for(&opts.name), opts.state_dir.display());
         Ok(())
