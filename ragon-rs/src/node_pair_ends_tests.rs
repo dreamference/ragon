@@ -161,7 +161,7 @@ impl Play {
     /// No node is offered for work by any name of this one.
     fn assert_not_offered(&self) {
         for name in ["spark", NODE] {
-            assert!(crate::night_send::Real::new().find(name).is_none(), "{name}");
+            assert!(crate::night_send::Real::new().find(name).unwrap().is_none(), "{name}");
         }
     }
 
@@ -170,7 +170,7 @@ impl Play {
     fn assert_kept(&self, said: &Said) {
         assert!(!said.ok);
         assert_eq!(self.record().expect("the record is kept")["unconfirmed"], true);
-        assert!(crate::night_send::Real::new().find("spark").is_none());
+        assert!(crate::night_send::Real::new().find("spark").unwrap().is_none());
         assert!(said.text.contains("may still have this machine's key"), "{}", said.text);
         let named: Vec<&str> = said.text.split('`').skip(1).step_by(2).collect();
         assert_eq!(
@@ -184,7 +184,7 @@ impl Play {
         assert_eq!((&record["unconfirmed"], &record["user"], &record["ssh_port"]), (&Value::Null, &user.into(), &2200.into()));
         assert_eq!((&record["node"], &record["name"]), (&NODE.into(), &"spark".into()));
         assert!(self.has_key(user));
-        assert!(crate::night_send::Real::new().find("spark").is_some());
+        assert!(crate::night_send::Real::new().find("spark").unwrap().is_some());
     }
 }
 
@@ -251,7 +251,7 @@ fn an_attempt_that_was_killed_is_on_record_and_goes_on() {
     for step in ["authorize", "info"] {
         assert!(!play.pair(&[(step, "killed")]).ok);
         assert_eq!(play.record().expect(step)["unconfirmed"], true, "{step}");
-        assert!(play.has_key("anna") && crate::night_send::Real::new().find("spark").is_none());
+        assert!(play.has_key("anna") && crate::night_send::Real::new().find("spark").unwrap().is_none());
         assert!(play.pair(&[]).ok);
         play.assert_paired("anna");
         assert!(play.ragon("ragon node unpair spark", &[]).ok);
