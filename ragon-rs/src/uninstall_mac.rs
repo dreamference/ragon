@@ -364,7 +364,8 @@ impl Mac {
         }
         let watchdog = self.watchdog();
         if is(&watchdog) != Is::Absent {
-            refused.extend(self.unsound(&watchdog, Is::File));
+            refused.extend([(&self.prefix, Is::Folder), (&watchdog, Is::File)].iter().filter_map(|(path, wanted)| self.unsound(path, *wanted)));
+            refused.dedup();
         }
         refused
     }
