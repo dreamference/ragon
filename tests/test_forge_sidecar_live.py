@@ -120,7 +120,10 @@ def test_a_good_forge_passes_every_case_and_is_stopped(tmp_path):
 
 
 @posix_only
-def test_a_good_forge_passes_without_root_system_socket_scan(tmp_path):
+@pytest.mark.parametrize(
+    "stand_in", [NETSTAT_STAND_IN, "#!/bin/sh\n"], ids=["netstat-lists", "netstat-silent"]
+)
+def test_a_good_forge_passes_without_root_system_socket_scan(tmp_path, stand_in):
     hooks, bins = tmp_path / "hooks", tmp_path / "bin"
     hooks.mkdir()
     bins.mkdir()
@@ -131,7 +134,7 @@ def test_a_good_forge_passes_without_root_system_socket_scan(tmp_path):
         "psutil.net_connections = _needs_root\n"
     )
     netstat = bins / "netstat"
-    netstat.write_text(NETSTAT_STAND_IN.format(python=sys.executable))
+    netstat.write_text(stand_in.format(python=sys.executable))
     netstat.chmod(0o755)
     pythonpath = os.environ.get("PYTHONPATH", "")
     extra_env = {
