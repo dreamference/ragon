@@ -942,13 +942,20 @@ async fn a_cut_project_file_leaves_no_file() {
 struct FreeTurns;
 
 impl ragon_web_server::public::TurnSlots for FreeTurns {
-    fn hold(&self, _: &str) -> Option<bool> {
-        Some(true)
+    fn take(&self, _: &str, _: bool) -> Option<u64> {
+        Some(0)
     }
-    fn release(&self, _: &str) {}
-    fn settle(&self, _: &str) {}
-    fn rename(&self, _: &str, _: &str) {}
-    fn askable(&self) -> Vec<String> {
+    fn give_back(&self, _: u64) {}
+    fn named(&self, _: u64, _: &str, _: &str) {}
+    fn queued(&self, _: u64) {}
+    fn started(&self, _: &str, _: &str) {}
+    fn ended(&self, _: &str, _: &str) {}
+    fn closed(&self, _: &str) {}
+    fn unanswered(&self, _: u64) {}
+    fn askable(&self) -> Vec<ragon_web_server::public::Place> {
         Vec::new()
+    }
+    fn found(&self, _: u64, _: &str) -> bool {
+        false
     }
 }
