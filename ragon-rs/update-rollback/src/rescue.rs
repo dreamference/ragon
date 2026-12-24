@@ -1,6 +1,8 @@
 //! The program `ragon-rescue`: it finds the installations that were set up and runs [`cli`] on each.
 
 use crate::cli::{self, Io, say};
+#[cfg(target_os = "linux")]
+use crate::containers;
 use crate::engine::{Engine, NOT_SET_UP};
 #[cfg(unix)]
 use crate::entries;
@@ -15,6 +17,9 @@ const USER: &str = "--user=";
 /// Which stores this version reads, and in which formats.
 const STORES: &str = "--stores";
 const START: &str = "--start=";
+/// What `ragon-containers.service` asks for.
+#[cfg(target_os = "linux")]
+pub(crate) const CONTAINERS: &str = "--containers";
 const WHICH: &str = "--which";
 const WHICH_USAGE: &str = "usage: ragon-rescue --which -- <program>";
 
@@ -89,6 +94,16 @@ pub fn run_on(
         };
         say(io, &line);
         return code;
+    }
+    #[cfg(target_os = "linux")]
+    if args == [CONTAINERS] {
+        return match start_containers(folders, trusted) {
+            Ok(()) => 0,
+            Err(why) => {
+                say(io, &why);
+                1
+            }
+        };
     }
     let user = args.iter().find_map(|arg| arg.strip_prefix(USER));
     let args: Vec<&str> = args
@@ -168,6 +183,19 @@ fn one(
         enabled: place.enabled(),
     };
     cli::run(args, &mut engine, "ragon-rescue", io)
+}
+
+/// `--containers`: see [`Machine::start_containers`].
+#[cfg(target_os = "linux")]
+fn start_containers(folders: &Folders, trusted: fn(&Path) -> Result<()>) -> Result<()> {
+    for state in folders.installations(containers::SAVED)? {
+        [state.join(containers::SAVED), state.join(PLACE)]
+            .iter()
+            .try_for_each(|path| trusted(path))?;
+        let place = Place::read(&state)?;
+        Machine::new(folders, &place).start_containers()?;
+    }
+    Ok(())
 }
 
 /// `--which -- <program>`: the command line that starts the installed version of the program at an old
