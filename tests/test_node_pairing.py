@@ -10,7 +10,7 @@ import socket
 import subprocess
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -969,6 +969,92 @@ def test_the_key_of_a_new_primary_takes_the_place_of_the_former_ones(pins, stage
     assert NodeServe.key_tag(first) not in NodeServe.wipe_tokens().read_text()
     assert NodeServe.authorize("ssh-ed25519 AAAAother c")
     assert "AAAAsecond" in keys.read_text()  # a laptop takes nobody's place
+
+
+def _pair_with_b(pairing: str) -> None:
+    """The node goes over to node-b, whose key is saved, with its name: the node's half of a pairing."""
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+    NodeAdminRuntime.choose_primary("node-b")
+    if pairing == "node add":
+        assert NodeServe.authorize(_primary_key("AAAAb", "node-b"))
+    else:
+        assert NodeServe.authorize("ssh-ed25519 AAAAb b")
+        NodeServe.name_primary(NodeServe.key_tag("ssh-ed25519 AAAAb b"), "node-b")
+
+
+@pytest.mark.parametrize("pairing", ["node add", "node push"])
+@pytest.mark.parametrize("held", ["at the primary it follows", "before a key is removed"])
+def test_a_renewal_that_overlaps_a_change_of_primary_leaves_the_new_key(
+    pins, held, pairing, monkeypatch
+):
+    """#1559: node-a's renewal looked, then node-b's pairing was saved, and the renewal removed it."""
+    from dreamference.advisor.link_authorization import LinkAuthorization
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+    # The node followed both others before, so node-b's earlier key is there too.
+    tags = {}
+    for name in ("x", "b", "a"):
+        NodeAdminRuntime.choose_primary(f"node-{name}")
+        assert NodeServe.authorize(_primary_key(f"AAAA{name}", f"node-{name}"))
+        tags[name] = NodeServe.key_tag(f"ssh-ed25519 AAAA{name}")
+    followed, interval = NodeAdminRuntime.followed, NodeServe._stage_interval
+    pairings: list[Future] = []
+    ended: list[str] = []
+
+    def meanwhile() -> None:
+        if not pairings:
+            pairings.append(pool.submit(_pair_with_b, pairing))
+            wait(pairings, 1)  # it goes on when the renewal keeps the pairing waiting
+
+    def looked() -> str:
+        primary = followed()
+        meanwhile()
+        return primary
+
+    def stopping(tag, **options):
+        if tag == tags["b"]:
+            meanwhile()
+        return interval(tag, **options)
+
+    if held == "at the primary it follows":
+        monkeypatch.setattr(NodeAdminRuntime, "followed", staticmethod(looked))
+    else:
+        monkeypatch.setattr(NodeServe, "_stage_interval", staticmethod(stopping))
+    monkeypatch.setattr(
+        LinkAuthorization, "_end", lambda _root, removed, *_args, **_options: ended.append(removed)
+    )
+    with ThreadPoolExecutor(1) as pool:
+        NodeServe.serve("certificate-read", key_tag=tags["a"])
+        pairings[0].result(10)
+    assert NodeServe.paired_keys() == {tags["a"]: "node-a", tags["b"]: "node-b"}
+    assert ended == [tags["x"]]  # nor did the advisor stage of the new pairing end
+    assert f"{tags['b']} " in NodeServe.wipe_tokens().read_text()
+
+    # node-a, which is the former one now, removes nothing; node-b's own request removes its key.
+    NodeServe.serve("certificate-read", key_tag=tags["a"])
+    assert tags["b"] in NodeServe.paired_keys()
+    NodeServe.serve("certificate-read", key_tag=tags["b"])
+    assert NodeServe.paired_keys() == {tags["b"]: "node-b"}
+
+
+def test_a_pairing_that_was_overtaken_removes_no_key(pins, monkeypatch):
+    """#1559: node-a's request is finished here just as the node goes over to node-b."""
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+    first, second = _primary_key("AAAAa", "node-a"), _primary_key("AAAAb", "node-b")
+    assert NodeServe.authorize(first, issue_wipe=False, probe_only=True)
+    authorize = NodeServe.authorize
+
+    def overtaken(*args, **options):
+        done = authorize(*args, **options)
+        NodeAdminRuntime.choose_primary("node-b")
+        assert authorize(second)
+        return done
+
+    monkeypatch.setattr(NodeServe, "authorize", overtaken)
+    assert NodeServe.finish_pairing(first)
+    assert set(NodeServe.paired_keys().values()) == {"node-a", "node-b"}
 
 
 def test_a_new_key_that_cannot_be_written_leaves_the_former_one(pins, monkeypatch):
