@@ -204,6 +204,27 @@ describe("the installer's question at the first start (FRONTDOOR R2, OP25, OP26)
     expect((await installQuestion({ ...machine("win32", true), jobProfile: async () => null })).ask).toBe(true);
   });
 
+  it("knows a PC by the key its service keeps, which this person may not read (#1568)", async () => {
+    const pc = machine("win32", true);
+    const kept = path.join(pc.env.ProgramData!, "Ragon", "node", KEY);
+    write(kept.replace(/pem$/, "lock"), "");
+    expect((await installQuestion(pc)).ask).toBe(true);
+    write(kept, "Primary-Node: 11111111-aaaa\n");
+    expect(await installQuestion(pc)).toEqual(NOTHING);
+    // As Windows answers a standard user: refused when it is there, missing when it is not.
+    const stat = fs.statSync;
+    const spy = vi.spyOn(fs, "statSync").mockImplementation(((file: fs.PathLike, ...rest: []) => {
+      if (file === kept) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      return stat(file, ...rest);
+    }) as typeof fs.statSync);
+    try {
+      expect(await installQuestion({ ...pc, jobProfile: async () => null })).toEqual(NOTHING);
+      expect(spy).toHaveBeenCalledWith(kept);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("knows a Mac that its primary added by the key the service keeps (#1411)", async () => {
     const mac = machine("darwin", true);
     const kept = path.join(mac.root!, "Library/Application Support/Ragon/node", KEY);

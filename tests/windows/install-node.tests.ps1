@@ -413,6 +413,38 @@ function Test-InstallKind {
             Check "hears that the admin approved" ($Said -join "|").EndsWith("|This PC was added to the cluster.") $true
             Check "and its answer is done with" (Test-Path -LiteralPath $Joining) $false
         }
+        # tracker #1568: the installer's own look, not a stand-in, wherever the key is kept.
+        $Hook = $Tree.Find({ param($Node) $Node -is [Management.Automation.Language.HashtableAst] -and
+            @($Node.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq "Paired" }).Count -eq 1 }, $true)
+        $Body = @($Hook.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq "Paired" })[0].Item2.Extent.Text
+        $Real = $Control.Clone(); $Real.Paired = [scriptblock]::Create($Body.Trim().Substring(1).TrimEnd("}"))
+        $NodePaths = @{ NodeState = (Join-Path $Folder "ProgramData\Ragon\node") }
+        $Profile1 = Join-Path $Folder "RagonJob"
+        $Account = $null
+        function Get-LocalUser { $Account }
+        function Get-ItemProperty { @{ ProfileImagePath = $Profile1 } }
+        $User = @{ SID = @{ Value = "S-1-5-21-1" } }
+        foreach ($Case in @(@("the service", $NodePaths.NodeState, $null), @("the service, beside the account", $NodePaths.NodeState, $User), @("the job account", $Profile1, $User))) {
+            $Account = $Case[2]
+            $Key = Join-Path $Case[1] ".config\dreamference\primary-jwt.pub.pem"
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Key) | Out-Null
+            [IO.File]::WriteAllText($Joining, "join"); & $Reply @(); $State.Code = 1
+            Check "no key with $($Case[0]): not paired" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Real $Joining) "join"
+            Check "and the join goes on without $($Case[0])" ("$(Test-Path -LiteralPath $Joining) $(($Said -join '|') -match 'was added')") "True False"
+            [IO.File]::WriteAllText($Key, "key"); & $Reply @()
+            Check "a key with $($Case[0]) ends the join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Real $Joining) "join"
+            Check "$($Case[0]): it says so, and what is missing" ("$(Test-Path -LiteralPath $Joining) $($Said -contains 'This PC was added to the cluster.') $(($Said -join '|') -match 'certificates --renew')") "False True True"
+            [IO.File]::WriteAllText($Joining, "join"); & $Reply @()
+            Check "$($Case[0]): the next run goes on with nothing" ($null -eq (Get-NodeInstallKind $Real $Joining $true)) $true
+            Check "$($Case[0]): and keeps no answer" ("$(Test-Path -LiteralPath $Joining) $($Said.Count)") "False 0"
+            # Closed to whoever installs, as the service writes it: there all the same.
+            if ($env:SystemRoot) {
+                & "$env:SystemRoot\System32\icacls.exe" $Key /inheritance:r /grant:r "*S-1-5-18:(F)" | Out-Null
+                Check "$($Case[0]): a closed key counts" (& $Real.Paired) $true
+            }
+            Remove-Item -Force -LiteralPath $Key
+        }
+
         [IO.File]::WriteAllText($Joining, "join"); $State.Code = 4; $State.Paired = $false
         Check "a first machine after all" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "first"
         Check "is not a join at the next run" (Test-Path -LiteralPath $Joining) $false

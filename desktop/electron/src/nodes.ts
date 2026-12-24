@@ -200,14 +200,20 @@ function mayRead(file: string): boolean {
   }
 }
 
-/** Whether this node follows a primary, whichever way it was paired and whichever installer it is from. */
-async function isPaired({ platform, home, root = "/", jobProfile = windowsJobProfile }: Machine): Promise<boolean> {
+/**
+ * Whether this node follows a primary, whichever way it was paired and whichever installer it is from.
+ * The installed service keeps the key in its state folder (`node_account.rs`); a node paired before it
+ * did has it with the account that was paired.
+ */
+async function isPaired({ platform, home, env, root = "/", jobProfile = windowsJobProfile }: Machine): Promise<boolean> {
   if (platform === "win32") {
+    // Closed to this person, but Windows still tells a file that is refused from one that is missing.
+    if (env.ProgramData && isThere(path.join(env.ProgramData, "Ragon", "node", PRIMARY_KEY))) return true;
     const profile = await jobProfile();
     return profile !== null && isThere(path.join(profile, PRIMARY_KEY));
   }
-  // `ragon node request` keeps the key with the person here, `ragon-admin node add` with the service.
-  // The service makes the key's folder for its first pairing and closes it as it writes the key.
+  // The service makes the key's folder for its first pairing and closes it as it writes the key. What a
+  // closed folder holds this person cannot tell, and then the question is not asked.
   const kept = path.join(root, "Library/Application Support/Ragon/node", PRIMARY_KEY);
   return fs.existsSync(path.join(home, PRIMARY_KEY)) || (fs.existsSync(path.dirname(kept)) && isThere(kept));
 }

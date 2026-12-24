@@ -629,11 +629,27 @@ function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Cont
     if (& $Control.Paired) {
         Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
         & $Control.Tell "This PC was added to the cluster."
+        if ("$Code" -notin @("", "0")) {
+            & $Control.Tell "The pairing is not complete yet: the primary sends the certificate within a day, or at once with ``ragon-admin node certificates --renew`` there."
+        }
         return "join"
     }
     & $Control.Tell "Until a primary's admin has approved this PC, it is not paired. To ask again: runas /user:$NodeJobAccount `"$Line`""
     & $Control.Tell "The primary needs node_pairing_v2 = true under [features] in its config.toml."
     return "join"
+}
+
+# Whether this PC follows a primary: whether one of these homes holds the key of the primary it was
+# paired with (ragon-rs/remote-node/src/primary_pin.rs). A key that may not be looked at is there all
+# the same: Windows says of a missing file that it is missing, also in a closed folder.
+function Test-NodePaired([string[]]$Homes) {
+    foreach ($Folder in $Homes) {
+        if (-not $Folder) { continue }
+        try { [IO.File]::GetAttributes((Join-Path $Folder ".config\dreamference\primary-jwt.pub.pem")) | Out-Null; return $true }
+        catch [UnauthorizedAccessException] { return $true }
+        catch { } # Missing, or no answer: then the join goes on, and a request made twice is refused.
+    }
+    return $false
 }
 
 # The answer, where the desktop app looks before it asks the same question at its first start.
@@ -1675,13 +1691,16 @@ try {
                     $Login = New-Object Management.Automation.PSCredential ".\$Name", (ConvertTo-SecureString $Password -AsPlainText -Force)
                     Invoke-NodeWindow $Program $Words $Login
                 }
-                # The job account keeps the key of the primary it follows (ragon-rs/remote-node/src/primary_pin.rs).
+                # The service keeps the key of the primary in its state folder (ragon-rs/remote-node/src/
+                # node_account.rs). A node paired before it did has the key with the job account.
                 Paired = {
+                    $Homes = @($NodePaths.NodeState)
                     $User = Get-LocalUser -Name $NodeJobAccount -ErrorAction SilentlyContinue
-                    if (-not $User) { return $false }
-                    $Key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($User.SID.Value)"
-                    $Folder = (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue).ProfileImagePath
-                    [bool]$Folder -and (Test-Path -LiteralPath (Join-Path $Folder ".config\dreamference\primary-jwt.pub.pem"))
+                    if ($User) {
+                        $Key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($User.SID.Value)"
+                        $Homes += (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue).ProfileImagePath
+                    }
+                    Test-NodePaired $Homes
                 }
                 Start = { Start-Service -Name sshd }
                 Stop = { Stop-Service -Name sshd }
