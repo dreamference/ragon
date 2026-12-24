@@ -426,6 +426,9 @@ struct Turn {
     queued: bool,
     /// Since when the app-server can be asked about it.
     ask_from: u64,
+    /// Goes up with whatever makes an older look at the app-server say nothing about this place
+    /// ([`AccountTurns::changed`]).
+    changes: u64,
 }
 
 struct AccountTurns {
@@ -441,19 +444,43 @@ impl AccountTurns {
 
     fn remove(&self, turns: &mut BTreeMap<u64, Turn>, place: u64) {
         let Some(gone) = turns.remove(&place) else { return };
+        self.changed(turns, &gone.thread);
         if gone.detached || !turns.values().any(|turn| self.in_thread(turn, &gone.thread)) {
             lock(&self.svc.limiter).turn_end(&self.account);
         }
     }
 
-    /// The review of a detached `place` runs in `thread`, which counts once.
+    /// Whether a place other than `place` holds `thread`.
+    fn others_in(&self, turns: &BTreeMap<u64, Turn>, place: u64, thread: &str) -> bool {
+        turns.iter().any(|(id, turn)| *id != place && self.in_thread(turn, thread))
+    }
+
+    /// The turn of `place` runs in `thread`, and a thread counts once. A review that was taken for
+    /// another thread moves here from there when its answer comes after all.
     fn attach(&self, turns: &mut BTreeMap<u64, Turn>, place: u64, thread: &str) {
-        let shared = turns.values().any(|turn| self.in_thread(turn, thread));
-        let Some(turn) = turns.get_mut(&place).filter(|turn| turn.detached) else { return };
-        turn.detached = false;
-        turn.thread = thread.to_string();
-        if shared {
-            lock(&self.svc.limiter).turn_end(&self.account);
+        let Some(turn) = turns.get(&place).filter(|turn| turn.detached || turn.thread != thread) else { return };
+        let leaves_one = !turn.detached && self.others_in(turns, place, &turn.thread);
+        let joins_one = self.others_in(turns, place, thread);
+        if let Some(turn) = turns.get_mut(&place) {
+            turn.detached = false;
+            turn.thread = thread.to_string();
+        }
+        match (leaves_one, joins_one) {
+            (false, true) => lock(&self.svc.limiter).turn_end(&self.account),
+            (true, false) => lock(&self.svc.limiter).turn_running(&self.account),
+            _ => {}
+        }
+    }
+
+    /// Something happened to the places in `thread` that a look taken before it cannot know: a turn
+    /// began or ended there, or a place came or went. (A closed thread or a lost connection is none:
+    /// "it does not run" stays true.) The account's detached reviews change with it:
+    /// which running thread is theirs is told by what the other places hold.
+    fn changed(&self, turns: &mut BTreeMap<u64, Turn>, thread: &str) {
+        for held in turns.values_mut() {
+            if held.account == self.key && (held.detached || held.thread == thread) {
+                held.changes += 1;
+            }
         }
     }
 }
@@ -467,7 +494,7 @@ impl TurnSlots for AccountTurns {
             return None;
         }
         let place = self.svc.next_turn.fetch_add(1, Ordering::Relaxed);
-        turns.insert(place, Turn { account: self.key.clone(), thread: thread.to_string(), detached, turn: None, queued: false, ask_from });
+        turns.insert(place, Turn { account: self.key.clone(), thread: thread.to_string(), detached, turn: None, queued: false, ask_from, changes: 0 });
         if !detached && same.len() >= PLACES_PER_THREAD {
             turns.remove(&same[0]);
         }
@@ -483,17 +510,21 @@ impl TurnSlots for AccountTurns {
         self.attach(&mut turns, place, thread);
         if let Some(held) = turns.get_mut(&place) {
             held.turn = Some(turn.to_string());
+            self.changed(&mut turns, thread);
         }
     }
 
     fn queued(&self, place: u64) {
         if let Some(held) = lock(&self.svc.turns).get_mut(&place) {
             held.queued = true;
+            held.changes += 1;
         }
     }
 
     fn started(&self, thread: &str, turn: &str) {
-        for held in lock(&self.svc.turns).values_mut() {
+        let mut turns = lock(&self.svc.turns);
+        self.changed(&mut turns, thread);
+        for held in turns.values_mut() {
             if self.in_thread(held, thread) && (held.queued || held.turn.as_deref() == Some(turn)) {
                 held.ask_from = 0;
             }
@@ -508,6 +539,7 @@ impl TurnSlots for AccountTurns {
         for place in ended {
             self.remove(&mut turns, place);
         }
+        self.changed(&mut turns, thread);
         for held in turns.values_mut() {
             if held.queued && self.in_thread(held, thread) {
                 held.ask_from = next;
@@ -534,15 +566,26 @@ impl TurnSlots for AccountTurns {
         let now = self.svc.now();
         let turns = lock(&self.svc.turns);
         let mine = turns.iter().filter(|(_, held)| held.account == self.key && held.ask_from <= now);
-        mine.map(|(id, held)| Place { id: *id, thread: held.thread.clone(), detached: held.detached }).collect()
+        mine.map(|(id, held)| Place { id: *id, thread: held.thread.clone(), detached: held.detached, changes: held.changes }).collect()
     }
 
-    fn found(&self, place: u64, thread: &str) -> bool {
+    fn idle(&self, place: &Place) {
         let mut turns = lock(&self.svc.turns);
-        if turns.values().any(|turn| self.in_thread(turn, thread)) {
+        if turns.get(&place.id).is_some_and(|held| held.changes == place.changes) {
+            self.remove(&mut turns, place.id);
+        }
+    }
+
+    fn found(&self, place: &Place, thread: &str) -> bool {
+        let mut turns = lock(&self.svc.turns);
+        if turns.get(&place.id).is_none_or(|held| held.changes != place.changes) {
+            return true;
+        }
+        if self.others_in(&turns, place.id, thread) {
             return false;
         }
-        self.attach(&mut turns, place, thread);
+        self.attach(&mut turns, place.id, thread);
+        self.changed(&mut turns, thread);
         true
     }
 }
@@ -1082,11 +1125,51 @@ async fn form_within_size(svc: &Service, account: &str, request: Request, bounda
 
 /// The `boundary` of a multipart content type; empty when it names none.
 fn boundary(content_type: &str) -> String {
-    let of = |param: &str| {
-        let (name, value) = param.split_once('=')?;
-        name.trim().eq_ignore_ascii_case("boundary").then(|| value.trim().trim_matches('"').to_string())
-    };
-    content_type.split(';').find_map(of).unwrap_or_default()
+    header_params(content_type).into_iter().find(|(name, _)| name == "boundary").map(|(_, value)| value).unwrap_or_default()
+}
+
+/// The parameters of a header's value (`form-data; name="a"`), names in lower case. A quoted value may
+/// hold any character, `\` before one taking it as it is; one that is never closed is left out.
+fn header_params(value: &str) -> Vec<(String, String)> {
+    let mut params = Vec::new();
+    let mut rest = value.split_once(';').map_or("", |(_, rest)| rest);
+    while !rest.is_empty() {
+        let end = rest.find(['=', ';']).unwrap_or(rest.len());
+        let name = rest[..end].trim().to_ascii_lowercase();
+        let Some(after) = rest[end..].strip_prefix('=') else {
+            rest = rest.get(end + 1..).unwrap_or_default();
+            continue;
+        };
+        let after = after.trim_start();
+        let Some(quoted) = after.strip_prefix('"') else {
+            let (token, next) = after.split_once(';').unwrap_or((after, ""));
+            params.push((name, token.trim().to_string()));
+            rest = next;
+            continue;
+        };
+        let mut text = String::new();
+        let mut chars = quoted.chars();
+        loop {
+            match chars.next() {
+                Some('"') => break,
+                Some('\\') => text.extend(chars.next()),
+                Some(c) => text.push(c),
+                None => return params,
+            }
+        }
+        params.push((name, text));
+        rest = chars.as_str().split_once(';').map_or("", |(_, next)| next);
+    }
+    params
+}
+
+/// Whether a part's header line gives its file name: `filename`, or RFC 2231's `filename*` and
+/// `filename*0`, of its `Content-Disposition`. A field may be called `filename` and is no file.
+fn names_file(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(header, value)| {
+        header.trim().eq_ignore_ascii_case("content-disposition")
+            && header_params(value).iter().any(|(name, _)| name == "filename" || name.starts_with("filename*"))
+    })
 }
 
 /// The sizes of the files in a multipart body: the parts whose headers give a file name. Bytes that
@@ -1122,17 +1205,21 @@ fn form_files(body: &[u8], boundary: &str) -> Vec<u64> {
         }
         // The part's headers, up to an empty line.
         at = next;
-        let mut named = false;
+        let mut headers: Vec<String> = Vec::new();
         while at < body.len() {
             let next = line_end(at);
-            let line = body[at..next].trim_ascii();
+            let line = String::from_utf8_lossy(&body[at..next]);
             at = next;
-            if line.is_empty() {
+            if line.trim_ascii().is_empty() {
                 break;
             }
-            named |= String::from_utf8_lossy(line).to_ascii_lowercase().contains("filename");
+            // A line that begins with a blank goes on with the header before it.
+            match headers.last_mut().filter(|_| line.starts_with([' ', '\t'])) {
+                Some(header) => header.push_str(line.trim_end()),
+                None => headers.push(line.trim_ascii().to_string()),
+            }
         }
-        file = named.then_some(at);
+        file = headers.iter().any(|header| names_file(header)).then_some(at);
     }
     close(&mut file, body.len());
     files
