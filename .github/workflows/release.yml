@@ -234,6 +234,19 @@ jobs:
             echo "::error::$(cat notes-error.txt). A published release needs its notes; dispatch with draft to build one without them."
             exit 1
           fi
+      # A required file that no job builds is found by the release job's asset check, after hours of
+      # builds (0.9.11: the Windows sidecar archive). The same check runs here over the names the
+      # build workflows would give their files.
+      # The repository variable RELEASE_ASSET_PLAN is off, shadow (a warning; the default) or live.
+      - name: Check that the jobs build every file the release must carry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUTS: ${{ toJSON(inputs) }}
+          MODE: ${{ vars.RELEASE_ASSET_PLAN || 'shadow' }}
+          SKIP_RELEASE_NOTES: ${{ steps.release-notes.outputs.skip_release_notes }}
+        run: |
+          python3 scripts/release_asset_plan.py --version "$VERSION" \
+            --skip-release-notes "$SKIP_RELEASE_NOTES" --mode "$MODE"
 
       # A release's published benchmark result is docs/releases/<version>.json, recorded by
       # `scripts/release_benchmark.py record` from the qualifying night's report (the night given by

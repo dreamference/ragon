@@ -25,6 +25,9 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   any other commit (HTTP 403, the last job). The first job compares them
   (`scripts/release_workflow_files.py`); the repository variable `RELEASE_WORKFLOW_CHECK` is `off`,
   `shadow` (a warning; also when unset) or `live` (a difference stops the run).
+- The jobs build every file the release must carry. The first job reads the names from the build workflows
+  and runs the release job's asset check over them (`scripts/release_asset_plan.py`), before any build; the
+  repository variable `RELEASE_ASSET_PLAN` is `off`, `shadow` (a warning; also when unset) or `live`.
 - `scripts/release_asset_check.py` passes on the draft: every asset of the previous release has its
   counterpart, every node engine is there and `SHA256SUMS` covers every file.
 - A node setup on a fresh Linux account passes on the draft: a new user on a GB10 node (no `~/.cache`,
