@@ -37,6 +37,7 @@ const RECEIPT: &str = "remote-login-enabled";
 /// `ragon_primary_watchdog::service`: `PROGRAM` is this name in the default prefix, and its launchd label.
 pub const WATCHDOG: &str = "ragon-primary-watchdog";
 pub const WATCHDOG_LABEL: &str = "ai.dreamference.ragon-primary-watchdog";
+pub const WATCHDOG_DATA: &str = "/Library/Application Support/ragon-primary-watchdog";
 const SSH_SETTINGS: &str = "System Settings > General > Sharing > Remote Login";
 
 /// Where the node is and how its tools are called; a test names its own folders and stand-ins.
@@ -50,6 +51,8 @@ pub struct Mac {
     /// Root's copy of the primary's watchdog. A Mac has one, whatever the prefix of its node: its own `install`
     /// puts it at `ragon_primary_watchdog::service::PROGRAM`.
     pub watchdog: PathBuf,
+    /// Its key, its recipients and the record of its repairs, which `--purge` removes: at a fixed place too.
+    pub watchdog_data: PathBuf,
     /// The folder of the test's `sudo`, `launchctl` and `dscl`; `None` finds them on the PATH.
     pub tools: Option<PathBuf>,
     /// Someone signed in over SSH: Remote Login is not taken from under them.
@@ -157,6 +160,7 @@ impl Mac {
             state: named("RAGON_MAC_STATE").unwrap_or_else(|| "/Library/Application Support/Ragon".into()),
             library: named("RAGON_MAC_LIBRARY").unwrap_or_else(|| "/Library".into()),
             watchdog: Path::new(crate::mac_node_update::DEFAULT_PREFIX).join(WATCHDOG),
+            watchdog_data: WATCHDOG_DATA.into(),
             tools: None,
             over_ssh: ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|name| named(name).is_some()),
             // SAFETY: geteuid only reads this process's own user id.

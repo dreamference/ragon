@@ -364,7 +364,19 @@ def test_another_packages_record_in_a_shared_folder_stays(home, release_server):
     assert "bin/ragon" in {path for _, _, path in entries(shared / RECORD)}
 
 
-@pytest.mark.parametrize("text", ["another package's\nlines", "ragon-install-record\t2\n"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"another package's\nlines",
+        b"",
+        b"ragon-install-record\t2\n",
+        b"ragon-install-record\t1",
+        b"ragon-install-record\t1\0\n",
+        b"\0ragon-install-record\t1\n",
+        b"ragon-install\0-record\t1\nfile\ta\tb\n",
+        b"ragon-install-record\t1\r\n",
+    ],
+)
 def test_a_file_of_the_records_name_without_its_header_stays(home, release_server, text):
     """No line goes into it: the client is installed all the same, and the node is not."""
     _, prefix, _ = folders(home)
@@ -372,13 +384,78 @@ def test_a_file_of_the_records_name_without_its_header_stays(home, release_serve
     foreign = [client / RECORD, prefix / RECORD]
     for path in foreign:
         path.parent.mkdir(parents=True)
-        path.write_text(text)
+        path.write_bytes(text)
     result = install(home, release_server, "--no-model")
     for path in foreign:
-        assert path.read_text() == text, path
+        assert path.read_bytes() == text, path
         assert str(path) in result.stdout + result.stderr
     assert (client / "bin/ragon").is_file()
     assert result.returncode != 0 and "❌" in result.stdout
+
+
+def test_a_link_in_the_records_place_gets_no_line(home, release_server):
+    """The uninstaller refuses one, so nothing is written through it."""
+    _, prefix, _ = folders(home)
+    client = home / ".local/share/dreamference/ragon"
+    other = home / "other"
+    other.write_text(f"{HEADER}\n")
+    for path in (client / RECORD, prefix / RECORD):
+        path.parent.mkdir(parents=True)
+        path.symlink_to(other)
+    assert install(home, release_server, "--no-model").returncode != 0
+    assert other.read_text() == f"{HEADER}\n"
+    assert (client / RECORD).is_symlink() and (prefix / RECORD).is_symlink()
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["file", "link"])
+def test_a_file_beside_the_record_stays(home, release_server, linked):
+    """Neither a first install nor one that ends a line cut short writes over a name that is taken."""
+    _, prefix, _ = folders(home)
+    shared = home / "opt/tools"
+    records = [shared / RECORD, prefix / RECORD]
+    mine = [
+        home / f"mine-{number}" if linked else path.with_name(f"{RECORD}.new")
+        for number, path in enumerate(records)
+    ]
+    for record, path in zip(records, mine, strict=True):
+        record.parent.mkdir(parents=True)
+        path.write_text("a person's")
+        if linked:
+            record.with_name(f"{RECORD}.new").symlink_to(path)
+    for cut in (False, True):
+        for record in records if cut else []:
+            record.write_text(record.read_text() + "file\tcut sho")
+        result = install(home, release_server, "--no-model", RAGON_INSTALL_DIR=str(shared))
+        assert result.returncode == 0, result.stdout + result.stderr
+        for record, path in zip(records, mine, strict=True):
+            assert path.read_text() == "a person's", (path, cut)
+            assert record.with_name(f"{RECORD}.new").is_symlink() == linked
+            names = {one.name for one in record.parent.glob(f"*{RECORD}*")}
+            assert names == {RECORD, f"{RECORD}.new"}, "nothing of the writing is left"
+            assert record.stat().st_mode & 0o777 == 0o644
+            assert "cut sho" not in record.read_text()
+            assert entries(record)
+
+
+@pytest.mark.parametrize("cut", ["file\tcut sho", "file\ta\tbin/cut\0"])
+def test_a_line_that_was_cut_short_does_not_run_into_the_next(home, release_server, cut):
+    """The first program that a client's next install notes keeps its line, and so does the node's."""
+    _, prefix, _ = folders(home)
+    client = home / ".local/share/dreamference/ragon"
+    records = [client / RECORD, prefix / RECORD]
+    assert install(home, release_server, "--no-model").returncode == 0
+    before = [entries(record) for record in records]
+    for record in records:
+        with record.open("a") as file:
+            file.write(cut)
+    launcher = LAUNCHER.format(mac=home / "mac").encode() + b"# newer\n"
+    assert install(home, release_server, "--no-model", launcher=launcher).returncode == 0
+    for record, first in zip(records, before, strict=True):
+        noted = entries(record)
+        assert noted[: len(first)] == first
+        assert all(len(line) == 3 and "bin/cut" not in line[2] for line in noted), noted
+        assert "cut sho" not in record.read_text()
+        assert sha(launcher) in {value for _, value, _ in noted}
 
 
 def node_with_a_client(home, release_server):

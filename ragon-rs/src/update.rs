@@ -3703,10 +3703,14 @@ mod tests {
             std::fs::write(dir.join(file), text).unwrap();
         }
         let old = install_record::sha256(&bin.join("ragon")).unwrap();
+        // Review 4 of #269: the folder may be shared, and this file somebody else's.
+        let beside = dir.join("ragon-install-record.new");
+        std::fs::write(&beside, "a person's").unwrap();
         install_binaries(&bin, vec![("ragon".to_string(), b"new".to_vec()), ("ragon-code".to_string(), b"code".to_vec())]).unwrap();
         let record = dir.join(install_record::NAME);
         let begun = Record::parse(&std::fs::read_to_string(&record).expect("the update began a record")).unwrap();
         assert!(begun.value_of("older").is_some());
+        assert_eq!(std::fs::read_to_string(&beside).unwrap(), "a person's");
         assert_eq!(std::fs::metadata(&record).unwrap().permissions().mode() & 0o777, 0o644);
         let sum = |file: &str| install_record::sha256(&bin.join(file)).unwrap();
         assert_eq!(begun.made(Path::new("")), std::collections::BTreeMap::from([

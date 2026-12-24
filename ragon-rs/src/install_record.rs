@@ -215,20 +215,57 @@ mod tests {
         ]));
     }
 
-    /// Review 3 of #269, point 5: another package keeps a file of the same name in a shared folder.
+    /// Reviews 3 and 4 of #269: a file of that name can be another package's, or not whole. The shell's check
+    /// is held to the same list (tests/test_mac_install_record.py).
     #[test]
     fn a_file_without_ragons_header_gets_no_line() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(NAME);
-        for text in ["another package's\nlines", "", "ragon-install-record\t2\nfile\ta\tb\n"] {
+        let foreign: [&[u8]; 9] = [
+            b"another package's\nlines",
+            b"",
+            b"ragon-install-record\t2\nfile\ta\tb\n",
+            b"ragon-install-record\t1",
+            b"ragon-install-record\t1\0\n",
+            b"\0ragon-install-record\t1\n",
+            b"ragon-install\0-record\t1\nfile\ta\tb\n",
+            b"ragon-install-record\t1\r\n",
+            b"\xff\xfe binary",
+        ];
+        for text in foreign {
             std::fs::write(&path, text).unwrap();
             begin(&path, &[("older", "-".into(), "bin".into())]).unwrap();
             note(&path, &[("file", "b".to_string(), "bin/ragon".to_string())]).unwrap();
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(std::fs::read(&path).unwrap(), text);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         }
-        std::fs::write(&path, b"\xff\xfe binary").unwrap();
+    }
+
+    /// Review 4 of #269, point 2.
+    #[test]
+    fn a_file_beside_a_new_record_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [NAME, ENGINE_NAME] {
+            let beside = dir.path().join(name).with_extension("new");
+            std::fs::write(&beside, "a person's").unwrap();
+            begin(&dir.path().join(name), &[("older", "-".into(), "bin".into())]).unwrap();
+            assert!(Record::parse(&std::fs::read_to_string(dir.path().join(name)).unwrap()).is_ok());
+            assert_eq!(std::fs::read_to_string(&beside).unwrap(), "a person's");
+            std::fs::remove_file(&beside).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "nothing of the writing is left");
+    }
+
+    /// The uninstaller refuses a link in the record's place, so nothing is written through one.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_records_place_gets_no_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, other) = (dir.path().join(NAME), dir.path().join("other"));
+        std::fs::write(&other, format!("{HEADER}\n")).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
         note(&path, &[("file", "b".to_string(), "bin/ragon".to_string())]).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"\xff\xfe binary");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), format!("{HEADER}\n"));
     }
 
     #[test]
