@@ -1367,6 +1367,7 @@ mod probe_tests {
 
     #[test]
     fn excessive_probe_output_is_unknown_and_an_existing_unknown_lock_defers_runs() {
+        let _alone = crate::starts_programs();
         let mut command = Command::new("sh");
         command.args(["-c", "printf '123\n'; printf '%070000d' 0"]);
         assert_eq!(probe_lock(&mut command), None);
@@ -1379,6 +1380,7 @@ mod probe_tests {
 
     #[test]
     fn a_gpu_lock_that_cannot_be_probed_holds_the_machine_only_with_wave2() {
+        let _alone = crate::starts_programs();
         let home = tempfile::TempDir::new().unwrap();
         let night = home.path().join(".ragon/night");
         // A dangling link: the lock is there, and no probe can tell its state.

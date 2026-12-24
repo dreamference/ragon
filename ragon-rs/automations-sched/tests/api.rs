@@ -1,5 +1,8 @@
 //! The `/api/automations` handlers against the store (§4.1).
 
+#[cfg(unix)]
+mod common;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -624,7 +627,6 @@ fn discard_keeps_a_staged_version_that_differs_from_the_file_on_disk() {
 // Give the child its own PATH so the stand-in cannot affect parallel tests.
 #[cfg(unix)]
 fn discard_with_git(test: &str, legacy: bool, path_prefix: &str) {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
     let dir = tempfile::Builder::new()
@@ -633,9 +635,7 @@ fn discard_with_git(test: &str, legacy: bool, path_prefix: &str) {
         .unwrap();
     let shim = dir.path().join("git");
     let log = dir.path().join("git.log");
-    std::fs::write(
-        &shim,
-        r#"#!/bin/sh
+    common::script(&shim, 0o700, r#"#!/bin/sh
 case " $* " in
     *" worktree list --porcelain -z ")
         echo nul >> "$RAGON_TEST_GIT_LOG"
@@ -655,10 +655,7 @@ case " $* " in
     *" worktree list --porcelain ") echo newline >> "$RAGON_TEST_GIT_LOG" ;;
 esac
 PATH="$RAGON_TEST_REAL_GIT_PATH" exec git "$@"
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#);
 
     let path = std::env::var_os("PATH").unwrap();
     let shim_path = std::env::join_paths(
