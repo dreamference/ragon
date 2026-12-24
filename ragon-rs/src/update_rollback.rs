@@ -7,11 +7,11 @@
 //! Without a record a rollback is refused with one line and an update works as before.
 //!
 //! With a record, `--rollback` says why the record allows none. Where the record allows one, this
-//! version still refuses on Linux and on Windows, before the first service is held: it cannot read the
-//! live stores there or tell whether every service starts through its guarded entry (§6 and §7 of the
-//! spec). `ragon update` goes through the record: the release is put into a copy of the installed version
-//! ([`Here::stage`]), which then becomes the next one ([`Here::install`]). On Linux and on Windows it is
-//! refused in the same place, for the same reason; the update of a Windows node before its download.
+//! version still refuses on Linux, before the first service is held: it cannot read the live stores there
+//! or tell whether every service starts through its guarded entry (§6 and §7 of the spec). `ragon update`
+//! goes through the record: the release is put into a copy of the installed version ([`Here::stage`]),
+//! which then becomes the next one ([`Here::install`]). On Linux it is refused in the same place, for the
+//! same reason.
 
 use anyhow::Context;
 use ragon_update_rollback::machine::{Machine, Place};
@@ -59,11 +59,7 @@ impl Here {
     /// Whether `ragon update` goes through the record. If not, [`Here::before_update`] says whether it
     /// may go on at all.
     pub fn updates_through_the_record(&self) -> anyhow::Result<bool> {
-        let set_up = ragon_update_rollback::is_set_up(&self.layout).map_err(anyhow::Error::msg)?;
-        if set_up && cfg!(windows) && self.place.installed.node.is_some() {
-            anyhow::bail!("this version cannot update a Windows node that keeps its previous version; nothing was changed");
-        }
-        Ok(set_up)
+        ragon_update_rollback::is_set_up(&self.layout).map_err(anyhow::Error::msg)
     }
 
     /// An unfinished update or rollback stops this one before anything is downloaded, and the shared
@@ -661,8 +657,8 @@ mod tests {
             (State::Adopting, "restart this machine"),
             (State::Repair, "needs repair: broken"),
             // Both versions are kept and whole, so only what this version cannot check is in the way. A
-            // Mac cannot tell where the data is: this installation has no configuration file.
-            (State::Stable, if cfg!(target_os = "macos") { "where the data" } else { NOT_YET }),
+            // Mac and Windows cannot tell where the data is: this installation has no configuration file.
+            (State::Stable, if cfg!(target_os = "linux") { NOT_YET } else { "where the data" }),
         ] {
             let root = tempfile::tempdir().unwrap();
             keep_both(&test_install(root.path()).layout, state);
