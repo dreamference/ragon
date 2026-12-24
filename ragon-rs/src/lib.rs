@@ -4554,7 +4554,7 @@ args = ["apps", "serve", "gmail"]
         let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
         // Late: the first question gets no answer at all, so its time limit always ends it.
         let answer = match case.as_str() {
-            "late" => "[ $(/usr/bin/wc -l < \"$0.asked\") -gt 1 ] || exec /bin/sleep 60\necho '{\"netbirdIp\": \"100.96.7.1/16\", \"fqdn\": \"peer.overlay.invalid\"}'",
+            "late" => "[ $(/usr/bin/wc -l < \"$0.asked\") -gt 1 ] || exec /bin/sleep 60\necho '{\"netbirdIp\": \"100.101.102.103/16\", \"fqdn\": \"peer.overlay.invalid\"}'",
             _ => "exit 1",
         };
         match case.as_str() {
