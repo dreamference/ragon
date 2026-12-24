@@ -952,6 +952,8 @@
 /ragon-rs/src/node_pair_ends.rs                 @dreamference/nodes
 /ragon-rs/src/node_records.rs                   @dreamference/nodes
 /ragon-rs/tests/fixtures/node_key_lines.json      @dreamference/nodes
+/ragon-rs/tests/fixtures/closed_model_port.c     @dreamference/nodes
+/ragon-rs/tests/fixtures/closed_model_port.py    @dreamference/nodes
 /ragon-rs/src/node_request.rs                    @dreamference/nodes
 /ragon-rs/src/pairing_commands_tests.rs          @dreamference/nodes
 /ragon-rs/src/node_model_transfer.rs             @dreamference/nodes

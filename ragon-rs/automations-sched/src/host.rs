@@ -1647,6 +1647,24 @@ mod tests {
     }
 
     /// Tracker #1898: every request of the scheduler itself to a model server or a node.
+    /// Tracker #2047: the model port is closed to the network, and the cluster's own address serves.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_model_server_behind_its_door_is_up() {
+        let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/closed_model_port.py");
+            for case in ["serves", "stopped", "another-server", "no-door"] {
+                let mut run = Command::new("python3");
+                run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap());
+                let run = run.args(["--exact", "host::tests::a_model_server_behind_its_door_is_up", "--nocapture"]).output().unwrap();
+                assert!(run.status.success(), "{case}: {}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            }
+            return;
+        };
+        let host = format!("http://[::ffff:127.0.0.1]:{}", std::env::var("RAGON_TEST_MODEL_PORT").unwrap());
+        assert_eq!(model_answers(&host, 8000, &[]), case == "serves");
+    }
+
     #[test]
     fn what_the_scheduler_asks_by_itself_and_where() {
         let named = |remote: &str| Node { address: "192.0.2.7".to_string(), remote: remote.to_string(), ..Node::default() };

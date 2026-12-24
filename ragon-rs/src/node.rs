@@ -5749,4 +5749,98 @@ mod tests {
         assert_eq!(advertised_display_name(resolved(Some("Test Primary")).get_properties(), "other"), None);
         assert_eq!(advertised_display_name(resolved(Some("192.0.2.10")).get_properties(), id), None);
     }
+
+    /// Tracker #2047: with the model port closed to the network, the cluster's own address (port 443)
+    /// still serves the models. Each case has a process, a home and a network of its own.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    async fn a_primary_is_reached_at_its_door_while_its_model_port_is_closed() {
+        const CASES: [&str; 9] = ["remembered", "unattended", "found", "address", "open-again", "stopped", "another-server", "no-door", "impostor"];
+        const DOOR: &str = "https://fixture.local";
+        let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
+            let run = |case: &str| {
+                let mut run = std::process::Command::new("python3");
+                run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap());
+                run.args(["--exact", "node::tests::a_primary_is_reached_at_its_door_while_its_model_port_is_closed", "--nocapture"]).output().unwrap()
+            };
+            let failed: Vec<String> = std::thread::scope(|scope| {
+                let runs = CASES.map(|case| (case, scope.spawn(move || run(case))));
+                let ends = runs.map(|(case, run)| (case, run.join().unwrap()));
+                let text = |case: &str, end: std::process::Output| format!("{case}: {}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+                ends.into_iter().filter(|(_, end)| !end.status.success()).map(|(case, end)| text(case, end)).collect()
+            });
+            assert!(failed.is_empty(), "{} of {} cases failed\n{}", failed.len(), CASES.len(), failed.join("\n"));
+            return;
+        };
+        crate::destination::without_vpn();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let node = Node {
+            node: "fixture-id".into(),
+            name: "fixture".into(),
+            address: "::ffff:127.0.0.1".into(),
+            model_port: std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap(),
+            ..Node::default()
+        };
+        let pin = crate::auth::pin::path(&home, "fixture-id");
+        let hold = |ca: &str| {
+            std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+            std::fs::copy(home.join(ca), &pin).unwrap();
+        };
+        let holds = |ca: &str| std::fs::read(&pin).unwrap() == std::fs::read(home.join(ca)).unwrap();
+        let nobody = Fixed::new(Vec::new());
+        let remembered = Inputs { remembered: Some(node.clone()), ..Inputs::default() };
+        let advert = Advert { node: node.clone(), addresses: vec![node.address.clone()], state: "stopped".into(), auth_primary: true, ..spark1() };
+        let search = async |inputs: &Inputs, browser: &Fixed, session: bool| {
+            reach(inputs, browser, NOTHING, false, session.then_some(None), &mut Told::default()).await
+        };
+        match case.as_str() {
+            // It holds the certificate that the model port showed, and is asked nothing about the other.
+            "remembered" => {
+                hold("machine.pem");
+                for session in [true, false] {
+                    assert_eq!(search(&remembered, &nobody, session).await.unwrap(), DOOR);
+                }
+                assert!(holds("cluster.pem") && names_node(DOOR, &node));
+                assert_eq!(model_listing(DOOR).await.unwrap().id, "stub");
+            }
+            "unattended" => {
+                hold("machine.pem");
+                write_node_file(&home.join(locator::NODE_FILE), &node).unwrap();
+                assert_eq!(known_host().await.unwrap(), DOOR);
+                assert!(holds("cluster.pem"));
+            }
+            "found" => {
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].is_some(), "it serves");
+                assert!(!pin.exists(), "a list remembers no certificate");
+                assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
+                assert!(holds("cluster.pem"));
+            }
+            "address" => {
+                let saved = Inputs { configured: Some(node.model_url()), saved: true, ..Inputs::default() };
+                for session in [true, false] {
+                    assert_eq!(search(&saved, &nobody, session).await.unwrap(), DOOR);
+                }
+            }
+            "open-again" => {
+                hold("cluster.pem");
+                for session in [true, false] {
+                    assert_eq!(search(&remembered, &nobody, session).await.unwrap(), DOOR);
+                }
+                assert!(holds("cluster.pem"));
+            }
+            "impostor" => {
+                hold("machine.pem");
+                let refused = search(&remembered, &nobody, true).await.unwrap_err();
+                assert!(refused.is::<crate::auth::pin::Replaced>(), "{refused}");
+                assert!(holds("machine.pem"));
+            }
+            _ => {
+                hold("machine.pem");
+                let refused = search(&remembered, &nobody, true).await.unwrap_err();
+                assert!(refused.is::<Down>(), "{refused}");
+                assert!(answer_times(&[advert]).await[0].is_none() && holds("machine.pem"));
+            }
+        }
+    }
 }
