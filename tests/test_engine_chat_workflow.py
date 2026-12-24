@@ -29,6 +29,7 @@ CONTRACTS = (
     "tiny_context_limit",
     "tiny_drafter",
     "tiny_drafter_routes",
+    "tiny_http",
     "tiny_kv_pool",
     "tiny_memory_gate",
     "tiny_repetition",
