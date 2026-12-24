@@ -81,6 +81,9 @@ pub(super) fn in_child(name: &str) -> bool {
         ("TMPDIR", "tmp"),
         ("TEMP", "tmp"),
         ("TMP", "tmp"),
+        // Without it Windows PowerShell reads every module on the machine before its first cmdlet, as
+        // the module cache is in LOCALAPPDATA (20 to 60 s on GitHub's); its own modules load anyway.
+        ("PSModulePath", "modules"),
     ] {
         let path = root.join(dir);
         fs::create_dir_all(&path).unwrap();
