@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "Idadi ya juu ya vipindi ambavyo mtumiaji mmoja anaweza kuendesha kwa wakati mmoja, kwenye nodi zote pamoja. Tupu: hakuna kikomo, kwa sababu klasta haina nodi.",
   "admin.nodes.tableText.saved": "Imehifadhiwa.",
   "admin.nodes.tableText.notSaved": "Badiliko halikuhifadhiwa.",
-  "admin.nodes.tableText.secretsLeft": "{node} imeondolewa, lakini siri za klasta bado ziko ndani yake. Iwashe na uiunganishe ili nodi ya msingi iweze kuzifuta.",
+  "admin.nodes.tableText.secretsLeft": "{node} imeondolewa, lakini bado haijathibitisha kwamba imefuta siri za klasta. Iwashe na uiunganishe ili nodi ya msingi iweze kuiomba tena.",
   "admin.shell.catalogueText.fields.installed": "Toleo lililosakinishwa",
   "admin.shell.catalogueText.fields.previous": "Toleo la awali",
   "admin.updates.updatesText.offer": "{node} inaendesha {installed}. Inahifadhi {previous} na inaweza kulirudia.",

@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "The highest sessions wey one user fit run the same time, for all the nodes together. Empty: no cap, because di cluster no get any node.",
   "admin.nodes.tableText.saved": "E don save.",
   "admin.nodes.tableText.notSaved": "The change no save.",
-  "admin.nodes.tableText.secretsLeft": "Dem don remove {node}, but the cluster secrets still dey inside. On am and connect am, make the primary fit delete them.",
+  "admin.nodes.tableText.secretsLeft": "Dem don remove {node}, but e never confirm say e don delete the cluster secrets. On am and connect am, make the primary fit ask am again.",
   "admin.shell.catalogueText.fields.installed": "Version wey dey inside",
   "admin.shell.catalogueText.fields.previous": "Version wey dey before",
   "admin.updates.updatesText.offer": "{node} dey run {installed}. E keep {previous} and e fit go back to am.",

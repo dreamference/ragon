@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "Jumlah sesi terbanyak yang dapat dijalankan satu pengguna secara bersamaan, di semua node. Kosong: tanpa batas, karena klaster tidak memiliki node.",
   "admin.nodes.tableText.saved": "Tersimpan.",
   "admin.nodes.tableText.notSaved": "Perubahan tidak disimpan.",
-  "admin.nodes.tableText.secretsLeft": "{node} sudah dihapus, tetapi rahasia klaster masih ada di dalamnya. Nyalakan dan hubungkan node itu agar node primer dapat menghapusnya.",
+  "admin.nodes.tableText.secretsLeft": "{node} sudah dihapus, tetapi belum mengonfirmasi bahwa rahasia klaster sudah dihapusnya. Nyalakan dan hubungkan node itu agar node primer dapat memintanya lagi.",
   "admin.shell.catalogueText.fields.installed": "Versi terpasang",
   "admin.shell.catalogueText.fields.previous": "Versi sebelumnya",
   "admin.updates.updatesText.offer": "{node} menjalankan {installed}. Node ini menyimpan {previous} dan dapat kembali ke versi itu.",

@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "Bir kullanıcının tüm düğümlerde toplam aynı anda çalıştırabileceği en fazla oturum. Boş: sınır yok, çünkü kümede düğüm yok.",
   "admin.nodes.tableText.saved": "Kaydedildi.",
   "admin.nodes.tableText.notSaved": "Değişiklik kaydedilmedi.",
-  "admin.nodes.tableText.secretsLeft": "{node} kaldırıldı, ancak kümenin gizli bilgileri hâlâ üzerinde. Birincil düğümün bunları silebilmesi için onu açın ve bağlayın.",
+  "admin.nodes.tableText.secretsLeft": "{node} kaldırıldı, ancak kümenin gizli bilgilerini sildiğini henüz onaylamadı. Birincil düğümün bunu yeniden isteyebilmesi için onu açın ve bağlayın.",
   "admin.shell.catalogueText.fields.installed": "Yüklü sürüm",
   "admin.shell.catalogueText.fields.previous": "Önceki sürüm",
   "admin.updates.updatesText.offer": "{node} üzerinde {installed} çalışıyor. {previous} sürümünü saklıyor ve ona dönebilir.",

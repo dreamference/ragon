@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "Máximo de sessões que um usuário pode executar ao mesmo tempo, em todos os nós juntos. Vazio: sem limite, porque o cluster não tem nós.",
   "admin.nodes.tableText.saved": "Salvo.",
   "admin.nodes.tableText.notSaved": "A alteração não foi salva.",
-  "admin.nodes.tableText.secretsLeft": "{node} foi removido, mas os segredos do cluster ainda estão nele. Ligue-o e conecte-o para que o primário possa apagá-los.",
+  "admin.nodes.tableText.secretsLeft": "{node} foi removido, mas ainda não confirmou que apagou os segredos do cluster. Ligue-o e conecte-o para que o primário possa pedir isso novamente.",
   "admin.shell.catalogueText.fields.installed": "Versão instalada",
   "admin.shell.catalogueText.fields.previous": "Versão anterior",
   "admin.updates.updatesText.offer": "{node} executa {installed}. Ele mantém {previous} e pode voltar a ela.",

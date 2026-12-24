@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "ایک صارف تمام نوڈز پر ملا کر ایک وقت میں زیادہ سے زیادہ اتنے سیشن چلا سکتا ہے۔ خالی: کوئی حد نہیں، کیونکہ کلسٹر میں کوئی نوڈ نہیں۔",
   "admin.nodes.tableText.saved": "محفوظ ہو گیا۔",
   "admin.nodes.tableText.notSaved": "تبدیلی محفوظ نہیں ہوئی۔",
-  "admin.nodes.tableText.secretsLeft": "{node} ہٹا دیا گیا، لیکن کلسٹر کے راز اب بھی اس پر ہیں۔ اسے چلا کر نیٹ ورک سے جوڑیں تاکہ پرائمری انہیں حذف کر سکے۔",
+  "admin.nodes.tableText.secretsLeft": "{node} ہٹا دیا گیا، لیکن اس نے ابھی تک تصدیق نہیں کی کہ اس نے کلسٹر کے راز حذف کر دیے ہیں۔ اسے چلا کر نیٹ ورک سے جوڑیں تاکہ پرائمری اس سے دوبارہ کہہ سکے۔",
   "admin.shell.catalogueText.fields.installed": "انسٹال شدہ ورژن",
   "admin.shell.catalogueText.fields.previous": "پچھلا ورژن",
   "admin.updates.updatesText.offer": "{node} پر {installed} چل رہا ہے۔ اس کے پاس {previous} محفوظ ہے اور یہ اس پر واپس جا سکتا ہے۔",
