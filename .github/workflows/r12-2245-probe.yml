@@ -1,0 +1,45 @@
+name: r12 2245 probe
+on:
+  push:
+    branches: ["r12/2245-probe"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+        kind: [with, without]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ragon-rs/update-rollback
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: mv ../Cargo.toml ../Cargo.toml.launcher
+      - name: without the repair
+        if: matrix.kind == 'without'
+        run: sed -i '' -e 's/ && no_list_opens(path))/)/' src/os.rs && git diff --exit-code src/os.rs && exit 1 || true
+      - name: test as root
+        run: sudo env "PATH=$PATH" "HOME=$HOME" TMPDIR=/private/tmp cargo test --test outside -- --ignored access_list
+      - name: every test
+        if: matrix.kind == 'with'
+        run: sudo chown -R "$USER" target && TMPDIR=/private/tmp cargo test --no-fail-fast
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", "--features serde_json/preserve_order"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ragon-rs/update-rollback
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: mv ../Cargo.toml ../Cargo.toml.launcher
+      - run: cat /etc/os-release | head -2; cargo test --no-fail-fast ${{ matrix.features }}

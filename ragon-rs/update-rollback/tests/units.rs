@@ -179,13 +179,18 @@ impl Linux {
         folder
     }
 
-    /// The restart policy that Docker has written down.
+    /// The restart policy that Docker has written down. The order is fixed here: serde_json keeps the one of
+    /// the file where another crate of the build asks for that, and sorts otherwise.
     fn policy(&self, id: &str) -> String {
         let host = json(
             &self.base().join("docker/containers").join(id),
             "hostconfig.json",
         );
-        host["RestartPolicy"].to_string()
+        let policy = &host["RestartPolicy"];
+        format!(
+            "{{\"MaximumRetryCount\":{},\"Name\":{}}}",
+            policy["MaximumRetryCount"], policy["Name"]
+        )
     }
 
     /// What the containers' service starts now, and what it says. It is the public command, so it finds the
