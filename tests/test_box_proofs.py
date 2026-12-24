@@ -324,7 +324,9 @@ echo "/prefix/$name"
 """
 # Ninja's list of what it can build: a program, one outside the default build, an object file.
 NIGHTLY_NINJA = """#!/bin/sh
-printf 'ragon-link-tests: LINK\\nbench-fixture: LINK\\nlink_tests.o: CXX\\n'
+[ "$ENGINE" = ninja-broken ] && exit 1
+printf 'ragon-link-tests: LINK\\nall: phony\\nlink_tests.o: CXX\\n'
+case "$ENGINE" in unlisted|unconfigured) ;; *) printf 'bench-fixture: LINK\\n' ;; esac
 """
 # CMake as the engine uses it: without OpenSSL it drops the link's targets, unless OpenSSL is required.
 # `slow` is a compiler that runs on when its parent ends and does not answer a polite stop. Its shell
@@ -351,6 +353,24 @@ case "$*" in *-DRAGON_BACKEND=metal*/prefix/openssl@3*) ;; *) exit 9 ;; esac
 mkdir -p "$4"
 printf 'add_test(a "%s/ragon-link-tests" "%s/data")\\n' "$4" "$4" > "$4/CTestTestfile.cmake"
 printf 'add_test(b "/usr/bin/python3" "%s/bench-fixture")\\n' "$4" >> "$4/CTestTestfile.cmake"
+if [ "$ENGINE" = unknown-command ]; then
+  printf 'add_test(c "%s/missing-tests")\\n' "$4" >> "$4/CTestTestfile.cmake"
+fi
+if [ -f "$4/.cmake/api/v1/query/codemodel-v2" ] && [ "$ENGINE" != no-inventory ]; then
+  reply="$4/.cmake/api/v1/reply"
+  mkdir -p "$reply"
+  target() {
+    printf '{"name":"%s","type":"%s","artifacts":[{"path":"%s"}]}\\n' "$1" "$2" "$3" > "$reply/$4"
+  }
+  target ragon-link-tests EXECUTABLE ragon-link-tests t-link.json
+  target ragon_link STATIC_LIBRARY libragon_link.a t-lib.json
+  list='{"jsonFile":"t-link.json"},{"jsonFile":"t-lib.json"}'
+  if [ "$ENGINE" != unconfigured ]; then
+    target bench-fixture EXECUTABLE bench-fixture t-fix.json
+    list="$list,{\\"jsonFile\\":\\"t-fix.json\\"}"
+  fi
+  printf '{"configurations":[{"targets":[%s]}]}\\n' "$list" > "$reply/codemodel-v2-stub.json"
+fi
 [ "$ENGINE" = dropped ] && echo > "$4/no-link"
 [ "$ENGINE" = no-openssl ] || exit 0
 case "$*" in *REQUIRE_FIND_PACKAGE_OpenSSL=ON*) echo "  Could NOT find OpenSSL (missing: SSL)"; exit 1 ;; esac
@@ -507,6 +527,36 @@ def test_the_nightly_mac_run_is_red_when_an_engine_target_is_not_built(
     last = done.stdout.strip().splitlines()[-1]
     assert done.returncode == 1 and "status=fail" in last, done.stdout + done.stderr
     assert "engine failed: next/0.9.12 12345678: " in last and said in last
+    assert ("box proof" in last) == (proof == "missing")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+@pytest.mark.parametrize(
+    "engine, said",
+    [
+        ({"ENGINE": "unlisted"}, "ninja has no target for bench-fixture"),
+        ({"ENGINE": "unconfigured"}, "cmake has no executable target for bench-fixture"),
+        ({"ENGINE": "unknown-command"}, "cmake has no executable target for missing-tests"),
+        ({"ENGINE": "no-inventory"}, "cmake wrote no target inventory"),
+        ({"ENGINE": "ninja-broken"}, "ninja could not list the build targets"),
+    ],
+    ids=[
+        "omitted from ninja",
+        "omitted from cmake and ninja",
+        "unknown test command",
+        "missing codemodel reply",
+        "ninja target list failed",
+    ],
+)
+@pytest.mark.parametrize("proof", ["ok", "missing"])
+def test_the_nightly_mac_run_is_red_when_a_ctest_program_is_not_a_build_target(
+    tmp_path, engine, said, proof
+):
+    """A CTest program missing from the discovered build targets makes the engine phase fail."""
+    done = _nightly(tmp_path, proof, **engine)
+    last = done.stdout.strip().splitlines()[-1]
+    assert done.returncode == 1 and "status=fail" in last, done.stdout + done.stderr
+    assert "engine failed: next/0.9.12 12345678: " in last and said in last, last
     assert ("box proof" in last) == (proof == "missing")
 
 
