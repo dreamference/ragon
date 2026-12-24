@@ -74,6 +74,8 @@ export const NETWORK_SIDECAR_ACTIONS: ReadonlySet<string> = new Set([
   "google.start",
   "google.stop",
   "google.status",
+  "images.start",
+  "voice.start",
   "code.setup",
   "docs.setup",
   "desktop.install",

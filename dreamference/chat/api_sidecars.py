@@ -9,8 +9,10 @@ on, `server start` runs two containers on the CPU, both from the speech-to-text 
   into a named volume.
 
 Each has a hard memory cap without swap, and the model server's pre-load check sets both caps aside
-(`allowances`). A port that the owner names in `[api_services]` is the owner's own service: then
-Ragon's is not started, and one left from before is removed, as with the switch off.
+(`allowances`). On an air-gapped node the embedding service starts from the image that is there, and
+text to speech, which fetches its model, is not created. A port that the owner names in
+`[api_services]` is the owner's own service: then Ragon's is not started, and one left from before
+is removed, as with the switch off.
 
 Nothing here prints: `ensure_on_node` returns what failed, for the caller to say.
 """
@@ -91,8 +93,12 @@ class ApiSidecars:
         ]  # fmt: skip
 
     @classmethod
-    def start(cls, sidecar: ApiSidecar) -> str:
+    def start(cls, sidecar: ApiSidecar, pull: bool = True) -> str:
         """Creates the container anew, so this version's service and cap take effect.
+
+        Args:
+            sidecar (ApiSidecar): The service.
+            pull (bool): Whether Docker may download an image that is not there.
 
         Returns:
             str: Why it did not start, "" when it did. Text to speech fetches its model in the
@@ -106,7 +112,10 @@ class ApiSidecars:
         if not SidecarNetwork.ensure():
             return f"the Docker network {SIDECAR_NETWORK} could not be created"
         cls.remove(sidecar)
-        ran = cls._docker(*cls.run_command(sidecar), timeout=600)
+        command = cls.run_command(sidecar)
+        if not pull:
+            command[1:1] = ["--pull", "never"]
+        ran = cls._docker(*command, timeout=600)
         if ran.returncode != 0:
             # Docker leaves a container behind whose port was taken.
             cls.remove(sidecar)
@@ -125,10 +134,13 @@ class ApiSidecars:
             cls._docker("rm", "-f", sidecar.container)
 
     @classmethod
-    def ensure_on_node(cls) -> list[str]:
+    def ensure_on_node(cls, airgapped: bool = False) -> list[str]:
         """Starts the services this node runs and removes those it no longer does.
 
         Never raises: the model server must start anyway.
+
+        Args:
+            airgapped (bool): Whether the node is air-gapped, so nothing may be downloaded.
 
         Returns:
             list[str]: One sentence per service that did not start.
@@ -140,7 +152,7 @@ class ApiSidecars:
         problems = []
         for sidecar in SIDECARS:
             try:
-                problem = cls.ensure(sidecar)
+                problem = cls.ensure(sidecar, airgapped)
             except (OSError, subprocess.SubprocessError) as error:
                 # Without docker there is nothing to remove either.
                 problem = str(error) if cls.wanted(sidecar) else ""
@@ -149,12 +161,17 @@ class ApiSidecars:
         return problems
 
     @classmethod
-    def ensure(cls, sidecar: ApiSidecar) -> str:
+    def ensure(cls, sidecar: ApiSidecar, airgapped: bool = False) -> str:
         """Starts one service, or removes it where it is not wanted; why it did not start, or ""."""
-        if cls.wanted(sidecar):
-            return cls.start(sidecar)
-        cls.remove(sidecar)
-        return ""
+        if not cls.wanted(sidecar):
+            cls.remove(sidecar)
+            return ""
+        if airgapped and sidecar is SPEECH:
+            # Its model comes from the internet. One that runs has it, and is left as it is.
+            if cls.state(sidecar) == RUNNING:
+                return ""
+            return "it fetches its model from the internet, and this node is air-gapped"
+        return cls.start(sidecar, pull=not airgapped)
 
     @classmethod
     def allowances(cls) -> list[tuple[str, float]]:
