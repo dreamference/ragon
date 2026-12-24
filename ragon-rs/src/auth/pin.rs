@@ -195,12 +195,13 @@ fn door_path(codex_home: &Path, node_id: &str) -> PathBuf {
 }
 
 const DOOR_FILE: &str = "door-ca.pem";
+const MACHINE_FILE: &str = "machine-ca.pem";
 
 /// Where the machine's own authority is kept for a primary first met at its door, whose pin is the
 /// cluster's (tracker #2321): what its model port shows, and any port at its VPN name. As the door's,
 /// it is no pin itself.
 fn machine_path(codex_home: &Path, node_id: &str) -> PathBuf {
-    path(codex_home, node_id).with_file_name("machine-ca.pem")
+    path(codex_home, node_id).with_file_name(MACHINE_FILE)
 }
 
 /// The file with the authority that the machine of the primary `node_id` shows at its model port and at
@@ -225,6 +226,19 @@ pub(crate) fn is_of_door(file: &Path) -> bool {
 /// Whether `gate` is the address of a door. At an overlay name the pin alone counts (REMOTE_ACCESS §16.4.1).
 pub(crate) fn is_door(gate: &str) -> bool {
     !crate::proxy::is_overlay_host(gate) && reqwest::Url::parse(gate.trim()).is_ok_and(|url| url.scheme() == "https" && url.port_or_known_default() == Some(ragon_node_locator::DOOR_PORT))
+}
+
+/// Whether the primary shows its cluster's certificate at `gate`, its own id in it. For `localhost` a door
+/// shows the model port's own (`ClusterTls.door_server_context` in dreamference/node/cluster_tls.py).
+pub(crate) fn shows_door(gate: &str) -> bool {
+    is_door(gate) && crate::proxy::parsed_host(gate).is_some_and(|host| host != "localhost")
+}
+
+/// The id of the primary whose authority `file` is, when it is one of this store's.
+pub(crate) fn node_of(file: &Path) -> Option<String> {
+    let folder = file.parent()?;
+    let own = ["ca.pem", DOOR_FILE, MACHINE_FILE].iter().any(|name| file.ends_with(name)) && folder.parent()?.ends_with("nodes");
+    own.then(|| folder.file_name()?.to_str().map(str::to_string)).flatten()
 }
 
 /// The file with the authority that the primary `node_id` shows at `gate`: the cluster's at its door,
@@ -1142,5 +1156,18 @@ mod bundle_tests {
         assert!(read_file(&link).is_err());
         assert!(read_file(home.path()).is_err());
         assert_eq!(read_file(&home.path().join("none")), Ok(None));
+    }
+
+    #[test]
+    fn a_file_of_the_store_names_its_primary() {
+        let home = Path::new("/home/u/.ragon");
+        for file in [path(home, "one"), door_path(home, "one"), machine_path(home, "one")] {
+            assert_eq!(node_of(&file).as_deref(), Some("one"), "{}", file.display());
+        }
+        for file in ["/home/u/.ragon/nodes/one/bundle.pem", "/home/u/.local/share/dreamference/tls/ca.pem", "ca.pem"] {
+            assert_eq!(node_of(Path::new(file)), None, "{file}");
+        }
+        assert!(shows_door("https://ragon.local") && shows_door("https://fixture.local:443/"));
+        assert!(!shows_door("https://localhost") && !shows_door("https://fixture.local:8000") && !shows_door("http://fixture.local"));
     }
 }

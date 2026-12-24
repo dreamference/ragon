@@ -1895,7 +1895,7 @@ async fn listed(node: &Node) -> (Option<crate::ServedModel>, Option<crate::auth:
         return (Some(model), None);
     }
     let Some(home) = locator::codex_home() else { return (None, None) };
-    let door = crate::auth::door(&url, &home, &node.name).await.filter(|door| node.node.is_empty() || door.info.node_id == node.node);
+    let door = crate::auth::door(&url, &home, &node.name).await.ok().flatten().filter(|door| node.node.is_empty() || door.info.node_id == node.node);
     let Some(door) = door else { return (None, None) };
     if !matches!(door.pinned(&home).await, Ok(Some(_))) {
         return (None, None);
@@ -5969,8 +5969,14 @@ mod tests {
                 assert_eq!(std::fs::read(&own).unwrap(), std::fs::read(home.join("machine.pem")).unwrap());
                 assert!(holds("cluster.pem"), "the pin stays the cluster's");
             }
-            // An authority that this machine cannot prove, or that a machine of another id names.
-            "found-forged" | "found-other-id" => {
+            // The certificate is of another machine than the one it says it is (tracker #2475).
+            "found-other-id" => {
+                let refused = search(&Inputs::default(), &Fixed::new(vec![advert]), true).await;
+                assert!(refused.as_ref().is_err_and(|error| !error.is::<crate::auth::pin::Replaced>()), "{refused:?}");
+                assert!(!pin.exists() && !own.exists(), "it was kept");
+            }
+            // An authority that this machine cannot prove.
+            "found-forged" => {
                 assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
                 assert!(holds("cluster.pem") && !own.exists(), "it was kept");
                 assert!(matches!(over_vpn().await, Err(crate::auth::OverlayProof::NoAnswer(_))), "it was not refused");
