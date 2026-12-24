@@ -2,3 +2,4 @@
 # One line per marked test:   <issue number> <repo path>::<test name>
 # Example:                    123 tests/test_example.py::test_the_reported_error
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
+1569 tests/test_log_content_free.py::test_a_record_that_is_none_writes_no_bundle
