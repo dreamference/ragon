@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,7 @@ CHAT: Final = "engine-chat.yml"
 SERVER_BUILD: Final = "Pinned server build and contract list (no GPU)"
 HAND_RUN: Final = "Recorded GB10 run of the pinned server"
 REQUEST: Final = 7
+MERGE: Final = "d" * 40
 RUST_JOB: Final = "lint (ragon-web-rs)"
 RUN_ENDPOINT: Final = "repos/example/project/actions/runs/42"
 JOBS_ENDPOINT: Final = f"{RUN_ENDPOINT}/attempts/2/jobs?per_page=100"
@@ -49,6 +51,11 @@ LANDING_ARGS: Final = [
 def numbered(event: str) -> list[str]:
     """The argument that names the landing's pull request, where there is one."""
     return ["--pull-request", str(REQUEST)] if event == "pull_request" else []
+
+
+def title(event: str, merge: str, number: int = REQUEST) -> str:
+    """The name GitHub shows for a run of this event, as the workflows' `run-name` makes it."""
+    return f"{event} {number if event == 'pull_request' else 'none'} {merge}"
 
 
 def job(name: str) -> dict:
@@ -130,7 +137,7 @@ def replay_landing(
         "status": "completed",
         "conclusion": "success",
         "run_attempt": 2,
-        "pull_requests": [{"number": REQUEST}],
+        "display_title": title(event, MERGE),
         **changed,
     }
     second = {**run, "id": 43, "path": f".github/workflows/{SECOND_WORKFLOW}"}
@@ -196,7 +203,11 @@ def replay_landing(
     run_calls = [run, {**run, "run_attempt": latest_attempt}]
     errors = StringIO()
     with (
-        patch.object(sys, "argv", [*LANDING_ARGS, "--event", event, *numbered(event)]),
+        patch.object(
+            sys,
+            "argv",
+            [*LANDING_ARGS, "--event", event, "--merge", MERGE, *numbered(event)],
+        ),
         patch.object(required_ci, "api_json", side_effect=api),
         redirect_stdout(StringIO()),
         redirect_stderr(errors),
@@ -300,6 +311,7 @@ class TestRequiredCIJobs(unittest.TestCase):
         self.assertIn('--pull-request "$PULL_REQUEST"', step["run"])
         self.assertEqual(step["env"]["BASE_SHA"], "${{ github.event.merge_group.base_sha }}")
         self.assertEqual(step["env"]["PULL_REQUEST"], "${{ github.event.pull_request.number }}")
+        self.assertIn('--merge "$GITHUB_SHA"', step["run"])
         # The gate and both `select` jobs judge the same merge, with the whole history: a merge group may
         # hold many commits, and a base that is not there counts as a change of the engine.
         for hosted in (
@@ -718,8 +730,8 @@ def both_engine_workflows(
 
 
 Hosted = dict[str, list[dict] | None]
-# The pull requests GitHub lists with each run of one event, and the jobs of those runs.
-Started = tuple[list[int], Hosted]
+# The pull requests GitHub lists with each run of one event, the title of those runs, and their jobs.
+Started = tuple[list[int], str | None, Hosted]
 
 
 def replay_engine(
@@ -732,12 +744,13 @@ def replay_engine(
 ) -> tuple[int, str]:
     """Run the landing check with these jobs for the named workflows (None: no run); all others are green.
 
-    `judged` receives what the check read of each workflow: its "runs", its "jobs" or both. A list
-    stands for several events on the same commit, the newest last.
+    The landing is the checked-out merge. `judged` receives what the check read of each workflow: its
+    "runs", its "jobs" or both. A list stands for several events on the same commit, the newest last.
     """
+    merge_sha = head if event == "merge_group" else git(Path.cwd(), "rev-parse", "HEAD")
     names = list(required_ci.LANDING_JOBS)
     read = {} if judged is None else judged
-    started = hosted if isinstance(hosted, list) else [([REQUEST], hosted)]
+    started = hosted if isinstance(hosted, list) else [([REQUEST], title(event, merge_sha), hosted)]
 
     def api(endpoint: str, *, paginate: bool = False) -> list:
         assert paginate
@@ -746,7 +759,7 @@ def replay_engine(
             workflow_name = parts[5]
             read.setdefault(workflow_name, set()).add("runs")
             runs = []
-            for order, (requests, of_run) in enumerate(started):
+            for order, (requests, shown, of_run) in enumerate(started):
                 jobs = of_run.get(workflow_name, [])
                 if jobs is None or (order and workflow_name not in of_run):
                     continue
@@ -762,20 +775,22 @@ def replay_engine(
                     "conclusion": bad[0] if bad else "success",
                     "run_attempt": 1,
                     "pull_requests": [{"number": number} for number in requests],
+                    "display_title": shown,
                 }
                 runs.append(run)
             return [{"total_count": len(runs), "workflow_runs": runs}]
         number = int(parts[5])
         name = names[number % 100]
         read[name].add("jobs")
-        jobs = started[number // 100][1].get(name) or [
+        jobs = started[number // 100][2].get(name) or [
             job(required) for required in required_ci.LANDING_JOBS[name]
         ]
         jobs = [{**j, "head_sha": head, "run_id": number, "run_attempt": 1} for j in jobs]
         return [{"total_count": len(jobs), "jobs": jobs}]
 
     errors = StringIO()
-    argv = [*LANDING_ARGS[:-1], head, "--event", event, "--base", base, *numbered(event)]
+    argv = [*LANDING_ARGS[:-1], head, "--event", event, "--base", base]
+    argv += ["--merge", merge_sha, *numbered(event)]
     with (
         patch.object(sys, "argv", [*argv, "--wait-seconds", str(wait)]),
         patch.object(required_ci, "api_json", side_effect=api),
@@ -1011,42 +1026,128 @@ def test_a_change_the_line_already_has_needs_no_engine_job(
     assert replay_engine(head, hosted) == (0, "")
 
 
-RED: Final[Hosted] = {CTEST: [job("select"), ended("engine-ctest", "failure")]}
-GREEN: Final[Hosted] = {CTEST: [job("select"), job("engine-ctest")]}
+# A run of every required workflow, each job green.
+OTHERS_GREEN: Final[Hosted] = {name: [] for name in required_ci.LANDING_JOBS}
+# Titles that are not the landing's own, for a landing with the given merge.
+FOREIGN_TITLES: Final = {
+    "none": lambda _merge: None,
+    "empty": lambda _merge: "",
+    "the pull request's title": lambda _merge: "ci: a landing needs the engine's jobs",
+    "another pull request": lambda merge: title("pull_request", merge, 8),
+    "a longer number": lambda merge: title("pull_request", merge, 77),
+    "another merge": lambda _merge: title("pull_request", "e" * 40),
+    "a merge group": lambda merge: title("merge_group", merge),
+    "more before it": lambda merge: "Revert " + title("pull_request", merge),
+    "more after it": lambda merge: title("pull_request", merge) + " again",
+    "a part of it": lambda merge: title("pull_request", merge)[:-1],
+    "the merge alone": lambda merge: merge,
+    "other letters": lambda merge: title("pull_request", merge).upper(),
+}
 
 
-@pytest.mark.parametrize(
-    ("own", "other", "passes"),
-    [
-        # GitHub lists each run with its own pull request: only the landing's own run counts.
-        (([REQUEST], RED), ([8], GREEN), False),
-        (([REQUEST], GREEN), ([8], RED), True),
-        # It lists both requests, or none, with each run: every run has to pass.
-        (([REQUEST, 8], RED), ([REQUEST, 8], GREEN), False),
-        (([REQUEST, 8], GREEN), ([REQUEST, 8], RED), False),
-        (([REQUEST, 8], GREEN), ([REQUEST, 8], GREEN), True),
-        (([], RED), ([], GREEN), False),
-        (([], GREEN), ([], RED), False),
-        (([], RED), ([REQUEST], GREEN), False),
-        # Two runs of this request alone: the newest counts, as after closing and opening it again.
-        (([REQUEST], RED), ([REQUEST], GREEN), True),
-        (([REQUEST], GREEN), ([REQUEST], RED), False),
-        # The only run belongs to another request.
-        (([8], GREEN), ([8], GREEN), False),
-    ],
-)
-def test_a_run_counts_only_for_its_own_pull_request(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    own: Started,
-    other: Started,
-    passes: bool,
+@pytest.mark.parametrize("listed", [[], [REQUEST], [8], [REQUEST, 8]])
+@pytest.mark.parametrize("name", [CTEST, CHAT, WORKFLOW, SECOND_WORKFLOW, COVERAGE_WORKFLOW])
+@pytest.mark.parametrize("foreign", FOREIGN_TITLES)
+def test_a_run_with_another_title_never_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foreign: str, name: str, listed: list[int]
 ) -> None:
-    """Two pull requests with one commit and different bases; the other one's run is the newer."""
+    """Neither green nor red, older or newer, whatever pull requests GitHub lists with it."""
     head = pull_request(tmp_path, "ragon-engine")
     monkeypatch.chdir(tmp_path)
-    code, errors = replay_engine(head, [own, other])
-    assert code == int(not passes), errors
+    merge_sha = git(tmp_path, "rev-parse", "HEAD")
+    own = title("pull_request", merge_sha)
+    shown = FOREIGN_TITLES[foreign](merge_sha)
+    names = required_ci.LANDING_JOBS[name]
+    green: Hosted = {name: [job(required) for required in names]}
+    red: Hosted = {name: [ended(required, "failure") for required in names]}
+    # Its own run is missing, and the other one is green.
+    code, errors = replay_engine(head, [([REQUEST], own, {name: None}), (listed, shown, green)])
+    assert (code, f"missing or incomplete: {name}" in errors) == (1, True)
+    # Its own run decides beside a newer one, and also beside an older one.
+    assert replay_engine(head, [([], own, green), (listed, shown, red)]) == (0, "")
+    code, errors = replay_engine(head, [([], own, red), (listed, shown, green)])
+    assert (code, f"{name}: workflow concluded failure" in errors) == (1, True)
+    assert replay_engine(head, [(listed, shown, red), ([], own, OTHERS_GREEN)]) == (0, "")
+
+
+@pytest.mark.parametrize(("first", "last"), [("failure", "success"), ("success", "failure")])
+def test_the_newest_run_of_the_same_merge_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str, last: str
+) -> None:
+    """As after closing the pull request and opening it again."""
+    head = pull_request(tmp_path, "ragon-engine")
+    monkeypatch.chdir(tmp_path)
+    own = title("pull_request", git(tmp_path, "rev-parse", "HEAD"))
+    runs: list[Started] = [
+        ([REQUEST], own, {CTEST: [job("select"), ended("engine-ctest", end)]})
+        for end in (first, last)
+    ]
+    assert replay_engine(head, runs)[0] == int(last != "success")
+
+
+def test_a_red_run_of_another_request_does_not_stop_a_landing_that_needs_no_engine_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = pull_request(tmp_path, "docs/example.md")
+    monkeypatch.chdir(tmp_path)
+    own = both_engine_workflows(tmp_path, "pull_request", "", head)
+    assert own == UNTOUCHED
+    merge_sha = git(tmp_path, "rev-parse", "HEAD")
+    red: Hosted = {CTEST: [job("select"), ended("engine-ctest", "failure")]}
+    runs: list[Started] = [
+        ([], title("pull_request", "e" * 40, 8), red),
+        (
+            [],
+            title("pull_request", merge_sha),
+            {**OTHERS_GREEN, **own},
+        ),
+        ([], title("pull_request", "e" * 40, 8), red),
+    ]
+    assert replay_engine(head, runs) == (0, "")
+
+
+def test_a_run_of_an_earlier_merge_proves_nothing_about_another_engine_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request stays as it is, and its base moves to another engine: same number, same commit."""
+
+    def pin(revision: str) -> str:
+        entry = f"160000,{revision * 40},ragon-engine"
+        git(tmp_path, "update-index", "--add", "--cacheinfo", entry)
+        git(tmp_path, "commit", "-qm", "pin")
+        return git(tmp_path, "rev-parse", "HEAD")
+
+    line(tmp_path)
+    old_base = pin("1")
+    git(tmp_path, "checkout", "-qb", "request")
+    head = commit(tmp_path, SCRIPT)
+    merge(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    old_merge = git(tmp_path, "rev-parse", "HEAD")
+    old = both_engine_workflows(tmp_path, "pull_request", "", head)
+    assert replay_engine(head, old) == (0, "")
+    git(tmp_path, "checkout", "-q", "-B", "line", old_base)
+    pin("2")
+    merge(tmp_path)
+    new_merge = git(tmp_path, "rev-parse", "HEAD")
+    assert git(tmp_path, "rev-parse", "HEAD^2") == head
+    assert git(tmp_path, "diff", "--name-only", old_merge, new_merge) == "ragon-engine"
+    earlier: Started = ([REQUEST], title("pull_request", old_merge), old)
+    current = title("pull_request", new_merge)
+    # Only the engine runs are missing for the new merge.
+    waiting: Started = ([REQUEST], current, {**OTHERS_GREEN, CTEST: None, CHAT: None})
+    code, errors = replay_engine(head, [earlier, waiting])
+    assert (code, f"missing or incomplete: {CTEST}, {CHAT}" in errors) == (1, True)
+    assert current in errors
+    assert "push a commit, or close and reopen the pull request" in errors
+    # They came, and the server does not build with the new pin.
+    red = both_engine_workflows(tmp_path, "pull_request", "", head, server_build="failure")
+    code, errors = replay_engine(head, [earlier, ([REQUEST], current, {**OTHERS_GREEN, **red})])
+    assert (code, f"{CHAT}: workflow concluded failure" in errors) == (1, True)
+    # An older merge that was red does not stop this one either.
+    green = both_engine_workflows(tmp_path, "pull_request", "", head)
+    stale: Started = (*earlier[:2], red)
+    assert replay_engine(head, [stale, ([REQUEST], current, {**OTHERS_GREEN, **green})]) == (0, "")
 
 
 def test_one_commit_in_two_pull_requests_is_judged_for_each_base(
@@ -1064,13 +1165,52 @@ def test_one_commit_in_two_pull_requests_is_judged_for_each_base(
     other = both_engine_workflows(tmp_path, "pull_request", "", head)
     assert other == UNTOUCHED
     assert replay_engine(head, other) == (0, "")
+    others = title("pull_request", git(tmp_path, "rev-parse", "HEAD"), 8)
     merge(tmp_path)
+    mine = title("pull_request", git(tmp_path, "rev-parse", "HEAD"))
     own = both_engine_workflows(tmp_path, "pull_request", "", head, engine_ctest="failure")
     for listed, other_listed in (([REQUEST], [8]), ([REQUEST, 8], [REQUEST, 8]), ([], [])):
-        code, errors = replay_engine(head, [(listed, own), (other_listed, other)])
+        code, errors = replay_engine(head, [(listed, mine, own), (other_listed, others, other)])
         assert (code, f"{CTEST}: workflow concluded failure" in errors) == (1, True)
-    # Even alone and green, the other request's skipped jobs prove nothing here.
+    # Even under this request's title, skipped jobs prove nothing here.
     assert replay_engine(head, other)[0] == 1
+
+
+def rendered(expression: str, github: dict) -> str:
+    """Fill in a `run-name` as GitHub does: context values, and `||` for a value that is not there."""
+
+    def value(term: str) -> object:
+        if term.startswith("'"):
+            return term.strip("'")
+        found: object = {"github": github}
+        for part in term.split("."):
+            found = found.get(part) if isinstance(found, dict) else None
+        return found
+
+    def fill(match: re.Match[str]) -> str:
+        return str(next((v for term in match[1].split("||") if (v := value(term.strip()))), ""))
+
+    return re.sub(r"\$\{\{(.*?)\}\}", fill, expression)
+
+
+@pytest.mark.parametrize("name", list(required_ci.LANDING_JOBS))
+def test_each_required_workflow_names_its_runs_as_the_landing_check_expects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    expression = workflow(name).get("run-name", "")
+    request = {"number": REQUEST, "title": "a title of its own", "head": {"sha": HEAD}}
+    pull = {"event_name": "pull_request", "sha": MERGE, "event": {"pull_request": request}}
+    group = {"event_name": "merge_group", "sha": HEAD, "event": {"merge_group": {}}}
+    assert rendered(expression, pull) == title("pull_request", MERGE)
+    assert rendered(expression, group) == title("merge_group", HEAD)
+    # Other starts have a title too, and it is never that of a landing.
+    push = {"event_name": "push", "sha": HEAD, "event": {}}
+    assert rendered(expression, push) == f"push none {HEAD}"
+    # The check accepts exactly what the workflow makes.
+    head = pull_request(tmp_path, "docs/example.md")
+    monkeypatch.chdir(tmp_path)
+    shown = rendered(expression, {**pull, "sha": git(tmp_path, "rev-parse", "HEAD")})
+    assert replay_engine(head, [([], shown, UNTOUCHED)]) == (0, "")
 
 
 def test_a_docs_only_group_never_waits_for_a_server_build(
@@ -1097,6 +1237,12 @@ def test_a_docs_only_group_never_waits_for_a_server_build(
 def test_only_a_pull_request_has_a_number_and_it_must_be_named(
     arguments: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with patch.object(sys, "argv", [*LANDING_ARGS, "--event", *arguments]):
+    with patch.object(sys, "argv", [*LANDING_ARGS, "--merge", MERGE, "--event", *arguments]):
         assert required_ci.main() == 1
     assert "needs its number" in capsys.readouterr().err
+
+
+def test_the_tested_merge_must_be_a_full_commit(capsys: pytest.CaptureFixture[str]) -> None:
+    with patch.object(sys, "argv", [*LANDING_ARGS, "--merge", MERGE[:12]]):
+        assert required_ci.main() == 1
+    assert "full commit SHA of the tested merge" in capsys.readouterr().err
