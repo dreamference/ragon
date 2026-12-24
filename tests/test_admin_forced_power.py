@@ -160,6 +160,11 @@ def programs(node: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in PROGRAMS:
         (folder / name).write_text(program(name, "0.9.11"), encoding="utf-8")
         (folder / name).chmod(0o755)
+    # The start of each unit as systemd says it; no test asks the systemd of this machine.
+    (folder / "systemctl").write_text(
+        '#!/bin/sh\ncat "$HOME/units" 2>/dev/null\n', encoding="utf-8"
+    )
+    (folder / "systemctl").chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
     monkeypatch.setattr(
         AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(folder / "ragon"))
@@ -357,6 +362,47 @@ def test_failed_update_restores_programs_and_keeps_older_rollback(
     assert versions(programs) == ["0.9.11"] * len(PROGRAMS)
 
 
+def started(home: Path, **ago: float) -> None:
+    """Writes when each unit started, in seconds before now; a unit without a time never did."""
+    now = time.monotonic()
+    blocks = [
+        f"Id={name.replace('_', '-')}.service\nExecMainStartTimestampMonotonic="
+        f"{int((now - seconds) * 1e6)}\n"
+        for name, seconds in ago.items()
+    ]
+    blocks.append("Id=ragon-chat.service\nExecMainStartTimestampMonotonic=0\n")
+    (home / "units").write_text("\n".join(blocks), encoding="utf-8")
+
+
+@pytest.mark.parametrize("cut_off", [False, True])
+def test_a_service_that_started_during_an_undone_update_starts_again(
+    node: Path,
+    programs: Path,
+    restarted: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    cut_off: bool,
+) -> None:
+    """#1305: it kept running the new program, while the status named the old version."""
+    if cut_off:
+        process = request.getfixturevalue("half_done")
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        # The web page runs since before the update, the monitor since after it was cut off.
+        started(node, ragon_web=3600, ragon_node_monitor=0)
+        (node / "hold").unlink()
+        end = time.monotonic() + SECONDS
+        while run("update.run")["summary"].startswith("An update is running"):
+            assert time.monotonic() < end
+    else:
+        started(node, ragon_web=3600, ragon_node_monitor=-1)
+        monkeypatch.setenv("FIXTURE_UPDATE_FAILURE", "error")
+        assert "undone" in run("update.run")["summary"]
+        assert versions(programs) == ["0.9.11"] * len(PROGRAMS)
+    # Only that one: the others still run the program that is back.
+    assert restarted == ["ragon-node-monitor.service"]
+
+
 def test_failed_update_with_unavailable_copy_leaves_recovery_pending(
     node: Path, programs: Path, restarted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -368,7 +414,8 @@ def test_failed_update_with_unavailable_copy_leaves_recovery_pending(
     assert status(node)["version"] == "0.9.12"
     assert status(node)["detail"] == answer["summary"]
     assert marker(node).is_file()
-    assert "not undone yet" in run("update.run")["summary"]
+    again = run("update.run")["summary"]
+    assert "not undone yet" in again and "Install Ragon again on this node" in again
     (node / "missing-copy").rename(programs / ".ragon.rollback")
     AccountsService.undo_cut_off_update()
     assert versions(programs) == ["0.9.11"] * len(PROGRAMS)
