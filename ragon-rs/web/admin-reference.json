@@ -7644,7 +7644,7 @@
    "flags": {
     "long": false,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "helper"
    },
    "pages": [],
@@ -10807,7 +10807,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -10926,7 +10926,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -11219,7 +11219,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -11662,7 +11662,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -11954,7 +11954,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -12062,7 +12062,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -19175,6 +19175,12 @@
    "help": "Show the containers, the store and whether the tool is offered",
    "options": [],
    "action": "images.status"
+  },
+  {
+   "path": "images renew",
+   "help": "Replace a SigLIP container of an older version, which sends usage statistics",
+   "options": [],
+   "action": null
   },
   {
    "path": "images mcp",

@@ -16,7 +16,7 @@ On a Mac the level is set when `ragon` starts: run `ragon airgapped default on` 
 
 A configuration file in a repository can only tighten your setting, never loosen it.
 
-`/airgapped on` covers what the agent runs. It does not unplug the node: downloads you start yourself, updates and [remote access](remote.md) still use the network.
+`/airgapped on` covers what the agent runs. It does not unplug the node: downloads you start yourself, updates and [remote access](remote.md) still use the network. Image search is the exception: with the level at `on`, `ragon-admin images start` and the Admin app refuse to start it, and `ragon-admin server start` sets up no Google, image search or speech-to-text service that the node does not have yet.
 
 At `on`, `ragon exec-server --remote URL` registers this machine only with a registry on your own network. Any other registry is refused before a request leaves.
 

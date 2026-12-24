@@ -1336,6 +1336,18 @@ class DreamferenceCLIController:
         return action()
 
     @classmethod
+    def _is_airgapped(cls) -> bool:
+        """Whether this node is air-gapped, as the Admin runner decides it.
+
+        Returns:
+            bool: True at any level but `off`, also when the level cannot be read.
+        """
+        from dreamference.config.airgapped_resolver import AIRGAPPED_OFF
+        from dreamference.node.node_job import NodeJob
+
+        return NodeJob.node_airgap_level() != AIRGAPPED_OFF
+
+    @classmethod
     def _run_images(cls, args: argparse.Namespace, config: DreamferenceConfig) -> int:
         """Runs `ragon-admin images start|stop|status|renew` (specs/DREAMFERENCE_RAGON_ASK.md §6).
 
@@ -1352,6 +1364,13 @@ class DreamferenceCLIController:
         )
 
         if args.images_command == _ARG_START:
+            if cls._is_airgapped():
+                print(
+                    "❌ Image search did not start: this node is air-gapped, or its air-gap level "
+                    "could not be read. Image search downloads from the internet. `ragon airgapped` "
+                    "shows the level; `ragon airgapped default off` lifts it."
+                )
+                return 1
             if not ImageSearchSidecar.start(
                 config.vllm_host, config.model, siglip=not args.no_siglip
             ):
@@ -4947,14 +4966,31 @@ class DreamferenceCLIController:
     def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
         """Start the sidecars a node runs by default; a failure warns and never blocks the model.
 
+        An air-gapped node gets none it does not have yet: each one downloads and goes online.
+
         Args:
             config: Active DreamferenceConfig, used for the model server's host.
             model (str): The model about to be served.
         """
+        import subprocess
+
         # On a node the Google service runs by default, so /apps can connect accounts
         # (specs/DREAMFERENCE_RAGON_APPS.md §5.1); its failure never blocks the model.
         from dreamference.chat.google_service import GoogleService
+        from dreamference.node.node_identity import NodeIdentity
 
+        if NodeIdentity.read() and cls._is_airgapped():
+            print(
+                "💡 This node is air-gapped, so a Google, image search or speech-to-text service that "
+                "is not here yet is not set up. The model starts anyway."
+            )
+            # An old SigLIP container that sends usage statistics is still replaced, from the image
+            # it ran: nothing is downloaded (#2279).
+            try:
+                cls._renew_siglip()
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"⚠️  The SigLIP pre-filter was not checked for usage statistics: {exc}")
+            return
         if GoogleService.ensure_on_node() is False:
             print(f"⚠️  {GoogleService.problem}")
         # Image search and speech-to-text the same way (decided; ASK §19.6):
