@@ -802,9 +802,16 @@ def test_attempts_out_of_time_or_unchanged_leave_no_worktree_and_no_branch(bon, 
 
 
 def test_the_window_closing_chooses_among_the_attempts_that_finished(bon, monkeypatch):
-    # The whole window passes; the first attempt must fit in it, on a loaded Windows machine too.
-    window = 30 if sys.platform == "win32" else 6
-    status, record, _ = run_best_of(bon, monkeypatch, ["good", "hang", "good"], window_s=window)
+    # The window closes 3 s into the second attempt, however long the first took on this machine.
+    deadline_of = NightShiftBestOfN._attempt_deadline
+
+    def closes_in_the_second(self, number):
+        if number == 2:
+            self.window_end = time.time() + 3
+        return deadline_of(self, number)
+
+    monkeypatch.setattr(NightShiftBestOfN, "_attempt_deadline", closes_in_the_second)
+    status, record, _ = run_best_of(bon, monkeypatch, ["good", "hang", "good"], window_s=300)
     assert status == "done"
     best = record["result"]["best_of"]
     assert (best["ran"], best["chosen"]) == (2, 1)
