@@ -280,34 +280,55 @@ mod tests {
         assert_eq!(out.last().map(|a| a.to_string_lossy().into_owned()).as_deref(), Some("exec"));
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn offered_uses_the_installed_platform_node_marker() {
+        use std::fs;
+
+        // The launcher test harness already re-execs this case with a private HOME.
+        let case = PathBuf::from(std::env::var_os("RAGON_TEST_CASE_FILE").unwrap());
+        let executable = std::env::current_exe().unwrap();
+        assert!(
+            !crate::launcher_test_home::inside(&executable, case.parent().unwrap()),
+            "the platform marker case must run the launcher test binary outside its fixture"
+        );
+
+        let home = ragon_node_locator::home_dir().unwrap();
+        let admin = home.join(ADMIN_LINK);
+        let secret = home.join(SECRET_FILE);
+        fs::create_dir_all(admin.parent().unwrap()).unwrap();
+        fs::create_dir_all(secret.parent().unwrap()).unwrap();
+        fs::write(&admin, "").unwrap();
+        fs::write(&secret, "test").unwrap();
+
+        let marker = ragon_node_locator::node_id_file().unwrap();
+        assert!(offered(false, true).is_none());
+        fs::write(marker, "test-node").unwrap();
+        let server = offered(false, true).expect("the installed node offers image search");
+        assert_eq!(server.command, admin);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn offered_uses_the_installed_platform_node_marker() {
         use std::{fs, process::Command};
 
-        // An isolated child can exercise offered() without changing other tests' environment.
+        // Windows discovers the native sidecar beside the test executable.
         const CHILD: &str = "RAGON_TEST_IMAGE_REGISTRATION";
         if std::env::var_os(CHILD).is_some() {
-            #[cfg(not(windows))]
-            {
-                let case = PathBuf::from(std::env::var_os("RAGON_TEST_CASE_FILE").unwrap());
-                let executable = std::env::current_exe().unwrap();
-                assert!(
-                    !crate::launcher_test_home::inside(&executable, case.parent().unwrap()),
-                    "the platform marker case must run the launcher test binary outside its fixture"
-                );
-            }
             let home = ragon_node_locator::home_dir().unwrap();
             let marker = ragon_node_locator::node_id_file().unwrap();
             assert!(offered(false, true).is_none());
             fs::create_dir_all(marker.parent().unwrap()).unwrap();
             fs::write(&marker, "test-node").unwrap();
             let server = offered(false, true).expect("the installed node offers image search");
-            if cfg!(windows) {
-                assert!(!home.join(".config/dreamference/node-id").exists());
-                assert_eq!(server.command, std::env::current_exe().unwrap().with_file_name("ragon-image-search.exe"));
-            } else {
-                assert_eq!(server.command, home.join(ADMIN_LINK));
-            }
+            assert!(!home.join(".config/dreamference/node-id").exists());
+            assert_eq!(
+                server.command,
+                std::env::current_exe()
+                    .unwrap()
+                    .with_file_name("ragon-image-search.exe")
+            );
             return;
         }
 
