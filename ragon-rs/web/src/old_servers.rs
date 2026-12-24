@@ -33,21 +33,22 @@ pub struct WebServer {
     pub pid: u32,
     /// Whether launchd started it: the agent that `ragon web start` writes.
     pub agent: bool,
-    /// How long it runs, in whole seconds.
-    pub age: Duration,
+    /// When it was started, at most a second and a moment too early.
+    pub began: SystemTime,
     pub program: PathBuf,
     pub port: u16,
 }
 
 /// Those of every account, on a system whose `ps` shows them; None when it cannot be asked.
 fn running() -> Option<Vec<WebServer>> {
+    let asked = SystemTime::now();
     let listing = Command::new("ps").args(["-axww", "-o", COLUMNS]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    let servers = String::from_utf8_lossy(&listing.stdout).lines().filter_map(server_in).collect();
+    let servers = String::from_utf8_lossy(&listing.stdout).lines().filter_map(|line| server_in(line, asked)).collect();
     listing.status.success().then_some(servers)
 }
 
 /// The server in one line of `ps`; None for any other program.
-fn server_in(line: &str) -> Option<WebServer> {
+fn server_in(line: &str, asked: SystemTime) -> Option<WebServer> {
     let mut rest = line;
     let mut word = || {
         let (word, after) = rest.trim_start().split_once(char::is_whitespace)?;
@@ -66,7 +67,8 @@ fn server_in(line: &str) -> Option<WebServer> {
         account: account.into(),
         pid: pid.parse().ok()?,
         agent: parent == "1",
-        age: elapsed(age)?,
+        // `ps` leaves out the part of a second that has begun.
+        began: asked.checked_sub(elapsed(age)? + Duration::from_secs(1))?,
         program: program.into(),
         port: options.nth(1).and_then(|port| port.parse().ok()).unwrap_or(DEFAULT_PORT),
     })
@@ -80,11 +82,22 @@ fn elapsed(text: &str) -> Option<Duration> {
 }
 
 impl WebServer {
-    /// Whether its program was replaced after it was started.
+    /// Whether its program was put there after it was started. The time of the file's content may be
+    /// that of the build: an app keeps it when it is unpacked. Nothing sets the time of its entry back.
+    #[cfg(unix)]
     fn replaced(&self) -> bool {
-        // `ps` leaves out the part of a second that has begun.
-        let began = SystemTime::now() - self.age - Duration::from_secs(1);
-        std::fs::metadata(&self.program).and_then(|file| file.modified()).is_ok_and(|written| written > began)
+        use std::os::unix::fs::MetadataExt;
+        let since = |time: SystemTime| time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        std::fs::metadata(&self.program).is_ok_and(|file| {
+            let (seconds, nanos) = (u64::try_from(file.ctime()), u32::try_from(file.ctime_nsec()));
+            seconds.is_ok_and(|seconds| Duration::new(seconds, nanos.unwrap_or_default()) > since(self.began))
+        })
+    }
+
+    /// Only a Mac node's update restarts web servers.
+    #[cfg(not(unix))]
+    fn replaced(&self) -> bool {
+        false
     }
 
     /// Whether it answers other than a server that is closed to all but the node's primary; None when
@@ -101,7 +114,9 @@ impl WebServer {
             }
         };
         let _ = stream.set_read_timeout(Some(LOOK));
-        let _ = write!(stream, "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", self.port);
+        // In one piece: a server that answers the first of several and hangs up resets the connection.
+        let request = format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", self.port);
+        let _ = stream.write_all(request.as_bytes());
         let mut answer = Vec::new();
         let _ = stream.take(1 << 16).read_to_end(&mut answer);
         let answer = String::from_utf8_lossy(&answer);
@@ -167,9 +182,9 @@ fn restarted(servers: &[WebServer], restart: impl Fn(u32) -> bool) -> Vec<String
 /// A line for each web server of this machine that is not closed after the node was paired, or may not
 /// be: which one it is, and how to start it again. The first character is one the primary passes on to
 /// the person (`NODE_SAYS`, dreamference/node/node_certificate.py). `state` is the folder of this
-/// account's own server, the only one that can be asked about on Windows. It ends within [`LOOK`].
-pub fn open_here(state: &Path) -> Vec<String> {
-    let until = Instant::now() + LOOK;
+/// account's own server, the only one that can be asked about on Windows. It ends within [`LOOK`], or `within`.
+pub fn open_here(state: &Path, within: Duration) -> Vec<String> {
+    let until = Instant::now() + LOOK.min(within);
     let servers = if cfg!(windows) {
         Some(own(state).into_iter().collect())
     } else {
@@ -184,7 +199,7 @@ pub fn open_here(state: &Path) -> Vec<String> {
 /// The server that this account's state folder tells of.
 fn own(state: &Path) -> Option<WebServer> {
     let (pid, port) = (server_pid(state)?, running_port(state));
-    Some(WebServer { uid: 0, account: "this account".into(), pid, agent: false, age: Duration::ZERO, program: PathBuf::new(), port })
+    Some(WebServer { uid: 0, account: "this account".into(), pid, agent: false, began: SystemTime::UNIX_EPOCH, program: PathBuf::new(), port })
 }
 
 /// Runs `work` in a thread that is not waited for: one that hangs ends with the command.
@@ -228,19 +243,19 @@ mod tests {
     use super::*;
 
     fn server(line: &str) -> WebServer {
-        server_in(line).unwrap_or_else(|| panic!("{line}"))
+        server_in(line, SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 30)).unwrap_or_else(|| panic!("{line}"))
     }
 
     #[test]
     fn a_web_server_is_found_among_the_processes() {
         let agent = server("  501   812     1 02-03:04:05 anna  /Applications/My Tools/ragon web serve --lan --port 8790");
-        let age = Duration::from_secs(((2 * 24 + 3) * 60 + 4) * 60 + 5);
+        let began = |age: u64| SystemTime::UNIX_EPOCH + Duration::from_secs((1 << 30) - 1 - age);
         let program = "/Applications/My Tools/ragon".into();
-        assert_eq!(agent, WebServer { uid: 501, account: "anna".into(), pid: 812, agent: true, age, program, port: 8790 });
+        assert_eq!(agent, WebServer { uid: 501, account: "anna".into(), pid: 812, agent: true, began: began(((2 * 24 + 3) * 60 + 4) * 60 + 5), program, port: 8790 });
         let by_hand = server("502 90 77 00:07 bert ragon web serve");
-        assert!(!by_hand.agent && by_hand.port == DEFAULT_PORT && by_hand.age == Duration::from_secs(7));
+        assert!(!by_hand.agent && by_hand.port == DEFAULT_PORT && by_hand.began == began(7));
         for other in ["501 1 1 00:07 anna /bin/ragon web status", "501 1 1 00:07 anna grep ragon web serve", "501 1 1 00:07 anna /bin/ragon web server", ""] {
-            assert_eq!(server_in(other), None, "{other}");
+            assert_eq!(server_in(other, SystemTime::now()), None, "{other}");
         }
     }
 
@@ -250,9 +265,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let program = folder.path().join("ragon");
         std::fs::write(&program, "old").unwrap();
-        let written = std::fs::metadata(&program).unwrap().modified().unwrap();
-        let ago = |seconds| std::fs::File::options().write(true).open(&program).unwrap().set_modified(written - Duration::from_secs(seconds)).unwrap();
-        ago(3600);
+        // Longer than `ps` rounds, so that the process is younger than its file.
+        std::thread::sleep(Duration::from_secs(2));
         let mut child = Command::new("bash")
             .args(["-c", "exec -a \"$0 web serve --lan --port 8791\" sleep 60", program.to_str().unwrap()])
             .spawn()
@@ -262,13 +276,18 @@ mod tests {
         while find().is_none() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let before = find().map(|server| server.replaced());
-        ago(0);
-        std::fs::write(&program, "new").unwrap();
+        let before = find();
+        // An archive's file keeps the time of the build, long before the process began.
+        let unpacked = folder.path().join("unpacked");
+        std::fs::write(&unpacked, "new").unwrap();
+        let built = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&unpacked).unwrap().set_modified(built).unwrap();
+        let untouched = before.map(|server| restarted(&[server], |_| panic!("it runs the file that is there")));
+        std::fs::rename(&unpacked, &program).unwrap();
         let after = find();
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(before, Some(false), "it runs the file that is there");
+        assert_eq!(untouched, Some(Vec::new()), "it is listed and left alone");
         let mut old = after.expect("it is listed");
         assert_eq!((old.pid, old.port), (child.id(), 8791));
         assert!(old.replaced(), "the file is newer than the process");
@@ -287,9 +306,6 @@ mod tests {
         old.agent = false;
         let by_hand = restarted(std::slice::from_ref(&old), |_| panic!("launchd does not know it"));
         assert!(by_hand[0].contains(&format!("end process {}", old.pid)), "{by_hand:?}");
-        // One that was started after the update is left alone.
-        ago(3600);
-        assert!(restarted(&[old], |_| panic!("not replaced")).is_empty());
     }
 
     fn answer_at(listener: std::net::TcpListener, answer: &str) {
