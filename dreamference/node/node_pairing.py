@@ -47,6 +47,11 @@ if TYPE_CHECKING:
     from dreamference.node.fleet_session import FleetSession
 
 INFO_OPERATION: Final[str] = "info"
+# In the record of an older release's pairing once its node has answered through the key (#1871).
+CHECKED: Final[str] = "checked_after_upgrade"
+# What may go to such a node before that: the check itself, and what takes the pairing back.
+UNCHECKED_REQUESTS: Final[tuple[str, ...]] = (INFO_OPERATION, "unpair", "wipe", "cluster-leave")
+CHECK_TIMEOUT: Final[int] = 60
 FORCED_COMMAND_REFUSAL_EXIT: Final[int] = 2
 KEY_NAME: Final[str] = "ragon-node_ed25519"
 WINDOWS_EXECUTABLE_SUFFIX: Final[str] = ".exe"
@@ -801,6 +806,56 @@ class NodePairing:
         cls._resolved.clear()
 
     @classmethod
+    def check_old_pairing(cls, record: dict[str, Any], request: str = "") -> None:
+        """Checks a pairing that an older release saved, once, before anything else goes to it.
+
+        That release saved a pairing before the node had answered through the key, and wrote
+        nothing once it had, so nothing tells a pairing that was stopped there from a finished one.
+        The node is asked for its id first. One that does not answer stays paired, and is asked
+        again before the next request; another machine's answer leaves the pairing not confirmed.
+
+        Args:
+            record: The paired node's record.
+            request: What is to be sent; empty for something that is not a `serve-job` request.
+
+        Raises:
+            LookupError: It is not to be sent.
+        """
+        from dreamference.node.old_way_nodes import OLD_WAY
+
+        if request.split(" ")[0] in UNCHECKED_REQUESTS:
+            return
+        node_id = record["node"]
+        stored = cls.stored(node_id)
+        # A record of this release says `old_way` false from the start.
+        if stored is None or stored.get(OLD_WAY) is False or stored.get(CHECKED) is True:
+            return
+        name = record.get("name") or node_id
+        if stored.get(UNCONFIRMED) is not True:
+            answer = cls.run(record, INFO_OPERATION, timeout=CHECK_TIMEOUT)
+            try:
+                info = json.loads(answer.stdout) if answer.returncode == 0 else None
+            except ValueError:
+                info = None
+            answered = info.get("node") if isinstance(info, dict) else None
+            if not answered:
+                raise LookupError(
+                    f"{name} was paired by an older release and does not answer the check that "
+                    f"is due before anything is sent to it: {(answer.stderr or '').strip()[-200:]}"
+                )
+            with cls.node_lock(node_id):
+                current = cls.stored(node_id)
+                if current is not None and cls.same_pairing(current, stored):
+                    mark = CHECKED if answered == node_id else UNCONFIRMED
+                    cls._save({**current, mark: True})
+            if answered == node_id:
+                return
+        raise LookupError(
+            f"the pairing of {name} is not confirmed: another machine answered through its key. "
+            f"Pair it again: ragon-admin node add {name}"
+        )
+
+    @classmethod
     def ssh_command(
         cls, record: dict[str, Any], request: str, *, known_hosts: Path | None = None
     ) -> list[str]:
@@ -815,8 +870,11 @@ class NodePairing:
             List[str]: The argv, to the address the node answers at now (`resolve`).
 
         Raises:
-            LookupError: The node is not on the network; its remembered address was not tried.
+            LookupError: The node is not on the network; its remembered address was not tried. Or
+                the request has to wait for `check_old_pairing`.
         """
+        if known_hosts is None:  # a private pin file is a pairing of now
+            cls.check_old_pairing(record, request)
         address = cls.resolve(record)
         if address is None:
             raise LookupError(

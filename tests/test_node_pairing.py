@@ -4229,3 +4229,71 @@ def test_a_push_leaves_the_unconfirmed_record_of_another_account(push_recording,
     assert "already has a pairing" in capsys.readouterr().out
     assert NodePairing.stored(NODE)["user"] == "someone-else"
     assert not push_recording.authorized.exists()
+
+
+# -- a pairing an older release saved (#1871) -----------------------------------------------------
+
+
+class OldPairing:
+    """The record 0.9.10 wrote once the node had taken the key, and what the node is then asked.
+
+    It wrote it before the node had answered through the key, and nothing more once it had, so a
+    pairing that was stopped there and a finished one look the same.
+    """
+
+    def __init__(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(NodePairing, "nodes_dir", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(NodePairing, "resolve", classmethod(lambda cls, record: "node.invalid"))
+        self.record = {"node": NODE, "name": "spark-1", "user": "owner", "ssh_port": 22}
+        NodePairing.record_path(NODE).write_text(json.dumps(self.record))
+        self.info = answer(0, json.dumps({"node": NODE}))
+        self.asked = []
+
+        def ssh(argv, **_):
+            self.asked.append(argv[-1])
+            return self.info if argv[-1] == "info" else answer()
+
+        monkeypatch.setattr(node_pairing.subprocess, "run", ssh)
+
+    def ask(self, request="job-list"):
+        return NodePairing.run(self.record, request).returncode
+
+
+def test_a_pairing_of_an_older_release_is_checked_once_before_its_first_request(
+    monkeypatch, tmp_path
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert (old.ask(), old.ask()) == (0, 0)
+    assert old.asked == ["info", "job-list", "job-list"]
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+
+
+@pytest.mark.parametrize(
+    "info", [answer(255, "", "ssh: connect: timed out"), answer(0, "not ragon")]
+)
+def test_an_older_pairing_stays_paired_while_its_node_cannot_be_checked(
+    monkeypatch, tmp_path, info
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = info
+    assert old.ask() == 255
+    assert old.asked == ["info"]
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    old.info = answer(0, json.dumps({"node": NODE}))
+    assert old.ask() == 0
+    assert old.asked == ["info", "info", "job-list"]
+
+
+def test_an_older_pairing_that_another_machine_answers_is_not_confirmed(monkeypatch, tmp_path):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": "99999999-2222-4333-8444-555555555555"}))
+    assert (old.ask(), old.ask()) == (255, 255)
+    assert old.asked == ["info"]
+    assert NodePairing.paired() == []
+
+
+def test_a_pairing_of_this_release_is_not_checked_again(monkeypatch, tmp_path):
+    old = OldPairing(monkeypatch, tmp_path)
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, "old_way": False}))
+    assert old.ask() == 0
+    assert old.asked == ["job-list"]
