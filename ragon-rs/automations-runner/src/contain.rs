@@ -10,24 +10,22 @@
 //! There is no CPU quota on a Mac: the run gets a lower priority instead.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Child;
+use std::process::{Child, Command};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+pub use crate::limits::Caps;
 use ragon_supervisor::footprint::{Footprint, SIGKILL, SystemFootprint, signal_job};
 
 /// How often the processes are measured.
 const SAMPLE: Duration = Duration::from_secs(1);
 
-/// What a run may use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Caps {
-    pub memory_bytes: u64,
-    pub processes: usize,
-    /// How long the processes may exist, whatever the runner does (`RuntimeMaxSec` on Linux).
-    pub lifetime: Duration,
+/// The app-server leads a process group of its own.
+pub fn prepare(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
 }
 
 /// The processes of one run, known by pid and start time.

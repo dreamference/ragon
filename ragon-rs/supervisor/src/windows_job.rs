@@ -13,13 +13,17 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectAssociateCompletionPortInformation, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+    JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectAssociateCompletionPortInformation, JobObjectBasicAccountingInformation,
+    JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+use windows_sys::Win32::System::Threading::{
+    ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetCurrentProcess, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+};
 
 /// `CREATE_SUSPENDED | CREATE_NO_WINDOW`, the creation flags of the engine.
 pub const ENGINE_CREATION_FLAGS: u32 =
@@ -43,6 +47,12 @@ const MSG_JOB_MEMORY_LIMIT: u32 = 10;
 pub struct JobLimits {
     pub memory_bytes: u64,
     pub max_processes: u32,
+}
+
+/// `percent` of one processor as Windows counts it: hundredths of a percent of all of them. None when
+/// that is the whole machine.
+fn cpu_rate(percent: u32, processors: u32) -> Option<u32> {
+    (processors.saturating_mul(100) > percent).then(|| (percent.saturating_mul(100) / processors).max(1))
 }
 
 /// A Job Object with limits and a completion port that reports the memory cap.
@@ -90,6 +100,27 @@ impl LimitedJob {
             }
             Ok(limited)
         }
+    }
+
+    /// Holds everything in the job to `percent` of one processor (400 is four of them). A machine with
+    /// no more than that has nothing to hold.
+    pub fn cap_cpu(&self, percent: u32) -> io::Result<()> {
+        // SAFETY: no preconditions.
+        let processors = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        let Some(rate) = cpu_rate(percent, processors) else { return Ok(()) };
+        // SAFETY: valid job handle; plain data with the flags that make `CpuRate` the union's member.
+        let ok = unsafe {
+            let mut info: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION = std::mem::zeroed();
+            info.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+            info.Anonymous.CpuRate = rate;
+            SetInformationJobObject(
+                self.job.0,
+                JobObjectCpuRateControlInformation,
+                (&info as *const JOBOBJECT_CPU_RATE_CONTROL_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
 
     pub fn adopt_suspended(&self, child: &Child) -> io::Result<()> {
@@ -268,4 +299,52 @@ pub(crate) fn resume_threads(pid: u32) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn a_cpu_share_is_of_the_whole_machine() {
+        assert_eq!(cpu_rate(400, 32), Some(1250));
+        assert_eq!(cpu_rate(400, 8), Some(5000));
+        assert_eq!(cpu_rate(400, 4), None);
+        assert_eq!(cpu_rate(400, 2), None);
+    }
+
+    /// One endless loop of `cmd` takes a whole processor when nothing holds it.
+    #[test]
+    fn a_job_gets_no_more_processor_time_than_its_cap() {
+        let mut job = LimitedJob::new(JobLimits { memory_bytes: 1 << 30, max_processes: 64 }).unwrap();
+        job.cap_cpu(50).unwrap();
+        let began = std::time::Instant::now();
+        let mut child = Command::new("cmd")
+            .args(["/d", "/c", "for /L %i in (0,0,1) do @rem"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .creation_flags(ENGINE_CREATION_FLAGS)
+            .spawn()
+            .unwrap();
+        job.adopt_suspended(&child).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        let (used, wall) = (cpu_seconds(&child), began.elapsed().as_secs_f64());
+        job.terminate(1).unwrap();
+        let _ = child.wait();
+        assert!(used > 0.5, "the loop did not run: {used} s");
+        assert!(used < wall * 0.75, "{used} s of processor time in {wall} s under a cap of half a processor");
+    }
+
+    fn cpu_seconds(child: &Child) -> f64 {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
+        let none = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut ended, mut kernel, mut user) = (none, none, none, none);
+        // SAFETY: the child's own handle and four out parameters.
+        assert_ne!(unsafe { GetProcessTimes(child.as_raw_handle() as HANDLE, &mut created, &mut ended, &mut kernel, &mut user) }, 0);
+        let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        (ticks(kernel) + ticks(user)) as f64 / 1e7
+    }
 }
