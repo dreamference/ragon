@@ -979,6 +979,64 @@ fn the_undo_tries_again_to_start_a_container_that_did_not_start() {
     linux.leaves_nothing();
 }
 
+/// After the undo the policy is Docker's and a person's again, also of a container whose start failed: the
+/// next try goes by what it has now.
+#[test]
+fn a_policy_that_somebody_changes_after_a_failed_start_counts() {
+    for (now, is_started) in [("no", false), ("always", true)] {
+        let linux = Linux::new();
+        linux.record(State::Leaving);
+        let folder = linux.container("b1", "dreamference-searxng", "unless-stopped");
+        linux.machine().guard_starts(true).unwrap();
+        let image = |now: &'static str| {
+            change(&folder, "config.v2.json", |config| {
+                config["Image"] = now.into()
+            });
+        };
+        image("gone");
+        linux.leave().unwrap_err();
+        assert!(linux.policy("b1").contains("unless-stopped"));
+        // A try that fails once more changes nothing.
+        assert!(linux.started().1.is_err());
+        docker(&["update", &format!("--restart={now}"), "b1"]).unwrap();
+        assert_eq!(linux.started().1.is_err(), is_started);
+        image("there");
+        let (started, said) = linux.started();
+        assert_eq!((!started.is_empty(), said), (is_started, Ok(())));
+        assert!(linux.policy("b1").contains(&format!("\"{now}\"")));
+        linux.boots();
+        assert_eq!(linux.started(), (vec![], Ok(())));
+        assert!(linux.policy("b1").contains(&format!("\"{now}\"")));
+        linux.leaves_nothing();
+    }
+}
+
+/// The start that is still owed is not lost when the set-up comes back in the same boot.
+#[test]
+fn a_failed_start_of_the_undo_is_tried_by_the_next_set_up_too() {
+    let linux = Linux::new();
+    linux.record(State::Leaving);
+    let folder = linux.container("b1", "dreamference-searxng", "unless-stopped");
+    linux.machine().guard_starts(true).unwrap();
+    let image = |now: &'static str| {
+        change(&folder, "config.v2.json", |config| {
+            config["Image"] = now.into()
+        });
+    };
+    image("gone");
+    linux.leave().unwrap_err();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Adopting);
+    linux.machine().guard_starts(true).unwrap();
+    image("there");
+    assert_eq!(
+        linux.started(),
+        (vec!["dreamference-searxng".into()], Ok(()))
+    );
+    linux.leave().unwrap();
+    assert!(linux.policy("b1").contains("unless-stopped"));
+}
+
 /// Docker's own start: everything had ended with the machine, and it goes by the policies.
 fn docker_boots(linux: &Linux) {
     for item in fs::read_dir(linux.base().join("docker/containers")).unwrap() {

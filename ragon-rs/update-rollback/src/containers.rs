@@ -12,7 +12,7 @@
 //!    ([`convert`]).
 //! 4. The undo repeats step 1, then removes the record.
 //! 5. Each container is started if it is due, gets its policy back, and is noted in [`UNDONE`]
-//!    ([`give_back`]). One that does not start is not noted.
+//!    ([`give_back`]). One that did not start is noted as such and tried again.
 //! 6. In a later boot step 5 comes once more. Then the units go, the service last, and then the files
 //!    ([`forget`]).
 //!
@@ -144,6 +144,9 @@ struct Notes {
 struct Undone {
     boot: String,
     containers: BTreeSet<String>,
+    /// Those of them that did not start and are still to be started.
+    #[serde(default)]
+    failed: BTreeSet<String>,
 }
 
 /// A container of Ragon.
@@ -277,21 +280,25 @@ pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> 
     let mut notes = Notes::read(state)?;
     let mut faults = Vec::new();
     for found in all(data)? {
-        // Once given back, the policy belongs to whoever changes it.
-        if undone.containers.contains(&found.id) {
+        let again = undone.failed.contains(&found.id);
+        if undone.containers.contains(&found.id) && !again {
             continue;
         }
-        if let Some(restart) = found.restart(&notes) {
-            let mut started = Ok(());
-            if found.is_due(&restart, &notes) {
-                started = found.start(data, state, docker, &restart, &mut notes);
+        // Once given back, the policy belongs to whoever changes it.
+        let restart = match again {
+            true => found.policy.starts(),
+            false => found.restart(&notes),
+        };
+        undone.failed.remove(&found.id);
+        if let Some(restart) = restart {
+            if found.is_due(&restart, &notes)
+                && let Err(why) = found.start(data, state, docker, &restart, &mut notes)
+            {
+                faults.push(why);
+                undone.failed.insert(found.id.clone());
             }
             if found.policy.starts().is_none() && !found.is_killed(&notes) {
                 docker(&["update", &format!("--restart={restart}"), &found.id])?;
-            }
-            if let Err(why) = started {
-                faults.push(why);
-                continue;
             }
         }
         undone.containers.insert(found.id);
