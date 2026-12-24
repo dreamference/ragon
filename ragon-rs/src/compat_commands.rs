@@ -405,7 +405,7 @@ mod tests {
         assert_eq!(resolve("tools:ship", "v2", &commands, &project), Some(format!("Ship v2 with {at}/ship.sh.")));
         assert_eq!(
             resolve("tools:lint", "src", &commands, &project),
-            Some(format!("Base directory for this skill: {at}/skills/lint\n\nRun {at}/lint.sh on src."))
+            Some(format!("Base directory for this skill: {}\n\nRun {at}/lint.sh on src.", plugin.join("skills").join("lint").display()))
         );
     }
 
