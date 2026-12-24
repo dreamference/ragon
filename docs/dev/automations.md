@@ -41,7 +41,7 @@ Automations are Codex's scheduled tasks, run by Ragon. The file format is upstre
 - **Model down.** A failed health check of the model server retries every 5 minutes for up to 30 minutes (`MODEL_WINDOW_MS`), then skips with "model down".
 - **Paused** automations are not scheduled at all, and resuming does not catch up.
 - **Skips are run records.** Three skips in a row raise one inbox item.
-- **The reports endpoint** caps a report at `REPORT_CHARS` (3 500) for the phone bridges.
+- **The reports endpoint** caps a report at `REPORT_CHARS` (3 500) for the phone bridges, each free text of the desktop app's own reports at `REPORT_FIELD_CHARS` (4 000) and one answer to a bridge at 1 MB. A bridge is handed only what the store's report index (`ragon-rs/automations/src/report_index.rs`) lists: results saved with `report_eligible`, that is finished with `/airgapped` off from start to end, in the order they were saved. An index or a listed record that cannot be verified gives 503 and no reports; results from before the index stay local.
 
 ## A run
 
