@@ -201,13 +201,21 @@ export const badgeRuns = (runs: readonly AutomationRun[], withNight = false): Au
 export const runTitle = (run: AutomationRun, automation?: AutomationView | null): string =>
   run.night_task?.trim().split("\n")[0] || automation?.file?.name?.trim() || run.automation_id;
 
-/** The Night Shift tasks that `runs` show, by id. */
-export const nightTaskIds = (runs: readonly AutomationRun[]): string[] => runs.flatMap((run) => run.night_task_id ?? []);
+/** Whether a run is the result of a Night Shift task. The run of an automation that queues tasks names one too, without its result. */
+export const isNightResult = (run: AutomationRun): boolean => run.automation_id === "night-shift" && Boolean(run.night_task_id);
 
-/** The Night Shift runs still unread that the marks of Night Shift's own inbox (nightinbox.ts) say were read. */
+/** When the run of each Night Shift task ended, by the task's id. */
+export const nightRunEnds = (runs: readonly AutomationRun[]): Record<string, number> =>
+  Object.fromEntries(runs.filter(isNightResult).map((run) => [run.night_task_id, runStampMs(run)]));
+
+/** Whether a finished task's result is among the runs. A marked run is kept as it was, though an interrupted task goes on the next night. */
+export const shownAsRun = (task: { id: string; at: string | null }, ends: Record<string, number>): boolean =>
+  ends[task.id] !== undefined && !(Date.parse(task.at ?? "") > ends[task.id]);
+
+/** The Night Shift runs still unread that the marks of Night Shift's own inbox (nightinbox.ts) say were read; not one that goes on the next night. */
 export const readBefore = (runs: readonly AutomationRun[], seen: string | null, read: readonly string[]): AutomationRun[] =>
-  runs.filter((run) => !run.read && !run.archived && run.night_task_id
-    && !isUnread({ id: run.night_task_id, status: "done", at: new Date(runStampMs(run)).toISOString() }, seen, read));
+  runs.filter((run) => !run.read && !run.archived && run.state !== "timed_out" && isNightResult(run)
+    && !isUnread({ id: run.night_task_id!, status: "done", at: new Date(runStampMs(run)).toISOString() }, seen, read));
 
 /** Read, unarchived Inbox runs that "Archive all read" archives (§4.6). */
 export function archivableReadRuns(runs: readonly AutomationRun[]): AutomationRun[] {

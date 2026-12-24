@@ -14,7 +14,7 @@ const task = (night: string, id: string, fields: Record<string, unknown>) => {
 describe("Night Shift's unread results as runs (night_in_scheduled)", () => {
   const at = "2015-10-20T03:00:00+01:00";
   const tasks = [{ id: "a", status: "done", at }, { id: "b", status: "done", at }];
-  const run = (id: string, over: Record<string, unknown> = {}) => ({ night_task_id: id, read: false, archived: false, findings: true, state: "done", ...over });
+  const run = (id: string, over: Record<string, unknown> = {}) => ({ automation_id: "night-shift", night_task_id: id, ended_at_ms: Date.parse(at), read: false, archived: false, findings: true, state: "done", ...over });
 
   it("counts by the run's own mark, whatever the window's older marks say", () => {
     const marks = { nightSeen: "2015-10-21T08:00:00Z", nightRead: ["a"] };
@@ -26,6 +26,11 @@ describe("Night Shift's unread results as runs (night_in_scheduled)", () => {
   it("counts a finished task without a run by the window's marks, and no other automation's run", () => {
     expect(unreadAsRuns(tasks, {}, { runs: [run("a", { read: true }), { read: false, findings: true, state: "done" }] })).toBe(1);
     expect(unreadAsRuns(tasks, { nightRead: ["b"] }, { runs: [run("a", { read: true })] })).toBe(0);
+  });
+
+  it("counts a task by the window's marks when its run only queued it, or ended before it did", () => {
+    expect(unreadAsRuns(tasks, {}, { runs: [run("a", { automation_id: "weekly-check", findings: false, archived: true }), run("b", { read: true })] })).toBe(1);
+    expect(unreadAsRuns(tasks, {}, { runs: [run("a", { read: true, ended_at_ms: Date.parse(at) - 1 }), run("b", { read: true })] })).toBe(1);
   });
 
   it("does not take an answer without runs for none", () => {

@@ -77,7 +77,7 @@ import { PullRequestsTab } from "./PullRequestsTab";
 import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { AutomationRunBanner } from "./AutomationRunBanner";
-import { badgeRuns, nightInScheduledOn, nightTaskIds, readBefore, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
+import { badgeRuns, nightInScheduledOn, nightRunEnds, readBefore, resolveAutomationPermissions, scheduledViewOn, shownAsRun, type AutomationRun, type AutomationView } from "./automations";
 import { AutomationsPanel, SavedAutomationsNote } from "./AutomationsPanel";
 import { ScheduledView } from "./ScheduledView";
 import { isUnread, markRead, prunedNight } from "./nightinbox";
@@ -528,9 +528,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [reviewSettings, setReviewSettings] = useState(false);
   /** Automations in Scheduled (`[features] scheduled_view`): the switch, what a link asked for, the run shown in Work, and the unread ones. */
   const [scheduledView, setScheduledView] = useState(false);
-  /** Night Shift's results are among those runs (`[features] night_in_scheduled`), and the tasks they stand for. */
+  /** Night Shift's results are among those runs (`[features] night_in_scheduled`), and when those runs ended, by task. */
   const [nightInScheduled, setNightInScheduled] = useState(false);
-  const [nightAsRuns, setNightAsRuns] = useState<readonly string[]>([]);
+  const [nightAsRuns, setNightAsRuns] = useState<Record<string, number>>({});
   const [automationAsked, setAutomationAsked] = useState<{ run: string | null } | null>(null);
   const [automationRun, setAutomationRun] = useState<{ run: AutomationRun; automation: AutomationView | null } | null>(null);
   const [automationsUnread, setAutomationsUnread] = useState<readonly AutomationRun[]>([]);
@@ -557,8 +557,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [agentsHidden, setAgentsHidden] = useState(false);
   const [memoryModes, setMemoryModes] = useState<Record<string, "enabled" | "disabled">>({});
   /** The unread tasks of Night Shift's own inbox; one shown as a run has that run's mark instead. */
-  const [nightUnseenTasks, setNightUnseenTasks] = useState<readonly string[]>([]);
-  const nightUnseen = nightUnseenTasks.filter((id) => !nightAsRuns.includes(id)).length;
+  const [nightUnseenTasks, setNightUnseenTasks] = useState<readonly bridge.NightTask[]>([]);
+  const nightUnseen = nightUnseenTasks.filter((task) => !shownAsRun(task, nightAsRuns)).length;
   const [goalEditing, setGoalEditing] = useState(false);
   const [naming, setNaming] = useState<{ thread: string; name: string } | null>(null);
   const selectedRef = useRef<string | null>(null);
@@ -1033,7 +1033,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (state.server !== "ready" || !prefsIn || bridge.host() !== "electron" || POPOUT) return;
     const look = () => bridge.night.list().then((answer) => {
       const current = prefsRef.current;
-      setNightUnseenTasks(answer.tasks.filter((task) => isUnread(task, current.nightSeen, current.nightRead ?? [])).map((task) => task.id));
+      setNightUnseenTasks(answer.tasks.filter((task) => isUnread(task, current.nightSeen, current.nightRead ?? [])));
       const pruned = prunedNight(current, answer.tasks.map((task) => task.id), Date.now());
       if (pruned) updatePrefsRef.current(pruned);
     }).catch(() => {});
@@ -1044,7 +1044,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const automationRunsChanged = useCallback((runs: readonly AutomationRun[] | null) => {
     setAutomationsUnread(badgeRuns(runs ?? [], nightInScheduled));
-    setNightAsRuns(nightInScheduled ? nightTaskIds(runs ?? []) : []);
+    setNightAsRuns(nightInScheduled ? nightRunEnds(runs ?? []) : {});
   }, [nightInScheduled]);
   // The unread runs of automations, on Scheduled's badge; none while `ragon web` does not answer.
   useEffect(() => {

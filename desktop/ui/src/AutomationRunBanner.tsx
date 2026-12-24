@@ -9,6 +9,7 @@ import {
   applyFolder,
   canActOnWorktree,
   isNightAutomation,
+  isNightResult,
   runTitle,
   type AutomationRun,
   type AutomationRunDiff,
@@ -54,9 +55,10 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
     return () => { shown = false; };
   }, [run.run_id, run.branch, props.initialDiff]);
 
-  const title = props.night ? runTitle(run, automation) : automation?.file?.name?.trim() || run.automation_id;
+  const night = props.night && isNightResult(run);
+  const title = night ? runTitle(run, automation) : automation?.file?.name?.trim() || run.automation_id;
   /** The Night Shift task whose kept files the transcript is read from: the queue's, else the archive's. */
-  const task = props.night ? run.night_task_id : null;
+  const task = night ? run.night_task_id : null;
   const [kept, setKept] = useState<{ transcript: string | null; session: string | null } | null>(null);
   useEffect(() => {
     if (!task) return;
