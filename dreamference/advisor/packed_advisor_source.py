@@ -51,15 +51,23 @@ class PackedAdvisorSource:
             raise ValueError(f"unrecognized Windows advisor pack format: {name}")
         return data
 
+    def _entry(self, listed: dict) -> ManifestEntry:
+        """One listed file; a pack made before the listing had sizes gives the size on the disk."""
+        path = self.directory / listed["name"]
+        if not listed.get("size") and path.is_file():
+            listed = {**listed, "size": path.stat().st_size}
+        return ManifestEntry(**listed)
+
     def manifest(self) -> list[ManifestEntry]:
         """The files of the pack with their hashes and stages.
 
         The manifest itself is one of them and goes to both boxes: the engine reads it beside the
         shards to find its own and to agree on the model with the other box.
         """
-        entries = [ManifestEntry(**entry) for entry in self._document(MANIFEST)["files"]]
-        digest = hashlib.sha256((self.directory / MANIFEST).read_bytes()).hexdigest()
-        return [*entries, ManifestEntry(MANIFEST, digest)]
+        entries = [self._entry(entry) for entry in self._document(MANIFEST)["files"]]
+        listing = (self.directory / MANIFEST).read_bytes()
+        digest = hashlib.sha256(listing).hexdigest()
+        return [*entries, ManifestEntry(MANIFEST, digest, size=len(listing))]
 
     def open(self, name: str) -> Iterable[bytes]:
         """Stream a single packed file."""

@@ -1,12 +1,18 @@
 """Manage the local Windows Advisor stage through the Service Control Manager."""
 
+import ctypes
 import os
 import re
 import subprocess
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.registered_stage import RegisteredStage
+
 SERVICE_NAME: Final = "RagonAdvisor"
+DISPLAY_NAME: Final = "Ragon Advisor stage"
+SETUP_ID: Final = re.compile(r"[0-9a-f]{32}")
+_OWN_NAME: Final = re.compile(rf"{DISPLAY_NAME} ({SETUP_ID.pattern})")
 SERVICE_ACCOUNT: Final = rf"NT SERVICE\{SERVICE_NAME}"
 _RUNNING: Final = "Running"
 _EXE_SUFFIX: Final = ".exe"
@@ -15,45 +21,106 @@ _SERVICE: Final = (
 )
 _WAIT: Final = "[TimeSpan]::FromSeconds(20)"
 _MISSING: Final = 1060
+_MAX_PATH: Final = 260
 _SERVICE_SID: Final = re.compile(r"\bS-1-5-80(?:-[0-9]+){5}\b")
 _IMAGE_PATH: Final = r"HKLM:\SYSTEM\CurrentControlSet\Services" + "\\" + SERVICE_NAME
 _STAGE_IMAGE: Final = re.compile(
-    r'(?:"[^"]+"|[^" ]+) --stage (?P<half>[01]) '
-    r'--model-dir (?:"(?P<quoted>[^"]+)"|(?P<plain>[^" ]+)) --peer (?P<peer>.*)'
+    r'(?:"(?P<program>[^"]+)"|(?P<bare>[^" ]+)) --stage [01] '
+    r'--model-dir (?:"(?P<quoted>[^"]+)"|(?P<plain>[^" ]+)) --peer .*'
 )
 
 
 class WindowsServiceManager:
     """Register a service-aware stage executable and control its local lifecycle."""
 
+    @staticmethod
+    def _system() -> Path | None:
+        """The folder of the system's own tools; only Windows names it, in SYSTEMROOT."""
+        root = Path(os.environ.get("SYSTEMROOT", ""))
+        return root / "System32" if root.is_absolute() else None
+
+    @classmethod
+    def here(cls) -> bool:
+        """Whether this system has a service manager."""
+        return cls._system() is not None
+
     def exists(self) -> bool:
         """Check registration, distinguishing a missing service from an SCM failure."""
         result = self._run("query", "sc.exe", "query", SERVICE_NAME, missing_ok=True)
         return result.returncode != _MISSING
 
-    def configuration(self) -> tuple[int, str, Path]:
-        """Read the registered half, peer, and model path from the service image."""
-        result = self._powershell(
-            "read configuration of",
-            "$ErrorActionPreference = 'Stop'; "
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-            f"[Console]::WriteLine((Get-ItemPropertyValue -LiteralPath '{_IMAGE_PATH}' "
-            "-Name ImagePath))",
-        )
-        match = _STAGE_IMAGE.fullmatch(result.stdout.strip())
+    @staticmethod
+    def machine_folder() -> Path:
+        """A folder that only administrators and the system can open, whoever asks.
+
+        It is in the Windows folder, which the system names and where only administrators may create
+        anything. No environment variable has a say, for that is the caller's own.
+
+        Raises:
+            OSError: The caller is no administrator.
+        """
+        from dreamference.node.service_key import set_windows_acl
+
+        name = ctypes.create_unicode_buffer(_MAX_PATH)
+        kernel = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+        if not kernel.GetSystemWindowsDirectoryW(name, _MAX_PATH):
+            raise OSError("The system did not name the Windows folder.")
+        folder = Path(name.value) / SERVICE_NAME
+        folder.mkdir(exist_ok=True)
+        set_windows_acl(folder, administrators_only=True)
+        return folder
+
+    def configuration(self) -> RegisteredStage:
+        """Read the setup's id from the display name, and the model path and program from the image."""
+        image, name = self._registration()
+        match = _STAGE_IMAGE.fullmatch(image)
         if match is None:
             raise OSError("The Windows Advisor service has an unrecognized command line.")
         model = Path(match["quoted"] or match["plain"])
         if not model.is_absolute():
             raise OSError("The Windows Advisor service has a relative model path.")
-        return int(match["half"]), match["peer"], model
+        program = Path(match["program"] or match["bare"])
+        own = _OWN_NAME.fullmatch(name)
+        return RegisteredStage(own[1] if own else "", model, program)
 
-    def install(self, executable: Path, model_dir: Path, half: int, peer: str) -> None:
-        """Register the stage for manual startup under its dedicated virtual service account."""
+    def _registration(self) -> tuple[str, str]:
+        """The command line and the display name, as they are stored.
+
+        A missing display name is "", as none proves. Only the end of each output line goes: a name
+        with a space or a line too many is not the one that setup wrote.
+        """
+        result = self._powershell(
+            "read configuration of",
+            "$ErrorActionPreference = 'Stop'; "
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            f"[Console]::WriteLine((Get-ItemPropertyValue -LiteralPath '{_IMAGE_PATH}' "
+            "-Name ImagePath)); "
+            f"[Console]::WriteLine((Get-ItemProperty -LiteralPath '{_IMAGE_PATH}').DisplayName)",
+        )
+        image, _, name = result.stdout.replace("\r\n", "\n").partition("\n")
+        return image, name.removesuffix("\n")
+
+    @staticmethod
+    def check_program(executable: Path) -> None:
+        """Refuse a program that the service manager could not start as the stage.
+
+        Raises:
+            ValueError: The path is not an absolute one of an `.exe`.
+            OSError: There is no such file.
+        """
         if not executable.is_absolute() or executable.suffix.lower() != _EXE_SUFFIX:
             raise ValueError("The Advisor stage service executable must be an absolute .exe path.")
         if not executable.is_file():
             raise OSError("The Advisor stage service executable is missing.")
+
+    def install(
+        self, executable: Path, model_dir: Path, half: int, peer: str, setup_id: str
+    ) -> None:
+        """Register the stage for manual startup under its dedicated virtual service account.
+
+        The display name carries the setup's id, so the service never exists without it.
+        """
+        self.check_program(executable)
         image = subprocess.list2cmdline(
             [
                 str(executable),
@@ -77,7 +144,7 @@ class WindowsServiceManager:
             "obj=",
             SERVICE_ACCOUNT,
             "DisplayName=",
-            "Ragon Advisor stage",
+            f"{DISPLAY_NAME} {setup_id}",
         )
 
     def grant_model_access(self, model_dir: Path) -> None:
@@ -121,15 +188,22 @@ class WindowsServiceManager:
         self.stop()
         self.start()
 
-    def uninstall(self, local_model: Path) -> None:
-        """Stop the stage, revoke its model grant, and confirm the registration is gone."""
+    def uninstall(self, setup: RegisteredStage) -> None:
+        """Stop the stage, revoke its model grant, and confirm the registration is gone.
+
+        Args:
+            setup: The registration that ends. One that another setup made since is left alone.
+        """
         if self.exists():
-            _, _, model = self.configuration()
+            found = self.configuration()
+            own = bool(setup.setup_id) and found.setup_id == setup.setup_id
+            if setup.setup_id is not None and not own:
+                return
             self.stop()
-            self._revoke_model_access(model)
+            self._revoke_model_access(found.model)
             self._run("remove", "sc.exe", "delete", SERVICE_NAME, missing_ok=True)
         else:
-            self._revoke_model_access(local_model)
+            self._revoke_model_access(setup.model)
         if self.exists():
             raise OSError(f"Windows service {SERVICE_NAME} still exists. Retry removal.")
 
@@ -165,10 +239,9 @@ class WindowsServiceManager:
         operation: str, tool: str, *args: str, missing_ok: bool = False
     ) -> subprocess.CompletedProcess[str]:
         try:
-            root = os.environ.get("SYSTEMROOT")
-            if not root or not Path(root).is_absolute():
+            system = WindowsServiceManager._system()
+            if system is None:
                 raise OSError("SYSTEMROOT must be an absolute path.")
-            system = Path(root) / "System32"
             return subprocess.run(
                 [str(system / tool), *args],
                 check=True,

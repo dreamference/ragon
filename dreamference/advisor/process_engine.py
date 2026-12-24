@@ -1,0 +1,424 @@
+"""The real advisor engine: one detached process per box over the `ragon-glm53-pair` program."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from collections.abc import Callable
+from contextlib import suppress
+from pathlib import Path
+from typing import Final
+
+from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
+from dreamference.advisor.installed_stage import InstalledStage
+from dreamference.advisor.link_binding import KEY_NAME, PEERS_NAME
+from dreamference.advisor.stage_record import HALVES, StageRecord
+from dreamference.advisor.state import AdvisorState
+
+ENGINE_BINARY: Final[str] = "ragon-glm53-pair"
+FIRST_LAYER_OF_HALF_1: Final[int] = 24
+LAST_LAYER: Final[int] = 44
+LAYERS: Final[tuple[str, str]] = (
+    f"0-{FIRST_LAYER_OF_HALF_1 - 1}",
+    f"{FIRST_LAYER_OF_HALF_1}-{LAST_LAYER}",
+)
+LINK_PORT: Final[int] = 7611
+STOP_WAIT_S: Final[float] = 10.0
+KILL_WAIT_S: Final[float] = 60.0  # after SIGKILL the system still frees tens of GB of weights
+START_WAIT_S: Final[float] = 900.0  # half 1 listens only once its weights are loaded
+POLL_S: Final[float] = 0.1
+LOG_LINE_CHARS: Final[int] = 200
+LOG_TAIL_BYTES: Final[int] = 64 * 1024  # the last message is in there; the log only ever grows
+ZOMBIE: Final[str] = "Z"
+PID_NAME: Final[str] = "engine.pid"
+LOG_NAME: Final[str] = "engine.log"
+IDENTITY_FIELD: Final[int] = 19  # starttime, counted from the field after the command name
+GROUP_FIELD: Final[int] = 2  # pgrp, counted the same way
+# The engine's process waits here until its pid is recorded; `exec` keeps the pid and the start time.
+# A setup that dies first closes the pipe, `read` fails and nothing was ever started.
+GATE: Final[tuple[str, ...]] = (
+    "/bin/sh", "-c", 'read -r go || exit 1; exec "$@" </dev/null', "advisor-engine",
+)  # fmt: skip
+PS_TIMEOUT_S: Final[int] = 5
+PROBE_TIMEOUT_S: Final[float] = 3.0  # above the front's own 2 s probe of the peer
+STATE_READY: Final[str] = "ready"
+TCP_ESTABLISHED: Final[str] = "01"
+TCP_LISTEN: Final[str] = "0A"
+SERVING: Final[frozenset[str]] = frozenset({TCP_LISTEN, TCP_ESTABLISHED})
+KILL_SIGNAL: Final[int] = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows has no SIGKILL
+
+
+class ProcessAdvisorEngine:
+    """Starts this box's half as a detached process and finds it again by its pid file.
+
+    Half 1 is the stage program itself, listening for the link. Half 0 is the loopback HTTP front
+    (`http_server`), which runs the stage-0 program once per question.
+
+    Setup, status and remove are separate commands, so the engine's identity lives in
+    `<root>/engine.pid`, not in this object.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        peer_address: Callable[[], str | None],
+        binary: str = ENGINE_BINARY,
+        spawn: Callable[[list[str], Path], int] | None = None,
+        alive: Callable[[int], bool] | None = None,
+        identity: Callable[[int], str | None] | None = None,
+    ) -> None:
+        """Binds the state directory and the seams.
+
+        Args:
+            root (Path): The advisor state directory.
+            peer_address (Callable[[], str | None]): The address the peer answers at now.
+            binary (str): The engine's stage program.
+            spawn (Callable | None): Starts argv, logging to a path; returns the pid.
+            alive (Callable | None): Whether a pid is a running process.
+            identity (Callable | None): The process's start identity (None when it is gone).
+        """
+        self.root = root
+        self.peer_address = peer_address
+        self.binary = binary
+        self._spawn = spawn or self._spawn_detached
+        self._alive = alive or self._pid_alive
+        self._identity = identity or self._start_identity
+        self.port = DEFAULT_PORT  # the loopback port of half 0's front; replaceable
+        self.link_port = LINK_PORT  # the port of the stage link; replaceable
+        self.start_wait_s = START_WAIT_S  # how long a start may take; replaceable
+        # Whether half 0 calls the pair ready, asked by half 1; replaceable, "no" until it is set.
+        self.peer_ready: Callable[[], bool] = lambda: False
+        self._held: subprocess.Popen[bytes] | None = None  # spawned, still behind its gate
+
+    def unavailable(self) -> str:
+        """Why this box has no engine to run, or "" when the stage program is installed."""
+        if shutil.which(self.binary):
+            return ""
+        return f"its engine program ({self.binary}) is not installed"
+
+    def _spawn_detached(self, argv: list[str], log: Path) -> int:
+        """Starts the process behind its gate; `_release` lets it run."""
+        with log.open("ab") as out:
+            self._held = subprocess.Popen(
+                [*GATE, *argv],
+                stdin=subprocess.PIPE,
+                stdout=out,
+                stderr=out,
+                start_new_session=True,
+            )
+        return self._held.pid
+
+    def _release(self) -> None:
+        """Opens the gate: the process's pid is recorded, so every later command can stop it."""
+        held, self._held = self._held, None
+        if held and held.stdin:
+            with suppress(BrokenPipeError):  # it died already; the wait for its port says why
+                held.stdin.write(b"\n")
+                held.stdin.close()
+
+    def _drop_held(self) -> None:
+        """Ends a process that was spawned but never let through its gate."""
+        held, self._held = self._held, None
+        if held:
+            held.kill()
+            held.communicate()
+
+    def _register(self, pid: int) -> None:
+        """Records the process in the pid file, the only way a later command finds it.
+
+        Raises:
+            RuntimeError: The process runs but has no start time to tell it from a reused number.
+        """
+        started = self._identity(pid)
+        if not started and self._alive(pid):
+            raise RuntimeError(f"the engine's process ({pid}) could not be identified")
+        (self.root / PID_NAME).write_text(f"{pid} {started or ''}".strip(), encoding="utf-8")
+
+    def _abandon(self, pid: int) -> None:
+        """Stops a process whose start failed, recorded or not.
+
+        Raises:
+            RuntimeError: It does not stop; a record it has stays.
+        """
+        self._drop_held()
+        self._stop(pid)
+        (self.root / PID_NAME).unlink(missing_ok=True)
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        try:  # a zombie of ours is not running, unless its other threads still are
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            return state != ZOMBIE or len(list(Path(f"/proc/{pid}/task").iterdir())) > 1
+        except FileNotFoundError:
+            return not Path("/proc/self").exists()
+        except (OSError, IndexError):
+            return True
+
+    @staticmethod
+    def _start_identity(pid: int) -> str | None:
+        """The process's start time as the system reports it; a reused pid has another one."""
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[IDENTITY_FIELD]
+        except (OSError, IndexError):
+            pass
+        try:
+            done = subprocess.run(
+                ["ps", "-o", "lstart=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=PS_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.strip() or None
+
+    def argv(self, model_dir: Path, half: int) -> list[str]:
+        """The stage command of `half`.
+
+        Raises:
+            RuntimeError: The link key files are missing, or half 0 has no peer address.
+        """
+        key, peers = self.root / KEY_NAME, self.root / PEERS_NAME
+        if not (key.is_file() and peers.is_file()):
+            raise RuntimeError(f"the pair link files {KEY_NAME} and {PEERS_NAME} are missing")
+        link = ["--link-key", str(key), "--link-peers", str(peers)]
+        base = [self.binary, "--ckpt", str(model_dir), "--stage", str(half)]
+        if half == 1:
+            return [*base, "--layers", LAYERS[1], "--listen", str(self.link_port), *link]
+        address = self.peer_address()
+        if not address:
+            raise RuntimeError("the peer is not on the network")
+        return [*base, "--layers", LAYERS[0], "--peer", f"{address}:{self.link_port}", *link]
+
+    def command(self, stage_argv: list[str], model_dir: Path, half: int) -> list[str]:
+        """What is spawned: half 0 runs the HTTP front over the stage command, half 1 the stage itself."""
+        if half == 1:
+            return stage_argv
+        return [
+            sys.executable, "-m", "dreamference.advisor.http_server",
+            "--stage-argv", json.dumps(stage_argv),
+            "--ckpt", str(model_dir),
+            "--root", str(self.root),
+            "--port", str(self.port),
+        ]  # fmt: skip
+
+    def _saved(self) -> tuple[int, str] | None:
+        """The pid file's `<pid> <start identity>`; None when it is missing, damaged or incomplete."""
+        try:
+            pid, _, started = (self.root / PID_NAME).read_text().strip().partition(" ")
+            return (int(pid), started) if started else None
+        except (OSError, ValueError):
+            return None
+
+    def _pid(self) -> int | None:
+        """The saved pid, only while it is still the process this engine started.
+
+        A pid that now names another process (the engine died and the number was reused), or a
+        file without an identity, is stale: it is never signalled and never counts as healthy.
+        """
+        saved = self._saved()
+        return saved[0] if saved and self._identity(saved[0]) == saved[1] else None
+
+    def _group(self, leader: int) -> list[int]:
+        """The running processes in the group `leader` started: half 0's stage program is in it."""
+        found = []
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                group = int(stat.read_text().rsplit(")", 1)[1].split()[GROUP_FIELD])
+            except (OSError, IndexError, ValueError):
+                continue  # gone since the listing
+            pid = int(stat.parent.name)
+            if group == leader and pid != leader and self._pid_alive(pid):
+                found.append(pid)
+        return found
+
+    def _left_behind(self, leader: int) -> bool:
+        """Whether a stage program outlived its front: its command names this box's link key."""
+        key = os.fsencode(self.root / KEY_NAME)
+        return any(key in self._arguments(pid) for pid in self._group(leader))
+
+    @staticmethod
+    def _arguments(pid: int) -> list[bytes]:
+        try:
+            return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return []
+
+    def load(self, model_dir: Path, half: int) -> None:
+        """Starts this box's half and returns once it listens; a running engine is stopped first.
+
+        Raises:
+            RuntimeError: The command could not be built, or the process died or did not listen in
+                time. Nothing it started is left running.
+        """
+        argv = self.argv(model_dir, half)
+        self.unload()
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        log = self.root / LOG_NAME
+        logged = log.stat().st_size if log.exists() else 0
+        pid = self._spawn(self.command(argv, model_dir, half), log)
+        try:
+            self._register(pid)
+            self._release()
+            self._wait_listening(pid, self._port(half), log, logged)
+        except BaseException:
+            self._abandon(pid)
+            raise
+
+    def _port(self, half: int) -> int:
+        return self.port if half == 0 else self.link_port
+
+    def _wait_listening(self, pid: int, port: int, log: Path, logged: int) -> None:
+        """Waits for the process's own socket on `port`; another process there does not count."""
+        deadline = time.monotonic() + self.start_wait_s
+        while self._alive(pid):
+            with suppress(OSError):
+                if self._tcp_states(pid, port) & SERVING:
+                    return
+            if time.monotonic() > deadline:
+                raise RuntimeError(
+                    f"the engine did not listen on port {port} within {self.start_wait_s:.0f} s; "
+                    f"see {log}"
+                )
+            time.sleep(POLL_S)
+        lines = self._tail(log, logged).decode("utf-8", "replace").split("\n")
+        said = next((line.strip() for line in reversed(lines) if line.strip()), "no message")
+        raise RuntimeError(f"the engine stopped at start: {said[:LOG_LINE_CHARS]}; see {log}")
+
+    @staticmethod
+    def _tail(log: Path, start: int) -> bytes:
+        """The end of what was logged after byte `start`, at most `LOG_TAIL_BYTES`."""
+        try:
+            with log.open("rb") as handle:
+                handle.seek(max(start, handle.seek(0, os.SEEK_END) - LOG_TAIL_BYTES))
+                return handle.read(LOG_TAIL_BYTES)
+        except FileNotFoundError:
+            return b""
+
+    def running(self) -> int | None:
+        """The process group of a stage that setup started here and that still runs, or None."""
+        saved = self._saved()
+        if saved is None:
+            return None
+        leader, started = saved
+        now = self._identity(leader)
+        alive = now == started or (now is None and self._left_behind(leader))
+        return leader if alive else None
+
+    def unload(self) -> None:
+        """Stops the engine and any answer it is computing, waits until both are gone, forgets it.
+
+        Raises:
+            RuntimeError: A process survived SIGKILL, so the model still holds memory.
+        """
+        self._drop_held()
+        leader = self.running()
+        if leader is not None:
+            self._stop(leader)
+        (self.root / PID_NAME).unlink(missing_ok=True)
+
+    def _stop(self, leader: int) -> None:
+        if not (
+            self._ended(leader, signal.SIGTERM, STOP_WAIT_S)
+            or self._ended(leader, KILL_SIGNAL, KILL_WAIT_S)
+        ):
+            raise RuntimeError(
+                f"the engine (process {leader}) does not stop; it still holds memory"
+            )
+
+    def _ended(self, leader: int, number: int, wait: float) -> bool:
+        """Signals each process of the engine once; whether all are gone within `wait` seconds."""
+        signalled: set[int] = set()
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            # Listed anew each time: a front may start a stage program just before it ends.
+            running = {*self._group(leader), *([leader] if self._alive(leader) else [])}
+            if not running:
+                return True
+            for pid in running - signalled:
+                with suppress(ProcessLookupError):
+                    os.kill(pid, number)
+            signalled |= running
+            time.sleep(POLL_S)
+        return False
+
+    def identity(self) -> tuple[str, str]:
+        """The SHA-256 of the stage program, which the engine compares too, and the layers' split."""
+        return InstalledStage(self.root, self.binary).build(), "/".join(LAYERS)
+
+    def endpoint(self) -> tuple[str, str]:
+        """Half 0 serves HTTP on loopback (no CA); half 1 only listens for the link, so no address."""
+        if AdvisorState.read(self.root).half == 1:
+            return "", ""
+        return f"http://{HOST}:{self.port}", ""
+
+    @staticmethod
+    def _tcp_states(pid: int, port: int) -> set[str]:
+        """The states of the TCP sockets process `pid` itself holds on local port `port`."""
+        proc = Path(f"/proc/{pid}")
+        sockets = set()
+        for fd in (proc / "fd").iterdir():
+            try:
+                target = str(fd.readlink())
+            except FileNotFoundError:
+                continue
+            if target.startswith("socket:["):
+                sockets.add(target[8:-1])
+        states = set()
+        for table in ("tcp", "tcp6"):
+            try:
+                rows = (proc / "net" / table).read_text(encoding="ascii").splitlines()[1:]
+            except FileNotFoundError:
+                continue  # IPv6 may be disabled
+            for fields in map(str.split, rows):
+                if fields[9] in sockets and fields[1].endswith(f":{port:04X}"):
+                    states.add(fields[3])
+        return states
+
+    def _ready(self) -> bool:
+        """Whether half 0's front answers `/v1/models` with a ready model."""
+        try:
+            with urllib.request.urlopen(
+                f"http://{HOST}:{self.port}{MODELS_PATH}", timeout=PROBE_TIMEOUT_S
+            ) as response:
+                return json.load(response)["data"][0]["state"] == STATE_READY
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            return False
+
+    def _serving(self) -> int | None:
+        """The pid setup recorded, while that very process holds its half's port."""
+        pid = self._pid()
+        half = AdvisorState.read(self.root).half
+        if pid is None or half not in HALVES or not self._alive(pid):
+            return None
+        try:
+            return pid if self._tcp_states(pid, self._port(half)) & SERVING else None
+        except OSError:
+            return None
+
+    def record(self) -> StageRecord | None:
+        """What this box's half runs, for the other box; None unless it serves and is whole."""
+        return InstalledStage(self.root, self.binary).record() if self._serving() else None
+
+    def healthy(self) -> bool:
+        """Whether the pair answers: this box's process serves its half, whole, and so does the other.
+
+        Half 0's front asks the peer's stage and compares the two halves (`PairReadiness`); half 1 asks
+        half 0 for that verdict.
+        """
+        pid, own = self._serving(), self.record()
+        if pid is None or own is None:
+            return False
+        answers = self._ready() if own.half == 0 else self.peer_ready()
+        return answers and self._pid() == pid and self._alive(pid)

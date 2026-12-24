@@ -1,21 +1,23 @@
 # Advisor (preview)
 
 !!! warning "This release cannot set the advisor up yet"
-    `ragon-admin advisor setup` stops with "The Advisor engine is not part of this build yet." and changes nothing. There are no setup steps to follow until a later release includes the engine.
+    Setup needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing. There are no setup steps to follow until a release includes the program.
 
 The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. It is a preview, and nothing about your sessions changes while no advisor exists.
 
 ## What it will need
 
 - Two DGX Spark-class nodes on the same network, [paired with each other](../nodes/connect.md).
-- Disk space on each node for its half of the model.
+- About 204 GB of free disk space on each node. Each node keeps all of the model's files, because every file holds parts of both halves.
 - A fast network link between the two nodes.
 
-While an advisor is loaded, it may use nearly all of each node's memory, and those two nodes serve the advisor only.
+A native Windows node cannot be one of the two yet. Its node program does not answer the requests that the halves send each other, so setup refuses on either node and changes nothing.
+
+While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only.
 
 ## Ask for advice
 
-With no advisor node, `ragon advise` has nobody to ask. When there is one, you ask one question about the project in the current folder:
+Without an advisor set up, `ragon advise` has nobody to ask. When there is one, you ask one question about the project in the current folder:
 
 ```bash
 ragon advise "Why does this test still fail?"
@@ -25,12 +27,14 @@ To see which advisor node is found and at what level, run `ragon advise --status
 
 ## When a session asks on its own
 
-When one of your [paired nodes](../nodes/connect.md) serves the advisor, a session asks it without being told to, and a line at the start names the node. Ragon looks for the node in the background, so a session never waits for the search, and an advisor you have just paired is asked from the next session on. A session asks at two moments:
+Sessions ask the advisor on their own only after it is set up on the machine they run on. This release cannot set it up yet, so for now a consultation happens only when you ask for it.
+
+Once it is set up, a line at the start of each new session on that machine names the advisor. A session never waits for a search of the network when it starts. An advisor that you set up while a session is open is asked from the next session on. A session asks it at two moments:
 
 - The same command has failed three times. If it still fails after the advice, the session asks once more and then tells you what was tried.
 - The session is about to stop, files have changed, and a test ran or the last message reads as finished. The advisor can send the session back to work once.
 
-To change this for every session, set the level in `~/.config/dreamference/config.toml`. With several advisor nodes, `node` names the one to ask:
+To change this for every session, set the level in `~/.config/dreamference/config.toml`. `node` names the paired node that `ragon advise --status` looks for first; a session still asks only the advisor that was set up on its machine:
 
 ```toml
 [advisor]
@@ -46,7 +50,7 @@ For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you s
 | `verdict` | Asks only before it stops. |
 | `off` | Never asks on its own. `ragon advise` still works. |
 
-With no advisor node, nothing is asked and nothing is sent. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
+A node that only announces an advisor on the network is never asked by a session, also when you have paired it. Of the two nodes, only the one that runs the first half (`--half 0`) has an address to ask, so only sessions on that node do so. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
 
 ## What a consultation sends
 

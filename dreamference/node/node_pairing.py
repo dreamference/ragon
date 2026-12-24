@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -31,6 +32,7 @@ from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_settings import PAIRING_ID
 
 if TYPE_CHECKING:
+    from dreamference.advisor.own_stage import OwnStage
     from dreamference.node.fleet_session import FleetSession
 
 INFO_OPERATION: Final[str] = "info"
@@ -54,6 +56,8 @@ NODE_ID: Final[re.Pattern] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 # The marker that tells Ragon's lines in `authorized_keys` from the user's own.
 KEY_COMMENT: Final[str] = "ragon-node"
 UNPAIR_CONFIRMED: Final[str] = "unpair_confirmed"
+PAIRED_AGAIN: Final[str] = "{name} was removed or paired again meanwhile; a new pairing was kept."
+REMOVAL_GOES_ON: Final[str] = "The removal of {name} is not finished yet and goes on."
 LOCAL_ONLY_GUIDANCE: Final[str] = (
     " If it will not answer again, finish on this primary with "
     '`ragon-admin node remove {name} --local-only`, or with "Clean up on the primary only" in '
@@ -61,6 +65,7 @@ LOCAL_ONLY_GUIDANCE: Final[str] = (
     "secondary was decommissioned or reinstalled without the key."
 )
 MIN_KEY_FIELDS: Final[int] = 2
+MAX_REASON: Final[int] = 300  # characters of a node's own reason in a warning
 MIN_PARTIAL_ID_LENGTH: Final[int] = 4
 MIN_ANSWER_LINES: Final[int] = 2
 NEWLINE: Final[str] = "\n"
@@ -127,6 +132,8 @@ def _say(line: str) -> None:
 
 class NodePairing:
     """Creates the key, installs it on a node, and builds the SSH commands that use it."""
+
+    _node_locks = threading.local()
 
     @classmethod
     def key_path(cls) -> Path:
@@ -372,7 +379,7 @@ class NodePairing:
     _resolved: ClassVar[dict[str, Any]] = {}
 
     @classmethod
-    def resolve(cls, record: dict[str, Any]) -> str | None:
+    def resolve(cls, record: dict[str, Any], *, store: bool = True) -> str | None:
         """The address a paired node answers at now.
 
         The pairing is with the node's id, and DHCP moves addresses (spec §6.1, tier 4): a browse
@@ -388,12 +395,15 @@ class NodePairing:
         Args:
             record: The paired node's record. One with `address_fixed` set (an address given by
                 hand, such as a QSFP link's) is used as it is.
+            store: Keep the name the node has now in its record, and drop an address that an older
+                version stored there. False leaves the record and its file as they are.
 
         Returns:
             Optional[str]: The address to connect to, or None when the node is not on the network.
         """
         node_id = record["node"]
-        cls._drop_stored_address(record)
+        if store:
+            cls._drop_stored_address(record)
         settled = cls._overlay_address(record) or cls._reused(node_id)
         if record.get("address_fixed") or settled is not None:
             return record["address"] if record.get("address_fixed") else settled
@@ -405,7 +415,8 @@ class NodePairing:
             node = cls._advertised(node_id)
             if node is not None:
                 address = node["address"]
-                cls._refresh_name(record, node.get("name"))
+                if store:
+                    cls._refresh_name(record, node.get("name"))
             if address is not None or time.monotonic() >= deadline:
                 break
             if attempts == 1:
@@ -774,16 +785,25 @@ class NodePairing:
     def node_lock(cls, node_id: str) -> Iterator[None]:
         """Serializes what gives a node something with what takes it away.
 
-        Under it a certificate is signed or revoked, a pairing published or removed. It is not
-        reentrant, and nothing that asks the node runs inside it.
+        Under it a certificate is signed or revoked, a pairing published or removed. Nothing that
+        asks a node runs inside it, and nothing in it waits for the locks of the advisor stage:
+        a removal takes those first (`LinkAuthorization`). A thread that holds it passes it again.
         """
         from dreamference.config.file_lock import FileLock
 
         path = cls.record_path(node_id).with_name(f".{node_id}.lock")
+        held: set[Path] = cls._node_locks.__dict__.setdefault("held", set())
+        if path in held:
+            yield
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a+b") as lock:
             FileLock.lock(lock)
-            yield
+            held.add(path)
+            try:
+                yield
+            finally:
+                held.discard(path)
 
     @classmethod
     @contextlib.contextmanager
@@ -872,11 +892,27 @@ class NodePairing:
                 removal.unlink(missing_ok=True)
 
     @classmethod
-    def _drop_unconfirmed(cls, node_id: str) -> None:
-        """Removes the record of a pairing the node did not confirm; an open removal goes on."""
-        with cls.node_lock(node_id):
-            if not cls.removal_path(node_id).is_file():
-                cls.record_path(node_id).unlink(missing_ok=True)
+    def _drop_unconfirmed(cls, record: dict[str, Any]) -> None:
+        """Removes the record of a pairing the node did not confirm, and of no other pairing.
+
+        The node may have been paired before, and an advisor stage set up with it: that ends too.
+        If it does not, the record stays, and `node remove` can end both. An open removal of the
+        node's last pairing goes on, and ends that stage itself.
+
+        Args:
+            record: The attempt that failed.
+        """
+
+        def still_open() -> None:
+            if cls.removal_path(record["node"]).is_file():
+                raise OSError(REMOVAL_GOES_ON.format(name=record["name"]))
+            cls._check_same(record)
+
+        try:
+            with cls.stage_ended(record, still_open):
+                cls.record_path(record["node"]).unlink(missing_ok=True)
+        except OSError as error:
+            _say(f"⚠️  {error}")
 
     @classmethod
     def _hold_pin(cls, node_id: str) -> None:
@@ -1002,7 +1038,7 @@ class NodePairing:
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
-            cls._drop_unconfirmed(str(record["node"]))
+            cls._drop_unconfirmed(record)
             return False
         try:
             info = json.loads(answer.stdout)
@@ -1014,7 +1050,7 @@ class NodePairing:
                 if isinstance(info, dict) and info.get("node")
                 else "❌ The node did not report its id through the new key; pairing removed."
             )
-            cls._drop_unconfirmed(str(record["node"]))
+            cls._drop_unconfirmed(record)
             return False
         cls.publish(record)
         print(
@@ -1457,7 +1493,7 @@ class NodePairing:
             cls.publish(record)
             return True
         print(f"❌ {record['name']} did not answer through the new key; pairing removed.")
-        cls._drop_unconfirmed(record["node"])
+        cls._drop_unconfirmed(record)
         return False
 
     @classmethod
@@ -1701,6 +1737,100 @@ class NodePairing:
         """
         return LOCAL_ONLY_GUIDANCE.format(name=shlex.quote(name))
 
+    @staticmethod
+    def node_reason(stderr: str | None) -> str:
+        """The last line a node, or ssh, gave for a refusal, fit for a terminal; "" without one."""
+        lines = (stderr or "").strip().splitlines()
+        said = "".join(char for char in lines[-1] if char.isprintable()) if lines else ""
+        return f"It said: {said[:MAX_REASON]} " if said else ""
+
+    @staticmethod
+    def left_over_there(name: str, answer: subprocess.CompletedProcess) -> str:
+        """What a node said, as it ended a pairing, of an earlier Advisor setup; "" when nothing.
+
+        It says it with the words of `LEFT_OVER`, so only our own text is shown, and there the node
+        has its name.
+        """
+        from dreamference.advisor.link_authorization import LEFT_OVER
+
+        return LEFT_OVER.replace("this node", name) if LEFT_OVER in (answer.stderr or "") else ""
+
+    @classmethod
+    def stage_stopped(cls, record: dict[str, Any]) -> contextlib.AbstractContextManager[str]:
+        """Runs its body with the advisor stage that was set up with a node stopped, its setup kept.
+
+        Nothing in the body asks another node.
+
+        Returns:
+            contextlib.AbstractContextManager[str]: Gives how to start the stage again, if it ran,
+                for a removal that does not finish.
+
+        Raises:
+            StageStopError: The stage does not stop, nothing proves whose it is
+                (`StageUnprovenError`); the body did not run.
+            OSError: As before, because the node was removed or paired again.
+        """
+        return cls._stage_interval(record, end=False, check=lambda: cls._check_same(record))
+
+    @classmethod
+    def stop_stage(cls, record: dict[str, Any]) -> str:
+        """Stops that stage before anything is revoked or the node is told.
+
+        So a refusal leaves both sides paired. The lock is free again afterwards.
+
+        Returns:
+            str: As `stage_stopped` gives.
+
+        Raises:
+            StageStopError: As `stage_stopped`.
+        """
+        with cls.stage_stopped(record) as how:
+            return how
+
+    @classmethod
+    def stage_ended(
+        cls, record: dict[str, Any], check: Callable[[], None]
+    ) -> contextlib.AbstractContextManager[str]:
+        """Runs its body once the advisor setup that was made with a node is gone.
+
+        The node's `node_lock` is held from `check` to the end of the body, so nobody saves a new
+        pairing in between.
+
+        Args:
+            record: The node's record.
+            check: Raises when the node was paired again.
+
+        Raises:
+            StageStopError: As `stage_stopped`.
+        """
+        return cls._stage_interval(record, end=True, check=check)
+
+    @classmethod
+    def _stage_interval(
+        cls, record: dict[str, Any], *, end: bool, check: Callable[[], None]
+    ) -> contextlib.AbstractContextManager[str]:
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+
+        root = Path.home() / STATE_REL
+        node_id = record["node"]
+
+        def recorded(stage: "OwnStage") -> str:
+            return stage.state.peer_node
+
+        @contextlib.contextmanager
+        def checked() -> Iterator[None]:
+            with LinkAuthorization.or_busy(cls.node_lock(node_id)):
+                check()
+                yield
+
+        return LinkAuthorization.interval(root, node_id, recorded, end=end, pairing=checked())
+
+    @classmethod
+    def _check_same(cls, record: dict[str, Any]) -> None:
+        """Raises OSError when the node was removed or paired again since `record` was read."""
+        if not cls.same_pairing(cls.stored(record["node"]), record):
+            raise OSError(PAIRED_AGAIN.format(name=record["name"]))
+
     @classmethod
     def forget(cls, record: dict[str, Any], ask_node: bool = True) -> str:
         """Drops a pairing after the node confirms that it removed the restricted key.
@@ -1711,22 +1841,35 @@ class NodePairing:
                 wipe or when the operator explicitly requests local-only cleanup.
 
         Returns:
-            str: A warning if revocation is unconfirmed and the record was retained.
+            str: A warning if the record was retained: revocation is unconfirmed, or the advisor
+                stage here does not stop or is not proved to be of a known pairing.
 
         Raises:
             OSError: Local cleanup could not finish; the record remains available for retry.
         """
+        from dreamference.advisor.stage_stop_error import StageStopError
+
+        try:
+            return cls._forget(record, ask_node)
+        except StageStopError as error:
+            return f"⚠️  {error}"
+
+    @classmethod
+    def _forget(cls, record: dict[str, Any], ask_node: bool) -> str:
         from dreamference.node.cluster_tls import DIRECTORY, MAC_SERVICE_DIRECTORY
         from dreamference.node.node_certificate import NodeCertificate
 
+        stopped = cls.stop_stage(record)
         if ask_node and record.get(UNPAIR_CONFIRMED) is not True:
             # Before `unpair`: afterwards the node takes no request from here.
             withdrawn = NodeCertificate.withdraw(record)
-            if cls.run(record, "unpair").returncode != 0:
+            answer = cls.run(record, "unpair")
+            if answer.returncode != 0:
                 return (
                     f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
+                    f"{cls.node_reason(answer.stderr)}"
                     "The pairing was kept. Retry when the node is reachable, after checking authorized_keys."
-                    f"{cls.local_only_guidance(record['name'])}"
+                    f"{cls.local_only_guidance(record['name'])}{stopped}"
                 )
             if not withdrawn:
                 sys.stderr.write(
@@ -1735,27 +1878,30 @@ class NodePairing:
                     f"as a service, in {MAC_SERVICE_DIRECTORY} or under the --state-dir it was "
                     "installed with.\n"
                 )
+            if left := cls.left_over_there(record["name"], answer):
+                sys.stderr.write(f"⚠️  {left}\n")
             # Once revoked, the key cannot authenticate another cleanup request.
-            cls._save({**record, UNPAIR_CONFIRMED: True})
+            record[UNPAIR_CONFIRMED] = True
+            cls._update(record)
         cls._drop_pairing(record)
         return ""
 
     @classmethod
     def _drop_pairing(cls, record: dict[str, Any]) -> None:
-        """Deletes the record and the host pin, only while the record is of this pairing."""
+        """Ends the advisor stage set up with the node, then deletes the record and the host pin.
+
+        All that only while the record is of this pairing.
+        """
         from dreamference.config.file_lock import FileLock
 
         node_id, known_hosts = record["node"], cls.known_hosts()
         known_hosts.parent.mkdir(parents=True, exist_ok=True)
         with known_hosts.with_suffix(".lock").open("a+b") as lock:
             FileLock.lock(lock)
-            with cls.node_lock(node_id):
-                path = cls.record_path(node_id)
-                if not cls.same_pairing(cls.stored(node_id), record):
-                    raise OSError("the node was removed or paired again meanwhile")
+            with cls.stage_ended(record, lambda: cls._check_same(record)):
                 (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
                 cls._drop_host_pin(known_hosts, node_id)
-                path.unlink(missing_ok=True)
+                cls.record_path(node_id).unlink(missing_ok=True)
 
     @classmethod
     def _drop_host_pin(cls, known_hosts: Path, node_id: str) -> None:

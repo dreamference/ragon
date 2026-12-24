@@ -3306,14 +3306,16 @@ class DreamferenceCLIController:
         advisor_subparsers = advisor_parser.add_subparsers(dest="advisor_command")
         advisor_setup_parser = advisor_subparsers.add_parser(
             "setup",
-            help="Measure the link, fetch this box's half of the model, switch to text-only",
+            help="Measure the link, download the model (every box keeps all its weight files), "
+            "switch to text-only. Needs the Advisor's engine program, which releases do not include yet: without it, "
+            "setup says so and changes nothing",
         )
         advisor_setup_parser.add_argument(
             "--half",
             type=int,
             choices=(0, 1),
             required=True,
-            help="Which half of the model this box fetches (0 or 1)",
+            help="Which half of the model this box runs (0 or 1)",
         )
         advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
         advisor_setup_parser.add_argument(

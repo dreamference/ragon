@@ -45,6 +45,10 @@ pub enum Level {
 pub struct Env {
     /// The advisor's folder: state, session logs, `calls.jsonl`, the skip file.
     pub home: PathBuf,
+    /// `ragon-admin advisor setup` ran, its pairing binding verifies, and the session was handed what
+    /// it recorded. Without it nothing is consulted, whatever the variables say. `Env::new` is true
+    /// (callers that build an `Env` by hand mean to consult); `from_process` reads the state.
+    pub set_up: bool,
     pub url: Option<String>,
     pub token: Option<String>,
     /// The paired node's pinned CA (a PEM file the launcher exports); an `https` address is called
@@ -77,6 +81,7 @@ impl Env {
     pub fn new(home: &Path) -> Env {
         Env {
             home: home.to_path_buf(),
+            set_up: true,
             url: None,
             token: None,
             ca_file: None,
@@ -110,7 +115,17 @@ impl Env {
     }
 
     pub fn from_process() -> Env {
-        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let setup = crate::setup::state_dir().map(|dir| crate::setup::read(&dir));
+        Env::from_vars(setup, &|name: &str| std::env::var(name).ok())
+    }
+
+    /// The environment from the verified setup state and a variable lookup. The advisor is set up
+    /// only when the state is installed and its pairing binding verifies and the address, the CA and
+    /// the pairing's identity handed to the session are the recorded ones; the address, the CA
+    /// and `paired` the consult uses come from the launcher's one trusted record, never from the
+    /// variables.
+    pub fn from_vars(setup: Option<crate::setup::Setup>, lookup: &dyn Fn(&str) -> Option<String>) -> Env {
+        let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
         let home = var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
             let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
             codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
@@ -119,7 +134,14 @@ impl Env {
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
         // `paired` and `ca_file` are never read from the environment: the launcher derives them,
-        // with the address, from one trusted record of a paired node (src/advise.rs; AD1 F3).
+        // with the address, from one trusted record (src/advise.rs; AD1 F3). The CA variable is only
+        // compared here with the recorded one, never used as the CA.
+        let handed_ca = var("RAGON_ADVISOR_CA").map(PathBuf::from);
+        let handed_pair = var("RAGON_ADVISOR_PAIR");
+        env.set_up = setup.is_some_and(|s| {
+            let recorded_ca = (!s.ca_file.is_empty()).then(|| PathBuf::from(&s.ca_file));
+            s.installed && s.pair.is_some() && handed_pair == s.pair && env.url.as_deref() == Some(s.url.as_str()) && handed_ca == recorded_ca
+        });
         env.level = match var("RAGON_ADVISOR_LEVEL").as_deref() {
             Some("off") => Level::Off,
             Some("verdict") => Level::Verdict,
@@ -208,6 +230,9 @@ fn skipped_by_user() -> Ended {
 
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
 fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'static str) -> Result<Answer, Ended> {
+    if !env.set_up {
+        return Err(ended("skipped", "advisor is not set up"));
+    }
     let mut user_text = user.ok_or_else(|| Ended { too_long: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
@@ -450,7 +475,11 @@ fn framed(advice: &str) -> String {
 /// Answers a hook. `input` is the JSON Codex writes to stdin; `ledger` renders the compaction ledger
 /// for the rollout text and the working directory. Returns the hook's stdout, or `None`.
 pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Path) -> String) -> Option<String> {
-    // With no switch and no node, keep the silent fast path (ADV-N2).
+    // Not set up: silent, whatever the time-limit switch says. Set up without the switch and
+    // without a node: the same silent fast path (ADV-N2).
+    if !env.set_up {
+        return None;
+    }
     if env.deadline.is_none() {
         env.url.as_ref()?;
     }
