@@ -33,6 +33,7 @@ from dreamference.node.node_certificate import FAILURES, NodeCertificate
 from dreamference.node.node_pairing import (
     KEY_REFUSED,
     NODE_ID,
+    OTHER_ACCOUNTS,
     PAIRING_REQUEST,
     UNPAIR_CONFIRMED,
     NodePairing,
@@ -526,7 +527,18 @@ class NodeRemove:
         local_only: bool,
     ) -> dict[str, Any]:
         """Reports partial cleanup and keeps the pairing available until revocation completes."""
-        unconfirmed = local_only and not wiped and record.get(UNPAIR_CONFIRMED) is not True
+        unconfirmed = local_only and (
+            bool(record.get(OTHER_ACCOUNTS))
+            or (not wiped and record.get(UNPAIR_CONFIRMED) is not True)
+        )
+        if wiped and not local_only:  # the wipe was of one account
+            left = NodePairing.end_other_accounts(record)
+            if left:
+                result = cls.answer(
+                    False, wiped, revoked, ["node-key"], NodePairing.accounts_warning(record, left)
+                )
+                result["unconfirmed"] = ["node-key"]
+                return result
         try:
             warning = NodePairing.forget(record, ask_node=not (wiped or local_only))
         except OSError:
