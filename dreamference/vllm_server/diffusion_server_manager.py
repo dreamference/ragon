@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE
 
 DEFAULT_DIFFUSION_PORT: Final[int] = 8001
@@ -170,8 +171,7 @@ class DiffusionServerManager:
             *ContainerLogOptions.args("diffusion"),
             "--network",
             "host",
-            "--restart",
-            "unless-stopped",
+            *ContainerRestart.args(),
             "--name",
             f"dreamference-diffusion-{port}",
             "--gpus",

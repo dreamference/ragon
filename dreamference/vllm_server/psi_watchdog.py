@@ -39,6 +39,8 @@ import time
 from collections.abc import Callable
 from typing import Final
 
+from dreamference.config.container_restart import ContainerRestart
+
 PSI_MEMORY_PATH: Final[str] = "/proc/pressure/memory"
 # Percentage of wall time during which *every* runnable task was stalled on memory. The `full`
 # line is the right signal here: `some` runs high during any large sequential read and would fire
@@ -421,9 +423,12 @@ class MemoryPressureWatchdog:
     def _keep_down(self) -> None:
         """Turns off the container's restart policy after its processes were killed behind dockerd.
 
-        Over the control socket first, then through the `docker` CLI. A failure is not reported:
+        Where update rollback is set up the policy is off already, and the kill is written down for the
+        service that starts the containers there. Then over the control socket, then through the `docker` CLI.
+        A failure is not reported:
         the kill itself already succeeded, and nothing more can be done for the host here.
         """
+        ContainerRestart.write_stop(self.container_name)
         if self._docker_api("update", b'{"RestartPolicy": {"Name": "no"}}'):
             return
         with contextlib.suppress(OSError, subprocess.SubprocessError):
