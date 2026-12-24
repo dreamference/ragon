@@ -34,6 +34,8 @@ const ACCOUNT: &str = "_ragon";
 /// `launchctl print` for a service launchd does not know.
 const NOT_FOUND: i32 = 113;
 const RECEIPT: &str = "remote-login-enabled";
+/// `ragon_primary_watchdog::service::PROGRAM` is this name in the default prefix.
+pub const WATCHDOG: &str = "ragon-primary-watchdog";
 const SSH_SETTINGS: &str = "System Settings > General > Sharing > Remote Login";
 
 /// Where the node is and how its tools are called; a test names its own folders and stand-ins.
@@ -360,6 +362,10 @@ impl Mac {
         if is(&own) != Is::Absent {
             refused.extend([(&self.prefix, Is::Folder), (&self.prefix.join("bin"), Is::Folder), (&own, Is::File)].iter().filter_map(|(path, wanted)| self.unsound(path, *wanted)));
         }
+        let watchdog = self.watchdog();
+        if is(&watchdog) != Is::Absent {
+            refused.extend(self.unsound(&watchdog, Is::File));
+        }
         refused
     }
 
@@ -426,6 +432,11 @@ impl Mac {
         self.prefix.join("bin").join("ragon")
     }
 
+    /// Root's copy of the primary's watchdog, which its own `install` puts beside the node's files.
+    fn watchdog(&self) -> PathBuf {
+        self.prefix.join(WATCHDOG)
+    }
+
     /// The installer's record that it switched Remote Login on: an empty folder of root's.
     fn has_receipt(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
@@ -484,6 +495,9 @@ impl Mac {
         let record = self.record().unwrap_or_default();
         let made = self.made(record.as_ref());
         let mut plan = Vec::new();
+        if is(&self.watchdog()) != Is::Absent {
+            plan.push(format!("the primary's watchdog and its service ({} uninstall)", self.watchdog().display()));
+        }
         for (label, _) in DAEMONS {
             let plist = self.plist(label);
             if is(&plist) != Is::Absent || self.loaded(label) == Ok(true) {
@@ -534,7 +548,11 @@ impl Mac {
         }
         let record = self.record().unwrap_or_default();
         let made = self.made(record.as_ref());
-        self.daemons(exe, record.is_some(), &mut report);
+        // First: it would start the daemons again.
+        self.unwatch(purge, &mut report);
+        if report.left.is_empty() {
+            self.daemons(exe, record.is_some(), &mut report);
+        }
         if !report.left.is_empty() {
             report.left.push("everything else of the node: it stays while a daemon could not be taken down".into());
             return report;
@@ -547,6 +565,19 @@ impl Mac {
             self.last(record.as_ref(), &made, &mut report);
         }
         report
+    }
+
+    /// The watchdog removes its own service and program; no record names them.
+    fn unwatch(&self, purge: bool, report: &mut Report) {
+        let program = self.watchdog();
+        if is(&program) == Is::Absent {
+            return;
+        }
+        let program = program.to_string_lossy();
+        let words: Vec<&str> = [&*program, "uninstall"].into_iter().chain(purge.then_some("--purge")).collect();
+        if let Err(why) = self.root(&words) {
+            report.left.push(format!("the primary's watchdog: {why}; remove it with: sudo {}", words.join(" ")));
+        }
     }
 
     fn daemons(&self, exe: &Path, recorded: bool, report: &mut Report) {
