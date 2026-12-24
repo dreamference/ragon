@@ -559,9 +559,6 @@ fn the_real_service_manager_runs_the_version_that_the_record_names() {
         sc(&["start", &name]);
         wait_for(|| fs::read_to_string(&started).is_ok_and(|line| line.starts_with(version)));
         wait_for(|| state(&name).0 == 4);
-        let lock = folders.state.join("services").join(format!("{name}.lock"));
-        let open = fs::File::open(&lock).map_err(|error| error.raw_os_error());
-        assert_eq!(open.unwrap_err(), Some(32), "its lock keeps nobody out");
     };
     let stop = || {
         sc(&["stop", &name]);
@@ -583,8 +580,11 @@ fn the_real_service_manager_runs_the_version_that_the_record_names() {
     install(&layout.generation("0.9.13").join("node/bin"), "new");
     write_record(&layout, State::Stable);
     machine().guards().unwrap();
+    let lock = folders.state.join("services").join(format!("{name}.lock"));
     for _ in 0..3 {
         start("new ");
+        let open = fs::File::open(&lock).map_err(|error| error.raw_os_error());
+        assert_eq!(open.unwrap_err(), Some(32), "its lock keeps nobody out");
         stop();
     }
 
