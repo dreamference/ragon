@@ -125,7 +125,10 @@ impl Machine {
     fn runs(&self, program: &Path) -> PathBuf {
         let ran = self.typed(program);
         let out = String::from_utf8(ran.stdout.clone()).unwrap();
-        let (path, args) = out.trim_end().split_once('\n').unwrap_or_else(|| panic!("{ran:?}"));
+        let (path, args) = out
+            .trim_end()
+            .split_once('\n')
+            .unwrap_or_else(|| panic!("{ran:?}"));
         assert_eq!(args, r#"["two words", "\"q\"", ""]"#);
         assert_eq!(ran.status.code(), Some(7));
         Path::new(path).canonicalize().unwrap()
