@@ -272,6 +272,7 @@ fn consult(
         return Err(ended("skipped", "air-gap is on: the paired advisor address is outside the local network"));
     }
     endpoint.ca_pem = env.ca_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+    endpoint.node = env.node.clone();
     if let Err(why) = client::check(&endpoint) {
         return Err(ended("skipped", why));
     }
