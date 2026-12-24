@@ -1,5 +1,14 @@
 //! Per-case process isolation for the launcher test binaries.
-use std::{env, fs, path::PathBuf, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
+    time::{Duration, Instant},
+};
+
+/// How long one case may take. The slowest ones need a minute or two on GitHub's machines; a case
+/// that never ends is a red line with what it said, not a job that runs into its own limit.
+const CASE_LIMIT: Duration = Duration::from_secs(600);
 
 /// Spawn only this case. A fixture that re-execs the same test inherits its private home
 /// and can make further overrides. The libtest parent never mutates its own environment.
@@ -69,21 +78,62 @@ pub(super) fn in_child(name: &str) -> bool {
         fs::create_dir_all(&path).unwrap();
         child.env(key, path);
     }
-    let output = child
+    child
         .args(["--exact", name, "--include-ignored", "--nocapture"])
         .env("RAGON_TEST_CASE_FILE", case)
         .env(
             "RAGON_TEST_CONFIG_FILE",
             root.join(".config/dreamference/config.toml"),
-        )
-        .output()
-        .expect("start isolated test");
+        );
+    let (status, said) = run(&mut child, CASE_LIMIT, root);
+    let ended = status.map_or_else(
+        || format!("stopped, it did not end in {} s", CASE_LIMIT.as_secs()),
+        |status| status.to_string(),
+    );
     assert!(
-        output.status.success() && root.join("entered").exists(),
-        "{name}: {}\n{}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        status.is_some_and(|status| status.success()) && root.join("entered").exists(),
+        "{name}: {ended}\n{said}"
     );
     false
+}
+
+/// Runs `child` for at most `limit` and returns its status, `None` when it was stopped at the
+/// limit, with all it wrote. The output goes to files in `folder` and not through pipes: a program
+/// that the case left behind holds a pipe open on Windows, and reading it to its end would wait
+/// for that program, not for the case (tracker #1606).
+pub(super) fn run(
+    child: &mut Command,
+    limit: Duration,
+    folder: &Path,
+) -> (Option<ExitStatus>, String) {
+    let files = ["case-stdout", "case-stderr"].map(|name| folder.join(name));
+    let [out, err] = files
+        .each_ref()
+        .map(|file| fs::File::create(file).expect("create a case's output file"));
+    let mut child = child
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .expect("start isolated test");
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait for the isolated test") {
+            break Some(status);
+        }
+        if started.elapsed() >= limit {
+            // With the programs it started, which Windows does not end with it.
+            #[cfg(windows)]
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .output();
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let said =
+        files.map(|file| String::from_utf8_lossy(&fs::read(file).unwrap_or_default()).into_owned());
+    (status, said.join("\n"))
 }
