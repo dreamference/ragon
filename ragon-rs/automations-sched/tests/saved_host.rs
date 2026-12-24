@@ -262,3 +262,43 @@ fn a_saved_address_with_a_path_is_asked_below_it() {
     let elsewhere = format!("https://{ip}:{tls}/other");
     assert_eq!(calls(&elsewhere), elsewhere, "nothing says who is there");
 }
+
+/// Tracker #1898: before, such an address was asked for its health, which failed on a certificate that only
+/// the pin knows, and a heartbeat was skipped as "model down".
+#[test]
+fn a_saved_overlay_name_is_asked_nothing_and_is_up_while_the_overlay_is() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    std::fs::create_dir_all(home.join(".ragon")).unwrap();
+    // A name that this machine resolves stands for the overlay name of the node it remembers.
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000, "remote": "localhost"}"#).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let path = std::env::var("PATH").unwrap();
+    for up in [true, false] {
+        common::script(&home.join("netbird"), 0o755, &format!("#!/bin/sh\necho '{{\"management\": {{\"connected\": {up}}}}}'\n"));
+        for saved in ["https://box.netbird.selfhosted:8000".to_string(), format!("http://localhost:{port}"), format!("https://localhost:{port}")] {
+            environment(home, &[("DREAMFERENCE_VLLM_HOST", &saved), ("RAGON_SAVED_VLLM_HOST", &saved), ("PATH", &format!("{}:{path}", home.display()))]);
+            assert_eq!(HostMachine::new(home, &home.join(".ragon")).model_up(), up, "{saved}");
+            assert!(listener.accept().is_err(), "{saved} was asked");
+        }
+    }
+    environment(home, &[("PATH", &path)]);
+}
+
+/// Tracker #1898: a node's own certificate is trusted under its pin, which `ragon` has and the scheduler has not.
+#[test]
+fn a_model_server_with_a_nodes_own_certificate_is_up_and_gets_no_password() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let ip = own_address();
+    let (port, asked) = behind_tls(ip, "", r#"{"node_id": "primary-id", "follows": null}"#);
+    let saved = format!("https://user:password@{ip}:{port}");
+    environment(dir.path(), &[("DREAMFERENCE_VLLM_HOST", &saved), ("RAGON_SAVED_VLLM_HOST", &saved)]);
+    assert!(HostMachine::new(dir.path(), &dir.path().join(".ragon")).model_up());
+    let asked = asked.lock().unwrap();
+    assert!(asked.last().unwrap().starts_with("GET /health "));
+    assert!(asked.iter().all(|request| !request.to_ascii_lowercase().contains("authorization")), "{asked:?}");
+}
