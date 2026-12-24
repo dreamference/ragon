@@ -677,7 +677,7 @@ fn supervise_engine(
     let mut airgap_read_at: Option<Instant> = None;
     let mut reported = (String::new(), true);
     let mut told_at = Instant::now();
-    let mut telemetry = crate::telemetry::Lifecycle::of_the_user();
+    let mut telemetry = crate::telemetry::Lifecycle::of_the_user(&opts.engine);
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
     loop {
@@ -1517,9 +1517,15 @@ mod mac {
         let kind = launchd::kind_to_install(opts.launchd.as_deref(), Some(uid))?;
         let state = &opts.state_dir;
         let fail = |what: &str, e: std::io::Error| format!("{what} {}: {e}", state.display());
-        std::fs::create_dir_all(state).map_err(|e| fail("cannot create", e))?;
-        std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o755)).map_err(|e| fail("cannot chmod", e))?;
-        run("chown", &[account.clone(), state.display().to_string()])?;
+        // First: a refusal leaves the installed node and the power settings as they are.
+        let before = match installed(opts) {
+            Some(Kind::Agent(uid)) => Some(uid),
+            Some(Kind::Daemon) => std::fs::read_to_string(launchd::plist_path(Kind::Daemon, &opts.name))
+                .ok()
+                .and_then(|text| uid_of(&launchd::user_name(&text)?)),
+            None => None,
+        };
+        crate::state_folder::close(state, uid, before)?;
         // The mains settings from before the first install, kept (root's file) for the uninstall;
         // a reinstall keeps the original values.
         let saved = state.join(power::SAVED_FILE);
@@ -1714,6 +1720,16 @@ mod tests {
         let args: Vec<String> =
             ["run", "--jobs-dir", "/j", "--", "/e"].iter().map(|a| a.to_string()).collect();
         assert_eq!(parse(&args).unwrap().jobs_dir, Some(PathBuf::from("/j")));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_install_without_root_changes_nothing() {
+        assert!(!super::mac::is_root(), "run the tests as an ordinary user");
+        let state = std::env::temp_dir().join(format!("install-without-root-{}", std::process::id()));
+        let words = ["install", "--state-dir", state.to_str().unwrap(), "--", "/x/ragon-serve"].map(String::from);
+        assert_eq!(super::mac::install(&parse(&words).unwrap()), 1);
+        assert!(!state.exists());
     }
 
     #[test]

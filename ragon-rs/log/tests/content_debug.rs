@@ -97,6 +97,64 @@ fn a_full_store_refuses_new_text_says_so_and_keeps_what_it_has() {
 }
 
 #[test]
+fn a_write_error_that_is_not_the_quota_is_a_failed_record_and_not_a_full_store() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    store.switch(true).unwrap();
+    let record = store.begin(NOW).unwrap();
+    assert!(!store.failed());
+    // A directory in the record's place cannot be written, by any account.
+    std::fs::remove_file(record.path()).unwrap();
+    std::fs::create_dir(record.path()).unwrap();
+    assert!(!record.add(NOW, "answer", &json!("lost")));
+    assert_eq!(store.refused(), 0, "the store is not full");
+    assert!(Store::new(home.path()).failed(), "another process sees it");
+    store.switch(true).unwrap();
+    assert!(!store.failed());
+}
+
+#[test]
+fn a_refused_text_that_cannot_be_counted_is_a_failed_record() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::with_quota(home.path(), 10);
+    store.switch(true).unwrap();
+    let record = store.begin(NOW).unwrap();
+    std::fs::create_dir(store.dir().join("refused")).unwrap();
+    assert!(!record.add(NOW, "answer", &json!("too long for it")));
+    assert!(store.failed());
+}
+
+#[test]
+fn a_store_that_cannot_be_written_says_so_only_when_asked() {
+    const CHILD: &str = "RAGON_CONTENT_DEBUG_TEST_HOME";
+    if let Some(home) = std::env::var_os(CHILD) {
+        assert!(Store::new(Path::new(&home)).begin(NOW).is_none());
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    store.switch(true).unwrap();
+    // Neither the lock nor the marker of the failure can be written.
+    for name in ["lock", "start-failed"] {
+        std::fs::create_dir(store.dir().join(name)).unwrap();
+    }
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_store_that_cannot_be_written_says_so_only_when_asked", "--nocapture"])
+        .env(CHILD, home.path())
+        .output()
+        .unwrap();
+    assert!(ran.status.success() && String::from_utf8_lossy(&ran.stdout).contains("1 passed"));
+    // The terminal app is on the screen: a line on stderr would be drawn over it.
+    assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
+    assert!(store.failed());
+    // Without any marker the broken store is seen all the same, while it is on.
+    std::fs::remove_dir(store.dir().join("start-failed")).unwrap();
+    assert!(store.failed());
+    store.switch(false).unwrap();
+    assert!(!store.failed());
+}
+
+#[test]
 fn processes_writing_at_once_stay_within_the_quota_and_leave_whole_lines() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::with_quota(home.path(), 20_000);

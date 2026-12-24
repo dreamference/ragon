@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import unittest
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 
+import pytest
 import yaml
 
 from scripts import required_ci_jobs as required_ci
@@ -22,6 +24,10 @@ HEAD: Final = "a" * 40
 WORKFLOW: Final = "rust-lint.yml"
 SECOND_WORKFLOW: Final = "search-service-conformance.yml"
 COVERAGE_WORKFLOW: Final = "coverage-change.yml"
+CTEST: Final = "engine-ctest.yml"
+CHAT: Final = "engine-chat.yml"
+SERVER_BUILD: Final = "Pinned server build and contract list (no GPU)"
+HAND_RUN: Final = "Recorded GB10 run of the pinned server"
 RUST_JOB: Final = "lint (ragon-web-rs)"
 RUN_ENDPOINT: Final = "repos/example/project/actions/runs/42"
 JOBS_ENDPOINT: Final = f"{RUN_ENDPOINT}/attempts/2/jobs?per_page=100"
@@ -142,11 +148,8 @@ def replay_landing(
             ]
         if endpoint == "repos/example/project/actions/runs/43/attempts/2/jobs?per_page=100":
             return [{"total_count": 1, "jobs": [{**job("conformance"), "run_id": 43}]}]
-        if endpoint == "repos/example/project/actions/runs/44/attempts/2/jobs?per_page=100":
-            measured = {**job("Coverage of the changed code"), "run_id": 44}
-            return [{"total_count": 1, "jobs": [measured]}]
-        if endpoint == f"repos/example/project/actions/workflows/{COVERAGE_WORKFLOW}/runs?{query}":
-            return [{"total_count": 1, "workflow_runs": [third]}]
+        if endpoint in pages:
+            return [pages[endpoint]]
         if endpoint == f"repos/example/project/actions/workflows/{WORKFLOW}/runs?{query}":
             workflow_run = run_calls.pop(0)
             return [{"total_count": 1, "workflow_runs": [workflow_run]}]
@@ -160,6 +163,25 @@ def replay_landing(
         raise AssertionError(endpoint)
 
     query = f"head_sha={HEAD}&event={event}&per_page=100"
+    pages = {}
+    for hosted in (
+        third,
+        {**run, "id": 45, "path": f".github/workflows/{CTEST}"},
+        {**run, "id": 46, "path": f".github/workflows/{CHAT}"},
+    ):
+        number, name = hosted["id"], Path(hosted["path"]).name
+        listed = [
+            {**job(required), "run_id": number} for required in required_ci.LANDING_JOBS[name]
+        ]
+        actions = "repos/example/project/actions"
+        pages[f"{actions}/workflows/{name}/runs?{query}"] = {
+            "total_count": 1,
+            "workflow_runs": [hosted],
+        }
+        pages[f"{actions}/runs/{number}/attempts/2/jobs?per_page=100"] = {
+            "total_count": len(listed),
+            "jobs": listed,
+        }
     run_calls = [run, {**run, "run_attempt": latest_attempt}]
     errors = StringIO()
     with (
@@ -240,7 +262,7 @@ class TestRequiredCIJobs(unittest.TestCase):
         self.assertEqual(
             step["env"]["PROOF_HEAD"], "${{ github.event.pull_request.head.sha || github.sha }}"
         )
-        required = {WORKFLOW, SECOND_WORKFLOW, COVERAGE_WORKFLOW}
+        required = {WORKFLOW, SECOND_WORKFLOW, COVERAGE_WORKFLOW, CTEST, CHAT}
         self.assertEqual(set(required_ci.LANDING_JOBS), required)
         for name in required:
             self.assertEqual(workflow(name)[True]["merge_group"], trigger)
@@ -248,6 +270,28 @@ class TestRequiredCIJobs(unittest.TestCase):
         self.assertIsNone(workflow(COVERAGE_WORKFLOW)[True]["pull_request"])
         [check] = workflow(COVERAGE_WORKFLOW)["jobs"].values()
         self.assertEqual(required_ci.LANDING_JOBS[COVERAGE_WORKFLOW], (check["name"],))
+        for name in (CTEST, CHAT):
+            jobs = workflow(name)["jobs"].items()
+            self.assertEqual(
+                set(required_ci.LANDING_JOBS[name]), {job.get("name", key) for key, job in jobs}
+            )
+        # The gate outlasts the longest job it waits for, and its own limit outlasts the wait.
+        limits = [
+            hosted["timeout-minutes"]
+            for name in required
+            for hosted in workflow(name)["jobs"].values()
+            if "timeout-minutes" in hosted
+        ]
+        wait = int(step["run"].split("--wait-seconds ")[1].split()[0])
+        self.assertGreater(wait, 60 * max(limits))
+        self.assertGreater(60 * gate["jobs"]["required-jobs"]["timeout-minutes"], wait)
+        # The path filter is judged on the merge, its parents and the workflow files.
+        checkout = gate["jobs"]["required-jobs"]["steps"][0]["with"]
+        self.assertEqual(checkout["fetch-depth"], 2)
+        self.assertEqual(
+            checkout["sparse-checkout"].split(),
+            ["/scripts/required_ci_jobs.py", "/.github/workflows/"],
+        )
 
     def test_candidate_rejects_a_missing_or_skipped_desktop_matrix_leg(self) -> None:
         inputs = release_defaults()
@@ -546,3 +590,187 @@ class TestBuildHostSteps(unittest.TestCase):
                 code, said = self.check(steps, **changed)
                 self.assertEqual(code, 1)
                 self.assertIn(reason, said)
+
+
+def pull_request(repo: Path, *changed: str) -> str:
+    """Check out GitHub's merge of a pull request that changes these paths; return the request's head."""
+
+    def git(*args: str) -> str:
+        identity = ("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid")
+        command = ["git", "-C", str(repo), *identity, *args]
+        return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(*paths: str) -> None:
+        for path in paths:
+            if path == "ragon-engine":  # The pin: a submodule's commit, with nothing checked out.
+                git("update-index", "--add", "--cacheinfo", f"160000,{'c' * 40},{path}")
+                continue
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            with (repo / path).open("a", encoding="utf-8") as file:
+                file.write("# changed\n")
+            git("add", path)
+        git("commit", "-qm", "fixture")
+
+    git("init", "-q", "-b", "line")
+    shutil.copytree(WORKFLOWS, repo / ".github/workflows")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("checkout", "-qb", "request")
+    commit(*changed)
+    head = git("rev-parse", "HEAD")
+    git("checkout", "-q", "line")
+    commit(
+        ".github/engine-hand-runs/line.json"
+    )  # The line moved on in a watched file: not this request's change.
+    git("merge", "-q", "--no-ff", "-m", "merge", "request")
+    return head
+
+
+def replay_engine(
+    head: str, hosted: dict[str, list[dict] | None], event: str = "pull_request"
+) -> tuple[int, str]:
+    """Run the landing check with these jobs for the named workflows (None: no run); all others are green."""
+    names = list(required_ci.LANDING_JOBS)
+
+    def api(endpoint: str, *, paginate: bool = False) -> list:
+        assert paginate
+        parts = endpoint.split("/")
+        if parts[4] == "workflows":
+            workflow_name = parts[5]
+            jobs = hosted.get(workflow_name, [])
+            bad = [
+                j["conclusion"] for j in jobs or [] if j["conclusion"] not in ("success", "skipped")
+            ]
+            run = {
+                "id": names.index(workflow_name),
+                "head_sha": head,
+                "path": f".github/workflows/{workflow_name}",
+                "event": event,
+                "status": "completed",
+                "conclusion": bad[0] if bad else "success",
+                "run_attempt": 1,
+            }
+            runs = [] if jobs is None else [run]
+            return [{"total_count": len(runs), "workflow_runs": runs}]
+        number = int(parts[5])
+        name = names[number]
+        jobs = hosted.get(name) or [job(required) for required in required_ci.LANDING_JOBS[name]]
+        jobs = [{**j, "head_sha": head, "run_id": number, "run_attempt": 1} for j in jobs]
+        return [{"total_count": len(jobs), "jobs": jobs}]
+
+    errors = StringIO()
+    argv = [*LANDING_ARGS[:-1], head, "--event", event]
+    with (
+        patch.object(sys, "argv", argv),
+        patch.object(required_ci, "api_json", side_effect=api),
+        redirect_stdout(StringIO()),
+        redirect_stderr(errors),
+    ):
+        return required_ci.main(), errors.getvalue()
+
+
+def ended(name: str, conclusion: str) -> dict:
+    """A job with this conclusion, as GitHub lists it: a skipped one never had a runner."""
+    return {
+        **job(name),
+        "conclusion": conclusion,
+        "runner_id": None if conclusion == "skipped" else 7,
+    }
+
+
+# What GitHub shows for a change that neither workflow watches.
+UNTOUCHED: Final = {CTEST: [job("select"), ended("engine-ctest", "skipped")], CHAT: None}
+
+
+def test_a_landing_that_leaves_the_engine_alone_needs_no_engine_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = pull_request(tmp_path, "docs/example.md", "scripts/engine_hand_run.py.md")
+    monkeypatch.chdir(tmp_path)
+    assert replay_engine(head, UNTOUCHED) == (0, "")
+
+
+def test_a_landing_that_moves_the_engine_passes_with_both_workflows_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = pull_request(tmp_path, "ragon-engine")
+    monkeypatch.chdir(tmp_path)
+    assert replay_engine(head, {}) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("hosted", "message"),
+    [
+        *(
+            ({CTEST: [job("select"), ended("engine-ctest", end)]}, f"{CTEST}: workflow concluded")
+            for end in ("failure", "cancelled")
+        ),
+        *(
+            ({CHAT: [job(SERVER_BUILD), ended(HAND_RUN, end)]}, f"{CHAT}: workflow concluded")
+            for end in ("failure", "cancelled")
+        ),
+        ({CTEST: None}, f"missing or incomplete: {CTEST}"),
+        ({CHAT: None}, f"missing or incomplete: {CHAT}"),
+        ({CTEST: [job("select")]}, "engine-ctest: missing"),
+        ({CHAT: [job(SERVER_BUILD)]}, f"{HAND_RUN}: missing"),
+        # Only the workflow's own green selection excuses a skipped job, and only that job.
+        ({CTEST: [ended("engine-ctest", "skipped")]}, "select: missing"),
+        (
+            {CTEST: [ended("select", "skipped"), ended("engine-ctest", "skipped")]},
+            "select: completed / skipped",
+        ),
+        ({CHAT: [job(SERVER_BUILD), ended(HAND_RUN, "skipped")]}, "completed / skipped"),
+    ],
+)
+def test_a_landing_that_moves_the_engine_is_stopped_by_a_red_or_missing_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosted: dict, message: str
+) -> None:
+    head = pull_request(tmp_path, "ragon-engine", "docs/example.md")
+    monkeypatch.chdir(tmp_path)
+    code, errors = replay_engine(head, hosted)
+    assert code == 1
+    assert message in errors
+
+
+@pytest.mark.parametrize("pattern", workflow(CHAT)[True]["pull_request"]["paths"])
+def test_every_path_the_chat_workflow_watches_makes_its_run_required(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str
+) -> None:
+    head = pull_request(tmp_path, pattern.replace("**", "deeper/new.json"))
+    monkeypatch.chdir(tmp_path)
+    code, errors = replay_engine(head, UNTOUCHED)
+    assert (code, f"missing or incomplete: {CHAT}" in errors) == (1, True)
+
+
+def test_an_engine_run_that_exists_counts_even_when_nothing_asked_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = pull_request(tmp_path, "docs/example.md")
+    monkeypatch.chdir(tmp_path)
+    red = {**UNTOUCHED, CHAT: [job(SERVER_BUILD), ended(HAND_RUN, "failure")]}
+    code, errors = replay_engine(head, red)
+    assert (code, f"{CHAT}: workflow concluded failure" in errors) == (1, True)
+
+
+@pytest.mark.parametrize("missing", [CTEST, CHAT, WORKFLOW])
+def test_a_missing_run_without_a_path_filter_is_never_excused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    head = pull_request(tmp_path, "docs/example.md")
+    monkeypatch.chdir(tmp_path)
+    code, errors = replay_engine(head, {missing: None}, event="merge_group")
+    assert (code, f"missing or incomplete: {missing}" in errors) == (1, True)
+
+
+def test_a_missing_run_is_not_excused_when_the_change_cannot_be_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = pull_request(tmp_path, "docs/example.md")
+    monkeypatch.chdir(tmp_path)
+    code, errors = replay_engine("b" * 40, UNTOUCHED)
+    assert (code, "not the merge of the requested head" in errors) == (1, True)
+    chat = tmp_path / ".github/workflows" / CHAT
+    source = chat.read_text(encoding="utf-8")
+    chat.write_text(source.replace("- .gitmodules", '- "!.gitmodules"'), encoding="utf-8")
+    code, errors = replay_engine(head, UNTOUCHED)
+    assert (code, "path filter not understood: !.gitmodules" in errors) == (1, True)

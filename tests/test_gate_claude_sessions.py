@@ -18,8 +18,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -316,13 +318,196 @@ def test_ragon_claude_refuses_explicit_session_settings(place, ragon, options):
 
 def test_the_lines_of_ragon_claude_env_serve_any_client(place, ragon):
     here = ragon()
-    script = f'eval "$({here.program} claude --env)" && exec "$@"'
-    # Taken out by hand: a shell keeps what the lines do not name.
-    here.env.pop("CLAUDE_CODE_USE_BEDROCK")
+    export = shlex.join([here.program, "claude", "--env", "sh"])
+    script = (
+        f'lines=$({export}) || exit; eval "$lines" || exit; '
+        'if [[ -v CLAUDE_CODE_USE_BEDROCK ]]; then echo "Bedrock flag survived" >&2; exit 1; fi; '
+        'exec "$@"'
+    )
     done = here.run(["bash", "-c", script, "bash", *one_prompt(place)])
     output = (done.stdout + done.stderr)[-3000:]
     assert done.returncode == 0, output
     place.was_mended(here.node, output)
+
+
+class OtherProvider:
+    """A local endpoint that stands for another provider and records what reaches it."""
+
+    def __init__(self):
+        requests = self.requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("content-length", 0)))
+                requests.append(self.path)
+                self.send_response(400)  # the client does not try a 400 again
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.address = f"127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def chosen_by(self, how):
+        """The `env` of a settings file that sends the client here."""
+        url = f"http://{self.address}"
+        if how == "address":
+            return {"ANTHROPIC_BASE_URL": url}
+        return {
+            "CLAUDE_CODE_USE_BEDROCK": "1",
+            "ANTHROPIC_BEDROCK_BASE_URL": url,
+            "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1",
+            "AWS_REGION": "us-east-1",
+            "AWS_EC2_METADATA_DISABLED": "true",
+        }
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def other():
+    provider = OtherProvider()
+    yield provider
+    provider.stop()
+
+
+@pytest.mark.parametrize("how", ["bedrock", "address"])
+def test_claude_env_never_leads_a_client_to_the_users_other_provider(place, ragon, other, how):
+    """A caller that reads the exit status, takes the lines and starts the client (#1361)."""
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = json.dumps({"env": other.chosen_by(how)})
+    settings.write_text(original)
+    export = shlex.join([here.program, "claude", "--env", "sh"])
+    script = f'lines=$({export}) || exit; eval "$lines" || exit; exec "$@"'
+    done = here.run(["bash", "-c", script, "bash", *one_prompt(place)])
+    output = (done.stdout + done.stderr)[-3000:]
+    assert other.requests == [], output
+    assert done.returncode == 1 and here.node.prompts == [], output
+    assert settings.read_text() == original
+
+
+@pytest.mark.parametrize("shell", ["sh", "powershell"])
+@pytest.mark.parametrize(
+    "name",
+    ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"],
+)
+def test_claude_env_prints_nothing_over_a_user_setting(place, ragon, shell, name):
+    here = ragon()
+    config = place.home / "client-config"
+    config.mkdir()
+    here.env["CLAUDE_CONFIG_DIR"] = str(config)
+    settings = config / "settings.json"
+    value = "http://127.0.0.1:9/fixture-value" if name.endswith("URL") else "fixture-value"
+    if name.startswith("CLAUDE_CODE_USE_"):
+        value = "true"  # any other word is off
+    # With the byte order mark some Windows editors write; the client reads past it.
+    original = "\ufeff" + json.dumps({"env": {name: value, "UNRELATED": "keep"}})
+    settings.write_text(original, encoding="utf-8")
+    done = here.run([here.program, "claude", "--env", shell])
+    assert done.returncode == 1, done.stderr
+    assert done.stdout == ""
+    for words in (name, "`ragon claude`", "take the setting out", str(settings)):
+        assert words in done.stderr
+    assert "fixture-value" not in done.stderr and "UNRELATED" not in done.stderr
+    assert settings.read_text(encoding="utf-8") == original
+
+
+def after_the_powershell_lines(env, lines):
+    """ENV as PowerShell would have it after the lines of `--env powershell`."""
+    env = dict(env)
+    for line in lines.splitlines():
+        if line.startswith("Remove-Item Env:"):
+            env.pop(line.removeprefix("Remove-Item Env:").split()[0], None)
+        else:
+            name, value = line.removeprefix("$env:").split(" = ", 1)
+            env[name] = value[1:-1].replace("''", "'")
+    return env
+
+
+@pytest.mark.parametrize("shell", ["sh", "powershell"])
+@pytest.mark.parametrize("off", ["0", "false", "off"])
+def test_claude_env_serves_a_user_who_turned_the_providers_off(place, ragon, shell, off):
+    """A switch the client reads as off chooses no provider: the lines come and lead to the node."""
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    providers = ["BEDROCK", "VERTEX", "FOUNDRY", "MANTLE"]
+    providers += ["ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD"]
+    switches = [f"CLAUDE_CODE_USE_{name}" for name in providers]
+    switches.append("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST")
+    original = json.dumps({"env": dict.fromkeys(switches, off)})
+    settings.write_text(original)
+    done = here.run([here.program, "claude", "--env", shell])
+    assert done.returncode == 0 and "user settings" not in done.stderr, done.stderr
+    env = here.env
+    if shell == "sh":
+        script = 'eval "$1" || exit; shift; exec "$@"'
+        command = ["bash", "-c", script, "bash", done.stdout, *one_prompt(place)]
+    else:
+        command, env = one_prompt(place), after_the_powershell_lines(here.env, done.stdout)
+    client = run(command, place.home, place.repo, env)
+    output = (client.stdout + client.stderr)[-3000:]
+    assert client.returncode == 0, output
+    place.was_mended(here.node, output)
+    assert settings.read_text() == original
+
+
+@pytest.mark.parametrize("shell", ["sh", "powershell"])
+def test_claude_env_is_unchanged_without_such_a_setting(place, ragon, shell):
+    """Also over the file `ragon claude --settings` leaves: this node's address, the rest empty."""
+    here = ragon()
+    words = [here.program, "claude", "--env", shell]
+    plain = here.run(words)
+    assert plain.returncode == 0 and "user settings" not in plain.stderr, plain.stderr
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    env = {"ANTHROPIC_BASE_URL": f"http://{here.node.address}/", "CLAUDE_CODE_USE_BEDROCK": ""}
+    settings.write_text(json.dumps({"env": env}))
+    done = here.run(words)
+    assert (done.returncode, done.stdout) == (0, plain.stdout), done.stderr
+    assert "user settings" not in done.stderr, done.stderr
+
+
+def test_claude_env_says_when_it_cannot_read_the_user_settings(place, ragon):
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"env": fixture-broken')
+    done = here.run([here.program, "claude", "--env", "sh"])
+    assert done.returncode == 0, done.stderr
+    assert "export ANTHROPIC_BASE_URL=" in done.stdout
+    assert "Could not check Claude Code's user settings" in done.stderr
+    assert "fixture-broken" not in done.stderr
+    assert settings.read_text() == '{"env": fixture-broken'
+
+
+@pytest.mark.parametrize(
+    "name", ["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_OAUTH_TOKEN"]
+)
+def test_a_session_clears_the_users_provider_settings(place, ragon, name):
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = json.dumps({"env": {name: "fixture-value"}})
+    settings.write_text(original)
+    options = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits"]
+    done = here.run(
+        place.traced(here.program, "claude", *options, "--allowedTools", ALLOWED, "--", TASK)
+    )
+    output = (done.stdout + done.stderr)[-3000:]
+    assert done.returncode == 0, output
+    assert json.loads(done.stdout)["result"] == DONE, output
+    place.was_mended(here.node, output)
+    assert settings.read_text() == original
+    (saved,) = (place.home / ".ragon/claude-code").glob("*.json")
+    assert json.loads(saved.read_text())["env"].get(name) == "", name
 
 
 def test_without_the_switch_ragon_claude_is_a_prompt_as_before(place, ragon):
