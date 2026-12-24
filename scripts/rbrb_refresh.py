@@ -3,6 +3,9 @@
 python scripts/rbrb_refresh.py            # export the running week, ingest it provisionally, regenerate, stage
 python scripts/rbrb_refresh.py --commit   # the same, then commit the four files and the rebuilt site pages as the docs team bot
 
+A past week that still stands as provisional is closed first: the gate's frozen figure for it replaces the
+point, so no finished week is shown "so far".
+
 Does nothing when `rbrb-gate` is not on PATH. Only the aggregate week numbers of the export are read (the ledger
 stays private). It never pushes itself. The as_team.py flush runs this script first, inside a throwaway worktree on
 a branch rbrb-refresh-<stamp> from a fresh origin/main (never in the checkout), and the flush pushes the resulting
@@ -11,6 +14,7 @@ commit to origin main with a fast-forward-only push; a refused push is retried b
 
 import argparse
 import datetime
+import json
 import shutil
 import subprocess
 import sys
@@ -47,6 +51,21 @@ def _ours(path: str) -> bool:
     return path in PATHS or path.startswith(SITE + "/")
 
 
+def _ingest_week(gate: str, week: str, final: bool) -> bool:
+    """Export one week from the gate and ingest it; False (with a message) when either step fails."""
+    with tempfile.TemporaryDirectory() as folder:
+        export = Path(folder) / "export.json"
+        subprocess.run(
+            [gate, "--export", str(export), "--week", week], capture_output=True, text=True
+        )
+        # rbrb-gate exits 1 when the week is below target; that is a verdict, not an export failure.
+        if not export.exists():
+            print(f"rbrb-gate could not export {week}", file=sys.stderr)
+            return False
+        flags = [] if final else ["--provisional"]
+        return rbrb.main(["--ingest", str(export), *flags]) == 0
+
+
 def refresh(commit: bool, today: datetime.date | None = None) -> int:
     """Export the running week, ingest it provisionally, regenerate and stage; optionally commit.
 
@@ -57,17 +76,12 @@ def refresh(commit: bool, today: datetime.date | None = None) -> int:
         print("rbrb-gate is not on PATH: nothing to refresh")
         return 0
     week = running_week(today or datetime.datetime.now(datetime.timezone.utc).date())
-    with tempfile.TemporaryDirectory() as folder:
-        export = Path(folder) / "export.json"
-        done = subprocess.run(
-            [gate, "--export", str(export), "--week", week], capture_output=True, text=True
-        )
-        # rbrb-gate exits 1 when the week is below target; that is a verdict, not an export failure.
-        if not export.exists():
-            print(f"rbrb-gate could not export {week}", file=sys.stderr)
-            return 1
-        if rbrb.main(["--ingest", str(export), "--provisional"]) != 0:
-            return 1
+    points = json.loads(rbrb.DATA.read_text(encoding="utf-8"))["points"]
+    for past in [p["week"] for p in points if p.get("provisional") and p["week"] < week]:
+        # A failure leaves that week provisional for the next run; the running week is still refreshed.
+        _ingest_week(gate, past, final=True)
+    if not _ingest_week(gate, week, final=False):
+        return 1
     _rebuild_site()
     _git("add", "--", *PATHS, SITE)
     if not commit:

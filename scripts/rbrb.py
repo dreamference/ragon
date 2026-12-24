@@ -37,7 +37,7 @@ TASKS_KEY = "ragon_tasks"  # point key holding the landed-task counts
 SHARE_AXIS_MAX_STEPS = 5  # share axis: at most this many ticks
 TASK_AXIS_MAX_STEPS = 4  # landed-task axis: at most this many ticks
 
-WIDTH, HEIGHT = 640, 656
+WIDTH, HEIGHT = 640, 672
 LEFT, RIGHT, TOP = 56, 24, 44
 INSET = 56  # space between the plot's edge and the first and last week, for the labels
 PANEL_H = 160  # height of the plot area of each of the two lines
@@ -48,6 +48,12 @@ QUALITY_FROM = "2026-W47"  # the quality band is public from this week (owner, 2
 TARGET_AT = 4  # the target is published, and drawn as a line, once the curve has this many points
 BAND_MIN_COMMITS = 20  # spec 2.8, condition 3
 CAPTION = "generated tokens by Ragon as a share of all development tokens, per ISO week (Monday to Sunday)"
+# Owner, 2026-12-24: the one line is the total; one plain sentence says what it counts from that day on.
+COUNTS_FROM_WEEK = "2026-W52"  # the ISO week of 2026-12-24
+COUNTS_NOTE = (
+    "From 2026-12-24 the total counts work by Ragon on our own hardware "
+    "and by the advisor's model on a hosted plan."
+)
 STEPS = (1, 2, 5, 10, 20, 25, 50)
 FONT_FAMILY = "system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif"
 STYLE = (
@@ -56,11 +62,12 @@ STYLE = (
     ".ln{stroke:#2a6fdb}.dot{fill:#2a6fdb}.ln2{stroke:#d9822b}.dot2{fill:#d9822b}"
     ".tg{stroke:#8250df}.bar{fill:#2a6fdb}.barh{fill:#ffffff;stroke:#2a6fdb;stroke-width:2}"
     ".hollow{fill:#ffffff;stroke:#2a6fdb;stroke-width:2}"
+    ".vl{paint-order:stroke;stroke:#ffffff;stroke-width:3}"
     "@media (prefers-color-scheme: dark){"
     ".bg{fill:#0d1117}.tx{fill:#9da7b3}.hd{fill:#f0f6fc}.gr{stroke:#30363d}"
     ".ln{stroke:#58a6ff}.dot{fill:#58a6ff}.ln2{stroke:#e3a24b}.dot2{fill:#e3a24b}"
     ".tg{stroke:#bc8cff}.bar{fill:#58a6ff}.barh{fill:#0d1117;stroke:#58a6ff}"
-    ".hollow{fill:#0d1117;stroke:#58a6ff}}"
+    ".hollow{fill:#0d1117;stroke:#58a6ff}.vl{stroke:#0d1117}}"
     "</style>"
 )
 
@@ -195,12 +202,42 @@ def band(entry: dict[str, Any]) -> str:
     return "met" if revert_percent(entry, "ragon") <= revert_percent(entry, "other") else "failed"
 
 
-def _label(x: float, y: float, text: str) -> str:
-    anchor = "end" if x > WIDTH - RIGHT - INSET - 10 and x > WIDTH / 2 else "middle"
-    return (
-        f'<text class="hd" x="{x:.1f}" y="{y:.1f}" text-anchor="{anchor}" '
-        f'font-size="12" font-weight="bold">{text}</text>'
-    )
+Box = tuple[float, float, float, float]  # left, top, right, bottom of a label
+
+
+def _box(x: float, y: float, text: str, size: int) -> Box:
+    """The estimated area of a centred label with its baseline at `y`."""
+    half = 0.3 * size * len(text) + 1
+    return x - half, y - 0.8 * size, x + half, y + 0.2 * size
+
+
+def _place(
+    labels: list[tuple[float, list[float], str]], size: int, taken: list[Box]
+) -> list[tuple[float, float, str]]:
+    """Positions for centred labels (x, candidate baselines, text) such that no two overlap.
+
+    The newest (last) label is placed first; an older one takes its first free baseline and is left out
+    when it has none. `taken` collects the areas in use.
+    """
+    out = []
+    for x, baselines, text in reversed(labels):
+        for y in baselines:
+            box = _box(x, y, text, size)
+            if all(
+                box[2] <= t[0] or t[2] <= box[0] or box[3] <= t[1] or t[3] <= box[1] for t in taken
+            ):
+                taken.append(box)
+                out.append((x, y, text))
+                break
+    return out[::-1]
+
+
+def _week_row(weeks: list[str], x_of: Callable[[str], float], y: float) -> list[str]:
+    """The week names under a panel; where they would touch, older ones are left out."""
+    return [
+        f'<text class="tx" x="{x:.1f}" y="{base:.1f}" text-anchor="middle">{text}</text>'
+        for x, base, text in _place([(x_of(w), [y], w) for w in weeks], 11, [])
+    ]
 
 
 def render(data: dict[str, Any]) -> str:
@@ -248,13 +285,17 @@ def render(data: dict[str, Any]) -> str:
     ]
     count_top, count_step = count_axis(max((c for _, c, _ in landed), default=0))
     out += _bars(TASKS_TOP, TASKS_H, count_top, count_step, landed)
-    for w in weeks:
-        out.append(
-            f'<text class="tx" x="{x_of(w):.1f}" y="{TOP + PANEL_H + 18}" text-anchor="middle">{w}</text>'
-        )
-    for p, s, (x, _, hollow) in zip(points, shares, series, strict=True):
-        y = TOP + PANEL_H * (1 - min(s, top) / top) + (22 if hollow else -11)
-        out.append(_label(x, y, f"{p['week']} so far {s:.2f} %" if hollow else f"{s:.2f} %"))
+    out += _week_row(weeks, x_of, TOP + PANEL_H + 18)
+    values = []
+    for s, (x, _, hollow) in zip(shares, series, strict=True):
+        y = TOP + PANEL_H * (1 - min(s, top) / top)
+        text = f"{s:.2f} % so far" if hollow else f"{s:.2f} %"
+        values.append((x, [y - 9, y - 23, y - 37], text))
+    out += [
+        f'<text class="hd vl" x="{x:.1f}" y="{y:.1f}" text-anchor="middle" '
+        f'font-size="12" font-weight="bold">{text}</text>'
+        for x, y, text in _place(values, 12, [])
+    ]
     ragon_q = [(x_of(q["week"]), revert_percent(q, "ragon"), False) for q in quality]
     other_q = [(x_of(q["week"]), revert_percent(q, "other"), False) for q in quality]
     top_q = float(-(-max([10.0, *(v for _, v, _ in ragon_q + other_q)]) // 4) * 4)
@@ -265,15 +306,14 @@ def render(data: dict[str, Any]) -> str:
         top_q / 4,
         [("", ragon_q), ("2", other_q)],
     )
-    for q in quality:
-        out.append(
-            f'<text class="tx" x="{x_of(q["week"]):.1f}" '
-            f'y="{QUALITY_TOP + PANEL_H + 18}" text-anchor="middle">{q["week"]}</text>'
-        )
-        out.append(
-            f'<text class="hd" x="{x_of(q["week"]):.1f}" y="{QUALITY_TOP + PANEL_H + 32}" text-anchor="middle" '
-            f'font-weight="bold">band: {band(q)}</text>'
-        )
+    out += _week_row([q["week"] for q in quality], x_of, QUALITY_TOP + PANEL_H + 18)
+    band_y = QUALITY_TOP + PANEL_H + 32
+    if quality:
+        out.append(f'<text class="tx" x="{LEFT - 6}" y="{band_y}" text-anchor="end">band</text>')
+    out += [
+        f'<text class="hd" x="{x:.1f}" y="{y:.1f}" text-anchor="middle" font-weight="bold">{text}</text>'
+        for x, y, text in _place([(x_of(q["week"]), [band_y], band(q)) for q in quality], 11, [])
+    ]
     if not quality:
         out.append(
             f'<text class="tx" x="{WIDTH / 2:.1f}" y="{QUALITY_TOP + PANEL_H / 2:.1f}" text-anchor="middle">'
@@ -292,7 +332,11 @@ def render(data: dict[str, Any]) -> str:
             f'x2="{LEFT + 380}" y2="{legend_y - 4}" stroke-width="1.5" stroke-dasharray="2 3"/>'
         )
         out.append(f'<text class="tx" x="{LEFT + 386}" y="{legend_y}">target</text>')
-    out.append(f'<text class="tx" x="{LEFT}" y="{HEIGHT - 10}" font-size="10">{CAPTION}</text>')
+    out.append(f'<text class="tx" x="{LEFT}" y="{HEIGHT - 26}" font-size="10">{CAPTION}</text>')
+    if weeks and weeks[-1] >= COUNTS_FROM_WEEK:
+        out.append(
+            f'<text class="tx" x="{LEFT}" y="{HEIGHT - 10}" font-size="10">{COUNTS_NOTE}</text>'
+        )
     out.append("</g>")
     out.append("</svg>")
     return "\n".join(out) + "\n"
