@@ -547,6 +547,34 @@ mod tests {
         assert!(!marked(5), "nobody said where it works");
     }
 
+    /// #1703. Each test here has a home folder of its own (`test_home.rs`), with no user-level file.
+    #[test]
+    fn a_user_level_air_gap_that_came_and_went_in_a_turn_keeps_the_turn_local() {
+        crate::airgapped::note_launch_level(ragon_airgapped::Level::Off);
+        let home = tempfile::tempdir().unwrap();
+        let _writer = Writer::start(true, &home.path().join("t")).unwrap();
+        let tracer = tracer(home.path(), true);
+        std::fs::write(home.path().join("config.toml"), "[features]\ntelemetry = true\ntelemetry_export = true\n").unwrap();
+        let folder = home.path().join("works-here");
+        std::fs::create_dir_all(&folder).unwrap();
+        let policy = ragon_airgapped::user_config_file().unwrap();
+        assert!(!policy.exists());
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+
+        for (n, air_gapped) in [(1, false), (2, true), (3, false)] {
+            let id = format!("u{n}");
+            tracer.received("t1", Some(IPC)).works_at(Some(&folder), None).works_at(Some(&folder), None).started(&id);
+            std::thread::sleep(Duration::from_millis(20));
+            if air_gapped {
+                std::fs::write(&policy, "ragon_airgapped = \"on\"\n").unwrap();
+                std::fs::remove_file(&policy).unwrap();
+            }
+            tracer.ended(&id, || json!(["completed", null]));
+            let marked = stored(home.path(), n)[n - 1].get("exportable").is_some();
+            assert_eq!(marked, !air_gapped, "turn {n}");
+        }
+    }
+
     #[test]
     fn a_traced_turn_is_a_child_of_the_span_its_request_names() {
         let home = tempfile::tempdir().unwrap();
