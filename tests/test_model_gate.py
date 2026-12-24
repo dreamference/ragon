@@ -1006,6 +1006,51 @@ def test_a_gate_that_cannot_start_leaves_the_engine_on_the_public_port(monkeypat
     assert ("remove gate", 8000) in events
 
 
+@pytest.mark.parametrize("failure", ["docker refuses it", "it never answers"])
+@pytest.mark.parametrize("config", ["on", "turned on meanwhile", "damaged meanwhile"])
+def test_a_gate_that_cannot_start_ends_the_start_while_sign_in_is_enforced(
+    monkeypatch, capsys, failure, config
+):
+    """ragon-tracker#2277: the engine took the public port, where nothing checks a credential."""
+    path = Path.home() / ".config" / "dreamference" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    enforced = "[node]\nauth_enforce = true\n"
+    path.write_text(enforced if config == "on" else "", encoding="utf-8")
+    start, remove = ModelGate.__dict__["start"], ModelGate.__dict__["remove"]
+    mgr = VLLMServerManager()
+    built, _ = _quiet_start(monkeypatch, mgr, gate_starts=False)
+    monkeypatch.setattr(ModelGate, "start", start)  # the real ones, on a faked Docker
+    monkeypatch.setattr(ModelGate, "remove", remove)
+    monkeypatch.setattr(ModelGate, "stage_tls", classmethod(lambda cls: None))
+    monkeypatch.setattr(ModelGate, "app_server_launcher", classmethod(lambda cls: None))
+    monkeypatch.setattr(model_gate, "START_WAIT_S", 0.05)
+    monkeypatch.setattr(ModelGate, "sleep", staticmethod(lambda seconds: time.sleep(0.01)))
+    there, ran = set(), []
+
+    def docker(command, **_):
+        code = 0
+        if command[:2] == ["docker", "run"]:
+            name = command[command.index("--name") + 1] if "--name" in command else "engine"
+            ran.append(name)
+            there.add(name)  # Docker keeps a container it could not start.
+            code = 125 if failure == "docker refuses it" else 0
+            if config != "on":
+                path.write_text(enforced if config.startswith("turned") else "[node\n")
+        elif command[:3] == ["docker", "rm", "-f"]:
+            there.discard(command[3])
+        return subprocess.CompletedProcess(command, code, "", "port is held")
+
+    monkeypatch.setattr("subprocess.run", docker)
+    with pytest.raises(SystemExit) as ended:
+        mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False)
+    assert [kwargs["gate"] for kwargs in built] == [True], "a command for the public port was built"
+    assert ran == ["dreamference-gate-8000"] and there == set()
+    said = str(ended.value)
+    assert "Nothing was started" in said or "engine was not started" in said
+    assert "auth_enforce" in said
+    assert "port is held" in capsys.readouterr().out
+
+
 def test_server_start_prepares_the_recipes_runtime_patch_before_the_engine(monkeypatch):
     mgr = VLLMServerManager()
     _, events = _quiet_start(monkeypatch, mgr, gate_starts=True)
