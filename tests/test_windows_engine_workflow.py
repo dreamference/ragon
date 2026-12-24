@@ -169,7 +169,7 @@ def test_the_guarded_services_are_tested_with_the_real_service_manager():
     )
     steps = data["jobs"]["supervisor-drills"]["steps"]
     run = next(step["run"] for step in steps if "update-rollback" in step.get("run", ""))
-    for name in ("services", "windows_rollback"):
+    for name in ("services", "windows_rollback", "firewall"):
         source = ROOT / "ragon-rs/update-rollback/tests" / f"{name}.rs"
         tests = source.read_text(encoding="utf-8").count("#[test]")
         assert re.search(
