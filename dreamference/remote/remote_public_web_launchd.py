@@ -113,6 +113,7 @@ class PublicWebLaunchd:
 
     @classmethod
     def _install_renewal(cls, path: Path, plist: bytes, log: Path) -> bool:
+        log.touch(LOG_MODE)  # also before a retained agent: a deleted log comes back owner-only
         status = cls._print(RENEW_LABEL).returncode
         if status == 0:
             if cls._same_plist(path, plist):
@@ -122,7 +123,6 @@ class PublicWebLaunchd:
         elif status != ABSENT:
             return False
 
-        log.touch(LOG_MODE)
         replace_private_file(path, plist.decode("utf-8"))
         if cls._bootstrap(RENEW_LABEL):
             return True
