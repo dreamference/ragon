@@ -38,7 +38,7 @@ from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.node_certificate import NODE_TIMEOUT_S, NodeCertificate
 from dreamference.node.node_first_model import IN_USE, LEFT_ALONE
-from dreamference.node.node_pairing import INFO_OPERATION, NODE_ID, NodePairing
+from dreamference.node.node_pairing import INFO_OPERATION, NODE_ID, UNCONFIRMED, NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_self_test import GENERATION_S, REPORT_S, NodeSelfTest
 from dreamference.node.node_serve import FIRST_MODEL_OPERATION
@@ -193,7 +193,9 @@ class NodePoolCheck:
         rows, out = DoorNodeList.rows(), []
         for record in NodePairing.paired():
             row = rows.get(str(record["node"]))
-            if OldWayNodes.waits(record):
+            if record.get(UNCONFIRMED) is True:
+                state = "its pairing is not confirmed: pair it again, or remove it"
+            elif OldWayNodes.waits(record):
                 state = WAITS.format(name=record["name"])
             elif row is None:
                 state = "not found on the network yet"
@@ -213,7 +215,8 @@ class NodePoolCheck:
         """Look at each paired node once and bring the list in line."""
         NodePairing.resolve_wait_s = LOOKUP_S  # this command is a process of its own
         DoorNodeList.keep()
-        paired = NodePairing.paired()
+        # Nobody has confirmed yet which machine an unconfirmed record is of.
+        paired = [each for each in NodePairing.paired() if each.get(UNCONFIRMED) is not True]
         old = {str(record["node"]): record for record in paired if OldWayNodes.waits(record)}
         records = {
             str(record["node"]): record for record in paired if str(record["node"]) not in old
