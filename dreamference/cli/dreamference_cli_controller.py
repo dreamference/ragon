@@ -599,6 +599,21 @@ class DreamferenceCLIController:
         return rows
 
     @classmethod
+    def _engine_names(cls) -> "dict[str, str]":
+        """Return the engines' names for people, by their names in the registry."""
+        from dreamference.hardware.model_matrix_registry import (
+            ENGINE_RAGON,
+            ENGINE_SGLANG,
+            ENGINE_VLLM,
+        )
+
+        return {
+            ENGINE_RAGON: "ragon-serve (ragon-engine)",
+            ENGINE_SGLANG: "SGLang",
+            ENGINE_VLLM: "vLLM",
+        }
+
+    @classmethod
     def _server_engine(cls, model: str, requested: str | None, from_flag: bool) -> str | None:
         """Resolves the engine `server start` serves a model with, and says which it is.
 
@@ -629,11 +644,7 @@ class DreamferenceCLIController:
             )
             raise SystemExit(2)
         chosen = requested or engines[0]
-        names = {
-            ENGINE_RAGON: "ragon-serve (ragon-engine)",
-            ENGINE_SGLANG: "SGLang",
-            ENGINE_VLLM: "vLLM",
-        }
+        names = cls._engine_names()
         others = [name for name in engines if name != chosen]
         line = f"⚙️  Engine: {names.get(chosen, chosen)}"
         if others:
@@ -955,20 +966,10 @@ class DreamferenceCLIController:
         # host and port, and the adapters only a gated launch serves, are not reported as drift.
         # Against the recipe of the engine that runs, which may be one other than the model's default.
         from dreamference.hardware import ModelMatrixRegistry
-        from dreamference.hardware.model_matrix_registry import (
-            ENGINE_RAGON,
-            ENGINE_SGLANG,
-            ENGINE_VLLM,
-        )
         from dreamference.vllm_server.model_gate import ENGINE_BIND_ADDRESS
         from dreamference.vllm_server.ragon_serve_launch_builder import RAGON_SERVE_PROGRAM
-        from dreamference.vllm_server.sglang_launch_builder import SGLANG_ENTRY_POINT
 
-        running_engine = ENGINE_VLLM
-        if RAGON_SERVE_PROGRAM in running_cmd:
-            running_engine = ENGINE_RAGON
-        elif SGLANG_ENTRY_POINT in running_cmd:
-            running_engine = ENGINE_SGLANG
+        running_engine = cls._engine_of(running_cmd)
         engine = running_engine if running_engine in ModelMatrixRegistry.engines(model) else None
         try:
             expected_full = VLLMServerManager().build_launch_command(
@@ -1018,6 +1019,51 @@ class DreamferenceCLIController:
         }
 
     @classmethod
+    def _engine_of(cls, cmd: list[str]) -> str:
+        """Return the registry's name of the engine a container's command line starts.
+
+        Args:
+            cmd (list[str]): The container's command line.
+
+        Returns:
+            str: The engine; vLLM when the command names neither of the other two.
+        """
+        from dreamference.hardware.model_matrix_registry import (
+            ENGINE_RAGON,
+            ENGINE_SGLANG,
+            ENGINE_VLLM,
+        )
+        from dreamference.vllm_server.ragon_serve_launch_builder import RAGON_SERVE_PROGRAM
+        from dreamference.vllm_server.sglang_launch_builder import SGLANG_ENTRY_POINT
+
+        if RAGON_SERVE_PROGRAM in cmd:
+            return ENGINE_RAGON
+        return ENGINE_SGLANG if SGLANG_ENTRY_POINT in cmd else ENGINE_VLLM
+
+    @classmethod
+    def _engine_fact(cls, inspected: "dict[str, Any]") -> str:
+        """Return the `Engine` fact of `main-model inspect` and `status`.
+
+        Args:
+            inspected (dict[str, Any]): The running container's `Config` block.
+
+        Returns:
+            str: ragon-serve with its engine commit, another engine with its image, or that no
+            running container could be read.
+        """
+        from dreamference.vllm_server.ragon_serve_launch_builder import RagonServeLaunchBuilder
+
+        cmd: list[str] = inspected.get("Cmd") or []
+        if not cmd:
+            return "unknown (no running container of this server to read)"
+        image: str = inspected.get("Image") or ""
+        ragon_args = RagonServeLaunchBuilder.server_args_of(cmd)
+        if ragon_args is not None:
+            labels: dict[str, str] = inspected.get("Labels") or {}
+            return RagonServeLaunchBuilder.facts(image, labels, ragon_args)["Engine"]
+        return f"{cls._engine_names()[cls._engine_of(cmd)]} ({image or 'unknown image'})"
+
+    @classmethod
     def _container_config(cls, container: str) -> "dict[str, Any]":
         """Return the `Config` block of `docker inspect`, empty when it cannot be read.
 
@@ -1036,7 +1082,8 @@ class DreamferenceCLIController:
             )
             if insp.returncode == 0:
                 data = json.loads(insp.stdout)
-                if data:
+                # An exited container keeps its name and its config, but serves nothing.
+                if data and data[0].get("State", {}).get("Running", True):
                     return data[0].get("Config", {})
         except (subprocess.SubprocessError, OSError, ValueError):
             pass
@@ -1174,6 +1221,7 @@ class DreamferenceCLIController:
             return facts
 
         facts["Image"] = cls._image_fact(image)
+        facts["Engine"] = cls._engine_fact(inspected)
         facts["Attention"] = cls._flag_value(cmd, "--attention-backend") or "vLLM default"
         facts["MoE Backend"] = cls._flag_value(cmd, "--moe-backend") or "vLLM default"
         facts["Quantization"] = cls._flag_value(cmd, "--quantization") or "from checkpoint config"
@@ -1768,6 +1816,9 @@ class DreamferenceCLIController:
         )
 
         agent_table.add_row("Local vLLM Server", vllm_str)
+        engine_row = cls._running_engine_status(config, vllm_status["healthy"])
+        if engine_row:
+            agent_table.add_row("Engine", engine_row)
         agent_table.add_row(
             "Active Served Models",
             ", ".join(vllm_status["models"]) if vllm_status["models"] else "None (vLLM idle)",
@@ -1826,6 +1877,29 @@ class DreamferenceCLIController:
             config_path += " (not present; built-in defaults)"
         agent_table.add_row("Ragon Config Path", config_path)
         return agent_table
+
+    @classmethod
+    def _running_engine_status(cls, config: DreamferenceConfig, healthy: bool) -> str:
+        """The `Engine` row of `ragon-admin status`, in the words of `main-model inspect`.
+
+        Args:
+            config: Active DreamferenceConfig.
+            healthy: Whether the server passed the health check. One that is loading, or too busy
+                to answer it in 0.5 s, runs all the same, so its container is read either way.
+
+        Returns:
+            str: The running server's engine, or why it cannot be told; empty with no server.
+        """
+        from urllib.parse import urlparse
+
+        from dreamference.cli.first_run import FirstRun
+
+        # A container here says nothing about a server on another machine.
+        if not FirstRun.serves_here(config):
+            return "unknown (the server is on another machine)" if healthy else ""
+        port = urlparse(config.vllm_host).port or DEFAULT_MODEL_PORT
+        inspected = cls._container_config(f"dreamference-vllm-{port}")
+        return cls._engine_fact(inspected) if inspected or healthy else ""
 
     @classmethod
     def _remote_access_status(cls) -> str:
