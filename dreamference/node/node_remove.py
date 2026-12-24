@@ -454,7 +454,7 @@ class NodeRemove:
             )
         record[WIPE_CONFIRMED] = True
         try:
-            NodePairing._update(record)
+            NodePairing._update(record, WIPE_CONFIRMED)
         except OSError:
             return cls.answer(
                 False,

@@ -755,7 +755,7 @@ class NodeProvisioner:
             "image": self.plan.get("image"),
             "date": datetime.date.today().isoformat(),
         }
-        if not NodePairing._update(record):
+        if not NodePairing._update(record, "address", "overlay_name", "provisioned"):
             self.results[host].pop("paired_record", None)
             return self._changed_meanwhile(host)
         self.results[host].update(paired_record=record, node=record["node"])

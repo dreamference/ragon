@@ -3432,7 +3432,7 @@ def test_a_change_of_a_record_read_before_a_repeat_pairing_keeps_the_new_token(p
     assert not pair_as("by name", "owner")
     now = NodePairing.stored(NODE)
     read["provisioned"] = {"model": "m"}
-    assert NodePairing._update(read)
+    assert NodePairing._update(read, "provisioned")
     assert NodePairing.stored(NODE) == {**now, "provisioned": {"model": "m"}} == read
 
 
@@ -3544,3 +3544,51 @@ def test_a_push_shows_why_the_secondary_refused_the_key(push_recording, monkeypa
     monkeypatch.setattr(NodePushSession, "run", refuses)
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert REASON in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_provisioning_saves_the_address_of_a_node_whose_address_is_fixed_only(fixed):
+    """The connection of the same run goes to the address it was given, saved or not."""
+    read = {"node": NODE, "name": "n", "address": "former", "address_fixed": fixed}
+    NodePairing.publish(read)
+    read.update(address="given", provisioned={"model": "m"})
+    assert NodePairing._update(read, "address", "overlay_name", "provisioned")
+    assert read["address"] == "given" and "overlay_name" not in read
+    assert NodePairing.stored(NODE).get("address") == ("given" if fixed else None)
+
+
+@pytest.mark.parametrize("change", ["name", "address", "provisioned", "unpair", "wipe"])
+def test_a_change_of_one_field_keeps_what_was_saved_meanwhile(pairing, monkeypatch, change):
+    """#1316: the whole record was written back as it had been read, with the former SSH port."""
+    read = {"node": NODE, "name": "old", "user": "u", "ssh_port": 22, "wipe_token": "t"}
+    NodePairing.publish(read)
+    NodePairing._save({**read, "ssh_port": 2222})
+    confirmed = NodePairing.stored(NODE)
+    if change == "name":
+        shown = {"name": "new", "address": "192.0.2.7"}
+        monkeypatch.setattr(NodePairing, "_advertised", classmethod(lambda cls, _node: shown))
+        NodePairing.forget_resolved()
+        assert NodePairing.resolve(read) == "192.0.2.7"
+        expected = {"name": "new"}
+        assert read["ssh_port"] == 2222, "the connection made next uses the confirmed port"
+    elif change == "address":
+        NodePairing._drop_stored_address({**read, "address": "192.0.2.9"})
+        expected = {}
+    elif change == "provisioned":
+        read["provisioned"] = {"model": "m"}
+        assert NodePairing._update(read, "provisioned")
+        expected = {"provisioned": {"model": "m"}}
+    else:
+        from dreamference.node.node_remove import WIPE_CONFIRMED, NodeRemove
+
+        pairing.update(unpair=answer(0, "unpaired\n"), wipe=answer(0, "wiped\n"))
+        if change == "wipe":
+            assert NodeRemove._confirm_wipe(read, "old") is None
+            expected = {WIPE_CONFIRMED: True}
+        else:
+            monkeypatch.setattr(
+                NodePairing, "_drop_pairing", classmethod(lambda cls, _record: None)
+            )
+            assert NodePairing.forget(read) == ""
+            expected = {node_pairing.UNPAIR_CONFIRMED: True}
+    assert NodePairing.stored(NODE) == {**confirmed, **expected}

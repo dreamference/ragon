@@ -677,7 +677,7 @@ class NodePairing:
         """
         if record.get("address_fixed") or record.pop("address", None) is None:
             return
-        cls._update(record)
+        cls._update(record)  # `_save` leaves the address out
 
     @classmethod
     def _refresh_name(cls, record: dict[str, Any], name: str | None) -> None:
@@ -689,14 +689,19 @@ class NodePairing:
         """
         if name and name != record.get("name"):
             record["name"] = name
-            cls._update(record)
+            cls._update(record, "name")
 
     @classmethod
-    def _update(cls, record: dict[str, Any]) -> bool:
-        """Saves a changed record, unless its node was removed or paired again meanwhile.
+    def _update(cls, record: dict[str, Any], *fields: str) -> bool:
+        """Saves these fields of a record, unless its node was removed or paired again meanwhile.
 
-        A failed repeat pairing may have brought a new wipe token since the record was read. The
-        record given takes it, and what was confirmed under the token before no longer holds.
+        All else stays as it is on disk by now, and the record given takes it: another command may
+        have saved a new SSH port since that record was read. A failed repeat pairing may have
+        brought a new wipe token; what was confirmed under the token before no longer holds.
+
+        Args:
+            record: The paired node's record, changed in place.
+            fields: The names of what the caller changed in it.
 
         Returns:
             bool: The record was saved.
@@ -710,8 +715,11 @@ class NodePairing:
             if now.get("wipe_token") != record.get("wipe_token"):
                 for ended in (UNPAIR_CONFIRMED, WIPE_CONFIRMED):
                     record.pop(ended, None)
-            record.update({key: now[key] for key in ("wipe_token", PAIRING_ID) if key in now})
-            cls._save(record)
+            now.update({key: record[key] for key in fields if key in record})
+            if not now.get("address_fixed"):
+                now.pop(ADDRESS_KEY, None)
+            cls._save(now)
+            record.update(now)
         return True
 
     @classmethod
@@ -1881,7 +1889,9 @@ class NodePairing:
             stdout: What it printed, without the wipe token (`keep_wipe_token`).
         """
         said = f"{(stderr or '').strip()}\n{stdout.strip()}".strip()
-        return "".join(char for char in said if char.isprintable() or char == NEWLINE)[-MAX_REFUSAL:]
+        return "".join(char for char in said if char.isprintable() or char == NEWLINE)[
+            -MAX_REFUSAL:
+        ]
 
     @staticmethod
     def _whole_lines(output: str | None) -> str:
@@ -2091,7 +2101,7 @@ class NodePairing:
                 sys.stderr.write(f"⚠️  {left}\n")
             # Once revoked, the key cannot authenticate another cleanup request.
             record[UNPAIR_CONFIRMED] = True
-            cls._update(record)
+            cls._update(record, UNPAIR_CONFIRMED)
         cls._drop_pairing(record)
         return ""
 
