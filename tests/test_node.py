@@ -1097,6 +1097,39 @@ def test_the_web_crates_locator_is_a_byte_identical_copy():
     assert 'join(".config").join("dreamference").join("node-id")' in text
 
 
+# Where each program that may ask the locator for the node starts, and what it calls there.
+ASKS_THE_SERVICE = {
+    "ragon-rs/src/lib.rs": "set_service_primary(ragon_web_server::primary_only::service_primary)",
+    "ragon-rs/automations-sched/src/main.rs": "ragon_automations_sched::ask_the_nodes_service()",
+    "ragon-rs/automations-cli/src/lib.rs": "ragon_automations_sched::ask_the_nodes_service()",
+    "ragon-web-rs/src/bin/ragon-search.rs": (
+        "set_service_primary(ragon_supervisor::followed_primary::service_primary)"
+    ),
+}
+
+
+@pytest.mark.parametrize("entry", ASKS_THE_SERVICE)
+def test_every_program_that_looks_for_the_node_asks_the_nodes_service(entry):
+    # Tracker #1821: a Mac or Windows node's service keeps the pin, and no person's home names the
+    # primary. A program that does not ask it takes this machine's own server.
+    repo = Path(__file__).resolve().parent.parent
+    assert ASKS_THE_SERVICE[entry] in (repo / entry).read_text(encoding="utf-8")
+
+
+def test_no_other_crate_looks_for_the_node():
+    # One that starts to belongs in ASKS_THE_SERVICE, by the program it is linked into.
+    repo = Path(__file__).resolve().parent.parent
+    asks = re.compile(r"locator::(?:own_primary|remote_node|remote_node_beside)\(")
+    crates = {
+        path.relative_to(repo).as_posix().split("/src/")[0]
+        for folder in ("ragon-rs", "ragon-web-rs", "ragon-code-rs", "ragon-docs-rs")
+        for path in (repo / folder).rglob("src/**/*.rs")
+        if "target" not in path.relative_to(repo).parts
+        and asks.search(path.read_text(encoding="utf-8"))
+    }
+    assert crates == {"ragon-rs", "ragon-rs/automations-sched", "ragon-web-rs"}
+
+
 # -- the command line ------------------------------------------------------------------------------
 
 
