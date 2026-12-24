@@ -18,6 +18,7 @@ pub mod host;
 pub mod host_watch;
 #[cfg(unix)]
 pub mod footprint;
+pub mod installed_node;
 pub mod job_cli;
 pub mod job_exec;
 pub mod job_runner;
