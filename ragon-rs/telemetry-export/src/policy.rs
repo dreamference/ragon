@@ -35,6 +35,10 @@ pub trait Policy: Send + Sync {
     fn moved(&self, _settings: &Settings) {}
 }
 
+/// Why nothing is exported while an air gap that was set on waits for an export's answer.
+pub const NO_ANSWER_YET: &str =
+    "the air gap is not confirmed: no telemetry export has answered yet";
+
 /// The policy of the account this program runs as.
 pub struct Files {
     /// The user's `config.toml`, for the switches.
@@ -81,6 +85,12 @@ impl Files {
         })
     }
 
+    /// The policy files say off, and not only a variable of this process's environment.
+    pub fn files_allow_network(&self) -> bool {
+        self.network_allowed().is_ok()
+            && ragon_airgapped::resolve(&[]).source != Source::Environment
+    }
+
     /// The air gap is off, and nothing about it was unclear.
     pub fn network_allowed(&self) -> Result<(), Closed> {
         let resolved = ragon_airgapped::resolve(&[]);
@@ -121,6 +131,9 @@ impl Policy for Files {
         let settings = Settings::read(&self.dir).map_err(Closed::Off)?;
         if let Some(why) = settings::not_confirmed(&self.dir) {
             return Err(Closed::Held(format!("the air gap is not confirmed: {why}")));
+        }
+        if settings::unanswered(&self.dir) {
+            return Err(Closed::Held(NO_ANSWER_YET.into()));
         }
         match std::fs::read_to_string(self.dir.join(settings::MOVED_FILE)) {
             Ok(approval) if approval != settings.approval => {}

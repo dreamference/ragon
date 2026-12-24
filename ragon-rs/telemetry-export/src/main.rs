@@ -2,7 +2,8 @@
 //! `enable` takes the settings as JSON on standard input, `disable` removes them, `status` shows
 //! where export stands, and `ended` returns once no export runs any more and the next one reads the air gap
 //! as on. If it refuses, nothing is exported until it succeeds or `lifted` says that the air gap is off
-//! again. The admin actions run these five; nobody has to start `run` by hand.
+//! again. With a switch off or no collector there is no next one: it succeeds, and the export that comes
+//! later answers before it may connect. The admin actions run these five; nobody has to start `run` by hand.
 
 use std::fs::{File, TryLockError};
 use std::io::{BufReader, Read, Write};
@@ -15,9 +16,10 @@ use ragon_log::telemetry::TraceContext;
 use ragon_telemetry_export::addresses;
 use ragon_telemetry_export::export::{GATHER, Generation, WATCH, next_line, now_ns};
 use ragon_telemetry_export::net::System;
-use ragon_telemetry_export::policy::{Closed, Files, Policy};
+use ragon_telemetry_export::policy::{Closed, Files, NO_ANSWER_YET, Policy};
 use ragon_telemetry_export::settings::{
     self, ANSWER_FILE, ASKED_FILE, FILE, MOVED_FILE, NOT_CONFIRMED_FILE, STATUS_FILE, Settings,
+    UNANSWERED_FILE,
 };
 use serde_json::{Value, json};
 
@@ -62,7 +64,7 @@ fn main() -> ExitCode {
         (Some("disable"), None) => disable(&files.dir),
         (Some("status"), None) => status(&files),
         (Some("ended"), None) => ended(&files),
-        (Some("lifted"), None) => remove(&files.dir, NOT_CONFIRMED_FILE),
+        (Some("lifted"), None) => lifted(&files.dir),
         _ => Err("usage: ragon-telemetry-export <run|enable|disable|status|ended|lifted>".into()),
     };
     match result {
@@ -83,6 +85,7 @@ fn enable(files: &Files) -> Result<(), String> {
     let mut settings = Settings::from_json(&text)?;
     files.switched_on().map_err(|e| e.to_string())?;
     files.network_allowed().map_err(|e| e.to_string())?;
+    not_asked_any_more(files)?;
     // What the name stands for now is what the owner approves with it (O7).
     settings.approved = addresses(&System, &settings.collector).map_err(|e| e.to_string())?;
     let approval = TraceContext::root().map_err(|e| e.to_string())?;
@@ -90,6 +93,28 @@ fn enable(files: &Files) -> Result<(), String> {
     settings.write(&files.dir).map_err(|e| e.to_string())?;
     println!("{}", settings.collector.authority());
     Ok(())
+}
+
+/// The policy files say off: an air gap that was set on before needs no answer now. An "off" that only
+/// the environment says changes nothing about it.
+fn not_asked_any_more(files: &Files) -> Result<(), String> {
+    if !settings::unanswered(&files.dir) || !files.files_allow_network() {
+        return Ok(());
+    }
+    remove(&files.dir, UNANSWERED_FILE)?;
+    // Set on in the meantime: the policy is written before the question.
+    if !files.files_allow_network() {
+        settings::replace(&files.dir, UNANSWERED_FILE, "").map_err(|e| e.to_string())?;
+        return Err("the air gap changed".into());
+    }
+    Ok(())
+}
+
+/// The admin set the air gap off: no answer is needed, and a refusal counts no more. In this order,
+/// see `settle`.
+fn lifted(dir: &Path) -> Result<(), String> {
+    remove(dir, UNANSWERED_FILE)?;
+    remove(dir, NOT_CONFIRMED_FILE)
 }
 
 /// Returns when the settings are gone and no export runs any more.
@@ -117,13 +142,18 @@ fn status(files: &Files) -> Result<(), String> {
     let settings = Settings::read(&files.dir).ok();
     let last = std::fs::read_to_string(files.dir.join(STATUS_FILE)).ok();
     let last: Option<Value> = last.and_then(|text| serde_json::from_str(&text).ok());
+    // An answer is missed only where an export could give it.
+    let open =
+        settings.is_some() && files.switched_on().is_ok() && settings::unanswered(&files.dir);
+    let not_confirmed = settings::not_confirmed(&files.dir)
+        .or_else(|| open.then(|| "no telemetry export has answered yet".into()));
     let shown = json!({
         "allowed": permission.is_ok(),
         "why_not": permission.as_ref().err().map(Closed::to_string),
         "collector": settings.as_ref().map(|s| s.collector.authority()),
         "approved": settings.map(|s| s.approved),
         "running": settings::is_running(&files.dir),
-        "not_confirmed": settings::not_confirmed(&files.dir),
+        "not_confirmed": not_confirmed,
         "last": last,
     });
     println!("{shown}");
@@ -137,7 +167,9 @@ fn ended(files: &Files) -> Result<(), String> {
     let mut lock = None;
     // Written down while the lock is kept, so that no export begins before it can read it.
     match confirmed(files, &mut lock) {
-        Ok(()) => remove(&files.dir, NOT_CONFIRMED_FILE),
+        Ok(true) => lifted(&files.dir),
+        // The question stays for the export that comes later.
+        Ok(false) => Ok(()),
         Err(why) => match settings::replace(&files.dir, NOT_CONFIRMED_FILE, &why) {
             Ok(()) => Err(why),
             Err(e) => Err(format!("{why}; this could not be written down: {e}")),
@@ -145,13 +177,16 @@ fn ended(files: &Files) -> Result<(), String> {
     }
 }
 
-fn confirmed(files: &Files, lock: &mut Option<File>) -> Result<(), String> {
+/// Whether an export has answered; `false` when there is none that could.
+fn confirmed(files: &Files, lock: &mut Option<File>) -> Result<bool, String> {
     let dir = &files.dir;
     *lock = stopped(dir)?;
+    // First, so that it is there too if this program is ended while it waits.
+    settings::replace(dir, UNANSWERED_FILE, "").map_err(|e| e.to_string())?;
     // Without a collector, or with a switch off, there is no next one, and none to take back what the
     // last one answered.
     if !dir.join(FILE).exists() || files.switched_on().is_err() {
-        return settings::not_confirmed(dir).map_or(Ok(()), Err);
+        return settings::not_confirmed(dir).map_or(Ok(false), Err);
     }
     let question = TraceContext::root().map_err(|e| e.to_string())?.trace_id();
     settings::replace(dir, ASKED_FILE, &question).map_err(|e| e.to_string())?;
@@ -170,7 +205,7 @@ fn confirmed(files: &Files, lock: &mut Option<File>) -> Result<(), String> {
     };
     let _ = remove(dir, ASKED_FILE);
     match &answer["off"] {
-        Value::Null => Ok(()),
+        Value::Null => Ok(true),
         why => Err(why.as_str().unwrap_or("the answer cannot be read").into()),
     }
 }
@@ -186,6 +221,33 @@ fn answer(files: &Files, answered: &mut String) {
             *answered = question;
         }
     }
+}
+
+/// Gives the answer that `ended` could not wait for, before this export may connect: "off" becomes a
+/// refusal, which outlives this process. Under the lock, so that `ended` does not ask at the same time.
+fn settle(files: &Files) {
+    let dir = &files.dir;
+    if !settings::unanswered(dir) {
+        return;
+    }
+    let Ok(lock) = settings::running(dir) else {
+        return;
+    };
+    // Asked again under the lock: `ended` may have had its answer from another export.
+    if lock.try_lock().is_err() || !settings::unanswered(dir) {
+        return;
+    }
+    // If anything here fails, the question stays, and it holds the export too.
+    if let Some(why) = files.air_gap_is_off() {
+        if settings::replace(dir, NOT_CONFIRMED_FILE, &why).is_err() {
+            return;
+        }
+        if !settings::unanswered(dir) {
+            // The admin set the air gap off just now, and `lifted` may have been here before the refusal.
+            let _ = remove(dir, NOT_CONFIRMED_FILE);
+        }
+    }
+    let _ = remove(dir, UNANSWERED_FILE);
 }
 
 /// The exporter's lock, once nobody holds it: no export runs, and none begins while it is kept.
@@ -223,6 +285,7 @@ fn run(files: Files) -> Result<(), String> {
     let mut answered = String::new();
     let (settings, stamp) = loop {
         answer(&files, &mut answered);
+        settle(&files);
         // Asked again under the lock: see `ended`.
         let permission = files.read().and_then(|_| {
             let off = |e: std::io::Error| Closed::Off(e.to_string());
@@ -239,6 +302,8 @@ fn run(files: Files) -> Result<(), String> {
             Ok(Some(permission)) => break permission,
             Ok(None) => {}
             Err(Closed::Off(why)) => return Err(why),
+            // `ended` keeps the lock and is given its answer above.
+            Err(Closed::Held(why)) if why == NO_ANSWER_YET => running = None,
             Err(held) => {
                 running = None;
                 let held = format!("held: {held}");

@@ -20,6 +20,9 @@ pub const ANSWER_FILE: &str = "air-gap-answer.json";
 /// Why the air gap was refused as not confirmed. While it is there nothing is exported, also not after a
 /// restart; the next export's own "on" or the admin's "off" removes it.
 pub const NOT_CONFIRMED_FILE: &str = "air-gap-not-confirmed";
+/// The air gap was set on and no export has answered yet, also because none could: a switch was off or no
+/// collector was set. The next export answers before it may connect, whenever that is.
+pub const UNANSWERED_FILE: &str = "air-gap-unanswered";
 /// Locked by the process that may connect, for as long as it may. The system lets go when it ends.
 const RUNNING_FILE: &str = "running.lock";
 
@@ -44,6 +47,11 @@ pub fn not_confirmed(dir: &Path) -> Option<String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(_) => Some("the note about it cannot be read".into()),
     }
+}
+
+/// Whether [`UNANSWERED_FILE`] is there. One that cannot be looked at counts as there.
+pub fn unanswered(dir: &Path) -> bool {
+    dir.join(UNANSWERED_FILE).try_exists().unwrap_or(true)
 }
 
 const MAX_BYTES: u64 = 256 * 1024;
