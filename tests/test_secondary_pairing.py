@@ -51,9 +51,11 @@ from dreamference.node.secondary_pairing import (
     FOUND,
     KEY_GONE,
     NONE_FOUND,
+    PRIMARY_ORGANIZATION,
     SecondaryPairing,
 )
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
+from dreamference.vllm_server import host_root_helper
 from dreamference.vllm_server.model_gate_tls import CA_CERT, CA_KEY, ModelGateTls
 
 PRIMARY = {
@@ -573,6 +575,10 @@ def test_both_clients_say_the_same_of_a_key_that_is_gone_and_of_a_primary_not_re
     text = source.read_text(encoding="utf-8")
     words = KEY_GONE.format(command="ragon node request --switched-on")
     assert f'const KEY_GONE: &str = "{words}";' in text
+    wire = source.with_name("pairing_wire.rs").read_text(encoding="utf-8")
+    assert f'const PRIMARY_ORGANIZATION: &str = "{PRIMARY_ORGANIZATION}";' in wire
+    helper = Path(host_root_helper.__file__).read_text(encoding="utf-8")
+    assert f'ca_sign "/O={PRIMARY_ORGANIZATION}/CN=' in helper
     assert f'const AT_THE_PRIMARY: &str = "{AT_THE_PRIMARY.partition(" Then ")[0]}";' in text
 
 
