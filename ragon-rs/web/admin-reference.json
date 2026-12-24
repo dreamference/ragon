@@ -9140,6 +9140,20 @@
      "pageOnly": false,
      "help": "",
      "helpKey": "update.rollback.nodes"
+    },
+    "installed": {
+     "kind": "id",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "update.rollback.installed"
+    },
+    "previous": {
+     "kind": "id",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "update.rollback.previous"
     }
    },
    "scope": "node",
