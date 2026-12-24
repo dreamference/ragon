@@ -74,6 +74,8 @@ pub struct Record {
     pub ssh_port: u16,
     pub address: Option<String>,
     pub overlay_name: Option<String>,
+    /// The person gave the address, so it belongs to the way to the node.
+    pub address_fixed: bool,
 }
 
 impl Record {
@@ -92,6 +94,7 @@ impl Record {
             ssh_port: value["ssh_port"].as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0).unwrap_or(22),
             address: some("address"),
             overlay_name: some("overlay_name"),
+            address_fixed: value["address_fixed"] == true,
         })
     }
 
@@ -513,7 +516,12 @@ impl Real {
     /// Whether the node at `address` may be sent anything (`check_old_pairing`); the lost request if not.
     fn check(record: &Record, address: &str) -> Result<(), Reply> {
         let home = crate::node_pairing::home().ok_or_else(|| Reply::lost("no home folder"))?;
-        crate::node_records::check_old_pairing(&home, &record.node, &record.user, record.ssh_port, address).map_err(|why| Reply::lost(&why))
+        let chosen = json!({
+            "user": record.user, "ssh_port": record.ssh_port, "overlay_name": record.overlay_name,
+            "address": record.address, "address_fixed": record.address_fixed,
+        });
+        let chosen = chosen.as_object().cloned().unwrap_or_default();
+        crate::node_records::check_old_pairing(&home, &record.node, &chosen, address).map_err(|why| Reply::lost(&why))
     }
 
     pub(crate) fn resolve(record: &Record) -> Option<String> {

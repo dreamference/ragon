@@ -24,6 +24,7 @@ fn record() -> Record {
         ssh_port: 22,
         address: None,
         overlay_name: None,
+        address_fixed: false,
     }
 }
 
@@ -636,6 +637,29 @@ fn an_older_pairing_stays_paired_after_an_answer_that_names_no_other_machine() {
         old.says(info, "");
         assert_eq!((old.send().code, old.asked()), (SSH_FAILED, vec!["info".to_string()]), "{info}");
         assert_eq!(old.record(), before, "{info}");
+    }
+}
+
+/// The way to the node changed after the sender chose it: the answer from the old one says nothing.
+#[cfg(unix)]
+#[test]
+fn an_older_pairing_with_another_way_than_the_sender_chose_is_sent_nothing() {
+    let before = json!({"node": NODE, "name": "spark", "user": "anna", "ssh_port": 22, "address": "node.invalid", "address_fixed": true});
+    let chosen = Record { user: "anna".into(), address: Some("node.invalid".into()), address_fixed: true, ..record() };
+    for (key, value) in [("address", json!("other.invalid")), ("address_fixed", json!(false)), ("overlay_name", json!("spark.overlay.invalid"))] {
+        for info in [json!({"node": NODE}), json!({"node": "99999999-2222-4333-8444-555555555555"})] {
+            let old = OldPairing::new();
+            old.says(&info.to_string(), "");
+            let mut now = before.clone();
+            now[key] = value.clone();
+            old.save(&now);
+            let real = Real { addresses: Mutex::new(HashMap::from([(NODE.to_string(), Some("node.invalid".to_string()))])) };
+            let answer = real.node(&chosen, "night-submit e30=", None);
+            assert_eq!((answer.code, old.asked().len(), old.record()), (SSH_FAILED, 0, now), "{key}");
+            old.save(&before);
+            old.says(&json!({"node": NODE}).to_string(), "");
+            assert_eq!(real.node(&chosen, "night-submit e30=", None).code, 0);
+        }
     }
 }
 
