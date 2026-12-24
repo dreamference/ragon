@@ -1670,6 +1670,7 @@ def _ssh_stand_in(calls, ssh_g="", authorize=(0, "")):
     """Stand in for subprocess.run in pairing, recording every call.
 
     `ssh -G` prints `ssh_g`, `node authorize` answers `authorize`, `info` answers as the node.
+    A node that failed at `node authorize` fails at the request to take the key back the same way.
     """
 
     def run(argv, **kwargs):
@@ -1680,6 +1681,8 @@ def _ssh_stand_in(calls, ssh_g="", authorize=(0, "")):
             return subprocess.CompletedProcess(argv, authorize[0], "", authorize[1])
         if argv[-1] == "info":
             return subprocess.CompletedProcess(argv, 0, json.dumps({"node": "2222-bbbb"}), "")
+        if argv[-1] == "unpair" and authorize[0]:
+            return subprocess.CompletedProcess(argv, authorize[0], "", authorize[1])
         raise AssertionError(f"unexpected command {argv!r}")
 
     return run
