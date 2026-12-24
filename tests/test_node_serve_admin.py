@@ -551,7 +551,7 @@ def test_t9_production_signs_for_a_member_enrolled_over_node_authorize(monkeypat
     NodeSettings.set_pinned_primary("previous")
     assert not Serve.authorize(pairing_key)
     reason = capsys.readouterr().out
-    assert "follows previous" in reason and "node add" in reason
+    assert "follows previous" in reason and "pair again from that primary" in reason
 
     NodeSettings.set_pinned_primary("primary")
     monkeypatch.setattr(
