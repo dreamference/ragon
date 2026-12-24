@@ -30,6 +30,14 @@ RUN_ONE: Final[str] = "run-one"
 PROC: Final[Path] = Path("/proc")
 PS: Final[tuple[str, ...]] = ("ps", "-axww", "-o", "command=")
 ASK_TIMEOUT_S: Final[float] = 10.0
+# The clear answers to "which start of this unit waits": systemd's, and those of `NativeJobUnits`, which
+# has no waiting starts and says that the unit has ended. Any other answer says nothing.
+NO_START_WAITS: Final[tuple[tuple[int, str], ...]] = (
+    (0, ""),
+    (0, "0"),
+    (3, "inactive"),
+    (3, "failed"),
+)
 
 
 class LiveRuns:
@@ -151,10 +159,10 @@ class LiveRuns:
         """
         asked = ["show", "-p", "Job", "--value", AdminJobs.unit_name(job_id)]
         try:
-            start = AdminJobs.systemctl(asked).stdout.strip()
+            answer = AdminJobs.systemctl(asked)
         except (OSError, subprocess.SubprocessError):
             return True
-        if start.isdigit() and int(start):
+        if (answer.returncode, answer.stdout.strip()) not in NO_START_WAITS:
             return True
         try:
             written = AdminJobs.job_dir(job_id).stat().st_mtime

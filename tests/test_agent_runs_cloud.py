@@ -80,6 +80,8 @@ class Primary:
                 self.active.append(job)
             if self.dies:
                 raise KeyboardInterrupt  # the consumer is killed right after the unit started
+        if arguments[0] == "stop" and job in self.active:
+            self.active.remove(job)
         text = "failed" if job in self.failed else "active" if job in self.active else "inactive"
         return subprocess.CompletedProcess(
             arguments, 0, f"{text}\n" if arguments[0] == "is-active" else "", ""

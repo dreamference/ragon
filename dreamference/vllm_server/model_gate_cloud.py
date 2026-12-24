@@ -146,8 +146,11 @@ LINUX_ONLY_BODY: Final[dict[str, Any]] = {
 SPOOL_MAX: Final[int] = 256
 SEEN: Final[str] = ".seen"
 START_LIMIT: Final[int] = 64
+# The third word of a start's marker: the unit of the job was seen.
+UNIT_UP: Final[str] = "up"
 NO_PLACE: Final[str] = "The primary had no room to start this task within a day."
 NOT_TAKEN: Final[str] = "The primary could not take the job."
+NO_WORKER: Final[str] = "The task's worker was started, but did not begin the task within an hour."
 NO_START: Final[str] = "The task has no result in time, and no start of its job is known."
 SEEN_MAX: Final[int] = 4096
 CREATE_BODY_LIMIT: Final[int] = 256 * 1024
@@ -1038,12 +1041,14 @@ class CloudTasks:
             return NOT_TAKEN if self._ran(task, now) >= JOB_LIMIT_S else None
         # The spool first: a job leaves it only when its worker takes it, and its hour begins.
         spooled = (self.state_dir / SPOOL_DIR / (identifier + ".json")).exists()
-        start, before = self._start_of(identifier, task)
+        start, before, up = self._start_of(identifier, task)
         known = start >= float(task["created_at"])
         ran = self._ran(task, now, start, before) if known else self._ran(task, now)
         if spooled or task.get(START_CLAIMED):
             claimed = known and ran < JOB_LIMIT_S
-            return NO_PLACE if self._ran(task, now) >= WAIT_LIMIT_S and not claimed else None
+            if claimed or self._ran(task, now) < WAIT_LIMIT_S:
+                return None
+            return NO_WORKER if up else NO_PLACE
         if ran < JOB_LIMIT_S:
             return None
         return "The node job did not finish in time." if known else NO_START
@@ -1059,19 +1064,23 @@ class CloudTasks:
         since = float(task["created_at"]) if since is None else since
         return now - since - max(0.0, float(task.get("paused_s", 0.0)) - before)
 
-    def _start_of(self, identifier: str, task: dict[str, Any]) -> tuple[float, float]:
-        """When the runner started the task's job, and how long its clock stood before.
+    def _start_of(self, identifier: str, task: dict[str, Any]) -> tuple[float, float, bool]:
+        """When the runner started the task's job, how long its clock stood before, and if it is up.
 
-        Both are 0 when the runner did not say.
+        The first two are 0 when the runner did not say; the third is whether the job's unit was seen.
         """
         if STARTED_AT in task:
-            return float(task[STARTED_AT]), float(task["paused_before_s"])
+            up = not task.get(START_CLAIMED)
+            return float(task[STARTED_AT]), float(task["paused_before_s"]), up
         try:
             raw = self.read_file(self.state_dir / SPOOL_DIR / (identifier + SEEN), START_LIMIT)
-            begun, paused = (float(word) for word in raw.split())
+            words = raw.decode("ascii").split()
+            begun, paused = (float(word) for word in words[:2])
         except (OSError, ValueError):
-            return 0.0, 0.0
-        return (begun, paused) if math.isfinite(begun) and math.isfinite(paused) else (0.0, 0.0)
+            return 0.0, 0.0, False
+        if not (math.isfinite(begun) and math.isfinite(paused)):
+            return 0.0, 0.0, False
+        return begun, paused, words[2:] == [UNIT_UP]
 
     def job_task(self, identifier: str) -> dict[str, Any] | None:
         """The task of a spooled job, for the runner; None when this machine does not keep it.
@@ -1108,9 +1117,28 @@ class CloudTasks:
             return may
 
     def note_start(self, directory: int, identifier: str) -> None:
-        """Note that a job's unit is up: its hour begins now. The claim stands when that fails."""
+        """Note that a job's unit is up: its hour begins now. The claim stands when that fails.
+
+        The first note of a start stands: a unit that stays up and does not take its job has one hour.
+        """
         with contextlib.suppress(OSError, ValueError), self._starts(wait=True):
-            self._write_start(directory, identifier, self.clock(), self.job_task(identifier))
+            if not self._start_of(identifier, {})[2]:
+                task = self.job_task(identifier)
+                self._write_start(directory, identifier, self.clock(), task, up=True)
+
+    def hour_is_over(self, identifier: str) -> bool:
+        """Whether a job's unit was seen on this machine and its hour has passed since.
+
+        Raises:
+            OSError: The store cannot be read.
+            ValueError: The store is not usable.
+        """
+        start, before, up = self._start_of(identifier, {})
+        if not up:
+            return False
+        task = self.job_task(identifier) or {}
+        ran = self._ran(task, self.clock(), start, before)
+        return task.get("paused_at") is None and ran >= JOB_LIMIT_S
 
     def start_noted(self, identifier: str) -> bool:
         """Whether a job's start is claimed or noted on this machine."""
@@ -1123,13 +1151,19 @@ class CloudTasks:
 
     @classmethod
     def _write_start(
-        cls, directory: int, identifier: str, now: float, task: dict[str, Any] | None
+        cls,
+        directory: int,
+        identifier: str,
+        now: float,
+        task: dict[str, Any] | None,
+        *,
+        up: bool = False,
     ) -> None:
         """Write the start into the task's marker, with the time its clock stood until then."""
         paused = float(task.get("paused_s", 0.0)) if task else 0.0
         if task and task.get("paused_at") is not None:
             paused += max(0.0, now - float(task["paused_at"]))
-        cls._write_marker(directory, identifier, f"{now!r} {paused!r}")
+        cls._write_marker(directory, identifier, f"{now!r} {paused!r}" + f" {UNIT_UP}" * up)
 
     @staticmethod
     def _write_marker(directory: int, identifier: str, text: str) -> None:

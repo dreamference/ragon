@@ -911,3 +911,134 @@ def test_a_start_whose_claim_and_record_cannot_be_read_is_not_made_twice(
         patch.setattr(TaskClaims, "all", lambda _claims: [])  # it leaves out what it cannot read
         line.tick()
     assert len(AdminJobs.records()) == 1 and line.box.launched == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("code", "text", "starts"),
+    [
+        (1, "", False),  # the service manager cannot be asked
+        (0, "no number", False),
+        (0, "\n", True),
+        (0, "0\n", True),
+        (3, "inactive", True),  # macOS and Windows: no start waits there
+    ],
+)
+def test_only_a_clear_answer_that_no_start_waits_frees_an_unreadable_jobs_place(
+    line: Line, monkeypatch: pytest.MonkeyPatch, code: int, text: str, starts: bool
+):
+    """#1580: a query that fails says nothing of the start."""
+    line.box.lost = True
+    line.ask("a", "b")
+    line.tick()
+    line.box.lost = False
+    real = line.box.systemctl
+
+    def systemctl(asked: list[str]) -> subprocess.CompletedProcess[str]:
+        if asked[:3] == ["show", "-p", "Job"]:
+            return subprocess.CompletedProcess(asked, code, text, "")
+        return real(asked)
+
+    line.box.systemctl = systemctl
+    no_record(monkeypatch)
+    records_go_stale(monkeypatch)
+    later(monkeypatch, STARTER_GONE_S + 1)
+    monkeypatch.setattr(line.box, "task", lambda _job: "")  # it reads the record
+    line.tick()
+    assert len(line.box.launched) == 1 + starts
+
+
+@pytest.mark.parametrize("waited", [0.0, mgc.WAIT_LIMIT_S - 600])
+def test_a_unit_that_never_takes_its_job_ends_its_task_once_at_its_hour(
+    line: Line, monkeypatch: pytest.MonkeyPatch, waited: float
+):
+    """#1597: early in the task's day and at its end; no pass begins the hour again."""
+    line.ask("a", "b")
+    line.now += waited
+    line.tick()
+    for _ in range(5):
+        line.now += mgc.JOB_LIMIT_S / 6
+        line.tick()
+        assert line.status("a") == mgc.RUNNING and line.box.running() == ["a"]
+    line.now += mgc.JOB_LIMIT_S / 6
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+    assert "a" not in line.box.running() and not line.box.file("a").exists()
+    records_go_stale(monkeypatch)  # its record is as old as its hour
+    line.tick()
+    assert line.claimed() == ["b"] and line.error("a") == mgc.NO_WORKER
+    assert line.box.launched == ["a", "b"]
+
+
+def test_a_unit_whose_task_the_gate_ended_first_is_stopped_before_its_job_goes(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1597: no pass ran for a while. A worker that finds no job would run the ended task."""
+    line.ask("a")
+    line.tick()
+    line.now += mgc.WAIT_LIMIT_S
+    assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+    real = line.box.systemctl
+    refused = subprocess.CompletedProcess([], 1, "", "no answer")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            line.box, "systemctl", lambda asked: refused if asked[0] == "stop" else real(asked)
+        )
+        line.tick()
+        assert line.box.running() == ["a"] and line.box.file("a").exists()
+    line.tick()
+    assert line.box.running() == [] and not line.box.file("a").exists()
+
+
+def test_a_restart_gives_a_job_that_no_worker_took_a_new_hour(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1597: the note of the start before the restart does not count for the next one."""
+    line.ask("a")
+    line.tick()
+    line.now += mgc.JOB_LIMIT_S - 60
+    line.box.active.clear()  # the machine restarts, and is off for a while
+    line.now += mgc.JOB_LIMIT_S
+    records_go_stale(monkeypatch)
+    line.tick()
+    assert line.status("a") == mgc.RUNNING and line.box.launched == ["a", "a"]
+    line.now += mgc.JOB_LIMIT_S - 1
+    line.tick()
+    assert line.status("a") == mgc.RUNNING and line.box.running() == ["a"]
+    line.now += 1
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.box.running() == []
+
+
+@pytest.mark.parametrize("began", [True, False])
+def test_a_task_that_an_older_version_started_never_runs_again_after_a_restart(
+    line: Line, monkeypatch: pytest.MonkeyPatch, began: bool
+):
+    """#1598: that consumer took the job out of the spool with the claim, before it asked for the unit.
+
+    Its worker does not look at the spool. So nothing is left that could start the task again.
+    """
+    write = TaskClaims.write
+
+    def older(claims: TaskClaims, claim) -> None:
+        write(claims, claim)
+        line.box.file(claim.task_id).unlink()
+
+    line.ask("a")
+    with monkeypatch.context() as patch:
+        patch.setattr(TaskClaims, "write", older)
+        patch.setattr(cjc, "_take_job", lambda *_a: None)
+        line.tick()
+        assert line.box.running() == ["a"]
+        (PrimaryRuns.folder() / STATE_FILE).unlink()  # that version had no line
+        (line.box.state / mgc.SPOOL_DIR / f"a{mgc.SEEN}").write_text("")  # and noted no start
+        if began:
+            line.work("a", dies=True)
+    line.box.active.clear()  # the machine restarts, with the new version
+    records_go_stale(monkeypatch)
+    for _ in range(3):
+        line.tick()
+    assert line.status("a") == mgc.FAILED and line.error("a") == cjc.WORKER_DIED
+    assert line.ran == ["a"] * began and line.box.launched == ["a"]
+    line.ask("b")
+    run_out(line, "b")
+    assert line.box.launched == ["a", "b"] and line.ran.count("a") == began
