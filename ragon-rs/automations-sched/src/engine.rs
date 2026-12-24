@@ -40,6 +40,8 @@ pub const MAX_MISSED_RECORDS: usize = 100;
 const MISSED_SUMMARY: &str = "earlier times missed";
 
 pub const REASON_BENCHMARK: &str = "benchmark running";
+/// A "run now" is refused while a benchmark holds the machine; it does not wait and is not caught up.
+pub const REASON_BENCHMARK_MANUAL: &str = "benchmark running: run now refused";
 /// The inbox note of a run held back by the benchmark gate (AU-7); the run itself starts when it opens.
 pub const NOTE_GATE_WAIT: &str = "held back by a benchmark; it runs after the benchmark ends";
 /// Sessions of the node's pool kept free for people (AU-3).
@@ -762,7 +764,11 @@ impl Scheduler {
         {
             return Decision::Skip(REASON_THREAD_MID_TURN.to_string());
         }
-        if !pending.manual && machine.benchmark().is_some() {
+        // "Run now" of a night template only queues a task, so it goes on.
+        if machine.benchmark().is_some() && !(pending.manual && night_template) {
+            if pending.manual {
+                return Decision::Skip(REASON_BENCHMARK_MANUAL.to_string());
+            }
             // AU-7: a standalone run waits for the gate and runs after it opens; a heartbeat is
             // stale by then and the night kind is not run late, so those still skip.
             if heartbeat || automation.sidecar.is_night() {

@@ -1318,13 +1318,23 @@ fn a_run_held_by_the_gate_for_hours_is_not_skipped_and_runs_once_after_it_opens(
     assert_eq!(rig.machine.started.len(), 1, "runs after the gate opens");
 }
 
+/// The reason of a "run now" that a benchmark refused.
+const MANUAL_REFUSED: &str = "benchmark running: run now refused";
+
 #[test]
-fn a_manual_run_ignores_the_gate_wait_note() {
+fn run_now_during_a_benchmark_is_refused_and_never_caught_up() {
     let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
     rig.machine.benchmark = Some("a SWE-bench run".to_string());
     rig.control.request_run("watch", "run-manual-1");
-    rig.tick(T0 + 10 * MIN);
-    assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
+    rig.tick(T0 + 20 * MIN);
+    assert!(rig.machine.started.is_empty(), "a run started while a benchmark held the GPU");
+    let refused = rig.store.find_run("run-manual-1").unwrap();
+    assert_eq!((refused.state, refused.skip_reason.as_deref()), (RunState::Skipped, Some(MANUAL_REFUSED)));
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 30 * MIN);
+    assert!(rig.machine.started.is_empty(), "the refused run started after the benchmark");
 }
 
 /// One tick with the clock a year ahead (a dead clock battery, a bad time server), then the right time.
