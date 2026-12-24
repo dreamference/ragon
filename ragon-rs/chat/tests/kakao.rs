@@ -1256,3 +1256,31 @@ fn latency_the_default_windows_leave_the_notice_before_the_callback_url_dies() {
     assert!(options.callback_window < Duration::from_secs(300), "the callback is spent before Kakao's five minutes");
     assert!(options.still_working_after >= Duration::from_secs(60), "not a nag: the notice is for long turns");
 }
+
+/// Wrong account codes sent at once hold their place in the limit before the primary is asked, so a burst
+/// cannot outrun it (`pairing_attempts` is 3 in the rig).
+#[tokio::test]
+async fn parallel_wrong_account_codes_cannot_outrun_the_attempt_limit() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::from_millis(400)).await;
+    let users: Vec<String> = (0..24).map(|n| format!("k{n}")).collect();
+    futures::future::join_all(users.iter().map(|user| w.say(user, "/pair ZZZ992", None))).await;
+    assert_eq!(seen.lock().unwrap().len(), 3, "exactly the allowed tries reach the primary");
+}
+
+/// A tap is exactly `/approve n`, `/decline n` or `/pick n i`: trailing words are not one.
+#[tokio::test]
+async fn an_approval_tap_with_trailing_words_is_not_a_tap() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.say("alice", "run ls", Some(&url)).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("n7"));
+    until("the approval", || w.callbacks.count(&path) == 1).await;
+    for text in ["/approve n7 extra words", "/approve n7 /approve n7", "/approve n7\n/decline n7", "/decline n7 now", "/pick n7 0 1"] {
+        assert_eq!(w.say("alice", text, None).await.texts(), ["Nothing is waiting for your answer."], "{text:?}");
+        assert_eq!(w.forwarded(), None, "acted on {text:?}");
+    }
+    w.say("alice", "/approve n7", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: "n7".into(), choice: 0 }), "the plain tap still answers");
+}
