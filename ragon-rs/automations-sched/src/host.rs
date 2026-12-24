@@ -242,17 +242,41 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path, wave2: bool) -> Option<St
     if !wave2 && lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
         return Some("the GPU lock is held".to_string());
     }
-    let mut cmd = Command::new("systemctl");
-    cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    if std::env::var_os("HOME").is_some_and(|real_home| Path::new(&real_home) != home) {
-        cmd.env("HOME", home)
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+    #[cfg(target_os = "linux")]
+    {
+        // Another home's units are not this user's service manager's to list (tests, a second user).
+        let own_home = std::env::var_os("HOME").is_none_or(|real| Path::new(&real) == home);
+        own_home.then(|| swe_unit_reason(Path::new("systemctl"), user_manager_dir().as_deref())).flatten()
     }
-    let listed = cmd.output().ok()?;
-    (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// What holds the machine when nothing can tell whether a benchmark runs.
+pub const REASON_CANNOT_TELL: &str = "cannot tell whether a benchmark runs";
+
+/// The runtime directory of this user's service manager, or `None` where none runs (a container, a
+/// system without systemd): no benchmark unit can run there.
+#[cfg(target_os = "linux")]
+fn user_manager_dir() -> Option<PathBuf> {
+    let set = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    // SAFETY: getuid has no precondition and cannot fail.
+    let usual = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+    set.into_iter().chain([usual]).find(|dir| dir.join("systemd/private").exists())
+}
+
+/// Whether a `ragon-swe-*` unit is active, asked of `systemctl` when a user service manager runs in
+/// `runtime_dir`. No clear answer holds the machine: starting beside a benchmark spoils it.
+#[cfg(target_os = "linux")]
+pub fn swe_unit_reason(systemctl: &Path, runtime_dir: Option<&Path>) -> Option<String> {
+    let mut cmd = Command::new(systemctl);
+    cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"]).env("XDG_RUNTIME_DIR", runtime_dir?);
+    match ragon_safegit::run(cmd, Duration::from_secs(5)) {
+        Ok(listed) if listed.status.success() => {
+            (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
+        }
+        _ => Some(REASON_CANNOT_TELL.to_string()),
+    }
 }
 
 /// What the scheduler itself asks a model server or a node. It sends them nothing else: every other
@@ -1746,6 +1770,15 @@ mod probe_tests {
         assert!(gpu_lock_reason(lock.path(), |_| Some(false)).is_none());
         let missing = lock.path().with_extension("absent");
         assert!(gpu_lock_reason(&missing, |_| panic!("missing locks need no probe")).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_a_user_service_manager_there_is_no_benchmark_unit_to_ask_about() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let missing = dir.path().join("no-systemctl");
+        assert_eq!(swe_unit_reason(&missing, None), None);
+        assert_eq!(swe_unit_reason(&missing, Some(dir.path())).as_deref(), Some(REASON_CANNOT_TELL));
     }
 
     #[test]
