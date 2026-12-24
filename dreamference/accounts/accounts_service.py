@@ -13,6 +13,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -47,6 +48,10 @@ CONTENT_TYPE_LOWER: Final[str] = "content-type"
 # the service, and a gate whose info says `accounts` must have it behind its sign-in routes.
 UNIT: Final[str] = "ragon-accounts.service"
 SYSTEMCTL_TIMEOUT_S: Final[float] = 30.0
+# A secondary whose primary is not advertised looks again after this long, then twice as long each
+# time, at most this long (tracker #1555: exiting instead made systemd restart it without end).
+PRIMARY_FIRST_PAUSE_S: Final[float] = 5.0
+PRIMARY_LONGEST_PAUSE_S: Final[float] = 300.0
 
 
 class AccountsService:
@@ -284,14 +289,15 @@ class AccountsService:
         """Builds the secondary's handler for the pinned primary (§7).
 
         Args:
-            primary_url: The primary's gate; found from its advertisement when None.
+            primary_url: The primary's gate; found from its advertisement when None, waiting for
+                as long as it takes to appear.
             ca_file: The primary's pinned CA; `~/.ragon/nodes/<id>/ca.pem` when it exists.
 
         Returns:
             AccountsSecondary: The handler.
 
         Raises:
-            SystemExit: No primary is pinned, or its advertisement is not on the network.
+            SystemExit: No primary is pinned and no URL is given.
         """
         from dreamference.node.node_settings import NodeSettings
 
@@ -299,9 +305,7 @@ class AccountsService:
         if primary_url is None:
             if node_id is None:
                 raise SystemExit("No primary is pinned: run `ragon-admin node primary <node id>`.")
-            primary_url = AccountsSecondary.find_primary(node_id)
-            if primary_url is None:
-                raise SystemExit(f"The primary {node_id} is not advertised on this network.")
+            primary_url = cls.await_primary(node_id)
         if ca_file is None and node_id:
             pinned = AccountsSecondary.ca_path(node_id)
             ca_file = pinned if pinned.is_file() else None
@@ -311,6 +315,22 @@ class AccountsService:
                 " again while it is up"
             )
         return AccountsSecondary(primary_url, ca_file)
+
+    @classmethod
+    def await_primary(cls, node_id: str) -> str:
+        """The pinned primary's gate URL, looked for until it is advertised, with growing pauses."""
+        pause = PRIMARY_FIRST_PAUSE_S
+        said = 0.0
+        while (url := AccountsSecondary.find_primary(node_id)) is None:
+            if pause != said:  # once per new pause: the longest one says it once
+                cls.log(
+                    f"The primary {node_id} is not advertised on this network:"
+                    f" looking again in {pause:.0f} s"
+                )
+                said = pause
+            time.sleep(pause)
+            pause = min(pause * 2, PRIMARY_LONGEST_PAUSE_S)
+        return url
 
     @staticmethod
     def log(line: str) -> None:
