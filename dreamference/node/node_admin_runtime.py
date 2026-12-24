@@ -31,9 +31,8 @@ SIGN: Final[str] = "sign"
 RESOLVE: Final[str] = "resolve"
 # In the trust a primary pushes: the tag of its pairing key. An earlier primary sends none.
 KEY_TAG: Final[str] = "key_tag"
-PUSHED_KEY_GONE: Final[str] = (
-    "The primary's SSH key was removed here during the pairing. Run `ragon-admin node push` again."
-)
+# The primary names the push to run again: only it knows the address and the user.
+PUSHED_KEY_GONE: Final[str] = "The primary's SSH key was removed here during the pairing."
 
 
 class NodeAdminRuntime:
@@ -382,8 +381,8 @@ class NodeAdminRuntime:
     def pairing_conflict(cls, primary: str, path: Path) -> str | None:
         """Names the explicit role change when the accounts role or stored Admin pin conflicts."""
         remedy = (
-            f"Run `ragon-admin node primary {primary}` here first, then repeat `node add` or"
-            " `node push`."
+            f"Run `ragon-admin node primary {primary}` here first, then pair again from that"
+            " primary."
         )
         if NodeSettings.auth_primary():
             return f"This node is itself an accounts primary. {remedy}"

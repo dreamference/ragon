@@ -71,6 +71,7 @@ MAX_REASON: Final[int] = 300  # characters of a node's own reason in a warning
 MIN_PARTIAL_ID_LENGTH: Final[int] = 4
 MIN_ANSWER_LINES: Final[int] = 2
 NEWLINE: Final[str] = "\n"
+SSH_PORT: Final[int] = 22
 
 # The key a first login offers when `~/.ssh/config` names none that exists (OpenSSH's default).
 DEFAULT_IDENTITY: Final[str] = ".ssh/id_ed25519"
@@ -1249,6 +1250,16 @@ class NodePairing:
             session.close()
             shutil.rmtree(session.run_dir, ignore_errors=True)
 
+    @staticmethod
+    def push_command(address: str, user: str, ssh_port: int, identity: Path | None) -> str:
+        """The command that does this push again, for a shell."""
+        words = ["ragon-admin", "node", "push", address, "--user", user]
+        if ssh_port != SSH_PORT:
+            words += ["--ssh-port", str(ssh_port)]
+        if identity is not None:
+            words += ["--identity", str(identity)]
+        return shlex.join(words)
+
     @classmethod
     def push(cls, address: str, user: str, ssh_port: int, identity: Path | None) -> bool:
         """Deploy a secondary using one bootstrap login and verify the locked key."""
@@ -1261,7 +1272,7 @@ class NodePairing:
             return False
         primary_id = NodeIdentity.read()
         if not primary_id or not NodeSettings.auth_primary() or NodeSettings.pinned_primary():
-            _say("❌ Run node push from the configured primary node.")
+            _say("❌ Only the configured primary can push. This machine is not it.")
             return False
         if not NodePushSession.valid_target(address, user, ssh_port):
             _say("❌ Give a valid secondary address, SSH user and port.")
@@ -1282,7 +1293,8 @@ class NodePairing:
         except (OSError, ValueError):
             _say("❌ Node push could not read or write its pairing state.")
         except KeyboardInterrupt:
-            _say("❌ Node push interrupted. Run it again to resume.")
+            again = cls.push_command(address, user, ssh_port, identity)
+            _say(f"❌ Node push interrupted. To resume it: {again}")
         return False
 
     @classmethod
@@ -1299,7 +1311,8 @@ class NodePairing:
                 and record.get("user") == user
                 and record.get("ssh_port") == ssh_port
             ):
-                return cls._repeat_push(record)
+                again = cls.push_command(address, user, ssh_port, identity)
+                return cls._repeat_push(record, again)
         try:
             public_key = cls.ensure_key()
             if not public_key:
@@ -1326,12 +1339,17 @@ class NodePairing:
                 shutil.rmtree(run_dir, ignore_errors=True)
 
     @classmethod
-    def _repeat_push(cls, record: dict[str, Any]) -> bool:
-        """Answers a push to a secondary that has its pairing; a removal of it waits meanwhile."""
+    def _repeat_push(cls, record: dict[str, Any], again: str) -> bool:
+        """Answers a push to a secondary that has its pairing; a removal of it waits meanwhile.
+
+        Args:
+            record: That pairing.
+            again: The command of this push.
+        """
         node_id = record["node"]
         with cls.member_lock(node_id):
             if not cls.same_pairing(cls.stored(node_id), record):
-                _say("❌ The pairing of this secondary changed meanwhile. Run node push again.")
+                _say(f"❌ The pairing of this secondary changed meanwhile. To push again: {again}")
                 return False
             if cls._removal_is_open(record):
                 return False
@@ -1340,8 +1358,8 @@ class NodePairing:
         if not verified:
             _say(
                 "❌ Could not verify the existing locked pairing. If the secondary refuses this "
-                "primary's key, end the pairing here and run the same node push again: "
-                f"`ragon-admin node remove {shlex.quote(node_id)} --local-only`"
+                "primary's key, end the pairing here with "
+                f"`ragon-admin node remove {shlex.quote(node_id)} --local-only`, then run `{again}`."
             )
             return False
         _say("✅ The secondary is already paired through the locked key.")
@@ -1643,7 +1661,10 @@ class NodePairing:
             )
             cls._say_notes(followed.stdout)
             if followed.returncode:
-                _say("❌ The secondary could not follow this primary.")
+                again = cls.push_command(
+                    session.host, session.user, session.ssh_port, session.identity
+                )
+                _say(f"❌ The secondary could not follow this primary. To push again: {again}")
                 return False
             cls.keep_wipe_token(record, (authorized.stdout or "") + (followed.stdout or ""))
             keys = sorted(cls._pinned_host_keys(probe, record["node"]))

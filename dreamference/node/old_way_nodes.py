@@ -33,8 +33,7 @@ OTHER_ROLE: Final[str] = (
 )
 # A Mac or Windows node learns the primary's id from the pairing key, since 0.9.12.
 NO_ID: Final[str] = (
-    "its pairing is from before 0.9.12 and does not name this primary. "
-    "Pair it again: ragon-admin node add {name}"
+    "its pairing is from before 0.9.12 and does not name this primary. Pair it again: {command}"
 )
 
 
@@ -46,8 +45,8 @@ class OldWayNodes:
         """Whether this paired node still works the old way."""
         return record.get(OLD_WAY) is True
 
-    @staticmethod
-    def add_command(record: dict[str, Any]) -> str | None:
+    @classmethod
+    def add_command(cls, record: dict[str, Any]) -> str | None:
         """The command that adds this node again, when pairing it from here can only fail.
 
         Args:
@@ -56,8 +55,10 @@ class OldWayNodes:
         Returns:
             str | None: The command for the primary; None for a node that may be paired.
         """
-        if record.get(NAMES_NO_PRIMARY) is not True:
-            return None
+        return cls._adding(record) if record.get(NAMES_NO_PRIMARY) is True else None
+
+    @staticmethod
+    def _adding(record: dict[str, Any]) -> str:
         # A record keeps an address only when it was given by hand; any other may have moved since.
         fixed = record.get("address") if record.get("address_fixed") else None
         words = ["ragon-admin", "node", "add", str(fixed or record["name"])]
@@ -185,7 +186,7 @@ class OldWayNodes:
             return "it runs an older Ragon; update it first"
         cls._note_id(str(record["node"]), missing=info[FOLLOWS] == "")
         if info[FOLLOWS] == "":
-            return NO_ID.format(name=record["name"])
+            return NO_ID.format(command=cls._adding(record))
         if info[FOLLOWS] != (own := NodeIdentity.read()):
             return OTHER_ROLE.format(primary=own)
         return ""

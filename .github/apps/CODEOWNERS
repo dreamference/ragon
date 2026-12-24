@@ -725,6 +725,7 @@
 /tests/test_node_api_command.py                @dreamference/nodes
 /dreamference/node/pairing_completion.py        @dreamference/nodes
 /dreamference/node/pairing_proof.py             @dreamference/nodes
+/tests/test_pairing_commands.py                 @dreamference/nodes
 /tests/test_pairing_requests.py                 @dreamference/nodes
 /dreamference/node/secondary_pairing.py          @dreamference/nodes
 /dreamference/node/secondary_pairing_record.py   @dreamference/nodes
@@ -939,6 +940,7 @@
 /ragon-rs/src/node_pairing.rs                    @dreamference/nodes
 /ragon-rs/tests/fixtures/node_key_lines.json      @dreamference/nodes
 /ragon-rs/src/node_request.rs                    @dreamference/nodes
+/ragon-rs/src/pairing_commands_tests.rs          @dreamference/nodes
 /ragon-rs/src/node_model_transfer.rs             @dreamference/nodes
 /ragon-rs/model-transfer/Cargo.toml              @dreamference/nodes
 /ragon-rs/model-transfer/src/lib.rs              @dreamference/nodes
