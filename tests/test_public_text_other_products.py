@@ -248,8 +248,8 @@ PAIRS_FOR_REMOTE_CONTROL = "docs/nodes/remote-sessions.md"
 
 
 def test_no_public_text_says_a_device_is_paired_to_reach_ragon_web():
-    paths = public_files() + [ROOT / "SECURITY.md", ROOT / "docs" / "dev" / "node.md"]
-    paths.append(ROOT / "website" / "i18n" / "pcm.json")
+    extra = ("SECURITY.md", "docs/dev/node.md", "website/i18n/pcm.json")
+    paths = [*public_files(), *(ROOT / name for name in extra)]
     found = {}
     for path in paths:
         if path == ROOT / PAIRS_FOR_REMOTE_CONTROL:
