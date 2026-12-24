@@ -5,7 +5,6 @@ import subprocess
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
 from rich.console import Console
 
 from dreamference.cli import dreamference_cli_controller as mod
@@ -92,7 +91,6 @@ def test_read_kv_pool_facts():
         assert Ctl._read_kv_pool_facts("c", None) == {}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1889: SGLang's idle check ends the server")
 def test_a_pool_leak_sglang_reported_is_shown_with_its_numbers():
     # The two reports of the bug, as the image prints them; the newest one counts.
     older = (
