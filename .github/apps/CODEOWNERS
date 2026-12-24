@@ -194,6 +194,10 @@
 /tests/test_node_silence.py                      @dreamference/agent
 /tests/built_ragon.py                            @dreamference/quality
 /tests/test_built_ragon.py                       @dreamference/quality
+/ragon-rs/advise/src/stream.rs                       @dreamference/agent
+/ragon-rs/advise/src/terminal.rs                     @dreamference/agent
+/ragon-rs/advise/tests/terminal.rs                   @dreamference/agent
+/ragon-rs/src/advise/stream_tests.rs                @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/automations/examples/night_cli_probe.rs @dreamference/agent
 /ragon-rs/automations-cli/src/enable.rs          @dreamference/agent
@@ -218,6 +222,7 @@
 /tests/test_desk_check_real_tools.py              @dreamference/quality
 /tests/test_automation_run_one_real_app_server.py   @dreamference/quality
 /tests/test_heartbeat_real_app_server.py         @dreamference/quality
+/tests/test_advisor_stream_real_app_server.py   @dreamference/quality
 /tests/test_ragon_night_slash.py                @dreamference/quality
 /tests/test_ragon_apps_slash.py                 @dreamference/quality
 /tests/test_automation_run_one_real_app_server_gate.py   @dreamference/quality
@@ -233,6 +238,8 @@
 /codex-patches/app-server-exports-experimental.json.zst @dreamference/agent
 /codex-patches/app-server-exports-stable.json.zst       @dreamference/agent
 /scripts/ci/desktop_protocol_freshness.sh       @dreamference/quality
+/codex-patches/0062-advisor-stream.patch         @dreamference/agent
+/codex-patches/0064-advisor-ui-progress.patch    @dreamference/agent
 /codex-tests/                                   @dreamference/agent
 /codex-tests/prompt_history.py                    @dreamference/agent
 /claude-plugin/                                 @dreamference/agent

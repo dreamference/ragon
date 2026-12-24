@@ -1089,6 +1089,17 @@ jobs:
             ~/.cargo/bin/cargo test --release -p ragon-sync --test live \
             real_app_server::live_host_and_real_app_server_with_mock_model_stream_turns_and_answer_approvals -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/live-sync.log"
           grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/live-sync.log" || { echo "::error::the live sync test did not run"; exit 1; }
+      # Tracker #225: the words of a running Advisor consult reach a window of the app-server, a stop
+      # reaches the pair, and with the switch off the answer comes whole. The pair is a stand-in. A
+      # missing binary fails under the release gate, and anything but the 53 cases on the count.
+      # Fifty of them are tracker #1810, #1829, #1859 and #1900: the by-hand question with a terminal that
+      # has no room, or just enough, and what a skip still lets through.
+      - name: Advisor words against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_advisor_stream_real_app_server.py 2>&1 | tee "$RUNNER_TEMP/advisor-stream.log"
+          grep -q '^53 passed in ' "$RUNNER_TEMP/advisor-stream.log" || { echo "::error::not all 53 advisor cases passed"; exit 1; }
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.
