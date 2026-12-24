@@ -44,6 +44,8 @@ pub struct Machine {
     pub open: bool,
     pub alerts: Vec<String>,
     pub log: Vec<String>,
+    /// What gives the containers back after an undo.
+    pub containers_left: Result<()>,
     /// Lose power at this effect: 0 before the first one, 1 after it, 2 before the second one...
     pub crash_at: Option<usize>,
     pub effects: usize,
@@ -189,6 +191,7 @@ impl Machine {
             open: false,
             alerts: Vec::new(),
             log: Vec::new(),
+            containers_left: Ok(()),
             crash_at: None,
             effects: 0,
         }
@@ -629,6 +632,11 @@ impl Host for Machine {
         }
         self.effect("firewall changed");
         Ok(())
+    }
+    fn left(&mut self) -> Result<()> {
+        assert!(!self.layout.record().exists() && !self.guarded);
+        self.log.push("left".into());
+        self.containers_left.clone()
     }
     fn fence(&mut self, _layout: &Layout, on: bool) -> Result<()> {
         self.effect("fence");

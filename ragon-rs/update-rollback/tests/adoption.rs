@@ -518,6 +518,15 @@ fn c5_the_switch_turned_off_before_the_restart_undoes_the_set_up() {
     assert_eq!(code, 1);
     assert!(line.contains("switch was turned off"), "{line}");
     assert_untouched(&machine);
+    // The containers come after the record. One that cannot be given back is told, and the undo stands.
+    assert_eq!(machine.log.iter().filter(|line| *line == "left").count(), 1);
+    machine.alerts.clear();
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    machine.restart();
+    machine.containers_left = Err("Docker says no".into());
+    machine.cli(false, &["--resume"], None);
+    assert!(machine.alerts.concat().contains("Docker says no"));
+    assert_untouched(&machine);
 }
 
 #[test]
