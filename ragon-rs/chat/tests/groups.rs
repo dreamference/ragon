@@ -1180,3 +1180,89 @@ async fn gr11_answers_only_turns_are_limited_per_user_and_per_group_and_members_
     assert_eq!(lines, vec![ragon_chat::groups::GROUP_OVER_LIMIT.to_string()]);
     assert!(std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap().contains("refused-rate-group"));
 }
+
+#[tokio::test]
+async fn gr11_every_refusal_is_audited_and_the_line_repeats_an_hour_after_the_last_one_spoken() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let (mut rig, _answers, _) = rig_answers("rate-audit");
+    at(&mut rig, &clock);
+    rig.allow(&[]);
+
+    for i in 1..=9 {
+        rig.say("99", true, &format!("question {i}")).await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    clock.store(1_002_000, std::sync::atomic::Ordering::SeqCst);
+    rig.say("99", true, "question 10").await;
+    rig.finish("an10", "ok").await;
+    let _ = rig.shown();
+
+    // Two over-limit attempts at t=1_002_000: one spoken notice, both audited in group-admin.log.
+    rig.say("99", true, "over-1").await;
+    rig.say("99", true, "over-2").await;
+    let notices = |rig: &mut Rig| -> Vec<String> {
+        rig.shown().into_iter().filter_map(|o| if let Outbound::Notice { text, .. } = o { Some(text) } else { None }).collect()
+    };
+    assert_eq!(notices(&mut rig), vec![ragon_chat::groups::USER_OVER_LIMIT.to_string()], "one notice");
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap();
+    assert_eq!(log.matches("refused-rate-user").count(), 2, "two refusal records: {log}");
+
+    // Refill expired slots at t=1_003_600, then trigger a suppressed refusal at t=1_004_000.
+    clock.store(1_003_600, std::sync::atomic::Ordering::SeqCst);
+    for i in 11..=19 {
+        rig.say("99", true, &format!("question {i}")).await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    let _ = rig.shown();
+    clock.store(1_004_000, std::sync::atomic::Ordering::SeqCst);
+    rig.say("99", true, "over-3").await;
+    assert!(notices(&mut rig).is_empty(), "suppressed within the hour");
+
+    // At t=1_005_600 (1 hour after the spoken notice at 1_002_000, only 1600s after suppressed over-3):
+    // fill the 10th slot and verify the next over-limit try speaks the refusal notice again.
+    clock.store(1_005_600, std::sync::atomic::Ordering::SeqCst);
+    rig.say("99", true, "question 20").await;
+    rig.finish("an20", "ok").await;
+    let _ = rig.shown();
+    rig.say("99", true, "over-4").await;
+    assert_eq!(notices(&mut rig), vec![ragon_chat::groups::USER_OVER_LIMIT.to_string()], "repeats 1h after spoken notice");
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap();
+    assert_eq!(log.matches("refused-rate-user").count(), 4, "all four refusals audited: {log}");
+}
+
+#[tokio::test]
+async fn gr11_a_turn_the_backend_refused_costs_no_allowance() {
+    let (mut rig, _answers, _) = rig_answers("rate-refund");
+    rig.allow(&[]);
+    // The cap of running answers is full: these four are the ones running.
+    for who in 0..ragon_chat::hub::ANSWERS_RUNNING_MAX {
+        rig.say(&format!("{}", 100 + who), true, "hello").await;
+    }
+    // User 99 asks ten times while the backend is full: each is refused for capacity.
+    for _ in 0..10 {
+        rig.say("99", true, "hello").await;
+    }
+    let _ = rig.shown();
+    // Free the slots; a turn whose backend fails to start ("boom") also refunds its slot.
+    for i in 1..=ragon_chat::hub::ANSWERS_RUNNING_MAX {
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    rig.say("99", true, "boom").await;
+    let _ = rig.shown();
+    for i in 0..10 {
+        rig.say("99", true, &format!("now {i}")).await;
+        rig.finish(&format!("an{}", 6 + i), "ok").await;
+    }
+    let shown = rig.shown();
+    assert!(!shown.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == ragon_chat::groups::USER_OVER_LIMIT)), "{shown:?}");
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap_or_default();
+    assert!(!log.contains("refused-rate"), "{log}");
+    // GR-15: every capacity refusal is on the audit log with its chat and sender.
+    let capacity: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|v: &serde_json::Value| v["change"] == "refusal" && v["kind"] == "refused-capacity")
+        .collect();
+    assert_eq!(capacity.len(), 10, "{log}");
+    assert!(capacity.iter().all(|v| v["user"] == "99" && v["chat"].as_str().is_some_and(|c| !c.is_empty())), "{log}");
+}
