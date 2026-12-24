@@ -174,6 +174,13 @@ pub fn published(places: &Places) -> Option<Result<String, String>> {
     said.transpose()
 }
 
+/// Whether the service has said nothing yet in the folder of `places` that decides: it is older than the
+/// file, or was not started since it was installed or updated. [`published`] takes that for a node that
+/// is not paired; who may not guess asks this too.
+pub fn silent(places: &Places) -> bool {
+    fs::symlink_metadata(places.state.join(FACT_FILE)).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 /// What one file says; None: not paired, or no such file.
 fn published_in(file: &Path) -> Result<Option<String>, String> {
     let text = match fs::read_to_string(file) {

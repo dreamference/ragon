@@ -113,14 +113,21 @@ fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
 }
 
 /// The id of the primary that this machine's installed node follows, as its service tells every
-/// account; empty when it cannot be told. None when it follows nobody, and without such a service.
+/// account; empty when it cannot be told, also by a service that has not said it yet, for it may hold a
+/// pin. None when it follows nobody, and without such a service.
 pub fn service_primary() -> Option<String> {
-    service_primary_in(installed_now())
+    service_primary_in(installed_now(), &usual_places())
 }
 
-/// [`service_primary`] of the node that is `installed`.
-pub fn service_primary_in(installed: Installed) -> Option<String> {
-    told(installed, Path::new(""), &usual_places(), false).map(Result::unwrap_or_default)
+/// [`service_primary`] of the node that is `installed`, with the `usual` places as in [`told`].
+pub fn service_primary_in(installed: Installed, usual: &Places) -> Option<String> {
+    let service = match &installed {
+        Ok(places) => places.clone(),
+        // It cannot be found out whether there is one: only what it left behind says so.
+        Err(_) => Some(usual.clone()).filter(|usual| usual.state.exists()),
+    };
+    let said = told(installed, Path::new(""), usual, false).map(Result::unwrap_or_default);
+    said.or_else(|| service.is_some_and(|places| primary_only::silent(&places)).then(String::new))
 }
 
 /// What a server that no service started learns of its node: from the installed service, which is
