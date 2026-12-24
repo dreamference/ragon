@@ -474,6 +474,10 @@ mod registered {
         let guest = powershell_ok(&setup, "(Get-LocalUser | Where-Object { $_.SID.Value.EndsWith('-501') }).SID.Value");
         std::fs::remove_file(&pin).unwrap();
         std::fs::write(&pin, "Primary-Node: planted").unwrap();
+        // Tracker #1804: opened for deletion before the folder is closed, and still open after it.
+        let held = std::os::windows::fs::OpenOptionsExt::access_mode(&mut std::fs::OpenOptions::new(), 0x0001_0000).open(&pin).unwrap();
+        refused("another program", &pin);
+        drop(held);
         icacls(&[&pin, "/grant", &format!("*{guest}:M")]);
         refused(&guest, &pin);
         icacls(&[&pin, "/remove", &format!("*{guest}")]);
