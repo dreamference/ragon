@@ -5,7 +5,6 @@ import subprocess
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
 from rich.console import Console
 
 from dreamference.cli import dreamference_cli_controller as mod
@@ -130,7 +129,6 @@ def test_recipe_drift_match_and_difference():
     assert rows["  drift --extra"].startswith("running=(set)")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1889: a container from before the update is a match")
 def test_an_sglang_container_from_before_an_update_is_not_a_recipe_match():
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 

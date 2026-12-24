@@ -940,7 +940,11 @@ class DreamferenceCLIController:
 
     @classmethod
     def _detect_recipe_drift(
-        cls, model: str, port: int, running_cmd: "list[str]"
+        cls,
+        model: str,
+        port: int,
+        running_cmd: "list[str]",
+        running_env: "list[str] | None" = None,
     ) -> "dict[str, str]":
         """Compares the flags the server is running against the ones its recipe would generate now.
 
@@ -955,9 +959,11 @@ class DreamferenceCLIController:
             model (str): Model whose recipe defines the expected flags.
             port (int): Port the running server uses, so the rebuilt command matches.
             running_cmd (list[str]): The container's actual argv.
+            running_env (list[str] | None): The container's environment as `NAME=value`, compared
+                for SGLang only; None or empty when it was not read, which is no drift.
 
         Returns:
-            dict[str, str]: One row per differing flag, or a single row confirming they agree.
+            dict[str, str]: One row per differing setting, or a single row confirming they agree.
         """
 
         def parse(argv: "list[str]") -> "dict[str, str]":
@@ -983,6 +989,10 @@ class DreamferenceCLIController:
         from dreamference.hardware import ModelMatrixRegistry
         from dreamference.vllm_server.model_gate import ENGINE_BIND_ADDRESS
         from dreamference.vllm_server.ragon_serve_launch_builder import RAGON_SERVE_PROGRAM
+        from dreamference.vllm_server.sglang_launch_builder import (
+            SGLANG_ENGINE,
+            SGLangLaunchBuilder,
+        )
 
         running_engine = cls._engine_of(running_cmd)
         engine = running_engine if running_engine in ModelMatrixRegistry.engines(model) else None
@@ -1026,10 +1036,23 @@ class DreamferenceCLIController:
             if want != have:
                 rows[f"  drift {key}"] = f"running={have or 'absent'}  recipe={want or 'absent'}"
 
+        # A container keeps the environment it was created with: an update changes it only when
+        # `server start` makes a new one. That start needs the memory the old server holds.
+        remedy = ""
+        if running_env and running_engine == SGLANG_ENGINE:
+            env = dict(entry.partition("=")[::2] for entry in running_env)
+            for name, value in SGLangLaunchBuilder.container_env().items():
+                if env.get(name) != value:
+                    rows[f"  drift {name}"] = f"running={env.get(name, 'absent')}  recipe={value}"
+                    remedy = (
+                        "; to apply the recipe's environment: "
+                        "`ragon-admin server stop && ragon-admin server start --engine sglang`"
+                    )
+
         if not rows:
             return {"Recipe Match": "Running flags match the registry recipe"}
         return {
-            "Recipe Match": f"[yellow]{len(rows)} flag(s) differ from the recipe[/yellow]",
+            "Recipe Match": f"[yellow]{len(rows)} setting(s) differ from the recipe{remedy}[/yellow]",
             **rows,
         }
 
@@ -1263,7 +1286,9 @@ class DreamferenceCLIController:
             # start --model` may serve another, and comparing an SGLang server with a vLLM recipe
             # reported every flag as drift.
             facts.update(
-                cls._detect_recipe_drift(cls._served_key(vllm_host, model_alias), port, cmd)
+                cls._detect_recipe_drift(
+                    cls._served_key(vllm_host, model_alias), port, cmd, inspected.get("Env")
+                )
             )
 
         return facts
