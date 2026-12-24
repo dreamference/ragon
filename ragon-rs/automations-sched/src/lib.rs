@@ -38,7 +38,7 @@ pub fn turn_owner(codex_home: &std::path::Path, thread_id: &str, turn_id: &str) 
     for run in heartbeat_runs(&ragon_automations::AutomationStore::new(codex_home), thread_id) {
         match run.turn_id.as_deref() {
             Some(turn) if turn == turn_id => return TurnOwner::Heartbeat,
-            None if !run.person_turns.iter().any(|turn| turn == turn_id) => owner = TurnOwner::Undecided,
+            None if !run.person_turns.contains_key(turn_id) => owner = TurnOwner::Undecided,
             _ => {}
         }
     }
@@ -53,6 +53,28 @@ pub fn claim_turn_for_person(codex_home: &std::path::Path, thread_id: &str, turn
     for run in heartbeat_runs(&store, thread_id).iter().filter(|run| run.turn_id.is_none()) {
         let _ = store.claim_turn_for_person(&run.automation_id, &run.run_id, turn_id);
     }
+}
+
+/// Claims this turn for the person as [`claim_turn_for_person`] does and hands it over with `deliver`,
+/// in one step: a claim whose delivery fails is taken back. `deliver` is called only when the turn is
+/// the person's. `token` is this claim's own.
+pub fn give_turn_to_person(
+    codex_home: &std::path::Path,
+    thread_id: &str,
+    turn_id: &str,
+    token: &str,
+    deliver: impl FnOnce() -> bool,
+) -> bool {
+    let store = ragon_automations::AutomationStore::new(codex_home);
+    let mut runs = heartbeat_runs(&store, thread_id);
+    runs.retain(|run| run.turn_id.is_none());
+    // Asked again with the claims written: a run may have started or decided since.
+    let deliver = || turn_owner(codex_home, thread_id, turn_id) == TurnOwner::Person && deliver();
+    if runs.is_empty() {
+        return deliver();
+    }
+    let runs: Vec<_> = runs.iter().map(|run| (run.automation_id.as_str(), run.run_id.as_str())).collect();
+    store.give_turn_to_person(&runs, turn_id, token, deliver).unwrap_or(false)
 }
 
 /// The heartbeat runs in flight that are, or may still be, in this chat.

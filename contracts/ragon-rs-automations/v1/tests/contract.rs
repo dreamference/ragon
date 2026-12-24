@@ -1077,7 +1077,7 @@ fn a_turn_is_claimed_by_the_run_or_by_a_person_never_by_both() {
     assert_eq!(run.turn_id, None);
     let saved = store.load_run("beat", "run-1").unwrap();
     assert_eq!((saved.turn_id, saved.state), (None, RunState::Running));
-    assert_eq!(saved.person_turns, ["t1"]);
+    assert!(saved.person_turns.keys().eq(["t1"]));
     // Another turn is still the run's to claim.
     assert!(store.claim_turn(&mut run, "t2").unwrap());
 
@@ -1105,4 +1105,82 @@ fn a_turn_is_claimed_by_the_run_or_by_a_person_never_by_both() {
         });
         assert!(person != heartbeat, "{id}: person {person}, heartbeat {heartbeat}");
     }
+}
+
+/// A claim whose request reached nobody is taken back in the step that wrote it; any other stays.
+#[test]
+fn a_persons_claim_is_taken_back_only_when_its_own_delivery_failed() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    fs::create_dir_all(store.automation_dir("beat")).unwrap();
+    let fresh = |id: &str| {
+        let run = RunRecord::starting(id, "beat", 1, 1, None);
+        store.save_run(&run).unwrap();
+        run
+    };
+    let give = |runs: &[(&str, &str)], token: &str, got: bool| {
+        store.give_turn_to_person(runs, "t1", token, || got).unwrap()
+    };
+
+    // Nobody got it: every run may claim the turn, and an older copy does not bring the claim back.
+    let (_, _) = (fresh("run-1"), fresh("run-2"));
+    let both = [("beat", "run-1"), ("beat", "run-2")];
+    let mut copy = None;
+    let given = store.give_turn_to_person(&both, "t1", "a", || {
+        copy = Some(store.load_run("beat", "run-1").unwrap());
+        false
+    });
+    assert!(!given.unwrap());
+    let mut copy = copy.unwrap();
+    assert!(copy.person_turns.contains_key("t1"), "claimed before the delivery");
+    store.save_run(&copy).unwrap();
+    assert!(store.claim_turn(&mut copy, "t1").unwrap());
+    assert!(store.claim_turn(&mut store.load_run("beat", "run-2").unwrap(), "t1").unwrap());
+
+    // Another client got it before: its claim outlives the delivery that failed.
+    let mut run = fresh("run-3");
+    assert!(give(&[("beat", "run-3")], "a", true));
+    assert!(!give(&[("beat", "run-3")], "b", false));
+    assert!(!store.claim_turn(&mut run, "t1").unwrap());
+
+    // Another client took the claim during the delivery, past a lock that kept nobody out.
+    let mut run = fresh("run-4");
+    let path = store.run_record_path("beat", "run-4");
+    let given = store.give_turn_to_person(&[("beat", "run-4")], "t1", "a", || {
+        let mut taken = store.load_run("beat", "run-4").unwrap();
+        taken.person_turns.insert("t1".to_owned(), "b".to_owned());
+        fs::write(&path, serde_json::to_vec(&taken).unwrap()).unwrap();
+        false
+    });
+    assert!(!given.unwrap());
+    assert!(!store.claim_turn(&mut run, "t1").unwrap());
+
+    // One of the runs has the turn: nothing is delivered and nothing stays claimed.
+    let (_, mut owner) = (fresh("run-5"), fresh("run-6"));
+    assert!(store.claim_turn(&mut owner, "t1").unwrap());
+    let runs = [("beat", "run-5"), ("beat", "run-6")];
+    assert!(!store.give_turn_to_person(&runs, "t1", "a", || panic!("delivered")).unwrap());
+    assert!(store.load_run("beat", "run-5").unwrap().person_turns.is_empty());
+}
+
+/// The run that comes while the delivery fails waits for the outcome instead of being refused.
+#[cfg(unix)]
+#[test]
+fn a_run_never_sees_a_persons_claim_that_is_taken_back() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    fs::create_dir_all(store.automation_dir("beat")).unwrap();
+    let mut run = RunRecord::starting("run-1", "beat", 1, 1, None);
+    store.save_run(&run).unwrap();
+    let (store, run) = (&store, &mut run);
+    std::thread::scope(|scope| {
+        let mut runner = None;
+        let given = store.give_turn_to_person(&[("beat", "run-1")], "t1", "a", || {
+            runner = Some(scope.spawn(move || store.claim_turn(run, "t1").unwrap()));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            false
+        });
+        assert!(!given.unwrap());
+        assert!(runner.unwrap().join().unwrap());
+    });
 }
