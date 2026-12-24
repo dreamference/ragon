@@ -2,8 +2,9 @@
 
 The rule: the sampler starts before the reports; the kill comes before every report; the reports
 wait for nothing after the kill; only the outcome waits for the result. A stop during a trip
-leaves the kill's last action and the record behind. While a kill action or a command is pending, the
-sampler itself writes only the trip file; what else has no thread follows when every child is gone.
+leaves the kill's last action and the record behind. The trip file gets the first report thread. Only
+without any does the sampler write it, and nothing else while a kill action or a command is pending;
+what else has no thread follows when every child is gone.
 """
 
 import contextlib
@@ -137,6 +138,7 @@ class Host:
     def _docker(self, argv, **kwargs):
         what = next(word for word in argv if word in ("kill", "update", "inspect"))
         self._act(what, argv[-1])
+        self._launch(what)
         return SimpleNamespace(returncode=self.status, stdout="")
 
     def _popen(self, argv, **kwargs):
@@ -144,11 +146,18 @@ class Host:
             return self._inbox(argv, **kwargs)
         # The command runs from here on; only waiting for it can hang.
         self.actions.append((argv[1], argv[-1], self.record()))
+        self._launch(argv[1])
         if argv[1] not in self.hangs:
             return SimpleNamespace(wait=lambda timeout: self.status)
         self.children.append(Child(argv, self.release, self.status))
         self.hangs[argv[1]].set()
         return self.children[-1]
+
+    def _launch(self, what):
+        """Starting a program reads it from disk; no limit covers that, and there is no child yet."""
+        if f"{what} launch" in self.hangs:
+            self.hangs[f"{what} launch"].set()
+            self.release.wait(30)
 
     def _inbox(self, argv, **kwargs):
         self.notices.append(argv)
@@ -651,29 +660,46 @@ STAGES = {
     "request": ("fallback", ("api kill",), ["api kill"]),
     "fallback": ("fallback", ("kill",), ["api kill", "kill"]),
     "question": ("fallback", ("inspect",), ["api kill", "kill", "inspect"]),
+    "policy launch": ("direct", ("update launch",), ["signal", "signal", "api update", "update"]),
+    "fallback launch": ("fallback", ("kill launch",), ["api kill", "kill"]),
+    "question launch": ("fallback", ("inspect launch",), ["api kill", "kill", "inspect"]),
 }
 LATER_CALLS = ("api update", "update", "inspect")
 # The stages held by a command that runs until its deadline; the others end soon by themselves.
 UNTIL_DEADLINE = ("policy command", "fallback")
+# The stages held for as long as the host does not start a command.
+LAUNCHES = ("policy launch", "fallback launch", "question launch")
 # What each stalled destination costs. An inbox command that hangs was still handed the line.
 STALLS = {
     "nothing": ONCE,
     "journal": {**ONCE, "journal": 0},
-    "file": {**ONCE, "file": 0},
+    "file": {**ONCE, "file": 0},  # Refused at once.
+    "slow file": {**ONCE, "file": 0},  # The disk does not answer.
     "inbox": ONCE,
     "inbox launch": {**ONCE, "inbox": 0},
 }
-# The reports the sampler has to leave until every command is over.
-AFTER_THE_COMMANDS = {"for one": ("inbox",), "never": ("journal", "inbox")}
+# The reports without a thread, which follow when every command is over.
+AFTER_THE_COMMANDS = {
+    "for two": ("inbox",),
+    "for one": ("inbox", "journal"),
+    "never": ("inbox", "journal"),
+}
+# No thread before the last command runs, so none while that command cannot even start.
+NO_THREAD_YET = ("by the trip", "after a kill action", "never")
 
 
-def _expected(room, stalled):
+def _expected(room, stage, stalled):
     """The record while a command hangs, and once every command is over."""
+    later = AFTER_THE_COMMANDS.get(room, ())
     after = STALLS[stalled]
-    beside = {**after, **dict.fromkeys(AFTER_THE_COMMANDS.get(room, ()), 0)}
-    if (room, stalled) == ("never", "inbox launch"):
+    beside = {**after, **dict.fromkeys(later, 0)}
+    if stalled == "inbox launch" and "journal" in later:
         after = FILE_ONLY  # Starting a process has no time limit, and the journal comes after it.
-    return beside, after
+    if (room, stalled) == ("never", "slow file"):
+        beside = after = NOTHING  # The disk holds the sampler itself.
+    if stage == "fallback launch" and room in NO_THREAD_YET:
+        beside = NOTHING
+    return beside, beside if stage in LAUNCHES else after
 
 
 def _stall(monkeypatch, host, stalled):
@@ -689,6 +715,15 @@ def _stall(monkeypatch, host, stalled):
     elif stalled == "file":
         host.log.parent.mkdir(parents=True)
         os.mkfifo(host.log)
+    elif stalled == "slow file":
+        write = os.write
+
+        def slow(descriptor, data):
+            if TRIP.encode() in data:
+                host.release.wait(30)
+            return write(descriptor, data)
+
+        monkeypatch.setattr(psi_watchdog.os, "write", slow)
     elif stalled.startswith("inbox"):
 
         def inbox(argv, **kwargs):
@@ -724,17 +759,8 @@ def _limit_room(monkeypatch, host, room):
     return started
 
 
-@linux_only
-@pytest.mark.parametrize("stop", [False, True], ids=["", "stop"])
-@pytest.mark.parametrize("stalled", STALLS)
-@pytest.mark.parametrize("stage", STAGES)
-@pytest.mark.parametrize("room", ROOM)
-def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, stage, stalled, stop):
-    route, silent, calls = STAGES[stage]
-    host = Host(monkeypatch, tmp_path, route)
-    beside, after = _expected(room, stalled)
-    assert beside["file"] == after["file"] == int(stalled != "file")  # The promise in every cell.
-    # The limits to scale, so that a wait for one of them shows.
+def _set_the_stage(monkeypatch, host, stage):
+    """Holds the trip where `stage` says, with every limit to scale."""
     for limit, seconds in (
         ("REPORT_HOLD_S", 0.2),
         ("INBOX_TIMEOUT_S", 0.2),
@@ -742,11 +768,11 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
         ("DOCKER_CLI_LIMIT_S", 2.5),
     ):
         monkeypatch.setattr(psi_watchdog, limit, seconds)
-    for call in silent:
+    for call in STAGES[stage][1]:
         host.hang(call)
-    if stage in ("request", "question"):
+    if stage in ("request", "question", "question launch"):
         host.answers["api kill"] = None
-    if stage == "question":
+    if stage in ("question", "question launch"):
         host.status = 1
 
     def bounded(what, target):  # A silent request or question ends by itself.
@@ -755,6 +781,25 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
             host.release.wait(30 if what in ("kill", "update") else 0.2)
 
     monkeypatch.setattr(host, "_act", bounded)
+
+
+@linux_only
+@pytest.mark.parametrize("stop", [False, True], ids=["", "stop"])
+@pytest.mark.parametrize("stalled", STALLS)
+@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("room", ROOM)
+def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, stage, stalled, stop):
+    route, _, calls = STAGES[stage]
+    host = Host(monkeypatch, tmp_path, route)
+    beside, after = _expected(room, stage, stalled)
+    # Without a thread, a disk that does not answer holds the sampler before its next step.
+    held = (room, stalled) == ("never", "slow file")
+    if held:
+        calls = [call for call in calls if call not in LATER_CALLS]
+    # The promise: with a thread for it, a writable file has the trip in every cell.
+    if room not in NO_THREAD_YET:
+        assert beside["file"] == after["file"] == int("file" not in stalled)
+    _set_the_stage(monkeypatch, host, stage)
     _stall(monkeypatch, host, stalled)
     started = _limit_room(monkeypatch, host, room)
     try:
@@ -763,6 +808,8 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
         host.pressure.set()
         assert _within(SOON_S, lambda: host.did()[: len(calls)] == calls), host.did()
         now = beside if stage in UNTIL_DEADLINE else after
+        if now == NOTHING:
+            time.sleep(2 * psi_watchdog.REPORT_HOLD_S)  # Long enough for a report to come.
         if stop:
             began = time.monotonic()
             host.guard.stop()
@@ -774,8 +821,10 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
             assert not any(child.killed for child in host.children if child.argv[0] == "docker")
         # The destination is still stalled: every child is gone, and the rest has followed.
         assert _within(SOON_S + 1, lambda: host.record() == after), host.record()
-        assert _within(SOON_S, lambda: all(child.reaped for child in host.children))
-        assert len(host.children) == (stage in UNTIL_DEADLINE) + (stalled == "inbox")
+        assert held or _within(SOON_S, lambda: all(child.reaped for child in host.children))
+        commands = ("fallback",) if held else UNTIL_DEADLINE  # The update comes after the file.
+        told = stalled == "inbox" and after["inbox"]
+        assert len(host.children) == (stage in commands) + told
     finally:
         host.end()
 
@@ -784,7 +833,7 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
     assert {target for what, target, _ in host.actions if what != "signal"} == {"original-id"}
     if room == "never":  # The file is out before a call that only follows the kill.
         later = [record for what, _, record in host.actions if what in LATER_CALLS]
-        assert later == [beside] * len(later)
+        assert later == [{**NOTHING, "file": int(stalled != "file")}] * len(later)
     # Once the destination answers again, nothing is missing and nothing went out twice.
     in_the_end = {**ONCE, "file": int(stalled != "file")}
     assert _within(SOON_S, lambda: host.record() == in_the_end), host.record()
@@ -798,8 +847,8 @@ exec sleep 60
 
 
 @linux_only
-@pytest.mark.parametrize("stalled", ["journal", "inbox launch"])
-@pytest.mark.parametrize("room", ["always", "for one", "never"])
+@pytest.mark.parametrize("stalled", ["journal", "inbox launch", "slow file"])
+@pytest.mark.parametrize("room", ["always", "for two", "for one", "never"])
 @pytest.mark.parametrize("command", ["update", "kill", "inspect", "add"])
 def test_a_child_is_gone_at_its_deadline_while_a_report_is_blocked(
     monkeypatch, tmp_path, command, room, stalled
@@ -808,6 +857,8 @@ def test_a_child_is_gone_at_its_deadline_while_a_report_is_blocked(
     # destination answers only in the teardown.
     if (command, stalled) == ("add", "inbox launch"):
         pytest.skip("no inbox child exists then")
+    if (room, stalled) == ("never", "slow file"):
+        pytest.skip("without a thread the disk holds the sampler; the table says so")
     popen, run = subprocess.Popen, subprocess.run
     host = Host(monkeypatch, tmp_path, "direct" if command == "update" else "fallback")
     host.answers["api kill"] = None
@@ -842,8 +893,10 @@ def test_a_child_is_gone_at_its_deadline_while_a_report_is_blocked(
         child = Path("/proc") / (tmp_path / "child").read_text().strip()
         # A child that is killed but not reaped keeps its entry.
         assert _within(SOON_S, lambda: not child.exists()), (child / "stat").read_text()
-        assert _within(SOON_S, lambda: host.record()["file"] == 1), host.record()
-        assert host.record()[stalled.split()[0]] == 0
+        lost = {"inbox launch": "inbox", "slow file": "file"}.get(stalled, stalled)
+        written = int(lost != "file")
+        assert _within(SOON_S, lambda: host.record()["file"] == written), host.record()
+        assert host.record()[lost] == 0
     finally:
         host.end()
         for process in children:
@@ -854,7 +907,7 @@ def test_a_child_is_gone_at_its_deadline_while_a_report_is_blocked(
 
 @linux_only
 @pytest.mark.parametrize("held", [False, True], ids=["responsive", "held"])
-@pytest.mark.parametrize("room", [0, 1, 3], ids=["none", "one", "all"])
+@pytest.mark.parametrize("room", [0, 1, 2, 3], ids=["none", "one", "two", "all"])
 def test_a_writable_file_has_the_trip_while_the_inbox_command_cannot_start(
     monkeypatch, tmp_path, room, held
 ):
@@ -1009,3 +1062,81 @@ def test_the_guard_process_stopped_during_a_trip_leaves_kill_and_record(tmp_path
     assert said(noticed, TRIP)
     if stalled != "file":
         assert log.read_text().count(TRIP) == 1
+
+
+LAUNCH_PROCESS = """
+import sys, threading
+from pathlib import Path
+from dreamference.vllm_server import psi_watchdog
+
+home, room = Path(sys.argv[1]), int(sys.argv[2])
+start, started = threading.Thread.start, []
+
+def limited(thread):
+    if thread.name == "psi-report":
+        if len(started) >= room:
+            raise RuntimeError("can't start new thread")
+        started.append(thread)
+    start(thread)
+
+threading.Thread.start = limited
+psi_watchdog.REPORT_HOLD_S, psi_watchdog.STOP_WAIT_S = 0.5, 2.0
+psi_watchdog.read_memory_pressure_full = lambda: (0.0, 27.0 * (home / "trip").exists())
+psi_watchdog.MemoryPressureWatchdog._ensure_cgroup_resolved = lambda guard: None
+raise SystemExit(psi_watchdog.main(["model"]))
+"""
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("room", "expected"),
+    [(3, ONCE), (2, {**ONCE, "inbox": 0}), (1, FILE_ONLY)],
+    ids=["three", "two", "one"],
+)
+def test_the_guard_process_stopped_while_docker_cannot_start_leaves_its_file(
+    tmp_path, room, expected
+):
+    # A write lease on the command makes the kernel hold the exec; the record is read after the
+    # guard's exit and before the lease is given back.
+    import fcntl
+
+    docker, noticed, out = (tmp_path / name for name in ("docker", "inbox.log", "out"))
+    for path, body in ((docker, "exit 0"), (tmp_path / "coord-inbox", f'echo "$@" >> "{noticed}"')):
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    log = tmp_path / ".local/state/ragon/psi-trips.log"
+    opened = threading.Event()
+    previous = signal.signal(signal.SIGIO, lambda *_: opened.set())
+    lease = os.open(docker, os.O_RDONLY)
+    try:
+        fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+        with (
+            out.open("wb") as stdout,
+            subprocess.Popen(
+                [sys.executable, "-u", "-c", LAUNCH_PROCESS, str(tmp_path), str(room)],
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                env={
+                    "HOME": str(tmp_path),
+                    "PATH": f"{tmp_path}:/usr/bin:/bin",
+                    "DOCKER_HOST": f"unix://{tmp_path}/none",
+                },
+                cwd=Path(__file__).parents[1],
+            ) as guard,
+        ):
+            try:
+                (tmp_path / "trip").touch()
+                assert _within(20, opened.is_set)
+                guard.terminate()
+                assert guard.wait(timeout=20) == 1
+                record = {
+                    name: path.read_text().count(TRIP) if path.exists() else 0
+                    for name, path in (("journal", out), ("file", log), ("inbox", noticed))
+                }
+            finally:
+                guard.kill()
+    finally:
+        fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+        os.close(lease)
+        signal.signal(signal.SIGIO, previous)
+    assert record == expected
