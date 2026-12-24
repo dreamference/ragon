@@ -275,6 +275,16 @@ class TestRequiredCIJobs(unittest.TestCase):
             self.assertEqual(
                 set(required_ci.LANDING_JOBS[name]), {job.get("name", key) for key, job in jobs}
             )
+        # The gate outlasts the longest job it waits for, and its own limit outlasts the wait.
+        limits = [
+            hosted["timeout-minutes"]
+            for name in required
+            for hosted in workflow(name)["jobs"].values()
+            if "timeout-minutes" in hosted
+        ]
+        wait = int(step["run"].split("--wait-seconds ")[1].split()[0])
+        self.assertGreater(wait, 60 * max(limits))
+        self.assertGreater(60 * gate["jobs"]["required-jobs"]["timeout-minutes"], wait)
         # The path filter is judged on the merge, its parents and the workflow files.
         checkout = gate["jobs"]["required-jobs"]["steps"][0]["with"]
         self.assertEqual(checkout["fetch-depth"], 2)
