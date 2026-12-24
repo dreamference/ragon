@@ -188,7 +188,7 @@ fn plain_line(text: &str, limit: usize) -> bool {
 }
 
 /// One absolute project folder: from the root (or a drive), no `..` step, no `~`, not the root
-/// itself or a dot-only alias of it (`/.`, `/./`), and a plain line.
+/// itself or a dot-only alias of it (`/.`, `/./`), not a UNC path, and a plain line.
 fn plain_folder(dir: &str) -> bool {
     if has_control_or_hidden(dir) {
         return false;
@@ -203,6 +203,11 @@ fn plain_folder(dir: &str) -> bool {
             _ => return false,
         }
     };
+    // A second separator right after the root is a UNC path (`//host/share`, `/\host\share`): on
+    // Windows the server and share form the root, so it is refused rather than parsed as a Unix path.
+    if rest.starts_with(['/', '\\']) {
+        return false;
+    }
     plain_line(dir, 500)
         && rest
             .split(['/', '\\'])
@@ -1644,6 +1649,13 @@ mod tests {
             "C:\\",
             "C:",
             "",
+            "//server/share",
+            "//server/share/",
+            "//server/.",
+            "//server/share/proj",
+            "/\\server\\share",
+            "\\\\server\\share",
+            "C://x",
         ] {
             assert!(create("FREQ=DAILY", Some(bad)).is_err(), "create cwds {bad:?} accepted");
             assert!(
