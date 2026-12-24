@@ -2673,6 +2673,7 @@ def test_a_windows_build_adds_the_sandbox_helpers_and_the_sqlite_flag_on_x86_64(
     calls, _ = _codex_build(tmp_path, monkeypatch)
     monkeypatch.setattr(builder_module, "IS_WINDOWS", True)
     monkeypatch.setattr(CodexBrandedBuilder, "host_target", classmethod(lambda cls: target))
+    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     assert CodexBrandedBuilder._build_locked() is True
     ((command, env),) = calls
     assert command[command.index(builder_module.WINDOWS_SANDBOX_PACKAGE) - 1] == "-p"
