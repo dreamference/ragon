@@ -4,3 +4,5 @@
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_with_the_time_limit
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_without_the_time_limit
+1889 tests/test_adapter_serving.py::test_sglangs_idle_check_warns_instead_of_ending_the_server
+1889 tests/test_cli_controller_inspection.py::test_a_pool_leak_sglang_reported_is_shown_with_its_numbers

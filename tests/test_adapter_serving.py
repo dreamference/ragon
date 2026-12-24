@@ -174,6 +174,22 @@ def test_an_installed_adapter_turns_on_the_recipes_lora_flags_behind_the_gate(
     )
 
 
+@pytest.mark.xfail(strict=True, reason="bug #1889: SGLang's idle check ends the server")
+@pytest.mark.parametrize("adapters", [False, True])
+def test_sglangs_idle_check_warns_instead_of_ending_the_server(verified, adapters):
+    # Strict (the image's default), one request that fills the context ended the server at idle:
+    # "pool memory leak detected!" over 8 of 390,167 tokens, then about 10 minutes of loading.
+    if adapters:
+        install()
+    cmd = VLLMServerManager().build_launch_command(
+        model=DEFAULT_MODEL_ALIAS, engine=SGLANG, gate=True
+    )
+    assert ("--enable-lora" in cmd) is adapters
+    image = next(i for i, a in enumerate(cmd) if a.startswith("lmsysorg/sglang@sha256:"))
+    setting = cmd.index("SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE=false")
+    assert cmd[setting - 1] == "-e" and setting < image
+
+
 def test_minima_never_serves_adapters(verified):
     # Installed for Minima's own checkpoint: its recipe has no `lora` key, so nothing is chosen.
     base = AdapterVerifier.base_for(MINIMA)

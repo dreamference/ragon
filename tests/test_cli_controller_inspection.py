@@ -5,6 +5,7 @@ import subprocess
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from rich.console import Console
 
 from dreamference.cli import dreamference_cli_controller as mod
@@ -89,6 +90,28 @@ def test_read_kv_pool_facts():
         assert Ctl._read_kv_pool_facts("c", None)["KV Pool"] == "1,000 tokens"
     with patch("subprocess.run", side_effect=subprocess.SubprocessError()):
         assert Ctl._read_kv_pool_facts("c", None) == {}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #1889: SGLang's idle check ends the server")
+def test_a_pool_leak_sglang_reported_is_shown_with_its_numbers():
+    # The two reports of the bug, as the image prints them; the newest one counts.
+    older = (
+        "pool memory leak detected! [full] total=390167, available=28910, evictable=361249, "
+        "protected=0, session_held=0, uncached=0\n"
+    )
+    newer = (
+        "pool memory leak detected! [full] total=391681, available=6109, evictable=385569, "
+        "protected=0, session_held=0, uncached=0\n"
+        "[mamba] total=96, available=92, evictable=4, protected=0, session_held=0, uncached=0\n"
+    )
+    for log, row in (
+        (older, "full: 8 of 390,167 lost"),
+        (older + newer, "full: 3 of 391,681 lost"),
+        (newer + older, "full: 8 of 390,167 lost"),
+    ):
+        ran = SimpleNamespace(stdout="", stderr="[2026-12-24 08:25:47] " + log)
+        with patch("subprocess.run", return_value=ran):
+            assert Ctl._read_kv_pool_facts("c", None) == {"KV Pool Leak": row}
 
 
 def _drift(running, expected):
