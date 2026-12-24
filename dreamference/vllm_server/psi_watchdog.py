@@ -52,7 +52,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from queue import SimpleQueue
+from queue import Empty, SimpleQueue
 from shutil import which
 from typing import Final
 
@@ -113,6 +113,10 @@ FILE_REPORT: Final[str] = "file"  # The first to get a thread; the lasting recor
 # `docker kill` that ends within REPORT_HOLD_S, 4 s for an inbox command that hangs when the sampler
 # sends the reports itself, and 0.5 s to write. The limits around it are in psi_guard_unit.
 STOP_WAIT_S: Final[float] = 12.5
+# How often the foreground guard looks whether its sampler still runs. If it does not, the process
+# exits with EXIT_SAMPLER_LOST and the unit starts a new one after its RestartSec of 30 s.
+SAMPLER_CHECK_S: Final[float] = 1.0
+EXIT_SAMPLER_LOST: Final[int] = 3
 
 # How many times to try turning the container name into a cgroup path before settling for the
 # `docker kill` fallback. Resolution costs a fork, and the loop runs for the life of the server —
@@ -167,6 +171,8 @@ class MemoryPressureWatchdog:
         sustained_pct (float): `full avg60` percentage that trips on sight.
         sample_interval_s (float): Delay between samples.
         tripped (bool): True if the watchdog fired.
+        stop_requested (bool): Set by a signal handler, which may take no lock; the sampler reads it
+            before each sample and before a kill. stop() still has to follow.
     """
 
     def __init__(
@@ -210,7 +216,8 @@ class MemoryPressureWatchdog:
         }
         self._unsent = set(self._unclaimed)
         # Only the sampler thread touches this, so no report is ever given two threads.
-        self._report_threads: dict[str, threading.Thread] = {}
+        # Every name is there from the start, so that noting a thread needs no memory.
+        self._report_threads: dict[str, threading.Thread | None] = dict.fromkeys(self._unclaimed)
         # Set once the kill is out, or just before its last and slowest path. On that path the
         # reports then hold back for REPORT_HOLD_S, or until _hold_over.
         self._reports_due = threading.Event()
@@ -221,6 +228,7 @@ class MemoryPressureWatchdog:
         # Set once every trip line is out, or the watchdog has stopped waiting for them.
         self._settled = threading.Event()
         self._stop = threading.Event()
+        self.stop_requested = False
         self._thread: threading.Thread | None = None
         # Resolved lazily while the host is healthy, so that tripping never has to fork.
         self._cgroup_procs: str | None = None
@@ -240,19 +248,36 @@ class MemoryPressureWatchdog:
 
         The sampler is the guard, and the reports are optional: it alone hands out their threads,
         so if it cannot start, the error is the caller's and no report thread is left waiting.
+        After a stop or a failed start the object is used up: another start() watches nothing.
 
         Returns:
-            bool: True if the watchdog is running, False if PSI is unavailable.
+            bool: False if PSI is unavailable, otherwise True: the watchdog is running, or a stop
+            came first and there is nothing left to watch.
         """
         if read_memory_pressure_full() is None:
             return False
+        if self._stopping():
+            return True
         self._thread = threading.Thread(target=self._run, name="psi-watchdog", daemon=True)
         try:
             self._thread.start()
         except BaseException:
-            self._thread = None  # Nothing for stop() to wait for.
+            # Memory can also run out after the thread began. One that has yet to reach its first
+            # sample finds this and ends; stop() waits for one that is further.
+            self.stop_requested = True
+            if not self._thread.is_alive():
+                self._thread = None  # Nothing for stop() to wait for.
             raise
         return True
+
+    def _stopping(self) -> bool:
+        """True once a stop was asked for, by a signal handler or by stop()."""
+        return self.stop_requested or self._stop.is_set()
+
+    def sampler_lost(self) -> bool:
+        """True if the sampler has ended by itself: no trip, no stop, and nobody watches any more."""
+        ended = self._thread is not None and not self._thread.is_alive()
+        return ended and not self.tripped and not self._stopping()
 
     def stop(self) -> None:
         """Stops watching. Safe to call whether or not the watchdog was started or has fired.
@@ -270,25 +295,31 @@ class MemoryPressureWatchdog:
     def _run(self) -> None:
         """Samples pressure until told to stop, killing the container if either rule fires.
 
-        Every sample is wrapped, because an exception here does not merely lose one reading — it
-        ends the thread, and the guard is then silently absent for the rest of the load. A
-        watchdog that has stopped watching is worse than one that never started, since nothing
-        else reports its absence. Losing a sample to a transient error costs one second.
+        Everything in the loop is wrapped, because an exception here does not merely lose one
+        reading — it ends the thread, and the guard is then silently absent for the rest of the load.
+        A watchdog that has stopped watching is worse than one that never started. Losing a sample to
+        a transient error costs one second. Should the thread end all the same, main() notices.
 
         The report threads are handed out before the first sample, which may already trip.
         """
-        self._start_reports()
         breach_started_at: float | None = None
+        handed_out = False
 
-        while not self._stop.is_set():
+        while not self.tripped:
             try:
+                if self._stopping():
+                    break
+                if not handed_out:
+                    handed_out = True
+                    self._start_reports()
                 breach_started_at = self._sample(breach_started_at)
+                if not self.tripped:
+                    self._stop.wait(self.sample_interval_s)
             except Exception:  # noqa: BLE001 - any error must not end the watchdog thread; see the docstring
                 breach_started_at = None
-            if self.tripped:
-                return
-            self._stop.wait(self.sample_interval_s)
-        self._reports_due.set()  # Nothing to report; the threads end.
+                if not self.tripped:
+                    time.sleep(self.sample_interval_s)  # Unlike the wait above it needs no memory.
+        self._reports_due.set()  # Without a trip there is nothing to report, and the threads end.
 
     def _sample(self, breach_started_at: float | None) -> float | None:
         """Takes one pressure reading and acts on it.
@@ -411,15 +442,19 @@ class MemoryPressureWatchdog:
             return []
 
     def _trip(self, reason: str, pressure: float, held_for_s: float) -> None:
-        """Kills the container and waits a bounded time for the reports.
+        """Kills the container and waits a bounded time for the reports, unless a stop came first.
 
         `_kill` lets the reports out as soon as its kill is out; here they are due at the latest.
+        A stop that arrives while the pressure is read still prevents the kill; one that arrives
+        later finds `tripped` set and waits.
 
         Args:
             reason (str): Which rule fired — TRIP_REASON_SPIKE or TRIP_REASON_SUSTAINED.
             pressure (float): The reading that triggered the kill.
             held_for_s (float): The window that reading covers.
         """
+        if self._stopping():
+            return
         self._trip_reading = (reason, pressure, held_for_s)
         self.tripped = True
         try:
@@ -428,8 +463,9 @@ class MemoryPressureWatchdog:
             self._kill_over.set()
             self._release_reports()
             deadline = time.monotonic() + REPORT_WAIT_S
-            for thread in tuple(self._report_threads.values()):
-                thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            for thread in self._report_threads.values():
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=max(0.0, deadline - time.monotonic()))
             self._settled.set()
 
     def _start_reports(self) -> None:
@@ -438,20 +474,24 @@ class MemoryPressureWatchdog:
         One each, so that a destination that never answers holds up only itself. They start with
         the watchdog, because a new thread needs memory; one that could not start is tried again
         once the kill is out or its last command runs. Runs on the sampler thread only: with a
-        second caller two threads could go to one report and none to the next. Whatever keeps a
-        thread from starting, the sampler goes on without it.
+        second caller two threads could go to one report and none to the next. Whatever goes wrong
+        here, the sampler goes on without the thread. Each is noted before it starts: if memory runs
+        out after it began, it still counts as soon as it runs.
         """
-        for name in tuple(self._unclaimed):
-            if name in self._report_threads:
-                continue
-            try:
+        with contextlib.suppress(Exception):
+            for name in tuple(self._unclaimed):
+                if self._has_thread(name):
+                    continue
                 thread = threading.Thread(
                     target=self._await_report, args=(name,), name="psi-report", daemon=True
                 )
+                self._report_threads[name] = thread
                 thread.start()
-            except Exception:  # noqa: BLE001 - a missing report thread must not cost the guard
-                return
-            self._report_threads[name] = thread
+
+    def _has_thread(self, name: str) -> bool:
+        """True while the report's thread runs; one that never started or has died does not count."""
+        thread = self._report_threads[name]
+        return thread is not None and thread.is_alive()
 
     def _release_reports(self) -> None:
         """Lets the reports out, and sends those here that have no thread even now.
@@ -463,7 +503,7 @@ class MemoryPressureWatchdog:
         self._start_reports()
         for name in (FILE_REPORT, "inbox", JOURNAL_REPORT):
             allowed = name == FILE_REPORT or self._kill_over.is_set()
-            if allowed and name not in self._report_threads:
+            if allowed and not self._has_thread(name):
                 self._send(name)
 
     def _await_report(self, name: str) -> None:
@@ -480,9 +520,8 @@ class MemoryPressureWatchdog:
         Whoever wrote the journal's trip line adds the outcome once the kill is over.
         """
         send = self._unclaimed.pop(name, None)
-        if send is None:
+        if send is None or self._trip_reading is None:
             return
-        assert self._trip_reading is not None
         reason, pressure, held_for_s = self._trip_reading
         with contextlib.suppress(Exception):
             send(
@@ -761,7 +800,8 @@ def main(argv: list[str] | None = None) -> int:
         argv (Optional[List[str]]): The container name; defaults to `sys.argv[1:]`.
 
     Returns:
-        int: 0 when stopped, 1 when the watchdog fired, 2 on a usage error or without PSI.
+        int: 0 when stopped, 1 when the watchdog fired, 2 on a usage error or without PSI,
+        EXIT_SAMPLER_LOST when nobody watches any more, so that the unit starts the guard again.
     """
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
@@ -776,15 +816,29 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.flush()
 
     watchdog = MemoryPressureWatchdog(args[0], on_trip=_report)
-    # Before the start, because the first sample may already trip. A handler runs in the main thread,
-    # inside whatever it waits for: a SimpleQueue allows that, an Event would wait for its own lock.
     stop_asked: SimpleQueue[None] = SimpleQueue()
-    signal.signal(signal.SIGTERM, lambda *_: stop_asked.put(None))
-    if not watchdog.start():
-        sys.stdout.write("the kernel does not expose /proc/pressure/memory\n")
-        return 2
-    stop_asked.get()
-    watchdog.stop()
+
+    def _on_stop(*_: object) -> None:
+        # A handler runs in the main thread, inside whatever that waits for. An Event would wait for
+        # its own lock; a plain attribute and a SimpleQueue do not. The attribute comes first: it
+        # needs no memory, and from here on no new kill begins. The queue only ends the wait below.
+        watchdog.stop_requested = True
+        stop_asked.put(None)
+
+    # Before the start, because the first sample may already trip.
+    signal.signal(signal.SIGTERM, _on_stop)
+    try:
+        if not watchdog.start():
+            sys.stdout.write("the kernel does not expose /proc/pressure/memory\n")
+            return 2
+        while not watchdog.stop_requested:
+            with contextlib.suppress(Empty):
+                stop_asked.get(timeout=SAMPLER_CHECK_S)
+            if watchdog.sampler_lost():
+                sys.stdout.write("the memory watchdog stopped sampling; it has to start again\n")
+                return EXIT_SAMPLER_LOST
+    finally:
+        watchdog.stop()  # Also after an error: a trip under way gets its kill and its reports out.
     return 1 if watchdog.tripped else 0
 
 
