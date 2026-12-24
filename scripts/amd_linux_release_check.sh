@@ -32,7 +32,12 @@
 #   --lock-wait S      seconds to wait for the GPU lock (default 60, or AMD_LINUX_LOCK_WAIT)
 #   --install-from DIR the RC release directory on the box: install it into a fresh isolated HOME
 #                      (install.sh --role node --from DIR), start the managed server
-#                      (ragon-admin server start) and require --expect-model in /v1/models.
+#                      (ragon-admin server start --port PORT of --engine-url) and require
+#                      --expect-model in /v1/models. It REFUSES (install=FAIL(refused ...)) when a
+#                      server already answers at --engine-url or a container holds its name
+#                      (dreamference-vllm-PORT): stop the box's server first, or give --engine-url a
+#                      free port. The node's advertisement file is put back as it was, and the
+#                      smoke's own server stopped, also on a failure or Ctrl-C/TERM/HUP.
 #   --expect-model ID  model id /v1/models must list after the managed server start
 #   --engine-url URL   where the managed server answers (default http://127.0.0.1:8000)
 #   --skip-install-smoke  run no install smoke; the output line says install=skipped. Without
@@ -136,7 +141,17 @@ smoke_args=(--model "$mp/qwen3.8-27b-nvfp4" --max-context 66560 --sessions 1
   --spec --ids-out --prompts-file "$dp/p32k.jsonl" --max-tokens 64)
 
 log="$(mktemp -d)"
-trap 'rm -rf "$log"' EXIT
+# The install smoke's own leftovers, undone on every way out (#2159): its server, the node's
+# advertisement file (server start/stop rewrite it in place) and its isolated HOME. bash runs the
+# EXIT trap on INT, TERM and HUP too, once the running step has ended.
+iso="" port="" avahi="$fs/etc/avahi/services/ragon-node.service"
+undo_install_smoke() {
+  [ -n "$iso" ] || return 0
+  [ -e "$log/started" ] && ( export HOME="$iso"; "$iso/.local/bin/ragon-admin" server stop --port "$port" > /dev/null 2>&1 )
+  [ -e "$log/avahi" ] && ! cmp -s "$log/avahi" "$avahi" && cat "$log/avahi" > "$avahi"
+  rm -rf "$iso" "$log/started"; iso=""
+}
+trap 'undo_install_smoke; rm -rf "$log"' EXIT
 
 if [ -n "$bare" ]; then
   res_pull=bare
@@ -189,23 +204,36 @@ fi
 
 # Install smoke: the RC installed as a node into an isolated HOME, the managed server started,
 # the expected model listed. A check that only ran ragon-run could PASS with a broken installer.
+# Refuse rather than replace: `server start` removes the container named after its port (#2159).
+hp="${engine_url#*://}"; hp="${hp%%/*}"; port="${hp##*:}"
+install_smoke_refusal() {
+  local held
+  case "$port" in ""|*[!0-9]*) echo "no port in --engine-url $engine_url"; return ;; esac
+  curl -sS --max-time 5 -o /dev/null "$engine_url/v1/models" > /dev/null 2>&1
+  [ $? -eq 7 ] || { echo "a server answers at $engine_url"; return; }
+  held="$(docker ps -a --filter "name=^dreamference-vllm-$port\$" --format '{{.Names}}' 2>/dev/null)" \
+    || { echo "docker cannot list containers"; return; }
+  [ -z "$held" ] || echo "container dreamference-vllm-$port exists"
+}
 if [ "$skip_install" = 1 ]; then res_install=skipped
 elif [ -z "$install_from" ] || [ -z "$expect_model" ]; then
   res_install="FAIL(--install-from and --expect-model are required, or --skip-install-smoke)"; fails+=(install)
+elif busy="$(install_smoke_refusal)"; [ -n "$busy" ]; then
+  res_install="FAIL(refused: $busy)"; fails+=(install)
 else
+  [ -f "$avahi" ] && cp "$avahi" "$log/avahi"
   iso="$(mktemp -d)"
   admin="$iso/.local/bin/ragon-admin"   # only the RC-installed executable counts, never one on the operator's PATH
   ( export HOME="$iso"
     bash "$install_from/install.sh" --role node --from "$install_from" --no-app --no-advertise > "$log/install" 2>&1 \
       && [ -x "$admin" ] || { echo "the RC install left no $admin" >> "$log/install"; exit 1; }
     : > "$log/started"
-    "$admin" server start >> "$log/install" 2>&1 \
+    "$admin" server start --port "$port" >> "$log/install" 2>&1 \
       && curl -fsS --max-time 10 "$engine_url/v1/models" > "$log/models" 2>> "$log/install" \
       && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in [m.get("id") for m in json.load(open(sys.argv[2])).get("data", [])] else 1)' "$expect_model" "$log/models" )
   inst_rc=$?
-  # Stop only the instance this smoke started.
-  [ -e "$log/started" ] && ( export HOME="$iso"; "$admin" server stop > /dev/null 2>&1 )
-  rm -rf "$iso"
+  # Stop only the instance this smoke started; put the advertisement file back.
+  undo_install_smoke
   if [ $inst_rc -eq 0 ]; then res_install="ok($expect_model)"; else res_install="FAIL(rc $inst_rc)"; fails+=(install); fi
 fi
 
