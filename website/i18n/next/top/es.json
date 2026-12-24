@@ -21,7 +21,7 @@
   "top.d_web": "Ask and Work en un navegador, solo en este equipo.",
   "top.d_phone": "Haga una pregunta y reciba una línea de estado del equipo.",
   "top.d_node": "Ejecute el modelo en DGX Spark, AMD Ryzen AI Max (Linux o Windows 11) o Mac con Apple silicon.",
-  "top.d_linux": "Conéctate desde cualquier PC con Linux o ejecuta un nodo Linux con AMD Ryzen AI Max.",
+  "top.d_linux": "Conéctese desde cualquier PC con Linux o ejecute un nodo Linux con AMD Ryzen AI Max.",
   "top.d_mac": "Cliente, aplicación de escritorio y nodo Apple silicon en macOS.",
   "top.d_windows": "Cliente, aplicación de escritorio y nodo AMD Ryzen AI Max en Windows 11.",
   "top.d_phone_platform": "Chatee con su nodo desde una aplicación de mensajería.",
@@ -37,6 +37,6 @@
   "top.d_faq": "Respuestas breves a preguntas frecuentes.",
   "top.d_proof": "Las cifras, con su procedencia.",
   "top.discussions": "Debates",
-  "top.d_issues": "Informa de un error o pide una función.",
+  "top.d_issues": "Informe de un error o pida una función.",
   "top.d_discussions": "Haga una pregunta o cuente cómo usa Ragon."
 }

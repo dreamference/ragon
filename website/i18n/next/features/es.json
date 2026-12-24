@@ -27,7 +27,7 @@
   "features.c5_link": "Documentación: agente de terminal",
   "features.c6_h": "App de escritorio",
   "features.c6_a": "Revise un cambio de archivo.",
-  "features.c6_b": "Inspecciona los cambios antes de aprobarlos; el modo Admin gestiona nodos, modelos, cuentas y el aislamiento de red.",
+  "features.c6_b": "Inspeccione los cambios antes de aprobarlos; el modo Admin gestiona nodos, modelos, cuentas y el aislamiento de red.",
   "features.c6_alt": "App de escritorio: una ventana propia para las sesiones de agente",
   "features.c6_link": "Documentación: escritorio",
   "features.agents": "4 agentes activos",
