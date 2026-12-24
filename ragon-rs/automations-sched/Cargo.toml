@@ -37,6 +37,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "syn
 libc = "0.2.182"
 
 [dev-dependencies]
+rcgen = { version = "0.14.7", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23.45", default-features = false, features = ["ring", "std"] }
 tempfile = "3.23.0"
 
 [target.'cfg(windows)'.dependencies]
