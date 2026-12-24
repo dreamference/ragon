@@ -149,7 +149,7 @@ async def check(app: Path, version: str, root: Path) -> bool:
             )
             port = await gate.start()
             assert gate.server is not None
-            async with gate.server:
+            try:
                 env = {
                     **os.environ,
                     "DREAMFERENCE_VLLM_HOST": f"http://{LISTEN_HOST}:{port}",
@@ -159,6 +159,10 @@ async def check(app: Path, version: str, root: Path) -> bool:
                     "RAGON_GATE_APP": str(app),
                 }
                 return await run_spec(env, password)
+            finally:
+                # No wait for the connections: on Windows one that the app reset can stay counted for
+                # good, and `async with` on the server then never ends.
+                gate.server.close()
 
 
 def main() -> int:
