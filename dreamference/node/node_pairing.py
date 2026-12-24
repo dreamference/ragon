@@ -883,7 +883,7 @@ class NodePairing:
             record: The pairing record. It says from now on that this release paired the node, so
                 a backup never has to guess it.
             confirmed: The node answered through the new key. Until then an open removal stays,
-                and the record waits.
+                and so does the record of an earlier pairing; this one waits.
 
         The record given gets its `membership` here; publishing it again keeps that.
         """
@@ -893,21 +893,61 @@ class NodePairing:
         record.setdefault(MEMBERSHIP, uuid.uuid4().hex)
         with cls.node_lock(record["node"]):
             removal = cls.removal_path(record["node"])
-            if confirmed or not removal.is_file():
+            if confirmed or not (removal.is_file() or cls.stored(record["node"])):
                 cls._save(record)
                 removal.unlink(missing_ok=True)
 
     @classmethod
-    def _drop_unconfirmed(cls, record: dict[str, Any]) -> None:
-        """Removes the record of a pairing the node did not confirm, and of no other pairing.
+    def _keep_new_token(cls, record: dict[str, Any], earlier: dict[str, Any] | None) -> None:
+        """Gives the record of an earlier pairing the wipe token that a failed attempt brought.
 
-        The node may have been paired before, and an advisor stage set up with it: that ends too.
-        If it does not, the record stays, and `node remove` can end both. An open removal of the
-        node's last pairing goes on, and ends that stage itself.
+        `node authorize` replaced the one that the same account had for this key, whatever became of
+        the attempt afterwards; the key is there again, too. Another account's token is of no use:
+        the earlier record's key opens its own account, which still has its own token.
 
         Args:
             record: The attempt that failed.
+            earlier: The record that was there before the key was authorised. One that was made
+                since has a later token.
         """
+        from dreamference.node.node_remove import WIPE_CONFIRMED
+
+        news = {key: record[key] for key in ("wipe_token", PAIRING_ID) if key in record}
+        with cls.node_lock(record["node"]):
+            kept = cls.stored(record["node"])
+            if (
+                news
+                and kept is not None
+                and cls.same_pairing(kept, earlier)
+                and kept.get("user") == record.get("user")
+            ):
+                for ended in (UNPAIR_CONFIRMED, WIPE_CONFIRMED):
+                    kept.pop(ended, None)
+                cls._save({**kept, **news})
+
+    @classmethod
+    def _drop_unconfirmed(
+        cls, record: dict[str, Any], earlier: dict[str, Any] | None = None
+    ) -> None:
+        """Ends a pairing the node did not confirm: its own record goes, an earlier pairing's stays.
+
+        Where the attempt's record is the only one, an advisor stage may still be set up with the
+        node: that ends too. If it does not, the record stays, and `node remove` can end both. An
+        open removal of the node's last pairing goes on, and ends that stage itself.
+
+        Args:
+            record: The attempt that failed.
+            earlier: The record that was there before the key was authorised.
+        """
+        node_id = record["node"]
+        kept = cls.stored(node_id)
+        if (
+            kept is not None
+            and cls.same_pairing(kept, earlier)
+            and not cls.removal_path(node_id).is_file()
+        ):
+            _say(f"The earlier pairing with {kept.get('name', node_id)} is kept.")
+            return
 
         def still_open() -> None:
             if cls.removal_path(record["node"]).is_file():
@@ -1036,15 +1076,18 @@ class NodePairing:
             f"🔑 Pairing with {record['name']} ({record['address']}). Its password is asked once, by ssh."
         )
         cls._hold_pin(str(record["node"]))
+        earlier = cls.stored(str(record["node"]))
         if not cls.authorize_on_node(record, public_key, identity):
             print("❌ The node did not authorise the key.")
+            cls._keep_new_token(record, earlier)
             return False
         cls._prepare_certificate(record)
         cls.publish(record, confirmed=False)
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
-            cls._drop_unconfirmed(record)
+            cls._keep_new_token(record, earlier)
+            cls._drop_unconfirmed(record, earlier)
             return False
         try:
             info = json.loads(answer.stdout)
@@ -1056,7 +1099,11 @@ class NodePairing:
                 if isinstance(info, dict) and info.get("node")
                 else "❌ The node did not report its id through the new key; pairing removed."
             )
-            cls._drop_unconfirmed(record)
+            # The key was authorised at this address, so another node that answers here may have
+            # given the token.
+            if not (isinstance(info, dict) and info.get("node")):
+                cls._keep_new_token(record, earlier)
+            cls._drop_unconfirmed(record, earlier)
             return False
         cls.publish(record)
         print(
@@ -1394,6 +1441,7 @@ class NodePairing:
 
         if not cls.pin_host_keys(record["node"], session.host_key_lines()):
             return False
+        earlier = cls.stored(record["node"])
         authorized = session.run(
             f"{admin} node authorize",
             input_text=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
@@ -1401,9 +1449,11 @@ class NodePairing:
         if authorized.returncode != 0:
             detail = authorized.stderr.strip()[-200:]
             _say(f"❌ {record['name']} did not authorise the key: {detail}")
+            cls.keep_wipe_token(record, cls._whole_lines(authorized.stdout))
+            cls._keep_new_token(record, earlier)
             return False
         cls.keep_wipe_token(record, authorized.stdout or "")
-        return cls._confirm_pairing(record, session.host)
+        return cls._confirm_pairing(record, session.host, earlier)
 
     @classmethod
     def _enroll_push(
@@ -1490,7 +1540,9 @@ class NodePairing:
         return True
 
     @classmethod
-    def _confirm_pairing(cls, record: dict[str, Any], host: str) -> bool:
+    def _confirm_pairing(
+        cls, record: dict[str, Any], host: str, earlier: dict[str, Any] | None = None
+    ) -> bool:
         # Older pairings resolve by discovery. Check the original address just this once.
         cls._prepare_certificate(record)
         cls.publish(record, confirmed=False)
@@ -1499,7 +1551,9 @@ class NodePairing:
             cls.publish(record)
             return True
         print(f"❌ {record['name']} did not answer through the new key; pairing removed.")
-        cls._drop_unconfirmed(record)
+        # The session that gave the token had read the node's id, whoever answered now.
+        cls._keep_new_token(record, earlier)
+        cls._drop_unconfirmed(record, earlier)
         return False
 
     @classmethod
@@ -1683,8 +1737,17 @@ class NodePairing:
                 return False
         result = results[-1]
         sys.stderr.write(result.stderr + cls.permission_hint(result.stderr, record["user"]))
-        sys.stdout.write(cls.keep_wipe_token(record, result.stdout or ""))
+        said = result.stdout or ""
+        if result.returncode != 0:
+            said = cls._whole_lines(said)
+        sys.stdout.write(cls.keep_wipe_token(record, said))
         return result.returncode == 0
+
+    @staticmethod
+    def _whole_lines(output: str | None) -> str:
+        """Leaves out a last line that was cut off: it may be a part of the wipe token."""
+        said = output or ""
+        return said[: said.rfind("\n") + 1]
 
     @classmethod
     def keep_wipe_token(cls, record: dict[str, Any], output: str) -> str:

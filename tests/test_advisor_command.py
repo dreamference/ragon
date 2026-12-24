@@ -2525,6 +2525,8 @@ def test_a_failed_confirmation_leaves_what_is_not_its_own(
     kept = {**windows_pair, "pairing": "another", "membership": "another", "wipe_token": "second"}
     removal = NodePairing.removal_path(windows_pair["node"])
     removal.parent.mkdir(parents=True, exist_ok=True)
+    if meanwhile == "removal opened":  # of the attempt itself, which only then is saved
+        NodePairing.record_path(windows_pair["node"]).unlink()
     if meanwhile == "removal open":  # so the attempt is not saved, and the older record stays
         NodePairing._save(kept)
         removal.write_text("{}")

@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
+from dreamference.node import node_pairing
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -28,6 +29,9 @@ NODE = "11111111-2222-4333-8444-555555555555"
 
 def answer(code=0, out="", err=""):
     return subprocess.CompletedProcess([], code, out, err)
+
+
+AUTHORIZE_ON_NODE = NodePairing.__dict__["authorize_on_node"]
 
 
 class Session:
@@ -2915,3 +2919,98 @@ def test_node_push_with_an_existing_key_on_a_real_sshd_leaves_only_the_locked_ke
     run = push_primary()
     assert run.finish() == 0, run.screen
     assert "already paired through the locked key" in run.screen
+
+
+FAILED_ANSWERS = {
+    "no answer": answer(255, "", "temporarily unavailable"),
+    "unreadable": answer(0, "{"),
+    "not an object": answer(0, "[1]"),
+    "no node id": answer(0, "{}"),
+    "another machine": answer(0, json.dumps({"node": "99999999-2222-4333-8444-555555555555"})),
+}
+ATTEMPTS = ["by name", "over a session"]
+
+
+@pytest.fixture
+def pair_as(advertised, pairing, monkeypatch):
+    """Pairs with the node as an account; each `node authorize` there gives a new wipe token."""
+    tokens = iter(["first", "second", "third"])
+
+    def give(cls, record, key, identity=None):
+        record["wipe_token"] = next(tokens)
+        return True
+
+    monkeypatch.setattr(NodePairing, "authorize_on_node", classmethod(give))
+
+    def pair(attempt: str, user: str) -> bool:
+        if attempt == "by name":
+            return NodePairing.add("spark-1", user=user)
+        printed = answer(0, f"{node_pairing.WIPE_TOKEN_PREFIX}{next(tokens)}\n")
+        session = Session(answer(0, f"{NODE}\nspark-1\n"), printed)
+        session.user = user
+        return NodePairing.pair_over_session(session) is not None
+
+    return pair
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("user", ["owner", "guest"])
+@pytest.mark.parametrize("failure", FAILED_ANSWERS)
+def test_a_failed_repeat_pairing_keeps_the_record_with_the_token_its_account_has(
+    pair_as, pairing, failure, user, attempt
+):
+    """#1315: the earlier pairing was deleted, or was left with a token that its account refuses."""
+    assert pair_as("by name", "owner")
+    old = NodePairing.stored(NODE)
+    pairing["info"] = FAILED_ANSWERS[failure]
+    assert not pair_as(attempt, user)
+    # By name the key may have gone to the machine that answers. A session read the node's id.
+    replaced = user == "owner" and (failure, attempt) != ("another machine", "by name")
+    assert NodePairing.stored(NODE) == {**old, "wipe_token": "second" if replaced else "first"}
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("user", ["owner", "guest"])
+@pytest.mark.parametrize("printed", ["whole", "cut off"])
+def test_a_token_whose_login_was_cut_off_is_kept_only_when_it_came_whole(
+    advertised, pairing, monkeypatch, printed, user, attempt
+):
+    """#1315: the node had replaced its token before the connection ended with an error."""
+    token = f"{node_pairing.WIPE_TOKEN_PREFIX}{'b' * (48 if printed == 'whole' else 7)}"
+    said = answer(255, token + ("\n" if printed == "whole" else ""), "Connection reset")
+    old = {"node": NODE, "name": "spark-1", "user": "owner", "wipe_token": "a" * 48}
+    NodePairing._save(old)
+    if attempt == "by name":
+        monkeypatch.setattr(NodePairing, "authorize_on_node", AUTHORIZE_ON_NODE)
+        monkeypatch.setattr(node_pairing.subprocess, "run", lambda *_, **__: said)
+        assert not NodePairing.add("spark-1", user=user)
+    else:
+        session = Session(answer(0, f"{NODE}\nspark-1\n"), said)
+        session.user = user
+        assert NodePairing.pair_over_session(session) is None
+    replaced = printed == "whole" and user == "owner"
+    assert NodePairing.stored(NODE) == {**old, "wipe_token": ("b" if replaced else "a") * 48}
+
+
+def test_a_failed_repeat_pairing_leaves_the_token_of_a_pairing_made_meanwhile(pair_as, monkeypatch):
+    assert pair_as("by name", "owner")
+    later = {**NodePairing.stored(NODE), "membership": "later", "wipe_token": "latest"}
+
+    def no_answer(*_, **__):
+        NodePairing._save(later)
+        return answer(255)
+
+    monkeypatch.setattr(NodePairing, "run", no_answer)
+    assert not pair_as("over a session", "owner")
+    assert NodePairing.stored(NODE) == later
+
+
+def test_a_failed_repeat_pairing_does_not_leave_the_key_as_given_back(pair_as, pairing):
+    """The node has the key again, so a removal has to ask it again."""
+    assert pair_as("by name", "owner")
+    ended = {node_pairing.UNPAIR_CONFIRMED: True, "wipe_confirmed": True}
+    old = NodePairing.stored(NODE)
+    NodePairing._save({**old, **ended})
+    pairing["info"] = FAILED_ANSWERS["no answer"]
+    assert not pair_as("by name", "owner")
+    assert NodePairing.stored(NODE) == {**old, "wipe_token": "second"}
