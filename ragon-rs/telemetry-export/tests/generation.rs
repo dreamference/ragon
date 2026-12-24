@@ -397,7 +397,7 @@ fn a_name_that_leads_to_this_machine_or_its_network_is_not_connected_to() {
         (&["127.0.0.1"][..], "loopback"),
         (&["203.0.113.7", "::1"], "loopback"),
         (&["169.254.169.254"], "metadata"),
-        (&["100.100.1.1"], "VPN overlay"),
+        (&["100.101.102.103"], "VPN overlay"),
     ] {
         let (said, b) = refused(&ca, TestNet::answering(answers, at));
         assert!(said.contains(why), "{said}");
