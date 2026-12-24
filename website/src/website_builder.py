@@ -111,18 +111,19 @@ FIT_FAMILY_NAMES: Final[dict[str, str]] = {
 SIZE_BUDGET_BYTES: Final[int] = 280 * 1024
 # The one place the company support address is written; the band's mail link and visible text take it.
 COMPANIES_EMAIL: Final[str] = "enterprise@dreamference.ai"
-# The Business price and yearly minimum: the band, the For companies page and the README state these (the
-# support terms on the company site keep the same figures). Strings write ``[[companies_price]]`` and
-# ``[[companies_minimum]]``.
-COMPANIES_PRICE_USD: Final[int] = 2_400
-COMPANIES_MINIMUM_USD: Final[int] = 15_000
-COMPANIES_ENTERPRISE_PRICE_USD: Final[int] = 4_800
-COMPANIES_ENTERPRISE_MINIMUM_USD: Final[int] = 50_000
+# The prices and the nodes Business covers: the band, the For companies page and the README state these
+# (the support terms on the company site keep the same figures). Strings write ``[[companies_month]]``,
+# ``[[companies_price]]`` (Business by the year), ``[[companies_enterprise_price]]`` and ``[[companies_nodes]]``.
+COMPANIES_MONTH_USD: Final[int] = 5_000
+COMPANIES_PRICE_USD: Final[int] = 12 * COMPANIES_MONTH_USD
+COMPANIES_ENTERPRISE_MONTH_USD: Final[int] = 10_000
+COMPANIES_ENTERPRISE_PRICE_USD: Final[int] = 12 * COMPANIES_ENTERPRISE_MONTH_USD
+COMPANIES_NODES: Final[int] = 40
 # The third-party certification the trust section says is under way; the owner will name it. While empty the
 # page shows the generic sentence (string ``companies.page_certification``) alone.
 CERTIFICATION_NAME: Final[str] = ""
 COMPANIES_SLUG: Final[str] = "companies"
-# How a language groups thousands in the yearly minimum; the others use a comma. A space would let a
+# How a language groups thousands in a yearly price; the others use a comma. A space would let a
 # right-to-left page show the two groups reversed.
 THOUSANDS_SEPARATORS: Final[dict[str, str]] = {
     "de": ".",
@@ -986,10 +987,11 @@ class WebsiteBuilder:
         values["[[editor_marks]]"] = cls.editor_marks() if "[[editor_marks]]" in text else ""
         values["[[companies_email]]"] = COMPANIES_EMAIL
         for name, amount in (
+            ("month", COMPANIES_MONTH_USD),
             ("price", COMPANIES_PRICE_USD),
-            ("minimum", COMPANIES_MINIMUM_USD),
+            ("enterprise_month", COMPANIES_ENTERPRISE_MONTH_USD),
             ("enterprise_price", COMPANIES_ENTERPRISE_PRICE_USD),
-            ("enterprise_minimum", COMPANIES_ENTERPRISE_MINIMUM_USD),
+            ("nodes", COMPANIES_NODES),
         ):
             values[f"[[companies_{name}]]"] = f"{amount:,}".replace(",", separator)
         values["[[companies_path]]"] = f"/next/{code}/{COMPANIES_SLUG}/"
