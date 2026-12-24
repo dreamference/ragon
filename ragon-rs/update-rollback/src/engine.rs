@@ -187,6 +187,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     ) -> Result<Generation> {
         files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)?;
         files::save(&self.layout.saved(&record.installed.id), paths)?;
+        self.host.keep_containers(self.layout, &record.installed)?;
         let target = files::build(
             self.layout,
             update.id,
@@ -332,7 +333,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         )?;
         let prepared = files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)
             .and_then(|()| files::saved_paths(&self.layout.saved(&now.previous.id)))
-            .and_then(|paths| files::save(&self.layout.saved(&now.installed.id), &paths));
+            .and_then(|paths| files::save(&self.layout.saved(&now.installed.id), &paths))
+            .and_then(|()| self.host.keep_containers(self.layout, &now.installed));
         if let Err(why) = prepared {
             return Err(self.abandon(record, &why));
         }
@@ -659,6 +661,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 let _ = files::remove_tree(&folder.path());
             }
         }
+        self.host
+            .forget_containers(self.layout, record.previous.as_ref());
         let before = record.leftovers.len();
         let (_, mut left): (Vec<String>, Vec<String>) =
             record.leftovers.iter().cloned().partition(|id| kept(id));
@@ -698,7 +702,10 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     /// Seal, hashes, data, images and models of a target.
     fn check(&self, target: &Generation, from: Option<&Generation>) -> Result<Manifest> {
         let manifest = files::verify(self.layout, target)?;
-        for (name, id) in &manifest.launch.images {
+        // A version that was left has its own, of the moment when it was left.
+        let kept = self.host.kept_launch(self.layout, target)?;
+        let launch = kept.as_ref().unwrap_or(&manifest.launch);
+        for (name, id) in &launch.images {
             if !self.host.image_present(id) {
                 return Err(format!(
                     "the image {name} ({id}) of version {} is not on this machine",
@@ -706,11 +713,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 ));
             }
         }
-        manifest
-            .launch
-            .models
-            .iter()
-            .try_for_each(files::check_snapshot)?;
+        launch.models.iter().try_for_each(files::check_snapshot)?;
         self.check_stores(target, from)?;
         Ok(manifest)
     }

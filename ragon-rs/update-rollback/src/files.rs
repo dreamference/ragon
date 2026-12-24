@@ -78,6 +78,22 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     put(path, bytes, os::publish)
 }
 
+/// As [`atomic_write`], for what only the administrator may read.
+#[cfg(target_os = "linux")]
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    put(path, bytes, |_| Ok(()))
+}
+
+/// Refuses what is not a file, also behind a link: to open a pipe would wait.
+#[cfg(target_os = "linux")]
+pub(crate) fn is_plain(path: &Path) -> io::Result<()> {
+    if fs::metadata(path)?.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::other("not a file"))
+    }
+}
+
 /// The text of a file that a user can write, read as root or SYSTEM: only a plain file of at most
 /// `limit` bytes, and no link in its path is followed.
 pub(crate) fn read_foreign(path: &Path, limit: u64) -> io::Result<String> {
