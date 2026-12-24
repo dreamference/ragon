@@ -192,6 +192,50 @@ test("the title row, the rail and the account menu have the measured look (track
   } finally { await close(); }
 });
 
+test("a button's hint is the app's own tooltip, on hover and on keyboard focus, and goes with the click (ruling 12-21/6, tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    const button = page.locator(".title-row .sidebar-toggle");
+    const hint = (await button.getAttribute("title"))!;
+    expect(hint).toBeTruthy();
+    await button.hover();
+    const tip = page.locator(".title-tip");
+    await expect(tip).toHaveText(hint);
+    await expect(tip).toBeVisible();
+    // The system's own tooltip would come on top of it: the title is away while ours shows.
+    expect(await button.getAttribute("title")).toBeNull();
+    const [look, at, edge] = [await tip.evaluate((element) => { const s = getComputedStyle(element); return [s.fontSize, s.padding, s.backgroundColor, s.pointerEvents]; }), (await tip.boundingBox())!, page.viewportSize() ?? { width: 1440, height: 900 }];
+    expect(look).toEqual(["13px", "5px 12px", "rgb(26, 28, 31)", "none"]);
+    expect(at.x >= 4 && at.x + at.width <= edge.width - 4 && at.y >= 0, `inside the window: ${JSON.stringify(at)}`).toBe(true);
+    await page.mouse.move(700, 500);
+    await expect(tip).toBeHidden();
+    expect(await button.getAttribute("title")).toBe(hint);
+    // A click takes the hint away, though the pointer stays on the button: also the sidebar's own.
+    const search = page.locator(".sidebar-header .tip-button").first();
+    await search.hover();
+    await expect(search.locator(".tip")).toBeVisible();
+    await search.click();
+    await expect(search.locator(".tip")).toBeHidden();
+    await page.mouse.move(700, 500);
+    await button.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(tip).toHaveText(hint);
+    await page.keyboard.press("Escape");
+    await expect(tip).toBeHidden();
+  } finally { await close(); }
+});
+
+test("a key in the search palette stands on a grey tile (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    await page.locator(".sidebar-header .tip-button").last().click();
+    const key = page.locator(".palette-option kbd").first();
+    await key.waitFor();
+    expect(await key.evaluate((element) => { const s = getComputedStyle(element); return [s.height, s.borderTopLeftRadius, s.paddingLeft, s.fontSize, s.backgroundColor === "rgba(0, 0, 0, 0)"]; })).toEqual(["18px", "10px", "6px", "12px", false]);
+  } finally { await close(); }
+});
+
 test("R27: hovering a chat shows Pin and Archive; the selected row shows neither; right-click opens its menu", async () => {
   const { page, close } = await open();
   try {
