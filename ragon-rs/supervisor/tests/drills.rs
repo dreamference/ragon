@@ -33,10 +33,56 @@ fn free_port() -> u16 {
     loop {
         let next = std::process::id() % 200 * 64 + GIVEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let port = 20_000 + (next % 12_768) as u16;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        if is_free(port) {
             return port;
         }
     }
+}
+
+fn is_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// #1901: trying a port must not leave it held by a process started beside it. The ports are below
+/// the ones [`free_port`] gives, so that no other drill listens there.
+#[cfg(unix)]
+#[test]
+fn a_port_found_free_is_not_held_by_a_process_started_beside_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let tried_all = std::sync::Arc::new(AtomicBool::new(false));
+    // Processes that stay, then short ones for as long as ports are tried.
+    let spawners: Vec<_> = (0..4)
+        .map(|_| {
+            let tried_all = tried_all.clone();
+            std::thread::spawn(move || {
+                let mut children: Vec<Child> = Vec::new();
+                while !tried_all.load(Ordering::SeqCst) {
+                    if children.len() < 40 {
+                        children.push(Command::new("sleep").arg("60").spawn().unwrap());
+                    } else {
+                        Command::new("true").status().unwrap();
+                    }
+                }
+                children
+            })
+        })
+        .collect();
+    let (mut tried, mut held) = (Vec::new(), Vec::new());
+    for port in (10_000..20_000).filter(|port| is_free(*port)).take(3_000) {
+        tried.push(port);
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            held.push(port);
+        }
+    }
+    tried_all.store(true, Ordering::SeqCst);
+    let mut children: Vec<Child> = spawners.into_iter().flat_map(|s| s.join().unwrap()).collect();
+    let kept: Vec<u16> = tried.iter().copied().filter(|port| std::net::TcpStream::connect(("127.0.0.1", *port)).is_ok()).collect();
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(!tried.is_empty(), "no port was free");
+    assert!(held.is_empty() && kept.is_empty(), "of {} ports, held at once: {held:?}, for as long as a process runs: {kept:?}", tried.len());
 }
 
 fn state_dir(name: &str) -> PathBuf {
