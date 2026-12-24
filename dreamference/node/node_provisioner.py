@@ -50,7 +50,8 @@ from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import READY
-from dreamference.node.node_pairing import NODE_ID, UNCONFIRMED, NodePairing
+from dreamference.node.key_accounts import UNCONFIRMED
+from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 from dreamference.node.node_self_test import NodeSelfTest
@@ -200,7 +201,7 @@ class NodeProvisioner:
         if not self.hosts and not self._choose_from_network():
             return False
         for host in self.hosts:
-            self._place(host, NodePairing.find(host, browse=False))
+            self._place(host, NodePairing.find_on_record(host))
         return True
 
     def _place(self, host: str, record: dict[str, Any] | None) -> None:
@@ -722,7 +723,7 @@ class NodeProvisioner:
         known = bool(NODE_ID.fullmatch(node_id))
         # Both under the lock, so a removal that goes on now has ended, or begins after this look.
         with NodePairing.member_lock(node_id) if known else contextlib.nullcontext():
-            record = NodePairing.find(node_id, browse=False) if known else None
+            record = NodePairing.find_on_record(node_id) if known else None
             begun = NodePairing.removal_begun(record) if record else None
         # The id is what the machine says; its host key must be the one that node's pairing pinned.
         if record is not None and not NodePairing.pin_host_keys(node_id, session.host_key_lines()):

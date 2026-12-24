@@ -753,10 +753,12 @@
 /dreamference/node/door_node_list.py             @dreamference/nodes
 /dreamference/node/node_certificate.py           @dreamference/nodes
 /dreamference/node/node_certificate_receiver.py  @dreamference/nodes
+/dreamference/node/key_accounts.py               @dreamference/nodes
 /dreamference/node/key_line.py                   @dreamference/nodes
 /dreamference/node/key_stays_error.py            @dreamference/nodes
 /dreamference/node/node_leave.py                 @dreamference/nodes
 /dreamference/node/removed_nodes.py              @dreamference/nodes
+/tests/test_key_accounts.py                      @dreamference/nodes
 /tests/test_node_leave.py                        @dreamference/nodes
 /dreamference/node/node_primary_only.py          @dreamference/nodes
 /dreamference/node/cluster_upgrade.py            @dreamference/nodes
