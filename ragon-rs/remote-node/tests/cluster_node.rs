@@ -924,6 +924,41 @@ fn certificate_for(node: &Installed, (primary, id): (&Primary, &str), authority:
     primary.package_as(id, NODE, &certificate, &authority.trust(1, &[]))
 }
 
+/// #1738: a paired node is uninstalled, and one that is not paired is installed with another account
+/// and a state folder that no other account reaches. The former service's word stands for nothing.
+#[cfg(unix)]
+#[test]
+fn a_new_service_with_a_private_state_folder_is_not_taken_for_the_former_one() {
+    use ragon_supervisor::common_folder::{forget, give};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let home = Folder::new("another-account");
+    fs::create_dir_all(&home.0).unwrap();
+    let (private, common) = (home.0.join("private"), home.0.join(".config/dreamference"));
+    let (former, new) = (home.0.join("former"), private.join("new"));
+    [&former, &new, &common].iter().for_each(|folder| fs::create_dir_all(folder).unwrap());
+    let account = fs::metadata(&home.0).unwrap().uid();
+    let mode = |mode| fs::set_permissions(&private, fs::Permissions::from_mode(mode)).unwrap();
+    let from_outside = |places: &Places| {
+        mode(0);
+        let said = ragon_remote_node::primary_only::published(places);
+        assert!(fs::metadata(&new).is_err(), "this test needs an account that is not root");
+        mode(0o700);
+        said
+    };
+    let places = |state: &Path| Places { state: state.into(), common: Some(common.clone()) };
+    for uninstalled in [true, false] {
+        publish(&places(&former), Some(&Ok(PRIMARY.into()))).unwrap();
+        assert_eq!(from_outside(&places(&new)), Some(Ok(PRIMARY.into())), "the former service's word");
+        if uninstalled {
+            forget(&home.0).unwrap();
+        }
+        give(&home.0, account + 1, |_, _| Ok(())).unwrap();
+        assert!(from_outside(&places(&new)).unwrap().unwrap_err().contains("is missing"), "nobody has said it yet");
+        publish(&places(&new), None).unwrap();
+        assert_eq!(from_outside(&places(&new)), None, "the new node is not paired");
+    }
+}
+
 /// Nobody calls `NodeDoors::follow` here: what a web server of another account reads is said when
 /// the command answers, not at the service's next look.
 #[cfg(unix)]
