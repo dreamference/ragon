@@ -59,7 +59,7 @@
   "companies.page_f_tracker": "Public issue tracker",
   "companies.page_f_email": "Support by email in business hours",
   "companies.page_f_notices": "Security notices by email",
-  "companies.page_f_lts": "A long-term support release, fixes only",
+  "companies.page_f_lts": "A long-term support release, fixes only, for 15 months",
   "companies.page_f_custom": "Faster replies, a named engineer and roll-out help, as agreed",
   "companies.page_replies_title": "Reply times",
   "companies.page_severity": "Severity",
@@ -87,7 +87,6 @@
   "companies.page_col_release": "Release",
   "companies.page_col_measured": "Measured",
   "companies.page_spark": "Four answers streaming together wrote 89.1 tokens a second in total (measured 6 December 2026).",
-  "companies.page_spark_ten": "Ten conversations at once: a 20-minute test wrote 45.6 tokens a second in total, with no errors (measured 30 November 2026).",
   "companies.page_m5max": "Four conversations at once, each with up to 262,144 tokens of context. Four answers streaming together wrote 116 tokens a second in total.",
   "companies.page_m5pro": "Set for two conversations at once. An 8-hour test made 1,466 requests and none failed.",
   "companies.page_amdlinux": "One conversation: 45.8 tokens a second written while coding.",
@@ -117,6 +116,6 @@
   "companies.page_life_older": "Older releases",
   "companies.page_life_older_text": "We do not promise fixes.",
   "companies.page_life_lts": "1.0, long-term support",
-  "companies.page_life_lts_text": "Fixes only. A new long-term release follows every year. We give no date for 1.0.",
+  "companies.page_life_lts_text": "Fixes only. Each long-term line is supported for 15 months. A new line starts every 12 months, with 3 months of overlap. We give no date for 1.0.",
   "companies.page_close_title": "Start free, or talk to us"
 }

@@ -59,7 +59,7 @@
   "companies.page_f_tracker": "Kifuatiliaji cha umma cha matatizo",
   "companies.page_f_email": "Msaada kwa barua pepe saa za kazi",
   "companies.page_f_notices": "Arifa za usalama kwa barua pepe",
-  "companies.page_f_lts": "Toleo la msaada wa muda mrefu, marekebisho tu",
+  "companies.page_f_lts": "Toleo la msaada wa muda mrefu, marekebisho tu, kwa miezi 15",
   "companies.page_f_custom": "Majibu ya haraka zaidi, mhandisi aliyetajwa kwa jina na msaada wa kusambaza, kama ilivyokubaliwa",
   "companies.page_replies_title": "Muda wa kujibu",
   "companies.page_severity": "Uzito wa tatizo",
@@ -87,7 +87,6 @@
   "companies.page_col_release": "Toleo",
   "companies.page_col_measured": "Kilichopimwa",
   "companies.page_spark": "Majibu manne yanayotiririka pamoja yaliandika tokeni 89.1 kwa sekunde kwa jumla (ilipimwa 6 Desemba 2026).",
-  "companies.page_spark_ten": "Mazungumzo kumi kwa wakati mmoja: jaribio la dakika 20 liliandika tokeni 45.6 kwa sekunde kwa jumla, bila hitilafu (ilipimwa 30 Novemba 2026).",
   "companies.page_m5max": "Mazungumzo manne kwa wakati mmoja, kila moja likiwa na hadi tokeni 262,144 za muktadha. Majibu manne yanayotiririka pamoja yaliandika tokeni 116 kwa sekunde kwa jumla.",
   "companies.page_m5pro": "Imewekwa kwa mazungumzo mawili kwa wakati mmoja. Jaribio la saa 8 lilifanya maombi 1,466 na hakuna lililoshindwa.",
   "companies.page_amdlinux": "Mazungumzo mamoja: tokeni 45.8 kwa sekunde zikiandikwa wakati wa kuandika msimbo.",
@@ -117,6 +116,6 @@
   "companies.page_life_older": "Matoleo ya zamani",
   "companies.page_life_older_text": "Hatuahidi marekebisho.",
   "companies.page_life_lts": "1.0, msaada wa muda mrefu",
-  "companies.page_life_lts_text": "Marekebisho tu. Kila mwaka hutoka toleo jipya la msaada wa muda mrefu. Hatutoi tarehe ya 1.0.",
+  "companies.page_life_lts_text": "Marekebisho tu. Kila mkondo wa muda mrefu unasaidiwa kwa miezi 15. Mkondo mpya huanza kila miezi 12, ukipishana kwa miezi 3. Hatutoi tarehe ya 1.0.",
   "companies.page_close_title": "Anza bure, au zungumza nasi"
 }

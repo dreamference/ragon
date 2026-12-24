@@ -59,7 +59,7 @@
   "companies.page_f_tracker": "Rastreador de problemas público",
   "companies.page_f_email": "Suporte por e-mail em horário comercial",
   "companies.page_f_notices": "Avisos de segurança por e-mail",
-  "companies.page_f_lts": "Uma versão de suporte a longo prazo, somente correções",
+  "companies.page_f_lts": "Uma versão de suporte a longo prazo, somente correções, por 15 meses",
   "companies.page_f_custom": "Respostas mais rápidas, um engenheiro nomeado e ajuda com o rollout, conforme acordado",
   "companies.page_replies_title": "Prazos de resposta",
   "companies.page_severity": "Gravidade",
@@ -87,7 +87,6 @@
   "companies.page_col_release": "Versão",
   "companies.page_col_measured": "Medido",
   "companies.page_spark": "Quatro respostas transmitidas juntas escreveram 89.1 tokens por segundo no total (medido em 6 de dezembro de 2026).",
-  "companies.page_spark_ten": "Dez conversas ao mesmo tempo: um teste de 20 minutos escreveu 45.6 tokens por segundo no total, sem erros (medido em 30 de novembro de 2026).",
   "companies.page_m5max": "Quatro conversas ao mesmo tempo, cada uma com até 262,144 tokens de contexto. Quatro respostas transmitidas juntas escreveram 116 tokens por segundo no total.",
   "companies.page_m5pro": "Configurado para duas conversas ao mesmo tempo. Um teste de 8 horas fez 1,466 requisições e nenhuma falhou.",
   "companies.page_amdlinux": "Uma conversa: 45.8 tokens por segundo escritos durante a programação.",
@@ -117,6 +116,6 @@
   "companies.page_life_older": "Versões anteriores",
   "companies.page_life_older_text": "Não prometemos correções.",
   "companies.page_life_lts": "1.0, suporte a longo prazo",
-  "companies.page_life_lts_text": "Somente correções. A cada ano sai uma nova versão de suporte a longo prazo. Não informamos data para a 1.0.",
+  "companies.page_life_lts_text": "Somente correções. Cada linha de longo prazo tem suporte por 15 meses. Uma nova linha começa a cada 12 meses, com 3 meses de sobreposição. Não informamos data para a 1.0.",
   "companies.page_close_title": "Comece grátis ou fale conosco"
 }

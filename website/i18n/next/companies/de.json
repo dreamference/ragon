@@ -59,7 +59,7 @@
   "companies.page_f_tracker": "Öffentliche Fehlerverfolgung",
   "companies.page_f_email": "Support per E-Mail zu Geschäftszeiten",
   "companies.page_f_notices": "Sicherheitsmeldungen per E-Mail",
-  "companies.page_f_lts": "Eine Long-Term-Support-Version, nur Fehlerbehebungen",
+  "companies.page_f_lts": "Eine Version mit Langzeitunterstützung, nur Fehlerbehebungen, 15 Monate lang",
   "companies.page_f_custom": "Schnellere Antworten, ein benannter Ingenieur und Rollout-Hilfe, wie vereinbart",
   "companies.page_replies_title": "Antwortzeiten",
   "companies.page_severity": "Schweregrad",
@@ -87,7 +87,6 @@
   "companies.page_col_release": "Version",
   "companies.page_col_measured": "Gemessen",
   "companies.page_spark": "Vier gleichzeitig gestreamte Antworten schrieben insgesamt 89.1 Token pro Sekunde (gemessen am 6. Dezember 2026).",
-  "companies.page_spark_ten": "Zehn Gespräche gleichzeitig: Ein 20-minütiger Test schrieb insgesamt 45.6 Token pro Sekunde, ohne Fehler (gemessen am 30. November 2026).",
   "companies.page_m5max": "Vier Gespräche gleichzeitig, jedes mit bis zu 262,144 Token Kontext. Vier gleichzeitig ausgegebene Antworten schrieben insgesamt 116 Token pro Sekunde.",
   "companies.page_m5pro": "Eingestellt auf zwei gleichzeitige Gespräche. Ein 8-stündiger Test stellte 1,466 Anfragen, und keine schlug fehl.",
   "companies.page_amdlinux": "Ein Gespräch: 45.8 Token pro Sekunde, geschrieben beim Programmieren.",
@@ -117,6 +116,6 @@
   "companies.page_life_older": "Ältere Versionen",
   "companies.page_life_older_text": "Wir versprechen keine Fehlerbehebungen.",
   "companies.page_life_lts": "1.0, Langzeitunterstützung",
-  "companies.page_life_lts_text": "Nur Fehlerbehebungen. Jedes Jahr folgt eine neue Version mit Langzeitunterstützung. Wir nennen kein Datum für 1.0.",
+  "companies.page_life_lts_text": "Nur Fehlerbehebungen. Jede Langzeitlinie wird 15 Monate unterstützt. Alle 12 Monate beginnt eine neue Linie, mit 3 Monaten Überschneidung. Wir nennen kein Datum für 1.0.",
   "companies.page_close_title": "Kostenlos starten oder mit uns sprechen"
 }

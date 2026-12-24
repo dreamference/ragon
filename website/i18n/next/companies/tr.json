@@ -59,7 +59,7 @@
   "companies.page_f_tracker": "Herkese açık sorun takipçisi",
   "companies.page_f_email": "Çalışma saatlerinde e-postayla destek",
   "companies.page_f_notices": "E-postayla güvenlik bildirimleri",
-  "companies.page_f_lts": "Yalnızca düzeltme alan uzun süreli destek sürümü",
+  "companies.page_f_lts": "15 ay boyunca yalnızca düzeltme alan uzun süreli destek sürümü",
   "companies.page_f_custom": "Kararlaştırıldığı şekilde daha hızlı yanıt, adı belli bir mühendis ve dağıtım yardımı",
   "companies.page_replies_title": "Yanıt süreleri",
   "companies.page_severity": "Önem derecesi",
@@ -87,7 +87,6 @@
   "companies.page_col_release": "Sürüm",
   "companies.page_col_measured": "Ölçülen",
   "companies.page_spark": "Birlikte akan dört yanıt toplamda saniyede 89.1 token yazdı (6 Aralık 2026'da ölçüldü).",
-  "companies.page_spark_ten": "Aynı anda on konuşma: 20 dakikalık bir testte toplamda saniyede 45.6 token yazıldı, hata olmadı (30 Kasım 2026'da ölçüldü).",
   "companies.page_m5max": "Aynı anda dört konuşma, her biri 262,144 token'a kadar bağlam ile. Birlikte akan dört yanıt toplamda saniyede 116 token yazdı.",
   "companies.page_m5pro": "Aynı anda iki konuşma için ayarlandı. 8 saatlik bir testte 1,466 istek yapıldı ve hiçbiri başarısız olmadı.",
   "companies.page_amdlinux": "Tek konuşma: kod yazarken saniyede 45.8 token.",
@@ -117,6 +116,6 @@
   "companies.page_life_older": "Eski sürümler",
   "companies.page_life_older_text": "Düzeltme sözü vermiyoruz.",
   "companies.page_life_lts": "1.0, uzun süreli destek",
-  "companies.page_life_lts_text": "Yalnızca düzeltmeler. Her yıl yeni bir uzun süreli destek sürümü çıkar. 1.0 için tarih vermiyoruz.",
+  "companies.page_life_lts_text": "Yalnızca düzeltmeler. Her uzun süreli destek hattı 15 ay desteklenir. Her 12 ayda bir yeni hat başlar, 3 ay örtüşmeyle. 1.0 için tarih vermiyoruz.",
   "companies.page_close_title": "Ücretsiz başlayın veya bizimle görüşün"
 }
