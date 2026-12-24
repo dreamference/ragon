@@ -2963,6 +2963,62 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
 }
 
 #[tokio::test]
+async fn a_button_in_a_group_reaches_the_hub_as_a_group_answer_only_with_groups_on() {
+    let press = |user: i64, kind: &str, data: &str, topic: Option<i64>| {
+        let mut msg = json!({ "message_id": 9, "chat": { "id": GROUP, "type": kind } });
+        if let Some(t) = topic {
+            msg["is_topic_message"] = json!(true);
+            msg["message_thread_id"] = json!(t);
+        }
+        json!({ "update_id": 50, "callback_query": { "id": "cb-g", "from": { "id": user, "is_bot": false }, "data": data, "message": msg } })
+    };
+
+    // Negative control: with the Telegram groups switch off, a group button press starts nothing.
+    let (off_stand, off_api) = stand_in(group_answer()).await;
+    let (off_tx, mut off_rx) = mpsc::unbounded_channel();
+    let mut off_poller = Poller::new(off_api, scratch("g-press-off"), off_tx);
+    off_poller.handle(&press(77, "supergroup", "a:abc123:1", None)).await;
+    off_poller.handle(&press(111, "group", "a:abc123:0", None)).await;
+    assert!(off_rx.try_recv().is_err(), "with groups off, group button presses are ignored");
+    assert!(off_stand.bodies("answerCallbackQuery").is_empty());
+
+    // With groups on, anyone's approval press in a group or supergroup (topics included) becomes GroupAnswer.
+    let (stand, api) = stand_in(group_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-press-on");
+    poller.handle(&press(77, "supergroup", "a:abc123:1", Some(41))).await;
+    assert_eq!(
+        inbound.try_recv().unwrap(),
+        Inbound::GroupAnswer { chat: format!("telegram:{GROUP}"), sender: "77".into(), approval: "abc123".into(), choice: 1 }
+    );
+    assert_eq!(stand.bodies("answerCallbackQuery"), vec![json!({ "callback_query_id": "cb-g" })]);
+
+    poller.handle(&press(111, "group", "a:abc123:0", None)).await;
+    assert_eq!(
+        inbound.try_recv().unwrap(),
+        Inbound::GroupAnswer { chat: format!("telegram:{GROUP}"), sender: "111".into(), approval: "abc123".into(), choice: 0 }
+    );
+
+    // Non-groups, non-approval data, node-pairing nonces, bots and missing senders never become GroupAnswer.
+    poller.handle(&press(77, "channel", "a:abc123:1", None)).await;
+    poller.handle(&press(77, "supergroup", "not-an-approval", None)).await;
+    poller.handle(&press(111, "supergroup", "a:f0410011223344556677:0", None)).await;
+    let mut from_bot = press(77, "supergroup", "a:abc123:1", None);
+    from_bot["callback_query"]["from"]["is_bot"] = json!(true);
+    poller.handle(&from_bot).await;
+    let mut no_from = press(77, "supergroup", "a:abc123:1", None);
+    no_from["callback_query"]["from"] = json!({});
+    poller.handle(&no_from).await;
+    assert!(inbound.try_recv().is_err());
+
+    // Private 1:1 approval buttons for a paired user remain Inbound::Answer.
+    poller.handle(&callback(111, "a:abc123:0")).await;
+    assert_eq!(
+        inbound.try_recv().unwrap(),
+        Inbound::Answer { chat: "telegram:111".into(), approval: "abc123".into(), choice: 0 }
+    );
+}
+
+#[tokio::test]
 async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_private_chat() {
     use ragon_chat::agent::AgentHandle;
     use ragon_chat::hub::{Hub, HubConfig};
