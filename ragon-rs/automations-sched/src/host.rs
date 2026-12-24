@@ -250,7 +250,8 @@ enum Question {
 
 /// Where `question` is asked of the machine at the base address `host`, in this order. `None` when it may
 /// not be asked: at a name on the overlay, or the overlay name of one of the nodes `known` here, nothing is
-/// asked before `ragon` has proved who is there. Nowhere for what is no http or https address.
+/// asked before `ragon` has proved who is there. Below the path of the address, as a proxy may serve a
+/// machine there. Nowhere for what is no http or https address.
 ///
 /// Nobody asked has proved who it is, so none is sent the user info of the address, and [`asker`] verifies no
 /// certificate: a node's own is trusted under its pin alone, which `ragon` has. An answer opens nothing.
@@ -266,7 +267,8 @@ fn asked_at(question: Question, host: &str, known: &[Option<&Node>]) -> Option<V
             if !matches!(url.scheme(), "http" | "https") || url.set_username("").and_then(|()| url.set_password(None)).is_err() {
                 return Some(Vec::new());
             }
-            url.set_path("/health");
+            let below = format!("{}/health", url.path().trim_end_matches('/'));
+            url.set_path(&below);
             url.set_query(None);
             url.set_fragment(None);
             vec![url.into()]
@@ -274,14 +276,15 @@ fn asked_at(question: Question, host: &str, known: &[Option<&Node>]) -> Option<V
     })
 }
 
-/// The client for every [`Question`].
-fn asker() -> Option<reqwest::blocking::Client> {
+/// The client for `question`. Who a machine is may be asked at two addresses, so each gets less time to connect.
+fn asker(question: Question) -> Option<reqwest::blocking::Client> {
+    let limit = Duration::from_secs(3);
     reqwest::blocking::Client::builder()
         .no_proxy()
         .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(1))
-        .timeout(Duration::from_secs(3))
+        .connect_timeout(if matches!(question, Question::Who) { Duration::from_secs(1) } else { limit })
+        .timeout(limit)
         .build()
         .ok()
 }
@@ -300,7 +303,7 @@ pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>]) -> bool {
         format!("http://{host}")
     };
     let Some(urls) = asked_at(Question::Health, &base, known) else { return locator::overlay_up() };
-    let Some(client) = asker() else { return false };
+    let Some(client) = asker(Question::Health) else { return false };
     urls.into_iter().any(|url| client.get(url).send().is_ok_and(|answer| answer.status().as_u16() < 500))
 }
 
@@ -387,7 +390,7 @@ fn stands_for(
 /// machine, to a primary that is known here or to none.
 fn follows(saved: &str, known: &[Option<&Node>]) -> Option<String> {
     let urls = asked_at(Question::Who, saved, known)?;
-    let client = asker()?;
+    let client = asker(Question::Who)?;
     for url in urls {
         let answer = client.get(url).send().ok().filter(|answer| answer.status().is_success());
         let text = answer.and_then(|answer| read_bounded(answer, 64 * 1024));
@@ -1609,7 +1612,7 @@ mod tests {
             ("http://box.local.:8000", &["https://box.local.:8000/ragon/v1/info", "http://box.local.:8000/ragon/v1/info"], "http://box.local.:8000/health"),
             ("https://192.0.2.7:8000", &["https://192.0.2.7:8000/ragon/v1/info"], "https://192.0.2.7:8000/health"),
             // Elsewhere, below a path, with a password that nobody gets.
-            ("https://user:password@models.example/team?a#b", &["https://models.example/team/ragon/v1/info"], "https://models.example/health"),
+            ("https://user:password@models.example/team?a#b", &["https://models.example/team/ragon/v1/info"], "https://models.example/team/health"),
         ] {
             assert_eq!(asked(Question::Who, host).unwrap(), who, "{host}");
             assert_eq!(asked(Question::Health, host).unwrap(), [health], "{host}");

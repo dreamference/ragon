@@ -295,10 +295,35 @@ fn a_model_server_with_a_nodes_own_certificate_is_up_and_gets_no_password() {
     let dir = tempfile::TempDir::new().unwrap();
     let ip = own_address();
     let (port, asked) = behind_tls(ip, "", r#"{"node_id": "primary-id", "follows": null}"#);
-    let saved = format!("https://user:password@{ip}:{port}");
+    let saved = format!("https://user:password@{ip}:{port}/team/");
     environment(dir.path(), &[("DREAMFERENCE_VLLM_HOST", &saved), ("RAGON_SAVED_VLLM_HOST", &saved)]);
     assert!(HostMachine::new(dir.path(), &dir.path().join(".ragon")).model_up());
     let asked = asked.lock().unwrap();
-    assert!(asked.last().unwrap().starts_with("GET /health "));
+    assert!(asked.last().unwrap().starts_with("GET /team/health "));
     assert!(asked.iter().all(|request| !request.to_ascii_lowercase().contains("authorization")), "{asked:?}");
+}
+
+/// Tracker #1944 and the credentials of the address: whoever answers has not proved who it is.
+#[test]
+fn the_health_of_a_saved_address_is_asked_below_its_path_and_without_its_credentials() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let ip = own_address();
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let saved = format!("http://user:password@{ip}:{}/team/", listener.local_addr().unwrap().port());
+    let (told, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let _ = told.send(String::from_utf8_lossy(&request[..read]).to_ascii_lowercase());
+            let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    environment(dir.path(), &[("DREAMFERENCE_VLLM_HOST", &saved), ("RAGON_SAVED_VLLM_HOST", &saved)]);
+    assert!(HostMachine::new(dir.path(), &dir.path().join(".ragon")).model_up());
+    let asked: Vec<String> = asked.try_iter().filter(|request| request.contains("/health ")).collect();
+    let [health] = &asked[..] else { panic!("{asked:?}") };
+    assert!(!health.contains("authorization"), "{health}");
+    assert!(health.starts_with("get /team/health "), "{health}");
 }
