@@ -532,13 +532,17 @@ def test_every_setting_ragon_docs_reads_reaches_its_mcp_server():
 def test_the_docs_audit_leaves_nothing_running_after_a_step_runs_out_of_time(tmp_path, monkeypatch):
     # strace was killed alone at the timeout, so the ragon-docs it traced went on, untraced.
     import stat
+    import subprocess
     import time
 
     from dreamference.audit import docs_egress_audit
 
     child = tmp_path / "child"
     ragon_docs = tmp_path / "ragon-docs"
-    ragon_docs.write_text(f"#!/bin/sh\nsleep 30 & echo $! >> '{child}'; wait\n", encoding="utf-8")
+    # Slow on purpose: longer than the limit, as a first start under a loaded machine can be.
+    ragon_docs.write_text(
+        f"#!/bin/sh\nsleep 2\nsleep 30 & echo $! >> '{child}'; wait\n", encoding="utf-8"
+    )
     strace = tmp_path / "strace"
     # The stand-in strace runs what follows its `-o <file>` argument.
     strace.write_text(
@@ -548,6 +552,26 @@ def test_the_docs_audit_leaves_nothing_running_after_a_step_runs_out_of_time(tmp
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setattr(docs_egress_audit, "RUN_TIMEOUT_S", 1)
+    popen, steps = subprocess.Popen, []
+
+    def popen_with_the_limit_from_the_childs_file(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        communicate = process.communicate
+
+        def limit_from_the_childs_file(data=None, timeout=None):
+            # A step's limit starts once its child wrote its pid: without it, nothing to check.
+            if timeout == docs_egress_audit.RUN_TIMEOUT_S:
+                steps.append(process)
+                while process.poll() is None and (
+                    not child.exists() or child.read_text(encoding="utf-8").count("\n") < len(steps)
+                ):
+                    time.sleep(0.01)
+            return communicate(data, timeout)
+
+        process.communicate = limit_from_the_childs_file
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", popen_with_the_limit_from_the_childs_file)
     work = tmp_path / "work"
     work.mkdir()
     _, indexed, found, outputs = DocsEgressAudit.trace(str(ragon_docs), str(work))

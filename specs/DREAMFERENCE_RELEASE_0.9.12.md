@@ -17,3 +17,6 @@ final; the release job makes `en.md` from this file.
 ---
 
 Release checklist: the steps in `docs/dev/release-runbook.md`.
+
+Known limit of the release checks: the packaged Stop and Revert test on macOS runs on GitHub's `macos-15`, not on our
+own Mac (tracker #1321).
