@@ -230,7 +230,7 @@ def test_the_air_gap_and_https_come_first(front, path):
 def test_a_keys_use_is_counted(front):
     front.post(EMBEDDINGS)
     front.post(SPOKEN)
-    used = dict(zip(model_gate_key_counts(), front.used(front.reference), strict=True))
+    used = dict(zip(model_gate_key_counts(), front.used(front.reference, 2), strict=True))
     assert used["requests"] == 2
     assert used["input_tokens"] == EMBEDDED["usage"]["prompt_tokens"]
 

@@ -57,15 +57,22 @@ pub struct Inputs<'a> {
 /// The one paired node of this name. A name two of them share leads to neither: which is listed first
 /// changes from one browse to the next.
 pub fn named(peers: &[Peer], name: &str) -> Option<usize> {
+    match sharing(peers, name)[..] {
+        [index] => Some(index),
+        _ => None,
+    }
+}
+
+/// The positions of the paired nodes of this name.
+pub fn sharing(peers: &[Peer], name: &str) -> Vec<usize> {
     let name = name.trim();
-    let mut same = peers.iter().enumerate().filter(|(_, p)| !name.is_empty() && p.name.eq_ignore_ascii_case(name));
-    let (index, _) = same.next()?;
-    same.next().is_none().then_some(index)
+    (0..peers.len()).filter(|index| !name.is_empty() && peers[*index].name.eq_ignore_ascii_case(name)).collect()
 }
 
 /// First match wins, among the PAIRED nodes only (the node channel's pinned identities). A
 /// configured or remembered name is looked for in the paired list alone, and a name that is not
-/// paired falls through; the browse never selects a node: an advertisement is unauthenticated, so
+/// paired falls through. A name several paired nodes share means the one of them that advertises the
+/// advisor, and no node at all when that is not exactly one. The browse never selects a node: an advertisement is unauthenticated, so
 /// any host on the LAN could claim `advisor=1` and receive every packet (AD1 F1). See [`suggest`].
 pub fn resolve(inputs: &Inputs) -> Option<Resolved> {
     let (index, source) = select_paired(inputs.paired, inputs.config_node, inputs.remembered)?;
@@ -77,8 +84,15 @@ pub fn resolve(inputs: &Inputs) -> Option<Resolved> {
 pub fn select_paired(paired: &[Peer], config_node: Option<&str>, remembered: Option<&str>) -> Option<(usize, Source)> {
     let by_name = [(config_node, Source::Config), (remembered, Source::Remembered)];
     for (name, source) in by_name {
-        if let Some(index) = name.and_then(|name| named(paired, name)) {
+        let Some(name) = name else { continue };
+        if let Some(index) = named(paired, name) {
             return Some((index, source));
+        }
+        let same = sharing(paired, name);
+        if !same.is_empty() {
+            let mut advisors = same.into_iter().filter(|index| paired[*index].advisor);
+            let only = advisors.next().filter(|_| advisors.next().is_none())?;
+            return Some((only, Source::Paired));
         }
     }
     paired.iter().position(|p| p.advisor).map(|index| (index, Source::Paired))

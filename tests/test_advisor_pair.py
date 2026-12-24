@@ -82,7 +82,9 @@ def test_a_host_key_pinned_under_a_hashed_name_is_trusted_and_only_for_its_node(
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
     known = home / "nodes" / "known_hosts"
     known.write_text(f"{NodePairing.host_alias(NODE)} {key.with_suffix('.pub').read_text()}")
-    subprocess.run(["ssh-keygen", "-q", "-H", "-f", known], check=True, capture_output=True)
+    # Windows' `ssh-keygen -H` never ends when its output is a pipe.
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    subprocess.run(["ssh-keygen", "-q", "-H", "-f", known], check=True, **quiet)
     assert known.read_text().startswith("|1|") and NODE not in known.read_text()
 
     assert pair().trust("box-one").node == NODE

@@ -898,12 +898,13 @@ class Build:
 
     def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
         python = Path(sys.executable).as_posix()
+        cmake = Path(shutil.which("cmake")).as_posix()
         (self.build / "server/CTestTestfile.cmake").write_text(
             "\n".join(
                 # The engine registers its contracts through CMake's env, which starts Python as a child.
-                f'add_test({name} "{shutil.which("cmake")}" -E env RAGON_SERVE_BIN=server '
+                f'add_test({name} "{cmake}" -E env RAGON_SERVE_BIN=server '
                 f'"{python}" -B -m pytest -q -s {options} -p no:cacheprovider '
-                f'"{self.engine}/tests/server/{name}.py")'
+                f'"{self.engine.as_posix()}/tests/server/{name}.py")'
                 for name in names
             )
         )
@@ -1168,8 +1169,8 @@ def test_only_what_pytest_ran_and_passed_counts(tmp_path: Path, name: str) -> No
         built.commit = git(built.engine, "rev-parse", "HEAD")
         (built.build / "commit").write_text(built.commit)
     tests = built.build / "server/CTestTestfile.cmake"
-    options = options.replace("ENGINE", str(built.engine))
-    lines = tests.read_text().replace(f'"{chat}"', f'{options} "{chat}"')
+    options = options.replace("ENGINE", built.engine.as_posix())
+    lines = tests.read_text().replace(f'"{chat.as_posix()}"', f'{options} "{chat.as_posix()}"')
     tests.write_text(f"{lines}\n{registration}\n")
     problems = built.run()
     record = json.loads((built.build / "attempt" / built.commit / "record.json").read_text())
@@ -1206,9 +1207,9 @@ def test_a_contract_that_ran_another_file_is_refused(
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(CONTRACT)
     tests = built.build / "server/CTestTestfile.cmake"
-    own = f"{built.engine}/tests/server/tiny_kv_pool.py"
+    own = f"{built.engine.as_posix()}/tests/server/tiny_kv_pool.py"
     assert own in tests.read_text()
-    tests.write_text(tests.read_text().replace(own, str(file)))
+    tests.write_text(tests.read_text().replace(own, file.as_posix()))
     problems = built.run()
     output = "\n".join(problems) if entry == "run" else built.gate()
     if other == "tiny_sessions":
@@ -1229,7 +1230,7 @@ def test_a_contract_registered_in_two_directories_is_refused(tmp_path: Path, ent
     again = next(line for line in tests.read_text().splitlines() if "tiny_kv_pool" in line)
     (tests.parent / "more").mkdir()
     (tests.parent / "more/CTestTestfile.cmake").write_text(
-        f'{again}\nset_tests_properties(tiny_kv_pool PROPERTIES WORKING_DIRECTORY "{tests.parent}")\n'
+        f'{again}\nset_tests_properties(tiny_kv_pool PROPERTIES WORKING_DIRECTORY "{tests.parent.as_posix()}")\n'
     )
     tests.write_text(tests.read_text() + "\nsubdirs(more)\n")
     problems = built.run()
@@ -1262,7 +1263,7 @@ def test_a_true_pass_is_accepted_whatever_it_prints_and_wherever_it_runs(
     if case == "another working directory":
         with (built.build / "server/CTestTestfile.cmake").open("a") as tests:
             tests.write(
-                f'\nset_tests_properties(tiny_chat PROPERTIES WORKING_DIRECTORY "{built.engine}")\n'
+                f'\nset_tests_properties(tiny_chat PROPERTIES WORKING_DIRECTORY "{built.engine.as_posix()}")\n'
             )
     problems = built.run()
     output = "\n".join(problems) if entry == "run" else built.gate()

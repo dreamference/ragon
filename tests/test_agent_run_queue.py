@@ -1,7 +1,6 @@
 """The cap and the queue of agent runs on the primary (tracker #1120; DREAMFERENCE_FRONTDOOR.md R49)."""
 
 import json
-import stat
 import subprocess
 import sys
 from fnmatch import fnmatch
@@ -9,6 +8,7 @@ from pathlib import Path
 from threading import Thread
 
 import pytest
+from conftest import only_its_user_reads
 
 from dreamference.config import AdminSettings
 from dreamference.night_shift.night_shift_host import NightShiftHost
@@ -441,8 +441,7 @@ def test_a_full_queue_refuses_and_says_so(box: Box, monkeypatch: pytest.MonkeyPa
 def test_the_state_is_private_and_holds_only_what_the_queue_needs(box: Box):
     box.ask("a")
     state = box.folder / run_queue.STATE_FILE
-    assert stat.S_IMODE(state.stat().st_mode) == 0o600
-    assert stat.S_IMODE(box.folder.stat().st_mode) == 0o700
+    assert only_its_user_reads(state) and only_its_user_reads(box.folder)
     row = json.loads(state.read_text())["waiting"][0]
     assert set(row) == {"run_id", "kind", "memory_bytes", "since", "asked"}
 

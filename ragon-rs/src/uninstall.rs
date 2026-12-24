@@ -749,7 +749,15 @@ mod platform {
         if let Some((line, _)) = &untrust {
             plan.push(line.clone());
         }
-        if let Some((_, program)) = &paths.watchdog {
+        // It is root's, and so is the file that says whose node it watches: without `--node` this may
+        // be another account's client.
+        let watchdog = paths.watchdog.filter(|(_, program)| {
+            if !options.node {
+                println!("{}", kept_watchdog_line(program));
+            }
+            options.node
+        });
+        if let Some((_, program)) = &watchdog {
             plan.push(format!("the primary's watchdog and its service ({} uninstall, which asks for sudo)", program.display()));
         }
         if let Some(code) = go_ahead(&plan, options.yes) {
@@ -758,7 +766,7 @@ mod platform {
 
         let mut left = Vec::new();
         // First: it would start the services below again.
-        if let Some((sudo, program)) = &paths.watchdog {
+        if let Some((sudo, program)) = &watchdog {
             left.extend(remove_watchdog(sudo, program, options));
         }
         if let Some((venv, admin, link)) = &node {
@@ -841,6 +849,15 @@ fn kept_app_line(app: &Path) -> String {
         "Kept: the desktop app, {} (it has its own way out: move it to the Trash, or run: rm -rf \"{}\").",
         app.display(),
         app.display()
+    )
+}
+
+/// The line that names the primary's watchdog, which a client's uninstall leaves to the node.
+#[cfg(not(windows))]
+fn kept_watchdog_line(program: &Path) -> String {
+    format!(
+        "Kept: the primary's watchdog, which belongs to this machine's node (if that node is gone, run: sudo {} uninstall).",
+        program.display()
     )
 }
 
@@ -1108,6 +1125,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_kept_watchdog_is_named_with_how_to_remove_it() {
+        let line = kept_watchdog_line(Path::new("/lib/watchdog"));
+        assert!(line.starts_with("Kept: ") && line.contains("sudo /lib/watchdog uninstall)"), "{line}");
+    }
 
     #[test]
     fn a_typographic_quote_in_a_path_cannot_end_the_string() {
@@ -1442,6 +1466,24 @@ mod tests {
             let first = if purge { "sudo -n /lib/watchdog uninstall --purge\n" } else { "sudo -n /lib/watchdog uninstall\n" };
             assert!(log.starts_with(&format!("{first}node door --remove")), "{log}");
             assert!(!bin.join("ragon").exists(), "the rest goes all the same");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// Without `--node` it may be another account's: only root can read whose node it watches (#1698).
+    #[cfg(unix)]
+    #[test]
+    fn a_client_of_another_account_leaves_the_primarys_watchdog_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        for purge in [false, true] {
+            let (home, bin) = client_home(&format!("watchdog-{purge}"));
+            let (sudo, log) = (home.join("sudo"), home.join("sudo.log"));
+            std::fs::write(&sudo, format!("#!/bin/sh\necho \"sudo $*\" >> '{}'\n", log.display())).unwrap();
+            std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let options = Options { yes: true, purge, ..Options::default() };
+            assert_eq!(run_with_watchdog(&home, &options, &bin, (sudo, PathBuf::from("/lib/watchdog"))), 0);
+            assert_eq!(std::fs::read_to_string(&log).ok(), None, "sudo was asked, purge: {purge}");
+            assert!(!bin.join("ragon").exists(), "the client goes all the same");
             let _ = std::fs::remove_dir_all(&home);
         }
     }

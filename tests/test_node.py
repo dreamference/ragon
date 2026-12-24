@@ -2757,6 +2757,7 @@ def test_out_cannot_reach_outside_the_worktree_through_a_link(job_node, tmp_path
     home = tmp_path / "home-of-the-node"
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "id_ed25519").write_text("private\n", encoding="utf-8")
+    (tmp_path / "probe").symlink_to(home)  # The job makes the same link: skipped where refused.
     job = NodeJob.submit(
         job_request(commit=job_node["commit"], out="x/.ssh", command=["ln", "-s", str(home), "x"]),
         "/x",
@@ -3472,7 +3473,9 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
     from dreamference.node import NodeModelSync, NodePairing
 
     monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
-    here, there = tmp_path / "here", tmp_path / "there"
+    here = tmp_path / "here"
+    # Beside, not in, this test's long folder: with a blob's name Windows' 260 characters are near.
+    there = tmp_path.parent / "there"
     monkeypatch.setenv("HF_HUB_CACHE", str(here))
     from dreamference.hardware.model_matrix_registry import (
         QWEN38_SPARSE_HEAD_ASSET,

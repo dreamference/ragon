@@ -246,10 +246,11 @@ def _run_marketplace_upload(tmp_path: Path, token: str) -> subprocess.CompletedP
 def test_visual_studio_marketplace_uploads_the_release_vsix_with_token(tmp_path: Path) -> None:
     result = _run_marketplace_upload(tmp_path, "fixture-only")
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "publish-args").read_text(encoding="utf-8").splitlines() == [
+    said = (tmp_path / "publish-args").read_text(encoding="utf-8").replace("\\", "/")
+    assert said.splitlines() == [
         "publish",
         "--packagePath",
-        str(tmp_path / "ragon-vscode" / "ragon-vscode-0.9.12.vsix"),
+        (tmp_path / "ragon-vscode" / "ragon-vscode-0.9.12.vsix").as_posix(),
         "--skip-duplicate",
     ]
 
@@ -444,7 +445,8 @@ def test_dry_run_hashes_nested_assets_without_colliding_names(tmp_path: Path) ->
     step = workflow("release-dry-run.yml")["jobs"]["attest"]["steps"][1]
     subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=tmp_path, check=True)
     manifest = (tmp_path / "dry-run-subjects.sha256").read_text()
-    assert manifest.splitlines() == [
+    # sha256sum marks a file read as binary with `*`, which is how it reads every file on Windows.
+    assert manifest.replace(" *./", "  ./").splitlines() == [
         f"{hashlib.sha256(content).hexdigest()}  ./{name}" for name, content in payloads.items()
     ]
 
