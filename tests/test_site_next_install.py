@@ -108,7 +108,8 @@ def test_platform_strip_renders_only_manifest_logos_with_matching_hashes(tmp_pat
     page = _page(tmp_path)
     section = page.split('id="hero-machines"')[1].split("</section>")[0]
     shown = re.findall(
-        r'<li class="maker"><img class="maker-logo(?: maker-logo-dark)?" src="/([^"]+)" alt="([^"]+)"', section
+        r'<li class="maker"><img class="maker-logo(?: maker-logo-dark)?" src="/([^"]+)" alt="([^"]+)"',
+        section,
     )
     expected = [
         (m["file"], m["name"])
@@ -146,7 +147,18 @@ def test_platform_strip_has_no_text_placeholder_where_a_logo_belongs(tmp_path: P
     for item in re.findall(r"<li\b.*?</li>", section, re.S):
         assert "<img" in item, item
         assert not re.sub(r"<[^>]+>", "", item).strip(), item  # no visible text in a logo slot
-    for maker in ("NVIDIA", "ASUS", "Dell", "Acer", "Gigabyte", "HP", "Lenovo", "MSI", "Apple", "AMD"):
+    for maker in (
+        "NVIDIA",
+        "ASUS",
+        "Dell",
+        "Acer",
+        "Gigabyte",
+        "HP",
+        "Lenovo",
+        "MSI",
+        "Apple",
+        "AMD",
+    ):
         assert f"<li>{maker}</li>" not in section
 
 
