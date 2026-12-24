@@ -2792,6 +2792,8 @@ LINUX_ONLY_TESTS = {
     "test_phone_qa.py": (
         "the scheduled phone check runs from a systemd timer",
         (
+            "test_a_web_listener_that_does_not_come_up_says_why",
+            "test_no_other_process_can_take_the_web_port_before_the_check_uses_it",
             "test_scheduled_overlay_command_passes_end_to_end_with_full_synthetic_fixtures",
             "test_scheduled_overlay_preserves_concurrent_peer_without_owned_enrolment",
         ),
