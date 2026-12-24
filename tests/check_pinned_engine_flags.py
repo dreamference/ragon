@@ -10,12 +10,17 @@ import pytest
 from dreamference.hardware import get_model_launch_overrides
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_MODEL_ALIAS,
+    ENGINE_FEATURE_TELEMETRY,
     ENGINE_RAGON,
     QWEN38_RAGON_ENGINE_COMMIT,
+    QWEN38_RAGON_ENGINE_FEATURES,
     QWEN38_RAGON_IMAGE,
 )
 from dreamference.vllm_server.adapter_serving import AdapterServing
-from dreamference.vllm_server.ragon_serve_launch_builder import RagonServeLaunchBuilder
+from dreamference.vllm_server.ragon_serve_launch_builder import (
+    TELEMETRY_FLAG,
+    RagonServeLaunchBuilder,
+)
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
 
@@ -51,6 +56,12 @@ def test_launch_flags(parsed_flags, paging, gate, monkeypatch):
     args = RagonServeLaunchBuilder.server_args_of(cmd)
     assert args
     assert_flags_parsed(args, parsed_flags)
+
+
+def test_the_features_name_telemetry_when_the_pin_takes_its_flag(parsed_flags):
+    assert (ENGINE_FEATURE_TELEMETRY in QWEN38_RAGON_ENGINE_FEATURES) == (
+        TELEMETRY_FLAG in parsed_flags
+    )
 
 
 def test_plan_only_flags(parsed_flags, monkeypatch):

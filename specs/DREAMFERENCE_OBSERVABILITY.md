@@ -132,6 +132,13 @@ its container is made. An error inside an answer that began well is not seen, an
 without its name or arguments. Both use a producer of the Python standard library; no OpenTelemetry
 package is loaded.
 
+`ragon-serve` records `engine.request` from the admission of a generation request to the end of its
+answer. The start of the Linux node's engine names the writer's socket with `--telemetry` and gives its
+container the same read-only folder as the gate's, only while telemetry is on and only when the pinned
+build lists the feature `telemetry` (`engine_features` in the model registry); the switch is read at the
+start. An engine without the feature, SGLang and the engines of the Mac and Windows nodes start without
+the flag, and one line in the log of the start or in `supervisor.log` says so.
+
 Phone browser submits use `web.submit`. The same gate operations apply on primary and
 secondary nodes. O-B7 exercises these registered pairs across platforms.
 

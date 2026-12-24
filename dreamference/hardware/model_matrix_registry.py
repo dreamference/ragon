@@ -464,7 +464,8 @@ QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "7014eb5d68c24d7551055a6594c162b21624be
 # flat KV cannot, ~19 GB each), and only with it does the launch pass `--sessions`/`--batch`, with
 # `--kv-pages` when the recipe's `kv_pages` is on; "paging-switch" (`--no-kv-pages`) and "fair-pairing"
 # (`--fair-pairing`, the scheduler's pairing switch), which an engine without them exits 2 on;
-# "lora-adapters" (`--lora-library`, `--lora-paths`, the load and unload routes).
+# "lora-adapters" (`--lora-library`, `--lora-paths`, the load and unload routes); "telemetry"
+# (`--telemetry ENDPOINT`, one span for each request), given while `[features] telemetry` is on.
 QWEN38_RAGON_ENGINE_FEATURES: Final[tuple[str, ...]] = (
     "kv-pages",
     "sparse-head",
@@ -476,6 +477,10 @@ QWEN38_RAGON_ENGINE_FEATURES: Final[tuple[str, ...]] = (
 # The feature name an engine build lists in `engine_features` when it serves LoRA adapters itself
 # (ADAPTERS §7). A node still on an older image has a recipe without it and starts SGLang for them.
 ENGINE_FEATURE_ADAPTERS: Final[str] = "lora-adapters"
+
+# The feature name of an engine build that takes `--telemetry` and sends the span of each request
+# (OBSERVABILITY O2). An older one exits 2 on the flag, so it is started without it.
+ENGINE_FEATURE_TELEMETRY: Final[str] = "telemetry"
 
 # Whether the recipe turns the KV page pool on: THE PAGED SWITCH. On since 0.9.10 (the owner's
 # ruling of 2026-11-29, "paged-10"): ten sessions, a batch of eight, each at
