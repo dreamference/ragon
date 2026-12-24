@@ -3,6 +3,7 @@
 Every ssh session, pairing call and Hugging Face fetch is a stand-in; nothing leaves the test.
 """
 
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -550,7 +551,9 @@ def test_pair_does_not_save_over_a_pairing_that_changed_meanwhile(prov, monkeypa
     assert "paired_record" not in prov.results[NODE]
 
 
-@pytest.mark.parametrize("meanwhile", ["removed", "removal begun", "paired again", "nothing"])
+@pytest.mark.parametrize(
+    "meanwhile", ["removed", "removal begun", "removal tried again", "paired again", "nothing"]
+)
 def test_pair_does_not_pair_again_what_was_removed_while_the_node_was_asked(
     prov, monkeypatch, meanwhile
 ):
@@ -561,19 +564,22 @@ def test_pair_does_not_pair_again_what_was_removed_while_the_node_was_asked(
     other = {**record, "membership": "second"}
     pairing._save(record)
     locked = []
+    entry = pairing.removal_path("nid")
+    entry.parent.mkdir(parents=True)
+    if meanwhile == "removal tried again":
+        entry.write_text(json.dumps({**record, "removal": "cut off before"}))
 
     def answer(cls, asked, *args):
         if meanwhile == "removed":
             cls.record_path("nid").unlink()
         elif meanwhile == "paired again":
             cls._save(other)
-        elif meanwhile == "removal begun":
-            entry = cls.removal_path("nid")
-            entry.parent.mkdir(parents=True)
-            entry.write_text(json.dumps(record))
+        elif meanwhile.startswith("removal"):
+            entry.write_text(json.dumps({**record, "removal": "now"}))
         return SimpleNamespace(returncode=255)
 
     def pair(cls, session, held=None):
+        assert held == "nid"
         with pytest.raises(BlockingIOError), cls.member_lock("nid", wait=False):
             pass
         locked.append(True)
@@ -595,8 +601,45 @@ def test_pair_does_not_pair_again_what_was_removed_while_the_node_was_asked(
         return
     assert prov._step_pair(NODE, _Session()) is False
     assert not locked
-    kept = {"removed": None, "removal begun": record, "paired again": other}[meanwhile]
+    kept = {"removed": None, "paired again": other}.get(meanwhile, record)
     assert pairing.stored("nid") == kept
+
+
+def test_pair_does_not_take_a_removal_that_begins_while_it_looks_for_an_older_one(
+    prov, monkeypatch
+):
+    """#1492: it began between the look at the record and the look for an open removal."""
+    pairing = node_provisioner.NodePairing
+    prov.results[NODE]["probe"]["node_id"] = "nid"
+    record = {"name": "n", "node": "nid", "user": "u", "membership": "first"}
+    pairing._save(record)
+    entry = pairing.removal_path("nid")
+    entry.parent.mkdir(parents=True)
+    paired = []
+
+    def remove():
+        entry.write_text(json.dumps({**record, "removal": "now"}))
+
+    def find(cls, asked, browse=False):
+        found = cls.stored(asked)
+        with contextlib.suppress(BlockingIOError), cls.member_lock(asked, wait=False):
+            remove()
+        return found
+
+    def no_answer(cls, asked, *args):
+        if not entry.exists():  # it had to wait until the look was over
+            remove()
+        return SimpleNamespace(returncode=255)
+
+    _pairing(
+        monkeypatch,
+        find=find,
+        pin_host_keys=lambda c, i, k: True,
+        run=no_answer,
+        pair_over_session=lambda c, s, **_: paired.append(True),
+    )
+    assert prov._step_pair(NODE, _Session()) is False
+    assert not paired and entry.exists() and pairing.stored("nid") == record
     assert "removed or paired again" in prov.results[NODE]["reason"]
 
 
