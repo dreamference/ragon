@@ -31,7 +31,7 @@ use std::time::Duration;
 pub const MISSING: &str = if cfg!(windows) {
     "firewall rules and sidecar models that go with a kept version"
 } else if cfg!(target_os = "linux") {
-    "guarded containers"
+    "guarded containers with the image and the arguments of the installed version"
 } else {
     ""
 };
@@ -303,6 +303,8 @@ impl Machine<'_> {
         )
     )]
     fn containers(&self, what: Starts) -> Result<()> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = what;
         #[cfg(target_os = "linux")]
         if let Some(data) = &self.docker {
             let state = &self.place.layout(self.folders).state;
