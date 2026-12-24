@@ -13,5 +13,10 @@
   "companies.enterprise_price": "আমাদের সাথে যোগাযোগ করুন",
   "companies.enterprise_text": "দ্রুত উত্তর, একজন নির্দিষ্ট ইঞ্জিনিয়ার, এবং রোল-আউট ও কোম্পানি সাইন-ইনে সাহায্য।",
   "companies.available": "0.9.13 রিলিজ থেকে পাওয়া যাবে",
-  "companies.email_us": "আমাদের একটি ইমেল পাঠান"
+  "companies.email_us": "আমাদের একটি ইমেল পাঠান",
+  "companies.page_menu": "কোম্পানির জন্য",
+  "companies.paper_support_terms": "সহায়তার শর্তাবলি",
+  "companies.paper_data_processing": "ডেটা প্রক্রিয়াকরণ",
+  "companies.paper_licences": "লাইসেন্স",
+  "companies.paper_lifecycle": "সংস্করণের মেয়াদ"
 }

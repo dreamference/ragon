@@ -13,5 +13,10 @@
   "companies.enterprise_price": "आम्हाला संपर्क करा",
   "companies.enterprise_text": "जलद उत्तर, नियुक्त इंजिनीयर, आणि रोल-आउट व कंपनी लॉगिनमध्ये मदत.",
   "companies.available": "0.9.13 आवृत्तीपासून उपलब्ध",
-  "companies.email_us": "आम्हाला एक इमेल पाठवा"
+  "companies.email_us": "आम्हाला एक इमेल पाठवा",
+  "companies.page_menu": "कंपन्यांसाठी",
+  "companies.paper_support_terms": "सहाय्याच्या अटी",
+  "companies.paper_data_processing": "डेटा प्रक्रिया",
+  "companies.paper_licences": "परवाने",
+  "companies.paper_lifecycle": "आवृत्तीचा कालावधी"
 }

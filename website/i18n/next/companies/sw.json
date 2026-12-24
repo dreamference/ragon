@@ -13,5 +13,10 @@
   "companies.enterprise_price": "Wasiliana nasi",
   "companies.enterprise_text": "Majibu ya haraka zaidi, mhandisi aliyetajwa kwa jina, na msaada wa kusambaza na wa kuingia kwa akaunti ya kampuni.",
   "companies.available": "Inapatikana kuanzia toleo la 0.9.13",
-  "companies.email_us": "Tuma barua pepe kwetu"
+  "companies.email_us": "Tuma barua pepe kwetu",
+  "companies.page_menu": "Kwa kampuni",
+  "companies.paper_support_terms": "Masharti ya usaidizi",
+  "companies.paper_data_processing": "Uchakataji wa data",
+  "companies.paper_licences": "Leseni",
+  "companies.paper_lifecycle": "Muda wa matoleo"
 }

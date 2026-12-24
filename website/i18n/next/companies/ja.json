@@ -13,5 +13,10 @@
   "companies.enterprise_price": "お問い合わせ",
   "companies.enterprise_text": "より早い対応、担当エンジニア、そして導入や企業ログインの支援。",
   "companies.available": "0.9.13 リリースから利用可能",
-  "companies.email_us": "メールをお送りください"
+  "companies.email_us": "メールをお送りください",
+  "companies.page_menu": "企業向け",
+  "companies.paper_support_terms": "サポート条件",
+  "companies.paper_data_processing": "データ処理",
+  "companies.paper_licences": "ライセンス",
+  "companies.paper_lifecycle": "ライフサイクル"
 }

@@ -13,5 +13,10 @@
   "companies.enterprise_price": "تواصل معنا",
   "companies.enterprise_text": "استجابة أسرع، ومهندس مسمى، ومساعدة في النشر وتسجيل الدخول المؤسسي.",
   "companies.available": "متاح بدءاً من الإصدار 0.9.13",
-  "companies.email_us": "أرسل لنا بريداً إلكترونياً"
+  "companies.email_us": "أرسل لنا بريداً إلكترونياً",
+  "companies.page_menu": "للشركات",
+  "companies.paper_support_terms": "شروط الدعم",
+  "companies.paper_data_processing": "معالجة البيانات",
+  "companies.paper_licences": "التراخيص",
+  "companies.paper_lifecycle": "دورة حياة الإصدارات"
 }

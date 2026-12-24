@@ -260,7 +260,7 @@ def test_a_longer_translation_collapses_cleanly_without_overlap(chrome: Any, bas
     target, session = _open_session(chrome, f"{base}ru/", width=1440)
     try:
         before = _measure_at(chrome, session, 1440, "light")
-        assert not before["compact"] and len(before["items"]) == 10
+        assert not before["compact"] and len(before["items"]) == 11
         chrome.send(
             "Runtime.evaluate",
             {

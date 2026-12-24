@@ -13,5 +13,10 @@
   "companies.enterprise_price": "联系我们",
   "companies.enterprise_text": "更快的响应、指定的工程师，以及在部署和企业登录方面的协助。",
   "companies.available": "自 0.9.13 版本起提供",
-  "companies.email_us": "给我们发一封邮件"
+  "companies.email_us": "给我们发一封邮件",
+  "companies.page_menu": "面向企业",
+  "companies.paper_support_terms": "支持条款",
+  "companies.paper_data_processing": "数据处理",
+  "companies.paper_licences": "许可证",
+  "companies.paper_lifecycle": "生命周期"
 }

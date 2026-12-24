@@ -13,5 +13,10 @@
   "companies.enterprise_price": "Contáctanos",
   "companies.enterprise_text": "Respuesta más rápida, un ingeniero con nombre y ayuda con el despliegue y el inicio de sesión de la empresa.",
   "companies.available": "Disponible a partir de la versión 0.9.13",
-  "companies.email_us": "Envíanos un correo"
+  "companies.email_us": "Envíanos un correo",
+  "companies.page_menu": "Empresas",
+  "companies.paper_support_terms": "Condiciones de soporte",
+  "companies.paper_data_processing": "Tratamiento de datos",
+  "companies.paper_licences": "Licencias",
+  "companies.paper_lifecycle": "Ciclo de vida"
 }

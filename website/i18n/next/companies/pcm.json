@@ -13,5 +13,10 @@
   "companies.enterprise_price": "Talk to us",
   "companies.enterprise_text": "Faster reply, one engineer wey get name, and help for roll-out and company sign-in.",
   "companies.available": "E go dey from di 0.9.13 release",
-  "companies.email_us": "Send us one email"
+  "companies.email_us": "Send us one email",
+  "companies.page_menu": "For companies dem",
+  "companies.paper_support_terms": "Support rules",
+  "companies.paper_data_processing": "How we dey handle data",
+  "companies.paper_licences": "Licence papers",
+  "companies.paper_lifecycle": "How long each version go last"
 }
