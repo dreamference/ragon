@@ -11,6 +11,8 @@ pub struct NotRoot<'a> {
     /// Another name is another start of the machine.
     pub boot: &'static str,
     closed: bool,
+    /// What a writer does after the first look at the old paths and before they are copied.
+    pub writer: Option<Box<dyn Fn()>>,
 }
 
 impl<'a> NotRoot<'a> {
@@ -19,13 +21,18 @@ impl<'a> NotRoot<'a> {
             machine,
             boot: "before",
             closed: false,
+            writer: None,
         }
     }
 }
 
 impl Host for NotRoot<'_> {
     fn can_set_up(&self) -> Result<()> {
-        Ok(())
+        // It refuses there whatever is installed, and the rest of the set-up is the same.
+        if cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        self.machine.can_set_up()
     }
     fn fence(&mut self, _layout: &Layout, on: bool) -> Result<()> {
         self.closed = on;
@@ -37,8 +44,8 @@ impl Host for NotRoot<'_> {
     fn boot(&self) -> Result<String> {
         Ok(self.boot.into())
     }
-    fn one_version(&self, _folder: &Path, _version: &str) -> Result<()> {
-        Ok(())
+    fn one_version(&self, folder: &Path, version: &str) -> Result<()> {
+        self.machine.one_version(folder, version)
     }
     fn start_old(&mut self) -> Result<()> {
         self.machine.start_old()
@@ -47,6 +54,9 @@ impl Host for NotRoot<'_> {
         self.machine.elapsed_ms()
     }
     fn free_space(&self, path: &Path) -> std::io::Result<(String, u64)> {
+        if let Some(writes) = &self.writer {
+            writes();
+        }
         self.machine.free_space(path)
     }
     fn services(&self) -> Vec<String> {
@@ -112,5 +122,28 @@ impl Host for NotRoot<'_> {
     }
     fn alert(&mut self, message: &str) {
         self.machine.alert(message);
+    }
+}
+
+/// A release with the programs that are at the old paths of `machine` now, handed over as the launcher does.
+/// Never freed, so that a [`Machine`] of any lifetime can have it.
+fn installed_release<'a>(
+    machine: &Machine<'_>,
+    version: &str,
+) -> &'a dyn Fn() -> Result<&'a Release> {
+    let mut release = Release::new(version);
+    for old in machine.place.layout(machine.folders).old {
+        release.add_folder(&old.name, &old.path).unwrap();
+    }
+    let release: &'a Release = Box::leak(Box::new(release));
+    Box::leak(Box::new(move || Ok(release)))
+}
+
+/// `machine` for a set-up by somebody who cannot close the old paths.
+pub fn with_release<'a>(machine: Machine<'a>, version: &str) -> Machine<'a> {
+    Machine {
+        can_close: |_| Ok(()),
+        release: installed_release(&machine, version),
+        ..machine
     }
 }

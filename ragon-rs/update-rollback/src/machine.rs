@@ -22,8 +22,8 @@ use crate::services::Entries;
 #[cfg(target_os = "linux")]
 use crate::units::{Runs, UnitFolder, Units, account_of};
 use crate::{
-    Entry, Folders, Host, Installed, Launch, Layout, RECORD, Result, State, fence, files, os,
-    stopping,
+    Entry, Folders, Host, Installed, Launch, Layout, RECORD, Release, Result, State, fence, files,
+    os, stopping,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -32,12 +32,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// What the set-up needs on a real machine and this version does not have (§7 of the spec). No system has
-/// a check of all programs yet, see [`Host::one_version`]; a Mac and Windows lack only that.
+/// What the set-up needs on a real machine and this version does not have (§7 of the spec); empty on a
+/// Mac and on Windows, which have every part.
 pub const MISSING: &str = if cfg!(target_os = "linux") {
-    "guarded containers with the image and the arguments of the installed version, and a check that all installed programs are of one version"
+    "guarded containers with the image and the arguments of the installed version"
 } else {
-    "a check that all installed programs are of one version"
+    ""
 };
 /// Why a rollback of Linux goes no further than its checks.
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
@@ -189,6 +189,11 @@ pub struct Machine<'a> {
     pub place: &'a Place,
     /// Whether nobody but an administrator can change a folder.
     pub trusted: fn(&Path) -> Result<()>,
+    /// Whether the old paths can be closed here.
+    pub can_close: fn(&Layout) -> Result<()>,
+    /// The release that is installed. Only the launcher can fetch it; it is asked once everything else is
+    /// there.
+    pub release: &'a dyn Fn() -> Result<&'a Release>,
     /// Where launchd finds its definitions. Empty on Linux.
     pub entries: Vec<PathBuf>,
     /// Where systemd finds its units. Counts only without `entries`.
@@ -223,6 +228,8 @@ impl<'a> Machine<'a> {
             folders,
             place,
             trusted: os::only_administrators_write,
+            can_close: fence::check,
+            release: &|| Err("only `ragon update --set-up-rollback` knows the release".into()),
             entries: if cfg!(target_os = "macos") {
                 vec![
                     "/Library/LaunchDaemons".into(),
@@ -629,13 +636,16 @@ impl Host for Machine<'_> {
         #[cfg(unix)]
         self.containers(Starts::Check)?;
         self.boot()?;
-        fence::check(&self.place.layout(self.folders)).map_err(|why| {
-            format!("Update rollback cannot be set up here: {why}. Nothing was changed.")
-        })?;
-        // Last, because it takes a second or two.
+        let layout = &self.place.layout(self.folders);
+        let cannot =
+            |why| format!("Update rollback cannot be set up here: {why}. Nothing was changed.");
+        (self.can_close)(layout).map_err(cannot)?;
+        // This takes a second or two, and the release has to be fetched.
         #[cfg(windows)]
         self.rules.all()?;
-        Ok(())
+        (self.release)()
+            .and_then(|release| release.check_old(layout))
+            .map_err(cannot)
     }
     fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
         // Whoever can write here decides what runs at boot with every right.
@@ -696,12 +706,15 @@ impl Host for Machine<'_> {
     fn fenced(&self, layout: &Layout) -> Result<()> {
         fence::verify(layout, os::FENCE)
     }
-    /// Not built yet, so nothing is sealed: a launcher that names its version says nothing about the
-    /// programs beside it.
-    fn one_version(&self, _folder: &Path, version: &str) -> Result<()> {
-        Err(format!(
-            "it is not known whether all installed programs are of version {version}"
-        ))
+    fn one_version(&self, folder: &Path, version: &str) -> Result<()> {
+        let release = (self.release)()?;
+        if release.version != version {
+            return Err(format!(
+                "the programs of version {} were fetched, and version {version} is set up",
+                release.version
+            ));
+        }
+        release.check_copy(&self.place.layout(self.folders), folder)
     }
     fn now(&self) -> Option<u64> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH);

@@ -137,7 +137,7 @@ pub fn sidecar_models(folder: &Path) -> Vec<String> {
     found
 }
 
-const MIRROR: &str = "plugins-mirror.tar.zst";
+pub(crate) const MIRROR: &str = "plugins-mirror.tar.zst";
 
 impl Layout {
     /// Linux and a Mac.

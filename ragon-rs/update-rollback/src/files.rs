@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 const MANIFEST: &str = "manifest.json";
 /// Belongs to the updater, not to a version.
-const INSTALL_LOCK: &str = ".install.lock";
+pub(crate) const INSTALL_LOCK: &str = ".install.lock";
 
 /// What a start after a rollback uses instead of asking a registry or a model hub.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +124,7 @@ fn put(path: &Path, bytes: &[u8], rights: impl FnOnce(&Path) -> io::Result<()>) 
     os::replace(&new, path)
 }
 
-fn hash_file(path: &Path) -> io::Result<String> {
+pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
     let mut file = os::open_not_followed(path)?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 1 << 16];
@@ -136,12 +136,12 @@ fn hash_file(path: &Path) -> io::Result<String> {
     }
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
 /// The entries below `root`, by relative path, parents first.
-fn walk(root: &Path) -> io::Result<Vec<(String, fs::Metadata)>> {
+pub(crate) fn walk(root: &Path) -> io::Result<Vec<(String, fs::Metadata)>> {
     let mut found = Vec::new();
     let mut folders = vec![PathBuf::new()];
     while let Some(folder) = folders.pop() {

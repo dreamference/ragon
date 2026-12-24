@@ -34,6 +34,7 @@ mod os;
 mod outside;
 mod platform;
 mod record;
+mod release;
 pub mod rescue;
 #[cfg(any(windows, test))]
 mod sddl;
@@ -55,6 +56,7 @@ pub use record::{
     Attempt, Entry, FORMAT, FirstCopy, Generation, Moment, Operation, Record, State, entry,
     hand_over, program,
 };
+pub use release::Release;
 pub use stores::known_stores;
 
 pub use typed::{hand_over_at_start, hand_over_in};
@@ -183,8 +185,8 @@ pub trait Host {
     /// The updater's lock file stays writable. Repeatable, and durable when it returns.
     fn fence(&mut self, layout: &Layout, on: bool) -> Result<()>;
     /// Every program in `folder`, a copy of the old paths under their names in a generation, is of the
-    /// release `version`. Asked before the copy is sealed; an error names what is of another version, or
-    /// what does not say. A program at an old path proves nothing: it can change after it was asked.
+    /// release `version`. Asked before the copy is sealed; an error names what is not. [`Host::can_set_up`]
+    /// asks the same of the old paths, but those can change after every look.
     fn one_version(&self, folder: &Path, version: &str) -> Result<()>;
     /// Every old path is closed.
     fn fenced(&self, layout: &Layout) -> Result<()>;

@@ -6,7 +6,7 @@
 mod not_root;
 mod windows;
 
-use not_root::NotRoot;
+use not_root::{NotRoot, with_release};
 use ragon_update_rollback::machine::{Machine, Place, Running, Service, Services};
 use ragon_update_rollback::*;
 use std::collections::BTreeMap;
@@ -444,13 +444,23 @@ fn an_update_runs_the_new_version_and_a_rollback_the_one_before_it() {
     assert_eq!(node.runs(), [(NODE, NEW), (SEARCH, NEW)]);
 }
 
+/// What is set up: the version `OLD` at the old paths.
+fn adoption() -> Adopt<'static> {
+    Adopt {
+        id: OLD,
+        version: OLD,
+        launch: Launch::default(),
+        stores: known_stores(),
+        asked_by: "test",
+    }
+}
+
 /// The set-up of an installation whose services run, up to the restart.
 fn set_up_until_the_restart<'a>(
     node: &'a Node,
     layout: &'a Layout,
     host: &'a mut NotRoot<'a>,
 ) -> Engine<'a, NotRoot<'a>> {
-    old_programs(&node.base());
     node.start_all();
     node.until(|| node.runs() == [(NODE, OLD), (SEARCH, OLD)]);
     let mut engine = Engine {
@@ -458,14 +468,7 @@ fn set_up_until_the_restart<'a>(
         host,
         enabled: true,
     };
-    let adopt = Adopt {
-        id: OLD,
-        version: OLD,
-        launch: Launch::default(),
-        stores: known_stores(),
-        asked_by: "test",
-    };
-    assert_eq!(engine.adopt(&adopt), Ok(Outcome::Restart));
+    assert_eq!(engine.adopt(&adoption()), Ok(Outcome::Restart));
     // Every service ends.
     for name in [NODE, SEARCH] {
         node.manager.stop(name).unwrap();
@@ -477,8 +480,9 @@ fn set_up_until_the_restart<'a>(
 #[test]
 fn a_node_is_set_up_and_goes_on_from_its_copy_after_the_restart() {
     let node = Node::installed();
+    old_programs(&node.base());
     let layout = node.layout();
-    let mut host = NotRoot::new(node.machine());
+    let mut host = NotRoot::new(with_release(node.machine(), OLD));
     let mut engine = set_up_until_the_restart(&node, &layout, &mut host);
     node.start_all();
     node.until(|| node.runs() == [(NODE, OLD), (SEARCH, OLD)]);
@@ -496,11 +500,73 @@ fn a_node_is_set_up_and_goes_on_from_its_copy_after_the_restart() {
     assert_eq!(node.runs(), [(NODE, OLD), (SEARCH, OLD)]);
 }
 
+/// Neither the launcher nor what a program says about itself shows this: only the search is of another
+/// version.
+#[test]
+fn a_mixture_of_two_versions_is_not_set_up() {
+    let node = Node::installed();
+    old_programs(&node.base());
+    let layout = node.layout();
+    let search = node.base().join(r"client\ragon-search.exe");
+    fs::copy(system("where.exe"), &search).unwrap();
+    node.start_all();
+    node.until(|| node.runs() == [(NODE, OLD), (SEARCH, OLD)]);
+    let defined = || {
+        let services = node.manager.all().unwrap().into_iter();
+        services.map(|service| service.command).collect::<Vec<_>>()
+    };
+    let before_it = defined();
+    let release = with_release(node.machine(), OLD);
+    // First it was so all the time, then a writer comes after the first look.
+    let write = move || {
+        fs::copy(system("ping.exe"), &search).unwrap();
+    };
+    let before: fn(&Path) -> Vec<PathBuf> = |folder| {
+        let items = fs::read_dir(folder).unwrap();
+        let mut items: Vec<_> = items.map(|item| item.unwrap().path()).collect();
+        items.sort();
+        items
+    };
+    let generations = before(&node.folders.generations);
+    let mut host = NotRoot::new(release);
+    host.writer = Some(Box::new(write.clone()));
+    for look in ["copy", "old paths"] {
+        let mut engine = Engine {
+            layout: &layout,
+            host: &mut host,
+            enabled: true,
+        };
+        let why = engine.adopt(&adoption()).unwrap_err();
+        assert!(
+            why.contains("ragon-search.exe is not of version 0.9.12"),
+            "{look}: {why}"
+        );
+        assert_eq!(
+            why.contains("Nothing was changed"),
+            look == "old paths",
+            "{why}"
+        );
+        assert!(!layout.record().exists(), "{look}");
+        assert_eq!(defined(), before_it, "{look}");
+        let left = before(&node.folders.generations);
+        let rescue = |path: &&PathBuf| !path.ends_with(node.folders.rescue().file_name().unwrap());
+        assert!(
+            left.iter()
+                .filter(rescue)
+                .eq(generations.iter().filter(rescue)),
+            "{look}: {left:?}"
+        );
+        // The old programs run on, except for the one that was replaced.
+        assert_eq!(node.runs(), [(NODE, OLD), (SEARCH, OLD)]);
+    }
+}
+
 #[test]
 fn a_service_that_did_not_come_up_after_the_restart_is_started_from_the_old_path() {
     let node = Node::installed();
+    old_programs(&node.base());
     let layout = node.layout();
-    let mut host = NotRoot::new(node.machine());
+    let mut host = NotRoot::new(with_release(node.machine(), OLD));
     let mut engine = set_up_until_the_restart(&node, &layout, &mut host);
     node.start_all();
     node.until(|| node.runs() == [(NODE, OLD), (SEARCH, OLD)]);
@@ -513,8 +579,9 @@ fn a_service_that_did_not_come_up_after_the_restart_is_started_from_the_old_path
 #[test]
 fn an_old_version_that_no_longer_starts_gives_way_to_its_copy() {
     let node = Node::installed();
+    old_programs(&node.base());
     let layout = node.layout();
-    let mut host = NotRoot::new(node.machine());
+    let mut host = NotRoot::new(with_release(node.machine(), OLD));
     let mut engine = set_up_until_the_restart(&node, &layout, &mut host);
     // A writer from before the restart had replaced one of the programs.
     let old = node.base().join(r"Ragon\current\bin\ragon.exe");

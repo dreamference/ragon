@@ -5,13 +5,12 @@
 
 mod not_root;
 
-use not_root::NotRoot;
+use not_root::{NotRoot, with_release};
 use ragon_update_rollback::machine::{Machine, Place};
 use ragon_update_rollback::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -333,9 +332,20 @@ fn program(version: &str, base: &Path) -> String {
     )
 }
 
+/// Written by another program: one that this test has open for writing cannot start while another test
+/// forks.
 fn script(path: &Path, text: &str) {
-    fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let new = path.with_extension("new");
+    let done = Command::new("sh")
+        .args([
+            "-c",
+            "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\" && mv \"$2\" \"$3\"",
+            "sh",
+        ])
+        .arg(format!("#!/bin/sh\n{text}\n"))
+        .args([&new, path])
+        .status();
+    assert!(done.unwrap().success());
 }
 
 fn fixture() -> PathBuf {
@@ -388,7 +398,7 @@ fn it_goes_back_when_the_launcher_cannot_start() {
 fn a_mac_is_set_up_updated_and_taken_back() {
     let mac = before_the_set_up();
     let (base, layout) = (mac.base(), mac.layout());
-    let mut host = NotRoot::new(mac.machine());
+    let mut host = NotRoot::new(with_release(mac.machine(), OLD));
     let mut engine = set_up_until_the_restart(&mac, &layout, &mut host);
     assert_eq!(engine.resume(), Ok(Outcome::Adopted));
     for label in [NODE, SEARCH] {
@@ -416,6 +426,17 @@ fn a_mac_is_set_up_updated_and_taken_back() {
     assert_eq!(mac.runs(), [(NODE, OLD), (SEARCH, OLD)]);
 }
 
+/// What is set up: the version `OLD` at the old paths.
+fn adoption() -> Adopt<'static> {
+    Adopt {
+        id: OLD,
+        version: OLD,
+        launch: Launch::default(),
+        stores: known_stores(),
+        asked_by: "test",
+    }
+}
+
 /// The set-up of an installation whose services run, up to the restart.
 fn set_up_until_the_restart<'a>(
     mac: &'a Mac,
@@ -431,14 +452,7 @@ fn set_up_until_the_restart<'a>(
         host,
         enabled: true,
     };
-    let adopt = Adopt {
-        id: OLD,
-        version: OLD,
-        launch: Launch::default(),
-        stores: known_stores(),
-        asked_by: "test",
-    };
-    assert_eq!(engine.adopt(&adopt), Ok(Outcome::Restart));
+    assert_eq!(engine.adopt(&adoption()), Ok(Outcome::Restart));
     // Every service ends.
     LAUNCHD.take();
     engine.host.boot = "after";
@@ -466,11 +480,68 @@ fn end(label: &str) {
     });
 }
 
+/// Neither the launcher nor what a program says about itself shows this: only the search is of another
+/// version.
+#[test]
+fn a_mixture_of_two_versions_is_not_set_up() {
+    let mac = before_the_set_up();
+    let (base, layout) = (mac.base(), mac.layout());
+    let search = base.join("client/ragon-search");
+    script(&search, "echo of this version");
+    for label in [NODE, SEARCH] {
+        mac.load(label);
+    }
+    mac.until(|| mac.runs() == [(NODE, OLD), (SEARCH, OLD)]);
+    let defined = || [NODE, SEARCH].map(|label| fs::read(mac.definition(label)).unwrap());
+    let before_it = defined();
+    let release = with_release(mac.machine(), OLD);
+    // First it was so all the time, then a writer comes after the first look.
+    let write = move || script(&search, "echo of another version");
+    let before: fn(&Path) -> Vec<PathBuf> = |folder| {
+        let items = fs::read_dir(folder).unwrap();
+        let mut items: Vec<_> = items.map(|item| item.unwrap().path()).collect();
+        items.sort();
+        items
+    };
+    let generations = before(&mac.folders.generations);
+    let mut host = NotRoot::new(release);
+    host.writer = Some(Box::new(write.clone()));
+    for look in ["copy", "old paths"] {
+        let mut engine = Engine {
+            layout: &layout,
+            host: &mut host,
+            enabled: true,
+        };
+        let why = engine.adopt(&adoption()).unwrap_err();
+        assert!(
+            why.contains("ragon-search is not of version 0.9.12"),
+            "{look}: {why}"
+        );
+        assert_eq!(
+            why.contains("Nothing was changed"),
+            look == "old paths" && !cfg!(target_os = "linux"),
+            "{why}"
+        );
+        assert!(!layout.record().exists(), "{look}");
+        assert_eq!(defined(), before_it, "{look}");
+        let left = before(&mac.folders.generations);
+        let rescue = |path: &&PathBuf| !path.ends_with(mac.folders.rescue().file_name().unwrap());
+        assert!(
+            left.iter()
+                .filter(rescue)
+                .eq(generations.iter().filter(rescue)),
+            "{look}: {left:?}"
+        );
+        // The old programs run on, except for the one that was replaced.
+        assert_eq!(mac.runs(), [(NODE, OLD), (SEARCH, OLD)]);
+    }
+}
+
 #[test]
 fn a_service_that_did_not_come_up_after_the_restart_is_started_from_the_old_path() {
     let mac = before_the_set_up();
     let layout = mac.layout();
-    let mut host = NotRoot::new(mac.machine());
+    let mut host = NotRoot::new(with_release(mac.machine(), OLD));
     let mut engine = set_up_until_the_restart(&mac, &layout, &mut host);
     for label in [NODE, SEARCH] {
         mac.load(label);
@@ -486,7 +557,7 @@ fn a_service_that_did_not_come_up_after_the_restart_is_started_from_the_old_path
 fn an_old_version_that_no_longer_starts_gives_way_to_its_copy() {
     let mac = before_the_set_up();
     let (base, layout) = (mac.base(), mac.layout());
-    let mut host = NotRoot::new(mac.machine());
+    let mut host = NotRoot::new(with_release(mac.machine(), OLD));
     let mut engine = set_up_until_the_restart(&mac, &layout, &mut host);
     // A writer from before the restart had replaced one of the programs.
     script(&base.join("node/bin/ragon"), "exit 1");
