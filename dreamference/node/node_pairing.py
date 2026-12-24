@@ -870,7 +870,15 @@ class NodePairing:
     @classmethod
     def leaving(cls, record: dict[str, Any]) -> bool:
         """Tells whether the removal of this very pairing has begun."""
-        return cls.same_pairing(cls._stored_at(cls.removal_path(record["node"])), record)
+        return cls.removal_begun(record) is not None
+
+    @classmethod
+    def removal_begun(cls, record: dict[str, Any]) -> str | None:
+        """Returns the id of the last attempt to remove this very pairing; None without one."""
+        removal = cls._stored_at(cls.removal_path(record["node"]))
+        if removal is None or not cls.same_pairing(removal, record):
+            return None
+        return str(removal.get("removal", ""))
 
     @classmethod
     def settle(cls, node_id: str) -> None:
