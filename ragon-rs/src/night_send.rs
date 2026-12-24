@@ -96,12 +96,14 @@ impl Record {
     }
 
     /// Whether `wanted` (lower case) names this node: its name, address, id or a long enough id prefix.
+    /// An empty word names none.
     pub(crate) fn named(&self, wanted: &str) -> bool {
         let node = self.node.to_lowercase();
-        wanted == self.name.to_lowercase()
-            || wanted == self.address.as_deref().unwrap_or_default().to_lowercase()
-            || wanted == node
-            || (wanted.len() >= MIN_PARTIAL_ID_LENGTH && node.starts_with(wanted))
+        !wanted.is_empty()
+            && (wanted == self.name.to_lowercase()
+                || wanted == self.address.as_deref().unwrap_or_default().to_lowercase()
+                || wanted == node
+                || (wanted.len() >= MIN_PARTIAL_ID_LENGTH && node.starts_with(wanted)))
     }
 }
 
