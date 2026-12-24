@@ -524,6 +524,9 @@ def test_the_patches_stay_small():
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 838
+    # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
+    # `apply_patch` replaces or deletes it. Its allowance is its own size.
+    assert sizes.pop("0066-move-to-the-same-file.patch") <= 7_813
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 

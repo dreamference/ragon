@@ -328,7 +328,17 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
         ]
         return [path for path in paths if path in manifests]
 
-    reachable, queue = set(), [root.resolve()]
+    # A crate that a Codex patch depends on by path is a member too (0066: apply-patch asks same-file).
+    patched = {
+        (root / name).resolve()
+        for patch in (ROOT / "codex-patches").glob("*.patch")
+        for name in re.findall(
+            r'^\+.*path = "\.\./ragon/([\w-]+)"', patch.read_text(encoding="utf-8"), re.M
+        )
+    }
+    assert patched <= set(manifests)
+
+    reachable, queue = set(), [root.resolve(), *patched]
     while queue:
         directory = queue.pop()
         if directory not in reachable:

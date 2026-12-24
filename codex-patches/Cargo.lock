@@ -2479,6 +2479,7 @@ dependencies = [
  "codex-utils-cargo-bin",
  "codex-utils-path-uri",
  "pretty_assertions",
+ "ragon-same-file",
  "similar",
  "tempfile",
  "thiserror 2.0.18",
@@ -13238,6 +13239,18 @@ dependencies = [
 [[package]]
 name = "ragon-safegit"
 version = "0.1.0"
+
+[[package]]
+name = "ragon-same-file"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "codex-exec-server",
+ "codex-utils-path-uri",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "ragon-search-service"
