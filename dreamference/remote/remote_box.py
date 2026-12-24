@@ -68,6 +68,10 @@ FOREIGN: Final[str] = "foreign"
 CLOSED: Final[str] = "closed"
 SSHD_DROP_IN: str = "/etc/ssh/sshd_config.d/ragon-tunnel.conf"
 HAPROXY_CONFIG: str = "/etc/haproxy/haproxy.cfg"
+# Where the public page's route keeps its journal on the box (`RemotePublicRoute`).
+PUBLIC_ROUTE_STATE: str = "/opt/ragon-public-route"
+# What systemd runs before each start of the box's haproxy (`RemoteBox.start_step`).
+HAPROXY_DROP_IN: str = "/etc/systemd/system/haproxy.service.d/ragon-ipv6.conf"
 # Runs the script on stdin as root: directly when the SSH user is root, through `sudo -n` otherwise.
 AS_ROOT: str = 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi'
 ARCHITECTURES: dict[str, str] = {
@@ -340,6 +344,59 @@ class RemoteBox:
         )
 
     @staticmethod
+    def start_drop_in() -> str:
+        """The systemd drop-in of haproxy: at each start the `:::` lines follow what the kernel has.
+
+        A relay may be booted with `ipv6.disable=1` after its setup, and haproxy then does not start
+        on a `:::` line (tracker #1776). The lines are turned into comments there and back into
+        lines at a start with IPv6. The packaged unit's own `haproxy -c` opens no socket, so it
+        passes before this runs. `+` runs it as root outside the unit's sandbox; after `-` a failure
+        does not stop haproxy.
+
+        Returns:
+            str: The drop-in.
+        """
+        off, on = (
+            "s/^    bind :::/    # no IPv6: bind :::/",
+            "s/^    # no IPv6: bind :::/    bind :::/",
+        )
+        return "\n".join(
+            [
+                "# Written by the remote-access or public-page setup on the Ragon node (REMOTE_ACCESS §3).",
+                "[Service]",
+                "ExecStartPre=-+/bin/sh -c 'if [ -e /proc/net/if_inet6 ]; "
+                f'then sed -i "{on}" {HAPROXY_CONFIG}; else sed -i "{off}" {HAPROXY_CONFIG}; fi\'',
+                "",
+            ]
+        )
+
+    @classmethod
+    def start_step(cls) -> str:
+        """The lines of a box script that install `start_drop_in`, run before haproxy is restarted.
+
+        Returns:
+            str: Shell; a rerun writes the same file again.
+        """
+        return "\n".join(
+            [
+                f"install -d -m 0755 {HAPROXY_DROP_IN.rpartition('/')[0]}",
+                f"cat > {HAPROXY_DROP_IN} <<'DROPIN'",
+                f"{cls.start_drop_in()}DROPIN",
+                f"chmod 0644 {HAPROXY_DROP_IN}",
+                "systemctl daemon-reload",
+            ]
+        )
+
+    @staticmethod
+    def remove_start_step() -> str:
+        """The lines of a box script that take the drop-in away, and its folder when it is empty."""
+        return (
+            f"rm -f {HAPROXY_DROP_IN}\n"
+            f"rmdir {HAPROXY_DROP_IN.rpartition('/')[0]} 2>/dev/null || true\n"
+            "systemctl daemon-reload"
+        )
+
+    @staticmethod
     def report_ipv6(done: subprocess.CompletedProcess) -> None:
         """Says in one line that the box's script left the relay on IPv4 only."""
         if NO_IPV6_MARK in done.stdout:
@@ -417,7 +474,7 @@ class RemoteBox:
                 f'if [ "$global_before" != "$global_after" ]; then rm -f {SSHD_DROP_IN}; '
                 "echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi",
                 "systemctl reload ssh 2>/dev/null || systemctl reload sshd",
-                "systemctl daemon-reload",
+                cls.start_step(),
                 f"systemctl enable --now {RELAY_UNIT}",
                 f"systemctl restart {RELAY_UNIT}",
                 "systemctl enable haproxy",
@@ -458,6 +515,9 @@ class RemoteBox:
                 f"systemctl disable --now {RELAY_UNIT} 2>/dev/null",
                 f"rm -f /etc/systemd/system/{RELAY_UNIT}",
                 "systemctl daemon-reload",
+                f"if [ ! -d {PUBLIC_ROUTE_STATE}/original ]; then",
+                cls.remove_start_step(),
+                "fi",
                 f"if [ -f {HAPROXY_CONFIG}.ragon-orig ]; then mv -f {HAPROXY_CONFIG}.ragon-orig "
                 f"{HAPROXY_CONFIG}; fi",
                 "if has haproxy=installed; then",
