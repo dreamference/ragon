@@ -21,6 +21,7 @@ use ragon_remote_node::link_report::Identity;
 #[cfg(unix)]
 use ragon_remote_node::node_account::{NodeFiles, NodeKeeper, SOCKET_NAME, ServiceNode, administers};
 use ragon_remote_node::node_doors::{NodeDoors, Ports};
+use ragon_remote_node::primary_only::{FACT_FILE, published};
 use ragon_remote_node::primary_pin;
 use ragon_supervisor::json::{self, Value};
 use rcgen::{
@@ -696,6 +697,38 @@ fn a_node_whose_pin_cannot_be_read_stays_closed_and_says_why() {
         if how == "folder" { fs::remove_dir(&pin).unwrap() } else { fs::remove_file(&pin).unwrap() }
         assert_eq!(doors.engine_port(), None, "{how}");
     }
+}
+
+/// What the service tells the other accounts here, without a secret, follows the pairing.
+#[test]
+fn the_service_says_to_every_account_whom_the_node_serves_alone() {
+    let (home, _primary, _authority) = paired("told");
+    let state = Folder::new("told-state");
+    let fact = state.0.join(FACT_FILE);
+    let (node, pin) = (directory(&home.0).join("node.pem"), primary_pin::path(&home.0));
+    let (quiet, _ports) = doors(&home.0, 1, |_, _| false);
+    assert!(!fact.exists());
+    let mut doors = quiet.told_in(&state.0);
+    assert_eq!(published(&state.0), Some(Ok(PRIMARY.into())), "at once, before the engine starts");
+    assert_eq!(fs::read_to_string(&fact).unwrap().replace(' ', ""), format!(r#"{{"primary":"{PRIMARY}"}}"#), "and nothing else");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&fact).unwrap().permissions().mode() & 0o777, 0o644);
+    }
+    fs::write(&fact, "x").unwrap();
+    assert!(published(&state.0).unwrap().unwrap_err().contains(FACT_FILE), "damaged");
+    doors.follow(true);
+    assert_eq!(published(&state.0), Some(Ok(PRIMARY.into())), "written again");
+
+    let held = fs::read(&pin).unwrap();
+    fs::write(&pin, "not a pin").unwrap();
+    doors.follow(true);
+    assert_eq!(published(&state.0), Some(Ok(String::new())), "closed, by a primary that is not known");
+    fs::write(&pin, held).unwrap();
+    fs::remove_file(&node).unwrap();
+    doors.follow(false);
+    assert!(published(&state.0).is_none() && fact.exists(), "open, and said so");
 }
 
 /// The service was registered again under another account: its own folders are closed to it. A test

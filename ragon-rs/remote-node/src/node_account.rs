@@ -270,6 +270,11 @@ impl InstalledNode {
         Ok(None)
     }
 
+    /// The state folder of a service that was installed without `--state-dir`.
+    pub fn usual_state() -> PathBuf {
+        ragon_supervisor::cli::default_state_dir()
+    }
+
     /// The node among the services of a Mac, whose files are in `daemons`.
     ///
     /// # Errors

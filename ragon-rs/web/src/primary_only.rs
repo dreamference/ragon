@@ -24,7 +24,10 @@
 //!
 //! On a node whose service keeps the pin and the certificate itself (Windows), pairing writes nothing
 //! into this server's home. A server that such a service started also looks in the service's folder:
-//! a pin and a certificate there make it a secondary, whatever its settings say.
+//! a pin and a certificate there make it a secondary, whatever its settings say. One that somebody
+//! else started (a LaunchAgent, a person) may not read them, and reads what the service says to every
+//! account ([`primary_only::published`]). A Mac or Windows node without such a service keeps both in
+//! the home of the person who runs it, where its settings do not name them either.
 //!
 //! All three are one check in front of every route of the server ([`before_routes`]). The settings and
 //! the certificate are read at each request, so pairing, and leaving the cluster, change a server that
@@ -66,17 +69,54 @@ pub enum Role {
 /// This machine's role: a node that its service paired follows the pinned primary, any other has
 /// the role in `<home>/.config/dreamference/node-advertise.json`.
 pub fn role(home: &Path) -> Role {
-    service_primary().map_or_else(|| settings_role(home), Role::Secondary)
+    role_beside(node_primary(home, installed_now), home)
 }
 
-/// The primary's id (empty in a pin from before the id was kept, or one that cannot be read) when the
-/// service that started this server keeps a pin and a certificate; asked for at each request.
-fn service_primary() -> Option<String> {
-    static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let folder = FOLDER.get_or_init(service_folder).as_ref()?;
-    let primary = primary_only::primary(folder)?;
+fn role_beside(node: Option<String>, home: &Path) -> Role {
+    node.map_or_else(|| settings_role(home), Role::Secondary)
+}
+
+/// The state folder of the installed node whose service has an account of its own, None without one;
+/// or why it cannot be found out.
+pub type Installed = Result<Option<PathBuf>, String>;
+
+/// [`Installed`] of this machine, looked up again after [`FRESH`]: a node may be installed while this
+/// server runs.
+fn installed_now() -> Installed {
+    static LAST: Mutex<Option<(Instant, Installed)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    match last.as_ref() {
+        Some((at, found)) if at.elapsed() < FRESH => found.clone(),
+        _ => {
+            let found = InstalledNode::find().map(|node| node.map(|node| node.state));
+            *last = Some((Instant::now(), found.clone()));
+            found
+        }
+    }
+}
+
+/// The primary's id when this machine is a node without Python that serves its primary alone, as
+/// [`primary_only::primary`] says it; empty when it is not known which. Asked at each request.
+fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
+    static SUPERVISED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let primary = match SUPERVISED.get_or_init(service_folder) {
+        Some(folder) => primary_only::primary(folder),
+        None => told(installed(), home, &InstalledNode::usual_state(), cfg!(any(windows, target_os = "macos"))),
+    }?;
     say_unread(primary.as_ref().err());
     Some(primary.unwrap_or_default())
+}
+
+/// What a server that no service started learns of its node: from the installed service, which is
+/// taken for the one in `usual` when it cannot be found out, else from the `home` of the person who
+/// runs a node here (`without_python`; elsewhere the settings say it).
+fn told(installed: Installed, home: &Path, usual: &Path, without_python: bool) -> Option<Result<String, String>> {
+    match installed {
+        Ok(Some(state)) => primary_only::published(&state),
+        Ok(None) if without_python => primary_only::primary(home),
+        Ok(None) => None,
+        Err(_) => primary_only::published(usual),
+    }
 }
 
 /// Tells the log why the pin cannot be read, once for each reason.
@@ -134,8 +174,12 @@ fn settings_role(home: &Path) -> Role {
 /// certificate is here. The same rule as `NodePrimaryOnly.on` (dreamference/node/node_primary_only.py).
 /// A node paired before 0.9.12 has no certificate and stays as it was until it gets one (R57).
 pub fn only_primary(home: &Path) -> Option<String> {
-    if let Some(primary) = service_primary() {
-        return Some(primary);
+    only_primary_beside(node_primary(home, installed_now), home)
+}
+
+fn only_primary_beside(node: Option<String>, home: &Path) -> Option<String> {
+    if node.is_some() {
+        return node;
     }
     let Role::Secondary(primary) = settings_role(home) else { return None };
     certified(home).then_some(primary)
@@ -251,6 +295,8 @@ type Browse = (String, Instant, Option<PrimaryPage>);
 #[derive(Default)]
 pub struct Primary {
     home: OnceLock<PathBuf>,
+    /// Another way than this machine's to find the installed node.
+    installed: OnceLock<fn() -> Installed>,
     last: tokio::sync::Mutex<Option<Browse>>,
     said: AtomicBool,
 }
@@ -262,14 +308,25 @@ impl Primary {
         let _ = self.home.set(home.to_path_buf());
     }
 
+    /// [`Primary::follow`] on a machine whose installed node is the one `installed` finds.
+    pub fn follow_beside(&self, home: &Path, installed: fn() -> Installed) {
+        let _ = self.installed.set(installed);
+        self.follow(home);
+    }
+
+    fn node_primary(&self, home: &Path) -> Option<String> {
+        node_primary(home, self.installed.get().copied().unwrap_or(installed_now))
+    }
+
     /// This machine's place in the installation, read now.
     fn role(&self) -> Role {
-        self.home.get().map_or(Role::Single, |home| role(home))
+        self.home.get().map_or(Role::Single, |home| role_beside(self.node_primary(home), home))
     }
 
     /// The primary's id while this machine accepts only it ([`only_primary`]), read now.
     pub fn closed(&self) -> Option<String> {
-        let primary = only_primary(self.home.get()?)?;
+        let home = self.home.get()?;
+        let primary = only_primary_beside(self.node_primary(home), home)?;
         if !self.said.swap(true, Ordering::Relaxed) {
             eprintln!("This machine is a node of the cluster of {}: this server is closed to other machines.", short_id(&primary));
         }
@@ -415,6 +472,35 @@ mod tests {
         assert_eq!(state_folder(root, Some(root.join("other-node"))), root.join("other-node"));
         assert_eq!(state_folder(root, None), root.join("node"));
         assert_eq!(state_folder(root, Some("/elsewhere/node".into())), root.join("node"), "not the service that started this server");
+    }
+
+    #[test]
+    fn a_server_that_no_service_started_learns_whom_its_node_follows() {
+        let (home, state, usual) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let learns = |installed: Installed, without_python| told(installed, home.path(), usual.path(), without_python);
+        let service = || Ok(Some(state.path().to_path_buf()));
+        assert_eq!(learns(service(), true), None, "a service from before it said so");
+        primary_only::publish(state.path(), Some(&Ok("node-7c1e0c7a".into()))).unwrap();
+        assert_eq!(learns(service(), true), Some(Ok("node-7c1e0c7a".into())));
+        // Which service is installed cannot be found out: the usual one is asked.
+        let unknown = || Err("two nodes are installed".to_string());
+        assert_eq!(learns(unknown(), true), None);
+        primary_only::publish(usual.path(), Some(&Ok("node-0c7a7c1e".into()))).unwrap();
+        assert_eq!(learns(unknown(), true), Some(Ok("node-0c7a7c1e".into())));
+        assert_eq!(learns(Ok(None), true), None, "no node is installed");
+
+        // The node of the person who runs it: a pin and a certificate in that home.
+        let pin = ragon_remote_node::primary_pin::path(home.path());
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, "Primary-Node: node-7c1e0c7a\nkey").unwrap();
+        assert_eq!(learns(Ok(None), true), None, "without a certificate it is open");
+        let folder = cluster_certificate::directory(home.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        [NODE_FILE, TRUST_FILE].iter().for_each(|name| std::fs::write(folder.join(name), "x").unwrap());
+        assert_eq!(learns(Ok(None), true), Some(Ok("node-7c1e0c7a".into())));
+        assert_eq!(learns(Ok(None), false), None, "a Linux node's settings say it");
+        primary_only::publish(state.path(), None).unwrap();
+        assert_eq!(learns(service(), true), None, "the installed service decides, not what is left in a home");
     }
 
     #[test]
