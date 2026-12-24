@@ -827,10 +827,16 @@ impl Limiter {
     /// An upload of `len` bytes for `account` at `now`; counts only when accepted. The day is the
     /// UTC day of the (monotonic) time.
     pub fn upload(&mut self, account: &str, len: u64, now: u64) -> Size {
+        self.upload_files(account, &[len], now)
+    }
+
+    /// The files of one request, each held to a file's size: all of them count, or none.
+    pub fn upload_files(&mut self, account: &str, files: &[u64], now: u64) -> Size {
         let now = self.tick(now);
-        if len > self.cfg.upload_file_max {
+        if files.iter().any(|len| *len > self.cfg.upload_file_max) {
             return Size::TooLarge;
         }
+        let Some(len) = files.iter().try_fold(0u64, |sum, len| sum.checked_add(*len)) else { return Size::TooLarge };
         let k = name_key(account);
         let day = now / 86_400;
         if !self.uploads.contains_key(&k) && self.uploads.len() >= MAX_TRACKED {

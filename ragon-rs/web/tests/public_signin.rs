@@ -1558,32 +1558,74 @@ async fn a_body_or_an_upload_over_its_size_gets_413() {
     assert_eq!(posted(&app, "/api/upload", &ann, 100, false).await, 200);
 }
 
+/// A form as a browser sends an attachment: a text field, then each file with its headers.
+fn form(boundary: &str, files: &[usize]) -> Vec<u8> {
+    let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\ntoken\r\n").into_bytes();
+    for (n, len) in files.iter().enumerate() {
+        let head = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{n}.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+        body.extend_from_slice(head.as_bytes());
+        // Line ends and a line that only begins like the boundary are the file's own bytes.
+        let mut file = format!("\r\n--{boundary}x\r\n").into_bytes();
+        file.resize(*len, b'\n');
+        body.extend_from_slice(&file);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// The status of a signed-in POST of `body` under `/forge/`, its length declared or sent in pieces.
+async fn attached(app: &Router, (id, csrf): &(String, String), media: &str, body: Vec<u8>, declared: bool) -> u16 {
+    let len = body.len();
+    let mut request = post_with("/forge/ann/repo/issues/attachments", id, Some(csrf), "");
+    request.headers_mut().insert(header::CONTENT_TYPE, media.parse().unwrap());
+    if declared {
+        request.headers_mut().insert(header::CONTENT_LENGTH, len.to_string().parse().unwrap());
+        *request.body_mut() = Body::from(body);
+    } else {
+        let pieces: Vec<Result<Vec<u8>, std::io::Error>> = body.chunks(7).map(|piece| Ok(piece.to_vec())).collect();
+        *request.body_mut() = Body::from_stream(futures::stream::iter(pieces));
+    }
+    let got = send(app, request).await;
+    if got.status == 200 {
+        assert_eq!(got.body, len.to_string(), "the form arrives whole");
+    }
+    got.status
+}
+
 #[tokio::test]
-async fn a_forge_attachment_counts_as_an_upload_and_a_git_push_does_not() {
+async fn a_forge_attachment_counts_the_bytes_of_its_files_and_a_git_push_counts_nothing() {
     let limits = public_limits::Config {
-        body_max: 10,
+        body_max: 600,
         upload_file_max: 100,
-        upload_account_day_max: 150,
+        upload_account_day_max: 250,
         signin_per_addr_per_min: 10_000,
         ..Default::default()
     };
     let r = rig_with(limits, public_session::Config::default(), 500);
     let app = r.app();
-    let ann = signed_in(&r, &app, "ann").await;
-    let attachment = "/forge/ann/repo/issues/attachments";
-    let form = Some("multipart/form-data; boundary=b");
+    let mut ann = signed_in(&r, &app, "ann").await;
+    let media = "multipart/form-data; boundary=b7";
     for declared in [true, false] {
-        assert_eq!(posted_as(&app, attachment, &ann, 101, declared, form).await, 413);
-        assert_eq!(posted_as(&app, attachment, &ann, 101, declared, Some("Multipart/Form-Data; boundary=b")).await, 413);
-        assert_eq!(posted_as(&app, attachment, &ann, 11, declared, Some("Application/JSON")).await, 413);
+        assert_eq!(attached(&app, &ann, media, form("b7", &[101]), declared).await, 413, "one byte over a file's size");
+        assert_eq!(attached(&app, &ann, "Multipart/Form-Data; Boundary=\"b7\"", form("b7", &[101]), declared).await, 413);
+        // A refused form counts nothing, a file of the size itself fits, and two files are two.
+        assert_eq!(attached(&app, &ann, media, form("b7", &[100, 101]), declared).await, 413);
+        assert_eq!(attached(&app, &ann, media, form("b7", &[100, 100]), declared).await, 200);
+        // The day has 50 left for either kind: the frame took nothing of it.
+        assert_eq!(attached(&app, &ann, media, form("b7", &[51]), declared).await, 413);
+        assert_eq!(attached(&app, &ann, media, form("b7", &[50]), declared).await, 200);
+        assert_eq!(posted(&app, "/api/upload", &ann, 1, declared).await, 413);
+        // What is no file is held to the size of any other body.
+        let mut long = form("b7", &[]);
+        long.splice(0..0, vec![b'x'; 600]);
+        assert_eq!(attached(&app, &ann, media, long, declared).await, 413);
+        r.advance(86_400);
+        ann = signed_in(&r, &app, "ann").await;
     }
-    // One day for both kinds: 100 here and 50 there fit in 150, one more byte of either does not.
-    assert_eq!(posted_as(&app, attachment, &ann, 100, true, form).await, 200);
-    assert_eq!(posted(&app, "/api/upload", &ann, 50, true).await, 200);
-    assert_eq!(posted_as(&app, attachment, &ann, 1, false, form).await, 413);
-    assert_eq!(posted(&app, "/api/upload", &ann, 1, true).await, 413);
     for declared in [true, false] {
         let push = Some("application/x-git-receive-pack-request");
         assert_eq!(posted_as(&app, "/forge/ann/repo/git-receive-pack", &ann, 1000, declared, push).await, 200);
+        assert_eq!(posted_as(&app, "/forge/ann/repo/issues", &ann, 601, declared, Some("Application/JSON")).await, 413);
     }
 }

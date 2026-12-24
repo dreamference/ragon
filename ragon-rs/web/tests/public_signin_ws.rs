@@ -114,7 +114,18 @@ struct Env {
     app: Router,
     port: u16,
     received: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    running: Running,
     next: AtomicU64,
+}
+
+/// What the stand-in app-server works on, by thread.
+type Running = Arc<Mutex<std::collections::HashMap<String, Work>>>;
+
+struct Work {
+    turn: String,
+    /// The thread a review was forked from.
+    source: Option<String>,
+    queued: u32,
 }
 
 /// The front over a real `Server`, served on a loopback port; `check_ms`: how often an idle socket
@@ -142,9 +153,11 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = ragon_web_server::app_server::TestListener::bind(&socket).unwrap();
     let (frames, received) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let running: Running = Arc::default();
+    let turns = running.clone();
     tokio::spawn(async move {
         while let Ok(stream) = listener.accept().await {
-            let frames = frames.clone();
+            let (frames, turns) = (frames.clone(), turns.clone());
             tokio::spawn(async move {
                 let (mut to_tab, mut from_tab) = tokio_tungstenite::accept_async(stream).await.unwrap().split();
                 while let Some(Ok(Message::Text(text))) = from_tab.next().await {
@@ -154,45 +167,81 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
                     });
                     let own = started(&format!("th-{TURN_OPENER}"), &format!("turn-{TURN_OPENER}"));
                     // A thread's name says what becomes of its turn: `done…` ends at once, `bad…` is
-                    // refused, `lost…` is no longer worked on when asked (`thread/read`), `cut…` ends the
-                    // connection before the answer and is not known after it, `mute…` gets no answer.
+                    // refused, `lost…` ends unheard, `cut…` ends the connection before the answer and
+                    // never runs, `hang…` does so and runs, `late…` also tells the end of an older turn,
+                    // `mute…` gets no answer, `deaf…` does not obey an interrupt, `restart…` is the
+                    // app-server's own end. What runs is the same for every connection.
                     let thread = frame["params"]["threadId"].as_str().unwrap_or_default().to_string();
-                    if frame["method"] == "turn/start" && thread.starts_with("cut") {
+                    let turn_id = format!("t-{}", frame["id"]);
+                    let ended = |thread: &str, turn: &str| json!({
+                        "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": turn } },
+                    });
+                    if frame["method"] == "turn/start" && thread.starts_with("restart") {
+                        turns.lock().unwrap().clear();
+                        let _ = frames.send(frame);
+                        return;
+                    }
+                    if matches!(frame["method"].as_str(), Some("turn/start" | "review/start")) && thread.starts_with("hang") {
+                        let runs = if frame["params"]["delivery"] == "detached" { format!("review-of-{thread}") } else { thread.clone() };
+                        turns.lock().unwrap().insert(runs, Work { turn: turn_id, source: Some(thread), queued: 0 });
+                        let _ = frames.send(frame);
+                        return;
+                    }
+                    if matches!(frame["method"].as_str(), Some("turn/start" | "review/start")) && thread.starts_with("cut") {
                         let _ = frames.send(frame);
                         return;
                     }
                     let replies = match frame["method"].as_str() {
                         Some("initialize") => vec![json!({ "id": frame["id"], "result": {} })],
-                        Some("thread/read") if thread.starts_with("cut") => {
-                            vec![json!({ "id": frame["id"], "error": { "code": -32600, "message": format!("thread not loaded: {thread}") } })]
+                        Some("thread/loaded/list") => {
+                            let loaded: Vec<String> = turns.lock().unwrap().keys().cloned().chain(["idle".to_string()]).collect();
+                            vec![json!({ "id": frame["id"], "result": { "data": loaded, "nextCursor": null } })]
                         }
-                        Some("review/start") => {
+                        Some("thread/read") if thread == "idle" || thread.starts_with("lost") || thread.starts_with("mute") => {
+                            vec![json!({ "id": frame["id"], "result": { "thread": { "id": thread, "status": { "type": "idle" } } } })]
+                        }
+                        Some("thread/read") => vec![match turns.lock().unwrap().get(&thread) {
+                            Some(work) => json!({ "id": frame["id"], "result": { "thread": {
+                                "id": thread, "forkedFromId": work.source, "status": { "type": "active", "activeFlags": [] },
+                            } } }),
+                            None => json!({ "id": frame["id"], "error": { "code": -32600, "message": format!("thread not loaded: {thread}") } }),
+                        }],
+                        Some("turn/start" | "review/start") if thread.starts_with("bad") => {
+                            vec![json!({ "id": frame["id"], "error": { "message": "no" } })]
+                        }
+                        Some("turn/start") if thread.starts_with("mute") => Vec::new(),
+                        Some("turn/start" | "review/start") => {
                             let detached = frame["params"]["delivery"] == "detached";
-                            let review = if detached { format!("review-of-{thread}") } else { thread.clone() };
-                            let mut replies = vec![
-                                json!({ "id": frame["id"], "result": { "turn": { "id": "r" }, "reviewThreadId": review } }),
-                                json!({ "method": "turn/started", "params": { "threadId": review, "turn": { "id": "r" } } }),
-                            ];
+                            let runs = if detached { format!("review-of-{thread}") } else { thread.clone() };
+                            let mut result = json!({ "turn": { "id": turn_id } });
+                            if frame["method"] == "review/start" {
+                                result["reviewThreadId"] = json!(runs);
+                            }
+                            let mut replies = vec![json!({ "id": frame["id"], "result": result }), started(&runs, &turn_id)];
+                            if thread.starts_with("late") {
+                                replies.push(ended(&runs, "t-older"));
+                            }
                             if thread.starts_with("done") {
-                                replies.push(json!({ "method": "turn/completed", "params": { "threadId": review, "turn": { "id": "r" } } }));
+                                replies.push(ended(&runs, &turn_id));
+                            } else {
+                                turns.lock().unwrap().insert(runs, Work { turn: turn_id, source: detached.then_some(thread), queued: 0 });
                             }
                             replies
                         }
-                        Some("turn/start") if thread.starts_with("mute") => Vec::new(),
-                        Some("thread/read") => {
-                            let status = if thread.starts_with("lost") || thread.starts_with("mute") { "idle" } else { "active" };
-                            vec![json!({ "id": frame["id"], "result": { "thread": { "status": { "type": status } } } })]
+                        Some("thread/queue/add") => {
+                            turns.lock().unwrap().get_mut(&thread).unwrap().queued += 1;
+                            vec![json!({ "id": frame["id"], "result": { "queuedSubmission": { "id": "q" } } })]
                         }
-                        Some("turn/start") if thread.starts_with("bad") => {
-                            vec![json!({ "id": frame["id"], "error": { "message": "no" } })]
-                        }
-                        Some("turn/start") => {
-                            let mut replies = vec![
-                                json!({ "id": frame["id"], "result": {} }),
-                                json!({ "method": "turn/started", "params": { "threadId": thread, "turn": { "id": "t" } } }),
-                            ];
-                            if thread.starts_with("done") {
-                                replies.push(json!({ "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": "t" } } }));
+                        Some("turn/interrupt") if thread.starts_with("deaf") => Vec::new(),
+                        Some("turn/interrupt") => {
+                            let mut turns = turns.lock().unwrap();
+                            let mut replies = vec![json!({ "id": frame["id"], "result": {} })];
+                            if let Some(work) = turns.remove(&thread) {
+                                replies.push(ended(&thread, &work.turn));
+                                if work.queued > 0 {
+                                    replies.push(started(&thread, &turn_id));
+                                    turns.insert(thread, Work { turn: turn_id, source: None, queued: work.queued - 1 });
+                                }
                             }
                             replies
                         }
@@ -208,7 +257,6 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
                             started("th-recorded", "turn-recorded"),
                             own,
                         ],
-                        Some("turn/interrupt") => vec![json!({ "id": frame["id"], "result": {} })],
                         _ => Vec::new(),
                     };
                     let _ = frames.send(frame);
@@ -239,7 +287,7 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
     let port = tcp.local_addr().unwrap().port();
     let served = app.clone();
     tokio::spawn(async move { axum::serve(tcp, served.into_make_service_with_connect_info::<SocketAddr>()).await });
-    Env { codex_home: dir.0.join("home"), _dir: dir, svc, primary, clock, app, port, received, next: AtomicU64::new(0) }
+    Env { codex_home: dir.0.join("home"), _dir: dir, svc, primary, clock, app, port, received, running, next: AtomicU64::new(0) }
 }
 
 impl Env {
@@ -601,11 +649,32 @@ async fn asked(tab: &mut Tab, method: &str, params: Value) -> Option<String> {
 }
 
 async fn working_tab(env: &Env, account: &str) -> Tab {
+    working_session(env, account).await.0
+}
+
+/// A working tab, and its session as [`Env::session`] tells it.
+async fn working_session(env: &Env, account: &str) -> (Tab, String) {
     let (id, _, csrf) = env.session(account);
     let mut tab = env.tab(&id, &csrf).await.unwrap();
     let started = tab.call(json!({ "type": "work/start" })).await.unwrap();
     assert!(started.get("error").is_none(), "{started}");
-    tab
+    (tab, id)
+}
+
+/// Opens the tab's connection again after the app-server ended it.
+async fn reconnect(tab: &mut Tab) {
+    let started = tab.call(json!({ "type": "work/start" })).await.unwrap();
+    assert!(started.get("error").is_none(), "{started}");
+}
+
+/// Interrupts whatever runs in `thread`, as the page's stop button does.
+async fn stop(tab: &mut Tab, env: &Env, thread: &str) {
+    let running = env.running.lock().unwrap()[thread].turn.clone();
+    assert_eq!(asked(tab, "turn/interrupt", json!({ "threadId": thread, "turnId": running })).await, None);
+}
+
+async fn refused(tab: &mut Tab, thread: &str, why: &str) {
+    assert!(turn(tab, thread).await.expect(why).contains("Too many turns"), "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -679,4 +748,127 @@ async fn a_turn_never_acknowledged_is_asked_about_after_a_while() {
     assert!(turn(&mut tab, "a").await.expect("both may be about to start").contains("Too many turns"));
     env.advance(10);
     assert_eq!(turn(&mut tab, "a").await, None);
+}
+
+// ---- one test for each row of a place's life: who gives it back, and what if that never comes ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_is_its_turns_and_the_end_of_an_older_turn_leaves_it() {
+    let env = env("older", public_session::Config::default(), 60_000).await;
+    let mut tab = working_tab(&env, "ann").await;
+    assert_eq!(turn(&mut tab, "late-1").await, None);
+    let review = json!({ "threadId": "late-2", "target": { "type": "uncommittedChanges" }, "delivery": "inline" });
+    assert_eq!(asked(&mut tab, "review/start", review).await, None);
+    refused(&mut tab, "c", "a turn and an inline review run").await;
+    stop(&mut tab, &env, "late-2").await;
+    assert_eq!(turn(&mut tab, "c").await, None, "the review's own end gives its place back");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ends_leaves_the_newer_turn_of_another_session() {
+    let env = env("newer", public_session::Config::default(), 200).await;
+    let (mut first, id) = working_session(&env, "ann").await;
+    assert_eq!(turn(&mut first, "x").await, None);
+    stop(&mut first, &env, "x").await;
+    let mut second = working_tab(&env, "ann").await;
+    assert_eq!(turn(&mut second, "x").await, None);
+    assert_eq!(turn(&mut second, "y").await, None);
+    assert!(env.svc.sessions().end(&public_session::key_of(&id)));
+    assert!(first.closed_within(10).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    refused(&mut second, "z", "x and y of the second session run").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_sessions_turn_is_counted_until_it_stops() {
+    let env = env("deaf", public_session::Config::default(), 200).await;
+    let (mut first, id) = working_session(&env, "ann").await;
+    assert_eq!(turn(&mut first, "deaf-1").await, None);
+    assert_eq!(turn(&mut first, "b").await, None);
+    assert!(env.svc.sessions().end(&public_session::key_of(&id)));
+    assert!(first.closed_within(10).await);
+    // The session's end first looks whose turns they are, then interrupts them.
+    for _ in 0..200 {
+        if !env.running.lock().unwrap().contains_key("b") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let mut second = working_tab(&env, "ann").await;
+    assert_eq!(turn(&mut second, "c").await, None, "the interrupted turn's place is free");
+    refused(&mut second, "d", "the turn that was not interrupted runs").await;
+    env.running.lock().unwrap().remove("deaf-1");
+    assert_eq!(turn(&mut second, "d").await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_turn_is_counted_after_the_one_before_it_ends() {
+    let env = env("queue", public_session::Config::default(), 60_000).await;
+    let mut tab = working_tab(&env, "ann").await;
+    assert_eq!(turn(&mut tab, "a").await, None);
+    let queued = json!({ "threadId": "a", "input": [], "clientUserMessageId": "m" });
+    assert_eq!(asked(&mut tab, "thread/queue/add", queued).await, None);
+    assert_eq!(turn(&mut tab, "b").await, None, "a queued turn takes no second place beside the running one");
+    stop(&mut tab, &env, "a").await;
+    env.advance(1);
+    refused(&mut tab, "c", "the queued turn runs now").await;
+    stop(&mut tab, &env, "a").await;
+    env.advance(1);
+    assert_eq!(turn(&mut tab, "c").await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_review_whose_answer_was_lost_is_found_and_counted_until_it_ends() {
+    let env = env("lostrev", public_session::Config::default(), 60_000).await;
+    let mut tab = working_tab(&env, "ann").await;
+    assert_eq!(detached_review(&mut tab, "hang-1").await, None);
+    reconnect(&mut tab).await;
+    assert_eq!(turn(&mut tab, "a").await, None);
+    refused(&mut tab, "b", "the review may be about to start").await;
+    env.advance(10);
+    refused(&mut tab, "b", "the review runs").await;
+    env.advance(3600);
+    refused(&mut tab, "b", "the review runs, however long").await;
+    env.running.lock().unwrap().remove("review-of-hang-1");
+    assert_eq!(turn(&mut tab, "b").await, None, "the review ended");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_review_that_never_ran_gives_its_place_back_after_a_while() {
+    let env = env("cutrev", public_session::Config::default(), 60_000).await;
+    let mut tab = working_tab(&env, "ann").await;
+    // A thread that runs beside it is not taken for the review.
+    assert_eq!(turn(&mut tab, "a").await, None);
+    assert_eq!(detached_review(&mut tab, "cut-1").await, None);
+    reconnect(&mut tab).await;
+    refused(&mut tab, "b", "the review may be about to start").await;
+    env.advance(10);
+    assert_eq!(turn(&mut tab, "b").await, None);
+    refused(&mut tab, "c", "a and b run").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_app_server_works_on_nothing_and_every_place_is_free() {
+    let env = env("restart", public_session::Config::default(), 60_000).await;
+    let mut tab = working_tab(&env, "ann").await;
+    assert_eq!(turn(&mut tab, "a").await, None);
+    assert_eq!(turn(&mut tab, "restart-1").await, None);
+    reconnect(&mut tab).await;
+    assert_eq!(turn(&mut tab, "b").await, None);
+    assert_eq!(turn(&mut tab, "c").await, None);
+    refused(&mut tab, "d", "b and c run").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_runs_on_after_its_connection_was_lost_stays_counted() {
+    let env = env("hang", public_session::Config::default(), 60_000).await;
+    let mut tab = working_tab(&env, "ann").await;
+    assert_eq!(turn(&mut tab, "hang-1").await, None);
+    reconnect(&mut tab).await;
+    assert_eq!(turn(&mut tab, "a").await, None);
+    env.advance(3600);
+    refused(&mut tab, "b", "the turn of the lost connection runs").await;
+    env.running.lock().unwrap().remove("hang-1");
+    assert_eq!(turn(&mut tab, "b").await, None);
 }
