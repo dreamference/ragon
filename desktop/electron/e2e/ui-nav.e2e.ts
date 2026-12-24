@@ -168,6 +168,30 @@ test("R26: the avatar menu holds the account line, Settings, Help and Log out; H
   }
 });
 
+test("the title row, the rail and the account menu have the measured look (tracker #79)", async () => {
+  const { page, close } = await open();
+  const box = async (selector: string) => (await page.locator(selector).first().boundingBox())!;
+  const css = (selector: string, name: string) => page.locator(selector).first().evaluate((element, property) => getComputedStyle(element).getPropertyValue(property), name);
+  try {
+    const [toggle, back, forward] = [await box(".title-row .sidebar-toggle"), await box(".title-row .nav-button >> nth=0"), await box(".title-row .nav-button >> nth=1")];
+    expect([back.x - toggle.x - toggle.width, forward.x - back.x - back.width], "the gaps of the title row's buttons").toEqual([6, 6]);
+    expect((await box(".title-row .sidebar-toggle svg")).width).toBe(16);
+    expect(await css(".title-menus button", "padding-left")).toBe("10px");
+    for (const selector of [".rail-button", ".mode-button"]) expect(await css(selector, "border-top-left-radius"), selector).toBe("12.5px");
+    expect(await css(".sidebar-foot", "border-top-width"), "a line over the sidebar's foot").toBe("0px");
+    // The tile of the open place: #e8e8e8 over the window's frame (the canvas paints both, so any colour notation reads as numbers).
+    await page.mouse.move(700, 500);
+    await expect.poll(() => page.evaluate(() => {
+      const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+      for (const selector of [".rail", ".rail-button.active"]) { context.fillStyle = getComputedStyle(document.querySelector(selector)!).backgroundColor; context.fillRect(0, 0, 1, 1); }
+      return Math.max(...[...context.getImageData(0, 0, 1, 1).data].slice(0, 3).map((value) => Math.abs(value - 232)));
+    }), "the open place's tile is 232 grey").toBeLessThanOrEqual(3);
+    await page.getByRole("button", { name: "Account" }).click();
+    const menu = await box(".avatar-menu");
+    expect(Math.abs(menu.x - 49), `the account menu's left edge is ${menu.x}`).toBeLessThanOrEqual(1);
+  } finally { await close(); }
+});
+
 test("R27: hovering a chat shows Pin and Archive; the selected row shows neither; right-click opens its menu", async () => {
   const { page, close } = await open();
   try {
