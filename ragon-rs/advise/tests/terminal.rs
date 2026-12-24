@@ -120,7 +120,8 @@ fn a_text_that_comes_after_the_skip_or_the_time_limit_is_not_started() {
     let home = tempfile::tempdir().unwrap();
     let mut limited = env(home.path(), LONG);
     limited.set_time_limit(&"features.advisor_time_limit = true".parse().unwrap(), Instant::now() - LONG);
-    let out = Narrow { piece: 9, ..Narrow::default() };
+    // It would take the text at its first call.
+    let out = Narrow { piece: 9, calls: 2, ..Narrow::default() };
     assert_eq!(Terminal::new(&limited, out.clone()).put("late").unwrap_err().kind(), ErrorKind::TimedOut);
     let env = env(home.path(), LONG);
     std::fs::write(&env.skip_file, "").unwrap();
