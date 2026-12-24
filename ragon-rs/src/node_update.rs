@@ -615,12 +615,13 @@ fn unpack_sidecars(install: &NodeInstall, zip: &Path) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}; the node was not updated"))
 }
 
-/// Updates the node to release `tag`: the engine zip is checked against the release's signed
-/// `SHA256SUMS` (`all_sums`), `binaries` are the release's own command binaries for this machine
-/// (downloaded and checked against the signed sums by the caller, never copied from a client
-/// folder the user can write), both are staged, and [`swap`] does the rest. Needs an elevated
-/// shell, since `%ProgramFiles%` is not writable by users.
-pub async fn update<F, Fut>(
+/// Puts release `tag` into [`NodeInstall::staging`], and new or changed models of its sidecars into the
+/// store's `.incoming`: the engine zip is checked against the release's signed `SHA256SUMS`
+/// (`all_sums`), `binaries` are the release's own command binaries for this machine (downloaded and
+/// checked against the signed sums by the caller, never copied from a client folder the user can
+/// write). An error leaves neither. Needs an elevated shell, since `%ProgramFiles%` is not writable by
+/// users.
+async fn stage_release<F, Fut>(
     install: &NodeInstall,
     tag: &str,
     assets: &std::collections::HashMap<&str, &str>,
@@ -632,7 +633,6 @@ where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
 {
-    refuse_node_own(&std::env::current_exe()?, install)?;
     if !binaries.iter().any(|(name, _)| name == "ragon.exe") {
         bail!("release {tag} carries no ragon.exe for this machine; the node was not updated");
     }
@@ -686,10 +686,61 @@ where
         let _ = std::fs::remove_dir_all(&staging);
         return Err(error);
     }
+    Ok(())
+}
+
+/// Puts release `tag` into `copy`, the copy of the installed version that `ragon update` works in on a
+/// machine that keeps its previous version: its folder `node` is then the tree of that release. `live` is
+/// the node of this machine. Stops and starts nothing.
+pub async fn put_into_copy<F, Fut>(
+    copy: &Path,
+    live: &NodeInstall,
+    tag: &str,
+    assets: &std::collections::HashMap<&str, &str>,
+    download: &F,
+    all_sums: &[u8],
+    binaries: &[(String, Vec<u8>)],
+) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    // The same folders as in an installed node, so the same checks and the same unpacking.
+    let install = NodeInstall { root: copy.join(".node"), ..live.clone() };
+    let node = copy.join("node");
+    std::fs::create_dir(&install.root)?;
+    std::fs::rename(&node, install.current())?;
+    stage_release(&install, tag, assets, download, all_sums, binaries).await?;
+    // The model store belongs to no version, so a rollback could not bring the replaced ones back.
+    if !ragon_node_package::models::staged(&install.models()).map_err(anyhow::Error::msg)?.is_empty() {
+        let _ = std::fs::remove_dir_all(install.models().join(ragon_node_package::models::INCOMING));
+        bail!("release {tag} has new models for its sidecars, which a machine that keeps its previous version cannot take yet; the node was not updated");
+    }
+    std::fs::rename(install.staging(), &node)?;
+    std::fs::remove_dir_all(&install.root)?;
+    Ok(())
+}
+
+/// Updates the node to release `tag`: [`stage_release`] puts it beside the live tree, and [`swap`] does
+/// the rest.
+pub async fn update<F, Fut>(
+    install: &NodeInstall,
+    tag: &str,
+    assets: &std::collections::HashMap<&str, &str>,
+    download: &F,
+    all_sums: &[u8],
+    binaries: &[(String, Vec<u8>)],
+) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    refuse_node_own(&std::env::current_exe()?, install)?;
+    stage_release(install, tag, assets, download, all_sums, binaries).await?;
     let host = CommandHost { install, wait_s: wait_seconds() };
     let outcome = swap(install, &host, tag);
     if outcome.is_err() {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_dir_all(install.staging());
         let _ = std::fs::remove_dir_all(install.models().join(ragon_node_package::models::INCOMING));
     }
     match outcome? {
@@ -1257,6 +1308,53 @@ mod tests {
             .to_string();
         assert!(error.contains("no ragon.exe"), "{error}");
         assert_eq!(std::fs::read_to_string(install.staging().join("bin/ragon.exe")).unwrap(), "new");
+    }
+
+    /// On a machine that keeps its previous version the release goes into a copy, and the installed tree
+    /// stays as it is. Windows' own `tar` reads the archives, so this runs there.
+    #[cfg(windows)]
+    #[test]
+    fn a_node_in_a_copy_becomes_the_release_unless_its_sidecars_need_new_models() {
+        let live = node("in-a-copy");
+        let tag = "v0.9.11";
+        let sidecars = sidecar_archive(&live.root, b"model v2");
+        std::fs::write(live.root.join("server.exe"), "engine").unwrap();
+        let engine = live.root.join("engine.zip");
+        let packed = std::process::Command::new(system_tar()).arg("-caf").arg(&engine).arg("-C").arg(&live.root).arg("server.exe").status();
+        assert!(packed.unwrap().success());
+        let files = [(engine_asset(tag), engine), (sidecar_asset(tag), sidecars)];
+        let sums: String = files.iter().map(|(name, path)| format!("{}  {name}\n", ragon_node_package::sha256_file(path).unwrap())).collect();
+        let assets = files.iter().map(|(name, _)| (name.as_str(), "unused")).collect();
+        let download = |name: String| {
+            let bytes = std::fs::read(&files.iter().find(|(file, _)| *file == name).unwrap().1);
+            async move { anyhow::Ok(bytes?) }
+        };
+        let binaries = [("ragon.exe".to_string(), b"release".to_vec())];
+        let copy = live.root.join("generations").join(".stage");
+        let put = || {
+            let _ = std::fs::remove_dir_all(&copy);
+            std::fs::create_dir_all(copy.join("node/bin")).unwrap();
+            std::fs::write(copy.join("node/bin/ragon.exe"), "installed").unwrap();
+            std::fs::write(copy.join("node/bin/only-old.exe"), "installed").unwrap();
+            futures::executor::block_on(put_into_copy(&copy, &live, tag, &assets, &download, sums.as_bytes(), &binaries))
+        };
+        let before = std::fs::read(live.ragon()).unwrap();
+
+        let error = put().unwrap_err().to_string();
+        assert!(error.contains("new models for its sidecars"), "{error}");
+        assert!(!live.models().join(ragon_node_package::models::INCOMING).exists());
+
+        let model = live.models().join("whisper/ggml-small.bin");
+        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+        std::fs::write(&model, b"model v2").unwrap();
+        put().unwrap();
+        let read = |file: &str| std::fs::read_to_string(copy.join("node").join(file)).unwrap();
+        assert_eq!((read("bin/ragon.exe").as_str(), read("engine/server.exe").as_str()), ("release", "engine"));
+        assert_eq!(read("bin/voice/ragon-voice.exe"), "MZ voice");
+        assert!(!copy.join("node/bin/only-old.exe").exists());
+        let left: Vec<_> = std::fs::read_dir(&copy).unwrap().map(|item| item.unwrap().file_name()).collect();
+        assert_eq!(left, ["node"]);
+        assert_eq!(std::fs::read(live.ragon()).unwrap(), before);
     }
 
     #[test]
