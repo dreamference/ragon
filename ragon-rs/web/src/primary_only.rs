@@ -44,7 +44,7 @@ use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use ragon_remote_node::node_account::InstalledNode;
-use ragon_remote_node::primary_only::{self, Places, certified};
+use ragon_remote_node::primary_only::{self, LOOKUP, Places, certified};
 use serde_json::{Value, json};
 
 use crate::node_sidecars;
@@ -80,13 +80,13 @@ fn role_beside(node: Option<String>, home: &Path) -> Role {
 /// None without one, or why it cannot be found out.
 pub type Installed = Result<Option<Places>, String>;
 
-/// [`Installed`] of this machine, looked up again after [`FRESH`]: a node may be installed while this
+/// [`Installed`] of this machine, looked up again after [`LOOKUP`]: a node may be installed while this
 /// server runs.
 fn installed_now() -> Installed {
     static LAST: Mutex<Option<(Instant, Installed)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     match last.as_ref() {
-        Some((at, found)) if at.elapsed() < FRESH && !newly_paired(found, &usual_places()) => found.clone(),
+        Some((at, found)) if at.elapsed() < LOOKUP => found.clone(),
         _ => {
             let found = InstalledNode::find().map(|node| node.map(|node| Places::installed(&node.state)));
             *last = Some((Instant::now(), found.clone()));
@@ -98,12 +98,6 @@ fn installed_now() -> Installed {
 /// Those of a service that was installed without `--state-dir`.
 fn usual_places() -> Places {
     Places::installed(&InstalledNode::usual_state())
-}
-
-/// Whether the node in the `usual` places says that it is paired although none was `found` a moment
-/// ago: it was installed since.
-fn newly_paired(found: &Installed, usual: &Places) -> bool {
-    found == &Ok(None) && primary_only::published(usual).is_some()
 }
 
 /// The primary's id when this machine is a node without Python that serves its primary alone, as
@@ -499,8 +493,6 @@ mod tests {
         primary_only::publish(&Places::only(usual.path()), Some(&Ok("node-0c7a7c1e".into()))).unwrap();
         assert_eq!(learns(unknown(), true), Some(Ok("node-0c7a7c1e".into())));
         assert_eq!(learns(Ok(None), true), None, "no node is installed");
-        assert!(newly_paired(&Ok(None), &Places::only(usual.path())), "it is looked up again at once");
-        assert!(!newly_paired(&Ok(None), &Places::only(home.path())) && !newly_paired(&service(), &Places::only(usual.path())));
 
         // The node of the person who runs it: a pin and a certificate in that home.
         let pin = ragon_remote_node::primary_pin::path(home.path());

@@ -23,7 +23,7 @@ use ragon_remote_node::node_account::{NodeFiles, NodeKeeper, SOCKET_NAME, Servic
 use ragon_remote_node::node_doors::{NodeDoors, Ports};
 use ragon_remote_node::primary_only::{FACT_FILE, Places, publish};
 #[cfg(unix)]
-use ragon_remote_node::primary_only::certified;
+use ragon_remote_node::primary_only::{LOOKUP, certified};
 use ragon_remote_node::primary_pin;
 use ragon_supervisor::json::{self, Value};
 use rcgen::{
@@ -972,6 +972,8 @@ fn an_account_that_cannot_reach_the_state_folder_still_learns_whom_the_node_foll
         assert!(!reached, "this test needs an account that is not root");
         said
     };
+    mode(0);
+    assert!(published(&state).is_some_and(|said| said.is_err()), "without a second place it is not known either");
     mode(0o700);
     assert!(from_outside().unwrap().unwrap_err().contains("is missing"), "nothing was said: not known, so closed");
 
@@ -979,6 +981,7 @@ fn an_account_that_cannot_reach_the_state_folder_still_learns_whom_the_node_foll
     fs::write(&id, format!("{NODE}\n")).unwrap();
     let socket = Path::new("/tmp").join(format!("ragon-unreached-{}", std::process::id()));
     fs::create_dir_all(&socket).unwrap();
+    let installed = std::time::Instant::now();
     NodeKeeper::new(&state, &id, administers).told_in(places.clone()).open(&socket.join(SOCKET_NAME)).unwrap();
     let node = Installed { home: Folder::new("unreached-home"), state: Folder(state.clone()), service: ServiceNode::new(&socket) };
     let (quiet, _ports) = doors(&state, 1, |_, _| false);
@@ -996,6 +999,7 @@ fn an_account_that_cannot_reach_the_state_folder_still_learns_whom_the_node_foll
     assert!(!certified(&state));
     fs::remove_dir_all(&fact).unwrap();
     node.serve(INSTALL_OPERATION, &package).unwrap();
+    assert!(installed.elapsed() > LOOKUP, "a web server may have looked just before the installation");
     assert_eq!(from_outside(), Some(Ok(PRIMARY.into())), "paired");
 
     // An account that reaches the state folder goes by it alone.
