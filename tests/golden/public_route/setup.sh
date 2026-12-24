@@ -32,6 +32,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 tar -xzf /tmp/ragon-remote-stage-x/stage.tgz -C "$stage"
 rm -rf /tmp/ragon-remote-stage-x
+if [ ! -e /proc/net/if_inet6 ]; then sed -i '/^    bind :::/d' "$stage"/haproxy.cfg; echo ragon-box-no-ipv6; fi
 if [ ! -d "$state" ]; then mkdir -m 0700 "$state"; fi
 if ! command -v haproxy >/dev/null; then
     touch "$state/package"

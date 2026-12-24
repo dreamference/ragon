@@ -2,16 +2,16 @@
 //! what `ragon update` asks before it changes a file.
 //!
 //! Both read the record of `ragon-rs/update-rollback`. Only `ragon update --set-up-rollback` creates one,
-//! when the switch is on and a person at a terminal agrees. This version still refuses it before that
-//! question, because it lacks [`ragon_update_rollback::machine::MISSING`]. Without a record a
-//! rollback is refused with one line and an update works as before.
+//! when the switch is on and a person at a terminal agrees. On Linux and on Windows this version still
+//! refuses it before that question, because it lacks [`ragon_update_rollback::machine::MISSING`].
+//! Without a record a rollback is refused with one line and an update works as before.
 //!
 //! With a record, `--rollback` says why the record allows none. Where the record allows one, this
-//! version still refuses, before the first service is held: it cannot read the live stores or tell
-//! whether every service starts through its guarded entry (§6 and §7 of the spec). `ragon update` stops
-//! on a Mac and on Windows. On Linux it goes through the record: the release is put into a copy of the
-//! installed version ([`Here::stage`]), which then becomes the next one ([`Here::install`]). It is
-//! refused in the same place, for the same reason.
+//! version still refuses on Linux, before the first service is held: it cannot read the live stores there
+//! or tell whether every service starts through its guarded entry (§6 and §7 of the spec). `ragon update`
+//! goes through the record: the release is put into a copy of the installed version ([`Here::stage`]),
+//! which then becomes the next one ([`Here::install`]). On Linux it is refused in the same place, for the
+//! same reason.
 
 use anyhow::Context;
 use ragon_update_rollback::machine::{Machine, Place};
@@ -34,12 +34,18 @@ pub struct Here {
     pub(crate) layout: Layout,
     /// What stands in for the services, the fence and the restart in a test; otherwise [`Machine`].
     pub(crate) host: Option<Box<dyn Host + Send>>,
+    /// Where an update says how it ended.
+    pub(crate) out: Box<dyn io::Write + Send>,
 }
 
 impl Here {
-    fn new(folders: Folders, place: Place) -> Self {
+    pub(crate) fn new(folders: Folders, place: Place) -> Self {
         let layout = place.layout(&folders);
-        Self { folders, place, layout, host: None }
+        Self { folders, place, layout, host: None, out: Box::new(io::stdout()) }
+    }
+
+    fn say(&mut self, line: &str) {
+        let _ = writeln!(self.out, "{line}");
     }
 
     pub(crate) fn with_engine<T>(&mut self, enabled: bool, work: impl FnOnce(&mut Engine<dyn Host + '_>) -> T) -> T {
@@ -53,7 +59,7 @@ impl Here {
     /// Whether `ragon update` goes through the record. If not, [`Here::before_update`] says whether it
     /// may go on at all.
     pub fn updates_through_the_record(&self) -> anyhow::Result<bool> {
-        Ok(cfg!(target_os = "linux") && ragon_update_rollback::is_set_up(&self.layout).map_err(anyhow::Error::msg)?)
+        ragon_update_rollback::is_set_up(&self.layout).map_err(anyhow::Error::msg)
     }
 
     /// An unfinished update or rollback stops this one before anything is downloaded, and the shared
@@ -64,6 +70,7 @@ impl Here {
 
     /// A copy of the installed version for the updater to work in, and the folder of its programs.
     pub fn stage(&mut self) -> anyhow::Result<(Stage, PathBuf)> {
+        ragon_update_rollback::may_change(&self.layout).map_err(anyhow::Error::msg)?;
         let stage = self.with_engine(self.place.enabled(), |engine| engine.stage_update()).map_err(anyhow::Error::msg)?;
         let programs = stage.folder.join("client");
         Ok((stage, programs))
@@ -80,22 +87,57 @@ impl Here {
         };
         let before = stage.installed().version.clone();
         let enabled = self.place.enabled();
-        let done = self.with_engine(enabled, |engine| engine.install(stage, &version, "ragon update"));
-        match done.map_err(anyhow::Error::msg)? {
+        let stores = match stores_of(&stage.folder.join("client")) {
+            Ok(stores) => stores,
+            Err(why) => {
+                self.with_engine(false, |engine| engine.discard(stage));
+                return Err(why.context(format!("Ragon {version} was not installed: it does not say which data it can read")));
+            }
+        };
+        let done = self.with_engine(enabled, |engine| engine.install(stage, &version, stores, "ragon update"));
+        let done = done.map_err(anyhow::Error::msg)?;
+        match &done {
+            Outcome::Returned(_) => {}
+            Outcome::Unhealthy(why) => self.say(&format!("⚠️  Ragon {version} is installed, but {why}")),
+            _ => self.say(&format!("✅ Ragon {version} is installed.")),
+        }
+        if !matches!(done, Outcome::Returned(_)) {
+            if self.place.installed.app.is_some() {
+                self.say("ℹ️  The desktop app stays as it is: it is not updated yet on a machine that keeps its previous version.");
+            }
+            if enabled && before != version {
+                self.say(&format!("ℹ️  Version {before} is kept. `ragon update --rollback` goes back to it."));
+            }
+        }
+        // For the day when no `ragon` starts, so it is said now, however this update ended.
+        let rescue = self.folders.rescue();
+        self.say(&format!("ℹ️  If ragon does not start, an administrator can still run {} --rollback", quoted(&rescue)));
+        match done {
             Outcome::Returned(why) => {
                 anyhow::bail!("Ragon {version} was not installed, and version {before} is back: {why}")
             }
-            Outcome::Unhealthy(why) => println!("⚠️  Ragon {version} is installed, but {why}"),
-            _ => println!("✅ Ragon {version} is installed."),
+            _ => Ok(()),
         }
-        if self.place.installed.app.is_some() {
-            println!("ℹ️  The desktop app stays as it is: it is not updated yet on a machine that keeps its previous version.");
-        }
-        if enabled && before != version {
-            println!("ℹ️  Version {before} is kept. `ragon update --rollback` goes back to it.");
-        }
-        Ok(())
     }
+}
+
+/// The path as a person can paste it: the Mac's and the Windows folder may have a space.
+fn quoted(path: &Path) -> String {
+    let path = path.display().to_string();
+    if path.contains(' ') { format!("\"{path}\"") } else { path }
+}
+
+/// The stores that the release in `client` reads, from its own `ragon-rescue`.
+fn stores_of(client: &Path) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
+    let program = client.join(format!("{}{}", crate::update::RESCUE_COMMAND, std::env::consts::EXE_SUFFIX));
+    let answer = std::process::Command::new(&program)
+        .arg("--stores")
+        .output()
+        .with_context(|| program.display().to_string())?;
+    if !answer.status.success() {
+        anyhow::bail!("{} --stores: {}", program.display(), answer.status);
+    }
+    serde_json::from_slice(&answer.stdout).with_context(|| format!("{} --stores", program.display()))
 }
 
 /// Runs `ragon update <args>` and returns its exit code, or `None` when it is neither a rollback nor its
@@ -151,7 +193,7 @@ fn set_up(
                 id: version,
                 version,
                 launch: Launch::default(),
-                stores: BTreeMap::new(),
+                stores: ragon_update_rollback::known_stores(),
                 asked_by: "ragon update --set-up-rollback",
             };
             return here.with_engine(enabled, |engine| ragon_update_rollback::set_up(engine, &adopt, io));
@@ -228,25 +270,74 @@ fn open_line(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Resul
     ))
 }
 
-/// Why `ragon uninstall` stops: where rollback is set up, the old files are closed and the services start
-/// from other folders, so a removal would end halfway. No command undoes a finished set-up yet (#219).
-pub fn blocks_uninstall() -> Option<String> {
-    // Without the folder there is no record, and nothing else is looked at.
-    if !Folders::here().is_ok_and(|folders| folders.state.exists()) {
-        return None;
-    }
-    match here() {
-        Ok(here) if !counts(&here.layout, only_administrators_write) => None,
-        Ok(here) => set_up_there(&here.layout),
-        Err(why) => Some(format!("{why:#}")),
-    }
+/// What `ragon uninstall` has to do first where rollback is set up: the old files are closed there and the
+/// services start from the kept versions, so a removal would end halfway.
+pub struct Undo {
+    rescue: Vec<String>,
+    /// The folder of the client that the uninstall then removes; the running `ragon` may be a kept one.
+    pub client: PathBuf,
 }
 
-fn set_up_there(layout: &Layout) -> Option<String> {
+/// `None` where rollback was never set up. Changes nothing.
+pub fn undo_before_uninstall() -> Result<Option<Undo>, String> {
+    // Without the folder there is no record, and nothing else is looked at.
+    if !Folders::here().is_ok_and(|folders| folders.state.exists()) {
+        return Ok(None);
+    }
+    let here = here().map_err(|why| format!("{why:#}"))?;
+    if !counts(&here.layout, only_administrators_write) {
+        return Ok(None);
+    }
+    undo_there(&here)
+}
+
+fn undo_there(here: &Here) -> Result<Option<Undo>, String> {
     // Also a record that cannot be read: the files are closed all the same.
-    layout.record().symlink_metadata().is_ok().then(|| {
-        "update rollback is set up on this machine, and this version cannot undo that yet; nothing was removed".into()
-    })
+    if here.layout.record().symlink_metadata().is_err() {
+        return Ok(None);
+    }
+    let mut rescue = vec![here.folders.rescue().display().to_string(), "--undo".to_string()];
+    if here.layout.state != here.folders.state {
+        let user = here.layout.state.file_name().unwrap_or_default();
+        rescue.push(format!("--user={}", user.to_string_lossy()));
+    }
+    if cfg!(windows) {
+        // A running program cannot be deleted there, and this may be the kept version's.
+        return Err(format!(
+            "update rollback is set up on this machine. In an administrator's console run {} {}, then `ragon uninstall` again; nothing was removed",
+            quoted(Path::new(&rescue[0])),
+            rescue[1..].join(" ")
+        ));
+    }
+    let client = here.place.installed.client.clone().ok_or("no installed client was found; nothing was removed")?;
+    Ok(Some(Undo { rescue, client }))
+}
+
+impl Undo {
+    /// Takes the set-up back, as root, and then runs `ragon uninstall <args>` of the installed client.
+    /// Returns the exit code.
+    pub fn then_uninstall(&self, args: &[String], yes: bool, administrator: bool) -> i32 {
+        let mut command = if administrator { Vec::new() } else { vec!["sudo".to_string()] };
+        // With `--yes` nobody is there to type a password.
+        command.extend((yes && !administrator).then(|| "-n".to_string()));
+        command.extend(self.rescue.iter().cloned());
+        command.extend(yes.then(|| "--yes".to_string()));
+        println!("Update rollback is set up on this machine, so that is taken back first.");
+        let done = std::process::Command::new(&command[0]).args(&command[1..]).status();
+        if !done.as_ref().is_ok_and(std::process::ExitStatus::success) {
+            let why = done.map_or_else(|error| error.to_string(), |status| status.to_string());
+            eprintln!("❌ Not uninstalled: `{}` failed ({why}).", command.join(" "));
+            return 1;
+        }
+        let ragon = self.client.join(format!("ragon{}", std::env::consts::EXE_SUFFIX));
+        match std::process::Command::new(&ragon).arg("uninstall").args(args).status() {
+            Ok(status) => status.code().unwrap_or(1),
+            Err(error) => {
+                eprintln!("❌ Not uninstalled: {}: {error}.", ragon.display());
+                1
+            }
+        }
+    }
 }
 
 /// The installation of the running `ragon`.
@@ -461,7 +552,8 @@ mod tests {
         for (enabled, here, version, words) in [
             (false, here(), Some(N), OFF),
             (true, here(), None, "built from source"),
-            (true, here(), Some(N), MISSING),
+            // On a Mac nothing is missing, but this test is not run by an administrator.
+            (true, here(), Some(N), if MISSING.is_empty() { "administrator" } else { MISSING }),
         ] {
             let (code, out) = asked_to_set_up(&[SET_UP], enabled, here, version);
             assert_eq!((code, out.lines().count()), (1, 1), "{out}");
@@ -527,14 +619,46 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_stops_only_where_rollback_is_set_up() {
+    fn uninstall_undoes_only_what_was_set_up() {
         let root = tempfile::tempdir().unwrap();
-        let layout = test_install(root.path()).layout;
-        assert_eq!(set_up_there(&layout), None);
-        std::fs::create_dir_all(&layout.state).unwrap();
-        assert_eq!(set_up_there(&layout), None);
-        std::fs::write(layout.record(), "torn").unwrap();
-        assert!(set_up_there(&layout).unwrap().contains("nothing was removed"));
+        let here = test_install(root.path());
+        let record = here.layout.record();
+        assert!(undo_there(&here).unwrap().is_none());
+        std::fs::create_dir_all(&here.layout.state).unwrap();
+        assert!(undo_there(&here).unwrap().is_none());
+        std::fs::write(record, "torn").unwrap();
+        if cfg!(windows) {
+            let why = undo_there(&here).err().unwrap();
+            assert!(why.contains("--undo") && why.contains("nothing was removed"), "{why}");
+        } else {
+            let undo = undo_there(&here).unwrap().unwrap();
+            assert_eq!(undo.rescue[..2], [here.folders.rescue().display().to_string(), "--undo".into()]);
+            assert_eq!(Some(undo.client), here.place.installed.client);
+        }
+    }
+
+    /// The set-up is taken back first, and then the client at the old path removes itself. Nothing is
+    /// removed when the first part fails.
+    #[test]
+    #[cfg(unix)]
+    fn uninstall_continues_with_the_client_at_the_old_path_after_the_undo() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("log");
+        let script = |name: &str, code: i32| {
+            let path = root.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\nexit {code}\n", log.display())).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.display().to_string()
+        };
+        script("ragon", 7);
+        let undo = |code| Undo { rescue: vec![script("rescue", code), "--undo".into(), "--user=501".into()], client: root.path().into() };
+        let args = ["--purge".to_string(), "--yes".to_string()];
+        assert_eq!(undo(1).then_uninstall(&args, true, true), 1);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "rescue --undo --user=501 --yes\n");
+        assert_eq!(undo(0).then_uninstall(&args, true, true), 7, "the exit code is the uninstall's own");
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert!(said.ends_with("rescue --undo --user=501 --yes\nragon uninstall --purge --yes\n"), "{said}");
     }
 
     #[test]
@@ -564,8 +688,9 @@ mod tests {
         for (state, line) in [
             (State::Adopting, "restart this machine"),
             (State::Repair, "needs repair: broken"),
-            // Both versions are kept and whole, so only what this version cannot check is in the way.
-            (State::Stable, NOT_YET),
+            // Both versions are kept and whole, so only what this version cannot check is in the way. A
+            // Mac and Windows cannot tell where the data is: this installation has no configuration file.
+            (State::Stable, if cfg!(target_os = "linux") { NOT_YET } else { "where the data" }),
         ] {
             let root = tempfile::tempdir().unwrap();
             keep_both(&test_install(root.path()).layout, state);
@@ -591,6 +716,24 @@ mod tests {
         let (code, out) = asked(&["--rollback", "--check"], true, here);
         assert_eq!(code, 1);
         assert!(!out.contains(NOT_YET) && out.contains("ragon"), "{out}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_stores_of_a_release_come_from_its_own_program_or_not_at_all() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("ragon-rescue");
+        assert!(format!("{:#}", stores_of(root.path()).unwrap_err()).contains("ragon-rescue"));
+        for (text, known) in [
+            ("[ \"$1\" = --stores ] && echo '{\"state\": [\"5\"]}'", true),
+            ("echo 'usage: ragon-rescue'", false),
+            ("echo '{}'; exit 2", false),
+        ] {
+            std::fs::write(&program, format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(stores_of(root.path()).is_ok(), known, "{text}");
+        }
     }
 
     #[test]

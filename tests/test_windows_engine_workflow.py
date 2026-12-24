@@ -163,12 +163,17 @@ def test_the_supervisor_drills_run_as_an_administrator_and_exist():
 
 
 def test_the_guarded_services_are_tested_with_the_real_service_manager():
-    """Tracker #1253: the ignored test runs, and a run without it is red."""
+    """Trackers #1253 and #217: the ignored tests run, and a run without them is red."""
     data = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
     )
     steps = data["jobs"]["supervisor-drills"]["steps"]
     run = next(step["run"] for step in steps if "update-rollback" in step.get("run", ""))
-    source = (ROOT / "ragon-rs/update-rollback/tests/services.rs").read_text(encoding="utf-8")
-    assert "--include-ignored" in run
-    assert f'grep -q "^test result: ok. {source.count("#[test]")} passed"' in run
+    for name in ("services", "windows_rollback"):
+        source = ROOT / "ragon-rs/update-rollback/tests" / f"{name}.rs"
+        tests = source.read_text(encoding="utf-8").count("#[test]")
+        assert re.search(
+            rf"--test {name} -- --include-ignored .*\n"
+            rf' *grep -q "\^test result: ok\. {tests} passed"',
+            run,
+        )

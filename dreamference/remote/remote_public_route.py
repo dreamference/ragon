@@ -311,6 +311,7 @@ class RemotePublicRoute:
                 "    timeout server 1h",
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
+                f"    bind :::{BOX_PUBLIC_PORT} v6only",
                 f"    unique-id-format {secret}",
                 *_SOURCE_LIMITS,
                 "    tcp-request inspect-delay 5s",
@@ -321,6 +322,7 @@ class RemotePublicRoute:
                 "    default_backend refuse",
                 "frontend ragon_http",
                 f"    bind :{BOX_HTTP_PORT}",
+                f"    bind :::{BOX_HTTP_PORT} v6only",
                 f"    unique-id-format {secret}",
                 *_SOURCE_LIMITS,
                 "    timeout client 30s",
@@ -412,6 +414,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage"
 rm -rf {shlex.quote(folder)}
+{RemoteBox.ipv4_only_step()}
 if [ ! -d "$state" ]; then mkdir -m 0700 "$state"; fi
 if ! command -v haproxy >/dev/null; then
     touch "$state/package"
@@ -664,6 +667,7 @@ echo {PUBLIC_REMOVED_MARK}
                 f"{(done.stderr or done.stdout).replace(secret, '[redacted]').strip()[-800:]}"
             )
             return False
+        RemoteBox.report_ipv6(done)
         # The node learns the secret only after the box runs with it; if this write fails the box
         # and the node disagree and the listener refuses every connection (fail closed).
         if not cls.write_route_secret(secret):

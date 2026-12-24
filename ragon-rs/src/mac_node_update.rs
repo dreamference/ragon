@@ -351,6 +351,59 @@ pub fn extract_engine(tarball: &Path, dest: &Path, owner: &str) -> anyhow::Resul
     Ok(())
 }
 
+/// The engine of release `tag`, checked against the release's signed `SHA256SUMS` (`all_sums`).
+pub async fn fetch_engine<F, Fut>(
+    tag: &str,
+    assets: &std::collections::HashMap<&str, &str>,
+    download: &F,
+    all_sums: &[u8],
+) -> anyhow::Result<Vec<u8>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let asset = engine_asset(tag);
+    if !assets.contains_key(asset.as_str()) {
+        bail!("release {tag} carries no {asset}; the node was not updated");
+    }
+    let mut sums = crate::update::parse_sums(&String::from_utf8_lossy(all_sums));
+    let expected = sums.remove(&asset).with_context(|| format!("SHA256SUMS has no checksum for {asset}; the node was not updated"))?;
+    let tarball = download(asset.clone()).await?;
+    if crate::update::hex_sha256(&tarball) != expected {
+        bail!("{asset} does not match its checksum in SHA256SUMS; the node was not updated");
+    }
+    Ok(tarball)
+}
+
+/// Puts a release into `copy`, the copy of an installed node that `ragon update` works in on a machine
+/// that keeps its previous version: `node/ragon` and `engine`. The files there are links to the
+/// installed ones, so each is replaced and none is written over. Stops and starts nothing.
+pub fn put_into_copy(copy: &Path, ragon: &[u8], engine: &[u8]) -> anyhow::Result<()> {
+    let (new_ragon, tarball, folder) = (copy.join(".ragon.new"), copy.join(".engine.new.tar.gz"), copy.join("engine"));
+    std::fs::write(&new_ragon, ragon)?;
+    #[cfg(unix)]
+    let owner = {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        std::fs::set_permissions(&new_ragon, std::fs::Permissions::from_mode(0o755))?;
+        // The copy belongs to whoever may change the installation, on a node to root.
+        let data = std::fs::metadata(copy)?;
+        format!("{}:{}", data.uid(), data.gid())
+    };
+    #[cfg(not(unix))]
+    let owner = OWNER.to_string();
+    std::fs::rename(&new_ragon, copy.join("node").join("ragon"))?;
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder)?;
+    }
+    std::fs::write(&tarball, engine)?;
+    extract_engine(&tarball, &folder, &owner)?;
+    std::fs::remove_file(&tarball)?;
+    if folder.join("sidecars").is_dir() {
+        println!("ℹ️  A sidecar service that is new in this release is not set up yet on a machine that keeps its previous version.");
+    }
+    Ok(())
+}
+
 /// Updates the node to release `tag`: the engine tarball is checked against the release's signed
 /// `SHA256SUMS` (`all_sums`), `binaries` are the release's own command binaries for this machine
 /// (downloaded and checked by the caller; the first is `ragon`), both are staged beside the live
@@ -371,17 +424,8 @@ where
     let Some((_, ragon)) = binaries.iter().find(|(name, _)| name == "ragon") else {
         bail!("release {tag} carries no ragon for this machine; the node was not updated");
     };
-    let asset = engine_asset(tag);
-    if !assets.contains_key(asset.as_str()) {
-        bail!("release {tag} carries no {asset}; the node was not updated");
-    }
     let version = tag.trim_start_matches('v').to_string();
-    let mut sums = crate::update::parse_sums(&String::from_utf8_lossy(all_sums));
-    let expected = sums.remove(&asset).with_context(|| format!("SHA256SUMS has no checksum for {asset}; the node was not updated"))?;
-    let tarball = download(asset.clone()).await?;
-    if crate::update::hex_sha256(&tarball) != expected {
-        bail!("{asset} does not match its checksum in SHA256SUMS; the node was not updated");
-    }
+    let tarball = fetch_engine(tag, assets, download, all_sums).await?;
     let staged_engine = node.staged_engine(&version);
     let staged_ragon = node.staged_ragon();
     let clean = || {

@@ -910,12 +910,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             std::env::consts::OS
         );
     };
-    let installed_node = || {
-        source.install_dir.is_none().then(crate::node_update::installed).flatten()
-    };
-    let installed_mac = || {
-        source.install_dir.is_none().then(crate::mac_node_update::installed).flatten()
-    };
+    // With `stage` the installed node is in the copy, and its old folder stays as it is.
+    let live = source.install_dir.is_none() && stage.is_none();
+    let installed_node = || live.then(crate::node_update::installed).flatten();
+    let installed_mac = || live.then(crate::mac_node_update::installed).flatten();
     // On a Windows node, `ragon` in a new shell is the node's own copy (C:\Ragon\bin is on the
     // machine PATH); it must not update itself, so it stops before anything is downloaded.
     if let Some(node) = installed_node() {
@@ -1183,7 +1181,9 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         Vec::new()
     };
     // The node stages the release's own ragon.exe, whatever the client's file is called.
-    let node_binaries: Vec<(String, Vec<u8>)> = if has_node(&node) {
+    // A node in the copy is part of the same version.
+    let node_copy = stage.and_then(Path::parent).filter(|copy| binaries_due && copy.join("node").is_dir());
+    let node_binaries: Vec<(String, Vec<u8>)> = if has_node(&node) || node_copy.is_some() {
         binaries
             .iter()
             .enumerate()
@@ -1236,6 +1236,15 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             (None, false) => None,
         }
     };
+    if let (Some(copy), Some((_, ragon))) = (node_copy, binaries.first()) {
+        if cfg!(windows) {
+            let live = crate::node_update::installed().context("the record of this node is missing; nothing was installed")?;
+            crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &node_binaries).await?;
+        } else {
+            let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
+            crate::mac_node_update::put_into_copy(copy, ragon, &engine)?;
+        }
+    }
     let staged_mirror = match stage_plugin_mirror(install_dir, plugin_mirror) {
         Ok(staged) => staged,
         Err(error) => {

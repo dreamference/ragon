@@ -1,12 +1,22 @@
 //! A program at an old path or in a generation, for `tests/services.rs`. It says which version it is (the
 //! text of the file `version` beside it) and what it was started with. With `HOLD` it then runs until it is
 //! killed; as `--service` it is a Windows service that writes the same into the file `started` of the
-//! folder that follows. Never part of a release.
+//! folder that follows.
+//!
+//! With the file `base` beside it, it is the `ragon` of a version for `tests/windows_rollback.rs`: it answers
+//! `--version` and `server status`, and what else it is asked to do it does until it is ended, also as a
+//! service. Meanwhile the folder that `base` names holds the file `ran-<version>-<first argument>`. There
+//! `dead-<version>` is a version that cannot start, and `dumb-<version>` one whose node never answers. Never
+//! part of a release.
 
 fn main() {
     let own = std::env::current_exe().unwrap();
     let version = std::fs::read_to_string(own.with_file_name("version")).unwrap();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let Ok(base) = std::fs::read_to_string(own.with_file_name("base")) {
+        return ragon(base.as_ref(), &version, &args);
+    }
     let line = format!("{version} {}", args.join("|"));
     #[cfg(windows)]
     if args.first().is_some_and(|arg| arg == "--service") {
@@ -20,6 +30,37 @@ fn main() {
     if std::env::var_os("HOLD").is_some() {
         std::thread::sleep(std::time::Duration::from_secs(600));
     }
+}
+
+#[cfg(windows)]
+fn ragon(base: &std::path::Path, version: &str, args: &[String]) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+
+    let fails = |how: &str| base.join(format!("{how}-{version}")).exists();
+    let answer = |wrong: bool| std::process::exit(wrong.into());
+    if args == ["--version"] {
+        answer(fails("dead"));
+    }
+    if args.starts_with(&["server".into(), "status".into()]) {
+        answer(args.contains(&"engine".into()) || fails("dumb"));
+    }
+    // Windows removes it however this program ends.
+    let ran = base.join(format!("ran-{version}-{}", args[0]));
+    let run = move || {
+        let ran = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(ran);
+        std::mem::forget(ran.unwrap());
+    };
+    if args.contains(&"--service".into()) {
+        return service::run(run);
+    }
+    run();
+    std::thread::sleep(std::time::Duration::from_secs(600));
 }
 
 #[cfg(windows)]

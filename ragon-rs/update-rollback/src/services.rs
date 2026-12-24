@@ -11,6 +11,7 @@ use crate::command_line::{below, names, words};
 use crate::files::{self, at};
 use crate::machine::{Service, Services};
 use crate::record::{Entry, check_id, entry};
+use crate::stopping::admitted;
 use crate::{Layout, Result, os};
 use std::fs;
 use std::io;
@@ -160,6 +161,36 @@ impl Entries<'_> {
             .any(|old| names(&old.path.to_string_lossy(), text))
     }
 
+    /// The services that start through their guard, each with its own command line, and whether it is
+    /// disabled.
+    pub fn guarded(&self) -> Result<Vec<(String, String, bool)>> {
+        let now = self.services.all()?;
+        let mut found = Vec::new();
+        for (name, command) in self.originals()? {
+            let now = now
+                .iter()
+                .find(|now| now.name == name && now.command == self.with_guard(&name, &command));
+            if let Some(disabled) = now.map(|now| now.disabled) {
+                found.push((name, command, disabled));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The home folders of the accounts of the guarded services.
+    pub fn homes(&self) -> Result<Vec<PathBuf>> {
+        let now = self.services.all()?;
+        let mut homes = Vec::new();
+        for (name, ..) in self.guarded()? {
+            for service in now.iter().filter(|now| now.name == name) {
+                homes.extend(self.services.home(&service.account)?);
+            }
+        }
+        homes.sort();
+        homes.dedup();
+        Ok(homes)
+    }
+
     fn guard_of(&self, name: &str) -> String {
         format!("\"{}\" --start={name} -- ", self.rescue.display())
     }
@@ -193,7 +224,7 @@ impl Entries<'_> {
 }
 
 /// The lock of a service. It stays when the guard is taken away.
-fn lock_file(state: &Path, name: &str) -> PathBuf {
+pub(crate) fn lock_file(state: &Path, name: &str) -> PathBuf {
     state.join("services").join(format!("{name}.lock"))
 }
 
@@ -213,7 +244,14 @@ fn run(layout: &Layout, name: &str, args: &[&str]) -> Result<i32> {
     // The set-up was undone: the program is at its old path, which never changed.
     let undone = !layout.record().exists() && !saved_file(&layout.state, name).exists();
     // Read once, so all of it is from one version.
-    let entry = if undone { Entry::Old } else { entry(layout)? };
+    let entry = if undone {
+        Entry::Old
+    } else {
+        entry(layout).or_else(|why| {
+            // This start is part of the update or rollback that is unfinished.
+            admitted(layout).map(Entry::Generation).ok_or(why)
+        })?
+    };
     let args = args
         .iter()
         .map(|arg| moved(layout, &entry, arg))
@@ -251,7 +289,7 @@ fn take(path: &Path) -> Result<fs::File> {
 }
 
 /// An old path as the same path in the installed generation, and any other word as it is.
-fn moved(layout: &Layout, entry: &Entry, word: &str) -> Result<String> {
+pub(crate) fn moved(layout: &Layout, entry: &Entry, word: &str) -> Result<String> {
     let (Entry::Generation(folder), Some((name, rest))) = (entry, old_path(layout, word)) else {
         return Ok(word.into());
     };
@@ -277,7 +315,7 @@ pub(crate) fn installed(layout: &Layout, program: &str) -> Result<Option<Vec<Str
 
 /// The part that holds the path `word`, and the path below that part. A link into a part counts as well:
 /// `C:\Ragon\bin` is one.
-fn old_path<'a>(layout: &'a Layout, word: &str) -> Option<(&'a str, String)> {
+pub(crate) fn old_path<'a>(layout: &'a Layout, word: &str) -> Option<(&'a str, String)> {
     let path = Path::new(word);
     if !path.is_absolute() {
         return None;

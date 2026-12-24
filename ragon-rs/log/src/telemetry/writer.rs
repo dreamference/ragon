@@ -392,6 +392,38 @@ mod tests {
         }
     }
 
+    /// The Rust, the Python and the desktop producer are held to the `totals` of the same file.
+    #[test]
+    fn the_shared_drop_reports_are_counted_or_refused_as_the_file_says() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../../vectors/logging/drop-reports.json"))
+                .unwrap();
+        let reports = |kind: &str| vectors[kind].as_array().unwrap().clone();
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("telemetry");
+        let writer = Writer::start(true, &dir).unwrap().unwrap();
+        let mut wire = ipc::connect(&dir, "gate").unwrap();
+        let mut wanted = std::collections::BTreeMap::<String, u64>::new();
+        for kind in ["totals", "new", "refused"] {
+            assert!(!reports(kind).is_empty(), "{kind}");
+            for report in reports(kind) {
+                let frame = super::super::frame(report.to_string().as_bytes()).unwrap();
+                wire.write_all(&frame).unwrap();
+                if kind == "refused" {
+                    *wanted.entry(reason::INVALID.to_owned()).or_default() += 1;
+                    continue;
+                }
+                for (reason, n) in report["dropped"].as_object().unwrap() {
+                    *wanted.entry(reason.clone()).or_default() += n.as_u64().unwrap();
+                }
+            }
+        }
+        drop(wire);
+        drop(writer);
+        let overview = super::super::view::overview(&dir, now_ms(), 1);
+        assert_eq!(overview["dropped"], json!(wanted));
+    }
+
     #[test]
     fn a_dropped_lock_is_free_while_a_copy_of_the_file_is_open() {
         let path = std::env::temp_dir().join(format!("ragon-writer-lock-{}", std::process::id()));

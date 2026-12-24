@@ -704,6 +704,24 @@ try {
     Remove-Item Env:\FAKE_STDERR
     Reset-Log
 
+    # --- update rollback is taken back before anything is removed ---
+    $PU = New-Prefix "rollback"
+    Install-RagonNode $PU "v0.9.12" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    $PU.Rescue = New-Fake "rescue" "FAKE_RESCUE_EXIT"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PU.UpdateRecord) | Out-Null
+    Set-Content -Path $PU.UpdateRecord -Value "{}"
+    $env:FAKE_RESCUE_EXIT = "1"
+    Reset-Log
+    Throws "an undo that fails stops the uninstall" { Uninstall-RagonNode $PU $Tools $Hooks "" $true } "could not be taken back.*Nothing was removed"
+    Check "with the node whole and its service started again" ((Test-Path $PU.Bin), (@(Read-Log)[-1] -like "sc start ragon-node*"), @(Read-Log | Where-Object { $_ -like "ragon server uninstall*" }).Count) "True True 0"
+    $env:FAKE_RESCUE_EXIT = "0"
+    Reset-Log
+    Uninstall-RagonNode $PU $Tools $Hooks "" $true | Out-Null
+    Check "the service stops, then the undo runs" ((@(Read-Log)[0] -like "sc stop ragon-node*"), (@(Read-Log)[1] -like "rescue --undo --yes*")) "True True"
+    Check "and then the node is removed" (Test-Path $PU.Root) $false
+    Remove-Item Env:\FAKE_RESCUE_EXIT
+    Reset-Log
+
     # --- uninstall leaves nothing ---
     Set-Content -Path (Join-Path $P.Models "weights.bin") -Value "w"
     Reset-Log

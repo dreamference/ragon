@@ -501,6 +501,11 @@ fn primary_of(who: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Re
 
 /// [`primary_of`] for a machine that is a node itself.
 fn own_primary(id: &str, inputs: &Inputs, browser: &dyn Browser) -> Resolution {
+    if id.is_empty() {
+        return Resolution::Refused(format!(
+            "This machine is a node of a cluster, but the file that names its primary is damaged or cannot be read. Pair this machine again on the primary, or name the primary for one command with {PIN_ENV}."
+        ));
+    }
     primary_of("This machine", id, inputs, browser)
 }
 
@@ -596,6 +601,9 @@ fn followed(mut inputs: Inputs, every: &[Advert]) -> Inputs {
         (None, None) => return inputs,
     };
     let known = inputs.remembered.take().filter(|node| node.node == id);
+    if id.is_empty() {
+        return inputs;
+    }
     let seen = the_primary(every, &id, known.as_ref().map(|node| node.address.as_str())).ok().flatten();
     inputs.remembered = seen.map(|advert| advert.node.clone()).or(known).or_else(|| {
         Some(Node { name: format!("primary {}", locator::short_node_id(&id)), node: id, ..Node::default() })
@@ -744,13 +752,19 @@ pub enum Resolution {
 
 /// Runs the tiers.
 pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
+    let pinned = inputs.pinned.as_deref().filter(|name| !name.trim().is_empty());
     if let Some(host) = inputs.configured.as_deref().filter(|host| !host.trim().is_empty()) {
-        return match &inputs.primary {
+        let resolution = match &inputs.primary {
             Some(id) if inputs.saved => saved_host(host, id, inputs, browser),
-            _ => Resolution::Host(host.to_string()),
+            _ => return Resolution::Host(host.to_string()),
         };
+        // It leads to a primary that cannot be told: the name typed for this command is the way out.
+        let way_out = pinned.is_some() && inputs.primary.as_deref() == Some("");
+        if !(way_out && matches!(resolution, Resolution::Refused(_))) {
+            return resolution;
+        }
     }
-    if let Some(name) = inputs.pinned.as_deref().filter(|name| !name.trim().is_empty()) {
+    if let Some(name) = pinned {
         let found = browser.browse(Some(&named(name)));
         return match the_one(&found, name) {
             Ok(Some(advert)) => arrive(&found, advert.clone(), false, None),
@@ -3952,6 +3966,31 @@ mod tests {
             }
         });
         (Node { address: "127.0.0.1".into(), model_port: port, ..Node::default() }, asked)
+    }
+
+    /// Tracker #1741: the pin of a paired Mac or Windows node is damaged. Its own model server is no way out.
+    #[test]
+    fn a_paired_machine_whose_primary_cannot_be_told_is_refused_and_told_what_helps() {
+        let by_address = Node { address: "192.0.2.77".into(), ..Node::default() };
+        for remembered in [None, Some(by_address)] {
+            let inputs = Inputs { is_node: true, primary: Some(String::new()), remembered, ..Inputs::default() };
+            let why = refusal(resolve(&inputs, &Fixed::new(Vec::new())));
+            assert!(why.contains("damaged") && why.contains("Pair this machine again") && why.contains(PIN_ENV), "{why}");
+            assert!(!why.contains("node use"), "a remembered node does not count here: {why}");
+            assert_eq!(followed(inputs, &[]).remembered, None);
+        }
+    }
+
+    /// Tracker #1743: the refusal names `RAGON_NODE`, so it must help beside a saved address too.
+    #[test]
+    fn the_way_out_of_a_damaged_pin_works_beside_a_saved_address() {
+        let saved = Inputs { configured: Some(crate::DEFAULT_VLLM_HOST.into()), saved: true, is_node: true, primary: Some(String::new()), ..Inputs::default() };
+        assert!(refusal(resolve(&saved, &Fixed::new(vec![spark1()]))).contains(PIN_ENV));
+        let named = Inputs { pinned: Some(spark1().node.name), ..saved.clone() };
+        assert_eq!(used(resolve(&named, &Fixed::new(vec![spark1()]))), spark1().node.node);
+        // A saved address that leads somewhere else, and a primary that is known, stay as they were.
+        let elsewhere = Inputs { configured: Some("http://192.0.2.50:8000".into()), ..named.clone() };
+        assert!(matches!(resolve(&elsewhere, &Fixed::new(vec![spark1()])), Resolution::Host(host) if host == "http://192.0.2.50:8000"));
     }
 
     #[test]

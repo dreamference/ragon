@@ -186,3 +186,34 @@ fn a_new_folder_in_program_data_is_ignored_until_an_administrator_closes_it() {
         assert!(refused(&machine).contains("cannot be read"));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_user_is_told_that_only_an_administrator_can_update() {
+    use ragon_update_rollback::{Folders, Installed, Layout, may_change};
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let client = root.path().join("client");
+    fs::create_dir_all(&client).unwrap();
+    let folders = Folders {
+        generations: root.path().join("generations"),
+        state: root.path().join("state"),
+    };
+    let installed = Installed {
+        client: Some(client),
+        ..Installed::default()
+    };
+    let layout = Layout::unix(&folders, &installed);
+    fs::create_dir_all(&layout.state).unwrap();
+    may_change(&layout).unwrap();
+    let lock = layout.state.join("update.lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o400)).unwrap();
+    // Root may open everything.
+    if fs::OpenOptions::new().write(true).open(&lock).is_err() {
+        assert!(
+            may_change(&layout)
+                .unwrap_err()
+                .contains("sudo ragon update")
+        );
+    }
+}
