@@ -195,6 +195,11 @@ fn set_node_ca(trust: Trust) {
     *NODE_CA.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(trust);
 }
 
+/// What the clients of this session trust of its node; `None` before a node with a pin was met.
+pub(crate) fn session_trust() -> Option<Trust> {
+    NODE_CA.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
 /// Makes every later [`direct_client`] of this process trust `pem`, the pinned CA of the session node
 /// `node_id` at `gate`, and a certificate of its cluster only when it names that node.
 pub fn trust_node_ca(pem: &[u8], node_id: Option<&str>, gate: &str) {
