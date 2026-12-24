@@ -42,8 +42,9 @@ from pathlib import Path
 path = Path(sys.argv[1])
 before, after = sys.argv[2:]
 text = path.read_text()
-if text.count(before) != 1:
-    sys.exit(f"Expected one mutation target in {path.name}")
+found = text.count(before)
+if found != 1:
+    sys.exit(f"Expected one mutation target in {path.name}, found {found}: {before!r}")
 path.write_text(text.replace(before, after))
 PY
 }
@@ -53,7 +54,7 @@ settings=dreamference/chat/searxng_settings.py
 
 check 0 'The same SearXNG container restarted and answered on loopback.' "$@"
 
-replace_once "$scratch/$sidecar" '"--restart",' '"--label",'
+replace_once "$scratch/$sidecar" '*ContainerRestart.args(),' '"--label", "ragon.control=no-restart",'
 negative 'Expected restart policy unless-stopped' "$@"
 cp "$sidecar" "$scratch/$sidecar"
 
