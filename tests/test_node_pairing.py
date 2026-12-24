@@ -4417,3 +4417,15 @@ def test_a_finished_older_pairing_stays_usable_through_the_check_at_the_start(
     assert usable == [True, True, True] and old.asked == ["info"]
     NodePairing.check_older_pairings()  # the next start asks only a node that has not answered
     assert old.asked == ["info"] if info.returncode == 0 else ["info", "info"]
+
+
+@pytest.mark.parametrize(
+    "mark", [{"unconfirmed": True}, {"unpair_confirmed": True}, {"wipe_confirmed": True}]
+)
+def test_a_record_that_offers_no_work_is_no_paired_node(monkeypatch, tmp_path, mark):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, **mark}))
+    assert NodePairing.paired() == [] and NodePairing.find("spark-1", browse=False) is None
+    assert not NodePairing.is_member(NODE)
+    assert [record["node"] for record in NodePairing.on_record()] == [NODE]
