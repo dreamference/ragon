@@ -232,8 +232,8 @@ L013	scheduled	.page-hero-icon	w	48	54; the glyph of a 48 px emoji is 54 px wide
 L013	scheduled	.page-hero p	h	20
 V190,V200	scheduled	.page-hero button	count	0
 V205	customize	.review-scopes button	h	36
-V205,V211	customize	.review-scopes button	fontSize	14px
-V205,V211	customize	.review-scopes button	fontWeight	400
+L027	customize	.review-scopes button	fontSize	13px
+L027	customize	.review-scopes button	fontWeight	500
 V211	customize	.review-scopes .selected	backgroundColor	rgb(240, 240, 240)
 # settings
 V109	settings-general	.title-row	count	1
