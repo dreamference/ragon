@@ -1341,7 +1341,9 @@ mod tests {
         let ours = crate::compaction::windows_hook_command(&refusing_program(&folder), "permissionDecision answer");
         let log = root.path().join("log");
         let outcome = if cfg!(windows) {
-            let command = format!("Add-Content -LiteralPath '{}' -Value run; {ours}", log.display());
+            // No cmdlet: the first one in a new home makes PowerShell read every installed module,
+            // which takes longer than the hook's 30 seconds on a machine with many of them.
+            let command = format!("[IO.File]::AppendAllText('{}', 'run'); {ours}", log.display());
             run_hook(command, ("powershell.exe", &["-NoProfile", "-Command"]), &folder)
         } else {
             // The POSIX shell drops the backslashes of PowerShell's path. The program of that name
