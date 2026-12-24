@@ -1098,13 +1098,14 @@ mod tests {
             socket_with,
         };
         use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-        let listener = socket_with(
-            AddressFamily::INET,
-            SocketType::STREAM,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .unwrap();
+        // macOS has no `SOCK_CLOEXEC`; there the flag is set on the descriptor afterwards.
+        #[cfg(not(target_os = "macos"))]
+        let flags = SocketFlags::CLOEXEC;
+        #[cfg(target_os = "macos")]
+        let flags = SocketFlags::empty();
+        let listener = socket_with(AddressFamily::INET, SocketType::STREAM, flags, None).unwrap();
+        #[cfg(target_os = "macos")]
+        rustix::io::fcntl_setfd(&listener, rustix::io::FdFlags::CLOEXEC).unwrap();
         bind(&listener, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = match SocketAddr::try_from(getsockname(&listener).unwrap()).unwrap() {
             SocketAddr::V4(addr) => addr.port(),
