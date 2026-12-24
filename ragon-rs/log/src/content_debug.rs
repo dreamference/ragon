@@ -19,7 +19,7 @@ pub const QUOTA_BYTES: u64 = 256 * 1024 * 1024;
 const SWITCH: &str = "on";
 const LOCK: &str = "lock";
 const REFUSED: &str = "refused";
-const START_FAILED: &str = "start-failed";
+const FAILED: &str = "start-failed";
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -77,7 +77,7 @@ impl Store {
         let path = self.dir.join(SWITCH);
         if on {
             crate::telemetry::private_dir(&self.dir)?;
-            absent_is_ok(fs::remove_file(self.dir.join(START_FAILED)))?;
+            absent_is_ok(fs::remove_file(self.dir.join(FAILED)))?;
             private_file(OpenOptions::new().append(true).create(true), &path).map(drop)
         } else {
             absent_is_ok(fs::remove_file(path))
@@ -91,7 +91,7 @@ impl Store {
         }
         let mut tail = [0; 4];
         if getrandom::getrandom(&mut tail).is_err() {
-            self.note_start_failure();
+            self.note_failure();
             return None;
         }
         let id = format!("{now_ms:013}-{:08x}", u32::from_be_bytes(tail));
@@ -100,7 +100,7 @@ impl Store {
             private_file(OpenOptions::new().append(true).create_new(true), &record.path()).map(drop)
         });
         if made.is_err() {
-            self.note_start_failure();
+            self.note_failure();
             return None;
         }
         Some(record)
@@ -127,18 +127,20 @@ impl Store {
         fs::read_to_string(self.dir.join(REFUSED)).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0)
     }
 
-    /// Whether a start failed since the user last ran `content-debug on`, or status cannot be read.
-    pub fn start_failed(&self) -> bool {
-        !matches!(fs::symlink_metadata(self.dir.join(START_FAILED)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    /// Whether a turn was not recorded, or not all of it, for another reason than a full store since
+    /// the user last ran `content-debug on`. Also true when that cannot be read, and while the store
+    /// is on but cannot be written: then the failure could not be noted either.
+    pub fn failed(&self) -> bool {
+        let noted = fs::symlink_metadata(self.dir.join(FAILED));
+        !matches!(noted, Err(e) if e.kind() == io::ErrorKind::NotFound)
+            || (self.is_on() && self.locked(|| Ok(())).is_err())
     }
 
-    fn note_start_failure(&self) {
-        // A broken lock can itself be the reason no record could be started.
-        let marker = self.dir.join(START_FAILED);
-        let saved = private_file(OpenOptions::new().write(true).create(true).truncate(false), &marker);
-        if saved.is_err() {
-            eprintln!("content-debug: a turn could not be recorded and the warning could not be saved.");
-        }
+    /// Leaves the marker that `failed` reads. Without the lock, which can itself be what is broken,
+    /// and silent when it cannot: the terminal app may own the screen.
+    fn note_failure(&self) {
+        let marker = self.dir.join(FAILED);
+        let _ = private_file(OpenOptions::new().write(true).create(true).truncate(false), &marker);
     }
 
     /// Deletes one record; `false` when there is none of that name.
@@ -170,7 +172,9 @@ impl Store {
 
     fn refuse(&self) {
         let count = || fs::write(self.dir.join(REFUSED), (self.refused() + 1).to_string());
-        let _ = self.locked(count);
+        if self.locked(count).is_err() {
+            self.note_failure();
+        }
     }
 }
 
@@ -183,8 +187,8 @@ impl Record {
         self.store.path(&self.id)
     }
 
-    /// Adds one text as a line. `false` when it is not kept: the store is full, was switched off, or
-    /// the user has deleted the record.
+    /// Adds one text as a line. `false` when it is not kept: the store is full, was switched off,
+    /// cannot be written, or the user has deleted the record.
     pub fn add(&self, now_ms: u64, kind: &str, content: &Value) -> bool {
         if !self.store.is_on() || !self.path().exists() {
             return false;
@@ -205,8 +209,10 @@ impl Record {
         match added {
             Ok(()) => true,
             Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    self.store.refuse();
+                match e.kind() {
+                    io::ErrorKind::QuotaExceeded => self.store.refuse(),
+                    io::ErrorKind::NotFound => {}
+                    _ => self.store.note_failure(),
                 }
                 false
             }
