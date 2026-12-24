@@ -1487,11 +1487,21 @@ fn is_running_executable(_destination: &Path) -> bool {
     false
 }
 
+/// Notes the new programs in the client's install record, by which `ragon uninstall` knows them. An
+/// install of before the record, and one on Windows, has none.
+fn note_installed(bin: &Path, binaries: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
+    let record = bin.with_file_name(crate::install_record::NAME);
+    let lines: Vec<_> = binaries.iter().map(|(name, binary)| ("file", hex_sha256(binary), format!("bin/{name}"))).collect();
+    crate::install_record::note(&record, &lines)
+        .with_context(|| format!("could not write the install record {}; nothing was installed", record.display()))
+}
+
 fn install_binaries_locked(
     install_dir: &Path,
     binaries: Vec<(String, Vec<u8>)>,
     links: bool,
 ) -> anyhow::Result<()> {
+    note_installed(install_dir, &binaries)?;
     for (installed, binary) in binaries {
         replace(install_dir, &installed, &binary)?;
         if links
@@ -2117,7 +2127,9 @@ where
         let _lock = acquire_destination_lock(&dir)?;
         ensure_installed_launcher_matches(&dir, &launcher, &tag_owned)?;
         if sibling_missing_beside(&dir, &cmd_owned) {
-            replace(&dir, &installed_name(&cmd_owned), &binary)?;
+            let sibling = [(installed_name(&cmd_owned), binary)];
+            note_installed(&dir, &sibling)?;
+            replace(&dir, &sibling[0].0, &sibling[0].1)?;
             eprintln!(
                 "✅ Installed {cmd_owned} ({tag_owned}) in {}",
                 dir.display()
@@ -3628,6 +3640,25 @@ mod tests {
         assert!(format!("{error:#}").contains("missing ragon-automation-run-one-x.gz"));
         assert!(!dir.join(AUTOMATIONS_RUNNER_COMMAND).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `ragon uninstall` goes by the client's install record, so an update adds its programs to it.
+    #[test]
+    async fn an_update_notes_its_programs_in_the_install_record() {
+        use crate::install_record::{self, Made, Record};
+        let root = install_scratch("install-record");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let new = || vec![("ragon".to_string(), b"new".to_vec())];
+        let record = root.join(install_record::NAME);
+        install_binaries(&bin, new()).unwrap();
+        assert!(!record.exists(), "an install of before the record gets none");
+        std::fs::write(&record, format!("{}\nfile\told\tbin/ragon\n", install_record::HEADER)).unwrap();
+        install_binaries(&bin, new()).unwrap();
+        let made = Record::parse(&std::fs::read_to_string(&record).unwrap()).unwrap().made(Path::new(""));
+        let sum = install_record::sha256(&bin.join("ragon")).unwrap();
+        assert_eq!(made[Path::new("bin/ragon")], Made::File(vec!["old".into(), sum]));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "linux")]
