@@ -2695,6 +2695,10 @@ fn with_best_of(fx: &Fixture, best_of: Option<u32>) -> LoadedAutomation {
 
 /// Runs `run_attempts` with one stub turn per attempt; returns the record and the connects made.
 fn go_attempts(fx: &Fixture, auto: &LoadedAutomation, turns: Vec<Turn>, wait: Option<Duration>) -> (ragon_automations::RunRecord, usize) {
+    go_attempts_with_host(fx, auto, turns, &FakeHost { airgapped: false, desk_work: false }, wait)
+}
+
+fn go_attempts_with_host(fx: &Fixture, auto: &LoadedAutomation, turns: Vec<Turn>, host: &dyn Host, wait: Option<Duration>) -> (ragon_automations::RunRecord, usize) {
     let input = RunInput {
         store: &fx.store,
         automation: auto,
@@ -2707,7 +2711,7 @@ fn go_attempts(fx: &Fixture, auto: &LoadedAutomation, turns: Vec<Turn>, wait: Op
     };
     let mut turns = turns.into_iter();
     let mut connects = 0;
-    let rec = run_attempts(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| {
+    let rec = run_attempts(&input, host, |_, _, _| {
         connects += 1;
         let turn = turns.next().expect("more attempts than turns");
         Ok(Client::new(spawn_stub(Stub::new(turn)).0))
@@ -2731,6 +2735,38 @@ fn a_failed_attempt_is_followed_by_the_next_until_one_succeeds() {
     let (rec, connects) = go_attempts(&fx, &auto, turns, None);
     assert_eq!((rec.state, connects, rec.attempts), (RunState::Done, 2, 2));
     assert_eq!(fx.store.load_run(&auto.id, "run-1").unwrap().attempts, 2);
+}
+
+/// A disk that takes no result at the end of the first attempt and is well again at the next one.
+struct FullForOneResult {
+    block: BlockRecord,
+    asked: std::sync::atomic::AtomicBool,
+}
+
+impl Host for FullForOneResult {
+    fn airgapped_on(&self, cwd: &Path) -> bool {
+        !self.asked.load(std::sync::atomic::Ordering::SeqCst) && self.block.airgapped_on(cwd)
+    }
+    fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool { false }
+    fn desk_work_enabled(&self) -> bool { false }
+    fn now_ms(&self) -> i64 {
+        // The time of the result is asked first, then that of the next attempt.
+        if self.block.0.is_dir() && self.asked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            std::fs::remove_dir(&self.block.0).unwrap();
+        }
+        1_800_000_000_000
+    }
+}
+
+/// The turn did its work; only its record is lost. Doing it again would do it twice.
+#[test]
+fn a_finished_turn_whose_result_cannot_be_saved_is_not_run_again() {
+    let fx = fixture();
+    let auto = with_best_of(&fx, Some(3));
+    let host = FullForOneResult { block: BlockRecord(fx.store.run_record_path(&auto.id, "run-1")), asked: false.into() };
+    let turns = vec![Turn::Complete { text: "done", touch: false }, Turn::Complete { text: "again", touch: false }];
+    let (rec, connects) = go_attempts_with_host(&fx, &auto, turns, &host, None);
+    assert_eq!((rec.state, connects), (RunState::Failed, 1), "{:?}", rec.error);
 }
 
 #[test]

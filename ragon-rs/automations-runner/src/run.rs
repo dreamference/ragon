@@ -175,6 +175,9 @@ fn iso(ms: i64) -> String {
         .to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// How the error of a run starts when its result could not be written.
+const UNSAVED: &str = "cannot save the run result";
+
 struct Ctx<'a> {
     input: &'a RunInput<'a>,
     host: &'a dyn Host,
@@ -225,7 +228,7 @@ impl Ctx<'_> {
                 self.rec.report_eligible = false;
                 self.rec.state = RunState::Failed;
                 self.rec.findings = true;
-                self.rec.error = Some(format!("cannot save the run result: {error}"));
+                self.rec.error = Some(format!("{UNSAVED}: {error}"));
             }
         }
         self.rec
@@ -337,7 +340,10 @@ where
             deadline_override: Some(left),
         };
         let mut rec = run_attempt(&attempt, made, earlier.clone(), host, |cwd, air, br| connect(cwd, air, br));
+        // A turn whose record alone was lost did its work: another attempt would do it twice.
+        let unsaved = rec.error.as_deref().is_some_and(|e| e.starts_with(UNSAVED));
         let again = rec.state == RunState::Failed
+            && !unsaved
             && made < attempts
             && !limit.saturating_sub(started.elapsed()).is_zero();
         if again {
