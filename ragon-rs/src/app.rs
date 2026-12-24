@@ -617,14 +617,17 @@ async fn primary_distribution(
             gate.context("no primary is configured; connect to a primary or use --download-url")?;
         return Ok((primary_installers(gate)?, None));
     };
-    let pin = Some(crate::auth::pin::path(home, &primary)).filter(|pin| pin.is_file());
+    let pin_at = |url: &str| {
+        Some(crate::auth::pin::path_at(home, &primary, url)).filter(|pin| pin.is_file())
+    };
     if let Some(url) = gate.and_then(|gate| installer_url(gate).ok())
-        && let Ok(client) = installer_client(&url, home, pin.as_deref(), IDENTITY_TIMEOUT)
+        && let Ok(client) =
+            installer_client(&url, home, pin_at(url.as_str()).as_deref(), IDENTITY_TIMEOUT)
         && let Some(info) =
             crate::auth::fetch_info(&client, &url.origin().ascii_serialization()).await
         && info.node_id == primary
     {
-        return Ok((primary_installers(url.as_str())?, pin));
+        return Ok((primary_installers(url.as_str())?, pin_at(url.as_str())));
     }
     // The search blocks: off the runtime's thread.
     let (find, id) = (find.clone(), primary.clone());
@@ -634,7 +637,7 @@ async fn primary_distribution(
             "your primary {primary} was not found on the network, and only it serves the desktop installer: run ragon node use <primary address>, or use --download-url"
         )
     })?;
-    Ok((primary_installers(&found)?, pin))
+    Ok((primary_installers(&found)?, pin_at(&found)))
 }
 
 async fn install_desktop(
