@@ -85,6 +85,8 @@ def _run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
 
 def _fake(tmp_path: Path, fail: str = "") -> tuple[dict[str, str], Path, Path]:
     """A PATH with the fake ssh first, its call log, and an evidence folder with the person steps."""
+    if shutil.which("timeout") is None:
+        pytest.skip("auth_e2e.sh requires GNU timeout to invoke the fake ssh")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "ssh").write_text(FAKE_SSH, encoding="utf-8")
