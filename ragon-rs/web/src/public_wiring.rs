@@ -6,7 +6,7 @@
 //! - no file, `enabled = false`, an unreadable or odd file: no public listener (fail closed; an
 //!   unreadable file is said on stderr);
 //! - `[limits]` sets the numbers of PUBLIC_WEB §8 for both listeners and the sign-in; a key that is
-//!   unknown, out of range or not enforced makes the file an odd one;
+//!   unknown or out of range makes the file an odd one;
 //! - `/airgapped on` (or a level that cannot be read): no public listener, and a running one is closed
 //!   within `AIRGAP_CHECK` of the level turning on (PW-55);
 //! - with restart permission and a tunnel credential, loopback HTTP answers live HTTP-01 challenges;
@@ -93,9 +93,6 @@ const AIRGAP_CHECK: Duration = Duration::from_secs(5);
 /// How long a shutdown waits for an unwritten "off" record before it reports failure.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 
-/// Numbers of §8 that nothing enforces yet: a setting for one is refused, never passed over in silence.
-const NOT_ENFORCED: [&str; 4] = ["turns_per_account", "body_max", "upload_file_max", "upload_account_day_max"];
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
@@ -117,9 +114,6 @@ pub struct Settings {
 }
 
 fn limits(set: toml::Table) -> Result<Config, String> {
-    if let Some(key) = NOT_ENFORCED.into_iter().find(|key| set.contains_key(*key)) {
-        return Err(format!("[limits] {key} cannot be set yet: this version does not enforce it"));
-    }
     set.try_into::<Config>().map_err(|error| error.to_string()).and_then(Config::validated).map_err(|error| format!("[limits] {error}"))
 }
 

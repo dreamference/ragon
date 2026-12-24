@@ -123,7 +123,7 @@ pub(crate) async fn renew_recorded(server: &Server) -> bool {
 }
 
 /// One request to the app-server and its answer, skipping the notifications between.
-async fn ask(upstream: &mut crate::app_server::Upstream, id: &str, method: &str, params: Value) -> Option<Value> {
+pub(crate) async fn ask(upstream: &mut crate::app_server::Upstream, id: &str, method: &str, params: Value) -> Option<Value> {
     upstream.send(Message::Text(json!({ "id": id, "method": method, "params": params }).to_string().into())).await.ok()?;
     while let Some(Ok(frame)) = upstream.next().await {
         let Message::Text(text) = frame else { continue };

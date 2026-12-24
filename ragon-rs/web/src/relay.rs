@@ -116,6 +116,8 @@ pub struct Shared {
     /// `turn/completed`), whether the tab started it or only follows the thread: interrupted when an
     /// internet session's tab closes because the session is gone.
     pub running_turns: Mutex<HashMap<String, String>>,
+    /// The running turns of an internet session's tab (§8); unset for every other tab.
+    public_turns: std::sync::OnceLock<PublicTurns>,
     /// The traces of the turns this tab sent; `None` while telemetry is off (OBSERVABILITY O2).
     pub traces: Mutex<Option<TurnTraces>>,
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
@@ -164,6 +166,7 @@ impl Shared {
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
             running_turns: Mutex::new(HashMap::new()),
+            public_turns: std::sync::OnceLock::new(),
             traces: Mutex::new(None),
             bridge: false,
             held: Mutex::new(HashMap::new()),
@@ -181,6 +184,99 @@ impl Shared {
     pub fn for_bridge_tab(tab_id: u64) -> Self {
         Self { bridge: true, ..Self::for_tab(tab_id) }
     }
+}
+
+/// The requests that start a turn in the thread they name.
+const TURN_REQUESTS: [&str; 4] = ["turn/start", "review/start", "thread/queue/add", "thread/queue/start"];
+
+const TURNS_FULL: &str = "Too many turns are running for this account. Wait for one to finish.";
+
+/// What an internet tab holds of its account's running turns: a place is taken with the request,
+/// and given back when its turn ends or its request is refused.
+struct PublicTurns {
+    slots: Arc<dyn crate::public::TurnSlots>,
+    /// The threads whose place this tab took or used.
+    held: Mutex<HashSet<String>>,
+    /// Unanswered requests that took a new place, by request id: the thread, and whether the answer
+    /// alone says the app-server has it (a `turn/start` says so with `turn/started`).
+    asked: Mutex<HashMap<String, (String, bool)>>,
+}
+
+impl PublicTurns {
+    fn new(slots: Arc<dyn crate::public::TurnSlots>) -> Self {
+        Self { slots, held: Mutex::default(), asked: Mutex::default() }
+    }
+
+    /// Takes `thread`'s place for the request `id`. A full account is first cleared of places whose
+    /// thread the app-server no longer works in: their end was heard by no tab.
+    async fn take(&self, server: &Server, method: &str, thread: &str, id: Option<&Value>) -> Result<(), String> {
+        let mut taken = self.slots.hold(thread);
+        if taken.is_none() {
+            for other in self.slots.settled() {
+                if !thread_active(server, &other).await {
+                    self.slots.release(&other);
+                }
+            }
+            taken = self.slots.hold(thread);
+        }
+        let new = taken.ok_or(TURNS_FULL)?;
+        self.held.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string());
+        if new && let Some(id) = id {
+            self.asked.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), (thread.to_string(), method != "turn/start"));
+        }
+        Ok(())
+    }
+
+    fn answered(&self, id: &str, answer: &Value) {
+        let Some((thread, settles)) = self.asked.lock().unwrap_or_else(|p| p.into_inner()).remove(id) else { return };
+        if answer.get("error").is_some() {
+            self.slots.release(&thread);
+            return;
+        }
+        // A detached review runs, and ends, in a thread of its own.
+        if let Some(review) = answer.pointer("/result/reviewThreadId").and_then(Value::as_str)
+            && review != thread
+        {
+            self.slots.release(&thread);
+            if self.slots.hold(review).is_some() {
+                self.held.lock().unwrap_or_else(|p| p.into_inner()).insert(review.to_string());
+                self.slots.settle(review);
+            }
+        } else if settles {
+            self.slots.settle(&thread);
+        }
+    }
+
+    fn notified(&self, method: &str, params: Option<&Value>) {
+        let Some(thread) = params.and_then(|p| p.get("threadId")).and_then(Value::as_str) else { return };
+        match method {
+            "turn/started" => self.slots.settle(thread),
+            "turn/completed" | "thread/closed" => self.slots.release(thread),
+            _ => {}
+        }
+    }
+
+    /// The tab closed: with its turns interrupted the places are free; else they stay taken until
+    /// the app-server says the thread works no more.
+    fn close(&self, interrupted: bool) {
+        for thread in self.held.lock().unwrap_or_else(|p| p.into_inner()).drain() {
+            if interrupted { self.slots.release(&thread) } else { self.slots.settle(&thread) }
+        }
+    }
+}
+
+/// Whether the app-server works in `thread`; true when it cannot be asked.
+async fn thread_active(server: &Server, thread: &str) -> bool {
+    let asked = tokio::time::timeout(OWNER_WAIT, async {
+        let (mut upstream, _) = server.app_server.connect().await.ok()?;
+        let info = json!({ "clientInfo": { "name": "ragon-web-turns", "title": null, "version": env!("CARGO_PKG_VERSION") } });
+        crate::app_session::ask(&mut upstream, "ragon-web-turns-1", "initialize", info).await?;
+        upstream.send(UpstreamMessage::Text(json!({ "method": "initialized" }).to_string().into())).await.ok()?;
+        let answer = crate::app_session::ask(&mut upstream, "ragon-web-turns-2", "thread/read", json!({ "threadId": thread })).await?;
+        let _ = upstream.close(None).await;
+        Some(answer.get("error").is_some() || answer.pointer("/result/thread/status/type").and_then(Value::as_str) == Some("active"))
+    });
+    asked.await.ok().flatten().unwrap_or(true)
 }
 
 /// How long a request waits for a heartbeat run to say which turn is its own.
@@ -385,9 +481,9 @@ pub async fn run_tab_held(
     watch: bool,
     public: Option<crate::public::PublicSocket>,
 ) {
-    let (public_check, mut public_ended, public_gone) = match public {
-        Some(hold) => (Some(hold.check), Some(hold.ended), Some(hold.session_gone)),
-        None => (None, None, None),
+    let (public_check, mut public_ended, public_gone, turns) = match public {
+        Some(hold) => (Some(hold.check), Some(hold.ended), Some(hold.session_gone), Some(hold.turns)),
+        None => (None, None, None, None),
     };
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
@@ -449,6 +545,9 @@ pub async fn run_tab_held(
         answers,
         watch,
     };
+    if let Some(slots) = turns {
+        let _ = tab.shared.public_turns.set(PublicTurns::new(slots));
+    }
     let mut check_device = tokio::time::interval(Duration::from_secs(30));
     check_device.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // A machine that becomes a node of a cluster, or waits for one, closes its open tabs too (primary_only.rs).
@@ -513,7 +612,14 @@ pub async fn run_tab_held(
         // be asked) leaves its turns running.
         if public_gone.as_ref().is_some_and(|gone| gone()) {
             tab.interrupt_running_turns().await;
+            if let Some(turns) = tab.shared.public_turns.get() {
+                turns.close(true);
+            }
         }
+    }
+    // Nothing left to do after an interrupt: the tab holds no place any more.
+    if let Some(turns) = tab.shared.public_turns.get() {
+        turns.close(false);
     }
     tab.close(false).await;
     stderr_task.abort();
@@ -787,6 +893,13 @@ impl Tab {
                     self.shared.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), thread_id.to_string());
                 }
             }
+        }
+        if let Some(turns) = self.shared.public_turns.get()
+            && let Some(method) = method
+            && TURN_REQUESTS.contains(&method)
+            && let Some(thread) = vetted.pointer("/params/threadId").and_then(Value::as_str)
+        {
+            turns.take(&self.server, method, thread, vetted.get("id")).await?;
         }
         // A duration, because a phone's clock is not this machine's.
         let waited = waited_ms.filter(|ms| (0.0..=WAITED_MAX_MS).contains(ms)).unwrap_or_default();
@@ -1301,12 +1414,18 @@ pub fn deliver(
             }
             shared.trace(|traces| traces.notification(&method, value.get("params")));
             forget_held(shared, &method, value.get("params"));
+            if let Some(turns) = shared.public_turns.get() {
+                turns.notified(&method, value.get("params"));
+            }
             server.observe_busy(tab, &method, value.get("params"));
             handle_notification_repo_limits(server, shared, &method, value.get("params"), upstream_tx);
         }
         Incoming::Response => {
             shared.trace(|traces| traces.response(&value));
             let key = value.get("id").map(Value::to_string).unwrap_or_default();
+            if let Some(turns) = shared.public_turns.get() {
+                turns.answered(&key, &value);
+            }
             let folder = shared.openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
             if let Some(folder) = folder
                 && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)

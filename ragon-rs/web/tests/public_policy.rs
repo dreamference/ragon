@@ -72,7 +72,7 @@ impl PublicAuth for PublicSession {
     /// A socket held to nothing but the public message size: the sign-in's own holds are
     /// tests/public_signin_ws.rs's.
     fn socket(&self, _request: &axum::extract::Request) -> Option<public::PublicSocket> {
-        Some(public::PublicSocket { message_max: 1 << 20, check: Arc::new(|| Box::pin(async { true })), ended: Box::pin(std::future::pending()), session_gone: Arc::new(|| false) })
+        Some(public::PublicSocket { message_max: 1 << 20, check: Arc::new(|| Box::pin(async { true })), ended: Box::pin(std::future::pending()), session_gone: Arc::new(|| false), turns: Arc::new(FreeTurns) })
     }
 }
 
@@ -936,4 +936,18 @@ async fn a_cut_project_file_leaves_no_file() {
     let answer = whole_answer(&mut stream).await;
     assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
     holds(std::path::Path::new(folder), before).await;
+}
+
+/// Places for turns that nothing counts.
+struct FreeTurns;
+
+impl ragon_web_server::public::TurnSlots for FreeTurns {
+    fn hold(&self, _: &str) -> Option<bool> {
+        Some(true)
+    }
+    fn release(&self, _: &str) {}
+    fn settle(&self, _: &str) {}
+    fn settled(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
