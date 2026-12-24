@@ -730,6 +730,36 @@ mod files_tests {
         fs::remove_dir_all(home).unwrap();
     }
 
+    /// A look of the service that began before a pairing must not say afterwards what it found, so
+    /// each waits for the other's [`turn`], held here.
+    #[test]
+    fn a_look_and_a_pairing_each_wait_until_the_other_has_said_what_is_so() {
+        use crate::link_report::Identity;
+        use crate::node_doors::{NodeDoors, Ports};
+        use std::sync::mpsc::channel;
+        let home = folder("turn");
+        #[cfg(unix)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"), administers);
+        #[cfg(windows)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"));
+        let identity = Identity { node_id: None, version: String::new(), build: None };
+        let doors = NodeDoors::new(&home, Ports::of(1), identity, Box::new(|_| ()));
+        let (done, ended) = channel();
+        let look = done.clone();
+        let held = turn();
+        let places = Places::only(&home);
+        let threads = [
+            std::thread::spawn(move || look.send(drop(doors.told_in(places))).unwrap()),
+            std::thread::spawn(move || done.send(drop(keeper.answer(FOLLOWS, ""))).unwrap()),
+        ];
+        assert!(ended.recv_timeout(Duration::from_millis(300)).is_err(), "one of them did not wait");
+        assert!(!home.join(crate::primary_only::FACT_FILE).exists());
+        drop(held);
+        threads.into_iter().for_each(|thread| thread.join().unwrap());
+        assert!(home.join(crate::primary_only::FACT_FILE).exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
     /// As `server install` registers the service.
     fn service_line(name: &str, state: &str) -> String {
         let run = ["run", "--service", "--name", name, "--state-dir", state, "--", r"C:\x y\ragon-serve.exe", "--state-dir", "no"];
