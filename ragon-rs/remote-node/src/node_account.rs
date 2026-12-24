@@ -510,15 +510,20 @@ impl ServiceNode {
 
     #[cfg(unix)]
     fn send(&self, line: &str) -> io::Result<String> {
-        let mut stream = UnixStream::connect(self.state.join(SOCKET_NAME))?;
-        stream.set_read_timeout(Some(ANSWER))?;
-        stream.set_write_timeout(Some(REQUEST))?;
-        // A service that refuses this account answers without reading the request.
-        let sent = stream.write_all(line.as_bytes());
-        let mut answer = String::new();
-        BufReader::new(stream).read_line(&mut answer)?;
-        if answer.is_empty() { sent.and(Err(io::ErrorKind::UnexpectedEof.into())) } else { Ok(answer) }
+        exchange(UnixStream::connect(self.state.join(SOCKET_NAME))?, line)
     }
+}
+
+/// Sends `line` over a connection to the node's service and reads the line it answers.
+#[cfg(unix)]
+fn exchange(mut stream: UnixStream, line: &str) -> io::Result<String> {
+    stream.set_read_timeout(Some(ANSWER))?;
+    stream.set_write_timeout(Some(REQUEST))?;
+    // A service that refuses this account answers without reading the request.
+    let sent = stream.write_all(line.as_bytes());
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer)?;
+    if answer.is_empty() { sent.and(Err(io::ErrorKind::UnexpectedEof.into())) } else { Ok(answer) }
 }
 
 /// A node's key, certificate and pin, wherever they are kept.
@@ -667,6 +672,17 @@ mod files_tests {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         folder
+    }
+
+    /// The service refuses an account without reading its request, and may have closed the
+    /// connection before the client has done anything with it (#1596).
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_is_read_from_a_service_that_has_already_hung_up() {
+        let (client, mut service) = UnixStream::pair().unwrap();
+        service.write_all(b"1  refused\n").unwrap();
+        drop(service);
+        assert_eq!(exchange(client, "certificate-read \n").unwrap(), "1  refused\n");
     }
 
     fn pin(home: &Path, text: &str) {
