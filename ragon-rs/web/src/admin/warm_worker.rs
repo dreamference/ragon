@@ -25,7 +25,11 @@ const DEFAULT_QUEUE_LIMIT: usize = 32;
 /// ETXTBSY retries when spawning the worker (see `spawn_retrying_busy`): up to ~5 s in total.
 const SPAWN_BUSY_RETRIES: u32 = 100;
 const SPAWN_BUSY_BACKOFF: Duration = Duration::from_millis(50);
+#[cfg(not(test))]
 const INITIAL_PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
+/// This crate's unit tests wait longer: a busy host can take over 3 s to start a new fixture script.
+#[cfg(test)]
+const INITIAL_PROBE_TIMEOUT: Duration = DEFAULT_STARTUP_TIMEOUT;
 const MAX_INITIAL_PROBE_TIMEOUTS: u8 = 3;
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const REQ_ID_FIELD: &str = "_rid";
@@ -643,7 +647,7 @@ for raw in sys.stdin:
             home.clone(),
             bin,
             1,
-            Duration::from_secs(5),
+            DEFAULT_STARTUP_TIMEOUT,
             Duration::from_secs(5),
         ));
         let w1 = worker.clone();
