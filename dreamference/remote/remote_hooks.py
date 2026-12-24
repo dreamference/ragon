@@ -358,6 +358,7 @@ class RemoteHooks:
                 "set -eu",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
+                RemoteBox.ipv4_only_step(),
                 f'cp -p {HAPROXY_CONFIG} "$stage"/haproxy.prev',
                 f'install -m {mode} "$stage"/haproxy.cfg {HAPROXY_CONFIG}',
                 f"if ! haproxy -c -q -f {HAPROXY_CONFIG}; then",
@@ -424,6 +425,7 @@ class RemoteHooks:
                 f"❌ Changing haproxy on {dns_name} failed:\n{(done.stderr or done.stdout).strip()[-600:]}"
             )
             return False
+        RemoteBox.report_ipv6(done)
         return True
 
     @classmethod
