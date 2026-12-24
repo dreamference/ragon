@@ -332,17 +332,18 @@ pub fn info_urls(host: &str) -> Vec<String> {
 }
 
 /// The primary that a machine follows, by the fields of its [`INFO_PATH`] document: the one it
-/// names, else one of its accounts that is not itself (a node older than `follows`). `None` when it
-/// follows none, or names it by what is no id.
+/// names in `follows`, else, for a node older than that field, one of its accounts that is not
+/// itself. `follows` is `None` when the document has no such field and empty when it is null or
+/// empty there: the machine says that it follows nobody. `None` when it follows none, or names it
+/// by what is no id.
 pub fn followed<'a>(
     node_id: &str,
     primary_id: Option<&'a str>,
     follows: Option<&'a str>,
 ) -> Option<&'a str> {
     follows
-        .filter(|id| !id.is_empty())
-        .or(primary_id.filter(|id| !id.is_empty() && *id != node_id))
-        .filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .or(primary_id.filter(|id| *id != node_id))
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
 /// Tells a child program that the `DREAMFERENCE_VLLM_HOST` it is given is an address saved in a

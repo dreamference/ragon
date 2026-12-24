@@ -183,7 +183,7 @@ pub fn parse_info(text: &str) -> Option<Info> {
         primary_id: primary_id.to_string(),
         primary_name: field("primary_name").unwrap_or(primary_id).to_string(),
         accounts: json.get("accounts").is_some_and(|v| v.as_bool().unwrap_or(!v.is_null())),
-        follows: ragon_node_locator::followed(node_id, field("primary_id"), field("follows")).map(str::to_string),
+        follows: ragon_node_locator::followed(node_id, field("primary_id"), json.get("follows").map(|said| said.as_str().unwrap_or_default())).map(str::to_string),
     })
 }
 
