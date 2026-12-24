@@ -344,11 +344,23 @@ fn run_command(opts: &Options, hooks: &mut dyn NodeHooks) -> i32 {
     }
     #[cfg(unix)]
     {
-        unix_stop::install();
-        supervise_with(opts, &unix_stop::STOP, hooks)
+        serve_as(opts, effective_uid(), || {
+            unix_stop::install();
+            supervise_with(opts, &unix_stop::STOP, hooks)
+        })
     }
     #[cfg(not(unix))]
     supervise_with(opts, &Arc::new(AtomicBool::new(false)), hooks)
+}
+
+/// `server run` as the account `me`: `serve` supervises, unless this is root by hand in another
+/// account's folder (#1928). The installed daemon runs as the folder's own account and passes.
+#[cfg(unix)]
+fn serve_as(opts: &Options, me: u32, serve: impl FnOnce() -> i32) -> i32 {
+    if refused_by_hand(opts, me, "run") {
+        return 1;
+    }
+    serve()
 }
 
 /// SIGTERM (launchd's stop, `kill`) and SIGINT (Ctrl-C) set a flag the supervision loop polls, so
@@ -948,6 +960,28 @@ fn others_folder(state_dir: &Path, me: u32) -> Option<u32> {
     std::fs::metadata(state_dir).ok().map(|folder| folder.uid()).filter(|&owner| owner != 0)
 }
 
+#[cfg(unix)]
+fn effective_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: a plain system call.
+    unsafe { geteuid() }
+}
+
+/// Whether `server <verb>` is refused because it would start a supervisor by hand, as root, in a
+/// folder whose account could place links there for root to write through; says so if it is.
+#[cfg(unix)]
+fn refused_by_hand(opts: &Options, me: u32, verb: &str) -> bool {
+    let Some(owner) = others_folder(&opts.state_dir, me) else { return false };
+    eprintln!(
+        "server {verb}: {} belongs to uid {owner}, and root starts no server by hand in another account's folder: sudo {}",
+        opts.state_dir.display(),
+        server_command(opts, "install")
+    );
+    true
+}
+
 /// What an ordinary account is told where only root can do `verb`; `label` names the installed daemon.
 #[cfg_attr(not(any(target_os = "macos", all(test, unix))), allow(dead_code))]
 fn only_root(opts: &Options, verb: &str, label: &str) -> String {
@@ -1138,19 +1172,8 @@ fn start(opts: &Options) -> i32 {
             return 2;
         }
         #[cfg(unix)]
-        {
-            unsafe extern "C" {
-                fn geteuid() -> u32;
-            }
-            // SAFETY: a plain system call.
-            if let Some(owner) = others_folder(&opts.state_dir, unsafe { geteuid() }) {
-                eprintln!(
-                    "server start: {} belongs to uid {owner}, and root starts no server by hand in another account's folder: sudo {}",
-                    opts.state_dir.display(),
-                    server_command(opts, "install")
-                );
-                return 1;
-            }
+        if refused_by_hand(opts, effective_uid(), "start") {
+            return 1;
         }
         if let Err(e) = spawn_detached(opts) {
             eprintln!("server start: {e}");
@@ -2186,6 +2209,35 @@ mod tests {
         assert_eq!(others_folder(&state, 0), Some(owner));
         assert_eq!(others_folder(&state, owner), None, "its own");
         assert_eq!(others_folder(&base.join("not-there"), 0), None, "root makes it");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #1928: `server run` by hand makes the check `server start` makes, and the installed daemon,
+    /// which runs its command as the folder's own account, is served. No root here: the account
+    /// that asks is given.
+    #[cfg(unix)]
+    #[test]
+    fn root_runs_nothing_by_hand_in_another_accounts_state_folder() {
+        use std::os::unix::fs::MetadataExt;
+        let (base, state, _) = state_and_outside("run");
+        let mut owner = std::fs::metadata(&state).unwrap().uid();
+        if owner == 0 {
+            std::os::unix::fs::chown(&state, Some(4242), None).unwrap();
+            owner = 4242;
+        }
+        let by_hand = parse(&args(&["run", "--state-dir", state.to_str().unwrap(), "--", "/x/engine"])).unwrap();
+        // What `install` writes into the daemon's plist, after the program and `server`.
+        let daemon = parse(&run_args(&by_hand, false)[1..]).unwrap();
+        let served = |opts: &Options, me: u32| {
+            let mut served = false;
+            let code = serve_as(opts, me, || {
+                served = true;
+                0
+            });
+            (code, served)
+        };
+        assert_eq!(served(&by_hand, 0), (1, false), "root by hand");
+        assert_eq!(served(&daemon, owner), (0, true), "the daemon's own account");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
