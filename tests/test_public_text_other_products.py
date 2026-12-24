@@ -29,7 +29,6 @@ COMPARISON = (
 NOT_PUBLIC = ("docs/dev/", "docs/releases/")
 # Names that stood outside the comparison when the rule landed (2026-12-01); only ever lowered.
 BASELINE = {
-    "README.md": 1,
     "docs/nodes/accounts.md": 4,
     "docs/extend/skills.md": 3,
     "docs/terminal/overview.md": 1,
@@ -51,6 +50,11 @@ def count_names(text: str) -> int:
     )
 
 
+# The README copies the front page, comparison sections included: names are allowed between these
+# markers, and every such block must carry its source links.
+README_COMPARISON = re.compile(r"<!-- comparison:begin -->.*?<!-- comparison:end -->", re.S)
+
+
 def public_files() -> list[Path]:
     paths = [ROOT / "README.md", ROOT / "website" / "i18n" / "en.json"]
     paths += (ROOT / "docs").rglob("*.md")
@@ -67,7 +71,11 @@ def test_other_products_are_named_only_in_the_sourced_comparison():
         name = path.relative_to(ROOT).as_posix()
         if name.startswith(COMPARISON):
             continue
-        count = count_names(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        if name == "README.md":
+            assert all(LINK in block for block in README_COMPARISON.findall(text))
+            text = README_COMPARISON.sub("", text)
+        count = count_names(text)
         if count > BASELINE.get(name, 0):
             over[name] = f"{count} names, allowed {BASELINE.get(name, 0)}"
     assert over == {}, "name other products only in docs/compare/ with a source beside each claim"
