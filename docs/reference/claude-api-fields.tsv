@@ -1818,7 +1818,7 @@ POST /v1/messages	body	messages.<AssistantMessageParam>.content.<DocumentBlockPa
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -1950,7 +1950,7 @@ POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ImageBlockParam
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -2013,7 +2013,7 @@ POST /v1/messages	body	messages.<AssistantMessageParam>.content.<RequestDocument
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -4444,7 +4444,7 @@ POST /v1/messages	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.
 POST /v1/messages	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -4576,7 +4576,7 @@ POST /v1/messages	body	messages.<UserMessageParam>.content.<ImageBlockParam>.sou
 POST /v1/messages	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -4639,7 +4639,7 @@ POST /v1/messages	body	messages.<UserMessageParam>.content.<RequestDocumentBlock
 POST /v1/messages	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -10883,7 +10883,7 @@ POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<Do
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -11015,7 +11015,7 @@ POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<Im
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -11078,7 +11078,7 @@ POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<Re
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -13509,7 +13509,7 @@ POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<Documen
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -13641,7 +13641,7 @@ POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<ImageBl
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
@@ -13704,7 +13704,7 @@ POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<Request
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
-POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not supported
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
 POST /v1/messages/count_tokens	body	messages.<UserMessageParam>.content.<RequestDocumentBlock>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly

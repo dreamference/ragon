@@ -120,7 +120,6 @@ def test_a_stream_and_a_token_count_never_pass_the_url_on(node, web):
     ("data", "media"),
     [
         (b"\xff\xd8\xff\xe0 jpeg", "image/jpeg"),
-        (b"GIF89a gif", "image/gif"),
         (b"RIFF\x10\0\0\0WEBPVP8 ", "image/webp"),
     ],
 )
@@ -357,8 +356,10 @@ def test_a_redirect_to_a_host_in_utf8_bytes_is_followed(node, web):
         ((302, {"Location": "ftp://x.example/a.png"}, b""), "only http and https"),
         ((302, {}, b""), "its server answered 302"),
         ((404, {}, PNG), "its server answered 404"),
-        ((200, {}, b"<html>"), "not a JPEG, PNG, GIF or WebP"),
-        ((200, {}, b""), "not a JPEG, PNG, GIF or WebP"),
+        ((200, {}, b"<html>"), "not a JPEG, PNG or WebP"),
+        ((200, {}, b""), "not a JPEG, PNG or WebP"),
+        ((200, {"Content-Type": "image/gif"}, b"GIF89a gif"), "not a JPEG, PNG or WebP"),
+        ((200, {"Content-Type": "image/png"}, b"GIF87a"), "not a JPEG, PNG or WebP"),
         ((200, {"Content-Length": str(images.IMAGE_LIMIT + 1)}, PNG), "larger than 5 MB"),
         ((200, {"Transfer-Encoding": "chunked"}, b"500001\r\n"), "larger than 5 MB"),
         ((200, {}, PNG + bytes(images.IMAGE_LIMIT)), "larger than 5 MB"),

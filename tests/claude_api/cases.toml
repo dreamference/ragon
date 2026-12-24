@@ -404,6 +404,15 @@ says = "takes images as base64 data or by url, not by file"
 [[rule]]
 scope = "(messages|count_tokens)"
 kind = "body"
+case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.source\.<Base64ImageSource>\.media_type\.=image/gif'
+target = "not supported"
+expect = ["refused"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/gif", "data": "R0lGODlhAQABAAAAACwAAAAAAQABAAACAkQBADs="}}]}}'
+says = "This node does not take GIF images. Send the image as JPEG, PNG or WebP."
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>(\..*)?'
 target = "partly"
 expect = ["served", "mapped"]
@@ -472,6 +481,15 @@ target = "partly"
 expect = ["ignored"]
 block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}, "transformations": {"oversized_image": "error"}}'
 name = "transformations"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<Base64ImageSource>\.media_type\.=image/gif'
+target = "not supported"
+expect = ["refused"]
+block = '{"type": "image", "source": {"type": "base64", "media_type": "image/gif", "data": "R0lGODlhAQABAAAAACwAAAAAAQABAAACAkQBADs="}}'
+says = "This node does not take GIF images. Send the image as JPEG, PNG or WebP."
 
 [[rule]]
 scope = "(messages|count_tokens)"

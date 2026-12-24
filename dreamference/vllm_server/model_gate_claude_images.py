@@ -40,6 +40,7 @@ SHOWN: Final[int] = 200
 HTTPS: Final[str] = "https"
 PORTS: Final[dict[str, int]] = {"http": 80, HTTPS: 443}
 DATA_URL: Final[str] = "data:"
+GIF_DATA: Final[str] = f"{DATA_URL}{claude.GIF_TYPE};"
 END: Final[bytes] = b"\r\n"
 ASCII_END: Final[int] = 0x80
 HTTP_OK: Final[int] = 200
@@ -51,8 +52,6 @@ WEBP_AT: Final[int] = 8
 MAGIC: Final[tuple[tuple[bytes, str], ...]] = (
     (b"\xff\xd8\xff", "image/jpeg"),
     (b"\x89PNG\r\n\x1a\n", "image/png"),
-    (b"GIF87a", "image/gif"),
-    (b"GIF89a", "image/gif"),
 )
 # IPv6 addresses that carry an IPv4 one: a translator or a tunnel would take them to that address.
 # The last network is the old site-local one, which Python counts as global.
@@ -67,6 +66,9 @@ NOT_PUBLIC: Final[tuple[ipaddress.IPv6Network, ...]] = (
 AIRGAPPED: Final[str] = (
     "This node's air-gap level is on (`/airgapped on`), so it fetches no image by URL. Send the "
     "image as base64 data."
+)
+NO_GIF: Final[str] = (
+    "messages: This node does not take GIF images. Send the image as JPEG, PNG or WebP."
 )
 UNKNOWN: Final[str] = (
     "This node could not read its air-gap level, so it fetches no image by URL. Send the image as "
@@ -86,6 +88,26 @@ class ModelGateClaudeImages:
         self.auth = auth
         self.turns = asyncio.Semaphore(MOST_AT_ONCE)
 
+    @classmethod
+    def shown(cls, chat: dict[str, Any]) -> list[dict[str, str]]:
+        """Every image of a chat request, in its order."""
+        return [
+            part[claude.IMAGE_URL]
+            for message in chat["messages"]
+            if isinstance(message["content"], list)
+            for part in message["content"]
+            if part["type"] == claude.IMAGE_URL
+        ]
+
+    @classmethod
+    def refuse_gif(cls, chat: dict[str, Any]) -> None:
+        """Raises for an image sent as a GIF: neither the gate nor the engine has a decoder for it.
+
+        Its bytes are not looked at, so a broken file ends here too.
+        """
+        if any(image["url"].startswith(GIF_DATA) for image in cls.shown(chat)):
+            raise ClaudeError(claude.INVALID, NO_GIF)
+
     async def fill(self, chat: dict[str, Any]) -> None:
         """Puts the data of every image in place of its URL.
 
@@ -95,14 +117,7 @@ class ModelGateClaudeImages:
         Raises:
             ClaudeError: The air gap is on, or an image cannot be fetched under the rules.
         """
-        images = [
-            part[claude.IMAGE_URL]
-            for message in chat["messages"]
-            if isinstance(message["content"], list)
-            for part in message["content"]
-            if part["type"] == claude.IMAGE_URL
-            and not part[claude.IMAGE_URL]["url"].startswith(DATA_URL)
-        ]
+        images = [image for image in self.shown(chat) if not image["url"].startswith(DATA_URL)]
         if not images:
             return
         level = await ClaudeAccess.level(self.auth)
@@ -156,7 +171,7 @@ class ModelGateClaudeImages:
             if data is None:
                 raise self.refusal(url, f"it is larger than {IMAGE_LIMIT >> 20} MB")
             if not self.kind(data):
-                raise self.refusal(url, "it is not a JPEG, PNG, GIF or WebP image")
+                raise self.refusal(url, "it is not a JPEG, PNG or WebP image")
             return data
         raise self.refusal(url, "it redirects too often")
 
