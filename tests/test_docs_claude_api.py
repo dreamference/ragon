@@ -81,3 +81,12 @@ def test_the_statement_of_what_compatibility_means_is_word_for_word():
     spec = (ROOT / "specs/DREAMFERENCE_RAGON_CLAUDE_API.md").read_text(encoding="utf-8")
     paragraph = spec.split("### 0.1 ")[1].split("\n\n")[1]
     assert paragraph in PAGE
+
+
+def test_every_requirement_of_the_api_spec_stands_on_its_own_line():
+    """A script once wrote a piece of itself over a paragraph and joined the next one to it."""
+    spec = public_table.ROOT / "specs" / "DREAMFERENCE_RAGON_CLAUDE_API.md"
+    lines = spec.read_text(encoding="utf-8").splitlines()
+    assert not [line[:80] for line in lines if line.count("- **CL-") > 1]
+    assert any(line.startswith("- **CL-45 as built (row CA9):** ") for line in lines)
+    assert any(line.startswith("- **CL-46.** ") for line in lines)
