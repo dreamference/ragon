@@ -828,7 +828,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             eprintln!("{error}");
             std::process::exit(1);
         }
-        ragon_automations_sched::serve::run_until_shutdown(codex_home, &home, configured_vllm_host()).await?;
+        let model_host = ragon_automations_sched::host::ModelHost::given(&node::configured_env(&node::inputs()));
+        ragon_automations_sched::serve::run_until_shutdown(codex_home, &home, model_host).await?;
         std::process::exit(0);
     }
     // `web` is the Ragon web server: the UI in a browser, relayed to the user's app-server
@@ -1912,30 +1913,7 @@ fn vllm_host_from_files(
     (user.and_then(vllm_host_from_toml), notice)
 }
 
-/// Whether a model server URL names this machine: the Gmail service and the other node-only
-/// pieces are asked for only then.
-pub fn host_is_local(host: &str) -> bool {
-    let host = host.trim();
-    let rest = ["http://", "https://"]
-        .iter()
-        .find(|scheme| host.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme)))
-        .map_or(host, |scheme| &host[scheme.len()..]);
-    let rest = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
-    // `http://localhost:x@other:8000` connects to `other`: a URL with user info is not this machine.
-    if rest.contains('@') {
-        return false;
-    }
-    let name = if let Some(bracketed) = rest.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or_default()
-    } else {
-        rest.split(['/', ':']).next().unwrap_or_default()
-    };
-    // A final dot only says that the name is whole.
-    let name = name.strip_suffix('.').unwrap_or(name);
-    // Any loopback address (127.0.1.1 is how Debian names the machine itself), or the any-address.
-    name.eq_ignore_ascii_case("localhost")
-        || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
-}
+pub use ragon_node_locator::host_is_local;
 
 /// Whether to advertise Gmail to the model: `DREAMFERENCE_RAGON_GMAIL`, then `ragon_gmail` in the
 /// config file (a repository's own file can only turn it off), then on. The same tiers as the host, and the same setting Dreamference's Python
