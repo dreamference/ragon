@@ -9,7 +9,6 @@ union merge brings back after a fix removed them. It never adds a row: a mark wi
 
 import argparse
 import ast
-import os
 import re
 import subprocess
 import sys
@@ -159,6 +158,14 @@ def differences(sources: dict[str, str], text: str) -> list[str]:
     return errors
 
 
+def _tracked(repo: Path, *options: str) -> list[str]:
+    """What ``git ls-files`` names in ``repo``."""
+    done = subprocess.run(
+        ["git", "ls-files", "-z", *options], cwd=repo, check=True, capture_output=True, text=True
+    )
+    return [name for name in done.stdout.split("\0") if name]
+
+
 def repository_sources(repo: Path = REPO, *, untracked: bool = True) -> dict[str, str]:
     """Ragon's own Python, Rust and TypeScript sources: never ``codex/`` or a vendored tree.
 
@@ -167,19 +174,12 @@ def repository_sources(repo: Path = REPO, *, untracked: bool = True) -> dict[str
             it is not on disk, as in a sparse checkout, so nobody can say which marks it carries.
     """
     others = ("--others", "--exclude-standard") if untracked else ()
-    names = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", *others],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.split("\0")
     sources: dict[str, str] = {}
-    for name in names:
+    for name in _tracked(repo, "--cached", *others):
         file = repo / name
         if not name.endswith((".py", ".rs", *TS_SUFFIXES)) or FOREIGN & set(Path(name).parts):
             continue
-        if not untracked and not os.path.lexists(file):
+        if not untracked and not (file.is_file() or file.is_symlink()):
             raise UnreadableTreeError(f"{name} is in the index and not on disk")
         if file.is_file():
             sources[name] = file.read_text(encoding="utf-8", errors="replace")
@@ -217,10 +217,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     repo = parser.parse_args(argv).repo
     file = repo / LIST
-    if not file.is_file():
-        return 0
-    before = file.read_bytes().decode("utf-8")
     try:
+        if not file.is_file():
+            if _tracked(repo, "--cached", "--", LIST):
+                raise UnreadableTreeError(f"{LIST} is in the index and not on disk")
+            return 0
+        before = file.read_bytes().decode("utf-8")
         after = without_stale_rows(repository_sources(repo, untracked=False), before)
     except UnreadableTreeError as error:
         print(f"{LIST} is unchanged: {error}", file=sys.stderr)

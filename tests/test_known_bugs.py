@@ -291,6 +291,31 @@ def test_a_tracked_file_that_is_not_on_disk_changes_nothing(merged: Checkout) ->
     assert (merged.drop_stale().returncode, merged.rows()) == (0, "")
 
 
+@pytest.mark.parametrize("how", ["sparse", "deleted", "a folder"])
+def test_a_tracked_list_that_is_not_on_disk_is_an_error(merged: Checkout, how: str) -> None:
+    """Nothing was looked at, so the answer is not "nothing to drop" (#1625)."""
+    source = PY_MARK + "def test_kept(): pass\n"
+    row = "7 tests/test_kept.py::test_kept\n"
+    merged.commit({LIST: row, "tests/test_kept.py": source, "app/a.txt": ""})
+    if how == "sparse":
+        merged.git("sparse-checkout", "set", "--cone", "app")
+    else:
+        (merged.root / LIST).unlink()
+    if how == "a folder":
+        (merged.root / LIST).mkdir()
+    done = merged.drop_stale()
+    assert done.returncode == known_bugs.UNREADABLE
+    assert done.stderr == f"{LIST} is unchanged: {LIST} is in the index and not on disk\n"
+    assert merged.git("show", f":{LIST}") == row
+
+
+def test_a_tracked_source_with_a_folder_in_its_place_changes_nothing(merged: Checkout) -> None:
+    merged.commit({LIST: "", "tests/test_kept.py": PY_MARK + "def test_kept(): pass\n"})
+    (merged.root / "tests/test_kept.py").unlink()
+    (merged.root / "tests/test_kept.py").mkdir()
+    assert merged.drop_stale().returncode == known_bugs.UNREADABLE
+
+
 def test_a_tree_without_a_list_has_nothing_to_drop(merged: Checkout) -> None:
     assert merged.drop_stale().returncode == 0
 
