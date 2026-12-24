@@ -32,20 +32,29 @@ impl Requirements {
             Some(r) if r.is_object() => r,
             _ => return Requirements::default(),
         };
+        // A restriction that cannot be read allows nothing: it is not the same as none.
         let list = |key: &str| {
-            req.get(key).and_then(Value::as_array).map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect::<Vec<_>>()
+            req.get(key).filter(|value| !value.is_null()).map(|value| {
+                value
+                    .as_array()
+                    .and_then(|items| items.iter().map(|item| item.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>())
+                    .unwrap_or_default()
             })
+        };
+        // Under either spelling, and on only when every one that is there is a real `true`.
+        let features = req.get("featureRequirements").filter(|value| !value.is_null());
+        let in_app_local_automation = match features {
+            Some(features) if !features.is_object() => Some(false),
+            _ => ["in_app_local_automation", "inAppLocalAutomation"]
+                .iter()
+                .filter_map(|key| features?.get(*key))
+                .map(|value| value == &Value::Bool(true))
+                .reduce(|one, other| one && other),
         };
         Requirements {
             allowed_approval_policies: list("allowedApprovalPolicies"),
             allowed_sandbox_modes: list("allowedSandboxModes"),
-            in_app_local_automation: req
-                .get("featureRequirements")
-                .and_then(|f| f.get("in_app_local_automation"))
-                .and_then(Value::as_bool),
+            in_app_local_automation,
         }
     }
 
