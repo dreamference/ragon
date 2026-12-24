@@ -359,8 +359,15 @@ fn shell_lines(env: &[(&'static str, String)], shell: Shell) -> String {
     lines
 }
 
+/// Whether the client reads VALUE, in a settings file's `env`, as a switch that is on. Measured with
+/// 2.1.355 and 2.1.357: `1`, `true`, `yes` and `on` in any case, trimmed; every other value is off.
+fn switched_on(value: &Value) -> bool {
+    let text = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+    matches!(text.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
 /// The names, never the values, of what FILE sets over a session with the node at ADDRESS. Empty
-/// strings are how Ragon clears the switches; an address other than the node's, empty too, leads away.
+/// strings are how Ragon clears credentials, and a switch that is off chooses nothing; an address other than the node's, empty too, leads away.
 fn user_provider_settings(file: &Path, address: &str) -> anyhow::Result<Vec<&'static str>> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -376,7 +383,10 @@ fn user_provider_settings(file: &Path, address: &str) -> anyhow::Result<Vec<&'st
     Ok(REMOVED
         .iter()
         .copied()
-        .filter(|name| env.get(*name).is_some_and(|value| value.as_str() != Some("")))
+        .filter(|name| {
+            let switch = name.starts_with("CLAUDE_CODE_USE_") || *name == "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST";
+            env.get(*name).is_some_and(|value| if switch { switched_on(value) } else { value.as_str() != Some("") })
+        })
         .chain(elsewhere.then_some(BASE_URL))
         .collect())
 }
@@ -636,6 +646,14 @@ mod tests {
         assert!(named("{}").is_empty());
         assert!(named(r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"","ANTHROPIC_BASE_URL":"http://127.0.0.1:8000/"}}"#).is_empty());
         assert_eq!(named("\u{feff}{\"env\":{\"CLAUDE_CODE_USE_VERTEX\":\"1\"}}"), ["CLAUDE_CODE_USE_VERTEX"]);
+        for off in [r#""0""#, r#""false""#, r#""FALSE""#, r#""no""#, r#""off""#, r#"" 0 ""#, r#""2""#, "false", "0", "null"] {
+            assert!(named(&format!(r#"{{"env":{{"CLAUDE_CODE_USE_BEDROCK":{off}}}}}"#)).is_empty(), "{off}");
+        }
+        for on in [r#""1""#, r#""TRUE""#, r#""yes""#, r#"" On ""#, "true", "1"] {
+            let text = format!(r#"{{"env":{{"CLAUDE_CODE_USE_BEDROCK":{on}}}}}"#);
+            assert_eq!(named(&text), ["CLAUDE_CODE_USE_BEDROCK"], "{on}");
+        }
+        assert_eq!(named(r#"{"env":{"ANTHROPIC_API_KEY":"0"}}"#), ["ANTHROPIC_API_KEY"]);
         for elsewhere in [r#""http://127.0.0.1:9""#, r#""""#, "null"] {
             assert_eq!(named(&format!(r#"{{"env":{{"ANTHROPIC_BASE_URL":{elsewhere}}}}}"#)), [BASE_URL], "{elsewhere}");
         }
