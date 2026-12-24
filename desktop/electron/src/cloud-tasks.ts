@@ -20,7 +20,7 @@ import type {
   CloudTaskSnapshot,
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
-import { pinnedCaFrom } from "./admin-connection";
+import { gateCaFrom } from "./admin-connection";
 import { remoteSessionsEnabled } from "./bridge";
 import { pinnedHttps, type AdminReply, type AdminRequest, type AdminTransport } from "./admin-forward";
 
@@ -185,8 +185,8 @@ function resolvePinnedCa(
 ): string | null {
   const explicit = env[CA_ENV]?.trim();
   if (explicit) return readPemFile(explicit);
-  if (activeNodeId) {
-    const pinned = pinnedCaFrom(codexHome, activeNodeId);
+  if (codexHome && activeNodeId) {
+    const pinned = gateCaFrom(codexHome, activeNodeId, baseUrl);
     if (pinned) return pinned;
   }
   if (isLoopbackHost(baseUrl.hostname) && localHome) {
