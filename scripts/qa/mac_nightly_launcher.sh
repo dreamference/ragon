@@ -36,6 +36,7 @@ export TZ=UTC
 mkdir -p "$DIR/logs"
 # The run's own log: a retry in the same minute must not read an earlier run's results.
 STAMP="$(date -u +%Y%m%dT%H%M%S)-$$"
+[ "${1:-}" != --build ] || STAMP="$MAC_NIGHTLY_RUN"   # started by the run below
 LOG="$DIR/logs/run-$STAMP.log"
 START=$(date +%s)
 COMMIT="-"
@@ -136,29 +137,49 @@ engine() {
     echo "engine ok: $line, $targets programs built"
 }
 
-BUILD="" ID="" OURS=""
+# The night's build, in the session the run below makes for it.
+if [ "${1:-}" = --build ]; then
+    inner
+    irc=$?
+    # The engine's build runs after a red launcher too: neither hides the other.
+    engine
+    echo "INNER-RC=$irc"
+    exit
+fi
 
-# Sets OURS to the live process groups of the build. Ninja gives every command a group of its own, so the
-# build is all descendants of its shell, and whoever is in a group that was theirs at the last look: a
-# compiler whose parent has ended is nobody's descendant any more. This script's own group is never one.
+BUILD="" ID="" OURS="" PERL=/usr/bin/perl
+
+# Sets OURS to the live process groups of the build. The build runs in a session of its own, which every
+# process it starts is in from its first moment, whatever becomes of its parent and its process group (Ninja
+# gives each command a group). One that opens another session is known by the mark in its environment, by its
+# parent, or by a group that was the build's at the last look. This script's own group is never one.
 look() {
     local now
-    until now="$(ps -axo pid=,ppid=,pgid=,stat= | awk -v root="$BUILD" -v known="$OURS" -v self="$$" '
-        BEGIN { n = split(known, k, " "); for (i = 1; i <= n; i++) group[k[i]] = 1; tree[root] = 1 }
-        { pid[NR] = $1; parent[NR] = $2; pgid[NR] = $3; if ($1 == self) own = $3 }
-        $4 ~ /^Z/ { pid[NR] = 0 }
-        END {
-            do {
-                more = 0
-                for (i = 1; i <= NR; i++) if (pid[i] && !(pid[i] in tree) && ((parent[i] in tree) || (pgid[i] in group))) {
-                    tree[pid[i]] = 1; more = 1
-                }
-            } while (more)
-            if (!NR) exit 1   # no answer from ps is not an empty list
-            for (i = 1; i <= NR; i++) if ((pid[i] in tree) && pgid[i] != own && !(pgid[i] in out)) {
-                out[pgid[i]] = 1; printf "%s ", pgid[i]
-            }
-        }')"; do sleep 1; done
+    # shellcheck disable=SC2086
+    until now="$($PERL -e '
+        my ($root, $mark, $self, @known) = @ARGV;
+        my $mac = $^O eq "darwin";
+        my (%marked, %group, %mine, %out, @rows, $own, $more);
+        $group{$_} = 1 for @known;
+        for (split /\n/, $mac ? `ps -axEww -o pid=,command=` : `ps axeww -o pid=,command=`) {
+            $marked{$1} = 1 if /^\s*(\d+) .* MAC_NIGHTLY_RUN=\Q$mark\E( |$)/;
+        }
+        for (split /\n/, `ps -axo pid=,ppid=,pgid=,sess=,stat=`) {
+            my ($pid, $parent, $pgid, $session, $state) = split;
+            $own = $pgid if $pid == $self;
+            next if $state =~ /^Z/;
+            $session = syscall(310, $pid + 0) if $mac;   # getsid: ps on a Mac prints 0
+            $mine{$pid} = 1 if $pid == $root || $session == $root || $marked{$pid} || $group{$pgid};
+            push @rows, [$pid, $parent, $pgid];
+        }
+        exit 1 unless defined $own;   # no answer from ps is not an empty list
+        do {
+            $more = 0;
+            for (@rows) { $mine{$_->[0]} = $more = 1 if !$mine{$_->[0]} && $mine{$_->[1]} }
+        } while $more;
+        for (@rows) { $out{$_->[2]} = 1 if $mine{$_->[0]} && $_->[2] != $own }
+        print join " ", sort keys %out;
+        ' "$BUILD" "$STAMP" "$$" $OURS)"; do sleep 1; done
     OURS="$now"
 }
 
@@ -182,8 +203,12 @@ halt_and() { # signal
 
 # Ends the whole build and returns once nothing of it is left.
 stop_build() {
+    [ "$BUILD" != ended ] || return 0
+    BUILD="${BUILD:-$(jobs -p)}"   # a signal can come before the line that notes it
     [ -n "$BUILD" ] || return 0
     local i
+    # Until it has its session it is still in this script's group.
+    while kill -0 "$BUILD" 2>/dev/null && [ "$(ps -o pgid= -p "$BUILD" | tr -d ' ')" != "$BUILD" ]; do sleep 0.1; done
     halt_and TERM
     for i in 1 2 3 4 5 6 7 8 9 10; do
         look
@@ -195,7 +220,7 @@ stop_build() {
         sleep 0.2
         look
     done
-    BUILD=""
+    BUILD=ended
 }
 
 # The build first, then the hold.
@@ -214,6 +239,8 @@ if ! mkdir "$LOCK" 2>/dev/null; then
         result skip "a previous run is still going (pid $(cat "$LOCK/pid"))"
         exit 3
     fi
+    # That run was killed or the Mac went down: only its own hold, another folder's run may have one too.
+    [ ! -s "$LOCK/hold" ] || "$HOLD" release "$(cat "$LOCK/hold")" >/dev/null 2>&1
     rm -rf "$LOCK"
     mkdir "$LOCK" || { result skip "lock busy"; exit 3; }
 fi
@@ -227,31 +254,26 @@ if [ "${1:-}" = --engine ]; then
     exit
 fi
 
-# A shared mac-hold: refused (rc 75) while a timing hold lives. This script gives it back, once the build has
-# ended. Its own end is 30 days away and only for a Mac that went down in the night: a Mac that slept past an
-# earlier one would wake up with a running build and no hold. It also ends when this script is gone (--pid).
+"$PERL" -e 'exit 0' 2>/dev/null || { result fail "$PERL is not there: a build could not be stopped"; exit 1; }
+
+# A shared mac-hold: refused (rc 75) while a timing hold lives. It ends when this script gives it back, once
+# nothing of the build is left, or when this script is gone (--pid). Never by the clock: mac-hold wants a
+# number of minutes, and a hundred years is beyond any sleep or clock jump of a Mac.
 if [ -x "$HOLD" ]; then
-    "$HOLD" release mac-nightly-launcher >/dev/null 2>&1   # left by a night the Mac went down in
-    ID="$("$HOLD" hold shared mac-nightly-launcher 43200 --pid $$ --note "until its build has ended" 2>"$LOG.hold")"
+    ID="$("$HOLD" hold shared mac-nightly-launcher 52596000 --pid $$ --note "until its build has ended" 2>"$LOG.hold")"
     hrc=$?
     if [ $hrc -eq 75 ]; then
         result skip "the Mac holds a timing hold (mac-hold refused a shared one)"
         exit 3
     fi
     [ -n "$ID" ] || { result skip "mac-hold gave no hold (rc $hrc), see $LOG.hold"; exit 3; }
+    echo "$ID" > "$LOCK/hold"
 fi
 
-set -m   # a process group of its own for the build
-{
-    trap - EXIT TERM INT HUP
-    inner
-    irc=$?
-    # The engine's build runs after a red launcher too: neither hides the other.
-    engine
-    echo "INNER-RC=$irc"
-} </dev/null >>"$LOG" 2>&1 &
+# shellcheck disable=SC2016
+MAC_NIGHTLY_RUN="$STAMP" "$PERL" -MPOSIX -e 'POSIX::setsid() > 0 or die "setsid: $!"; exec @ARGV or die "exec: $!"' \
+    "$BASH" "$0" --build </dev/null >>"$LOG" 2>&1 &
 BUILD=$!
-set +m
 late=0
 while kill -0 "$BUILD" 2>/dev/null; do
     if [ $(( $(date +%s) - START )) -ge $((MINUTES * 60)) ]; then
