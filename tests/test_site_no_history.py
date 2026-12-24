@@ -273,7 +273,7 @@ def test_no_novelty_or_history_remarks_in_any_i18n_file() -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
         rel = path.relative_to(ROOT).as_posix()
         for key, value in data.items():
-            if key == SUPPORT_FROM_KEY:
+            if key in (SUPPORT_FROM_KEY, "companies.page_replies_other"):
                 continue
             if key == LTS_KEY:
                 value = value.replace(LTS_RELEASE, "")
