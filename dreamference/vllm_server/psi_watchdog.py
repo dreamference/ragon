@@ -25,19 +25,21 @@ Three things are load-bearing about the timing, the first two learned from the 1
     and a round trip through dockerd — precisely the work that does not get scheduled during a
     reclaim livelock. The container's cgroup is resolved ahead of time, while the machine is still
     healthy, so that tripping is a read of one small file and a loop of kill(2).
-  * The order is fixed: sampler, kill, reports, outcome. The sampler thread starts first. Journal,
-    inbox and trip file each have a thread, woken when the kill is out or its last command hangs.
-    While a kill action or a child process is pending, the sampler itself writes only the trip
-    file, which waits for no reader. What else has no thread it sends when every child has ended or
-    was killed at its deadline: the inbox, then the journal, which may block for good.
+  * The order is fixed: sampler, kill, reports, outcome. The sampler thread starts first. File,
+    journal and inbox get a thread each, in that order, woken when the kill is out or its last
+    command hangs. While a kill action or a child process is pending, the sampler only kills, waits
+    and reaps; without any thread it also writes the file. Once every child is gone it sends the
+    rest: the inbox, then the journal, which may block for good.
 
-    Report threads | Recorded beside a hanging command | Follows it    | Lost if the guard is stopped
-                   |                                   |               | first or the inbox hangs
-    three or two   | journal, inbox, file              | -             | -
-    one            | journal, file                     | inbox         | inbox
-    none           | file                              | inbox, journal| inbox, journal
+    Report threads | Recorded beside a hanging command | Follows it     | Lost if the guard is stopped
+                   |                                   |                | first or the inbox hangs
+    three          | file, journal, inbox              | -              | -
+    two            | file, journal                     | inbox          | inbox
+    one            | file                              | inbox, journal | inbox, journal
+    none           | file, once the command has started| inbox, journal | inbox, journal
 
-    A destination that fails or never answers loses its own line in every row.
+    A destination that fails or never answers loses its own line in every row. Without any thread, a
+    disk that does not answer also holds the sampler: no report, and no deadline for the command.
 """
 
 import contextlib
@@ -104,7 +106,7 @@ REPORT_HOLD_S: Final[float] = 5.0
 REPORT_WAIT_S: Final[float] = 5.0
 INBOX_TIMEOUT_S: Final[float] = 4.0
 JOURNAL_REPORT: Final[str] = "journal"  # The one report with a second line, the outcome.
-FILE_REPORT: Final[str] = "file"  # The one report the sampler may send while a command is pending.
+FILE_REPORT: Final[str] = "file"  # The first to get a thread; the lasting record.
 # How long stop() lets a trip in progress get its last kill action and its reports out. With the two
 # samples it waits first that is 14.5 s: 5 s for a socket request without an answer, up to 5 s for a
 # `docker kill` that ends within REPORT_HOLD_S, 4 s for an inbox command that hangs when the sampler
@@ -199,12 +201,11 @@ class MemoryPressureWatchdog:
         # (reason, pressure, seconds held); None until the watchdog fires.
         self._trip_reading: tuple[str, float, float] | None = None
         # The reports nobody has taken on yet; whoever pops one sends it, so each goes out once.
-        # In the order they get a thread: the one that can block for good first, the one that waits
-        # for nothing last. The sampler goes the other way.
+        # In the order they get a thread, so the file is without one only if there is none at all.
         self._unclaimed: dict[str, Callable[[str], None]] = {
+            FILE_REPORT: self._report_to_file,
             JOURNAL_REPORT: self._report_to_journal,
             "inbox": self._report_to_inbox,
-            FILE_REPORT: self._report_to_file,
         }
         self._unsent = set(self._unclaimed)
         self._report_threads: dict[str, threading.Thread] = {}
@@ -450,13 +451,12 @@ class MemoryPressureWatchdog:
     def _release_reports(self) -> None:
         """Lets the reports out, and sends those here that have no thread even now.
 
-        Until the kill is over that is the file alone: whatever else can wait would hold up the
-        deadline of a running command.
+        Until the kill is over that is at most the file: a wait here holds up a command's deadline.
         """
         self._hold_over.set()
         self._reports_due.set()
         self._start_reports()
-        for name in reversed(tuple(self._unclaimed)):
+        for name in (FILE_REPORT, "inbox", JOURNAL_REPORT):
             allowed = name == FILE_REPORT or self._kill_over.is_set()
             if allowed and name not in self._report_threads:
                 self._send(name)
@@ -474,10 +474,10 @@ class MemoryPressureWatchdog:
 
         Whoever wrote the journal's trip line adds the outcome once the kill is over.
         """
-        assert self._trip_reading is not None
         send = self._unclaimed.pop(name, None)
         if send is None:
             return
+        assert self._trip_reading is not None
         reason, pressure, held_for_s = self._trip_reading
         with contextlib.suppress(Exception):
             send(

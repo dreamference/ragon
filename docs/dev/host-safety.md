@@ -16,15 +16,16 @@ Developer notes behind the host-safety rules in `AGENTS.md`. Specs: `specs/DREAM
 
   The kill waits for nothing else. The trip line goes to standard output (the unit's journal), `~/.local/state/ragon/psi-trips.log` and, where the command exists, `coord-inbox`, each from its own thread. The sampler thread starts first, so a report thread that cannot start never costs the guard. It is tried again once the kill is out, or as soon as the last `docker` command runs. The report threads are woken once the kill is out: after the direct signals, beside the restart policy update; after dockerd's answer; or 5 s into a `docker kill` that hangs. A destination that stalls or fails costs that one report, and only the line with the result waits for the end of the kill. When dockerd does not answer, the socket request ends after 5 s in all and `docker kill` follows at once; whether the container had stopped by itself is asked only after that. Every call names the container's ID once it was resolved, so a new container with the same name is left alone. A stop of the guard during a trip waits up to 14.5 s for the last kill action and the reports (`KillMode=mixed` keeps systemd from ending a running `docker kill` first).
 
-  The sampler sends a report that has no thread itself. While a kill action or a `docker` command is pending it writes only the trip file: a FIFO without a reader is an error at once there. The inbox (4 s) and then the journal follow when every command has ended or was killed at its deadline (30 s for `docker kill` and `docker update`, 10 s for `docker inspect`). So neither can hide the file or keep a command alive:
+  Report threads are given out in the order trip file, journal, inbox, so a missing thread is always missing from the end. While a kill action or a `docker` command is pending, the sampler only kills, waits and reaps. What has no thread it sends when every command has ended or was killed at its deadline (30 s for `docker kill` and `docker update`, 10 s for `docker inspect`): the inbox (4 s), then the journal. Only without any thread does it write the trip file itself while a command is pending.
 
-  | Report threads | Recorded beside a hanging command | Follows it | Lost if the guard is stopped first or starting the inbox command hangs |
-  |---|---|---|---|
-  | three or two | journal, inbox, file | nothing | nothing |
-  | one | journal, file | inbox | inbox |
-  | none | file | inbox, then journal | inbox and journal |
+  | Report threads | Recorded beside a hanging command | Follows it | Lost if the guard is stopped first or starting the inbox command hangs | A disk that does not answer costs |
+  |---|---|---|---|---|
+  | three | trip file, journal, inbox | nothing | nothing | the trip file |
+  | two | trip file, journal | inbox | inbox | the trip file |
+  | one | trip file | inbox, then journal | inbox and journal | the trip file |
+  | none | trip file, once the command has started | inbox, then journal | inbox and journal | every report, the command's deadline and the restart policy update, because it holds the sampler |
 
-  A destination that fails or never answers loses its own line in every row. A disk that does not answer has no time limit; it counts as a destination that hangs, and without a thread for the file it holds the sampler too.
+  A destination that fails or never answers loses its own line in every row. The start of a command has no time limit, because there is no process to end yet. If the host never starts `docker kill`, the rows with a thread keep what they record beside a hanging command, and without any thread nothing is recorded.
 
 Between the two, `start_server()` runs the memory gates. The weights must fit beside the host reserve and inside the arena, and the arena must leave the reserve. MemAvailable must then cover the arena plus a load transient. The transient is `max(MIN_LOAD_TRANSIENT_GB, LOAD_TRANSIENT_FRACTION × weights)`, unless the model's recipe carries a measured `load_transient_gb`, which replaces it for that model alone (`VLLMServerManager.load_transient_gb()`; approved for Qwen3.8-Flash-Next, whose global estimate no GB10 can meet). The floor still applies, the gate still refuses a host that cannot meet the model's own figure, and its message names where the figure came from. The watchdog does not read it. Side services with a cap are added to the requirement while they run (`side_service_allowance()`: the node's forge, 1 GiB; [forge.md](forge.md)), and the refusal names them.
 
