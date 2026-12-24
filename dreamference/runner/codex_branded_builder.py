@@ -184,10 +184,10 @@ MONITOR_PATH_LINK: Final[str] = str(Path.home() / ".local" / "bin" / "ragon-node
 
 # Scheduled automations' standalone runner (`ragon-rs/automations-runner/`,
 # specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §8 phase 3): invoked beside `ragon` by the
-# scheduler in `ragon web` and `ragon automations serve`, never linked onto PATH. Linux and macOS.
+# scheduler in `ragon web` and `ragon automations serve`, never linked onto PATH. On every system.
 AUTOMATIONS_RUNNER_PACKAGE: Final[str] = "ragon-automations-runner"
 AUTOMATIONS_RUNNER_BIN_NAME: Final[str] = "ragon-automation-run-one"
-BUILDS_AUTOMATIONS_RUNNER: Final[bool] = sys.platform.startswith(("linux", "darwin"))
+BUILDS_AUTOMATIONS_RUNNER: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
 
 # Scheduled automations' standalone CLI (`ragon-rs/automations-cli/`,
 # specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §6.3, §8 phase 6): dispatched beside `ragon` by
@@ -1220,8 +1220,8 @@ class CodexBrandedBuilder:
         environment: dict,
         installed_names: list[tuple[str, str]],
     ) -> bool:
-        """Build `ragon-automation-run-one` against real P1 in the exported tree, not on Windows."""
-        if not BUILDS_AUTOMATIONS_RUNNER or IS_WINDOWS:
+        """Build `ragon-automation-run-one` against real P1 in the exported tree."""
+        if not BUILDS_AUTOMATIONS_RUNNER:
             return True
         return cls._build_automations_sibling(
             source_dir,
