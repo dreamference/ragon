@@ -211,6 +211,22 @@ mod tests {
         ]));
     }
 
+    /// Review 3 of #269, point 5: another package keeps a file of the same name in a shared folder.
+    #[test]
+    fn a_file_without_ragons_header_gets_no_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        for text in ["another package's\nlines", "", "ragon-install-record\t2\nfile\ta\tb\n"] {
+            std::fs::write(&path, text).unwrap();
+            begin(&path, &[("older", "-".into(), "bin".into())]).unwrap();
+            note(&path, &[("file", "b".to_string(), "bin/ragon".to_string())]).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        std::fs::write(&path, b"\xff\xfe binary").unwrap();
+        note(&path, &[("file", "b".to_string(), "bin/ragon".to_string())]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xff\xfe binary");
+    }
+
     #[test]
     fn an_engine_folders_record_names_what_is_in_it() {
         let dir = tempfile::tempdir().unwrap();
