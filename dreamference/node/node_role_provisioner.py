@@ -214,8 +214,9 @@ class NodeRoleProvisioner:
             host,
             f"authorise {public.name} in ~/.ssh/authorized_keys",
             lambda: session.run(
-                f"umask 077 && mkdir -p ~/.ssh && {AUTHORIZED_KEYS_ENDS_IN_NEWLINE} && "
-                "cat >> ~/.ssh/authorized_keys",
+                FleetSession.under_keys_lock(
+                    f"{AUTHORIZED_KEYS_ENDS_IN_NEWLINE} && cat >> ~/.ssh/authorized_keys"
+                ),
                 input_text=key + "\n",
             ),
         )

@@ -287,7 +287,7 @@ def test_the_strix_compatibility_check_uses_the_measured_gpu_memory(monkeypatch,
     assert ok  # unknown model: unchanged behaviour
 
 
-def test_pin_script_moves_only_the_hip_digest_with_platform(tmp_path):
+def test_pin_script_moves_only_the_hip_pin_with_platform(tmp_path):
     registry = tmp_path / "registry.py"
     source = Path(gpu_platform.__file__).parent / "model_matrix_registry.py"
     registry.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
@@ -310,4 +310,5 @@ def test_pin_script_moves_only_the_hip_digest_with_platform(tmp_path):
     assert run.returncode == 0, run.stderr
     new = registry.read_text(encoding="utf-8")
     assert f"ragon-serve-hip@{digest}" in new
-    assert QWEN38_RAGON_IMAGE in new and "c" * 40 not in new
+    assert QWEN38_RAGON_IMAGE in new and new.count("c" * 40) == 1
+    assert f'QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "{"c" * 40}"' in new

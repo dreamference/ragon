@@ -44,13 +44,19 @@ if str(REPO_ROOT) not in sys.path:
 from dreamference.hardware.adapter_base_digest import COVERED, AdapterBaseDigest  # noqa: E402
 from dreamference.hardware.adapter_catalog import (  # noqa: E402
     DREAMFERENCE_HF_ORG,
+    REPO,
     AdapterCatalog,
 )
 from dreamference.hardware.adapter_manifest import (  # noqa: E402
+    CONFIG_FILE,
     DIGEST,
     MANIFEST_FILE,
+    NAME,
     REVISION,
+    SCHEMA,
     SIGNATURE_FILE,
+    VERSION,
+    WEIGHTS_FILE,
     AdapterManifest,
 )
 from dreamference.hardware.adapter_signature import (  # noqa: E402
@@ -67,13 +73,20 @@ CATALOG_FILE: Final[Path] = REPO_ROOT / "dreamference" / "hardware" / "adapter_c
 CATALOG_NAME: Final[str] = "ADAPTER_CATALOG"
 SOURCE_FILE: Final[str] = "source.json"
 SOURCE_KEYS: Final[frozenset[str]] = frozenset({"repo", "commit"})
+ADAPTERS_DIR: Final[str] = "adapters"
+REPO_COMMIT_SEP: Final[str] = "@"
 LAYOUT_DEPTH: Final[int] = 4  # adapters/<name>/<version>/manifest.json
 # Hugging Face keeps a file above 10 MB in LFS, with its sha256 in the metadata; anything smaller
 # than that is downloaded to be hashed, and a non-LFS file larger than this is refused.
 SMALL_FILE_LIMIT: Final[int] = 10 * 1024 * 1024
+DESIGNATED_SCRATCH_REPO: Final[str] = f"{DREAMFERENCE_HF_ORG}/adapter-sign-scratch"
 SIGN_TIMEOUT_S: Final[float] = 60.0
 KEY_MODE: Final[int] = 0o600
 TOKEN_ENV: Final[str] = "HF_ADAPTER_TOKEN"
+SCRATCH_TOKEN_ENV: Final[str] = "HF_ADAPTER_SCRATCH_TOKEN"
+RELEASE_KEY_ENV: Final[str] = "RELEASE_SIGNING_KEY"
+FIXTURE_COMMAND: Final[str] = "fixture"
+CATALOG_COMMAND: Final[str] = "catalog"
 NAME_KEY: Final[str] = "name"
 IN_ACTIONS: Final[tuple[str, str]] = ("GITHUB_ACTIONS", "true")
 
@@ -203,12 +216,14 @@ class ManifestSigner:
     """The stages of the signing job."""
 
     @classmethod
-    def check(cls, path: Path, hub: HubClient) -> Checked:
+    def check(cls, path: Path, hub: HubClient, scratch_repo: str | None = None) -> Checked:
         """Checks a manifest before anything is signed.
 
         Args:
             path: `adapters/<name>/<version>/manifest.json`.
             hub: The Hugging Face client.
+            scratch_repo: Optional scratch repository (`<org>/<repo>` or `<org>/<repo>@<commit>`)
+                for a `workflow_dispatch` dry run.
 
         Returns:
             Checked: The manifest and what was established.
@@ -222,7 +237,9 @@ class ManifestSigner:
             raise ValueError(f"{path} cannot be read ({error})") from error
         manifest = AdapterManifest.parse(data)
         cls.check_layout(path, manifest)
-        repo, commit = cls.read_source(path.parent / SOURCE_FILE, manifest.name)
+        repo, commit = cls.read_source(
+            path.parent / SOURCE_FILE, manifest.name, scratch_repo=scratch_repo
+        )
         base_alias = cls.check_pins(manifest)
         checked = Checked(path, data, manifest, repo, commit, base_alias, 0)
         checked.size = cls.check_files(manifest, repo, commit, hub)
@@ -261,12 +278,46 @@ class ManifestSigner:
             )
 
     @classmethod
-    def read_source(cls, path: Path, name: str) -> tuple[str, str]:
+    def parse_scratch_repo(
+        cls, scratch_repo: str, fallback_commit: str | None = None
+    ) -> tuple[str, str]:
+        """Resolves `--scratch-repo` and enforces the single designated scratch repository.
+
+        Args:
+            scratch_repo: The scratch target (`<org>/<repo>` or `<org>/<repo>@<commit>`).
+            fallback_commit: Commit from `source.json` when `scratch_repo` omits `@<commit>`.
+
+        Returns:
+            tuple[str, str]: Designated scratch repository and commit.
+
+        Raises:
+            ValueError: When malformed or targeting anything other than `DESIGNATED_SCRATCH_REPO`.
+        """
+        if REPO_COMMIT_SEP in scratch_repo:
+            repo, commit = AdapterCatalog.parse_repo(scratch_repo)
+        else:
+            if not REPO.fullmatch(scratch_repo):
+                raise ValueError(f"{scratch_repo!r} is not <org>/<repo> or <org>/<repo>@<commit>")
+            if fallback_commit is None or not REVISION.fullmatch(fallback_commit):
+                raise ValueError(
+                    f"{scratch_repo!r} needs @<40-hex-commit> when {SOURCE_FILE} provides none"
+                )
+            repo, commit = scratch_repo, fallback_commit
+        if repo != DESIGNATED_SCRATCH_REPO:
+            raise ValueError(
+                f"--scratch-repo must target the designated scratch repository "
+                f"{DESIGNATED_SCRATCH_REPO}, never {repo}"
+            )
+        return repo, commit
+
+    @classmethod
+    def read_source(cls, path: Path, name: str, scratch_repo: str | None = None) -> tuple[str, str]:
         """Reads `source.json`: the adapter's repository and the commit of its weights.
 
         Args:
             path: `source.json` beside the manifest.
             name: The adapter's name, which names its repository.
+            scratch_repo: Optional scratch repository override for a `workflow_dispatch` dry run.
 
         Returns:
             tuple[str, str]: The repository and the commit.
@@ -282,11 +333,103 @@ class ManifestSigner:
             raise ValueError(f"{path} must hold exactly {sorted(SOURCE_KEYS)}")
         repo, commit = AdapterCatalog.parse_repo(f"{record['repo']}@{record['commit']}")
         expected = f"{DREAMFERENCE_HF_ORG}/ragon-{name}"
+        if scratch_repo:
+            target_repo, target_commit = cls.parse_scratch_repo(scratch_repo, commit)
+            if repo not in (expected, target_repo):
+                raise ValueError(
+                    f"{path} names {repo}; expected {expected} or scratch {target_repo}"
+                )
+            return target_repo, target_commit
         if repo != expected:
             raise ValueError(
                 f"{path} names {repo}; the adapter {name!r} is published at {expected}"
             )
         return repo, commit
+
+    @classmethod
+    def stage_fixture(cls, path: Path, scratch_repo: str, hub: HubClient) -> Checked:
+        """Stages an uncommitted fixture manifest from weights already in `scratch_repo@commit`.
+
+        Args:
+            path: `adapters/<name>/<version>/manifest.json` (must not already exist).
+            scratch_repo: `<org>/<repo>@<40-hex-commit>` holding the fixture adapter files.
+            hub: The Hugging Face client.
+
+        Returns:
+            Checked: The checked fixture manifest.
+
+        Raises:
+            ValueError: When `path` exists, has the wrong layout, or `scratch_repo` lacks required files.
+        """
+        if path.exists():
+            raise ValueError(
+                f"{path} already exists; fixture staging is only for uncommitted paths"
+            )
+        parts = path.resolve().parts
+        if len(parts) < LAYOUT_DEPTH or path.name != MANIFEST_FILE or parts[-4] != ADAPTERS_DIR:
+            raise ValueError(f"{path} is not adapters/<name>/<version>/{MANIFEST_FILE}")
+        name, version = parts[-3], parts[-2]
+        if not NAME.fullmatch(name) or not VERSION.fullmatch(version):
+            raise ValueError(f"{path} is not a valid adapters/<name>/<version>/{MANIFEST_FILE}")
+        repo, commit = cls.parse_scratch_repo(scratch_repo)
+        remote = hub.files(repo, commit)
+        recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS)
+        base_repo = ModelMatrixRegistry.resolve_hf_repo(DEFAULT_MODEL_ALIAS)
+        base_rev = str(recipe["revision"])
+        files: dict[str, str] = {}
+        drafter_files: dict[str, str] = {}
+        with tempfile.TemporaryDirectory(prefix="adapter-fixture-") as work:
+            for rel in (WEIGHTS_FILE, CONFIG_FILE):
+                found = remote.get(rel)
+                if found is None:
+                    raise ValueError(f"{rel} is not in {repo} at {commit[:12]}")
+                files[rel] = f"sha256:{cls.remote_sha256(found, repo, commit, hub, Path(work))}"
+            for rel in (f"drafter/{WEIGHTS_FILE}", f"drafter/{CONFIG_FILE}"):
+                found = remote.get(rel)
+                if found is not None:
+                    drafter_files[rel] = (
+                        f"sha256:{cls.remote_sha256(found, repo, commit, hub, Path(work))}"
+                    )
+        record: dict[str, object] = {
+            "schema": SCHEMA,
+            "name": name,
+            "display_name": name.capitalize(),
+            "version": version,
+            "description": f"Scratch dry-run fixture for {name}.",
+            "base": {
+                "registry_alias": DEFAULT_MODEL_ALIAS,
+                "repo": base_repo,
+                "revision": base_rev,
+                "digest": cls.remote_base_digest(base_repo, base_rev, hub),
+            },
+            "lora": {"rank": 16, "alpha": 32, "target_modules": ["q_proj", "v_proj"]},
+            "files": files,
+            "licence": {
+                "spdx": "Apache-2.0",
+                "base_licence": "Apache-2.0",
+                "training_data": "scratch dry-run fixture",
+            },
+            "signer": "scratch-dry-run",
+        }
+        speculative = recipe.get("speculative_config")
+        if len(drafter_files) == 2 and isinstance(speculative, dict):  # noqa: PLR2004
+            d_repo, d_rev = str(speculative["model"]), str(speculative["revision"])
+            record["drafter_base"] = {
+                "repo": d_repo,
+                "revision": d_rev,
+                "digest": cls.remote_base_digest(d_repo, d_rev, hub),
+            }
+            record["drafter_adapter"] = {
+                "rank": 8,
+                "target_modules": ["q_proj"],
+                "files": drafter_files,
+            }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        (path.parent / SOURCE_FILE).write_text(
+            json.dumps({"repo": repo, "commit": commit}) + "\n", encoding="utf-8"
+        )
+        path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        return cls.check(path, hub, scratch_repo=scratch_repo)
 
     @classmethod
     def check_pins(cls, manifest: AdapterManifest) -> str:
@@ -371,7 +514,9 @@ class ManifestSigner:
         source = ModelMatrixRegistry.get_release_source(repo)
         released = source is not None and revision == source["revision"]
         if not isinstance(revision, str) or not (REVISION.fullmatch(revision) or released):
-            raise ValueError("drafter_base.revision is not a commit (nor a release-hosted drafter's tag)")
+            raise ValueError(
+                "drafter_base.revision is not a commit (nor a release-hosted drafter's tag)"
+            )
         if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
             raise ValueError("drafter_base.digest is not a sha256 digest")
         return repo, revision, digest
@@ -874,8 +1019,25 @@ def parser() -> argparse.ArgumentParser:
     check = commands.add_parser("check", help="check a manifest; nothing is signed")
     sign = commands.add_parser("sign", help="check, sign and verify")
     publish = commands.add_parser("publish", help="check, verify and upload")
-    for command in (check, sign, publish):
+    fixture = commands.add_parser(
+        "fixture", help="stage an uncommitted fixture manifest from a scratch repository"
+    )
+    for command in (check, sign, publish, fixture):
         command.add_argument("manifest", type=Path)
+    for command in (check, sign, publish):
+        command.add_argument(
+            "--scratch-repo",
+            default=None,
+            help=(
+                f"designated scratch repository ({DESIGNATED_SCRATCH_REPO} or "
+                f"{DESIGNATED_SCRATCH_REPO}@<commit>) for an isolated dry-run dispatch"
+            ),
+        )
+    fixture.add_argument(
+        "--scratch-repo",
+        required=True,
+        help=f"designated scratch repository ({DESIGNATED_SCRATCH_REPO}@<commit>) holding fixture weights",
+    )
     for command in (sign, publish):
         command.add_argument("--trusted-keys", type=Path, default=TRUSTED_KEYS)
     sign.add_argument("--key", type=Path, required=True, help="the private key, mode 0600")
@@ -900,10 +1062,23 @@ def run_check(args: argparse.Namespace, hub: HubClient) -> Checked:
     Returns:
         Checked: The result.
     """
-    checked = ManifestSigner.check(args.manifest, hub)
+    checked = ManifestSigner.check(
+        args.manifest, hub, scratch_repo=getattr(args, "scratch_repo", None)
+    )
     for note in checked.notes:
         say(f"✅ {checked.manifest.name} {checked.manifest.version}: {note}")
     return checked
+
+
+def run_fixture(args: argparse.Namespace, hub: HubClient) -> None:
+    """Stages a fixture manifest from `--scratch-repo` for a `workflow_dispatch` dry run.
+
+    Args:
+        args: The parsed command line.
+        hub: The Hugging Face client.
+    """
+    checked = ManifestSigner.stage_fixture(args.manifest, args.scratch_repo, hub)
+    say(f"✅ staged fixture {checked.path} from {checked.repo}@{checked.commit[:12]}")
 
 
 def run_publish(args: argparse.Namespace, hub: HubClient) -> None:
@@ -974,6 +1149,30 @@ def run_catalog(args: argparse.Namespace) -> None:
     say(f"✅ {CATALOG_NAME} lists {entry['name']} {entry['version']} at {entry['commit']}")
 
 
+def resolve_hub(args: argparse.Namespace) -> HubClient:
+    """Builds the Hub client for the selected mode, enforcing production/scratch secret isolation.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        HubClient: Client configured with the mode's own Hub credential (if set).
+
+    Raises:
+        ValueError: When a scratch run receives `HF_ADAPTER_TOKEN` or `RELEASE_SIGNING_KEY`.
+    """
+    is_scratch = args.command == FIXTURE_COMMAND or bool(getattr(args, "scratch_repo", None))
+    if is_scratch:
+        leaked = [env for env in (TOKEN_ENV, RELEASE_KEY_ENV) if os.environ.get(env)]
+        if leaked:
+            raise ValueError(
+                f"scratch runs use {SCRATCH_TOKEN_ENV} and a session key; "
+                f"production secret(s) {', '.join(leaked)} must not be set"
+            )
+        return HubClient(os.environ.get(SCRATCH_TOKEN_ENV) or None)
+    return HubClient(os.environ.get(TOKEN_ENV) or None)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs one stage.
 
@@ -984,14 +1183,17 @@ def main(argv: list[str] | None = None) -> int:
         int: 0 when the stage passed, 1 when it stopped (with the reason on stderr).
     """
     args = parser().parse_args(argv)
-    hub = HubClient(os.environ.get(TOKEN_ENV) or None)
-    stages = {
-        "check": lambda: run_check(args, hub),
-        "sign": lambda: run_sign(args, hub),
-        "publish": lambda: run_publish(args, hub),
-        "catalog": lambda: run_catalog(args),
-    }
     try:
+        if args.command == CATALOG_COMMAND:
+            run_catalog(args)
+            return 0
+        hub = resolve_hub(args)
+        stages = {
+            "check": lambda: run_check(args, hub),
+            "sign": lambda: run_sign(args, hub),
+            "publish": lambda: run_publish(args, hub),
+            "fixture": lambda: run_fixture(args, hub),
+        }
         stages[args.command]()
     except ValueError as error:
         return refuse(str(error))

@@ -17,6 +17,12 @@ pub const STATE_DIR: &str = "/Library/Application Support/Ragon/node";
 /// (`.config/dreamference/...`) sit under `/Library/Application Support/Ragon` (§4.2), not under
 /// the role account's `/var/empty`.
 pub const NODE_HOME: &str = "/Library/Application Support/Ragon";
+/// The node id's folder in [`NODE_HOME`]: the role account's, and every account reads there. The
+/// service also says here what the others must know when they cannot enter its `--state-dir`.
+pub const COMMON_DIR: &str = "/Library/Application Support/Ragon/.config/dreamference";
+/// The file there, and in the state folder, that says whom the node follows
+/// (ragon_remote_node::primary_only).
+pub const FACT_FILE: &str = "follows.json";
 /// The directory of the system daemons' plists.
 pub const DAEMONS_DIR: &str = "/Library/LaunchDaemons";
 /// The directory of the agents every login session loads (root's, so the user cannot change it).
@@ -365,6 +371,12 @@ fn program_arguments(plist: &str) -> Option<Vec<String>> {
     Some(list.split("<string>").skip(1).filter_map(|word| word.split_once("</string>")).map(|(word, _)| unescape(word)).collect())
 }
 
+/// The account a daemon's plist, as [`plist`] writes it, runs its service as.
+pub fn user_name(plist: &str) -> Option<String> {
+    let (_, rest) = plist.split_once("<key>UserName</key>")?;
+    Some(unescape(rest.split_once("<string>")?.1.split_once("</string>")?.0))
+}
+
 /// The installed kind from which plist exists (the daemon's first) and the console user's uid.
 pub fn installed_kind(service: &str, exists: impl Fn(&Path) -> bool, console_uid: Option<u32>) -> Option<Kind> {
     if exists(&plist_path(Kind::Daemon, service)) {
@@ -524,6 +536,13 @@ mod tests {
         );
         assert_eq!(bootout_args(agent, "ragon-node"), ["bootout", "gui/501/ai.dreamference.ragon-node"]);
         assert_eq!(kickstart_args(agent, "ragon-node"), ["kickstart", "gui/501/ai.dreamference.ragon-node"]);
+    }
+
+    #[test]
+    fn the_account_of_an_installed_daemon_is_read_from_its_plist() {
+        assert_eq!(user_name(&plist(&daemon())).as_deref(), Some(ROLE_ACCOUNT));
+        assert_eq!(user_name(&plist(&Daemon { user_name: "a&b".into(), ..daemon() })).as_deref(), Some("a&b"));
+        assert_eq!(user_name(&plist(&Daemon::agent("ragon-node", vec!["/x/ragon".into()], "/s"))), None);
     }
 
     #[test]

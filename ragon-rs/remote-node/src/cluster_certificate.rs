@@ -25,6 +25,7 @@ use x509_parser::pem::Pem;
 use x509_parser::prelude::FromDer;
 use x509_parser::revocation_list::CertificateRevocationList;
 
+use crate::primary_only::{Places, publish};
 use crate::primary_pin::{self, Pin};
 
 pub const READ_OPERATION: &str = "certificate-read";
@@ -39,7 +40,7 @@ const ISSUER: &str = "ragon-primary";
 /// The name in a node's certificate is made from its id, not from its address, which may change.
 const NODE_SUFFIX: &str = ".node.ragon.internal";
 const MAX_LABEL: usize = 63;
-pub(crate) const MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const CERTIFICATE_LABEL: &str = "CERTIFICATE";
 const CERTIFICATE_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
 const CERTIFICATE_END: &str = "-----END CERTIFICATE-----";
@@ -179,12 +180,29 @@ pub struct ClusterNode {
     folder: PathBuf,
     pin: PathBuf,
     node_id: Option<String>,
+    /// Where the other accounts of this machine read whom the node serves alone.
+    told: Option<Places>,
 }
 
 impl ClusterNode {
     /// The node whose files are the account's with this `home`.
     pub fn new(home: &Path, node_id: Option<String>) -> ClusterNode {
-        ClusterNode { folder: directory(home), pin: primary_pin::path(home), node_id }
+        ClusterNode { folder: directory(home), pin: primary_pin::path(home), node_id, told: None }
+    }
+
+    /// Says in the service's `places` that the node is closed ([`publish`]) before a
+    /// certificate closes it.
+    pub(crate) fn told_in(self, places: &Places) -> ClusterNode {
+        ClusterNode { told: Some(places.clone()), ..self }
+    }
+
+    /// Without this a program of another account would go on serving the network, so there is no
+    /// certificate without it.
+    fn tell_first(&self) -> Result<(), String> {
+        let Some(places) = &self.told else { return Ok(()) };
+        // A pairing that is taken over gets its pin after the certificate.
+        let primary = Pin::read(&self.pin).map(|pin| pin.map(|pin| pin.primary).unwrap_or_default());
+        publish(places, Some(&primary)).map_err(|error| format!("the other accounts of this machine cannot be told that it is closed: {error}"))
     }
 
     /// The request a pairing sends along with its proof.
@@ -359,6 +377,7 @@ impl ClusterNode {
             }
             Some(format!("{}{certificate}", unix_lines(&key.serialize_pem())))
         };
+        self.tell_first()?;
         self.write(TRUST_FILE, trust)?;
         if let Some(own_file) = own_file {
             self.write(NODE_FILE, &own_file)?;

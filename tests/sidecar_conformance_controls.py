@@ -85,7 +85,7 @@ def main() -> None:
         "                    reserve_gb + transient_gb,",
         "C3: the session fit ignored the live Forge cap",
     )
-    # Compile last: the resulting binary is used only for the negative run.
+    # Compile last: the resulting binaries are used only for the negative runs.
     rejects(
         gate_args,
         "ragon-rs/supervisor/src/cli.rs",
@@ -99,6 +99,24 @@ def main() -> None:
             "ragon-rs/supervisor/Cargo.toml",
             "--bin",
             "ragon-supervisor",
+        ),
+    )
+    # The gate asks for a search before it reads the supervisor's status lines, so the broken
+    # supervisor above does not hide this one.
+    rejects(
+        gate_args,
+        "ragon-rs/search-service/src/core/rank.rs",
+        '#[serde(rename = "publishedDate")]',
+        '#[serde(rename = "published_date")]',
+        "client general: ['$.results[0].publishedDate: missing']",
+        (
+            "cargo",
+            "build",
+            "--locked",
+            "--manifest-path",
+            "ragon-rs/search-service/Cargo.toml",
+            "--example",
+            "conformance_server",
         ),
     )
 

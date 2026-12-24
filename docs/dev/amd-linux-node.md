@@ -27,7 +27,9 @@ give `render` another id than the host's, and a name would then not open the dev
 The engine has no host build for this platform. It runs in `ghcr.io/dreamference/ragon-serve-hip`, an
 `linux/amd64` image with the TheRock runtime inside. The image is pinned by digest in the model matrix registry
 (`hardware/model_matrix_registry.py`); `scripts/pin_ragon_serve_image.py --platform strix-halo-linux`
-moves only that digest. Nothing on the host needs ROCm, so the host needs only the kernel driver, the
+moves that digest, the engine commit it stands for and whether that engine takes `--telemetry`. An image may
+list `telemetry` only after tracker #1800, because until then the telemetry writer refuses the spans of an engine
+that runs as root in its container. Nothing on the host needs ROCm, so the host needs only the kernel driver, the
 firmware and Docker.
 
 ## The memory path

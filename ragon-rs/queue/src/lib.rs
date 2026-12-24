@@ -15,6 +15,7 @@
 //! primary accepts one again: Codex's own retry then goes on. On a single machine nothing changes.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
@@ -169,7 +170,14 @@ impl Asking {
 
 /// Waits for `answer`, the first word of a model request's answer, and meanwhile tells the place. An
 /// answer that failed because a primary on another machine is off is given when that is back.
-pub async fn shown<T>(asking: Option<Asking>, answer: impl Future<Output = Result<T, ApiError>>) -> Result<T, ApiError> {
+///
+/// The request's future is large and is awaited deep in Codex's turn: on the heap it adds nothing to the
+/// stack there (Codex's own guardian test runs in 4 MiB).
+pub fn shown<T>(asking: Option<Asking>, answer: impl Future<Output = Result<T, ApiError>>) -> impl Future<Output = Result<T, ApiError>> {
+    shown_boxed(asking, Box::pin(answer))
+}
+
+async fn shown_boxed<T>(asking: Option<Asking>, answer: Pin<Box<impl Future<Output = Result<T, ApiError>>>>) -> Result<T, ApiError> {
     let Some(asking) = asking else { return answer.await };
     let answer = if asking.exec {
         answer.await
@@ -264,6 +272,18 @@ mod tests {
 
     fn number(place: u32) -> (String, bool) {
         (format!("You are number {place} in the queue"), true)
+    }
+
+    #[test]
+    fn a_large_request_is_not_carried_by_the_future_that_waits_for_it() {
+        let request = async {
+            let body = [0u8; 65536];
+            tokio::task::yield_now().await;
+            Ok(body.len())
+        };
+        assert!(size_of_val(&request) >= 65536);
+        let waiting = shown(None, request);
+        assert!(size_of_val(&waiting) < 8192, "{} bytes", size_of_val(&waiting));
     }
 
     #[tokio::test(start_paused = true)]

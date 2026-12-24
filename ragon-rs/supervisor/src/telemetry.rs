@@ -11,6 +11,10 @@ use ragon_log::telemetry::{self, Writer};
 /// How often the switch is read, and a writer that ended is started again.
 pub const RECHECK: Duration = Duration::from_secs(5);
 
+/// ragon-serve's flag that names the writer's endpoint. The engines of the Mac and Windows nodes are
+/// started without it: their pinned builds do not take it.
+const ENGINE_FLAG: &str = "--telemetry";
+
 /// Whether the switch is on now, in the config of the account this process runs as.
 pub fn on() -> bool {
     telemetry::default_config().is_some_and(|config| telemetry::enabled_in(&config))
@@ -24,6 +28,8 @@ pub struct Lifecycle {
     checked: Option<Instant>,
     /// The last failure said, so that it is said once.
     failure: Option<String>,
+    /// Whether the engine was started with [`ENGINE_FLAG`]: one started without it sends no span.
+    engine_sends: bool,
 }
 
 impl Lifecycle {
@@ -33,12 +39,15 @@ impl Lifecycle {
             writer: None,
             checked: None,
             failure: None,
+            engine_sends: false,
         }
     }
 
     /// For the config and the diagnostics directory of the account this process runs as.
-    pub fn of_the_user() -> Lifecycle {
+    /// `engine`: the engine's command line.
+    pub fn of_the_user(engine: &[String]) -> Lifecycle {
         let mut lifecycle = Lifecycle::new(PathBuf::new(), PathBuf::new());
+        lifecycle.engine_sends = engine.iter().any(|arg| arg == ENGINE_FLAG);
         lifecycle.place = telemetry::default_config().zip(telemetry::default_dir());
         lifecycle
     }
@@ -76,6 +85,9 @@ impl Lifecycle {
                 self.writer = writer;
                 self.failure = None;
                 say("telemetry: on, stored on this machine only");
+                if !self.engine_sends {
+                    say("telemetry: the engine runs without --telemetry: its requests leave no span");
+                }
             }
             Err(e) => {
                 if self.failure.as_ref() != Some(&e) {
@@ -106,7 +118,8 @@ mod tests {
             let home = std::env::temp_dir().join(format!("rst-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&home);
             std::fs::create_dir(&home).unwrap();
-            let lifecycle = Lifecycle::new(home.join("config.toml"), home.join("telemetry"));
+            let mut lifecycle = Lifecycle::new(home.join("config.toml"), home.join("telemetry"));
+            lifecycle.engine_sends = true;
             Bench {
                 home,
                 lifecycle,

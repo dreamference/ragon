@@ -36,6 +36,8 @@ def fake_registry() -> str:
         '    "kv-pages",\n    "lora-adapters",\n)\n'
         "QWEN38_RAGON_IMAGE: Final[str] = (\n"
         '    "ghcr.io/dreamference/ragon-serve@' + OLD_DIGEST + '"\n)\n'
+        'QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "' + "d" * 40 + '"\n'
+        "QWEN38_RAGON_HIP_TELEMETRY: Final[bool] = False\n"
         "QWEN38_RAGON_HIP_IMAGE: Final[str] = (\n"
         '    "ghcr.io/dreamference/ragon-serve-hip@sha256:' + "c" * 64 + '"\n)\n'
     )
@@ -62,11 +64,16 @@ def test_repin_is_idempotent():
     assert PIN.repin(text, COMMIT2, DIGEST2, ["kv-pages", "lora-adapters"]) == text
 
 
-def test_repin_strix_halo_replaces_only_hip_digest():
+def test_repin_strix_halo_replaces_only_the_hip_constants():
     text = PIN.repin(fake_registry(), COMMIT2, DIGEST2, [], platform="strix-halo-linux")
     assert "ghcr.io/dreamference/ragon-serve-hip@" + DIGEST2 + '"' in text
     assert "ghcr.io/dreamference/ragon-serve@" + OLD_DIGEST + '"' in text
-    assert OLD_COMMIT in text
+    assert 'QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "' + OLD_COMMIT + '"' in text
+    assert 'QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "' + COMMIT2 + '"' in text
+    assert "QWEN38_RAGON_HIP_TELEMETRY: Final[bool] = False" in text
+    text = PIN.repin(text, COMMIT2, DIGEST2, ["telemetry"], platform="strix-halo-linux")
+    assert "QWEN38_RAGON_HIP_TELEMETRY: Final[bool] = True" in text
+    assert '    "kv-pages",\n    "lora-adapters",\n)' in text
 
 
 @pytest.mark.parametrize(

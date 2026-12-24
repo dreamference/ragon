@@ -776,7 +776,9 @@ def test_an_incoming_removal_whose_stage_does_not_stop_can_be_repeated(
     AdvisorState(installed=True, half=1, peer="stage-peer").write(root)
     token = NodeServe.issue_wipe_token(tag)
     wiped, observations = [], []
-    monkeypatch.setattr(NodeRemove, "wipe_here", lambda: wiped.append(1) or True)
+    monkeypatch.setattr(
+        NodeRemove, "wipe_here", lambda keep=(): bool(keep and wiped.append(1)) or True
+    )
 
     def stop(engine) -> None:
         observations.append("stop")
@@ -843,7 +845,7 @@ def test_a_running_stage_without_its_peers_key_is_not_left_by_a_removal(
     (root / "state.json").write_text('{"installed": true, "half": 1, "peer": "stage-peer"}')
     token = NodeServe.issue_wipe_token(tag)
     monkeypatch.setattr(sys, "stdin", io.StringIO(token + "\n"))
-    monkeypatch.setattr(NodeRemove, "wipe_here", lambda: True)
+    monkeypatch.setattr(NodeRemove, "wipe_here", lambda keep=(): True)
     stage = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
         started = ProcessAdvisorEngine._start_identity(stage.pid)

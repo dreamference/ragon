@@ -107,7 +107,14 @@ exit 2
     std::fs::write(&runner, r#"#!/bin/sh
 printf '%s\n%s\n' "$RAGON_APP_SERVER_SOCKET" "$RAGON_AUTOMATION_ID" > "$CODEX_HOME/runner"
 "#).unwrap();
-    for program in [&ragon, &runner] {
+    // The queue of agent runs gives a place: the test host's own ragon-admin, which says `wait` on a
+    // machine without 16 GiB free, is not asked.
+    let admin = home.join(".local/bin/ragon-admin");
+    std::fs::create_dir_all(admin.parent().unwrap()).unwrap();
+    std::fs::write(&admin, r#"#!/bin/sh
+case "$3" in --start=*) echo start; read -r started ;; esac
+"#).unwrap();
+    for program in [&ragon, &runner, &admin] {
         std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 

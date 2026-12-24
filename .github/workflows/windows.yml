@@ -1199,6 +1199,8 @@ jobs:
           grep -q "^test result: ok. 8 passed" rollback.log
           cargo test --test typed | tee typed.log
           grep -q "^test result: ok. 3 passed" typed.log
+          cargo test --test firewall -- --include-ignored --nocapture | tee firewall.log
+          grep -q "^test result: ok. 1 passed" firewall.log
       - name: A killed engine comes back under start, service and task
         shell: bash
         run: |
@@ -1207,6 +1209,7 @@ jobs:
           cd ragon-rs/supervisor
           for drill in a_started_server_comes_back_after_a_kill_and_answers \
             registered::a_service_brings_a_killed_engine_back_and_status_says_so \
+            registered::an_install_closes_its_state_folder_and_refuses_what_another_account_put_there \
             registered::a_job_of_the_service_reads_none_of_its_keys \
             registered::a_service_of_another_program_with_the_job_services_name_is_left_alone \
             registered::a_scheduled_task_brings_a_killed_engine_back_and_status_says_so; do

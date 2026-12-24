@@ -324,6 +324,74 @@ mod registered {
         assert_eq!(query.status.code(), Some(1060), "the service is still registered");
     }
 
+    /// Tracker #1520. The pin in the state folder says which primary the node follows. Below
+    /// ProgramData, where these drills are, every user may add files to a new folder.
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn an_install_closes_its_state_folder_and_refuses_what_another_account_put_there() {
+        let setup = Setup::new("closed", |s| {
+            let _ = s.run("uninstall", false);
+        });
+        let state = setup.state().display().to_string();
+        let icacls = |args: &[&str]| -> String {
+            let out = Command::new("icacls").args(args).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success(), "icacls {args:?}: {text}");
+            text
+        };
+        let users = powershell_ok(&setup, "(New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value");
+        assert!(icacls(&[&state]).contains(&users), "users come in from ProgramData before");
+        setup.ok("install", true);
+        let after = icacls(&[&state]);
+        assert!(!after.contains(&users) && !after.contains("(I)") && after.contains(&setup.name), "{after}");
+        setup.ok("start", false);
+        setup.ok("status", false);
+        setup.ok("stop", false);
+
+        // The service's own pin admits the service alone (src/private_file.rs): it stays.
+        let settings = setup.state().join(".config").join("dreamference");
+        std::fs::create_dir_all(&settings).unwrap();
+        let pin = settings.join("primary-jwt.pub.pem").display().to_string();
+        std::fs::write(&pin, "Primary-Node: drill").unwrap();
+        let service = format!("NT SERVICE\\{}", setup.name);
+        icacls(&[&pin, "/setowner", &service]);
+        icacls(&[&pin, "/inheritance:r", "/grant:r", &format!("{service}:F")]);
+        setup.ok("uninstall", false);
+        setup.ok("install", true);
+        setup.ok("uninstall", false);
+        let refused = |by: &str, at: &str| {
+            let out = setup.run("install", true);
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(!out.status.success() && said.contains(at) && said.contains(by), "{said}");
+            let query = Command::new("sc.exe").args(["query", &setup.name]).output().unwrap();
+            assert_eq!(query.status.code(), Some(1060), "no service is left of a refused install");
+        };
+
+        // A pin that a user may change, then one that a user owns: the built-in Guest stands for them.
+        let guest = powershell_ok(&setup, "(Get-LocalUser | Where-Object { $_.SID.Value.EndsWith('-501') }).SID.Value");
+        std::fs::remove_file(&pin).unwrap();
+        std::fs::write(&pin, "Primary-Node: planted").unwrap();
+        icacls(&[&pin, "/grant", &format!("*{guest}:M")]);
+        refused(&guest, &pin);
+        icacls(&[&pin, "/remove", &format!("*{guest}")]);
+        // The same from the folder above: refused, though closing the folder would take it away.
+        icacls(&[&state, "/grant", &format!("*{guest}:(OI)(CI)M")]);
+        refused(&guest, &pin);
+        icacls(&[&state, "/remove", &format!("*{guest}")]);
+        icacls(&[&pin, "/setowner", &format!("*{guest}")]);
+        refused(&guest, &pin);
+
+        // A state folder that is a link: refused, and the list of the folder behind it stays.
+        std::fs::remove_dir_all(setup.state()).unwrap();
+        let behind = setup.root.join("behind");
+        std::fs::create_dir_all(&behind).unwrap();
+        let before = icacls(&[&behind.display().to_string()]);
+        let made = Command::new("cmd").args(["/c", "mklink", "/J", &state, &behind.display().to_string()]).output().unwrap();
+        assert!(made.status.success(), "mklink: {made:?}");
+        refused("link", &state);
+        assert_eq!(icacls(&[&behind.display().to_string()]), before);
+    }
+
     /// Tracker #1390. The node's service keeps keys that only its own account may read; what a job
     /// starts is refused them, and still works in its folder and reaches the model. No sandbox here
     /// (the drill binary has none), so it is the account alone that Windows refuses.
@@ -766,6 +834,10 @@ fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
         wait_until(30, "healthy engine", || healthy_pid(&dir).is_some());
         let place = dir.join("dreamference/logs/telemetry");
         assert_eq!(place.join("engine.sock").exists(), on);
+        // The stand-in runs without --telemetry, like the engines of the Mac and Windows nodes.
+        let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap_or_default();
+        let said = log.matches("telemetry: the engine runs without --telemetry").count();
+        assert_eq!(said, usize::from(on), "{log}");
         let producer = Producer::start(on, "engine", &place).unwrap();
         let event = Record::event(Operation::registered("engine", "engine.request").unwrap(), Severity::Info, 1);
         assert_eq!(producer.emit(&event), on);

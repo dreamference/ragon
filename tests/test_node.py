@@ -1599,8 +1599,8 @@ def test_pairing_checks_that_the_machine_that_answered_is_the_advertised_node(mo
         NodePairing,
         "run",
         classmethod(
-            lambda cls, record, request, capture=True, input_text=None: subprocess.CompletedProcess(
-                [], 0, answers[request], ""
+            lambda cls, record, request, capture=True, input_text=None, **_limits: (
+                subprocess.CompletedProcess([], 0, answers[request], "")
             )
         ),
     )
@@ -1614,10 +1614,10 @@ def test_pairing_checks_that_the_machine_that_answered_is_the_advertised_node(mo
         assert oct(NodePairing.key_path().stat().st_mode & 0o777) == "0o600"
     assert NodePairing.paired()[0]["node"] == "2222-bbbb"
     assert "loginctl enable-linger" in capsys.readouterr().out  # a job would die with its sender
-    # Another machine answering at that address: refused, and nothing is left paired.
+    # Another machine answering at that address: refused, and the pairing made before stays.
     answers["info"] = json.dumps({"node": "9999-other"})
     assert NodePairing.add("spark-2", user="owner") is False
-    assert NodePairing.paired() == []
+    assert [record["node"] for record in NodePairing.paired()] == ["2222-bbbb"]
     # Not on the network: pairing by address is tried instead (FLEET §7.6), over one login.
     tried = []
     monkeypatch.setattr(

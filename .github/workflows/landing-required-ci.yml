@@ -15,17 +15,24 @@ jobs:
   required-jobs:
     name: Landing required jobs
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    # The engine jobs may take 60 minutes each, after a wait for a runner. The step below gives them 70.
+    timeout-minutes: 72
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          sparse-checkout: scripts/required_ci_jobs.py
+          # The merge with its parents: which files the pull request changes decides whether a
+          # workflow with a path filter has to run.
+          fetch-depth: 2
+          sparse-checkout: |
+            /scripts/required_ci_jobs.py
+            /.github/workflows/
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - run: python3 -m pip install --quiet --break-system-packages pyyaml
       - name: Require every landing job on this head
         env:
           GH_TOKEN: ${{ github.token }}
           # The Actions API identifies PR runs by the source SHA and queue runs by the group SHA.
           PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python3 scripts/required_ci_jobs.py landing --repo "$GITHUB_REPOSITORY" --head "$PROOF_HEAD" --event "$GITHUB_EVENT_NAME" --wait-seconds 1800
+          python3 scripts/required_ci_jobs.py landing --repo "$GITHUB_REPOSITORY" --head "$PROOF_HEAD" --event "$GITHUB_EVENT_NAME" --wait-seconds 4200
