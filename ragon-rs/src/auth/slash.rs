@@ -179,7 +179,10 @@ pub fn render(cmd: &str, status: u16, body: &str) -> Vec<String> {
 fn send(gate: &str, request: &Request, bearer: Option<&str>) -> Result<(u16, String), String> {
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|e| e.to_string())?;
     let url = format!("{}{}", gate.trim_end_matches('/'), request.path);
-    let ca = std::env::var_os(super::CA_ENV).and_then(|path| std::fs::read(path).ok());
+    let file = std::env::var_os(super::CA_ENV).map(std::path::PathBuf::from);
+    // At a proven door the paired authority alone, as in every client of the session.
+    let alone = file.as_deref().is_some_and(super::pin::is_of_door);
+    let ca = file.and_then(|path| std::fs::read(path).ok());
     let request = request.clone();
     let bearer = bearer.map(str::to_string);
     // Its own thread and runtime: the TUI calls in from inside Codex's runtime, which cannot block.
@@ -188,7 +191,7 @@ fn send(gate: &str, request: &Request, bearer: Option<&str>) -> Result<(u16, Str
         runtime.block_on(async {
             let mut client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10));
             if let Some(cert) = ca.and_then(|pem| reqwest::Certificate::from_pem(&pem).ok()) {
-                client = client.add_root_certificate(cert);
+                client = client.tls_built_in_root_certs(!alone).add_root_certificate(cert);
             }
             let mut call = crate::proxy::bound_for(&url, client).build().map_err(|e| e.to_string())?.request(method, url);
             if let Some(bearer) = bearer {

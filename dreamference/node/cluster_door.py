@@ -361,7 +361,7 @@ class ClusterDoor:
         Raises:
             asyncio.CancelledError: When the process is asked to end.
         """
-        context = ClusterTls.door_server_context()
+        context = ClusterTls.door_server_context(gate=ModelGateTls.directory())
         servers = [
             await asyncio.start_server(
                 self.handle,

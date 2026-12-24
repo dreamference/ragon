@@ -62,7 +62,7 @@ class ClusterAuthority:
         """Signs the primary's certificate, for its nodes and for the clients at its door.
 
         Args:
-            names: The door's DNS names, lower-case.
+            names: The door's DNS names, lower-case; the primary's own node name may follow them.
             request: The certificate request (PEM, EC P-256); only the public key is used.
         """
         return cls._ask("sign-primary", *names, request=request)
