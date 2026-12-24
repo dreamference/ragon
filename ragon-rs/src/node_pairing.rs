@@ -1264,16 +1264,23 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     // its own `ragon node`. Each is tried in turn; the one that reported the id also authorises.
     let mut found: Option<(String, String, &'static str)> = None;
     for (id_command, authorize_command) in PAIR_REMOTE_COMMANDS {
-        let probe = Command::new("ssh")
-            .args(login_options(&known, PENDING_ALIAS, port, "accept-new"))
-            .arg("-n")
-            .arg(target)
-            .arg(id_command)
-            .stderr(Stdio::null())
-            .output();
-        let Ok(out) = probe else { return 1 };
+        let ask_id = |own_connection: &[&str]| {
+            let mut login = Command::new("ssh");
+            login.args(own_connection).args(login_options(&known, PENDING_ALIAS, port, "accept-new"));
+            login.arg("-n").arg(target).arg(id_command).stderr(Stdio::null()).output()
+        };
+        let Ok(mut out) = ask_id(&[]) else { return 1 };
         if crate::node_pair_ends::broken_off() {
             return 1; // nothing was sent
+        }
+        // Over a connection that the person has open already, ssh neither checks nor saves a host key. The
+        // node is asked again over one of its own, so that the id and the key are the same machine's (#1978).
+        if out.status.success() && matches!(records.has_pending_pin(), Ok(false)) {
+            let Ok(again) = ask_id(&["-o", "ControlPath=none"]) else { return 1 };
+            if crate::node_pair_ends::broken_off() {
+                return 1;
+            }
+            out = again;
         }
         if let Some((id, name)) = parse_node_answer(&String::from_utf8_lossy(&out.stdout)) {
             if out.status.success() {

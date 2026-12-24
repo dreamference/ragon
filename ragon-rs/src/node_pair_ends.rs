@@ -201,6 +201,10 @@ fn known(entry: &Entry) -> Option<Record> {
 
 fn try_unpair(records: &Records, home: &Path, typed: &str, local_only: bool) -> std::io::Result<bool> {
     let wanted = typed.trim().to_lowercase();
+    if wanted.is_empty() {
+        eprintln!("Name the node whose pairing ends: `ragon node unpair <name or id>`. Nothing was removed.");
+        return Ok(false);
+    }
     let mut found: Vec<Record> = records.on_record().iter().filter_map(known).filter(|record| record.named(&wanted)).collect();
     // An id is one node's, whatever the others are called.
     if found.iter().any(|record| record.node.to_lowercase() == wanted) {

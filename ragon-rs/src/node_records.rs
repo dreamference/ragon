@@ -156,6 +156,11 @@ impl Records {
         self.change_pins(|known| without_alias(known, PENDING_ALIAS))
     }
 
+    /// Whether the login that asked a node for its id has saved the node's host key.
+    pub fn has_pending_pin(&self) -> Result<bool> {
+        Ok(!pinned(&self.pins()?, PENDING_ALIAS).is_empty())
+    }
+
     /// Saves the host key that the node had while it was asked for its id; the reason when another one is
     /// saved for it.
     pub fn pin(&self, node: &str) -> Result<std::result::Result<(), String>> {
