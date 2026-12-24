@@ -123,7 +123,8 @@ the current incident and the alerts, without an account name.
   install` copies the program to `/usr/local/lib/ragon`, where only root can change it, and starts the
   service. With the switch off, or away from the primary, it refuses and changes nothing. An update of
   Ragon does not renew that copy: run `install` again. `uninstall` removes the service and the copy, and
-  with `--purge` the key, the recipients and the ledger too. `ragon uninstall` calls it first.
+  with `--purge` the key, the recipients and the ledger too. `ragon uninstall --node` calls
+  it first; without `--node` the watchdog stays and is named, since it may be another account's.
   On an Intel Mac where Homebrew's account owns `/usr/local/lib`, `install` refuses and names the folder:
   that account could change a program that root runs.
 - **Setup.** `ragon-primary-watchdog setup --home DIR` takes `{"sender": …, "recipients": …}` on
