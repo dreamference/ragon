@@ -132,6 +132,17 @@ describe("a job cancelled while the jobs are being read", () => {
     expect(states()).toEqual(["cancelling"]);
   });
 
+  it("holds cancelling against a list asked while the cancel is still pending", async () => {
+    const { transport, hold, states } = await page("cancelling");
+    const releaseCancel = hold("admin/v1/cancel");
+    const cancelling = transport.cancelJob!(id);
+    await transport.refreshJobs!("n1");
+    expect(states()).toEqual(["cancelling"]);
+    releaseCancel();
+    await cancelling;
+    expect(states()).toEqual(["cancelling"]);
+  });
+
   it("holds cancelling against an older record, keeps its log, and follows a fresh record", async () => {
     const { transport, hold, states } = await page("cancelling");
     const release = hold("admin/v1/operation");
