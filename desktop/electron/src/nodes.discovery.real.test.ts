@@ -198,7 +198,7 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
       return () => new Promise<void>((done) => machine.unpublishAll(() => machine.destroy(done)));
     };
     let primaryOff = await publish(primaryId, 8100, { cluster: "acceptance" });
-    const nodeOff = await publish(nodeId, 8000, { role: "node", primary: primaryId });
+    let nodeOff = await publish(nodeId, 8000, { role: "node", primary: primaryId });
 
     // Each client has a home of its own: `onNode` is a ragon on the node, the others remember the node.
     const exec = ["exec", "--skip-git-repo-check", "say hello"];
@@ -276,6 +276,13 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
         expect(node.seen.connections, `${client}: ${text}`).toBe(0);
         expect(remembered(client), client).toBe(primaryId);
       }
+      // Tracker #1649: a ragon on the node knows its own saved address when no browse shows the node.
+      await nodeOff();
+      const unseen = start("saved", exec);
+      await ended(unseen);
+      expect(node.seen.connections, unseen.text).toBe(0);
+      expect(unseen.text).toContain("from the primary");
+      nodeOff = await publish(nodeId, 8000, { role: "node", primary: primaryId });
       // Tracker #1113: the primary's server is stopped, then the whole machine is off. Every client
       // says that it waits and asks no node, and goes on by itself when the primary is back.
       fs.writeFileSync(path.join(homeOf("heir"), ".ragon", "node.json"),
