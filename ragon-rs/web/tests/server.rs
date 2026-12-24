@@ -655,8 +655,8 @@ async fn the_automations_routes_answer_503_then_reach_the_installed_handler() {
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["after"], "12+3", "{body}");
 }
 
-/// Tests that set the air-gap level in the environment take this first: the level is the process's,
-/// and two of them setting it at once would read each other's.
+/// Tests that set the air-gap level in the environment, or need the one of a folder, take this first: the
+/// level is the process's, and they would read each other's.
 static AIRGAP_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Files back to a phone: the thread's changed files are listed and one is given, only from its
@@ -1164,6 +1164,8 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
 /// websocket (relay.rs applies it to real traffic, not only to the Policy stub) and opens no HTTP route.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() {
+    // Its folder asks for `on` below, and a level in the environment comes before the folder's.
+    let _env = AIRGAP_ENV.lock().await;
     let scratch = scratch("ws-answers");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
