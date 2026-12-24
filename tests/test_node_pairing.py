@@ -374,6 +374,8 @@ class PushRecording:
             )
         if self.failure == "offline" or not self.authorized.is_file():
             return answer(255)
+        if PUSH_PUBLIC_KEY.split()[1] not in self.authorized.read_text():
+            return answer(255, err=f"{self.target}: Permission denied (publickey).\n")
         output, error = StringIO(), StringIO()
         with (
             patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
@@ -1108,6 +1110,53 @@ def test_a_push_cut_off_after_its_record_is_finished_by_the_next(push_recording,
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     [line] = push_recording.authorized.read_text().splitlines()
     assert line.endswith(f" AAAAfixture primary={PUSH_PRIMARY} ragon-node")
+
+
+@pytest.mark.parametrize("step", ["_save", "publish"])
+def test_a_push_broken_off_while_its_record_is_published_keeps_its_key(
+    push_recording, step, monkeypatch
+):
+    """#1559: a key taken back after the record was saved left a pairing no retry could use."""
+    original = getattr(NodePairing, step)
+
+    def break_off(*args, **kwargs):
+        original(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    removal = NodePairing.removal_path(NODE)  # of the node's last pairing, still open
+    removal.parent.mkdir(parents=True, exist_ok=True)
+    removal.write_text(json.dumps({"node": NODE, "name": "n", "membership": "earlier"}))
+    with monkeypatch.context() as broken:
+        broken.setattr(NodePairing, step, break_off)
+        assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert NodePairing.record_path(NODE).is_file()
+    assert "AAAAfixture" in push_recording.authorized.read_text()
+    assert removal.exists() is (step == "_save")
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert not removal.exists()
+
+
+def test_a_push_to_a_node_that_refuses_the_paired_key_says_how_to_pair_again(
+    push_recording, monkeypatch, capsys
+):
+    """#1559: the record is here and the key is gone there, so a repeat alone never succeeds."""
+    from dreamference.accounts.accounts_store import AccountsStore
+    from dreamference.node.cluster_authority import ClusterAuthority
+    from dreamference.node.node_remove import NodeRemove
+
+    monkeypatch.setattr(ClusterAuthority, "revoke_node", lambda _node: "")  # no root helper here
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    push_recording.authorized.write_text("ssh-ed25519 AAAAown me\n")
+    capsys.readouterr()
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    said = capsys.readouterr().out
+    assert "Permission denied (publickey)." in said
+    assert f"`ragon-admin node remove {NODE} --local-only`" in said and "node push" in said
+
+    removed = NodeRemove.remove(NODE, AccountsStore(), local_only=True)
+    assert removed["removed"], removed
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert "AAAAfixture" in push_recording.authorized.read_text()
 
 
 def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
