@@ -47,6 +47,8 @@ struct Args {
 }
 
 fn main() -> ExitCode {
+    // Before anything is read: this may be the program of another version.
+    ragon_update_rollback::hand_over_at_start("ragon-fetch");
     let args = Args::parse();
     if let Some(message) = ragon_web::refusal_now() {
         // As `ragon-search --json`: the level, so a script can tell a refusal from a failure.
