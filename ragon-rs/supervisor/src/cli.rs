@@ -1044,7 +1044,7 @@ fn spawn_detached(opts: &Options) -> std::io::Result<()> {
 /// `server start`'s output to the end (a script, `$x = ragon server start`) would wait for the
 /// server to stop. Our own standard handles are made non-inheritable before the spawn.
 #[cfg(windows)]
-fn keep_std_handles_from_children() {
+pub fn keep_std_handles_from_children() {
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
