@@ -5,7 +5,8 @@ stand-ins: the pair holds the rest of its answer until the window has shown the 
 
 `ragon advise "<question>"` of the same product writes into a pipe that has no room for a while, for
 good, or any more: each word arrives once, or the command reports the failure (tracker #1810). What
-fits is written, and the command ends with 0, although nobody has read it (tracker #1829).
+fits is written, and the command ends with 0, although nobody has read it (tracker #1829). After a
+skip no text is started; the one that the system already had may still appear (tracker #1859).
 
 Run with `RAGON_BIN` naming a built `ragon`; `RAGON_RELEASE_GATE=1` turns a missing binary into a
 failure.
@@ -130,7 +131,7 @@ class SlowPair(Pair):
         server.sent.set()  # type: ignore[attr-defined]
         if server.finish.wait(WAIT_S):  # type: ignore[attr-defined]
             try:
-                self._words(f"\n{json.dumps(METADATA)}")
+                self._words(f"{server.last}\n{json.dumps(METADATA)}")  # type: ignore[attr-defined]
                 self.wfile.write(b"data: [DONE]\n\n")
             except OSError:  # The command has already ended.
                 return
@@ -243,6 +244,8 @@ def test_a_window_gets_the_words_of_the_running_consult(base: Path, case: str) -
 class ByHand:
     """`ragon advise "<question>"` as typed, with a pipe as its terminal."""
 
+    stderr = subprocess.PIPE
+
     def __init__(
         self,
         base: Path,
@@ -256,7 +259,7 @@ class ByHand:
         import fcntl  # POSIX only, so not at the top: the file is collected on Windows too.
 
         events = {name: threading.Event() for name in ("release", "sent", "finish")}
-        self.pair = serve(SlowPair, more=more, **events)
+        self.pair = serve(SlowPair, more=more, last="", **events)
         set_up(base / "setup", f"http://127.0.0.1:{self.pair.server_address[1]}")
         config = base / "dreamference.toml"
         switch = f"advisor_stream = {str(stream).lower()}\n"
@@ -278,7 +281,7 @@ class ByHand:
         self.started = time.monotonic()
         command = [str(RAGON), "advise", "Name one risk."]
         self.process = subprocess.Popen(
-            command, cwd=base, env=env, stdout=self.write, stderr=subprocess.PIPE
+            command, cwd=base, env=env, stdout=self.write, stderr=self.stderr
         )
 
     def __enter__(self) -> "ByHand":
@@ -315,6 +318,13 @@ class ByHand:
         """The exit status and what the command said about it."""
         said = self.process.communicate(timeout=WAIT_S)[1].decode()
         return self.process.returncode, said
+
+    def skip_taken(self) -> None:
+        """Skips the question and returns as soon as the command has taken the skip."""
+        self.skip.write_text("")
+        end = time.monotonic() + WAIT_S
+        while self.skip.exists():
+            assert time.monotonic() < end, "the command did not take the skip"
 
     def rest(self) -> bytes:
         """Everything the terminal still gets, once the command has ended."""
@@ -375,6 +385,70 @@ def test_a_skip_ends_the_command_while_its_terminal_is_full(base: Path, waits: b
         asked.skip.write_text("")
         assert asked.end() == (1, "ragon advise: no advice: skipped by the user\n")
         assert asked.rest() == b"X" * asked.size
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["nonblocking", "blocking"])
+@pytest.mark.parametrize("stuck", ["whole", "half", "too-long"])
+def test_no_text_is_started_after_a_skip(base: Path, stuck: str, waits: bool) -> None:
+    # The reader makes room as soon as the skip is taken, while the command may still be ending.
+    # An answer that is too long is a failed one, and the skip still counts.
+    more = {"whole": " second", "half": "\u00e9" * 2600, "too-long": "\u00e9" * 3600}[stuck]
+    with ByHand(base, more, waits, 60_000) as asked:
+        asked.pair.last = " third"  # type: ignore[attr-defined]
+        if stuck == "whole":
+            asked.fill()
+            before = b"X" * asked.size
+        else:
+            assert asked.take(5) == b"first"
+            asked.pair.release.set()  # type: ignore[attr-defined]
+            assert asked.pair.sent.wait(WAIT_S)  # type: ignore[attr-defined]
+            before = more.encode()[: asked.size]
+        asked.pair.finish.set()  # type: ignore[attr-defined]
+        time.sleep(0.2)
+        asked.skip_taken()
+        assert asked.take(asked.size) == before
+        assert asked.end() == (1, "ragon advise: no advice: skipped by the user\n")
+        late = asked.rest()
+        if waits:
+            # The text that already lay in the system's write call, whole or cut off.
+            started = 0 if stuck == "whole" else asked.size
+            assert more.encode()[started:].startswith(late)
+        else:
+            assert late == b""
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["nonblocking", "blocking"])
+def test_a_skip_between_two_texts_ends_the_line(base: Path, waits: bool) -> None:
+    with ByHand(base, " second", waits, 60_000) as asked:
+        assert asked.take(5) == b"first"
+        asked.skip_taken()
+        assert asked.end() == (1, "ragon advise: no advice: skipped by the user\n")
+        assert asked.rest() == b"\n"
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["nonblocking", "blocking"])
+def test_a_full_stderr_does_not_hold_up_a_skip(
+    base: Path, waits: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unread, full = os.pipe()
+    try:
+        os.set_blocking(full, False)
+        with pytest.raises(BlockingIOError):
+            while True:
+                os.write(full, b"E" * 4096)
+        os.set_blocking(full, True)
+        monkeypatch.setattr(ByHand, "stderr", full)
+        with ByHand(base, " second", waits, 60_000) as asked:
+            asked.fill()
+            time.sleep(0.2)
+            asked.skip_taken()
+            taken = time.monotonic()
+            assert asked.process.wait(WAIT_S) == 1
+            assert time.monotonic() - taken < 3
+            assert asked.rest() == b"X" * asked.size
+    finally:
+        os.close(unread)
+        os.close(full)
 
 
 def test_a_closed_terminal_is_reported(base: Path) -> None:
