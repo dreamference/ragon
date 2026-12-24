@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import importlib.util
 import json
 import os
@@ -253,6 +254,24 @@ def test_the_page_is_complete_in_every_language(code: str) -> None:
     assert f'href="{builder.companies_path(code)}"' in (WEBSITE / code / "index.html").read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_each_language_states_the_ruled_long_term_support_lengths(code: str) -> None:
+    # Tracker #2272: 15 months for each line, a new line every 12 months, 3 months of overlap.
+    path = WEBSITE / "i18n" / "next" / "companies" / f"{code}.json"
+    strings = json.loads(path.read_text(encoding="utf-8"))
+    assert "15" in strings["companies.page_f_lts"]
+    for months in ("15", "12", "3"):
+        assert re.search(rf"(?<![0-9.]){months}(?![0-9])", strings["companies.page_life_lts_text"])
+    assert strings["companies.page_f_lts"] in html.unescape(_page(code))
+
+
+def test_the_sizing_table_leads_with_one_dgx_spark_row() -> None:
+    sizing = _page("en").split('id="sizing"', 1)[1].split("</table>", 1)[0]
+    rows = sizing.split("<tbody>", 1)[1]
+    assert rows.count("DGX Spark") == 1
+    assert rows.index("NVIDIA DGX Spark (GB10)") < rows.index("Apple")
 
 
 def test_the_certification_sentence_claims_no_standard() -> None:
