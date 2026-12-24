@@ -5,7 +5,7 @@ use std::path::Path;
 
 use ragon_supervisor::followed_primary::{FACT_FILE, Places, service_primary_in};
 use ragon_web::node_locator::set_service_primary;
-use ragon_web::search::{DEFAULT_SEARXNG_URL, searxng_url};
+use ragon_web::search::{DEFAULT_SEARXNG_URL, search, searxng_url};
 
 /// Names the state folder of the installed service; without it none is installed.
 const SERVICE_FOLDER: &str = "TEST_NODE_SERVICE";
@@ -69,6 +69,15 @@ fn a_search_learns_the_primary_from_the_nodes_service() {
     );
     says(r#"{"primary": "primary-id"}"#);
     assert_eq!(searxng_url(), "http://192.0.2.10:8888");
+    // Tracker #1822: this account has not started `ragon` since, so nothing says where that is.
+    says(r#"{"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#);
+    assert!(searxng_url().contains(".invalid:"), "{}", searxng_url());
+    let refused = search(&searxng_url(), "a question", 3, ragon_web::Level::Off).unwrap_err();
+    let hint = refused.hint.unwrap_or_default();
+    assert!(
+        hint.contains("primary node-7c1e0c7a") && hint.contains("start ragon once"),
+        "{hint}"
+    );
     set("DREAMFERENCE_SEARXNG_URL", "http://192.0.2.7:1234");
     assert_eq!(searxng_url(), "http://192.0.2.7:1234", "typed");
     let _ = std::fs::remove_dir_all(&home);

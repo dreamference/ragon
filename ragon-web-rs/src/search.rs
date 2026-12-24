@@ -734,7 +734,8 @@ mod tests {
 
     #[test]
     fn a_client_searches_through_its_node_and_a_node_through_itself() {
-        // On a node, and on a client that remembers no node, `remote_node()` is None: loopback.
+        // On a machine that follows no primary, and on a client that remembers no node,
+        // `remote_node()` is None: loopback.
         assert_eq!(searxng_url_from(None, None), DEFAULT_SEARXNG_URL);
         assert_eq!(searxng_url_from(Some("  "), None), DEFAULT_SEARXNG_URL);
         assert_eq!(
