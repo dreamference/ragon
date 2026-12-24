@@ -4,6 +4,7 @@ The gate keeps the tasks and the consumer's own sender is used, so that a report
 made shows in the task. The units are faked; the worker is the job unit's own entry point.
 """
 
+import asyncio
 import contextlib
 import errno
 import json
@@ -1336,6 +1337,20 @@ def test_a_result_is_not_lost_with_a_job_that_came_back(
     assert spool_of(line, "a") == [] and line.claimed() == []
 
 
+def work_on_node(pair: Pair, ran: list[str], *, waits: float = 0.0) -> None:
+    """A node's unit runs its worker, which waits so long for its primary's answer."""
+    job = pair.box.active[0]
+    cjc.set_unit_seams(lambda _state, jobs: Worker(jobs, ran, dies=False), pair.send)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(cjc, "START_ANSWER_LIMIT_S", waits, raising=False)
+        patch.setattr(cjc, "START_ANSWER_RETRY_S", 0.0, raising=False)
+        try:
+            AdminRunner.execute_job(job)
+        finally:
+            cjc.set_unit_seams()
+            pair.box.active.remove(job)
+
+
 class LatePair(Pair):
     """A node whose consumer dies right after it asked for the unit (#1628).
 
@@ -1361,13 +1376,7 @@ class LatePair(Pair):
     def work(self) -> None:
         """The unit's worker runs now, before the consumer makes another pass."""
         self.now = mgc.time.time()
-        job = self.box.active[0]
-        cjc.set_unit_seams(lambda _state, jobs: Worker(jobs, self.ran, dies=False), self.send)
-        try:
-            AdminRunner.execute_job(job)
-        finally:
-            cjc.set_unit_seams()
-            self.box.active.remove(job)
+        work_on_node(self, self.ran)
 
     def error(self) -> str:
         return self.owner.load()["tasks"]["a"]["error"]
@@ -1437,27 +1446,19 @@ def test_a_worker_on_a_node_tells_its_primary_that_the_hour_begins(line: Line, t
     assert seen == [mgc.RUNNING] and shown(pair.owner, "a") == mgc.COMPLETED
 
 
-def test_a_worker_on_a_node_whose_primary_is_away_runs_within_its_hour(line: Line, tmp_path: Path):
-    pair = LatePair(line.box, tmp_path / "owner", DAY_ENDS, 50 * 60)
-    pair.up = False
-    pair.work()
-    assert pair.ran == ["a"]
-    pair.up = True
-    pair.tick()
-    assert shown(pair.owner, "a") == mgc.COMPLETED and line.claimed() == []
-
-
-def test_a_late_worker_whose_primary_is_away_ends_its_task_when_the_primary_is_back(
-    line: Line, tmp_path: Path
+@pytest.mark.parametrize("ago", [60, LATE], ids=["within-the-hour", "late"])
+def test_a_worker_whose_primary_is_away_ends_its_task_when_the_primary_is_back(
+    line: Line, tmp_path: Path, ago: float
 ):
     """#1628: the primary may have ended the task, so it does not run; it does not wait for ever."""
-    pair = LatePair(line.box, tmp_path / "owner", 0.0, LATE)
+    pair = LatePair(line.box, tmp_path / "owner", 0.0, ago)
     pair.up = False
     pair.work()
     assert pair.ran == [] and shown(pair.owner, "a") == mgc.RUNNING
     pair.up = True
     pair.tick()
     assert shown(pair.owner, "a") == mgc.FAILED and pair.error() == mgc.NO_WORKER
+    assert line.box.launched == ["a"] and line.claimed() == []
 
 
 def test_a_job_waits_again_after_a_restart_of_its_node_and_has_a_new_hour(
@@ -1473,27 +1474,201 @@ def test_a_job_waits_again_after_a_restart_of_its_node_and_has_a_new_hour(
     assert line.box.running() == [] and spool_of(line, "a") == ["a.json"]
     pair.up = True
     assert pair.tick() == ["a"] and line.box.launched == ["a", "a"]
-    pair.up = False
     pair.work()
-    assert pair.ran == ["a"]
+    assert pair.ran == ["a"] and shown(pair.owner, "a") == mgc.COMPLETED
 
 
-def test_a_node_notes_its_start_before_it_asks_the_primary(line: Line, tmp_path: Path):
-    """#1628: its hour must be over before the primary's; a crash meanwhile costs nothing."""
+def test_a_node_that_dies_before_it_hears_the_yes_of_its_primary_asks_again(
+    line: Line, tmp_path: Path
+):
     pair = Pair(line.box, tmp_path / "owner")
     send = pair.send
-    came = pair.now
 
-    def slow(state: Path, envelope: dict) -> int:
-        pair.now += 5
+    def dies(state: Path, envelope: dict) -> int:
         send(state, envelope)
         raise Killed
 
-    pair.send = slow
+    pair.send = dies
     with pytest.raises(Killed):
         pair.tick()
-    note = line.box.file("a").with_suffix(mgc.SEEN)
-    assert float(note.read_text().split()[0]) == came
-    assert pair.owner.load()["tasks"]["a"][mgc.STARTED_AT] == came + 5
+    assert pair.owner.load()["tasks"]["a"][mgc.START_CLAIMED] and line.box.launched == []
     pair.send = send
     assert pair.tick() == ["a"] and line.box.launched == ["a"]
+
+
+def hand_over(pair: Pair, meanwhile) -> bool:
+    """The primary gives the task to the node, which keeps it; the answer to that is lost."""
+    state = pair.owner.load()
+    repo = {"repo_url": "https://example.com/r.git", "setup_script": ""}
+    state["environments"]["e"] = {"id": "e", "user": "u", **repo}
+    state["tasks"]["a"].update(
+        status=mgc.PENDING, secret=SECRET, environment_id="e", branch="main", prompt="x"
+    )
+    pair.owner.save(state)
+
+    async def place(_user: str) -> str:
+        return "sec-1"
+
+    async def launch(_node: str, _job: dict) -> bool:
+        meanwhile()
+        return False
+
+    return asyncio.run(pair.owner.dispatch_job("u", "a", place, launch))
+
+
+@pytest.mark.parametrize("up", [False, True], ids=["primary-away", "primary-there"])
+def test_a_worker_does_not_run_a_task_whose_hand_over_failed_at_its_primary(
+    line: Line, tmp_path: Path, up: bool
+):
+    """#1628: the node was let start it while the primary still waited for the node's answer."""
+    pair, ran = Pair(line.box, tmp_path / "owner"), []
+
+    def start() -> None:
+        line.box.dies = True  # the consumer, right after it asked for the unit
+        with pytest.raises(KeyboardInterrupt):
+            pair.tick()
+        line.box.dies = False
+
+    hand_over(pair, start)
+    assert line.box.running() == ["a"]
+    assert shown(pair.owner, "a") == mgc.FAILED
+    pair.now, pair.up = pair.now + 60, up
+    work_on_node(pair, ran)
+    assert ran == []
+    pair.up = True
+    pair.tick()
+    assert pair.owner.load()["tasks"]["a"]["error"] == mgc.NOT_TAKEN
+    assert spool_of(line, "a") == [] and line.claimed() == [] and line.box.launched == ["a"]
+
+
+def test_a_task_whose_hour_has_begun_is_not_ended_by_a_lost_hand_over(line: Line, tmp_path: Path):
+    """#1628: its worker has the primary's yes, and may be running it."""
+    pair, ran = Pair(line.box, tmp_path / "owner"), []
+    hand_over(pair, pair.tick)
+    assert shown(pair.owner, "a") == mgc.RUNNING
+    work_on_node(pair, ran)
+    assert ran == ["a"] and shown(pair.owner, "a") == mgc.COMPLETED
+
+
+@pytest.mark.parametrize("seen", [False, True], ids=["unseen", "seen-while-away"])
+def test_a_worker_has_the_whole_hour_that_its_primary_gave_it(
+    line: Line, tmp_path: Path, seen: bool
+):
+    """#1662: the primary hears after 50 minutes that the unit is up."""
+    pair = LatePair(line.box, tmp_path / "owner", 0.0, 0.0)
+    if seen:  # the node sees it at once, and the primary does not hear of it
+        pair.up = False
+        assert pair.tick() == ["a"]
+        pair.up = True
+    pair.now += 50 * 60
+    assert pair.tick() == ["a"]
+    for minutes in (11, 48):  # 61 and 109 after the claim
+        pair.now += minutes * 60
+        assert pair.tick() == ["a"] and shown(pair.owner, "a") == mgc.RUNNING
+    ran: list[str] = []
+    work_on_node(pair, ran)
+    assert ran == ["a"] and shown(pair.owner, "a") == mgc.COMPLETED
+
+
+@pytest.mark.parametrize("heard", [True, False], ids=["heard", "answer-lost"])
+def test_a_node_ends_a_waiting_worker_when_its_primary_says_so(
+    line: Line, tmp_path: Path, heard: bool
+):
+    """#1662: the hour is the primary's, also when the node does not know that it has begun."""
+    pair = LatePair(line.box, tmp_path / "owner", 0.0, 0.0)
+    pair.now += 50 * 60
+    send = pair.send
+    if not heard:
+        pair.send = lambda state, envelope: send(state, envelope) and 0
+    assert pair.tick() == ["a"]
+    pair.send = send
+    pair.now, pair.up = pair.now + mgc.JOB_LIMIT_S - 1, False
+    assert pair.tick() == ["a"], "without an answer nothing is decided"
+    pair.up = True
+    assert pair.tick() == ["a"] and shown(pair.owner, "a") == mgc.RUNNING
+    pair.now += 1
+    assert pair.tick() == [] and shown(pair.owner, "a") == mgc.FAILED
+    pair.tick()
+    assert spool_of(line, "a") == [] and line.claimed() == [] and line.box.launched == ["a"]
+
+
+@pytest.mark.parametrize("answer", [0, mgc.HTTP_UNAVAILABLE], ids=["away", "store-busy"])
+def test_a_worker_waits_for_the_answer_of_its_primary(line: Line, tmp_path: Path, answer: int):
+    """#1628: a primary that restarts costs no task."""
+    pair, ran, asked = Pair(line.box, tmp_path / "owner"), [], []
+    assert pair.tick() == ["a"]
+    send = pair.send
+
+    def later(state: Path, envelope: dict) -> int:
+        asked.append(envelope["report"]["status"])
+        return answer if len(asked) < 3 else send(state, envelope)
+
+    pair.send = later
+    work_on_node(pair, ran, waits=60.0)
+    assert asked == [mgc.STARTED] * 3 + [mgc.COMPLETED]
+    assert ran == ["a"] and shown(pair.owner, "a") == mgc.COMPLETED
+
+
+def test_a_worker_on_a_node_that_cannot_read_its_store_does_not_run(
+    line: Line, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """#1628: it cannot tell whose task it has, so it cannot tell whether that has ended."""
+    pair, ran = Pair(line.box, tmp_path / "owner"), []
+    assert pair.tick() == ["a"]
+    pair.owner.settle("u", "a", mgc.FAILED)
+    real = CloudTasks.job_task
+
+    def unread(tasks: CloudTasks, name: str) -> object:
+        if tasks.state_dir == line.box.state:
+            raise OSError(errno.EIO, "x")
+        return real(tasks, name)
+
+    monkeypatch.setattr(CloudTasks, "job_task", unread)
+    work_on_node(pair, ran)
+    assert ran == []
+
+
+def test_a_primary_of_an_earlier_version_gets_its_task_run(line: Line, tmp_path: Path):
+    """It does not know the question: it refuses the word, but only for a task that still runs."""
+    pair, ran = Pair(line.box, tmp_path / "owner"), []
+    send = pair.send
+
+    def earlier(state: Path, envelope: dict) -> int:
+        if envelope["report"]["status"] not in (mgc.STARTING, mgc.STARTED):
+            return send(state, envelope)
+        task = pair.owner.load()["tasks"]["a"]
+        return mgc.HTTP_BAD if task["status"] == mgc.RUNNING else mgc.HTTP_CONFLICT
+
+    pair.send = earlier
+    assert pair.tick() == ["a"] and pair.tick() == ["a"]
+    work_on_node(pair, ran)
+    assert ran == ["a"] and shown(pair.owner, "a") == mgc.COMPLETED
+
+
+def test_the_first_word_of_a_start_begins_the_hour_though_no_claim_is_known(
+    line: Line, tmp_path: Path
+):
+    """The primary was updated between the claim and the worker's word."""
+    pair = Pair(line.box, tmp_path / "owner")
+    word = {"task_id": "a", "secret": SECRET, "report": {"status": mgc.STARTED}}
+    pair.now += 50 * 60
+    assert pair.send(line.box.state, word) == mgc.HTTP_OK
+    pair.now += mgc.JOB_LIMIT_S - 1
+    assert shown(pair.owner, "a") == mgc.RUNNING
+    pair.now += 1
+    assert shown(pair.owner, "a") == mgc.FAILED
+
+
+def test_a_primary_gives_no_yes_to_a_task_whose_hour_is_over(line: Line, tmp_path: Path):
+    """Also while another process decides a start there, and nothing can be ended."""
+    fcntl = pytest.importorskip("fcntl")
+    pair = Pair(line.box, tmp_path / "owner")
+    assert pair.tick() == ["a"]
+    pair.now += mgc.JOB_LIMIT_S
+    word = {"task_id": "a", "secret": SECRET, "report": {"status": mgc.STARTED}}
+    descriptor = os.open(pair.owner.store_dir(), os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        assert pair.send(line.box.state, word) == mgc.HTTP_CONFLICT
+    finally:
+        os.close(descriptor)
