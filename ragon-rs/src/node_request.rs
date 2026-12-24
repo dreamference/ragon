@@ -14,6 +14,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use ragon_remote_node::node_account::NodeFiles;
 use ragon_remote_node::pairing_request::Console;
@@ -130,7 +131,7 @@ impl Machine {
         let flow = Flow::new(self, Console { input, out: &mut *out, stop: self.stop.clone() });
         let code = if options.join { flow.joining() } else { flow }.run(options.installer);
         if code == 0 && !self.only_looks {
-            for line in self.files().map(|files| node_pairing::open_web_servers(&files, node_pairing::still_open)).unwrap_or_default() {
+            for line in self.files().map(|files| node_pairing::open_web_servers(&files, || node_pairing::still_open(Duration::from_secs(60)))).unwrap_or_default() {
                 let _ = writeln!(out, "{line}");
             }
         }

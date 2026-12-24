@@ -12,6 +12,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
+use std::time::Duration;
+use std::time::Instant;
 
 use base64::Engine;
 use hmac::Mac;
@@ -748,12 +750,16 @@ fn serve_certificate(operation: &str) -> i32 {
     }
 }
 
+/// The primary gives the whole command 60 s (`NODE_TIMEOUT_S`, dreamference/node/node_certificate.py).
+const PRIMARY_WAITS: Duration = Duration::from_secs(50);
+
 /// `serve`, and after an installed certificate the web servers that did not close: the primary passes
-/// these lines on to the person who pairs.
-fn serve_and_name(operation: &str, files: &NodeFiles, serve: impl FnOnce(&NodeFiles) -> i32, open: fn() -> Vec<String>, err: &mut dyn std::io::Write) -> i32 {
+/// these lines on to the person who pairs. `open` gets the time that is left for it.
+fn serve_and_name(operation: &str, files: &NodeFiles, serve: impl FnOnce(&NodeFiles) -> i32, open: fn(Duration) -> Vec<String>, err: &mut dyn std::io::Write) -> i32 {
+    let began = Instant::now();
     let code = serve(files);
     if code == 0 && operation == cluster_certificate::INSTALL_OPERATION {
-        for line in open_web_servers(files, open) {
+        for line in open_web_servers(files, || open(PRIMARY_WAITS.saturating_sub(began.elapsed()))) {
             let _ = writeln!(err, "{line}");
         }
     }
@@ -761,14 +767,14 @@ fn serve_and_name(operation: &str, files: &NodeFiles, serve: impl FnOnce(&NodeFi
 }
 
 /// What `open` says of this machine's web servers when the node is paired; nothing when it is not.
-pub(crate) fn open_web_servers(files: &NodeFiles, open: fn() -> Vec<String>) -> Vec<String> {
+pub(crate) fn open_web_servers(files: &NodeFiles, open: impl FnOnce() -> Vec<String>) -> Vec<String> {
     if files.certified() == Ok(true) { open() } else { Vec::new() }
 }
 
 /// A line for each web server of this machine that did not close ([`ragon_web_server::old_servers`]).
-pub(crate) fn still_open() -> Vec<String> {
+pub(crate) fn still_open(within: Duration) -> Vec<String> {
     let home = ragon_airgapped::codex_home().unwrap_or_default();
-    ragon_web_server::old_servers::open_here(&ragon_web_server::auth::state_dir(&home))
+    ragon_web_server::old_servers::open_here(&ragon_web_server::auth::state_dir(&home), within)
 }
 
 /// `model-receive <key> <bytes>`: the copy on standard input, into the service's models folder
@@ -1020,14 +1026,14 @@ mod tests {
         let files = NodeFiles::Own(home.path().into(), None);
         let said = |operation: &str, code: i32| {
             let mut err = Vec::new();
-            assert_eq!(serve_and_name(operation, &files, |_| code, || vec!["an open server".into()], &mut err), code);
+            assert_eq!(serve_and_name(operation, &files, |_| { std::thread::sleep(Duration::from_millis(30)); code }, |within| vec![format!("an open server {}", within < PRIMARY_WAITS - Duration::from_millis(25))], &mut err), code);
             String::from_utf8(err).unwrap()
         };
         assert_eq!(said("certificate-install", 0), "", "the primary took the certificate back: nothing has to close");
         let folder = cluster_certificate::directory(home.path());
         std::fs::create_dir_all(&folder).unwrap();
         [cluster_certificate::NODE_FILE, cluster_certificate::TRUST_FILE].iter().for_each(|name| std::fs::write(folder.join(name), "held").unwrap());
-        assert_eq!(said("certificate-install", 0), "an open server\n");
+        assert_eq!(said("certificate-install", 0), "an open server true\n", "and the time that the installation took is off the limit");
         assert_eq!(said("certificate-install", 1), "", "nothing was installed");
         assert_eq!(said("certificate-read", 0), "");
     }
