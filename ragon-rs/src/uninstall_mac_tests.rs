@@ -1,7 +1,7 @@
 //! A Mac node as `install.sh --role node` leaves it, in a scratch folder, with stand-ins for sudo,
 //! launchctl and dscl. Nothing here reaches the machine's own: every path and tool is the test's.
 
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
 use super::*;
 
@@ -13,8 +13,9 @@ struct Node {
     mac: Mac,
 }
 
-/// `sudo` runs the command as the test's user and writes it down; `chown` and systemsetup are not
-/// for it to run. The daemons are files in `loaded/`, the accounts files in `Users/` and `Groups/`.
+/// `sudo` runs the command as the test's user and writes it down; systemsetup is not for it to run, and
+/// `chown` does nothing. The daemons are files in `loaded/` with what `launchctl print` says of them, the
+/// accounts files in `Users/` and `Groups/` with what `dscl` prints of them.
 const SUDO: &str = r#"#!/bin/sh
 [ "$1" = -v ] && exit 1
 [ "$1" = -n ] && shift
@@ -29,7 +30,7 @@ esac
 "#;
 const LAUNCHCTL: &str = r#"#!/bin/sh
 case "$1" in
-    print) [ -e "$ROOT/loaded/${2#system/}" ] || exit 113 ;;
+    print) cat "$ROOT/loaded/${2#system/}" 2>/dev/null || exit 113 ;;
     bootout) rm "$ROOT/loaded/${2#system/}" ;;
     print-disabled) printf 'disabled services = {\n\t"com.openssh.sshd" => %s\n}\n' "$(cat "$ROOT/ssh")" ;;
 esac
@@ -37,7 +38,7 @@ esac
 const DSCL: &str = r#"#!/bin/sh
 case "$2" in
     -list) ls "$ROOT$3" ;;
-    -read) grep "^$4:" "$ROOT$3" ;;
+    -read) awk -v key="$4:" '/^[^ ]/ { on = index($0, key) } on { print; found = 1 } END { if (!found) print "No such key: " key }' "$ROOT$3" ;;
     -delete) rm "$ROOT$3" ;;
 esac
 "#;
@@ -45,6 +46,20 @@ esac
 const RAGON: &str = r#"#!/bin/sh
 rm -f "$ROOT/loaded/ai.dreamference.ragon-node" "$ROOT/Library/LaunchDaemons/ai.dreamference.ragon-node.plist" "$ROOT/Library/Application Support/Ragon/node/pmset-before.txt"
 "#;
+
+/// A daemon's property list as the launcher (`macos_launchd::plist`) and Python's plistlib write it.
+fn plist(program: &Path, folder: &Path) -> String {
+    format!(
+        "<plist version=\"1.0\">\n<dict>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{}</string>\n\t\t<string>run</string>\n\t</array>\n\t<key>UserName</key>\n\t<string>_ragon</string>\n\t<key>WorkingDirectory</key>\n\t<string>{}</string>\n</dict>\n</plist>\n",
+        program.display(),
+        folder.display()
+    )
+}
+
+/// What `launchctl print` says of a daemon, shortened.
+fn printed(program: &Path, folder: &Path) -> String {
+    format!("system/x = {{\n\tstate = running\n\n\tprogram = {}\n\tworking directory = {}\n}}\n", program.display(), folder.display())
+}
 
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -54,6 +69,11 @@ fn write(path: &Path, text: &str) {
 fn script(path: &Path, text: &str, root: &Path) {
     write(path, &text.replacen('\n', &format!("\nROOT='{}'\n", root.display()), 1));
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The account as the installer makes it; `dscl` puts a value with a space in it on its own line.
+fn account(home: &Path, id: u32) -> String {
+    format!("IsHidden: 1\nNFSHomeDirectory:\n {}\nPrimaryGroupID: {id}\nUniqueID: {id}\n", home.display())
 }
 
 fn node() -> Node {
@@ -66,30 +86,38 @@ fn node() -> Node {
         tools: Some(root.join("tools")),
         over_ssh: false,
         sudo: true,
+        owner: std::fs::metadata(&root).unwrap().uid(),
     };
-    for (name, text) in [("sudo", SUDO), ("launchctl", LAUNCHCTL), ("dscl", DSCL)] {
+    for (name, text) in [("sudo", SUDO), ("launchctl", LAUNCHCTL), ("dscl", DSCL), ("chown", "#!/bin/sh\n")] {
         script(&root.join("tools").join(name), text, &root);
     }
     script(&mac.prefix.join("bin/ragon"), RAGON, &root);
     script(&root.join("client/ragon"), RAGON, &root);
     for label in LABELS {
-        write(&mac.plist(label), "<plist><string>_ragon</string></plist>");
-        write(&root.join("loaded").join(label), "");
+        let (program, folder) =
+            if label == NODE_LABEL { ("bin/ragon", mac.node()) } else { ("engine/sidecars/python/bin/python3", mac.state.clone()) };
+        write(&mac.plist(label), &plist(&mac.prefix.join(program), &folder));
+        write(&root.join("loaded").join(label), &printed(&mac.prefix.join(program), &folder));
     }
     write(&mac.prefix.join("bin/ragon.previous"), "old");
     write(&mac.prefix.join("engine-0.9.12/bin/ragon-serve"), "engine");
     write(&mac.prefix.join("engine-0.9.11/bin/ragon-serve"), "engine");
-    write(&mac.prefix.join(".engine-0.9.12.old/x"), "");
+    write(&mac.prefix.join("engine-0.9.12/lib/libpcre2-8.0.dylib"), "");
+    write(&mac.prefix.join("engine-0.9.12/sidecars/python/bin/python3"), "");
+    write(&mac.prefix.join(".engine-0.9.12.old/bin/ragon-serve"), "");
     write(&mac.prefix.join("remote-login.flock"), "");
     symlink("engine-0.9.12", mac.prefix.join("engine")).unwrap();
-    for file in ["node/model/weights", "node/drafter/weights", "node/logs/a.log", "node/launchd.log", "node/pmset-before.txt", "searxng/settings.yml", "images/secret", "speech/x", ".config/dreamference/node-id"] {
+    for file in ["node/model/weights", "node/drafter/weights", "node/engine.log", "node/launchd.log", "node/pmset-before.txt", "node/.config/dreamference/service-key", "searxng/settings.yml", "images/text_model.onnx", "speech/model.bin", ".config/dreamference/node-id"] {
         write(&mac.state.join(file), "x");
     }
+    std::fs::create_dir(mac.node().join("logs")).unwrap();
+    for dir in [mac.prefix.clone(), mac.prefix.join("bin")] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     write(&mac.logs().join("images.log"), "");
-    let account = format!("IsHidden: 1\nNFSHomeDirectory: {}\n", mac.node().display());
-    write(&root.join("Users/_ragon"), &account);
+    write(&root.join("Users/_ragon"), &account(&mac.node(), 401));
     write(&root.join("Users/person"), "");
-    write(&root.join("Groups/_ragon"), "");
+    write(&root.join("Groups/_ragon"), "PrimaryGroupID: 401\n");
     write(&root.join("ssh"), "disabled");
     Node { dir, mac }
 }
@@ -150,7 +178,7 @@ fn a_whole_node_goes_and_the_model_and_the_other_accounts_stay() {
     assert_eq!(node.tree(), MODEL);
     assert_eq!(names(&node.root().join("loaded")), Vec::<String>::new());
     // The daemons went first.
-    assert!(node.log().lines().next().unwrap().ends_with("bin/ragon server uninstall"), "{}", node.log());
+    assert!(node.log().lines().next().unwrap().contains("bin/ragon server uninstall --state-dir "), "{}", node.log());
     assert!(!node.log().contains("systemsetup"), "Remote Login was not the installer's");
 }
 
@@ -185,7 +213,7 @@ fn a_daemon_that_stays_loaded_stops_the_rest_and_is_named() {
         write(&node.root().join("fails"), fails);
         let options = Options { node: true, yes: true, purge: false };
         assert_eq!(run(&node.mac, &options, Path::new("/x"), Some("client")), Some(1), "the client stays for the next run");
-        for path in [node.mac.prefix.join("engine-0.9.12/bin/ragon-serve"), node.mac.node().join("logs/a.log"), node.root().join("Users/_ragon")] {
+        for path in [node.mac.prefix.join("engine-0.9.12/bin/ragon-serve"), node.mac.node().join("engine.log"), node.root().join("Users/_ragon")] {
             assert!(path.exists(), "{label}: {}", path.display());
         }
         std::fs::remove_file(node.root().join("fails")).unwrap();
@@ -198,7 +226,7 @@ fn a_daemon_that_stays_loaded_stops_the_rest_and_is_named() {
 #[test]
 fn a_step_that_fails_is_named_and_the_others_go_on() {
     let node = node();
-    write(&node.root().join("fails"), "engine-0.9.11");
+    write(&node.root().join("fails"), "rm -f @/engine-0.9.11/".replace('@', &node.mac.prefix.to_string_lossy()).as_str());
     let report = node.remove();
     assert_eq!(report.left.len(), 1, "{report:?}");
     assert!(report.left[0].contains("engine-0.9.11: no can do"), "{report:?}");
@@ -275,9 +303,10 @@ fn the_account_stays_for_another_daemon_and_when_it_is_not_the_installers() {
     assert!(forge.root().join("Users/_ragon").exists());
 
     let other = node();
-    write(&other.root().join("Users/_ragon"), "IsHidden: 1\nNFSHomeDirectory: /var/elsewhere\n");
+    write(&other.root().join("Users/_ragon"), &account(Path::new("/var/elsewhere"), 401));
     let report = other.remove();
-    assert_eq!(report.left.len(), 1, "{report:?}");
+    assert_eq!(report.left, Vec::<String>::new());
+    assert!(report.kept.iter().any(|line| line.contains(&format!("dscl . -delete /Users/{ACCOUNT}"))), "{report:?}");
     assert!(other.root().join("Users/_ragon").exists() && other.root().join("Groups/_ragon").exists());
 }
 
@@ -305,4 +334,191 @@ fn remote_login_goes_off_only_when_the_installer_switched_it_on() {
     assert!(report.kept.iter().any(|line| line.contains("signed in over it")), "{report:?}");
     let (state, receipt, report) = on(true, false, true);
     assert_eq!((state.as_str(), receipt, report.left.len()), ("enabled", true, 1), "the receipt stays for the next run: {report:?}");
+}
+
+/// The seven points of the review of #269 (rel12-review-269-1), one test or more each.
+#[test]
+fn files_inside_the_installers_folders_that_it_did_not_place_stay() {
+    for purge in [false, true] {
+        let node = node();
+        let mine = [
+            node.mac.node().join("backup/photos/one.jpg"),
+            node.mac.node().join("logs/diary.txt"),
+            node.mac.prefix.join("engine-2-notes/todo.txt"),
+            node.mac.prefix.join("engine-0.9.12/notes/todo.txt"),
+            node.mac.prefix.join("engine-0.9.12/bin/my-tool"),
+            node.mac.state.join("images/holiday.jpg"),
+            node.mac.state.join(".config/dreamference/config.toml"),
+        ];
+        for path in &mine {
+            write(path, "person");
+        }
+        let report = node.mac.remove(&node.root().join("client/ragon"), purge);
+        assert_eq!(report.left, Vec::<String>::new());
+        for path in &mine {
+            assert!(path.exists(), "{} is gone (purge: {purge})", path.display());
+        }
+        let named = |path: &Path| report.kept.iter().any(|line| names_path(line, path));
+        assert!(mine.iter().all(|path| path.ancestors().any(named)), "{report:?}");
+        for gone in ["engine-0.9.12/lib", "engine-0.9.12/sidecars", "engine-0.9.12/bin/ragon-serve", "engine-0.9.11"] {
+            assert!(!node.mac.prefix.join(gone).exists(), "{gone}");
+        }
+        assert_eq!(node.mac.node().join("model").exists(), !purge);
+        assert!(!node.mac.node().join("engine.log").exists() && !node.mac.state.join("speech").exists());
+        assert_eq!(node.mac.plan(purge), Vec::<String>::new(), "nothing of the node is left");
+    }
+}
+
+/// Nothing ran as root and nothing changed.
+fn refused(node: &Node, what: &str) {
+    let before = (node.tree(), names(&node.root().join("loaded")), node.log());
+    let report = node.remove();
+    assert!(!report.left.is_empty(), "{what}: {report:?}");
+    let yes = Options { node: true, yes: true, purge: false };
+    assert_eq!(run(&node.mac, &yes, &node.root().join("client/ragon"), Some("client")), Some(1), "{what}");
+    assert_eq!((node.tree(), names(&node.root().join("loaded")), node.log()), before, "{what}");
+}
+
+#[test]
+fn a_folder_that_leads_elsewhere_refuses_before_a_daemon_is_stopped() {
+    type Choose = fn(&Mac) -> PathBuf;
+    let links: [Choose; 7] = [
+        |mac| mac.library.join("LaunchDaemons"),
+        |mac| mac.library.join("Logs"),
+        |mac| mac.prefix.clone(),
+        |mac| mac.prefix.parent().unwrap().to_path_buf(),
+        |mac| mac.state.clone(),
+        |mac| mac.node(),
+        |mac| mac.state.join(".config/dreamference"),
+    ];
+    for choose in links {
+        let node = node();
+        let (path, moved) = (choose(&node.mac), node.root().join("moved"));
+        std::fs::rename(&path, &moved).unwrap();
+        symlink(&moved, &path).unwrap();
+        write(&moved.join("sentinel"), "person");
+        refused(&node, &path.display().to_string());
+        assert!(moved.join("sentinel").exists() && names(&moved).len() > 1, "{}", path.display());
+    }
+}
+
+#[test]
+fn relative_and_nested_roots_are_refused() {
+    let mut relative = node();
+    relative.mac.prefix = "usr/local/lib/ragon".into();
+    refused(&relative, "relative");
+    let mut up = node();
+    up.mac.state = up.mac.state.join("../Ragon");
+    refused(&up, "..");
+    let mut nested = node();
+    nested.mac.prefix = nested.mac.state.join("ragon");
+    refused(&nested, "nested");
+}
+
+#[test]
+fn a_ragon_in_the_prefix_that_others_can_write_is_not_run() {
+    let open = node();
+    std::fs::set_permissions(open.mac.prefix.join("bin/ragon"), std::fs::Permissions::from_mode(0o777)).unwrap();
+    refused(&open, "anyone can write it");
+    let mut other = node();
+    other.mac.owner += 1;
+    refused(&other, "not root's");
+}
+
+#[test]
+fn a_daemon_of_another_install_stops_the_run() {
+    let elsewhere = Path::new("/opt/ragon");
+    // The daemon that works is another prefix's, and this one is half installed.
+    for (label, program) in [(LABELS[0], "bin/ragon"), (LABELS[2], "engine/sidecars/python/bin/python3")] {
+        let node = node();
+        write(&node.mac.plist(label), &plist(&elsewhere.join(program), &node.mac.node()));
+        write(&node.root().join("loaded").join(label), &printed(&elsewhere.join(program), &node.mac.node()));
+        refused(&node, label);
+        // Loaded from a property list that is no longer there.
+        std::fs::remove_file(node.mac.plist(label)).unwrap();
+        refused(&node, "only loaded");
+    }
+    // The same program with another state folder.
+    let state = node();
+    write(&state.mac.plist(NODE_LABEL), &plist(&state.mac.prefix.join("bin/ragon"), Path::new("/srv/ragon/node")));
+    refused(&state, "another state");
+}
+
+#[test]
+fn only_the_installs_own_account_and_group_go() {
+    let left = |node: &Node| {
+        let report = node.remove();
+        assert_eq!(report.left, Vec::<String>::new());
+        (node.root().join("Users/_ragon").exists(), node.root().join("Groups/_ragon").exists())
+    };
+    // Only a group, from before the install.
+    let group = node();
+    std::fs::remove_file(group.root().join("Users/_ragon")).unwrap();
+    assert_eq!(left(&group), (false, true));
+    assert_eq!(group.mac.plan(false), Vec::<String>::new(), "the next run has nothing to do");
+    // A home that only ends like the node's.
+    let suffix = node();
+    write(&suffix.root().join("Users/_ragon"), &account(Path::new(&format!("/Volumes/old{}", suffix.mac.node().display())), 401));
+    assert_eq!(left(&suffix), (true, true));
+    // The account is the installer's, the group of its name another one, or one with members.
+    for text in ["PrimaryGroupID: 80\n", "PrimaryGroupID: 401\nGroupMembership: person\n"] {
+        let other = node();
+        write(&other.root().join("Groups/_ragon"), text);
+        assert_eq!(left(&other), (false, true), "{text}");
+    }
+    // The installer stopped before its last step, which hides the account.
+    let half = node();
+    let text = account(&half.mac.node(), 401).replace("IsHidden: 1\n", "");
+    write(&half.root().join("Users/_ragon"), &text);
+    assert_eq!(left(&half), (false, false));
+}
+
+#[test]
+fn an_account_that_could_not_be_deleted_goes_with_the_next_run() {
+    for fails in [format!("-delete /Groups/{ACCOUNT}"), format!("-delete /Users/{ACCOUNT}")] {
+        let node = node();
+        write(&node.root().join("fails"), &fails);
+        assert_eq!(node.remove().left.len(), 1);
+        std::fs::remove_file(node.root().join("fails")).unwrap();
+        assert_eq!(node.remove().left, Vec::<String>::new());
+        assert_eq!(node.tree(), MODEL, "{fails}");
+    }
+}
+
+#[test]
+fn the_nodes_own_ragon_stays_until_everything_else_went() {
+    // The client is gone, and the run is the node's own ragon's.
+    let own = |node: &Node| node.mac.prefix.join("bin/ragon");
+    for fails in ["engine-0.9.11/bin".to_string(), format!("-delete /Users/{ACCOUNT}"), "images.log".to_string()] {
+        let node = node();
+        let yes = Options { node: true, yes: true, purge: false };
+        write(&node.root().join("fails"), &fails);
+        assert_eq!(run(&node.mac, &yes, &own(&node), None), Some(1), "{fails}");
+        assert!(own(&node).exists(), "{fails}: no ragon is left to run it again");
+        std::fs::remove_file(node.root().join("fails")).unwrap();
+        assert_eq!(run(&node.mac, &yes, &own(&node), None), Some(0), "{fails}");
+        assert_eq!(node.tree(), MODEL, "{fails}");
+    }
+}
+
+#[test]
+fn only_the_installers_own_record_switches_remote_login_off() {
+    type Make = fn(&Path);
+    let stale: [(&str, Make); 3] = [
+        ("a file", |path| write(path, "")),
+        ("a link", |path| symlink("bin", path).unwrap()),
+        ("a folder with something in it", |path| write(&path.join("notes"), "person")),
+    ];
+    for (what, make) in stale {
+        let node = node();
+        let receipt = node.mac.prefix.join(RECEIPT);
+        write(&node.root().join("ssh"), "enabled");
+        make(&receipt);
+        assert!(!node.mac.plan(false).iter().any(|line| line.contains("Remote Login")), "{what}");
+        let report = node.remove();
+        assert_eq!(std::fs::read_to_string(node.root().join("ssh")).unwrap(), "enabled", "{what}");
+        assert!(!node.log().contains("systemsetup"), "{what}: {}", node.log());
+        assert!(is(&receipt) != Is::Absent, "{what}");
+        assert!(report.kept.iter().any(|line| names_path(line, &receipt)), "{what}: {report:?}");
+    }
 }
