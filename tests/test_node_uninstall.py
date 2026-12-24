@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import os
 import platform
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -144,13 +145,17 @@ def uninstall(home, *args, as_root=False, ragon=None, **env):
     # Keep the scratch home outside TMPDIR so arg0 would use ~/.ragon if it ran.
     temp_dir = home.parent / "tmp"
     temp_dir.mkdir(exist_ok=True)
+    system = ["--ro-bind", "/", "/"]
+    if as_root:
+        # The machine's own `/` and `/tmp` are nobody's in the namespace; a Mac's are root's.
+        system = ["--tmpfs", "/", "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"]
+        for name in ("bin", "sbin", "lib", "lib64"):
+            system.extend(("--symlink", f"usr/{name}", f"/{name}"))
     sandbox = [
         "bwrap",
         *(("--unshare-user", "--uid", "0", "--gid", "0") if as_root else ()),
         "--unshare-net",
-        "--ro-bind",
-        "/",
-        "/",
+        *system,
         "--dev",
         "/dev",
         "--proc",
@@ -260,6 +265,10 @@ MAC_TOOLS = {
     "rm": """echo "rm $*" >> "$MAC/root.log"
 case "$*" in *"${FAILS:-nothing fails}"*) echo "no can do" >&2; exit 1 ;; esac
 exec /usr/bin/rm "$@"
+""",
+    "rmdir": """echo "rmdir $*" >> "$MAC/root.log"
+[ "$*" != "${FAILS_RMDIR:-nothing}" ] || { echo "no can do" >&2; exit 1; }
+exec /usr/bin/rmdir "$@"
 """,
     "launchctl": """[ "$1" = print ] || echo "launchctl $*" >> "$MAC/root.log"
 case "$1" in
@@ -511,3 +520,62 @@ def test_mac_node_uninstall_by_the_nodes_own_ragon_can_be_run_again(mac_node):
     again = uninstall_mac(home, mac, ragon=own)
     assert again.returncode == 0, again.stdout + again.stderr
     assert not own.exists()
+
+
+def test_mac_node_uninstall_keeps_what_a_person_put_under_the_nodes_names(mac_node):
+    """Settings that the installer found, and files added to the runtime and the speech cache."""
+    home, mac = mac_node
+    state = mac / "Library/Application Support/Ragon"
+    mine = (
+        state / "searxng/settings.yml",
+        state / "speech/models--Systran--faster-whisper-small/mine.txt",
+        mac / "lib/ragon/engine-9.9.9/sidecars/python/lib/mine.py",
+    )
+    for path in mine:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("a person's")
+
+    result = uninstall_mac(home, mac, "--purge")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    for path in mine:
+        assert path.is_file() and path.read_text() == "a person's", path
+
+
+def test_mac_node_uninstall_leaves_a_search_sidecar_with_another_state_folder(mac_node):
+    """One prefix, two state folders: the sidecar that works with the other one is not stopped."""
+    home, mac = mac_node
+    for gone in (mac / "loaded", mac / "Library/LaunchDaemons"):
+        for path in gone.iterdir():
+            path.unlink()
+    python = mac / "lib/ragon/engine/sidecars/python/bin/python3"
+    plist, loaded = mac_daemon(python, mac / "other/searxng")
+    (mac / f"Library/LaunchDaemons/{MAC_LABELS[1]}.plist").write_text(plist)
+    (mac / "loaded" / MAC_LABELS[1]).write_text(loaded)
+
+    assert f"{mac}/other/searxng" in refused_mac(home, mac)
+
+
+def test_mac_node_uninstall_leaves_another_packages_prefix(mac_node):
+    """A shared prefix has a one-word VERSION and a program of a release's name, neither Ragon's."""
+    home, mac = mac_node
+    tools = home / "opt/tools"
+    (tools / "bin").mkdir(parents=True)
+    shutil.copy2(home / INSTALL / "bin/ragon", tools / "bin/ragon")
+    (tools / "bin/codex-code-mode-host").write_text("installed separately")
+    (tools / "VERSION").write_text("4.2.0\n")
+
+    assert str(tools) in refused_mac(home, mac, ragon=tools / "bin/ragon")
+
+
+def test_mac_node_uninstall_names_an_empty_folder_that_stays(mac_node):
+    """The program is gone by then, so an empty folder is named and the run is a success."""
+    home, mac = mac_node
+    prefix = mac / "lib/ragon"
+    (prefix / "notes.txt").unlink()
+
+    result = uninstall_mac(home, mac, "--purge", FAILS_RMDIR=str(prefix))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Kept: {prefix}" in result.stdout
+    assert prefix.is_dir() and not any(prefix.iterdir())

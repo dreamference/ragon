@@ -22,6 +22,7 @@ const SUDO: &str = r#"#!/bin/sh
 [ -e "$ROOT/no-sudo" ] && { echo "sudo: a password is required" >&2; exit 1; }
 echo "$*" >> "$ROOT/log"
 if [ -e "$ROOT/fails" ] && echo "$*" | grep -qF -- "$(cat "$ROOT/fails")"; then echo "no can do" >&2; exit 1; fi
+if [ -e "$ROOT/fails-exactly" ] && [ "$*" = "$(cat "$ROOT/fails-exactly")" ]; then echo "no can do" >&2; exit 1; fi
 case "$1" in
     chown) exit 0 ;;
     /usr/sbin/systemsetup) echo disabled > "$ROOT/ssh" ;;
@@ -520,5 +521,133 @@ fn only_the_installers_own_record_switches_remote_login_off() {
         assert!(!node.log().contains("systemsetup"), "{what}: {}", node.log());
         assert!(is(&receipt) != Is::Absent, "{what}");
         assert!(report.kept.iter().any(|line| names_path(line, &receipt)), "{what}: {report:?}");
+    }
+}
+
+/// The second review of #269 (rel12-review-269-2): the uninstaller takes only what the install record
+/// names. Six points, a test or more each.
+const RECORD: &str = "install-record";
+
+/// An install of before the record.
+fn forget(node: &Node) {
+    let _ = std::fs::remove_file(node.mac.prefix.join(RECORD));
+}
+
+/// A sidecar's property list and what `launchctl print` says of it, as `mac_sidecars.py` writes them: the
+/// search daemon works in its data folder, the other two get theirs as an argument.
+fn sidecar(program: &Path, label: &str, data: &Path) -> (String, String) {
+    let (program, data) = (program.display(), data.display());
+    let (words, printed, folder) = if label == LABELS[1] {
+        (String::new(), String::new(), format!("\t<key>WorkingDirectory</key>\n\t<string>{data}</string>\n"))
+    } else {
+        (format!("\t\t<string>--model-dir</string>\n\t\t<string>{data}</string>\n"), format!("\t\t--model-dir\n\t\t{data}\n"), String::new())
+    };
+    let working = if folder.is_empty() { String::new() } else { format!("\tworking directory = {data}\n") };
+    (
+        format!("<plist version=\"1.0\">\n<dict>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{program}</string>\n\t\t<string>-I</string>\n{words}\t</array>\n\t<key>UserName</key>\n\t<string>_ragon</string>\n{folder}</dict>\n</plist>\n"),
+        format!("system/{label} = {{\n\tstate = running\n\n\tprogram = {program}\n\targuments = {{\n\t\t{program}\n\t\t-I\n{printed}\t}}\n\n{working}}}\n"),
+    )
+}
+
+#[test]
+fn a_persons_data_under_a_name_the_installer_uses_stays() {
+    for purge in [false, true] {
+        let node = node();
+        let mine = [
+            node.mac.state.join("searxng/settings.yml"),
+            node.mac.state.join("images/tokenizer.json"),
+            node.mac.state.join("speech/models--Systran--faster-whisper-small/mine.txt"),
+            node.mac.prefix.join("engine-0.9.12/sidecars/python/lib/mine.py"),
+            node.mac.prefix.join("engine-0.9.12/lib/mine.dylib"),
+        ];
+        for path in &mine {
+            write(path, "person");
+        }
+        let report = node.mac.remove(&node.root().join("client/ragon"), purge);
+        assert_eq!(report.left, Vec::<String>::new());
+        for path in &mine {
+            assert!(std::fs::read_to_string(path).is_ok_and(|text| text == "person"), "{} is gone (purge: {purge})", path.display());
+            assert!(path.ancestors().any(|path| report.kept.iter().any(|line| names_path(line, path))), "{}: {report:?}", path.display());
+        }
+    }
+}
+
+#[test]
+fn a_shared_state_folder_keeps_its_mode_and_owner() {
+    for recorded in [true, false] {
+        let mut node = node();
+        if !recorded {
+            forget(&node);
+        }
+        // The daemons are gone, so nothing ties the chosen folder to the node.
+        for label in LABELS {
+            std::fs::remove_file(node.mac.plist(label)).unwrap();
+            std::fs::remove_file(node.root().join("loaded").join(label)).unwrap();
+        }
+        node.mac.state = node.root().join("srv/shared");
+        let letters = node.mac.node().join("letters.txt");
+        write(&letters, "person");
+        std::fs::set_permissions(node.mac.node(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        node.remove();
+        assert_eq!(std::fs::metadata(node.mac.node()).unwrap().mode() & 0o777, 0o700, "recorded: {recorded}");
+        assert_eq!(std::fs::read_to_string(&letters).unwrap(), "person");
+        let changed: Vec<String> = node.log().lines().filter(|line| line.contains("srv/shared") && !line.starts_with("find ")).map(str::to_string).collect();
+        assert_eq!(changed, Vec::<String>::new(), "recorded: {recorded}");
+    }
+}
+
+#[test]
+fn a_folder_above_the_prefix_that_others_can_write_is_refused() {
+    for above in ["usr/local/lib", "usr/local", "usr"] {
+        let node = node();
+        std::fs::set_permissions(node.root().join(above), std::fs::Permissions::from_mode(0o777)).unwrap();
+        refused(&node, above);
+    }
+}
+
+#[test]
+fn a_sidecar_with_another_state_folder_stops_the_run() {
+    for (at, name) in [(1, "searxng"), (2, "images"), (3, "speech")] {
+        for on_disk in [true, false] {
+            let node = node();
+            let label = LABELS[at];
+            let (plist, printed) = sidecar(&node.mac.prefix.join("engine/sidecars/python/bin/python3"), label, &node.root().join("srv/other").join(name));
+            if on_disk {
+                write(&node.mac.plist(label), &plist);
+                std::fs::remove_file(node.root().join("loaded").join(label)).unwrap();
+            } else {
+                write(&node.root().join("loaded").join(label), &printed);
+                std::fs::remove_file(node.mac.plist(label)).unwrap();
+            }
+            refused(&node, &format!("{name}, on disk: {on_disk}"));
+        }
+    }
+}
+
+#[test]
+fn a_service_account_from_before_the_install_stays() {
+    for recorded in [true, false] {
+        let node = node();
+        if !recorded {
+            forget(&node);
+        }
+        let home = node.mac.node();
+        write(&node.root().join("Users/_ragon"), &format!("NFSHomeDirectory:\n {}\nPrimaryGroupID: 401\nUniqueID: 401\nUserShell: /bin/zsh\n", home.display()));
+        let report = node.remove();
+        assert!(node.root().join("Users/_ragon").exists(), "recorded: {recorded}: {report:?}");
+        assert!(report.kept.iter().any(|line| line.contains(&format!("the account {ACCOUNT}"))), "{report:?}");
+    }
+}
+
+#[test]
+fn a_last_folder_that_cannot_be_removed_is_named_and_the_run_succeeds() {
+    for last in ["", "/bin"] {
+        let node = node();
+        let folder = format!("{}{last}", node.mac.prefix.display());
+        write(&node.root().join("fails-exactly"), &format!("rmdir {folder}"));
+        let purge = Options { node: true, yes: true, purge: true };
+        let own = node.mac.prefix.join("bin/ragon");
+        assert_eq!(run(&node.mac, &purge, &own, None), Some(0), "{folder}: an empty folder is no reason to run again");
+        assert!(Path::new(&folder).is_dir() && !own.exists());
     }
 }
