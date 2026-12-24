@@ -231,7 +231,7 @@ fn a_session_name_cannot_leave_the_folder_and_the_log_keeps_one_clipped_line() {
     assert_eq!((calls[1]["event"].as_str(), calls[1]["retry_passed"].as_bool()), (Some("retry"), Some(true)));
     // A session name is cut at 80 characters.
     let long = "a".repeat(120);
-    store.save(&long, &Default::default());
+    store.update(&long, "", |saved| *saved = Default::default());
     assert!(dir.join(format!("{}.state.json", "a".repeat(80))).exists());
     assert!(store.load(&long).is_some());
     assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");

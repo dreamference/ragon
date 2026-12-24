@@ -508,19 +508,30 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     };
     let rollout = rollout::parse(&rollout_text);
     let items = &rollout.items;
-    let mut state = store.load(&session).unwrap_or_else(|| State { head: git_head(&cwd), ..State::default() });
+    let state = store.load(&session).unwrap_or_else(|| State { head: git_head(&cwd), ..State::default() });
 
-    // Whether the retry after the last stuck consult passed.
-    if let Some((_, key, at)) = state.pending.clone()
-        && items.iter().enumerate().skip(at).any(|(index, item)| {
-            item.exit_code() == Some(0)
-                && item.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str())
-                && rollout.follows(index, &key, &state)
+    // Whether the retry after the last stuck consult passed. The hook that takes it off the state records it.
+    let passed = |state: &State| {
+        state.pending.as_ref().is_some_and(|(_, key, at)| {
+            items.iter().enumerate().skip(*at).any(|(index, item)| {
+                item.exit_code() == Some(0)
+                    && item.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str())
+                    && rollout.follows(index, key, state)
+            })
         })
-    {
-        store.record_retry(&session, "stuck", true);
-        state.pending = None;
-        store.save(&session, &state);
+    };
+    if passed(&state) {
+        let recorded = store.update(&session, &state.head, |saved| {
+            let ours = passed(saved);
+            if ours {
+                saved.pending = None;
+            }
+            // An answer about another command may have taken its place: the retry passed all the same.
+            ours || (saved.pending.is_some() && saved.pending != state.pending)
+        });
+        if recorded == Some(true) {
+            store.record_retry(&session, "stuck", true);
+        }
     }
 
     // Codex runs this hook after every tool. Only the event of the failed command itself is about the
@@ -537,9 +548,18 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
                 ("stuck", Consult::Stuck { key, round, prior }, round, question, "PostToolUse")
             }
             Some(Consult::Exhausted { key }) => {
-                state.commands.entry(crate::store::slot(&key)).or_default().told = true;
+                // Another run of the command may have ended at the same moment: one of them tells the user.
+                let first = store.update(&session, &state.head, |saved| {
+                    let due = matches!(own_command.and_then(|own| gate::stuck(&rollout, own, saved)), Some(Consult::Exhausted { .. }));
+                    if due {
+                        saved.commands.entry(crate::store::slot(&key)).or_default().told = true;
+                    }
+                    due
+                });
+                if first == Some(false) {
+                    return None;
+                }
                 store.log(&session, "stuck", "exhausted", "two rounds spent on a failing command; the user is told");
-                store.save(&session, &state);
                 return Some(context_output(
                     "PostToolUse",
                     &format!("The advisor was consulted twice about `{key}` and it still fails. Stop trying new fixes: tell the user what fails and what you and the advisor tried."),
@@ -576,20 +596,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
     }));
 
-    // Another command's hook may have saved its own answer while this one waited: keep it.
-    let mut state = store.load(&session).unwrap_or(state);
-    // The consult counts as asked even when it failed: the same gate does not fire again at once.
-    state.consult_at = items.len();
-    state.diff_hash.clone_from(&current_diff.hash);
-    if let Consult::Stuck { key, .. } = &consult_kind {
-        // A failed or skipped consult must not leave the gate open to fire on the very next tool
-        // call; a spent second round is told to the user on the next failure.
-        let entry = state.commands.entry(crate::store::slot(key)).or_default();
-        entry.at = items.len();
-        entry.at_ms = crate::store::now_ms();
-        entry.rounds = if round == 2 { 2 } else { 0 };
-        entry.told = false;
-    }
+    // What the answer leaves for later: the advice about a failing command, or that the turn was sent back.
+    let (mut advised, mut blocked) = (None, false);
     let output = match result {
         Err(failure) => {
             store.log(&session, kind, failure.outcome, &failure.reason);
@@ -600,16 +608,13 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             related(&mut answer, items, &current_diff.text);
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
-            match consult_kind {
-                Consult::Stuck { key, .. } if !advice.is_empty() => {
-                    let entry = state.commands.entry(crate::store::slot(&key)).or_default();
-                    entry.rounds = round;
-                    entry.advice = advice.chars().take(1_500).collect();
-                    state.pending = Some((String::new(), crate::store::slot(&key), items.len()));
+            match &consult_kind {
+                Consult::Stuck { .. } if !advice.is_empty() => {
+                    advised = Some(advice.chars().take(1_500).collect::<String>());
                     Some(context_output(event_name, &framed(&advice)))
                 }
                 Consult::Verdict if answer.verdict == Verdict::Revise && !advice.is_empty() => {
-                    state.blocked_turns.push(rollout::turn_start(items));
+                    blocked = true;
                     Some(json!({"decision": "block", "reason": framed(&advice)}).to_string())
                 }
                 _ => {
@@ -619,7 +624,38 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             }
         }
     };
-    store.save(&session, &state);
+    store.update(&session, &state.head, |saved| {
+        // The consult counts as asked even when it failed: the same gate does not fire again at once. One that
+        // was saved while this one waited and had seen more of the session stays the last one.
+        if saved.consult_at == state.consult_at || saved.consult_at <= items.len() {
+            saved.consult_at = items.len();
+            saved.diff_hash.clone_from(&current_diff.hash);
+        }
+        if blocked {
+            saved.blocked_turns.push(rollout::turn_start(items));
+        }
+        let Consult::Stuck { key, .. } = &consult_kind else { return };
+        let slot = crate::store::slot(key);
+        // A failed or skipped consult must not leave the gate open to fire on the very next tool
+        // call; a spent second round is told to the user on the next failure.
+        let mut rounds = if advised.is_some() || round == 2 { round } else { 0 };
+        let mut at = items.len();
+        let entry = saved.commands.entry(slot.clone()).or_default();
+        if entry.at_ms == state.commands.get(&slot).map_or(0, |command| command.at_ms) {
+            entry.told = false;
+        } else {
+            // Another run of this command got its answer while this one waited: no round is given back.
+            rounds = rounds.max(entry.rounds);
+            at = at.max(entry.at);
+        }
+        entry.rounds = rounds;
+        entry.at = at;
+        entry.at_ms = crate::store::now_ms().max(entry.at_ms);
+        if let Some(advice) = advised {
+            entry.advice = advice;
+            saved.pending = Some((String::new(), slot, items.len()));
+        }
+    });
     output
 }
 
