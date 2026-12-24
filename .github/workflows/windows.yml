@@ -930,6 +930,15 @@ jobs:
           # `git config --get` of an unset key leaves $LASTEXITCODE at 1, which pwsh would return.
           exit 0
 
+  # The node's sidecars with their models, for a release and a dry run: install.ps1 and `ragon update`
+  # fetch the archive beside the engine's.
+  sidecars:
+    name: Sidecar archive
+    if: ${{ inputs.version != '' }}
+    uses: ./.github/workflows/windows-sidecars.yml
+    with:
+      version: ${{ inputs.version }}
+
   # The desktop app for Windows (DESKTOP_PARITY Phase 3 item 12; WINDOWS_ARM §11, superseded by
   # Electron): desktop/electron packaged natively on each runner with this run's ragon.exe and
   # codex-code-mode-host.exe inside, its tests and typecheck first, then the same hidden audit
