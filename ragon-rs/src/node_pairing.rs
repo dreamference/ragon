@@ -174,11 +174,12 @@ fn without_former(existing: &str, follows: &str) -> String {
 }
 
 /// The file text once the primary that `tag`'s line names has saved its pairing; None when nothing
-/// is to be removed, or `follows`, whom this node follows, is not that primary.
-fn with_former_ended(existing: &str, tag: &str, follows: Option<&str>) -> Option<String> {
+/// is to be removed, or this node does not follow that primary. `follows` says whom, and is asked only
+/// when there is something to remove.
+fn with_former_ended(existing: &str, tag: &str, follows: impl FnOnce() -> Result<Option<String>, String>) -> Option<String> {
     let primary = existing.lines().filter_map(KeyLine::read).find(|key| key.tag == tag)?.primary()?;
     let left = without_former(existing, primary);
-    (left.lines().count() < existing.lines().count() && follows == Some(primary)).then_some(left)
+    (left.lines().count() < existing.lines().count() && follows().ok().flatten().as_deref() == Some(primary)).then_some(left)
 }
 
 /// Which keys no pairing removes, since their lines name no primary, and how to do it; None without
@@ -212,24 +213,23 @@ pub fn with_probe(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&
 }
 
 /// The file text after the primary confirmed the membership, which it has saved: the probe line gives
-/// way to the full one, and the former primary's goes. A full line of an earlier pairing keeps what was
-/// added to it, but names its primary from now on. None when it holds neither line, so that nothing is
-/// authorised which this node did not stage.
+/// way to the full one. A full line of an earlier pairing keeps what was added to it, but names its
+/// primary from now on. None when it holds neither line, so that nothing is authorised which this node
+/// did not stage.
 pub fn with_probe_promoted(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<Option<String>, String> {
     let tag = key_tag(public_key)?;
     let primary = named_in(public_key);
-    let text: String = if existing.lines().any(|line| has_tag(line, &tag)) {
+    if existing.lines().any(|line| has_tag(line, &tag)) {
         let named = |line: &str| match (KeyLine::read(line), primary) {
             (Some(key), Some(primary)) if key.tag == tag && key.primary() != Some(primary) => key.naming(primary),
             _ => line.to_string(),
         };
-        existing.lines().map(|line| named(line) + "\n").collect()
+        Ok(Some(existing.lines().map(|line| named(line) + "\n").collect()))
     } else if existing.lines().any(|line| has_tag(line, &format!("{PROBE_PREFIX}{tag}"))) {
-        with_authorised(existing, public_key, serve_command_for)?
+        with_authorised(existing, public_key, serve_command_for).map(Some)
     } else {
-        return Ok(None);
-    };
-    Ok(Some(primary.map_or_else(|| text.clone(), |primary| without_former(&text, primary))))
+        Ok(None)
+    }
 }
 
 /// The file text after removing the line `tag` wrote, or None when no Ragon line carries it. A
@@ -327,11 +327,13 @@ pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
     }
 }
 
-/// Authorises a staged key in full, once its primary confirmed the membership.
-pub fn promote(path: &Path, public_key: &str) -> Result<(), String> {
+/// Authorises a staged key in full, once its primary confirmed the membership. The former primary's
+/// goes in the same write when this node `follows` the new one, which is asked under the lock.
+pub fn promote(path: &Path, public_key: &str, follows: impl FnOnce() -> Result<Option<String>, String>) -> Result<(), String> {
     let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     let existing = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let text = with_probe_promoted(&existing, public_key, &serve_command)?.ok_or("the primary's key is no longer staged here")?;
+    let text = with_former_ended(&text, &key_tag(public_key)?, follows).unwrap_or(text);
     if text == existing { Ok(()) } else { write_private(path, &text).map_err(|e| e.to_string()) }
 }
 
@@ -361,15 +363,20 @@ fn end_former(tag: &str) {
     if !path.is_file() {
         return;
     }
-    // The pin is read before the lock of the keys, which is always the last one taken.
-    let follows = node_files().and_then(|files| files.follows()).ok().flatten();
-    let ended = keys_lock(&path).and_then(|_lock| {
-        let existing = std::fs::read_to_string(&path)?;
-        with_former_ended(&existing, tag, follows.as_deref()).map_or(Ok(()), |text| write_private(&path, &text))
-    });
-    if let Err(error) = ended {
+    // Found before the lock: a Windows node may hand its files over to the service first.
+    let files = node_files();
+    if let Err(error) = end_former_in(&path, tag, || files.and_then(|files| files.follows())) {
         eprintln!("Could not remove the former primary's key: {error}");
     }
+}
+
+/// [`end_former`] in the file at `path`, where `follows` says whom this node follows. A primary's key is
+/// written only after the pin that names it. So the pin is read (it takes no lock) while the keys are
+/// held: read before, it can be out of date for a newer key.
+fn end_former_in(path: &Path, tag: &str, follows: impl FnOnce() -> Result<Option<String>, String>) -> std::io::Result<()> {
+    let _lock = keys_lock(path)?;
+    let existing = std::fs::read_to_string(path)?;
+    with_former_ended(&existing, tag, follows).map_or(Ok(()), |text| write_private(path, &text))
 }
 
 fn report_unpair(path: &Path, tag: &str) -> i32 {
@@ -1236,10 +1243,19 @@ mod tests {
         // Staged only: the new primary has confirmed nothing yet.
         std::fs::write(&path, with_probe(&text(), &second, &command).unwrap().unwrap()).unwrap();
         assert!(text().contains("AAAAfirst") && text().contains("--key probe-"));
-        let promoted = with_probe_promoted(&text(), &second, &command).unwrap().unwrap();
+        let staged = text();
+        let follows = |primary: &str| Ok(Some(primary.to_string()));
         let bodies = |text: &str| -> Vec<&'static str> { ["AAAAown", "AAAAlaptop", "AAAAfirst", "AAAAsecond"].into_iter().filter(|b| text.contains(b)).collect() };
+        // One that was overtaken, or does not know whom the node follows, removes nobody's key.
+        for other in [follows("node-c"), Ok(None), Err("the service does not answer".to_string())] {
+            std::fs::write(&path, &staged).unwrap();
+            promote(&path, &second, || other).unwrap();
+            assert_eq!(bodies(&text()), ["AAAAown", "AAAAlaptop", "AAAAfirst", "AAAAsecond"]);
+        }
+        std::fs::write(&path, &staged).unwrap();
+        promote(&path, &second, || follows("node-b")).unwrap();
+        let promoted = text();
         assert_eq!(bodies(&promoted), ["AAAAown", "AAAAlaptop", "AAAAsecond"]);
-        std::fs::write(&path, &promoted).unwrap();
 
         // A laptop's key, or the same primary's again, takes nobody's place.
         authorize(&path, laptop, &command).unwrap();
@@ -1262,12 +1278,55 @@ mod tests {
 
         // It goes when the primary that this node follows asks over its own key for the certificate.
         let (first, second) = (key_tag(first).unwrap(), key_tag(second).unwrap());
-        let ended = |tag: &str, follows: &str| with_former_ended(&text, tag, Some(follows));
+        let ended = |tag: &str, follows: &str| with_former_ended(&text, tag, || Ok(Some(follows.to_string())));
         assert_eq!(ended(&second, "node-b"), without_tag(&text, &first));
         assert_eq!(ended(&second, "node-a"), None, "this node follows another");
         assert_eq!(ended(&first, "node-b"), None, "the former primary asks");
         let left = without_tag(&text, &first).unwrap();
-        assert_eq!(with_former_ended(&left, &second, Some("node-b")), None);
+        assert_eq!(with_former_ended(&left, &second, || panic!("there is nothing to remove")), None);
+    }
+
+    /// Tracker #1559: node-a's renewal looked, then node-b's pairing was saved, and the renewal removed it.
+    #[test]
+    fn a_renewal_that_overlaps_a_change_of_primary_leaves_the_new_key() {
+        use std::sync::{Mutex, mpsc};
+        let d = dir("overlap");
+        let path = authorized_keys_path(&d);
+        let key = |name: &str| format!("ssh-ed25519 AAAA{name} ragon-admin-primary-v1:node-{name}:node-n:AAAA");
+        // The node followed both others before, so node-b's earlier key is there too.
+        for name in ["x", "b", "a"] {
+            authorize(&path, &key(name), &command).unwrap();
+        }
+        let pin = Mutex::new("node-a".to_string());
+        let (saved, waited) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let (pin, path, key) = (&pin, &path, &key);
+            let looked = move || {
+                let primary = pin.lock().unwrap().clone();
+                scope.spawn(move || {
+                    *pin.lock().unwrap() = "node-b".into();
+                    authorize(path, &key("b"), &command).unwrap();
+                    saved.send(()).unwrap();
+                });
+                // It goes on when the renewal keeps the pairing waiting.
+                let _ = waited.recv_timeout(std::time::Duration::from_secs(1));
+                Ok(Some(primary))
+            };
+            end_former_in(path, &key_tag(&key("a")).unwrap(), looked).unwrap();
+        });
+        let named = || -> Vec<String> {
+            let text = std::fs::read_to_string(&path).unwrap();
+            text.lines().map(|line| KeyLine::read(line).unwrap().primary().unwrap().to_string()).collect()
+        };
+        assert_eq!(named(), ["node-a", "node-b"]);
+
+        // node-a, which is the former one now, removes nothing; node-b's own request removes its key.
+        let follows = || Ok(Some(pin.lock().unwrap().clone()));
+        end_former_in(&path, &key_tag(&key("a")).unwrap(), follows).unwrap();
+        assert_eq!(named(), ["node-a", "node-b"]);
+        end_former_in(&path, &key_tag(&key("b")).unwrap(), follows).unwrap();
+        assert_eq!(named(), ["node-b"]);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     /// Tracker #1559: a released version wrote no name on its line, so no pairing removes it.
@@ -1305,6 +1364,7 @@ mod tests {
             // Another primary's pairing takes the place of a line that names one, and of no other.
             let staged = with_probe(&text, second, &command).unwrap().unwrap();
             let promoted = with_probe_promoted(&staged, second, &command).unwrap().unwrap();
+            let promoted = with_former_ended(&promoted, &key_tag(second).unwrap(), || Ok(Some("node-b".into()))).unwrap_or(promoted);
             let names_one = case["primary"].as_str().is_some_and(|primary| !primary.is_empty());
             let kept = if names_one { own.to_string() } else { format!("{own}{}\n", line.trim_end_matches('\r')) };
             if promoted != kept + &authorized_line(second, &command(&key_tag(second).unwrap())).unwrap() + "\n" {
@@ -1686,7 +1746,7 @@ mod tests {
         let changes: [(&str, Change); 4] = [
             ("authorize", |keys| authorize(keys, KEY, &command).unwrap()),
             ("stage", |keys| stage(keys, KEY).unwrap()),
-            ("promote", |keys| promote(keys, KEY).unwrap()),
+            ("promote", |keys| promote(keys, KEY, || Ok(None)).unwrap()),
             ("unauthorize", |keys| assert!(unauthorize(keys, &key_tag(KEY).unwrap()).unwrap())),
         ];
         for (name, change) in changes {
@@ -1725,7 +1785,7 @@ mod tests {
         assert!(std::fs::read_to_string(&keys).unwrap().contains("--key probe-"), "a new file");
         let unreadable = [&b"ssh-ed25519 AAAAown "[..], &[0xff, 0xfe]].concat();
         std::fs::write(&keys, &unreadable).unwrap();
-        assert!(stage(&keys, KEY).is_err() && promote(&keys, KEY).is_err());
+        assert!(stage(&keys, KEY).is_err() && promote(&keys, KEY, || Ok(None)).is_err());
         assert_eq!(std::fs::read(&keys).unwrap(), unreadable);
         let _ = std::fs::remove_dir_all(&d);
     }
