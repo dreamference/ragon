@@ -1,6 +1,6 @@
 //! One signal of one batch: a lookup, a checked address, a new TLS connection, one `POST`.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +15,8 @@ use crate::settings::{Collector, Settings};
 const CONNECT: Duration = Duration::from_secs(5);
 /// For everything after the connection stands.
 const EXCHANGE: Duration = Duration::from_secs(15);
-const ANSWER_MAX: usize = 64 * 1024;
+/// The whole answer, head and chunk sizes included.
+const ANSWER_MAX: u64 = 64 * 1024;
 
 /// Export waits after this until the collector is set again (O7).
 pub const MOVED: &str = "the collector's name leads to another address than the approved one; \
@@ -36,7 +37,7 @@ pub enum Refusal {
     Redirect(u16),
     Credential(u16),
     Status(u16),
-    /// The answer was not HTTP, or did not come in time.
+    /// The answer was not HTTP, not JSON, too long, or did not come whole and in time.
     Answer,
     /// The collector took the batch and refused some of it.
     Partial,
@@ -179,15 +180,9 @@ fn exchange(
         .write_all(head.as_bytes())
         .and_then(|()| tls.write_all(body))
         .and_then(|()| tls.flush());
-    let (status, answer) = answer(&mut tls).ok_or(Refusal::Answer)?;
-    match status {
-        200..=299 if sent.is_err() => Err(Refusal::Answer),
-        200..=299 if refused_some(&answer) => Err(Refusal::Partial),
-        200..=299 => Ok(()),
-        300..=399 => Err(Refusal::Redirect(status)),
-        401 | 403 | 407 => Err(Refusal::Credential(status)),
-        _ => Err(Refusal::Status(status)),
-    }
+    answer(&mut tls)?;
+    // A "yes" to a batch that did not leave whole is none.
+    sent.map_err(|_| Refusal::Answer)
 }
 
 fn handshake(e: io::Error) -> Refusal {
@@ -197,43 +192,126 @@ fn handshake(e: io::Error) -> Refusal {
     }
 }
 
-/// The status and the body, as far as it came. Nothing in the head but the status is used.
-fn answer(from: &mut dyn Read) -> Option<(u16, Vec<u8>)> {
-    let mut got = Vec::new();
-    let mut buffer = [0; 4096];
-    while got.len() < ANSWER_MAX {
-        match from.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => got.extend_from_slice(&buffer[..n]),
-        }
+/// Whether the collector took the batch. A "yes" is believed only when the whole answer was read: a missing part may
+/// be the one that counts refused records. Nothing in the head but the status and the framing is used.
+fn answer(from: &mut dyn Read) -> Result<(), Refusal> {
+    let mut from = BufReader::new(from.take(ANSWER_MAX));
+    let status = status(&line(&mut from)?).ok_or(Refusal::Answer)?;
+    match status {
+        200..=299 => {}
+        300..=399 => return Err(Refusal::Redirect(status)),
+        401 | 403 | 407 => return Err(Refusal::Credential(status)),
+        _ => return Err(Refusal::Status(status)),
     }
-    let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let line = std::str::from_utf8(got[..end].split(|b| *b == b'\r').next()?).ok()?;
+    let body = body(&mut from, status)?;
+    match refused_some(&body) {
+        Some(false) => Ok(()),
+        Some(true) => Err(Refusal::Partial),
+        None => Err(Refusal::Answer),
+    }
+}
+
+fn status(line: &str) -> Option<u16> {
     let mut words = line.split(' ');
     if !matches!(words.next()?, "HTTP/1.1" | "HTTP/1.0") {
         return None;
     }
-    let status = words.next()?.parse().ok().filter(|n| *n >= 200)?;
-    Some((status, got.split_off(end + 4)))
+    words.next()?.parse().ok().filter(|n| *n >= 200)
 }
 
-/// Whether an OTLP `partialSuccess` counts refused records. The body may be chunked, so the JSON is
-/// looked for between its braces.
-fn refused_some(body: &[u8]) -> bool {
-    let from = body.iter().position(|b| *b == b'{');
-    let to = body.iter().rposition(|b| *b == b'}');
-    let (Some(from), Some(to)) = (from, to) else {
-        return false;
+/// One line without its end. One that the answer or its limit cut off is none.
+fn line(from: &mut impl BufRead) -> Result<String, Refusal> {
+    let mut line = Vec::new();
+    from.read_until(b'\n', &mut line)
+        .map_err(|_| Refusal::Answer)?;
+    let line = line.strip_suffix(b"\r\n").ok_or(Refusal::Answer)?;
+    String::from_utf8(line.to_vec()).map_err(|_| Refusal::Answer)
+}
+
+/// Reads the rest of the head and then the body, to the end that the head says it has.
+fn body(from: &mut BufReader<io::Take<&mut dyn Read>>, status: u16) -> Result<Vec<u8>, Refusal> {
+    let (mut length, mut chunked) = (None, false);
+    loop {
+        let line = line(from)?;
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line.split_once(':').ok_or(Refusal::Answer)?;
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            if chunked || !value.eq_ignore_ascii_case("chunked") {
+                return Err(Refusal::Answer);
+            }
+            chunked = true;
+        } else if name.eq_ignore_ascii_case("content-length") {
+            let n = size(value, 10)?;
+            if length.is_some_and(|before| before != n) {
+                return Err(Refusal::Answer);
+            }
+            length = Some(n);
+        }
+    }
+    let mut body = Vec::new();
+    if status == 204 {
+        return Ok(body);
+    }
+    if chunked {
+        loop {
+            let line = line(from)?;
+            // What follows a semicolon says something about the chunk, not about its size.
+            let n = size(line.split(';').next().unwrap_or_default().trim(), 16)?;
+            if n == 0 {
+                break;
+            }
+            exactly(from, n, &mut body)?;
+            if !self::line(from)?.is_empty() {
+                return Err(Refusal::Answer);
+            }
+        }
+        // Fields after the last chunk; an empty line ends them.
+        while !line(from)?.is_empty() {}
+    } else if let Some(n) = length {
+        exactly(from, n, &mut body)?;
+    } else {
+        from.read_to_end(&mut body).map_err(|_| Refusal::Answer)?;
+        // Ended by the limit and not by the collector.
+        if from.get_ref().limit() == 0 {
+            return Err(Refusal::Answer);
+        }
+    }
+    Ok(body)
+}
+
+/// Digits only: the parser alone would take a sign.
+fn size(text: &str, radix: u32) -> Result<u64, Refusal> {
+    let digits = !text.is_empty() && text.chars().all(|c| c.is_digit(radix));
+    let n = digits.then(|| u64::from_str_radix(text, radix).ok());
+    n.flatten().ok_or(Refusal::Answer)
+}
+
+fn exactly(from: &mut impl Read, n: u64, to: &mut Vec<u8>) -> Result<(), Refusal> {
+    match from.take(n).read_to_end(to) {
+        Ok(got) if got as u64 == n => Ok(()),
+        _ => Err(Refusal::Answer),
+    }
+}
+
+/// Whether an OTLP `partialSuccess` counts refused records; `None` when the body is no answer of OTLP. An
+/// empty one says nothing and refuses nothing.
+fn refused_some(body: &[u8]) -> Option<bool> {
+    if body.trim_ascii().is_empty() {
+        return Some(false);
+    }
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let Some(partial) = value.as_object()?.get("partialSuccess") else {
+        return Some(false);
     };
-    let value: Option<serde_json::Value> = body
-        .get(from..=to)
-        .and_then(|json| serde_json::from_slice(json).ok());
-    let partial = value.as_ref().and_then(|v| v.get("partialSuccess"));
-    partial.and_then(|p| p.as_object()).is_some_and(|partial| {
-        partial.iter().any(|(key, n)| {
-            key.starts_with("rejected") && !matches!(n.to_string().trim_matches('"'), "0" | "null")
-        })
-    })
+    if partial.is_null() {
+        return Some(false);
+    }
+    Some(partial.as_object()?.iter().any(|(key, n)| {
+        key.starts_with("rejected") && !matches!(n.to_string().trim_matches('"'), "0" | "null")
+    }))
 }
 
 /// A socket whose reads and writes all end at one moment.
@@ -266,5 +344,103 @@ impl Write for Timed {
 
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REFUSED: &str = r#"{"partialSuccess":{"rejectedSpans":"1"}}"#;
+
+    /// Gives one byte at a time, and fails if it is read beyond its end: the collector keeps the connection.
+    struct Slow<'a>(&'a [u8]);
+
+    impl Read for Slow<'_> {
+        fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+            let (first, rest) = self.0.split_first().ok_or(io::ErrorKind::TimedOut)?;
+            to[0] = *first;
+            self.0 = rest;
+            Ok(1)
+        }
+    }
+
+    fn of(head: &str, body: &str) -> Result<(), Refusal> {
+        let text = format!("HTTP/1.1 {head}\r\n\r\n{body}");
+        let whole = answer(&mut text.as_bytes());
+        // An answer that says where it ends is the same however slowly it comes, and needs no end.
+        if head.contains(':') {
+            assert_eq!(answer(&mut Slow(text.as_bytes())), whole, "{text:?}");
+        }
+        whole
+    }
+
+    #[test]
+    fn an_answer_ends_where_its_head_says() {
+        let chunked = "200 OK\r\nTransfer-Encoding: chunked";
+        let length = |n: usize| format!("200 OK\r\ncontent-length:{n}");
+        let refused = format!(
+            "1;name=x\r\n{{\r\n{:X}\r\n{}\r\n00\r\nA: b\r\n\r\n",
+            REFUSED.len() - 1,
+            &REFUSED[1..]
+        );
+        assert_eq!(of(chunked, &refused), Err(Refusal::Partial));
+        assert_eq!(of(&length(REFUSED.len()), REFUSED), Err(Refusal::Partial));
+        assert_eq!(of("200 OK", REFUSED), Err(Refusal::Partial));
+        for (head, body) in [
+            (chunked, "2\r\n{}\r\n0\r\n\r\n"),
+            (chunked, "0\r\n\r\n"),
+            (&length(2), "{}"),
+            (&length(0), ""),
+            ("204 No Content\r\nServer: x", ""),
+            ("200 OK", ""),
+            ("200 OK", r#"{"partialSuccess":null}"#),
+            (
+                "200 OK",
+                r#"{"partialSuccess":{"rejectedSpans":"0","errorMessage":"slow"}}"#,
+            ),
+        ] {
+            assert_eq!(of(head, body), Ok(()), "{head:?} {body:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_read_whole_is_a_refusal() {
+        let chunked = "200 OK\r\nTransfer-Encoding: chunked";
+        let long = " ".repeat(ANSWER_MAX as usize);
+        let huge = format!("{:x}\r\n{long}\r\n0\r\n\r\n", long.len());
+        for (head, body) in [
+            (chunked, ""),
+            (chunked, "2\r\n{}"),
+            (chunked, "2\r\n{}\r\n"),
+            (chunked, "2\r\n{}\r\n0\r\n"),
+            (chunked, "2\r\n{}}\r\n0\r\n\r\n"),
+            (chunked, "+2\r\n{}\r\n0\r\n\r\n"),
+            (chunked, "ffffffffffffffffff\r\n{}"),
+            (chunked, &huge),
+            ("200 OK\r\nTransfer-Encoding: gzip", "{}"),
+            ("200 OK\r\nContent-Length: 3", "{}"),
+            ("200 OK\r\nContent-Length: -2", "{}"),
+            ("200 OK\r\nContent-Length: 2\r\nContent-Length: 3", "{} "),
+            ("200 OK\r\nno field", "{}"),
+            ("200 OK", &long),
+            ("200 OK", "{"),
+            ("200 OK", "[]"),
+            ("200 OK", "taken"),
+            ("200 OK", r#"{"partialSuccess":1}"#),
+        ] {
+            assert_eq!(
+                of(head, body),
+                Err(Refusal::Answer),
+                "{head:?} {:.40}",
+                body
+            );
+        }
+        assert_eq!(
+            answer(&mut "HTTP/1.1 200 OK\r\n".as_bytes()),
+            Err(Refusal::Answer)
+        );
+        // What is refused by its status is that, whatever comes after it.
+        assert_eq!(of("503 Busy", "{"), Err(Refusal::Status(503)));
     }
 }
