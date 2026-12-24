@@ -4,6 +4,7 @@
 //! `ragon-admin node request`.
 
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::io::BufRead;
 use std::io::IsTerminal;
 use std::io::Write;
@@ -14,7 +15,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use ragon_remote_node::node_account::NodeFiles;
 use ragon_remote_node::pairing_request::Console;
@@ -80,6 +80,8 @@ pub fn run(flags: &[String]) -> Option<i32> {
         only_looks: other_account(cfg!(windows), &account).is_some(),
         account,
         found: Cell::new(false),
+        files: OnceCell::new(),
+        joined: Cell::new(false),
         stop: Arc::new(AtomicBool::new(false)),
     };
     Some(machine.ask(options, &mut std::io::stdin().lock(), &mut std::io::stdout()))
@@ -121,6 +123,10 @@ struct Machine {
     only_looks: bool,
     /// Whether a primary was on the network.
     found: Cell<bool>,
+    /// What the request found; asking again could wait for the service again.
+    files: OnceCell<NodeFiles>,
+    /// Whether the primary's key was let in by this command.
+    joined: Cell<bool>,
     stop: Arc<AtomicBool>,
 }
 
@@ -131,7 +137,7 @@ impl Machine {
         let flow = Flow::new(self, Console { input, out: &mut *out, stop: self.stop.clone() });
         let code = if options.join { flow.joining() } else { flow }.run(options.installer);
         if code == 0 && !self.only_looks {
-            for line in self.files().map(|files| node_pairing::open_web_servers(&files, || node_pairing::still_open(Duration::from_secs(60)))).unwrap_or_default() {
+            for line in self.files.get().map(|files| node_pairing::still_open_when_paired(files, self.joined.get())).unwrap_or_default() {
                 let _ = writeln!(out, "{line}");
             }
         }
@@ -157,7 +163,8 @@ impl ThisNode for Machine {
     }
 
     fn files(&self) -> Result<NodeFiles, String> {
-        node_pairing::node_files()
+        let files = node_pairing::node_files()?;
+        Ok(self.files.get_or_init(|| files).clone())
     }
 
     fn primaries(&self) -> Vec<Primary> {
@@ -221,7 +228,9 @@ impl ThisNode for Machine {
     }
 
     fn promote(&self, key: &str) -> Result<(), String> {
-        node_pairing::promote(&node_pairing::authorized_keys_path(&self.home), key)
+        node_pairing::promote(&node_pairing::authorized_keys_path(&self.home), key)?;
+        self.joined.set(true);
+        Ok(())
     }
 
     fn unstage(&self, tag: &str) {
@@ -325,6 +334,8 @@ mod tests {
                 browse,
                 only_looks: true,
                 found: Cell::new(false),
+                files: OnceCell::new(),
+                joined: Cell::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
             };
             let mut said = Vec::new();
@@ -355,6 +366,8 @@ mod tests {
                 browse: Vec::new,
                 only_looks: false,
                 found: Cell::new(false),
+                files: OnceCell::new(),
+                joined: Cell::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
             };
             let options = Options { join, switched_on: true, installer: false };
