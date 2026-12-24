@@ -1051,7 +1051,8 @@ mod windows {
         )
     }
 
-    /// Only `account`, the administrators and the system may open the lock of a service.
+    /// Only `account`, the administrators and the system may open the lock of a service. `account` may
+    /// also write into it: whoever may only read a file cannot keep others from reading it.
     pub(crate) fn lock_belongs_to(path: &Path, account: &str) -> io::Result<()> {
         let account = match account.to_lowercase().as_str() {
             "" | "localsystem" | r"nt authority\system" => None,
@@ -1059,7 +1060,7 @@ mod windows {
             r"nt authority\networkservice" => Some("NS".into()),
             _ => Some(sid_of(account.strip_prefix(r".\").unwrap_or(account))?),
         };
-        let account = account.map_or_else(String::new, |sid| format!("(A;;FR;;;{sid})"));
+        let account = account.map_or_else(String::new, |sid| format!("(A;;FRFW;;;{sid})"));
         let access = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA){account}");
         set_rights(path, &access, DACL_SECURITY_INFORMATION)
     }
