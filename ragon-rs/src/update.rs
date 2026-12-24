@@ -1045,6 +1045,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
     let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing;
     let version_decision = decide(source.running, latest);
+    if stage.is_none() && version_decision == Decision::UpToDate {
+        // An updater from before `record_version` left the file at the release it replaced.
+        record_version(install_dir, tag);
+    }
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
@@ -1315,11 +1319,30 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
     if stage.is_none() {
+        record_version(install_dir, tag);
         println!("✅ Ragon {latest} installed in {}", install_dir.display());
     }
     let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
     finish_app(staged_app, &work, tag)?;
     node_result.map(|()| Some(latest.into()))
+}
+
+/// Names the installed release in the `VERSION` file that `install.sh` leaves beside the install folder.
+/// An install without the file (install.ps1 writes none) gets none. The programs are in place by now, so
+/// a failure is only said.
+fn record_version(install_dir: &Path, tag: &str) {
+    let Some(file) = install_dir.parent().map(|root| root.join("VERSION")).filter(|file| file.is_file()) else {
+        return;
+    };
+    let line = format!("{tag}\n");
+    if std::fs::read_to_string(&file).is_ok_and(|current| current == line) {
+        return;
+    }
+    let stage = file.with_file_name(".VERSION.new");
+    if let Err(error) = std::fs::write(&stage, line).and_then(|()| std::fs::rename(&stage, &file)) {
+        let _ = std::fs::remove_file(&stage);
+        println!("⚠️  {} still names the previous release: {error}", file.display());
+    }
 }
 
 /// The release asset with the plugin mirror the primary serves (V18, S26).
