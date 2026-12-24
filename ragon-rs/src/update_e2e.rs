@@ -385,7 +385,7 @@ fn an_update_names_the_installed_release_in_version_and_leaves_it_on_failure() {
     let release = serve("v0.9.11", false, &key, false);
     update(&release, &bin, &key, false).expect("the release installs");
     assert_eq!((version_of(&bin).as_str(), named().as_str()), ("0.9.11", "v0.9.11\n"));
-    assert!(!root.path().join(".VERSION.new").exists());
+    assert_eq!(staged_versions(root.path()), [""; 0]);
 }
 
 /// Tracker #2037: an older updater left `VERSION` behind; `ragon update` on the current release mends it.
@@ -407,12 +407,132 @@ fn an_update_writes_no_version_file_where_none_was_and_survives_one_it_cannot_wr
     update(&release, &bin, &key, false).expect("the release installs");
     assert!(!root.path().join("VERSION").exists());
 
+    // The update cannot make a file in the install folder; `bin` below it takes the programs.
     let (root, bin) = installed_old();
     std::fs::write(root.path().join("VERSION"), format!("v{OLD}\n")).unwrap();
-    std::fs::create_dir(root.path().join(".VERSION.new")).unwrap();
-    update(&release, &bin, &key, false).expect("the programs are in place, so the update succeeded");
+    let mode = |mode| std::fs::set_permissions(root.path(), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o555);
+    let updated = update(&release, &bin, &key, false);
+    mode(0o755);
+    updated.expect("the programs are in place, so the update succeeded");
     assert_eq!(version_of(&bin), "0.9.11");
+    // SAFETY: geteuid takes nothing and cannot fail. Root writes in the folder all the same.
+    let named = if unsafe { libc::geteuid() } == 0 { "v0.9.11\n".to_string() } else { format!("v{OLD}\n") };
+    assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), named);
+}
+
+/// What is staged for `VERSION` in the install folder, or was left there.
+fn staged_versions(dir: &Path) -> Vec<String> {
+    let names = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.starts_with(".VERSION")).collect()
+}
+
+/// A client as install.sh leaves it: its programs, `VERSION`, and the record that names them by checksum.
+fn recorded_client(version: &str) -> (tempfile::TempDir, PathBuf) {
+    let (root, bin) = installed_old();
+    std::fs::write(root.path().join("VERSION"), version).unwrap();
+    let noted: String = ["bin/ragon", "VERSION"]
+        .iter()
+        .map(|file| format!("file\t{}\t{file}\n", crate::install_record::sha256(&root.path().join(file)).unwrap()))
+        .collect();
+    let record = root.path().join(crate::install_record::NAME);
+    std::fs::write(record, format!("{}\n{noted}", crate::install_record::HEADER)).unwrap();
+    (root, bin)
+}
+
+/// What `ragon uninstall --yes` leaves of the install folder; `None` when the folder is gone.
+fn left_by_uninstall(root: &Path, bin: &Path) -> Option<Vec<String>> {
+    let home = tempfile::tempdir().unwrap();
+    let options = crate::uninstall::Options { yes: true, ..Default::default() };
+    assert_eq!(crate::uninstall::run_at(Some(home.path()), &options, bin, None), 0);
+    let entries = std::fs::read_dir(root).ok()?;
+    Some(entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect())
+}
+
+/// Tracker #2523: the record knows the `VERSION` that the update wrote, also over one that a person changed.
+#[test]
+fn an_uninstall_after_an_update_removes_version_and_the_install_folder() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let release = serve("v0.9.11", false, &key, false);
+    for changed in [None, Some("mine\n")] {
+        let (root, bin) = recorded_client(&format!("v{OLD}\n"));
+        if let Some(text) = changed {
+            std::fs::write(root.path().join("VERSION"), text).unwrap();
+        }
+        update(&release, &bin, &key, false).expect("the release installs");
+        assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), "v0.9.11\n");
+        assert_eq!(left_by_uninstall(root.path(), &bin), None, "changed by hand: {changed:?}");
+    }
+}
+
+/// Tracker #2523: the same for the `VERSION` that an update with nothing due mended.
+#[test]
+fn an_uninstall_after_a_mended_version_removes_it_and_the_install_folder() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = recorded_client("v0.0.1\n");
+    update(&serve(&format!("v{OLD}"), false, &key, false), &bin, &key, false).expect("nothing is due");
     assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), format!("v{OLD}\n"));
+    assert_eq!(left_by_uninstall(root.path(), &bin), None);
+}
+
+/// Tracker #2523: a `VERSION` that a whole record does not name is another package's, in a shared folder.
+#[test]
+fn an_update_leaves_a_version_file_that_the_record_does_not_name() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = recorded_client("4.2.0\n");
+    let record = root.path().join(crate::install_record::NAME);
+    let text = std::fs::read_to_string(&record).unwrap();
+    let without: String = text.split_inclusive('\n').filter(|line| !line.ends_with("\tVERSION\n")).collect();
+    std::fs::write(&record, without).unwrap();
+    update(&serve("v0.9.11", false, &key, false), &bin, &key, false).expect("the release installs");
+    assert_eq!(version_of(&bin), "0.9.11");
+    assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), "4.2.0\n");
+    assert_eq!(left_by_uninstall(root.path(), &bin), Some(vec!["VERSION".to_string()]));
+}
+
+/// Tracker #2524: the tag is read before any signature is checked, so `VERSION` gets the running version.
+#[test]
+fn an_update_with_nothing_due_writes_the_running_version_not_the_tag() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    for tag in [format!("vvvv{OLD}"), format!("v{OLD}.0"), OLD.to_string()] {
+        let (root, bin) = installed_old();
+        std::fs::write(root.path().join("VERSION"), "v0.0.1\n").unwrap();
+        update(&serve(&tag, false, &key, false), &bin, &key, false).expect("nothing is due");
+        assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), format!("v{OLD}\n"), "{tag}");
+    }
+}
+
+/// Tracker #2524: the install folder may be shared. What is at `.VERSION.new` is not the update's, and
+/// neither is what a link leads to.
+#[test]
+fn an_update_writes_version_over_no_other_file_and_through_no_link() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let release = serve("v0.9.11", false, &key, false);
+    for link in [false, true] {
+        let (root, bin) = installed_old();
+        let at = |name: &str| root.path().join(name);
+        std::fs::write(at("VERSION"), format!("v{OLD}\n")).unwrap();
+        let theirs = if link { "theirs" } else { ".VERSION.new" };
+        std::fs::write(at(theirs), "a person's").unwrap();
+        if link {
+            symlink(at(theirs), at(".VERSION.new")).unwrap();
+        }
+        update(&release, &bin, &key, false).expect("the release installs");
+        assert_eq!(std::fs::read_to_string(at("VERSION")).unwrap(), "v0.9.11\n");
+        assert_eq!(std::fs::metadata(at("VERSION")).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(std::fs::read_to_string(at(theirs)).unwrap(), "a person's", "link: {link}");
+        assert_eq!(std::fs::symlink_metadata(at(".VERSION.new")).unwrap().is_symlink(), link);
+        assert_eq!(staged_versions(root.path()), [".VERSION.new"]);
+    }
+
+    let (root, bin) = installed_old();
+    let at = |name: &str| root.path().join(name);
+    std::fs::write(at("theirs"), "4.2.0\n").unwrap();
+    symlink(at("theirs"), at("VERSION")).unwrap();
+    update(&release, &bin, &key, false).expect("the release installs");
+    assert!(std::fs::symlink_metadata(at("VERSION")).unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(at("theirs")).unwrap(), "4.2.0\n");
 }
 
 /// `ragon update` and `ragon update --rollback` through the record (tracker #216), on a Linux node with
