@@ -75,6 +75,7 @@ fn set_up(root: &Path, place: &Place, state: State) -> Layout {
         installed: kept(N1),
         previous: Some(kept(N)),
         activated: 0,
+        since: None,
         operation: None,
         target: None,
         operation_id: String::new(),
@@ -85,6 +86,8 @@ fn set_up(root: &Path, place: &Place, state: State) -> Layout {
         result: String::new(),
         leftovers: Vec::new(),
         boot: None,
+        prepared: false,
+        tried: None,
         watchdog: None,
     };
     atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();

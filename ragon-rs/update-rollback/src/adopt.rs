@@ -4,7 +4,12 @@
 //! the record, and closes the old paths to old updaters. It never writes, moves or restores a file at
 //! an old path, so at every point there is one version to start, whole. Closing a path does not stop a
 //! writer that already runs; the restart does. So the first generation becomes the installed one only
-//! after a restart, and only if the old paths still hold what was copied.
+//! after a restart, and only if the old paths still hold what was copied, and it answers.
+//!
+//! A writer may have replaced half of the old version before the copy, or after it. So one rule holds:
+//! a copy is sealed only if all its programs are of the installed version ([`Host::one_version`]), and a
+//! sealed copy is deleted only when no old writer is left ([`Engine::writers_ended`]) and the version at
+//! the old paths has started and answered since. A comparison never permits it.
 
 use crate::cli::{self, Io, agreed, say};
 use crate::engine::{Engine, OFF, Outcome};
@@ -65,7 +70,8 @@ fn ask_and_adopt<H: Host + ?Sized>(
 
 impl<H: Host + ?Sized> Engine<'_, H> {
     /// Set rollback up for the version at the old paths. Ends in [`Outcome::Restart`]; the boot job
-    /// finishes it with [`Engine::resume`]. An error leaves the machine as it was.
+    /// finishes it with [`Engine::resume`]. An error leaves the machine as it was, but for a finished copy:
+    /// that is kept until the restart.
     pub fn adopt(&mut self, adopt: &Adopt) -> Result<Outcome> {
         check_id(adopt.id)?;
         self.may_adopt()?;
@@ -77,6 +83,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             bytes += files::tree_bytes(&old.path)?;
         }
         self.guard_space(bytes, &[], true)?;
+        let boot = self.host.boot()?;
 
         let mut record = Record {
             format: FORMAT,
@@ -88,6 +95,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             },
             previous: None,
             activated: 0,
+            since: None,
             operation: None,
             target: None,
             operation_id: String::new(),
@@ -97,7 +105,9 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             retries: 0,
             result: String::new(),
             leftovers: Vec::new(),
-            boot: None,
+            boot: Some(boot),
+            prepared: false,
+            tried: None,
             watchdog: None,
         };
         self.host.prepare_rescue(self.layout)?;
@@ -105,7 +115,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         self.write(&record)?;
         match self.prepare_adoption(&mut record, adopt) {
             Ok(()) => Ok(Outcome::Restart),
-            Err(why) => Err(match self.leave(record, &why) {
+            Err(why) => Err(match self.withdraw(record, &why) {
+                Ok(Outcome::Kept(why)) => format!("{why}."),
                 Ok(_) => format!("{why}. Update rollback was not set up."),
                 Err(error) => error,
             }),
@@ -128,62 +139,284 @@ impl<H: Host + ?Sized> Engine<'_, H> {
 
     fn prepare_adoption(&mut self, record: &mut Record, adopt: &Adopt) -> Result<()> {
         files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)?;
+        // Before the copy: from the moment it is whole, the boot job must be there to start it.
+        self.host.guard_starts(true)?;
+        self.host.guards()?;
+        // A writer that is at work now may have replaced some of the programs already.
+        let host = &*self.host;
         record.installed = files::build_from_old(
             self.layout,
             adopt.id,
             adopt.version,
             &adopt.launch,
             &adopt.stores,
+            |copy| host.one_version(copy, adopt.version),
         )?;
         self.write(record)?;
-        self.host.guard_starts(true)?;
-        self.host.guards()?;
         self.host.fence(self.layout, true)?;
         self.host.fenced(self.layout)?;
         record.boot = Some(self.host.boot()?);
+        record.prepared = true;
         self.write(record)
     }
 
     /// The boot job's part.
     pub(crate) fn finish_adoption(&mut self, mut record: Record) -> Result<Outcome> {
-        let checked = match &record.boot {
-            None => Err("the set-up was interrupted".into()),
-            Some(_) if !self.enabled => Err("the switch was turned off".into()),
-            Some(boot) => match self.host.boot() {
-                Ok(now) if now == *boot => return Ok(Outcome::Restart),
+        let checked = if !record.prepared {
+            Err("the set-up was interrupted".into())
+        } else if !self.enabled {
+            Err("the switch was turned off".into())
+        } else {
+            match self.host.boot() {
+                Ok(now) if record.boot.as_ref() == Some(&now) => return Ok(Outcome::Restart),
                 Ok(_) => self.check_adoption(&record),
                 Err(why) => Err(why),
-            },
+            }
         };
         if let Err(why) = checked {
-            return self.leave(record, &why);
+            return self.withdraw(record, &why);
         }
         record.state = State::Stable;
         record.boot = None;
+        record.prepared = false;
         record.activated = self.host.now().unwrap_or(0);
+        record.since = self.moment();
         record.result = "set up".into();
         self.write(&record)?;
         self.clean_up(&mut record);
         Ok(Outcome::Adopted)
     }
 
-    /// No writer from before the restart is left, and none can start: now the comparison counts.
-    fn check_adoption(&self, record: &Record) -> Result<()> {
+    /// No writer from before the restart is left, and none can start: now the comparison counts. If the
+    /// version at the old paths answers, so do the same files in the copy.
+    fn check_adoption(&mut self, record: &Record) -> Result<()> {
         self.host.fenced(self.layout)?;
         self.host.guards()?;
         files::verify(self.layout, &record.installed)?;
-        files::compare_old(self.layout, &record.installed)
+        files::compare_old(self.layout, &record.installed)?;
+        // The boot job may be there before the services.
+        if !self.host.healthy() {
+            self.restart_old()
+                .flatten()
+                .map_err(|error| format!("the installed version did not start: {error}"))?;
+        }
+        self.host.open();
+        Ok(())
     }
 
-    /// Undo the set-up. Every step can be repeated, and the record goes last, so an interrupted undo
-    /// is finished by the next [`Engine::resume`].
-    pub(crate) fn leave(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
+    /// Stop the services and start them from the old paths. The outer error: they did not stop. The inner
+    /// one: they do not start or do not answer.
+    fn restart_old(&mut self) -> Result<Result<()>> {
+        self.host.hold()?;
+        self.host.stop()?;
+        Ok(self.host.start_old().and_then(|()| {
+            if self.host.healthy() {
+                Ok(())
+            } else {
+                Err("it failed its health check".into())
+            }
+        }))
+    }
+
+    /// Whether every program that could write to the old paths is gone: this is a later boot than the
+    /// last one in which such a program may have run, and the paths are closed. The record names that boot
+    /// before a path is closed, so a closed path alone proves nothing. A boot without a name may be the
+    /// same one.
+    fn writers_ended(&self, record: &Record) -> bool {
+        let later = match (self.host.boot(), &record.boot) {
+            (Ok(now), Some(last)) => now != *last,
+            _ => false,
+        };
+        later && self.host.fenced(self.layout).is_ok()
+    }
+
+    /// The set-up failed. Undo it at once only if the copy was never finished; otherwise the version at
+    /// the old paths has to start and answer first, after a restart. An undo that was interrupted comes
+    /// here again, because the old paths may have changed since.
+    pub(crate) fn withdraw(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
+        if record.installed.manifest.is_empty()
+            && let Ok(found) =
+                files::sealed(self.layout, &record.installed.id, &record.installed.version)
+        {
+            // Finished, but the record did not get its hash any more.
+            record.installed = found;
+        }
+        // Never finished, or partly deleted by an undo: there is nothing whole to keep. In every other
+        // case a copy that cannot be read may only be unreadable now.
+        let partial = if record.state == State::Leaving {
+            files::verify(self.layout, &record.installed).is_err()
+        } else {
+            record.installed.manifest.is_empty()
+                && files::unfinished(self.layout, &record.installed.id)
+        };
+        if partial {
+            return self.leave(record, why);
+        }
+        let boot = self.host.boot().ok();
+        if boot.is_none() || boot != record.boot {
+            return self.try_old(record, why);
+        }
+        // A writer from before the set-up may still run. So a start proves nothing yet, and files that are
+        // the same now may be others in a moment. The record names this boot, so the paths can be closed,
+        // if that was cut off or failed; the next boot looks whether they are.
+        let record = self.keep(record, why)?;
+        let _ = self.host.fence(self.layout, true);
+        Ok(Outcome::Kept(format!(
+            "{why}. Update rollback was not set up. A copy of version {} is kept until the installed version has started after a restart; restart this machine",
+            record.installed.version
+        )))
+    }
+
+    /// Start the version at the old paths, unless it runs already, and undo the set-up if it answers. If
+    /// it does not, start the copy.
+    fn try_old(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
+        // Asked before the start. Otherwise a writer may be at work, and may go on after the check.
+        let ended = self.writers_ended(&record);
+        let fallback = record.state == State::Fallback;
+        // Until the copy ran for the first time the guards start the old paths, so what runs now was
+        // started from there since the restart. Later it could be the copy that answers.
+        let runs = record.tried.is_none() && self.host.healthy();
+        record = self.keep(record, why)?;
+        if !runs {
+            let started = match self.restart_old() {
+                Ok(started) => started,
+                Err(error) => {
+                    // Something works with them, so nothing is tried now.
+                    self.host.open();
+                    if fallback {
+                        record.state = State::Fallback;
+                        self.write(&record)?;
+                    }
+                    return Ok(self.kept(format!(
+                        "{why}; then the services did not stop: {error}. A copy of version {} is kept",
+                        record.installed.version
+                    )));
+                }
+            };
+            if let Err(error) = started {
+                record.result = format!("{why}; then the installed version did not start: {error}");
+                // Without a digest every later state of the files counts as another one.
+                record.tried = Some(files::digest_old(self.layout).unwrap_or_default());
+                return self.fall_back(record);
+            }
+        }
+        self.host.open();
+        if ended {
+            return self.leave(record, why);
+        }
+        // First the boot, then the fence: whoever finds the paths closed must also find that a writer
+        // from before may still run.
+        let closing = match self.host.boot() {
+            Ok(boot) => {
+                record.boot = Some(boot);
+                self.write(&record)?;
+                self.host
+                    .fence(self.layout, true)
+                    .and_then(|()| self.host.fenced(self.layout))
+            }
+            Err(error) => Err(error),
+        };
+        let version = &record.installed.version;
+        Ok(match closing {
+            Ok(()) => Outcome::Kept(format!(
+                "{why}. The installed version runs. A copy of version {version} is kept until it has started once more; restart this machine"
+            )),
+            Err(error) => self.kept(format!(
+                "{why}. The installed version runs, but its files cannot be closed ({error}), so a copy of version {version} is kept"
+            )),
+        })
+    }
+
+    /// The old paths do not start, so the first generation does, and stays.
+    fn fall_back(&mut self, mut record: Record) -> Result<Outcome> {
+        let version = record.installed.version.clone();
+        let why = record.result.clone();
+        let manifest = match self.check(&record.installed) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                self.write(&record)?;
+                return Ok(self.kept(format!(
+                    "{why}; then the copy of version {version} could not be started: {error}. Nothing was deleted"
+                )));
+            }
+        };
+        record.state = State::Fallback;
+        // Without a name for this boot the last known one stays: only a later one counts.
+        record.boot = self.host.boot().ok().or(record.boot);
+        // From here on every guarded start is one of the copy.
+        self.write(&record)?;
+        let guarded = self
+            .host
+            .guards()
+            .or_else(|_| self.host.guard_starts(true))
+            .err()
+            .map_or(String::new(), |error| {
+                format!(", but it does not start on its own: {error}")
+            });
+        let installed = record.installed.clone();
+        let started = self
+            .host
+            .stop()
+            .and_then(|()| self.try_start(&installed, &manifest));
+        self.host.open();
+        Ok(self.kept(match started {
+            Ok(()) => format!("{why}. The kept copy of version {version} runs instead{guarded}"),
+            Err(error) => format!(
+                "{why}; then the kept copy did not start either: {error}. Nothing was deleted"
+            ),
+        }))
+    }
+
+    /// The next start after [`Self::fall_back`]. The old paths get another try after a restart, and only
+    /// if their files are others now or those of the copy: a mixture that failed is not started again.
+    pub(crate) fn fall_back_again(&mut self, mut record: Record) -> Result<Outcome> {
+        let boot = self.host.boot().ok();
+        let later = boot.is_some() && boot != record.boot;
+        let other = files::digest_old(self.layout).is_ok_and(|now| Some(now) != record.tried)
+            || files::compare_old(self.layout, &record.installed).is_ok();
+        if later && other {
+            let why = record.result.clone();
+            return self.try_old(record, &why);
+        }
+        if later {
+            // Whoever changes the files from now on may still be at work until the next restart.
+            record.boot = boot;
+            self.write(&record)?;
+        }
+        if !self.host.healthy() {
+            return self.fall_back(record);
+        }
+        self.host.open();
+        Ok(self.kept(format!(
+            "{}. The kept copy of version {} runs instead",
+            record.result, record.installed.version
+        )))
+    }
+
+    /// Mark the first generation as kept and not in use.
+    fn keep(&mut self, mut record: Record, why: &str) -> Result<Record> {
+        record.state = State::Kept;
+        record.result = why.into();
+        self.write(&record)?;
+        Ok(record)
+    }
+
+    fn kept(&mut self, message: String) -> Outcome {
+        self.host.alert(&message);
+        Outcome::Kept(message)
+    }
+
+    /// Undo the set-up; for a copy that was never finished, or after [`Self::writers_ended`] and an answer
+    /// of the old version. Every step can be repeated. The first generation goes first, while no writer
+    /// can reach the old paths, and the record last, so an interrupted undo is finished by the next
+    /// [`Engine::resume`].
+    fn leave(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
         record.state = State::Leaving;
         record.result = why.into();
         let undone = self.write(&record).and_then(|()| {
+            files::remove_tree(&self.layout.generation(&record.installed.id))?;
             self.host.guard_starts(false)?;
             self.host.fence(self.layout, false)?;
-            files::remove_tree(&self.layout.generation(&record.installed.id))?;
             files::forget(&self.layout.reserve())?;
             files::forget(&self.layout.open_report())?;
             files::forget(&self.layout.record())

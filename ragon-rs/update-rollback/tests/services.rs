@@ -196,6 +196,7 @@ fn write_record(layout: &Layout, state: State) {
         },
         previous: None,
         activated: 0,
+        since: None,
         operation: None,
         target: None,
         operation_id: String::new(),
@@ -206,6 +207,8 @@ fn write_record(layout: &Layout, state: State) {
         result: String::new(),
         leftovers: Vec::new(),
         boot: None,
+        tried: None,
+        prepared: false,
         watchdog: None,
     };
     atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();

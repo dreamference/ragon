@@ -340,6 +340,47 @@ mod unix {
             .into())
     }
 
+    /// The clock of [`crate::Host::elapsed_ms`]: `CLOCK_BOOTTIME` goes on while the machine is suspended.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn elapsed_ms() -> io::Result<u64> {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `time` lives through the call, which fills it.
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut time) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let time = std::time::Duration::new(
+            u64::try_from(time.tv_sec).map_err(io::Error::other)?,
+            u32::try_from(time.tv_nsec).map_err(io::Error::other)?,
+        );
+        u64::try_from(time.as_millis()).map_err(io::Error::other)
+    }
+
+    /// The clock of [`crate::Host::elapsed_ms`]: this one goes on while the Mac sleeps.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn elapsed_ms() -> io::Result<u64> {
+        #[repr(C)]
+        struct Timebase {
+            numer: u32,
+            denom: u32,
+        }
+        unsafe extern "C" {
+            fn mach_continuous_time() -> u64;
+            fn mach_timebase_info(info: *mut Timebase) -> i32;
+        }
+        let mut base = Timebase { numer: 0, denom: 0 };
+        // SAFETY: `base` has the layout of `mach_timebase_info_data_t` and lives through the call.
+        if unsafe { mach_timebase_info(&raw mut base) } != 0 || base.denom == 0 {
+            return Err(io::Error::other("the unit of the clock is not known"));
+        }
+        // SAFETY: it has no arguments and cannot fail.
+        let ticks = u128::from(unsafe { mach_continuous_time() });
+        let ms = ticks * u128::from(base.numer) / u128::from(base.denom) / 1_000_000;
+        u64::try_from(ms).map_err(io::Error::other)
+    }
+
     /// Only `account`, root without one, may open the lock of its service; `anybody` opens it to all.
     pub(crate) fn lock_belongs_to(
         path: &Path,
@@ -614,6 +655,7 @@ mod windows {
         SERVICE_WIN32_SHARE_PROCESS,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::WindowsProgramming::QueryInterruptTimePrecise;
     use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
     const RIGHTS: u32 =
@@ -891,6 +933,16 @@ mod windows {
             0 => Ok(number.to_string()),
             error => Err(io::Error::from_raw_os_error(error as i32)),
         }
+    }
+
+    /// The clock of [`crate::Host::elapsed_ms`]: the interrupt time counts sleep and hibernation.
+    #[expect(clippy::unnecessary_wraps, reason = "the Unix version can fail")]
+    pub(crate) fn elapsed_ms() -> io::Result<u64> {
+        let mut time = 0;
+        // SAFETY: `time` lives through the call, which fills it and cannot fail.
+        unsafe { QueryInterruptTimePrecise(&raw mut time) };
+        // In units of 100 ns.
+        Ok(time / 10_000)
     }
 
     /// A new file has the rights of its folder. But its owner may be the account of the administrator who

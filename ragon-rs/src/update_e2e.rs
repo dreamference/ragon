@@ -285,7 +285,14 @@ mod through_the_record {
         fn fenced(&self, _: &Layout) -> Answer<()> {
             if self.0.lock().unwrap().closed { Ok(()) } else { Err("open".into()) }
         }
+        fn one_version(&self, folder: &Path, version: &str) -> Answer<()> {
+            let found = version_of(&folder.join("client"));
+            if found == version { Ok(()) } else { Err(format!("the launcher is of version {found}")) }
+        }
         fn now(&self) -> Option<u64> {
+            Some(1)
+        }
+        fn elapsed_ms(&self) -> Option<u64> {
             Some(1)
         }
         fn boot(&self) -> Answer<String> {
@@ -306,6 +313,10 @@ mod through_the_record {
         }
         fn start(&mut self, folder: &Path, _: &Launch) -> Answer<()> {
             self.0.lock().unwrap().running = Some(version_of(&folder.join("client")));
+            Ok(())
+        }
+        fn start_old(&mut self) -> Answer<()> {
+            self.0.lock().unwrap().running = Some(OLD.into());
             Ok(())
         }
         fn healthy(&mut self) -> bool {

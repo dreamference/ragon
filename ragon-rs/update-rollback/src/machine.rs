@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What the set-up needs on a real machine and this version does not have (§7 of the spec). An
 /// update through the record is named where an update stops on a machine that is set up.
@@ -341,7 +342,7 @@ impl Host for Machine<'_> {
         // First what no machine can do, then what this one cannot.
         if !MISSING.is_empty() {
             return Err(format!(
-                "This version cannot set update rollback up yet: it lacks {MISSING}. Nothing was changed."
+                "This version cannot set update rollback up yet: it lacks {MISSING}, and it cannot tell whether all installed programs are of one version. Nothing was changed."
             ));
         }
         self.starts(Starts::Check)?;
@@ -387,8 +388,19 @@ impl Host for Machine<'_> {
     fn fenced(&self, layout: &Layout) -> Result<()> {
         fence::verify(layout, os::FENCE)
     }
+    /// Not built yet, so nothing is sealed: a launcher that names its version says nothing about the
+    /// programs beside it.
+    fn one_version(&self, _folder: &Path, version: &str) -> Result<()> {
+        Err(format!(
+            "it is not known whether all installed programs are of version {version}"
+        ))
+    }
     fn now(&self) -> Option<u64> {
-        None
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        since.ok().map(|time| time.as_secs())
+    }
+    fn elapsed_ms(&self) -> Option<u64> {
+        os::elapsed_ms().ok()
     }
     fn boot(&self) -> Result<String> {
         os::boot().map_err(|error| format!("this boot has no name: {error}"))
@@ -407,6 +419,9 @@ impl Host for Machine<'_> {
         unknown()
     }
     fn start(&mut self, _folder: &Path, _launch: &Launch) -> Result<()> {
+        unknown()
+    }
+    fn start_old(&mut self) -> Result<()> {
         unknown()
     }
     fn healthy(&mut self) -> bool {

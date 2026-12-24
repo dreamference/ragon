@@ -393,6 +393,7 @@ mod tests {
             installed: generation(N1),
             previous: Some(generation(N)),
             activated: 0,
+            since: None,
             operation: None,
             target: None,
             operation_id: String::new(),
@@ -403,6 +404,8 @@ mod tests {
             result: "broken".into(),
             leftovers: Vec::new(),
             boot: None,
+            prepared: false,
+            tried: None,
             watchdog: None,
         };
         atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();

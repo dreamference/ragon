@@ -22,11 +22,32 @@ impl Generation {
     }
 }
 
+/// A reading of the clock that counts suspend and that nobody can set. Two of them compare only within
+/// one boot of the machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Moment {
+    /// [`crate::Host::boot`].
+    pub boot: String,
+    /// [`crate::Host::elapsed_ms`].
+    pub ms: u64,
+}
+
+impl Moment {
+    /// The milliseconds from this moment to `now`. `None`, so not known: another boot, or a clock that
+    /// shows less than before.
+    pub fn until(&self, now: &Self) -> Option<u64> {
+        (self.boot == now.boot)
+            .then(|| now.ms.checked_sub(self.ms))
+            .flatten()
+    }
+}
+
 /// The one rollback that the watchdog may ask for after an update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attempt {
-    /// The time read before it was claimed.
+    /// [`crate::Host::elapsed_ms`] before it was claimed, in the boot of [`Record::since`].
     pub at: u64,
     /// It is the operation that is running. Otherwise it is spent.
     pub running: bool,
@@ -39,6 +60,11 @@ pub enum State {
     Adopting,
     /// The set-up is being undone; the old paths are what runs.
     Leaving,
+    /// The set-up failed. The old paths are what runs, but they have not been started since, so the first
+    /// generation is kept and not in use.
+    Kept,
+    /// The set-up failed and the old paths do not start; the first generation is what runs.
+    Fallback,
     Stable,
     Claimed,
     Held,
@@ -60,8 +86,12 @@ pub struct Record {
     pub state: State,
     pub installed: Generation,
     pub previous: Option<Generation>,
-    /// [`crate::Host::now`] when `installed` was committed; 0 if the time was not known.
+    /// [`crate::Host::now`] when `installed` was committed; 0 if the time was not known. For people
+    /// only: this clock can be set.
     pub activated: u64,
+    /// Just before `installed` was committed; `None` if it was not known. The watchdog's window starts
+    /// here.
+    pub since: Option<Moment>,
     pub operation: Option<Operation>,
     pub target: Option<Generation>,
     pub operation_id: String,
@@ -74,8 +104,13 @@ pub struct Record {
     pub result: String,
     /// Generation folders that the clean-up still has to delete.
     pub leftovers: Vec<String>,
-    /// While `Adopting`: the boot in which the last step before the restart was done.
+    /// Until the set-up is finished or undone: the last boot in which a program that writes to the old
+    /// paths may have run.
     pub boot: Option<String>,
+    /// While `Adopting`: only the restart is missing.
+    pub prepared: bool,
+    /// While `Kept` or `Fallback`: a digest of the files at the old paths that did not start.
+    pub tried: Option<String>,
     /// Since `installed` was committed.
     pub watchdog: Option<Attempt>,
 }
@@ -146,7 +181,8 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
 /// What an adopted machine may start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// The programs at the old paths, while rollback is set up or that is undone.
+    /// The programs at the old paths, while rollback is set up or that is undone, and after a set-up
+    /// that failed.
     Old,
     /// The programs in this generation folder.
     Generation(PathBuf),
@@ -157,8 +193,8 @@ pub fn entry(layout: &Layout) -> Result<Entry> {
     let record =
         Record::read(layout)?.ok_or("the update record is missing, so nothing is started")?;
     match record.state {
-        State::Adopting | State::Leaving => Ok(Entry::Old),
-        State::Stable | State::Claimed => {
+        State::Adopting | State::Leaving | State::Kept => Ok(Entry::Old),
+        State::Stable | State::Claimed | State::Fallback => {
             Ok(Entry::Generation(layout.generation(&record.installed.id)))
         }
         State::Held | State::Checking => {
