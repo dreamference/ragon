@@ -450,6 +450,24 @@ def test_a_removal_that_ended_before_the_node_was_asked_says_so(paired, monkeypa
     assert NOT_CONFIRMED in asked and "if they are still on it" in asked
 
 
+@pytest.mark.parametrize("name", [NAME, NODE])
+@pytest.mark.parametrize("flags", [("--yes",), ("--local-only",)])
+def test_a_pairing_that_was_not_confirmed_can_be_removed(paired, monkeypatch, name, flags):
+    """#1756: the command that the message about such a pairing gives said that there is none."""
+    asked, send = [], NodePairing.run
+    NodePairing._save({**NodePairing.stored(NODE), "unconfirmed": True})
+
+    def run_there(given, request, **options):
+        asked.append(given["node"])
+        return send(given, request, **options)
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(run_there))
+    assert NAME in (NodeRemove.question(name, wipe=False) or ""), "a person is asked first"
+    assert remove(name, *flags) == 0
+    assert NodePairing.stored(NODE) is None and RemovedNodes.all() == []
+    assert (NODE in asked) is (flags == ("--yes",))
+
+
 @pytest.mark.parametrize("gone", [True, False])
 def test_another_account_with_the_key_is_asked_and_named_when_it_stays(
     paired, monkeypatch, capsys, gone
