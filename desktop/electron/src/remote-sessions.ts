@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parse } from "smol-toml";
 import WebSocket from "ws";
-import { pinnedCaFrom } from "./admin-connection";
+import { gateCaFrom } from "./admin-connection";
 import { pinnedHttps } from "./admin-forward";
 import type { Requester } from "../../shared/login";
 import type { RemoteControllerAction, RemoteHostAction, RemoteSessionEvent } from "../../shared/remote-sessions";
@@ -48,7 +48,7 @@ function credentials(home: string): Credentials | null {
   try {
     const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
     const url = new URL(claims.iss);
-    const ca = pinnedCaFrom(home, node);
+    const ca = gateCaFrom(home, node, url);
     if (!ca || url.protocol !== "https:" || url.pathname !== "/" || url.username || url.password || url.search || url.hash ||
         claims["https://ragon.dev/auth"]?.org !== node || typeof claims.sub !== "string") return null;
     return { url: url.origin, ca, token, scope: JSON.stringify([url.origin, node, claims.sub]) };
