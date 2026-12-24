@@ -35,6 +35,8 @@ const INVALID_STATUS: &str = "The primary returned an invalid pairing status.";
 const REFUSED: &str = "The primary refused the pairing request.";
 const CANCELLED: &str = "Pairing request cancelled.";
 const NOT_CANCELLED: &str = "Stopped waiting. The primary did not confirm cancellation.";
+/// The other client says the same (secondary_pairing.py, KEY_GONE; a test compares them).
+const KEY_GONE: &str = "The primary has used this approval, but its SSH key is no longer on this machine. That request is closed here. To pair again, run `ragon node request`.";
 const UNREADABLE: &str = "Could not read the pairing request. Any pending request will expire on the primary.";
 /// The answer with `joining` when this is to be the first machine after all, as on Linux
 /// (dreamference/node/secondary_pairing.py), and the words of contracts/install-question.json.
@@ -95,6 +97,16 @@ pub trait ThisNode {
     fn stage(&self, key: &str) -> Result<(), String>;
     /// Gives the staged `key` everything a paired primary may ask.
     fn promote(&self, key: &str) -> Result<(), String>;
+    /// Whether `key` is authorised here, in full or staged.
+    ///
+    /// # Errors
+    /// The authorized keys cannot be read.
+    fn holds(&self, key: &str) -> Result<bool, String>;
+    /// Whether a key authorised in full here is this primary's, or may be: its line names none.
+    ///
+    /// # Errors
+    /// As [`ThisNode::holds`].
+    fn lets_in(&self, primary: &str) -> Result<bool, String>;
     /// Removes the line of a staged key.
     fn unstage(&self, tag: &str);
     /// Called once there is something to withdraw or to finish: from then on Ctrl-C sets
@@ -255,11 +267,13 @@ pub struct Flow<'a> {
     joining: bool,
     /// Why this node did not take the certificate that a finished pairing gave it.
     declined: Option<String>,
+    /// The primary has the membership, and its key is not here: only a new request pairs.
+    key_gone: bool,
 }
 
 impl<'a> Flow<'a> {
     pub fn new(node: &'a dyn ThisNode, console: Console<'a>) -> Flow<'a> {
-        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL, declined: None, joining: false }
+        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL, declined: None, key_gone: false, joining: false }
     }
 
     fn files(&self) -> Result<&NodeFiles, String> {
@@ -530,7 +544,18 @@ impl<'a> Flow<'a> {
 
     /// The primary keeps the request no longer: this node joined earlier, or it expired.
     fn over(&mut self, link: &dyn Wire, record: Record) -> Option<i32> {
-        if self.follows().is_ok_and(|primary| primary.as_ref() == Some(&record.primary_id)) {
+        let follows = self.follows().is_ok_and(|primary| primary.as_ref() == Some(&record.primary_id));
+        // Without its key that primary cannot use this node, which then asks anew.
+        let member = match follows.then(|| self.node.lets_in(&record.primary_id)) {
+            Some(Ok(false)) => self.files().and_then(|files| files.unfollow(&record.primary_id)).map(|()| false),
+            Some(answer) => answer,
+            None => Ok(false),
+        };
+        let member = match member {
+            Ok(member) => member,
+            Err(reason) => return Some(self.console.said(&not_finished(&reason), 1)),
+        };
+        if member {
             if let Some(reason) = self.uncertified() {
                 return Some(self.console.said(&not_complete(&record, &reason), 1));
             }
@@ -570,16 +595,17 @@ impl<'a> Flow<'a> {
                 None => (joined(&record), 0),
                 Some(reason) => (not_complete(&record, &reason), 1),
             },
+            Ok(false) if self.key_gone => (KEY_GONE.into(), 1),
             Ok(false) => (unfinished(last, &record), 1),
             Err(Fault::Stopped) => (format!("\nStopped. The approval stands: {RUN_AGAIN}"), STOPPED),
-            Err(fault) => (format!("The pairing is not finished ({}). Please {RUN_AGAIN}", printable(&fault.to_string())), 1),
+            Err(fault) => (not_finished(&fault.to_string()), 1),
         };
         // 400 and 404: the primary no longer knows this approval.
         let refused = last.is_some_and(|(_, status)| matches!(status, 400 | 404));
         if refused {
             self.unstage(&record);
         }
-        if code == 0 || refused {
+        if code == 0 || refused || self.key_gone {
             Record::clear(self.node.home());
         }
         if quiet { code } else { self.console.said(&message, code) }
@@ -653,6 +679,11 @@ impl<'a> Flow<'a> {
         }
         // The pin and the full key go together: neither stays without the other.
         if self.files().and_then(|files| files.keep(&key, || self.node.promote(&key))).is_err() {
+            if self.node.holds(&key) == Ok(false) {
+                // Nor does this node follow a primary that it does not let in: it could not ask again.
+                self.files().and_then(|files| files.unfollow(&record.primary_id)).map_err(Fault::Invalid)?;
+                self.key_gone = true;
+            }
             return Ok(false);
         }
         // An answer from an earlier run brought the certificate; this one brings none.
@@ -717,6 +748,10 @@ fn not_complete(record: &Record, reason: &str) -> String {
         printable(&record.address),
         printable(reason)
     )
+}
+
+fn not_finished(reason: &str) -> String {
+    format!("The pairing is not finished ({}). Please {RUN_AGAIN}", printable(reason))
 }
 
 /// Names what failed and how to go on, from the last answer of the primary.

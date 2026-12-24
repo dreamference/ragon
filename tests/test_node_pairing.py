@@ -329,6 +329,12 @@ class PushRecording:
         if command.endswith(("--check-primary", "--follow-primary")):
             from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
+            if command.endswith("--follow-primary") and self.failure == "key removed":
+                self.authorized.write_text("")  # after the check of the key, before its use
+            if self.failure == "no tag":  # as an earlier primary sends it
+                sent = json.loads(kwargs["input"])
+                del sent["key_tag"]
+                kwargs["input"] = json.dumps(sent)
             output = StringIO()
             with patch.dict(os.environ, HOME=str(self.home)), redirect_stdout(output):
                 followed = NodeAdminRuntime.push_follow(
@@ -532,6 +538,34 @@ def test_node_push_leaves_no_unverified_record_and_can_retry(push_recording, fai
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert saved.is_file()
     assert len(push_recording.authorized.read_text().splitlines()) == 1
+
+
+def test_a_push_whose_key_goes_before_the_node_follows_saves_nothing(push_recording, capsys):
+    """#1559: the node said yes to a key it no longer had, and the primary saved a dead pairing."""
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+    from dreamference.node.node_admin_hop import NodeAdminHop
+    from dreamference.node.node_settings import NodeSettings
+
+    push_recording.failure = "key removed"
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    said = capsys.readouterr().out
+    assert "SSH key was removed here during the pairing" in said, said
+    assert "could not follow this primary" in said and "SSH cleanup" not in said
+    assert not NodePairing.record_path(NODE).exists() and not NodePairing.known_hosts().exists()
+    with patch.dict(os.environ, HOME=str(push_recording.home)):
+        assert NodeSettings.role() == "single" and not NodeSettings.pairing()
+        assert not NodeAdminHop.primary_key_path().exists()
+        assert not AccountsSecondary.ca_path(PUSH_PRIMARY).exists()
+    assert push_recording.roles == []  # the accounts service followed nobody
+    push_recording.failure = None
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert "AAAAfixture" in push_recording.authorized.read_text()
+
+
+def test_a_push_of_an_earlier_primary_names_no_key(push_recording):
+    push_recording.failure = "no tag"
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert "AAAAfixture ragon-node" in push_recording.authorized.read_text()
 
 
 def test_node_push_refuses_a_secondary_following_another_primary(push_recording):
@@ -963,7 +997,7 @@ def _pair_with_b(pairing: str) -> None:
         assert NodeServe.authorize(_primary_key("AAAAb", "node-b"))
     else:
         assert NodeServe.authorize("ssh-ed25519 AAAAb b")
-        NodeServe.name_primary(NodeServe.key_tag("ssh-ed25519 AAAAb b"), "node-b")
+        assert NodeServe.name_primary(NodeServe.key_tag("ssh-ed25519 AAAAb b"), "node-b")
 
 
 @pytest.mark.parametrize("pairing", ["node add", "node push"])

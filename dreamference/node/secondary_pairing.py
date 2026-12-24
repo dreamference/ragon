@@ -34,10 +34,12 @@ from dreamference.node.join_transport import (
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
+from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID, NodePairing
+from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_service_file import CLUSTER_RECORD
 from dreamference.node.node_settings import (
     NODE_PAIRING_V2,
@@ -79,6 +81,11 @@ NO_SSH_SERVER: Final = (
     "host key. Install one (`sudo apt install openssh-server`), then try again.\n"
 )
 REFUSED: Final = "The primary refused the pairing request."
+# The other client says the same (pairing_request.rs, KEY_GONE; a test compares them).
+KEY_GONE: Final = (
+    "The primary has used this approval, but its SSH key is no longer on this machine. "
+    "That request is closed here. To pair again, run `{command}`."
+)
 # What `node request --installer` answers when this is to be the first machine after all (FRONTDOOR R2).
 FIRST_MACHINE: Final = 4
 # The words of contracts/install-question.json, which every installer shows (a test compares them).
@@ -423,8 +430,15 @@ class SecondaryPairing:
     def _over(cls, call: Wire, record: SecondaryPairingRecord) -> int | None:
         """The primary keeps the request no longer: this node joined earlier, or it expired."""
         if NodeSettings.pinned_primary() == record.primary_id:
-            SecondaryPairingRecord.clear()
-            return cls._say((cls._joined(record), 0))
+            try:
+                left = NodeAdminRuntime.unfollow_without_key(
+                    record.primary_id, lambda: not NodeServe.lets_in(record.primary_id)
+                )
+            except (OSError, ValueError) as error:
+                return cls._say((cls._not_finished(error), 1))
+            if not left:
+                SecondaryPairingRecord.clear()
+                return cls._say((cls._joined(record), 0))
         # Refused now, which also takes back a key that an earlier attempt staged here.
         cls._finish(call, record, quiet=True)
         SecondaryPairingRecord.clear()
@@ -462,8 +476,9 @@ class SecondaryPairing:
             answered.append((path, status))
             return status, answer
 
+        completion = PairingCompletion(record.primary_id, post)
         try:
-            joined = PairingCompletion(record.primary_id, post).complete(
+            joined = completion.complete(
                 request_id=record.request_id,
                 receipt=record.receipt,
                 public_key=record.public_key,
@@ -471,22 +486,34 @@ class SecondaryPairing:
                 ssh_user=record.ssh_user,
                 overlay_name=record.overlay_name or None,
             )
-            result = (cls._joined(record), 0) if joined else (cls._unfinished(answered, record), 1)
+            if joined:
+                result = cls._joined(record), 0
+            elif completion.key_gone:
+                result = KEY_GONE.format(command=cls.command), 1
+            else:
+                result = cls._unfinished(answered, record), 1
             if joined:
                 with suppress(OSError):  # The membership stands without the name.
                     cls._remember_cluster(call, record.primary_id)
         except KeyboardInterrupt:
             result = ("\nStopped. The approval stands: " + cls._again(), 130)
         except (OSError, ValueError, http.client.HTTPException) as error:
-            reason = "".join(char for char in str(error) if char.isprintable())
-            result = (
-                f"The pairing is not finished ({reason or type(error).__name__}). Please "
-                + cls._again(),
-                1,
-            )
-        if result[1] == 0 or (answered and answered[-1][1] in TERMINAL_REFUSALS):
+            result = cls._not_finished(error), 1
+        if (
+            result[1] == 0
+            or completion.key_gone
+            or (answered and answered[-1][1] in TERMINAL_REFUSALS)
+        ):
             SecondaryPairingRecord.clear()
         return result[1] if quiet else cls._say(result)
+
+    @classmethod
+    def _not_finished(cls, error: Exception) -> str:
+        reason = "".join(char for char in str(error) if char.isprintable())
+        return (
+            f"The pairing is not finished ({reason or type(error).__name__}). Please "
+            + cls._again()
+        )
 
     @classmethod
     def _unfinished(cls, answered: list[tuple[str, int]], record: SecondaryPairingRecord) -> str:
