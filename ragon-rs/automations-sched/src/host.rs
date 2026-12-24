@@ -345,23 +345,15 @@ fn stands_for(
 }
 
 /// The primary that the machine `at` the `saved` address says it follows, asked as the launcher asks
-/// (`ask_who` in ragon-rs/src/auth/mod.rs): over TLS at the same port, then plain unless the address is an https one.
+/// (`ask_who` in ragon-rs/src/auth/mod.rs): over TLS, then plain unless the address is an https one.
 fn follows(saved: &str, at: &Node) -> Option<String> {
-    follows_over_tls(saved, at).or_else(|| if saved.trim().get(..6)?.eq_ignore_ascii_case("https:") { None } else { locator::follows(at) })
+    follows_over_tls(saved).or_else(|| if saved.trim().get(..6)?.eq_ignore_ascii_case("https:") { None } else { locator::follows(at) })
 }
 
 /// The certificate is not verified: the document is public, and what it says only turns this program away
 /// from that machine, to a primary that is known here or to none.
-fn follows_over_tls(saved: &str, at: &Node) -> Option<String> {
-    let mut url = reqwest::Url::parse(saved.trim()).ok()?;
-    url.set_scheme("https").ok()?;
-    url.set_port(Some(at.model_port)).ok()?;
-    // Whoever answers there has not proved who it is, so it gets no password.
-    url.set_username("").ok()?;
-    url.set_password(None).ok()?;
-    url.set_path("/ragon/v1/info");
-    url.set_query(None);
-    url.set_fragment(None);
+fn follows_over_tls(saved: &str) -> Option<String> {
+    let url = info_over_tls(saved)?;
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
         .danger_accept_invalid_certs(true)
@@ -374,6 +366,21 @@ fn follows_over_tls(saved: &str, at: &Node) -> Option<String> {
     let info: serde_json::Value = serde_json::from_str(&read_bounded(answer, 64 * 1024)?).ok()?;
     let id = info["follows"].as_str()?;
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then(|| id.to_string())
+}
+
+/// Where the server at the `saved` address says who it is over TLS: at the port written in the address,
+/// else at that of https, also when the address is an http one (`same_authority_https` in the launcher).
+fn info_over_tls(saved: &str) -> Option<reqwest::Url> {
+    // Changed in the text: a parsed http address no longer tells whether its port 80 was written.
+    let rest = saved.trim().split_once("://").filter(|(scheme, _)| ["http", "https"].iter().any(|known| scheme.eq_ignore_ascii_case(known)))?.1;
+    let mut url = reqwest::Url::parse(&format!("https://{rest}")).ok()?;
+    // Whoever answers there has not proved who it is, so it gets no password.
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    url.set_path("/ragon/v1/info");
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
 }
 
 /// Whether every address of `node` is one of this machine's.
@@ -1559,6 +1566,23 @@ mod tests {
         let at = |address: &str| Node { address: address.to_string(), model_port: 8000, ..Node::default() };
         assert!(is_this_machine(&at("localhost")) && is_this_machine(&at("127.0.0.1")));
         assert!(!is_this_machine(&at("192.0.2.50")) && !is_this_machine(&at("no-such-name.invalid")));
+    }
+
+    /// Tracker #1830.
+    #[test]
+    fn a_saved_address_is_asked_over_tls_at_the_port_the_launcher_asks() {
+        for (saved, asked) in [
+            ("http://node.example", "https://node.example/ragon/v1/info"),
+            ("HTTP://node.example/", "https://node.example/ragon/v1/info"),
+            ("http://node.example:80", "https://node.example:80/ragon/v1/info"),
+            ("http://node.example:8000/v1?a#b", "https://node.example:8000/ragon/v1/info"),
+            ("https://node.example", "https://node.example/ragon/v1/info"),
+            ("https://user:password@node.example:18443", "https://node.example:18443/ragon/v1/info"),
+            (" http://[2001:db8::7]:8000 ", "https://[2001:db8::7]:8000/ragon/v1/info"),
+        ] {
+            assert_eq!(info_over_tls(saved).unwrap().as_str(), asked, "{saved}");
+        }
+        assert_eq!(info_over_tls("node.example"), None);
     }
 
     #[test]
