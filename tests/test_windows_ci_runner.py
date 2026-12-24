@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -208,11 +209,39 @@ def test_the_voice_step_needs_nothing_set_on_the_runner() -> None:
 
 MODEL_BYTES = b"a stand-in for the model"
 
+# Runs the step's own Python script with its git calls replaced: they are logged, and a clone
+# only leaves the folder and the bootstrap script the step goes on to use.
+PYTHON_STAND_IN = """
+import os
+import pathlib
+import runpy
+import subprocess
+import sys
+
+
+def git(command, **_):
+    assert command[0] == "git", command
+    with open(os.environ["VOICE_TEST_LOG"], "a", encoding="utf-8") as log:
+        log.write(" ".join(command) + "\\n")
+    if command[1] == "clone":
+        folder = pathlib.Path(command[-1])
+        (folder / ".git").mkdir(parents=True)
+        boot = folder / "bootstrap-vcpkg.bat"
+        boot.write_text("@exit /b 0" if os.name == "nt" else "#!/bin/sh\\nexit 0\\n")
+        boot.chmod(0o755)
+    return subprocess.CompletedProcess(command, 0)
+
+
+subprocess.run = git
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 
 def run_voice_inputs(
     tmp_path: Path, served: bytes, env: dict[str, str]
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], list[str]]:
-    """Run the "Voice inputs" script under pwsh with the download and git replaced.
+    """Run the "Voice inputs" script under pwsh with the download and git replaced (python runs for real).
 
     Args:
         tmp_path: The test's folder.
@@ -239,26 +268,14 @@ function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
   Add-Content -LiteralPath $env:VOICE_TEST_LOG "download"
   Copy-Item -LiteralPath $env:VOICE_TEST_SOURCE -Destination $OutFile
 }
-function git {
-  Add-Content -LiteralPath $env:VOICE_TEST_LOG ("git " + ($args -join ' '))
-  if ($args[0] -eq 'clone') {
-    $dir = $args[-1]
-    New-Item -ItemType Directory -Force (Join-Path $dir '.git') | Out-Null
-    $boot = Join-Path $dir 'bootstrap-vcpkg.bat'
-    if ($IsWindows) {
-      Set-Content -LiteralPath $boot '@exit /b 0'
-    } else {
-      Set-Content -LiteralPath $boot "#!/bin/sh`nexit 0"
-      /bin/chmod +x $boot
-    }
-  }
-  $global:LASTEXITCODE = 0
-}
+function python { & $env:VOICE_TEST_PYTHON $env:VOICE_TEST_SHIM @args }
 """
     runner = tmp_path / "work" / "ragon"
     runner.mkdir(parents=True, exist_ok=True)
     file = tmp_path / "step.ps1"
     file.write_text(stubs + script)
+    shim = tmp_path / "python_stand_in.py"
+    shim.write_text(PYTHON_STAND_IN, encoding="utf-8")
     done = subprocess.run(
         [pwsh, "-NoProfile", "-NonInteractive", "-File", str(file)],
         cwd=ROOT,
@@ -267,6 +284,8 @@ function git {
             "PATH": os.defpath,
             "VOICE_TEST_LOG": str(log),
             "VOICE_TEST_SOURCE": str(served_file),
+            "VOICE_TEST_PYTHON": sys.executable,
+            "VOICE_TEST_SHIM": str(shim),
             "HOME": str(tmp_path),
             "RUNNER_WORKSPACE": str(runner),
             "GITHUB_ENV": str(exported),
@@ -303,6 +322,7 @@ def test_a_bare_runner_fetches_the_voice_inputs_once(tmp_path: Path) -> None:
     assert Path(values["RAGON_VOICE_MODEL_FILE"]).read_bytes() == MODEL_BYTES
     assert (Path(values["RAGON_VCPKG_ROOT"]) / "bootstrap-vcpkg.bat").is_file()
     assert calls.count("download") == 1
+    assert any(call.startswith("git clone") for call in calls)  # the stand-in was asked
     again, _, calls = run_voice_inputs(tmp_path, MODEL_BYTES, {})
     assert again.returncode == 0, again.stderr
     assert "download" not in calls
