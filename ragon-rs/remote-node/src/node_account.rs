@@ -36,7 +36,7 @@ use ragon_supervisor::line_word::{decode, encode};
 
 use crate::cluster_certificate::{ClusterNode, MAX_BYTES, NODE_FILE, OPERATIONS, PENDING_KEY, READ_OPERATION, TRUST_FILE, directory};
 use crate::pairing_request::CERTIFICATE_COMES;
-use crate::primary_only::{certified, tell, turn};
+use crate::primary_only::{Places, certified, tell, turn};
 use crate::primary_pin::{self, Pin};
 
 /// The socket in the service's state folder.
@@ -105,6 +105,8 @@ fn in_admin_group(_uid: u32) -> bool {
 /// The service's side.
 pub struct NodeKeeper {
     home: PathBuf,
+    /// Where it says whom the node serves alone.
+    told: Places,
     id_file: PathBuf,
     #[cfg(unix)]
     admits: fn(u32) -> bool,
@@ -115,14 +117,19 @@ impl NodeKeeper {
     /// `id_file`; `admits` says which accounts may ask ([`administers`]).
     #[cfg(unix)]
     pub fn new(home: &Path, id_file: &Path, admits: fn(u32) -> bool) -> NodeKeeper {
-        NodeKeeper { home: home.into(), id_file: id_file.into(), admits }
+        NodeKeeper { home: home.into(), told: Places::only(home), id_file: id_file.into(), admits }
     }
 
     /// Keeps the files below `home`, a folder of the service's, for the node whose id is in
     /// `id_file`.
     #[cfg(windows)]
     pub fn new(home: &Path, id_file: &Path) -> NodeKeeper {
-        NodeKeeper { home: home.into(), id_file: id_file.into() }
+        NodeKeeper { home: home.into(), told: Places::only(home), id_file: id_file.into() }
+    }
+
+    /// Says whom the node serves alone in `places`, not in its own folder only.
+    pub fn told_in(self, places: Places) -> NodeKeeper {
+        NodeKeeper { told: places, ..self }
     }
 
     /// Serves the pipe of the service `service` in a thread of its own, for as long as the process
@@ -195,7 +202,7 @@ impl NodeKeeper {
     fn answer(&self, what: &str, input: &str) -> (i32, String, String) {
         let _turn = turn();
         let answer = self.done(what, input);
-        let _ = tell(&self.home, &self.home);
+        let _ = tell(&self.home, &self.told);
         answer
     }
 
@@ -211,7 +218,7 @@ impl NodeKeeper {
             ADMISSIBLE => primary_pin::admissible(&pin, input, id.as_deref()).map(|pin| pin.primary),
             _ => {
                 let (mut out, mut err) = (Vec::new(), Vec::new());
-                let code = ClusterNode::new(&self.home, id).told_in(&self.home).serve(what, &mut input.as_bytes(), &mut out, &mut err);
+                let code = ClusterNode::new(&self.home, id).told_in(&self.told).serve(what, &mut input.as_bytes(), &mut out, &mut err);
                 let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
                 return (code, text(out), text(err));
             }
@@ -230,7 +237,7 @@ impl NodeKeeper {
         let mut said = String::new();
         primary_pin::take_over(pin, field("pin"), id.as_deref(), || {
             if !field("own").is_empty() {
-                said = ClusterNode::new(&self.home, id.clone()).told_in(&self.home).take_over(field("own"), field("trust")).err().unwrap_or_default();
+                said = ClusterNode::new(&self.home, id.clone()).told_in(&self.told).take_over(field("own"), field("trust")).err().unwrap_or_default();
             }
         })?;
         Ok(said)

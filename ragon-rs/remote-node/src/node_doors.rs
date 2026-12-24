@@ -25,7 +25,7 @@ use crate::cluster_certificate::directory;
 use crate::cluster_port::NodePort;
 use crate::link_report::{Identity, REPORT_PATH, Report, SEEN_HEADER};
 use crate::node_http::{Request, Until, answer, copy, finish};
-use crate::primary_only::{object, own_machine, paired, primary, refusal, tell, turn};
+use crate::primary_only::{Places, object, own_machine, paired, primary, refusal, tell, turn};
 use crate::served_model::renamed;
 
 /// As dreamference/config/ports.py: the engine's port on loopback is the model port plus this, the
@@ -96,7 +96,7 @@ pub struct NodeDoors {
     /// Why the pin could not be read, when that was said last.
     unread: String,
     /// Where the other accounts of this machine read whom the node serves alone.
-    public: Option<PathBuf>,
+    public: Option<Places>,
     /// Why that could not be written, when it was said last.
     unwritten: String,
     say: Say,
@@ -115,19 +115,19 @@ impl NodeDoors {
         NodeDoors { home: home.into(), ports, link: Arc::new(link), link_port: Vec::new(), model_port: Vec::new(), said: Default::default(), unread: String::new(), public: None, unwritten: String::new(), say }
     }
 
-    /// Says in the service's state folder `state`, from now on, whom the node serves alone
+    /// Says in the service's `places`, from now on, whom the node serves alone
     /// ([`tell`]): for a node whose files no other account may read.
-    pub fn told_in(mut self, state: &Path) -> NodeDoors {
-        self.public = Some(state.into());
+    pub fn told_in(mut self, places: Places) -> NodeDoors {
+        self.public = Some(places);
         self.tell();
         self
     }
 
     fn tell(&mut self) {
-        let Some(state) = &self.public else { return };
+        let Some(places) = &self.public else { return };
         let unwritten = {
             let _turn = turn();
-            tell(&self.home, state).err().unwrap_or_default()
+            tell(&self.home, places).err().unwrap_or_default()
         };
         if unwritten != self.unwritten {
             if !unwritten.is_empty() {

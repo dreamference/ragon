@@ -44,7 +44,7 @@ use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use ragon_remote_node::node_account::InstalledNode;
-use ragon_remote_node::primary_only::{self, certified};
+use ragon_remote_node::primary_only::{self, Places, certified};
 use serde_json::{Value, json};
 
 use crate::node_sidecars;
@@ -76,9 +76,9 @@ fn role_beside(node: Option<String>, home: &Path) -> Role {
     node.map_or_else(|| settings_role(home), Role::Secondary)
 }
 
-/// The state folder of the installed node whose service has an account of its own, None without one;
-/// or why it cannot be found out.
-pub type Installed = Result<Option<PathBuf>, String>;
+/// Where the service of the installed node says whom it follows, when it has an account of its own;
+/// None without one, or why it cannot be found out.
+pub type Installed = Result<Option<Places>, String>;
 
 /// [`Installed`] of this machine, looked up again after [`FRESH`]: a node may be installed while this
 /// server runs.
@@ -86,18 +86,23 @@ fn installed_now() -> Installed {
     static LAST: Mutex<Option<(Instant, Installed)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     match last.as_ref() {
-        Some((at, found)) if at.elapsed() < FRESH && !newly_paired(found, &InstalledNode::usual_state()) => found.clone(),
+        Some((at, found)) if at.elapsed() < FRESH && !newly_paired(found, &usual_places()) => found.clone(),
         _ => {
-            let found = InstalledNode::find().map(|node| node.map(|node| node.state));
+            let found = InstalledNode::find().map(|node| node.map(|node| Places::installed(&node.state)));
             *last = Some((Instant::now(), found.clone()));
             found
         }
     }
 }
 
-/// Whether the node in the `usual` folder says that it is paired although none was `found` a moment
+/// Those of a service that was installed without `--state-dir`.
+fn usual_places() -> Places {
+    Places::installed(&InstalledNode::usual_state())
+}
+
+/// Whether the node in the `usual` places says that it is paired although none was `found` a moment
 /// ago: it was installed since.
-fn newly_paired(found: &Installed, usual: &Path) -> bool {
+fn newly_paired(found: &Installed, usual: &Places) -> bool {
     found == &Ok(None) && primary_only::published(usual).is_some()
 }
 
@@ -107,18 +112,18 @@ fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
     static SUPERVISED: OnceLock<Option<PathBuf>> = OnceLock::new();
     let primary = match SUPERVISED.get_or_init(service_folder) {
         Some(folder) => primary_only::primary(folder),
-        None => told(installed(), home, &InstalledNode::usual_state(), cfg!(any(windows, target_os = "macos"))),
+        None => told(installed(), home, &usual_places(), cfg!(any(windows, target_os = "macos"))),
     }?;
     say_unread(primary.as_ref().err());
     Some(primary.unwrap_or_default())
 }
 
 /// What a server that no service started learns of its node: from the installed service, which is
-/// taken for the one in `usual` when it cannot be found out, else from the `home` of the person who
+/// taken for the one with the `usual` places when it cannot be found out, else from the `home` of the person who
 /// runs a node here (`without_python`; elsewhere the settings say it).
-fn told(installed: Installed, home: &Path, usual: &Path, without_python: bool) -> Option<Result<String, String>> {
+fn told(installed: Installed, home: &Path, usual: &Places, without_python: bool) -> Option<Result<String, String>> {
     match installed {
-        Ok(Some(state)) => primary_only::published(&state),
+        Ok(Some(places)) => primary_only::published(&places),
         Ok(None) if without_python => primary_only::primary(home),
         Ok(None) => None,
         Err(_) => primary_only::published(usual),
@@ -483,19 +488,19 @@ mod tests {
     #[test]
     fn a_server_that_no_service_started_learns_whom_its_node_follows() {
         let (home, state, usual) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let learns = |installed: Installed, without_python| told(installed, home.path(), usual.path(), without_python);
-        let service = || Ok(Some(state.path().to_path_buf()));
+        let learns = |installed: Installed, without_python| told(installed, home.path(), &Places::only(usual.path()), without_python);
+        let service = || Ok(Some(Places::only(state.path())));
         assert_eq!(learns(service(), true), None, "a service from before it said so");
-        primary_only::publish(state.path(), Some(&Ok("node-7c1e0c7a".into()))).unwrap();
+        primary_only::publish(&Places::only(state.path()), Some(&Ok("node-7c1e0c7a".into()))).unwrap();
         assert_eq!(learns(service(), true), Some(Ok("node-7c1e0c7a".into())));
         // Which service is installed cannot be found out: the usual one is asked.
         let unknown = || Err("two nodes are installed".to_string());
         assert_eq!(learns(unknown(), true), None);
-        primary_only::publish(usual.path(), Some(&Ok("node-0c7a7c1e".into()))).unwrap();
+        primary_only::publish(&Places::only(usual.path()), Some(&Ok("node-0c7a7c1e".into()))).unwrap();
         assert_eq!(learns(unknown(), true), Some(Ok("node-0c7a7c1e".into())));
         assert_eq!(learns(Ok(None), true), None, "no node is installed");
-        assert!(newly_paired(&Ok(None), usual.path()), "it is looked up again at once");
-        assert!(!newly_paired(&Ok(None), home.path()) && !newly_paired(&service(), usual.path()));
+        assert!(newly_paired(&Ok(None), &Places::only(usual.path())), "it is looked up again at once");
+        assert!(!newly_paired(&Ok(None), &Places::only(home.path())) && !newly_paired(&service(), &Places::only(usual.path())));
 
         // The node of the person who runs it: a pin and a certificate in that home.
         let pin = ragon_remote_node::primary_pin::path(home.path());
@@ -507,7 +512,7 @@ mod tests {
         [NODE_FILE, TRUST_FILE].iter().for_each(|name| std::fs::write(folder.join(name), "x").unwrap());
         assert_eq!(learns(Ok(None), true), Some(Ok("node-7c1e0c7a".into())));
         assert_eq!(learns(Ok(None), false), None, "a Linux node's settings say it");
-        primary_only::publish(state.path(), None).unwrap();
+        primary_only::publish(&Places::only(state.path()), None).unwrap();
         assert_eq!(learns(service(), true), None, "the installed service decides, not what is left in a home");
     }
 
