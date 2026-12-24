@@ -1,18 +1,17 @@
 {
   "companies.title": "Ragon untuk perusahaan",
   "companies.lead": "Ragon tetap gratis dan open source. Perusahaan yang ingin ada yang menjawab bisa membeli dukungan.",
-  "companies.community": "Community",
+  "companies.community": "Komunitas",
   "companies.community_price": "Gratis",
   "companies.community_text": "Pertanyaan dan laporan bug masuk ke pelacak isu publik. Tidak dijanjikan waktu respons.",
   "companies.community_link": "Buka pelacak isu",
-  "companies.business": "Business",
+  "companies.business": "Bisnis",
   "companies.business_price": "15 USD per pengguna per bulan",
   "companies.business_terms": "Harga awal, ditagih per tahun. Minimum 10 000 USD per tahun.",
   "companies.business_text": "Dukungan pada jam kerja, dengan balasan dalam satu hari kerja. Pemberitahuan keamanan, dan rilis dukungan jangka panjang begitu ada.",
-  "companies.enterprise": "Enterprise",
+  "companies.enterprise": "Korporasi",
   "companies.enterprise_price": "Hubungi kami",
   "companies.enterprise_text": "Respons lebih cepat, seorang insinyur yang ditunjuk, dan bantuan untuk penerapan dan masuk dengan akun perusahaan.",
   "companies.available": "Tersedia mulai rilis 0.9.13",
-  "companies.email_us": "Kirimkan email kepada kami",
-  "companies.footer": "Ragon untuk perusahaan"
+  "companies.email_us": "Kirimkan email kepada kami"
 }

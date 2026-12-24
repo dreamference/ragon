@@ -1,18 +1,17 @@
 {
   "companies.title": "कंपन्यांसाठी Ragon",
   "companies.lead": "Ragon मोफत आणि ओपन सोर्सच राहते. ज्या कंपन्यांना उत्तर देणारे कोणी हवे आहे, त्या समर्थन खरेदी करू शकतात.",
-  "companies.community": "Community",
+  "companies.community": "समुदाय",
   "companies.community_price": "मोफत",
   "companies.community_text": "प्रश्न आणि बग नोंदी सार्वजनिक इश्यू ट्रॅकरमध्ये जातात. उत्तराच्या वेळेचे कोणतेही आश्वासन नाही.",
   "companies.community_link": "इश्यू ट्रॅकर उघडा",
-  "companies.business": "Business",
+  "companies.business": "व्यवसाय",
   "companies.business_price": "प्रति वापरकर्ता प्रति महिना 15 USD",
   "companies.business_terms": "प्रारंभिक किंमत, वार्षिक बिल. कमीत कमी वार्षिक 10 000 USD.",
   "companies.business_text": "कामकाजाच्या वेळेत समर्थन, एका कामकाजाच्या दिवसात उत्तर. सुरक्षा सूचना, आणि दीर्घकालीन समर्थन आवृत्ती, ती आल्यावर.",
-  "companies.enterprise": "Enterprise",
+  "companies.enterprise": "एंटरप्राइझ",
   "companies.enterprise_price": "आम्हाला संपर्क करा",
   "companies.enterprise_text": "जलद उत्तर, नियुक्त इंजिनीयर, आणि रोल-आउट व कंपनी लॉगिनमध्ये मदत.",
   "companies.available": "0.9.13 आवृत्तीपासून उपलब्ध",
-  "companies.email_us": "आम्हाला एक इमेल पाठवा",
-  "companies.footer": "कंपन्यांसाठी Ragon"
+  "companies.email_us": "आम्हाला एक इमेल पाठवा"
 }
