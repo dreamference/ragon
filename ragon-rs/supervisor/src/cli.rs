@@ -366,11 +366,24 @@ fn run_command(opts: &Options, hooks: &mut dyn NodeHooks) -> i32 {
     }
     #[cfg(unix)]
     {
-        unix_stop::install();
-        supervise_with(opts, &unix_stop::STOP, hooks)
+        serve_as(opts, am_root(), || {
+            unix_stop::install();
+            supervise_with(opts, &unix_stop::STOP, hooks)
+        })
     }
     #[cfg(not(unix))]
     supervise_with(opts, &Arc::new(AtomicBool::new(false)), hooks)
+}
+
+/// `server run`, by `root` or another account: `serve` supervises, unless this is root by hand in a
+/// folder that another account may change (#1928). The installed daemon runs as the folder's own account
+/// and passes.
+#[cfg(unix)]
+fn serve_as(opts: &Options, root: bool, serve: impl FnOnce() -> i32) -> i32 {
+    if refused_by_hand(opts, root, "run") {
+        return 1;
+    }
+    serve()
 }
 
 /// SIGTERM (launchd's stop, `kill`) and SIGINT (Ctrl-C) set a flag the supervision loop polls, so
@@ -982,6 +995,21 @@ fn ask_stop(state_dir: &Path, root: bool) -> std::io::Result<()> {
     }
 }
 
+/// Whether `server <verb>` is refused because it would start a supervisor by hand, as `root`, in a
+/// folder where another account could place links for root to write through; says so if it is.
+#[cfg(unix)]
+fn refused_by_hand(opts: &Options, root: bool, verb: &str) -> bool {
+    if !root {
+        return false;
+    }
+    let Err(why) = crate::state_folder::only_roots(&opts.state_dir, crate::state_folder::look) else { return false };
+    eprintln!(
+        "server {verb}: {why}, and root starts no server by hand where another account may change the state folder: sudo {}",
+        server_command(opts, "install")
+    );
+    true
+}
+
 /// What an ordinary account is told where only root can do `verb`; `label` names the installed daemon.
 #[cfg_attr(not(any(target_os = "macos", all(test, unix))), allow(dead_code))]
 fn only_root(opts: &Options, verb: &str, label: &str) -> String {
@@ -1161,13 +1189,7 @@ fn start(opts: &Options) -> i32 {
             return 2;
         }
         #[cfg(unix)]
-        if am_root()
-            && let Err(why) = crate::state_folder::only_roots(&opts.state_dir, crate::state_folder::look)
-        {
-            eprintln!(
-                "server start: {why}, and root starts no server by hand where another account may change the state folder: sudo {}",
-                server_command(opts, "install")
-            );
+        if refused_by_hand(opts, am_root(), "start") {
             return 1;
         }
         if let Err(e) = spawn_detached(opts) {
@@ -2208,6 +2230,32 @@ mod tests {
         assert!(!elsewhere.join("state").join(STOP_FILE).exists());
         ask_stop(&state, true).unwrap();
         assert_eq!(read_in_state(&state, STOP_FILE, true).as_deref(), Some("stop\n"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #1928: `server run` by hand makes the check `server start` makes, and the installed daemon,
+    /// which runs its command as the folder's own account, is served. No root here: the account
+    /// that asks is given.
+    #[cfg(unix)]
+    #[test]
+    fn root_runs_nothing_by_hand_in_another_accounts_state_folder() {
+        let (base, state, _) = state_and_outside("run");
+        if am_root() {
+            std::os::unix::fs::chown(&state, Some(4242), None).unwrap();
+        }
+        let by_hand = parse(&args(&["run", "--state-dir", state.to_str().unwrap(), "--", "/x/engine"])).unwrap();
+        // What `install` writes into the daemon's plist, after the program and `server`.
+        let daemon = parse(&run_args(&by_hand, false)[1..]).unwrap();
+        let served = |opts: &Options, root: bool| {
+            let mut served = false;
+            let code = serve_as(opts, root, || {
+                served = true;
+                0
+            });
+            (code, served)
+        };
+        assert_eq!(served(&by_hand, true), (1, false), "root by hand");
+        assert_eq!(served(&daemon, false), (0, true), "the daemon's own account");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
