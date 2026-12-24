@@ -1,0 +1,380 @@
+"""The install record of a Mac node: what install.sh notes, and an uninstall that goes by it.
+
+install.sh runs on the test's own folders with the stand-ins of `test_install_mac_node`. The last test
+gives the record it wrote to the release's own `ragon uninstall --node`.
+"""
+
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests import test_release_install as base
+from tests.test_install_mac_node import (
+    MAC_SUDO,
+    ROLE_RECORD,
+    engine_tarball,
+    installed,
+    mac_release,
+    serve_model,
+    sha,
+)
+from tests.test_node_uninstall import MAC_TOOLS as UNINSTALL_TOOLS
+from tests.test_node_uninstall import SWITCH, uninstall
+from tests.test_release_install import INSTALL_SH
+
+release_keys = base.release_keys
+release_server = base.release_server
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="install.sh is a POSIX shell installer"
+)
+
+HEADER = "ragon-install-record\t1"
+ROOT = INSTALL_SH.parent
+GROUP_RECORD = "/Groups/_ragon"
+
+# `dscl` with a memory: a file for each account and group, one `key: value` a line.
+DSCL = r"""
+echo "dscl $*" >> "$HOME/dscl.log"
+file="$HOME/mac$3"
+case "$2" in
+    -list)
+        for one in "$file"/*; do
+            [ ! -f "$one" ] || echo "$(basename "$one") $(sed -n "s/^$4: //p" "$one")"
+        done ;;
+    -read) grep "^$4:" "$file" 2>/dev/null || echo "No such key: $4" ;;
+    -create)
+        [ "$4" = "$FAKE_DSCL_STOPS_AT" ] && exit 1
+        mkdir -p "$(dirname "$file")"; touch "$file"
+        sed -i.bak "/^$4:/d" "$file"; rm -f "$file.bak"
+        echo "$4: $5" >> "$file" ;;
+    -delete) rm "$file" ;;
+esac
+"""
+
+# The packed runtime's python3: the real sidecar installer, on the test's folders.
+SIDECAR_INSTALLER = """#!/bin/sh
+exec '{python}' '{script}' "$@"
+"""
+SIDECAR_SCRIPT = """
+import plistlib, subprocess, sys
+from pathlib import Path
+
+sys.path.insert(0, {root!r})
+from dreamference.chat import mac_sidecars
+
+mac = Path({mac!r})
+loaded = mac / "loaded"
+loaded.mkdir(exist_ok=True)
+
+
+def run(words):
+    code = 0
+    if words[1] == "bootstrap":
+        plist = plistlib.loads(Path(words[3]).read_bytes())
+        said = "\\tprogram = " + plist["ProgramArguments"][0] + "\\n\\targuments = {{\\n"
+        said += "".join("\\t\\t" + word + "\\n" for word in plist["ProgramArguments"]) + "\\t}}\\n"
+        if "WorkingDirectory" in plist:
+            said += "\\tworking directory = " + plist["WorkingDirectory"] + "\\n"
+        (loaded / plist["Label"]).write_text(said)
+    elif words[1] == "print":
+        code = 113
+    return subprocess.CompletedProcess(words, code, "", "")
+
+
+class Bundle(mac_sidecars.Layout):
+    def check(self):
+        return Path({mac!r}) / "lib/engine/sidecars/python/bin/python3"
+
+
+library = mac / "Library"
+mac_sidecars.MacSidecars.install(
+    Bundle(Path("/unused")),
+    mac_sidecars.PlatformCaps.parse(None),
+    run,
+    library / "LaunchDaemons",
+    library / "Application Support/Ragon",
+    library / "Logs/Ragon",
+    owner="_ragon",
+    client_secret="secret",
+    chown=lambda fd: None,
+)
+"""
+
+# The node's own ragon: `server install` and `server uninstall` as the release's do them.
+LAUNCHER = """#!/bin/sh
+MAC='{mac}'
+label=ai.dreamference.ragon-node
+plist="$MAC/Library/LaunchDaemons/$label.plist"
+node="$MAC/Library/Application Support/Ragon/node"
+case "$1 $2" in
+    "server install")
+        mkdir -p "$MAC/loaded" "$(dirname "$plist")"
+        cat > "$plist" <<EOF
+<key>ProgramArguments</key>
+<array>
+<string>$0</string>
+</array>
+<key>UserName</key>
+<string>_ragon</string>
+<key>WorkingDirectory</key>
+<string>$node</string>
+EOF
+        printf '\\tprogram = %s\\n\\tworking directory = %s\\n' "$0" "$node" > "$MAC/loaded/$label"
+        echo saved > "$node/pmset-before.txt"; echo started > "$node/engine.log" ;;
+    "server uninstall") rm -f "$plist" "$MAC/loaded/$label" "$node/pmset-before.txt" ;;
+esac
+"""
+
+
+def folders(home):
+    mac = home / "mac"
+    return mac, mac / "lib", mac / "Library/Application Support/Ragon"
+
+
+def install(home, release_server, *args, body=b"#!/bin/sh\n", launcher=None, **env):
+    """install.sh with the real sidecar installer and an account directory that remembers."""
+    mac, _, state = folders(home)
+    script = home.parent / "sidecars.py"
+    script.write_text(SIDECAR_SCRIPT.format(root=str(ROOT), mac=str(mac)))
+    python = SIDECAR_INSTALLER.format(python=sys.executable, script=script).encode()
+    tarball = engine_tarball(
+        {
+            "bin/ragon-serve": body,
+            "lib/libone.dylib": b"library",
+            "sidecars/python/bin/python3": python,
+            "sidecars/python/lib/with space.py": b"pass\n",
+        }
+    )
+    launcher = launcher if launcher is not None else LAUNCHER.format(mac=mac).encode()
+    fakes = {
+        "dscl": DSCL,
+    }
+    before = dict(base.FAKE_TOOLS)
+    base.FAKE_TOOLS["sudo"] = MAC_SUDO
+    from tests import test_install_mac_node as node
+
+    tools = dict(node.MAC_TOOLS)
+    node.MAC_TOOLS.update(fakes)
+    try:
+        return installed(
+            home,
+            release_server,
+            *args,
+            release=mac_release(tarball=tarball, launcher=launcher),
+            RAGON_MAC_STATE=str(state),
+            RAGON_MAC_LIBRARY=str(mac / "Library"),
+            **env,
+        )
+    finally:
+        base.FAKE_TOOLS.clear()
+        base.FAKE_TOOLS.update(before)
+        node.MAC_TOOLS.clear()
+        node.MAC_TOOLS.update(tools)
+
+
+def entries(path):
+    """The record's lines as (kind, value, path)."""
+    lines = path.read_text().split("\n")
+    assert lines[0] == HEADER and lines[-1] == ""
+    return [tuple(line.split("\t")) for line in lines[1:-1]]
+
+
+@pytest.fixture
+def home(tmp_path):
+    path = tmp_path / "home"
+    path.mkdir()
+    return path
+
+
+def test_a_fresh_install_notes_everything_it_made(home, release_server):
+    """Every file and folder below the node's folders is in a record, and so are daemons and account."""
+    result = install(home, release_server, **serve_model(home))
+    assert result.returncode == 0, result.stdout + result.stderr
+    mac, prefix, state = folders(home)
+    noted = entries(prefix / "install-record")
+    names = {path for _, _, path in noted}
+    engine = prefix / "engine-0.9.10"
+    for _, _, path in entries(engine / ".install-record"):
+        names.add(str(engine / path))
+    names |= {str(engine), str(engine / ".install-record"), str(prefix / "install-record")}
+    made = [
+        str(path)
+        for top in (prefix, state, mac / "Library/Logs/Ragon")
+        for path in (top, *top.rglob("*"))
+    ]
+    assert [path for path in made if path not in names] == []
+    assert ("root", "prefix", str(prefix)) in noted and ("root", "state", str(state)) in noted
+    own = (prefix / "bin/ragon").read_bytes()
+    assert ("file", sha(own), str(prefix / "bin/ragon")) in noted
+    assert ("file", sha(b"w" * 4096), str(state / "node/model/model.safetensors")) in noted
+    assert ("link", "engine-0.9.10", str(prefix / "engine")) in noted
+    assert ("account", "400", "_ragon") in noted and ("group", "400", "_ragon") in noted
+    for label, name in (
+        ("ai.dreamference.ragon-node", "node"),
+        ("ai.dreamference.ragon-searxng", "searxng"),
+        ("ai.dreamference.ragon.images", "images"),
+        ("ai.dreamference.ragon.speech", "speech"),
+    ):
+        assert ("daemon", label, str(state / name)) in noted
+    lines = entries(engine / ".install-record")
+    assert ("file", sha(b"pass\n"), "sidecars/python/lib/with space.py") in lines
+    assert not (prefix / "install-record").stat().st_mode & 0o022
+
+
+def test_what_was_there_before_is_not_noted(home, release_server):
+    """A person's settings, a shared state folder and an account of before the install stay theirs."""
+    mac, prefix, state = folders(home)
+    (state / "searxng").mkdir(parents=True)
+    (state / "searxng/settings.yml").write_text("a person's")
+    (mac / "Users").mkdir()
+    (mac / "Users/_ragon").write_text("UniqueID: 433\nUserShell: /bin/zsh\n")
+    result = install(home, release_server, "--no-model")
+    assert result.returncode == 0, result.stdout + result.stderr
+    noted = entries(prefix / "install-record")
+    names = {path for kind, _, path in noted if kind not in ("root", "daemon")}
+    for path in (state, state / "searxng", state / "searxng/settings.yml"):
+        assert str(path) not in names, path
+    assert "account" not in {kind for kind, _, _ in noted}
+    assert (state / "searxng/settings.yml").read_text() == "a person's"
+    assert str(state / "node") in names
+
+
+def test_a_second_run_keeps_the_record_and_notes_the_new_files(home, release_server):
+    """What the first run made stays noted, and the program and the engine of the second are too."""
+    _, prefix, state = folders(home)
+    assert install(home, release_server, "--no-model").returncode == 0
+    first = entries(prefix / "install-record")
+    launcher = LAUNCHER.format(mac=home / "mac").encode() + b"# newer\n"
+    with (prefix / "install-record").open("a") as record:
+        record.write("file\tcut sho")
+    again = install(
+        home, release_server, "--no-model", body=b"#!/bin/sh\n# newer\n", launcher=launcher
+    )
+    assert again.returncode == 0, again.stdout + again.stderr
+    noted = entries(prefix / "install-record")
+    assert noted[: len(first)] == first
+    assert ("file", sha(launcher), str(prefix / "bin/ragon")) in noted
+    assert ("dir", "-", str(state)) in noted and "older" not in {kind for kind, _, _ in noted}
+    serve = sha(b"#!/bin/sh\n# newer\n")
+    assert ("file", serve, "bin/ragon-serve") in entries(prefix / "engine/.install-record")
+
+
+def test_a_record_begun_over_an_older_install_says_so(home, release_server):
+    """An older node had no record: what it made is not noted as this run's."""
+    _, prefix, state = folders(home)
+    assert install(home, release_server, "--no-model").returncode == 0
+    (prefix / "install-record").unlink(missing_ok=True)
+    assert install(home, release_server, "--no-model").returncode == 0
+    noted = entries(prefix / "install-record")
+    assert "older" in {kind for kind, _, _ in noted}
+    assert not {"account", "group"} & {kind for kind, _, _ in noted}
+    assert str(state) not in {path for kind, _, path in noted if kind == "dir"}
+    assert str(prefix / "bin/ragon") in {path for kind, _, path in noted if kind == "file"}
+
+
+def test_an_account_is_noted_before_it_is_made(home, release_server):
+    """An install cut short leaves its half-made account in the record, and the next run finishes it."""
+    _, prefix, _ = folders(home)
+    stopped = install(home, release_server, "--no-model", FAKE_DSCL_STOPS_AT="NFSHomeDirectory")
+    assert stopped.returncode != 0
+    assert ("account", "400", "_ragon") in entries(prefix / "install-record")
+    assert install(home, release_server, "--no-model").returncode == 0
+    accounts = [line for line in entries(prefix / "install-record") if line[0] == "account"]
+    assert accounts == [("account", "400", "_ragon")]
+
+
+def test_the_client_has_a_record_of_its_programs(home, release_server):
+    """A sha256 for each program and for VERSION, new with every install."""
+    client = home / ".local/share/dreamference/ragon"
+    for extra in (b"", b"# newer\n"):
+        launcher = LAUNCHER.format(mac=home / "mac").encode() + extra
+        assert install(home, release_server, "--no-model", launcher=launcher).returncode == 0
+        noted = entries(client / "install-record")
+        for path in (client / "VERSION", *(client / "bin").iterdir()):
+            if path.is_file() and not path.name.startswith("."):
+                line = ("file", sha(path.read_bytes()), str(path.relative_to(client)))
+                assert line in noted, path
+
+
+def test_the_installer_names_the_files_the_daemon_writes():
+    """The names in install.sh are the constants of the supervisor, the updater and the sidecars."""
+    script = INSTALL_SH.read_text()
+    listed = re.search(r'^MAC_NODE_DATA="([^"]*)"', script, re.M).group(1).split()
+    crates = ROOT / "ragon-rs"
+    source = "".join(
+        (crates / path).read_text()
+        for path in (
+            "supervisor/src/cli.rs",
+            "supervisor/src/sidecar_run.rs",
+            "supervisor/src/macos_power.rs",
+        )
+    )
+    constants = dict(re.findall(r'pub const ([A-Z_]+): &str = "([^"]+)";', source))
+    for name in (
+        "ENGINE_LOG",
+        "SUPERVISOR_LOG",
+        "STATUS_FILE",
+        "STOP_FILE",
+        "STATUS_LINES",
+        "SAVED_FILE",
+    ):
+        assert constants[name] in listed, name
+    record = (crates / "src/install_record.rs").read_text()
+    assert f'"{HEADER}"'.replace("\t", "\\t") in record
+    assert 'MAC_RECORD="$MAC_PREFIX/install-record"' in script
+    assert '"install-record"' in record
+
+
+@pytest.mark.parametrize("purge", [False, True], ids=["keeps-the-model", "purge"])
+def test_an_uninstall_goes_by_the_record_install_sh_wrote(home, release_server, purge):
+    """install.sh's own record drives the release's ragon: the node goes and a person's files stay."""
+    binary = os.environ.get("RAGON_TEST_BINARY")
+    if not binary:
+        pytest.skip("set RAGON_TEST_BINARY to the Linux release candidate")
+    result = install(home, release_server, **serve_model(home))
+    assert result.returncode == 0, result.stdout + result.stderr
+    mac, prefix, state = folders(home)
+    mine = [state / "images/holiday.jpg", prefix / "engine-0.9.10/lib/mine.dylib"]
+    for path in mine:
+        path.write_text("a person's")
+    user = home.parent / "user"
+    client = user / ".local/share/dreamference/ragon"
+    (client / "bin").mkdir(parents=True)
+    shutil.copy(binary, client / "bin/ragon")
+    (client / "VERSION").write_text("9.9.9\n")
+    (user / ".local/bin").mkdir()
+    (user / ".local/bin/ragon").symlink_to(client / "bin/ragon")
+    (user / ".config/dreamference").mkdir(parents=True)
+    (user / ".config/dreamference/config.toml").write_text(SWITCH)
+    tools = home.parent / "fakebin"
+    tools.mkdir()
+    for name, text in UNINSTALL_TOOLS.items():
+        (tools / name).write_text(f"#!/bin/sh\nMAC='{mac}'\n{text}")
+        (tools / name).chmod(0o755)
+
+    done = uninstall(
+        user,
+        *(["--purge"] if purge else []),
+        as_root=True,
+        RAGON_MAC_PREFIX=str(prefix),
+        RAGON_MAC_STATE=str(state),
+        RAGON_MAC_LIBRARY=str(mac / "Library"),
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    left = {path for path in mac.rglob("*") if not path.is_dir() and path.name != "root.log"}
+    model = {path for path in left if path.is_relative_to(state / "node")}
+    assert left - model == {*mine, *([] if purge else [prefix / "install-record"])}
+    assert {path.name for path in model} == (
+        set() if purge else {"config.json", "model.safetensors"}
+    )
+    for path in mine:
+        assert str(path) in done.stdout
+    assert not Path(f"{mac}{ROLE_RECORD}").exists() and not Path(f"{mac}{GROUP_RECORD}").exists()
+    assert not (state / "searxng").exists() and not (mac / "Library/Logs/Ragon").exists()
+    assert not client.exists()

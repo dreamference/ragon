@@ -1775,6 +1775,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The second review of #269, point 4: another package's prefix has a one-word `VERSION` too.
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_package_prefix_keeps_its_programs_and_its_version() {
+        if this_machine_trusts_a_primary() {
+            return;
+        }
+        let (home, _) = client_home("shared-prefix");
+        let bin = home.join("opt/tools/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (file, text) in [("bin/ragon", "client"), ("bin/codex-code-mode-host", "another package's"), ("VERSION", "4.2.0\n")] {
+            std::fs::write(home.join("opt/tools").join(file), text).unwrap();
+        }
+        assert!(platform::not_an_install(&bin).is_some(), "nothing shows that install.sh made it");
+        let options = Options { yes: true, ..Options::default() };
+        run_at(Some(&home), &options, &bin, None);
+        assert_eq!(std::fs::read_to_string(bin.join("codex-code-mode-host")).unwrap(), "another package's");
+        assert_eq!(std::fs::read_to_string(home.join("opt/tools/VERSION")).unwrap(), "4.2.0\n");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[cfg(unix)]
     #[test]
     fn with_nobody_to_ask_and_no_yes_nothing_is_removed() {
