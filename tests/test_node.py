@@ -3472,7 +3472,9 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
     from dreamference.node import NodeModelSync, NodePairing
 
     monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
-    here, there = tmp_path / "here", tmp_path / "there"
+    here = tmp_path / "here"
+    # Beside, not in, this test's long folder: with a blob's name Windows' 260 characters are near.
+    there = tmp_path.parent / "there"
     monkeypatch.setenv("HF_HUB_CACHE", str(here))
     from dreamference.hardware.model_matrix_registry import (
         QWEN38_SPARSE_HEAD_ASSET,
