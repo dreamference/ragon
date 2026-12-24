@@ -1306,7 +1306,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &node_binaries).await?;
         } else {
             let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
-            crate::mac_node_update::put_into_copy(copy, ragon, &engine)?;
+            crate::mac_node_update::put_into_copy(copy, ragon, &node_binaries, &engine)?;
         }
     }
     let staged_mirror = match stage_plugin_mirror(install_dir, plugin_mirror) {
