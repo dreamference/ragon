@@ -5,9 +5,12 @@
 //! access-violation restart on a node that runs jobs.
 
 use std::net::TcpListener;
+mod support;
+
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::{Duration, Instant};
+use support::Supervisor;
 
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
 const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
@@ -38,21 +41,21 @@ fn layout(name: &str, port: u16, descriptors: &[(&str, String)]) -> (PathBuf, Pa
     (state, dir)
 }
 
-fn run(state: &Path, dir: &Path) -> Child {
+fn run(state: &Path, dir: &Path) -> Supervisor {
     run_with(state, dir, &[])
 }
 
-fn run_with(state: &Path, dir: &Path, extra: &[&str]) -> Child {
+fn run_with(state: &Path, dir: &Path, extra: &[&str]) -> Supervisor {
     let engine_port = free_port();
-    Command::new(SUPERVISOR)
+    let mut command = Command::new(SUPERVISOR);
+    command
         .args(["server", "run", "--state-dir"])
         .arg(state)
         .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
         .arg(dir)
         .args(extra)
-        .args(["--", STANDIN, "--port", &engine_port.to_string()])
-        .spawn()
-        .unwrap()
+        .args(["--", STANDIN, "--port", &engine_port.to_string()]);
+    Supervisor::spawn(&mut command, state)
 }
 
 fn line(state: &Path, id: &str) -> String {
@@ -72,7 +75,7 @@ fn wait_for(state: &Path, id: &str, secs: u64, want: &str) -> String {
     }
 }
 
-fn stop(mut child: Child, state: &Path) {
+fn stop(mut child: Supervisor, state: &Path) {
     std::fs::write(state.join("stop"), b"").unwrap();
     let until = Instant::now() + Duration::from_secs(15);
     while child.try_wait().unwrap().is_none() {
@@ -98,15 +101,15 @@ fn a_stderr_that_refuses_writes_does_not_end_the_loop() {
     let port = free_port();
     let (state, dir) = layout("deadstderr", port, &[("standin", DESCRIPTOR.to_string())]);
     let engine_port = free_port();
-    let mut sup = Command::new(SUPERVISOR)
+    let mut command = Command::new(SUPERVISOR);
+    command
         .args(["server", "run", "--state-dir"])
         .arg(&state)
         .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
         .arg(&dir)
         .args(["--", STANDIN, "--port", &engine_port.to_string()])
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(std::process::Stdio::piped());
+    let mut sup = Supervisor::spawn(&mut command, &state);
     drop(sup.stderr.take());
     wait_for(&state, "standin", 30, "): running");
     let pid_file = state.parent().unwrap().join("standin").join("pid");

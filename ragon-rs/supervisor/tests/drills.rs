@@ -16,9 +16,14 @@
 //!
 //! Ports come from the OS (port 0), never the node's.
 
+mod support;
+
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output};
+#[cfg(unix)]
+use std::process::Child;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
+use support::Supervisor;
 
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
 const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
@@ -130,14 +135,10 @@ fn engine_args(port: u16, extra: &[&str]) -> Vec<String> {
     args
 }
 
-fn run_supervisor(dir: &Path, port: u16, extra: &[&str]) -> Child {
-    Command::new(SUPERVISOR)
-        .args(["server", "run", "--state-dir"])
-        .arg(dir)
-        .args(["--port", &port.to_string()])
-        .args(engine_args(port, extra))
-        .spawn()
-        .unwrap()
+fn run_supervisor(dir: &Path, port: u16, extra: &[&str]) -> Supervisor {
+    let mut command = Command::new(SUPERVISOR);
+    command.args(["server", "run", "--state-dir"]).arg(dir).args(["--port", &port.to_string()]).args(engine_args(port, extra));
+    Supervisor::spawn(&mut command, dir)
 }
 
 /// A service name of this test run's own, so a drill never opens, starts or stops an installed
@@ -773,16 +774,16 @@ fn what_the_engine_prints_is_kept_as_sizes_while_telemetry_is_on() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(root.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
         let port = free_port();
-        let mut sup = Command::new(SUPERVISOR)
+        let mut command = Command::new(SUPERVISOR);
+        command
             .args(["server", "run", "--state-dir"])
             .arg(&dir)
             .args(["--port", &port.to_string()])
             .args(engine_args(port, &["--print", TEXT]))
             .env("CODEX_HOME", &root)
             .env("XDG_STATE_HOME", root.join("s"))
-            .env("LOCALAPPDATA", root.join("s"))
-            .spawn()
-            .unwrap();
+            .env("LOCALAPPDATA", root.join("s"));
+        let mut sup = Supervisor::spawn(&mut command, &dir);
         wait_until(30, "healthy", || healthy_pid(&dir).is_some());
         let first = healthy_pid(&dir).unwrap();
         kill_pid(first);
@@ -827,6 +828,29 @@ fn a_killed_supervisor_takes_the_engine_with_it() {
     let probe = ragon_supervisor::probe::HttpProbe::models("127.0.0.1", port);
     assert_eq!(probe.status_code(), None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A drill that fails half way drops the supervisor it started: it and its engine stop with it.
+#[cfg(unix)]
+#[test]
+fn a_failed_drill_leaves_no_supervisor_or_engine_behind() {
+    let dir = state_dir("failed");
+    let port = free_port();
+    let mut pids = Vec::new();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let sup = run_supervisor(&dir, port, &[]);
+        wait_until(30, "healthy engine", || healthy_pid(&dir).is_some());
+        pids = vec![sup.id(), healthy_pid(&dir).unwrap()];
+        panic!("the drill fails here");
+    }));
+    assert!(failed.is_err());
+    let left: Vec<u32> = pids.iter().copied().filter(|&pid| alive(pid)).collect();
+    for &pid in &left {
+        kill_pid(pid);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(pids.len(), 2, "the drill never got its engine");
+    assert!(left.is_empty(), "left running after a failed drill (supervisor and engine were {pids:?}): {left:?}");
 }
 
 /// True while a process with this pid exists (Unix: `kill -0`).
@@ -988,15 +1012,15 @@ fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
         std::fs::create_dir_all(&dir).unwrap();
         let port = free_port();
         std::fs::write(dir.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
-        let mut sup = Command::new(SUPERVISOR)
+        let mut command = Command::new(SUPERVISOR);
+        command
             .args(["server", "run", "--state-dir"])
             .arg(&dir)
             .args(["--port", &port.to_string()])
             .args(engine_args(port, &[]))
             .env("CODEX_HOME", &dir)
-            .env("XDG_STATE_HOME", &dir)
-            .spawn()
-            .unwrap();
+            .env("XDG_STATE_HOME", &dir);
+        let mut sup = Supervisor::spawn(&mut command, &dir);
         wait_until(30, "healthy engine", || healthy_pid(&dir).is_some());
         let place = dir.join("dreamference/logs/telemetry");
         assert_eq!(place.join("engine.sock").exists(), on);
