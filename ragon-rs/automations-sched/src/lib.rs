@@ -133,3 +133,11 @@ pub fn pause_heartbeats_for_thread(
     }
     paused
 }
+
+/// Held by a unit test that starts programs and by one that takes a lock again at once. A child has a copy
+/// of every file this process holds open until it runs its own program, locks included.
+#[cfg(test)]
+fn starts_programs() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}

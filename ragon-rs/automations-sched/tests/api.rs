@@ -1,5 +1,8 @@
 //! The `/api/automations` handlers against the store (§4.1).
 
+#[cfg(unix)]
+mod common;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -624,7 +627,6 @@ fn discard_keeps_a_staged_version_that_differs_from_the_file_on_disk() {
 // Give the child its own PATH so the stand-in cannot affect parallel tests.
 #[cfg(unix)]
 fn discard_with_git(test: &str, legacy: bool, path_prefix: &str) {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
     let dir = tempfile::Builder::new()
@@ -633,9 +635,7 @@ fn discard_with_git(test: &str, legacy: bool, path_prefix: &str) {
         .unwrap();
     let shim = dir.path().join("git");
     let log = dir.path().join("git.log");
-    std::fs::write(
-        &shim,
-        r#"#!/bin/sh
+    common::script(&shim, 0o700, r#"#!/bin/sh
 case " $* " in
     *" worktree list --porcelain -z ")
         echo nul >> "$RAGON_TEST_GIT_LOG"
@@ -655,10 +655,7 @@ case " $* " in
     *" worktree list --porcelain ") echo newline >> "$RAGON_TEST_GIT_LOG" ;;
 esac
 PATH="$RAGON_TEST_REAL_GIT_PATH" exec git "$@"
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#);
 
     let path = std::env::var_os("PATH").unwrap();
     let shim_path = std::env::join_paths(
@@ -817,7 +814,6 @@ fn discard_keeps_a_branch_tip_that_differs_from_the_worktree_head() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "issue 1495: a run whose worktree is gone is refused with 409")]
 fn discard_without_a_worktree_deletes_the_branch_in_the_project_that_has_it() {
     let (rig, work, repo, wt) = managed_rig("run-6");
     let second = work.path().join("second");
@@ -847,7 +843,7 @@ fn a_run_whose_worktree_is_gone_is_still_ours_when_the_home_is_a_symlink() {
     let dir = TempDir::new().unwrap();
     let (real, home) = (dir.path().join("real"), dir.path().join("home"));
     std::fs::create_dir(&real).unwrap();
-    std::os::unix::fs::symlink(&real, &home).unwrap();
+    link_dir(&real, &home);
     let (rig, work, repo, wt) = managed(rig_with_home(dir, &home), "run-8");
     let branch = "automation/fix-answer/run-8";
     let mut rec = finished("run-8", "fix-answer", NOW, true);
@@ -866,7 +862,7 @@ fn a_run_whose_worktree_is_gone_is_still_ours_when_the_home_is_a_symlink() {
     // Another folder that is gone stays refused, also when a symlink inside the home leads there.
     let outside = work.path().join("outside");
     std::fs::create_dir(&outside).unwrap();
-    std::os::unix::fs::symlink(&outside, home.join("away")).unwrap();
+    link_dir(&outside, &home.join("away"));
     git_cmd(&repo, &["branch", branch]);
     let refused = |foreign: std::path::PathBuf| {
         let mut rec = rec.clone();
@@ -881,7 +877,7 @@ fn a_run_whose_worktree_is_gone_is_still_ours_when_the_home_is_a_symlink() {
         refused(foreign);
     }
     std::fs::remove_dir(home.join("session-worktrees")).unwrap();
-    std::os::unix::fs::symlink(&outside, home.join("session-worktrees")).unwrap();
+    link_dir(&outside, &home.join("session-worktrees"));
     refused(wt);
 }
 
