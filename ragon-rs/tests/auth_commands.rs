@@ -184,6 +184,20 @@ fn the_forms_are_parsed_and_the_codex_ones_forwarded() {
 }
 
 #[test]
+fn help_names_every_form_and_only_answers_when_asked() {
+    for (which, asked) in [("login", &["--help"][..]), ("login", &["status", "-h"]), ("logout", &["--all", "--help"]), ("sessions", &["-h"])] {
+        let usage = commands::help(which, &args(asked)).expect("a usage text");
+        assert!(usage.starts_with(&format!("usage: ragon {which}")), "{usage}");
+    }
+    let login = commands::help("login", &args(&["--help"])).expect("a usage text");
+    for form in ["--create", "--username", "--password-stdin", "--device-auth", "--with-api-key", "status [--all | --json]", "sessions [--revoke <id>]", "--reset-pin [--certificate <sha256>]"] {
+        assert!(login.contains(form), "{form} is missing: {login}");
+    }
+    assert_eq!(commands::help("login", &args(&["status", "--all"])), None);
+    assert_eq!(commands::help("logout", &[]), None);
+}
+
+#[test]
 async fn password_stdin_signs_in_and_status_names_the_user() {
     let (stub, home) = (stub(&[]), tempdir("signin"));
     let (outcome, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
