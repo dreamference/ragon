@@ -496,10 +496,12 @@ pub(super) async fn command(
         } else {
             StatusCode::BAD_REQUEST
         };
-        return answer(
-            err_status,
-            json!({ "error": { "code": code, "message": msg } }),
-        );
+        let mut error = json!({ "code": code, "message": msg });
+        if code == "confirmation_required" {
+            // The node asks for the two versions of a rollback, not for the name of a target.
+            error["fields"] = ["installed", "previous"].map(|field| json!({ "field": field, "reason": "required" })).into();
+        }
+        return answer(err_status, json!({ "error": error }));
     }
     if status == StatusCode::ACCEPTED && parsed.get("id").is_some() && parsed.get("job").is_none() {
         let mut resp = answer(StatusCode::ACCEPTED, parsed);
@@ -636,14 +638,14 @@ pub(super) async fn respond(future: impl Future<Output = Response>) -> Response 
             detail["reason"] = json!(reason);
         }
     }
-    if matches!(code.as_str(), "confirmation_required" | "invalid_confirmation") {
+    if let Some(fields) = error_fields(&body["error"]["fields"]) {
+        // The fields at fault, as the handler named them (a field name and a short reason, no values).
+        detail["fields"] = fields;
+    } else if matches!(code.as_str(), "confirmation_required" | "invalid_confirmation") {
         detail["fields"] = json!([{
             "field": "confirm.target",
             "reason": if code == "confirmation_required" { "required" } else { "mismatch" }
         }]);
-    } else if let Some(fields) = error_fields(&body["error"]["fields"]) {
-        // The fields at fault, as the handler named them (a field name and a short reason, no values).
-        detail["fields"] = fields;
     }
     let retry_delay = body["retryAfter"].as_u64();
     let mut out = match body {

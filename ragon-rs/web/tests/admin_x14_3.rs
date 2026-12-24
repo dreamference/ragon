@@ -375,6 +375,9 @@ async fn a_rollback_the_node_refuses_keeps_its_status_and_code() {
         let (status, answer) = call(&env, "POST", "updates:rollback", &key, Some(body.clone()), Some(nonce), false).await;
         assert_eq!((status, &answer["error"]["code"]), (expected, &json!(code)), "{answer}");
         assert_eq!(answer["error"]["message"], "Nothing was changed.");
+        // The two versions are missing, not the name of a target.
+        let fields = json!([{ "field": "installed", "reason": "required" }, { "field": "previous", "reason": "required" }]);
+        assert_eq!(answer["error"].get("fields"), (code == "confirmation_required").then_some(&fields), "{answer}");
     }
     // The node gets the confirmed versions as they were sent.
     assert_eq!(env.runs.lock().unwrap().last().unwrap().inputs, body);
