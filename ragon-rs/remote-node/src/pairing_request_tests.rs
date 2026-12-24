@@ -694,7 +694,9 @@ fn certified(signer: &Authority, holders: &[(Option<&str>, &str)], shown: &str, 
             let line = String::from_utf8_lossy(&head).lines().next().unwrap_or("refused").to_string();
             let body = if line.contains(wire::CA_PATH) { &ca } else { &info };
             let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
-            seen.lock().unwrap().push(line);
+            // First contact alone may name the server: it reads the CA under whatever is shown.
+            let named = link.server_name().filter(|_| !line.contains(wire::CA_PATH)).map(|name| format!(" as {name}"));
+            seen.lock().unwrap().push(line + &named.unwrap_or_default());
         }
     });
     (port, asked)
@@ -792,6 +794,17 @@ fn every_request_checks_whose_certificate_its_own_connection_shows() {
         assert!(sent.is_err_and(|fault| fault.to_string().contains("does not name node")));
         assert_eq!(heard(&asked), reads, "the receipt was not sent");
     }
+}
+
+/// #2047: the door shows whoever asks for `localhost` the model port's own certificate, which is of
+/// another authority, and a relay on this machine is reached by that name.
+#[test]
+fn a_primary_behind_a_relay_on_this_machine_is_asked_under_no_name() {
+    let (machine, cluster) = (Machine::new(), authority());
+    let (port, asked) = certified(&cluster, &[(ROLE, &name_of(PRIMARY))], &cluster.pem, PRIMARY, PRIMARY);
+    let link = PrimaryLink::connect("localhost", port, None, None, &|id| machine.pinned_ca(id), &Arc::new(AtomicBool::new(false)));
+    assert_eq!(link.unwrap_or_else(|fault| panic!("{fault}")).node, PRIMARY);
+    assert_eq!(heard(&asked), READS);
 }
 
 #[test]

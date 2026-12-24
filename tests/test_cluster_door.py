@@ -355,7 +355,12 @@ def test_the_gate_at_the_door_shows_the_clusters_authority(door):
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "localhost"])
 def test_a_machine_asks_to_pair_at_the_door(door, address, monkeypatch):
-    """#2049, on the wire: the model port refuses, and an address sends the door no server name."""
+    """#2049, on the wire: the model port refuses, and the door is sent no server name.
+
+    It keeps one name, `localhost`, for the model port's own certificate (#2047), and a relay on this
+    machine is reached by it.
+    """
+    ModelGateTls.ensure(names=["spark-1.local", "localhost"])
     own = NodeIdentity.read()
     info = {"node_id": own, "name": "box", "primary_id": own}
     (door.behind_folder / "node.json").write_text(json.dumps(info))

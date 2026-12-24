@@ -5807,7 +5807,7 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     async fn a_primary_is_reached_at_its_door_while_its_model_port_is_closed() {
-        const CASES: [&str; 11] = ["remembered", "unattended", "found", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted"];
+        const CASES: [&str; 12] = ["remembered", "replaced", "unattended", "found", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted"];
         const DOOR: &str = "https://fixture.local";
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
@@ -5940,6 +5940,20 @@ mod tests {
                 let refused = search(&remembered, &nobody, true).await.unwrap_err();
                 assert!(refused.is::<crate::auth::pin::Replaced>(), "{refused}");
                 assert!(holds("machine.pem") && !at_door.exists());
+            }
+            // Another primary, of another id and authority, at the name of the one this computer paired
+            // with: a list neither shows it nor counts it before the person said yes to it.
+            "replaced" => {
+                let former = std::fs::read_to_string(home.join("machine.pem")).unwrap();
+                crate::auth::pin::meet(&home, "fixture.local", "former-id", &former).unwrap();
+                let (model, door) = listed(&node).await;
+                assert!(model.is_none() && door.is_none(), "a list shows no model of it");
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].is_none(), "nor does it count as answering");
+                let refused = search(&remembered, &nobody, true).await.unwrap_err();
+                let replaced = refused.downcast_ref::<crate::auth::pin::Replaced>().unwrap_or_else(|| panic!("{refused}"));
+                assert_eq!(replaced.former.as_deref(), Some("former-id"));
+                assert!(!pin.exists() && !at_door.exists(), "nothing is remembered of it");
+                assert_eq!(crate::auth::pin::trusted_at(&home, "fixture.local").unwrap().as_deref(), Some("former-id"));
             }
             _ => {
                 hold("machine.pem");
