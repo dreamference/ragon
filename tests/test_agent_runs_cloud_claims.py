@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -2021,33 +2021,151 @@ def test_a_result_that_another_gate_stored_is_not_overwritten_by_the_end_of_the_
     assert other.load()["tasks"]["a"]["status"] == mgc.COMPLETED
 
 
-@pytest.mark.parametrize("change", ["save", "settle", "sync_away", "note_restart"])
-def test_no_later_write_of_a_gate_overwrites_an_end_that_another_gate_stored(
-    line: Line, monkeypatch: pytest.MonkeyPatch, change: str
-):
-    """#1440: whatever a gate changes, it writes the whole store back."""
-    left_report(line)
-    (line.box.state / mgc.CLOUD_FILE).write_text('{"enabled": true}')
-    other, real = CloudTasks(str(line.box.state), clock=lambda: line.now), line.gate.load
+CREATE = json.dumps(
+    {
+        "new_task": {"environment_id": "env_x", "branch": "main"},
+        "input_items": [
+            {"type": "message", "role": "user", "content": [{"content_type": "text", "text": "do"}]}
+        ],
+    }
+).encode()
+CHANGES: dict[str, Callable[[CloudTasks], object]] = {
+    "add an environment": lambda gate: gate.add_environment(
+        "other", "https://example.invalid/o.git"
+    ),
+    "remove an environment": lambda gate: gate.remove_environment("env_y"),
+    "create a task": lambda gate: gate.answer("u", "POST", "wham/tasks", {}, CREATE),
+    "bind an account": lambda gate: gate.bind_account("u", "a", "somebody"),
+    "settle as refused": lambda gate: gate.settle("u", "a", mgc.FAILED),
+    "settle as taken": lambda gate: gate.settle("u", "a", mgc.RUNNING),
+    "a node is away": lambda gate: gate.sync_away({mgc.LOCAL_NODE}),
+    "a restart": lambda gate: gate.note_restart(),
+    "the end of the hour": lambda gate: shown(gate, "open"),
+    "another result": lambda gate: gate.report(mgc.LOCAL_NODE, "open", SECRET, DONE),
+    "a claimed start": lambda gate: gate.report(
+        mgc.LOCAL_NODE, "open", SECRET, {"status": mgc.STARTING}
+    ),
+}
 
-    def load() -> dict:
-        state = real()
-        other.take_local_reports({mgc.LOCAL_NODE})
-        return state
+
+@pytest.fixture
+def two_gates(line: Line) -> CloudTasks:
+    """A second gate on the store of `line`, with a task whose result is on its way to it."""
+    (line.box.state / mgc.CLOUD_FILE).write_text('{"enabled": true, "host": "linux"}')
+    (line.box.state / mgc.STORE_DIR).mkdir()
+    environment = {"label": "l", "repo_url": "https://example.invalid/x.git", "setup_script": ""}
+    with line.gate.changing() as state:
+        for name in ("env_x", "env_y"):
+            state["environments"][name] = {"id": name, **environment}
+        line.gate.save(state)
+    for name in ("a", "open"):
+        placed(line.gate, name, mgc.LOCAL_NODE, line.now)
+    return CloudTasks(str(line.box.state), clock=lambda: line.now)
+
+
+@pytest.mark.parametrize("ended", [mgc.COMPLETED, mgc.FAILED])
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_change_keeps_what_another_gate_stored_just_before_it(
+    line: Line, two_gates: CloudTasks, monkeypatch: pytest.MonkeyPatch, change: str, ended: str
+):
+    """#1440: also a task it has never seen, and a failed one with its own error and partial diff."""
+    result = dict(DONE, status=ended, diff="+work", error=None if ended == mgc.COMPLETED else "x")
+    stored: dict[str, dict] = {}
+    turn, save = CloudTasks._starts, line.gate.save
+
+    @contextlib.contextmanager
+    def later(*, wait: float) -> Iterator[bool]:
+        if not stored:
+            stored["not yet"] = {}
+            placed(two_gates, "new", mgc.LOCAL_NODE, came)
+            for name in ("a", "new"):
+                assert two_gates.report(mgc.LOCAL_NODE, name, SECRET, result)[0] == mgc.HTTP_OK
+            stored.clear()
+            stored.update({name: two_gates.load()["tasks"][name] for name in ("a", "new")})
+        with turn(line.gate, wait=wait) as held:
+            yield held
+
+    def save_in_turn(state: dict) -> None:
+        assert line.gate._has_turn(), "it was read before the store was locked"
+        save(state)
+
+    came = line.now
+    two_gates.clock = lambda: came
+    if change == "the end of the hour":
+        line.now += mgc.WAIT_LIMIT_S + mgc.JOB_LIMIT_S
+    with monkeypatch.context() as patch:
+        patch.setattr(line.gate, "_starts", later)
+        patch.setattr(line.gate, "save", save_in_turn)
+        CHANGES[change](line.gate)
+    tasks = line.gate.load()["tasks"]
+    assert set(stored) == {"a", "new"} and stored["a"]["diff"] == "+work"
+    assert {name: tasks[name] for name in stored} == stored
+
+
+@pytest.mark.parametrize("change", ["settle as refused", "the end of the hour"])
+def test_a_task_whose_result_waits_is_not_ended_by_another_change(
+    line: Line, two_gates: CloudTasks, change: str
+):
+    """#1440: its result is left for the store, which had no time for it yet."""
+    for name in ("a", "open"):
+        assert cjc.persist_report(two_gates.store_dir(), name, SECRET, DONE, line.now)
+    line.now += mgc.WAIT_LIMIT_S + mgc.JOB_LIMIT_S
+    CHANGES[change](line.gate)
+    assert two_gates.take_local_reports({mgc.LOCAL_NODE}) == 2
+    assert [line.status(name) for name in ("a", "open")] == [mgc.COMPLETED] * 2
+
+
+@pytest.mark.parametrize("failing", ["once", "always"])
+def test_a_result_waits_while_the_store_cannot_be_locked(
+    line: Line, two_gates: CloudTasks, monkeypatch: pytest.MonkeyPatch, failing: str
+):
+    """#1440: a lock that fails (ENOLCK) is not held; the other gate is in the middle of a write."""
+    import fcntl  # not on Windows, where this file is only collected
+
+    monkeypatch.setattr(mgc, "STORE_WAIT_S", 0.1)
+    result = dict(DONE, diff="+work")
+    assert cjc.persist_report(two_gates.store_dir(), "a", SECRET, result, line.now)
+    left = two_gates.store_dir() / mgc.LOCAL_REPORTS_DIR / "a.json"
+    real, failed = fcntl.flock, []
+
+    def flock(*given: object) -> None:
+        if failing == "always" or not failed:
+            failed.append(True)
+            raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+        real(*given)
+
+    with line.gate.changing() as state:
+        with monkeypatch.context() as patch:
+            patch.setattr(fcntl, "flock", flock)
+            assert two_gates.take_local_reports({mgc.LOCAL_NODE}) == 0
+            assert two_gates.report(mgc.LOCAL_NODE, "a", SECRET, DONE)[0] == mgc.HTTP_UNAVAILABLE
+        line.gate.save(state)
+    assert failed and left.is_file()
+    assert two_gates.take_local_reports({mgc.LOCAL_NODE}) == 1
+    assert line.gate.load()["tasks"]["a"]["diff"] == "+work"
+
+
+def test_no_job_starts_while_its_start_cannot_be_locked(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1440: without the lock nobody knows whether the task is being ended just then."""
+    import fcntl  # not on Windows, where this file is only collected
+
+    line.ask("a")
+    folder, real = line.gate.store_dir().stat().st_ino, fcntl.flock
+
+    def flock(handle: object, how: int) -> None:
+        number = handle if isinstance(handle, int) else handle.fileno()
+        if os.fstat(number).st_ino == folder:
+            raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+        real(handle, how)
 
     with monkeypatch.context() as patch:
-        patch.setattr(line.gate, "load", load)
-        if change == "save":
-            line.gate.save(line.gate.load())
-        elif change == "settle":
-            line.gate.settle("u", "a", mgc.FAILED)
-        elif change == "sync_away":
-            line.gate.sync_away({mgc.LOCAL_NODE})
-        else:
-            line.gate.note_restart()
-    line.gate.take_local_reports({mgc.LOCAL_NODE})
-    task = line.gate.load()["tasks"]["a"]
-    assert task["status"] == mgc.COMPLETED and task["turns"] == other.check_report(DONE)[1]
+        patch.setattr(fcntl, "flock", flock)
+        assert line.tick() == 0
+    assert line.tick() == 1
+    line.work("a")
+    assert line.status("a") == mgc.COMPLETED and line.ran == ["a"]
 
 
 def test_two_gates_and_the_end_of_the_hour_at_once_lose_no_result(tmp_path: Path):

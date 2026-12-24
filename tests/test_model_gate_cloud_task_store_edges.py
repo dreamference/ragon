@@ -158,6 +158,7 @@ def test_expire_skips_paused_and_final_tasks_and_discounts_paused_time(tmp_path:
             "done": {"status": mgc.COMPLETED, "created_at": now - 5 * limit},
         },
     }
+    tasks.save(state)
     tasks.expire(state)
     assert state["tasks"]["late"]["status"] == mgc.FAILED
     assert state["tasks"]["late"]["secret"] is None
