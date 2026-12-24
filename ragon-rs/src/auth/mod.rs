@@ -772,7 +772,7 @@ pub(crate) async fn door_gate(host: &str, codex_home: &Path, node_id: &str, node
     let held = held.unwrap_or_else(|| door.presented.clone());
     door.keep(codex_home, &held)?;
     door.keep_machine(codex_home, &held).await?;
-    crate::proxy::trust_door_ca(door.presented.as_bytes(), &door.info.node_id);
+    crate::proxy::trust_door_ca(door.presented.as_bytes(), &door.info.node_id, &door.gate);
     Ok(Some(door.gate))
 }
 
@@ -997,7 +997,7 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     let Some(pem) = std::fs::read(&path).ok().filter(|pem| reqwest::Certificate::from_pem(pem).is_ok()) else { return Ok(None) };
     let node_id = named_id.or(own_id);
     match &node_id {
-        Some(id) if pin::is_of_door(&path) => crate::proxy::trust_door_ca(&pem, id),
+        Some(id) if pin::is_of_door(&path) => crate::proxy::trust_door_ca(&pem, id, gate),
         _ => crate::proxy::trust_node_ca(&pem, node_id.as_deref(), gate),
     }
     // SAFETY: called from the launcher's start-up path before the Codex session spawns threads of

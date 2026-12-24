@@ -184,8 +184,8 @@ fn send(gate: &str, request: &Request, bearer: Option<&str>) -> Result<(u16, Str
     // At a proven door the paired authority alone, as in every client of the session.
     let alone = file.as_deref().is_some_and(super::pin::is_of_door);
     let node = file.as_deref().and_then(super::pin::node_of);
-    // The file of a remote session holds two authorities and names no primary: the session's own does.
-    let session = if node.is_none() { crate::proxy::session_trust() } else { None };
+    // The file of a remote session holds two authorities and names no primary: what was met at this gate does.
+    let met = if node.is_none() { crate::proxy::trust_at(gate) } else { None };
     let at_door = super::pin::shows_door(gate);
     let ca = file.and_then(|path| std::fs::read(path).ok());
     let request = request.clone();
@@ -197,7 +197,7 @@ fn send(gate: &str, request: &Request, bearer: Option<&str>) -> Result<(u16, Str
             let mut client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10));
             if let (Some(_), Some(pem)) = (&node, &ca) {
                 client = crate::proxy::trusting(client, &Trust { pem: pem.clone(), node, at_door, system: !alone, any_name: false });
-            } else if let Some(trust) = &session {
+            } else if let Some(trust) = &met {
                 client = crate::proxy::trusting(client, trust);
             } else if let Some(cert) = ca.and_then(|pem| reqwest::Certificate::from_pem(&pem).ok()) {
                 client = client.tls_built_in_root_certs(!alone).add_root_certificate(cert);
