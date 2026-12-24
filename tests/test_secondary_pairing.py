@@ -579,7 +579,8 @@ def test_both_clients_say_the_same_of_a_key_that_is_gone_and_of_a_primary_not_re
     assert f'const PRIMARY_ORGANIZATION: &str = "{PRIMARY_ORGANIZATION}";' in wire
     helper = Path(host_root_helper.__file__).read_text(encoding="utf-8")
     assert f'ca_sign "/O={PRIMARY_ORGANIZATION}/CN=' in helper
-    assert f'const AT_THE_PRIMARY: &str = "{AT_THE_PRIMARY.partition(" Then ")[0]}";' in text
+    advice = AT_THE_PRIMARY.format(command="ragon node request --switched-on")
+    assert f'const AT_THE_PRIMARY: &str = "{advice}";' in text
 
 
 class Ports:
