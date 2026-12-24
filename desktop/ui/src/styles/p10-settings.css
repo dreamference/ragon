@@ -46,6 +46,9 @@
 .setting-control :is(input:not([type="checkbox"]), textarea):focus-visible { border-color: var(--muted); }
 .setting-control textarea { padding: 8px 10px; }
 /* What cannot be undone, in its row: a small red-tinted pill. */
+/* A plain button of a page is a quiet grey one, the same everywhere; only a choice (a select) is white with a line. */
+.settings-page button:not([class], .segmented button) { display: inline-flex; align-items: center; min-height: 28px; height: 28px; padding: 0 10px; border-color: transparent; border-radius: 12.5px; background: color-mix(in srgb, var(--text) 5%, transparent); font-size: 13px; white-space: nowrap; }
+.settings-page button:not([class], .segmented button):hover:not(:disabled) { background: color-mix(in srgb, var(--text) 9%, transparent); }
 .setting-control .danger-button { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-color: transparent; border-radius: 12.5px; background: color-mix(in srgb, var(--danger) 10%, transparent); font-size: 13px; }
 .setting-control .danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 17%, transparent); }
 /* A colour: a round swatch and its value in one pill. */
