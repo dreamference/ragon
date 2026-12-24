@@ -205,6 +205,127 @@ fn a_release_signed_by_a_key_nobody_trusts_installs_nothing() {
 }
 
 #[test]
+fn an_anonymous_update_downloads_assets_from_browser_download_url_with_one_api_call() {
+    use std::sync::{Arc, Mutex};
+
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let tag = "v0.9.11";
+    let target = target().expect("a supported test machine");
+    let mut assets: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut per_target = String::new();
+    for (name, body) in [
+        ("ragon", program("ragon 0.9.11")),
+        (CODE_MODE_HOST, program("code mode host from the release")),
+        (RESCUE_COMMAND, rescue_program()),
+        (WATCHDOG_COMMAND, program("watchdog from the release")),
+    ] {
+        let archive = gz(&body);
+        per_target.push_str(&format!("{}  {name}-{target}.gz\n", hex_sha256(&archive)));
+        assets.push((format!("{name}-{target}.gz"), archive));
+    }
+    assets.push((format!("ragon-{target}.sha256sums"), per_target.into_bytes()));
+    let sums: String = assets
+        .iter()
+        .map(|(name, body)| format!("{}  {name}\n", hex_sha256(body)))
+        .collect();
+    let signature = sign(sums.as_bytes(), &signer, release_signature::RELEASE_NAMESPACE);
+    assets.push((release_signature::SUMS_ASSET.into(), sums.into_bytes()));
+    assets.push((release_signature::SIGNATURE_ASSET.into(), signature.into_bytes()));
+
+    let api_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let cdn_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let api_base = format!("http://{}", api_listener.local_addr().unwrap());
+    let cdn_base = format!("http://{}", cdn_listener.local_addr().unwrap());
+    let document = serde_json::json!({
+        "tag_name": tag,
+        "draft": false,
+        "prerelease": false,
+        "assets": assets.iter().enumerate().map(|(index, (name, _))| serde_json::json!({
+            "url": format!("{api_base}/repos/dreamference/ragon/releases/assets/{index}"),
+            "id": index,
+            "name": name,
+            "browser_download_url": format!("{cdn_base}/dreamference/ragon/releases/download/{tag}/{name}"),
+        })).collect::<Vec<_>>(),
+    })
+    .to_string();
+
+    let api_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let api_seen = Arc::clone(&api_requests);
+    std::thread::spawn(move || {
+        for stream in api_listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 2048];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let line = String::from_utf8_lossy(&request[..read]);
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            api_seen.lock().unwrap().push(path.clone());
+            let (code, body) = if path.ends_with("/releases/latest") {
+                ("200 OK", document.clone().into_bytes())
+            } else if path.contains("/releases/assets/") {
+                ("403 Forbidden", b"{\"message\":\"API rate limit exceeded\"}".to_vec())
+            } else {
+                ("404 Not Found", b"{\"message\":\"Not Found\"}".to_vec())
+            };
+            let head = format!(
+                "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+
+    let cdn_requests = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+    let cdn_seen = Arc::clone(&cdn_requests);
+    std::thread::spawn(move || {
+        for stream in cdn_listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 2048];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let raw = String::from_utf8_lossy(&request[..read]);
+            let path = raw.split_whitespace().nth(1).unwrap_or("").to_string();
+            let has_auth = raw
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("authorization:"));
+            cdn_seen.lock().unwrap().push((path.clone(), has_auth));
+            let prefix = format!("/dreamference/ragon/releases/download/{tag}/");
+            let found = path
+                .strip_prefix(&prefix)
+                .and_then(|wanted| assets.iter().find(|(name, _)| name == wanted));
+            let (code, body) = match found {
+                Some((_, bytes)) => ("200 OK", bytes.clone()),
+                None => ("404 Not Found", b"{\"message\":\"Not Found\"}".to_vec()),
+            };
+            let head = format!(
+                "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+
+    let (_root, bin) = installed_old();
+    let release = Served { api: format!("{api_base}/") };
+    update(&release, &bin, &signer, false)
+        .expect("anonymous update downloads from browser_download_url without burning asset API calls");
+    assert_eq!(version_of(&bin), "0.9.11");
+    let api_paths = api_requests.lock().unwrap().clone();
+    assert_eq!(
+        api_paths.len(),
+        1,
+        "expected only 1 api.github.com call (/releases/latest), got {api_paths:?}"
+    );
+    assert!(api_paths[0].ends_with("/releases/latest"), "{api_paths:?}");
+    let cdn_hits = cdn_requests.lock().unwrap().clone();
+    assert!(!cdn_hits.is_empty(), "expected asset downloads on browser_download_url");
+    assert!(
+        cdn_hits.iter().all(|(_, has_auth)| !has_auth),
+        "browser_download_url must never receive an Authorization header: {cdn_hits:?}"
+    );
+}
+
+#[test]
 fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_release() {
     use crate::update_rollback::installation_of;
     use ragon_update_rollback::Folders;
@@ -234,6 +355,52 @@ fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_releas
     let release = serve(&format!("v{CANDIDATE}"), true, &key, false);
     update_with(&release, &bin, &key, true, Some(here())).expect("the candidate installs");
     assert_eq!(version_of(&bin), CANDIDATE);
+}
+
+/// Tracker #2037: `install.sh` leaves a `VERSION` beside the install folder, and an update keeps it true.
+#[test]
+fn an_update_names_the_installed_release_in_version_and_leaves_it_on_failure() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let version_file = root.path().join("VERSION");
+    let named = || std::fs::read_to_string(&version_file).unwrap();
+    std::fs::write(&version_file, format!("v{OLD}\n")).unwrap();
+
+    let tampered = serve("v0.9.11", false, &key, true);
+    update(&tampered, &bin, &key, false).unwrap_err();
+    assert_eq!((version_of(&bin).as_str(), named()), (OLD, format!("v{OLD}\n")));
+
+    let release = serve("v0.9.11", false, &key, false);
+    update(&release, &bin, &key, false).expect("the release installs");
+    assert_eq!((version_of(&bin).as_str(), named().as_str()), ("0.9.11", "v0.9.11\n"));
+    assert!(!root.path().join(".VERSION.new").exists());
+}
+
+/// Tracker #2037: an older updater left `VERSION` behind; `ragon update` on the current release mends it.
+#[test]
+fn an_update_with_nothing_due_mends_a_version_file_left_behind() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let version_file = root.path().join("VERSION");
+    std::fs::write(&version_file, "v0.0.1\n").unwrap();
+    update(&serve(&format!("v{OLD}"), false, &key, false), &bin, &key, false).expect("nothing is due");
+    assert_eq!(std::fs::read_to_string(&version_file).unwrap(), format!("v{OLD}\n"));
+}
+
+#[test]
+fn an_update_writes_no_version_file_where_none_was_and_survives_one_it_cannot_write() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let release = serve("v0.9.11", false, &key, false);
+    let (root, bin) = installed_old();
+    update(&release, &bin, &key, false).expect("the release installs");
+    assert!(!root.path().join("VERSION").exists());
+
+    let (root, bin) = installed_old();
+    std::fs::write(root.path().join("VERSION"), format!("v{OLD}\n")).unwrap();
+    std::fs::create_dir(root.path().join(".VERSION.new")).unwrap();
+    update(&release, &bin, &key, false).expect("the programs are in place, so the update succeeded");
+    assert_eq!(version_of(&bin), "0.9.11");
+    assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), format!("v{OLD}\n"));
 }
 
 /// `ragon update` and `ragon update --rollback` through the record (tracker #216), on a Linux node with

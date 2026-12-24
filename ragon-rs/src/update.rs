@@ -929,6 +929,20 @@ async fn update_release_from(mut source: ReleaseSource) -> anyhow::Result<()> {
     install_release(&source, None).await.map(|_| ())
 }
 
+/// Picks the asset URL to download from: `browser_download_url` on github.com when no token is
+/// sent (so anonymous updates use only one `api.github.com` call, `/releases/latest`), and the
+/// REST asset `url` when authenticated (private repositories require Bearer auth on the API host,
+/// and `sends_token` never sends a token elsewhere) or when a stand-in omits
+/// `browser_download_url`.
+fn asset_download_url(asset: &serde_json::Value, authenticated: bool) -> Option<&str> {
+    let non_empty = |key: &str| asset[key].as_str().filter(|url| !url.is_empty());
+    if authenticated {
+        non_empty("url")
+    } else {
+        non_empty("browser_download_url").or_else(|| non_empty("url"))
+    }
+}
+
 /// Brings the installation to the latest release and returns that version, or `None` if nothing was due.
 /// `stage` is the folder of the programs in a copy of the installed version: then only that copy changes,
 /// and no link on `PATH`.
@@ -1039,6 +1053,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
     let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing;
     let version_decision = decide(source.running, latest);
+    if stage.is_none() && version_decision == Decision::UpToDate {
+        // An updater from before `record_version` left the file at the release it replaced.
+        record_version(install_dir, tag);
+    }
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
@@ -1073,7 +1091,12 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|asset| Some((asset["name"].as_str()?, asset["url"].as_str()?)))
+        .filter_map(|asset| {
+            Some((
+                asset["name"].as_str()?,
+                asset_download_url(asset, token.is_some())?,
+            ))
+        })
         .collect();
     if !assets.contains_key(sums_asset.as_str()) {
         bail!("release {tag} has no {sums_asset}; it carries no ragon build for {target}");
@@ -1304,11 +1327,30 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
     if stage.is_none() {
+        record_version(install_dir, tag);
         println!("✅ Ragon {latest} installed in {}", install_dir.display());
     }
     let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
     finish_app(staged_app, &work, tag)?;
     node_result.map(|()| Some(latest.into()))
+}
+
+/// Names the installed release in the `VERSION` file that `install.sh` leaves beside the install folder.
+/// An install without the file (install.ps1 writes none) gets none. The programs are in place by now, so
+/// a failure is only said.
+fn record_version(install_dir: &Path, tag: &str) {
+    let Some(file) = install_dir.parent().map(|root| root.join("VERSION")).filter(|file| file.is_file()) else {
+        return;
+    };
+    let line = format!("{tag}\n");
+    if std::fs::read_to_string(&file).is_ok_and(|current| current == line) {
+        return;
+    }
+    let stage = file.with_file_name(".VERSION.new");
+    if let Err(error) = std::fs::write(&stage, line).and_then(|()| std::fs::rename(&stage, &file)) {
+        let _ = std::fs::remove_file(&stage);
+        println!("⚠️  {} still names the previous release: {error}", file.display());
+    }
 }
 
 /// The release asset with the plugin mirror the primary serves (V18, S26).
@@ -2020,7 +2062,12 @@ async fn fetch_and_install_missing_sibling(
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|asset| Some((asset["name"].as_str()?, asset["url"].as_str()?)))
+        .filter_map(|asset| {
+            Some((
+                asset["name"].as_str()?,
+                asset_download_url(asset, token.is_some())?,
+            ))
+        })
         .collect();
     let download = |name: String| {
         let request = assets.get(name.as_str()).map(|&url| {
@@ -2404,6 +2451,29 @@ mod tests {
         std::fs::write(keg.path().join(".ragon-homebrew-managed"), b"").unwrap();
         let err = ensure_self_update_allowed(keg.path()).unwrap_err();
         assert!(err.to_string().contains("brew upgrade dreamference/tap/ragon"));
+    }
+
+    #[test]
+    fn anonymous_downloads_prefer_browser_download_url_and_authenticated_ones_keep_the_api_url() {
+        let both = serde_json::json!({
+            "name": "ragon.gz",
+            "url": "https://api.github.com/repos/dreamference/ragon/releases/assets/42",
+            "browser_download_url": "https://github.com/dreamference/ragon/releases/download/v0.9.12/ragon.gz",
+        });
+        assert_eq!(
+            asset_download_url(&both, false),
+            Some("https://github.com/dreamference/ragon/releases/download/v0.9.12/ragon.gz")
+        );
+        assert_eq!(
+            asset_download_url(&both, true),
+            Some("https://api.github.com/repos/dreamference/ragon/releases/assets/42")
+        );
+        let api_only = serde_json::json!({
+            "name": "ragon.gz",
+            "url": "http://127.0.0.1:9000/assets/0",
+        });
+        assert_eq!(asset_download_url(&api_only, false), Some("http://127.0.0.1:9000/assets/0"));
+        assert_eq!(asset_download_url(&api_only, true), Some("http://127.0.0.1:9000/assets/0"));
     }
 
     #[test]

@@ -217,3 +217,32 @@ fn a_user_is_told_that_only_an_administrator_can_update() {
         );
     }
 }
+
+/// macOS keeps an access list beside the mode, which stays as it was.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs root: only root's files can be closed to everybody else"]
+fn a_folder_of_root_that_an_access_list_opens_is_not_closed() {
+    let above = tempfile::tempdir_in("/private/var").unwrap();
+    let itself = above.path().join("inside");
+    std::fs::create_dir(&itself).unwrap();
+    let chmod = |arguments: &[&str]| {
+        let mut command = std::process::Command::new("/bin/chmod");
+        let done = command.args(arguments).status().unwrap();
+        assert!(done.success());
+    };
+    for folder in [above.path(), &itself] {
+        let folder = folder.to_str().unwrap();
+        chmod(&["755", folder]);
+    }
+    assert_eq!(only_administrators_write(&itself), Ok(()));
+    for folder in [above.path(), &itself] {
+        let folder = folder.to_str().unwrap();
+        chmod(&["+a", "everyone allow add_file", folder]);
+        let why = only_administrators_write(&itself).unwrap_err();
+        assert!(why.starts_with(folder), "{why}");
+        chmod(&["-N", folder]);
+        chmod(&["+a", "everyone deny delete", folder]);
+        assert_eq!(only_administrators_write(&itself), Ok(()));
+    }
+}

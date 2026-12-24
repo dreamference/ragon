@@ -904,11 +904,36 @@ else
     TAG="$(awk -F'"' '/^[[:space:]]*"tag_name"[[:space:]]*:/ {print $4; exit}' "$WORK/release.lines")"
     [ -n "$TAG" ] || fail "the release at $release_url has no tag."
 
-    # "name<TAB>API url" for every asset. GitHub prints an asset's own "url" before its "name"; the
-    # uploader's "url" in between is a user URL and is not taken.
-    awk -F'"' '
-        /^[[:space:]]*"url"[[:space:]]*:[[:space:]]*"[^"]*\/releases\/assets\/[0-9]+"/ { url = $4 }
-        /^[[:space:]]*"name"[[:space:]]*:/ && url != "" { print $4 "\t" url; url = "" }
+    # "name<TAB>download url" for every asset. Anonymous public reads prefer browser_download_url on
+    # github.com so only /releases/latest uses api.github.com's 60/hr IP limit; authenticated reads
+    # keep the API asset URL (where Bearer auth works for private repositories) and stand-ins
+    # without browser_download_url fall back to it. Only depth 2 inside "assets" is read, skipping
+    # the nested uploader object regardless of field order.
+    want_browser=1
+    [ -n "$TOKEN" ] && want_browser=0
+    awk -F'"' -v want_browser="$want_browser" '
+        function flush() {
+            if (name != "" && (api_url != "" || browser_url != "")) {
+                chosen = (want_browser == "1" && browser_url != "") ? browser_url : api_url
+                if (chosen == "") chosen = browser_url
+                print name "\t" chosen
+            }
+            name = ""; api_url = ""; browser_url = ""
+        }
+        depth == 1 && $2 == "assets" && $3 ~ /^[[:space:]]*:/ { in_assets = 1 }
+        in_assets && depth == 2 && $3 ~ /^[[:space:]]*:/ {
+            if ($2 == "name") name = $4
+            else if ($2 == "url" && $4 ~ /\/releases\/assets\/[0-9]+/) api_url = $4
+            else if ($2 == "browser_download_url") browser_url = $4
+        }
+        {
+            line = $0
+            opens = gsub(/\{/, "{", line)
+            closes = gsub(/\}/, "}", line)
+            if (in_assets && depth == 2 && closes > opens) flush()
+            depth += opens - closes
+            if (in_assets && depth == 1 && /\]/) in_assets = 0
+        }
     ' "$WORK/release.lines" > "$WORK/assets.tsv"
 
     asset_url() { awk -F'\t' -v name="$1" '$1 == name {print $2; exit}' "$WORK/assets.tsv"; }

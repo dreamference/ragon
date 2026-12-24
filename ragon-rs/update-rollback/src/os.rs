@@ -584,11 +584,23 @@ mod unix {
 
     #[expect(clippy::unnecessary_wraps, reason = "the Windows version can fail")]
     pub(crate) fn administrators_own(
-        _path: &Path,
+        path: &Path,
         data: &Metadata,
         _above: bool,
     ) -> io::Result<bool> {
-        Ok(data.uid() == root() && data.mode() & 0o022 == 0)
+        Ok(data.uid() == root() && data.mode() & 0o022 == 0 && no_list_opens(path))
+    }
+
+    /// Whether no access list lets another account change this; a Mac keeps one beside the mode.
+    #[cfg(target_os = "macos")]
+    fn no_list_opens(path: &Path) -> bool {
+        crate::mac_acl::keeps_others_out(path, false)
+    }
+
+    /// On Linux the mode tells it: with an access list, its group bits are the most that the list gives.
+    #[cfg(not(target_os = "macos"))]
+    fn no_list_opens(_path: &Path) -> bool {
+        true
     }
 
     /// The owner that this process sees on what root owns. A user namespace without root, as a sandbox on

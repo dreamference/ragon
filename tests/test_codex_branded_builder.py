@@ -653,9 +653,10 @@ def test_the_patches_stay_small():
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
-# A Rust source naming a file by include_str!, include_bytes! or CARGO_MANIFEST_DIR plus a path.
+# A Rust source naming a file by include_str!, include_bytes!, a module's path or CARGO_MANIFEST_DIR plus a path.
 NAMED_FILE = re.compile(
     r'include_(?:str|bytes)!\s*\(\s*"(?P<beside>[^"]+)"'
+    r'|(?m:^)\s*#\[path\s*=\s*"(?P<module>[^"]+)"\s*\]'
     r'|CARGO_MANIFEST_DIR"\s*\)[^;"]{0,60}"/?(?P<crate>\.\./[^"]*)"'
 )
 # These two look for a file of the checkout and pass without it.
@@ -671,11 +672,13 @@ def _files_missing_from_the_export(repo: Path) -> list[str]:
             continue
         crate = next(folder for folder in source.parents if (folder / "Cargo.toml").is_file())
         for match in NAMED_FILE.finditer(source.read_text(encoding="utf-8")):
-            base = source.parent if match["beside"] else crate
-            path = (base / (match["beside"] or match["crate"])).resolve()
-            # A name that is no file here is one of Codex's own sources, beside the crates there.
-            if path.is_file() and not any(path.is_relative_to(root) for root in exported):
-                missing.append(f"{name}: {match['beside'] or match['crate']}")
+            named = match["beside"] or match["module"] or match["crate"]
+            path = ((crate if match["crate"] else source.parent) / named).resolve()
+            # A name that is no file here is one of Codex's own sources, beside the crates there. A
+            # module is always ours: without its file the crate does not compile (tracker #2245).
+            is_exported = any(path.is_relative_to(root) for root in exported)
+            if (path.is_file() and not is_exported) or (match["module"] and not path.is_file()):
+                missing.append(f"{name}: {named}")
     return missing
 
 
@@ -695,10 +698,15 @@ def test_no_crate_reads_a_file_that_the_export_leaves_out(tmp_path):
         'let b = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vectors/b.json");\n'
         'let c = include_str!("../../../docs/c.md");\n'
         'let d = include_str!("../../../tui/src/lib.rs");\n'
+        '#[path = "../../vectors/b.json"]\nmod b;\n'
+        '#[path = "../../../docs/c.md"]\nmod c;\n'
+        '#[path = "../../two/src/gone.rs"]\nmod gone;\n'
     )
     assert _files_missing_from_the_export(tmp_path) == [
         "ragon-rs/one/tests/a.rs: ../../tests/data/a.json",
         "ragon-rs/one/tests/a.rs: ../../../docs/c.md",
+        "ragon-rs/one/tests/a.rs: ../../../docs/c.md",
+        "ragon-rs/one/tests/a.rs: ../../two/src/gone.rs",
     ]
 
 
