@@ -2190,26 +2190,31 @@ class NodePairing:
         follow: str,
         probe: Path,
     ) -> bool:
-        node = record["node"]
+        node, hosts = record["node"], cls.known_hosts()
         cls._hold_pin(node)
+        keep_empty = hosts.is_file() and not cls._pinned_host_keys(hosts, node)
+        pins = sorted(cls._pinned_host_keys(probe, node))
+        if not cls._append_host_keys(hosts, node, pins):
+            return False
+        authorized = False
         try:
             cls._publish_provisional(record)
+            authorized = True
             return cls._authorize_push(session, admin, record, public_key, follow, probe)
         finally:
             # The disk decides, also when `publish` is broken off: a confirmed record needs its key.
             kept, login = cls.stored(node), (session, admin, public_key)
-            if kept is None:
+            if kept is None and authorized:
                 if cls._key_taken_back(record, login, probe):
                     cls._note_taken_back(record)
                 else:
                     _say(
                         "❌ SSH cleanup could not be confirmed on the secondary. Retry to reconcile it."
                     )
-            elif kept.get(UNCONFIRMED) is True:
+            elif kept is not None and kept.get(UNCONFIRMED) is True:
                 cls._end_unconfirmed(kept, None, record, login, probe)
-                if cls.stored(node) is not None:  # `node remove` asks the node over the key
-                    pins = sorted(cls._pinned_host_keys(probe, node))
-                    cls._append_host_keys(cls.known_hosts(), node, pins)
+            if cls.stored(node) is None and not cls.removal_path(node).is_file():
+                cls._unpin_host_keys(hosts, node, keep_empty=keep_empty)
 
     @classmethod
     def _authorize_push(
@@ -2371,6 +2376,24 @@ class NodePairing:
                 handle.writelines(f"{cls.host_alias(node_id)} {key}\n" for key in keys)
             staging.replace(path)
         return True
+
+    @classmethod
+    def _unpin_host_keys(cls, path: Path, node_id: str, *, keep_empty: bool) -> None:
+        if not path.is_file():
+            return
+        alias = cls.host_alias(node_id)
+        kept = [
+            line
+            for line in path.read_text().splitlines()
+            if not (line.split() and cls._names_alias(line.split()[0], alias))
+        ]
+        if not kept and not keep_empty:
+            path.unlink(missing_ok=True)
+            return
+        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        with staging.open("w") as handle:
+            handle.writelines(f"{line}\n" for line in kept)
+        staging.replace(path)
 
     @classmethod
     def authorize_on_node(
