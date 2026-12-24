@@ -12,7 +12,7 @@ It runs beside the model gate, not in it: the user unit `ragon-accounts.service`
 | `accounts_service.py`, `accounts_oauth.py`, `accounts_jwt.py`, `accounts_auth_code.py` | `/oauth/token` grants, the vendor-shaped tokens and claims, authorization codes |
 | `accounts_device.py`, `accounts_device_entry.py` | the device authorization flow and its entry page |
 | `accounts_admin.py`, `accounts_migrate.py` | `ragon-admin node user …`, `node primary`, `node migrate` |
-| `accounts_secondary.py` | a secondary's pinned primary, its key set (re-read hourly and on an unknown key id, at most once a minute) and 60 s answer cache; it keeps no accounts. When nobody answers at the primary's model port it asks at the primary's door (`node/primary_door.py`), whose certificate has to name the pinned primary |
+| `accounts_secondary.py` | a secondary's pinned primary, its key set (re-read hourly and on an unknown key id, at most once a minute) and 60 s answer cache; it keeps no accounts. When nobody answers at the primary's model port it asks at the primary's door (`node/primary_door.py`), whose certificate has to name the pinned primary. A primary pinned at its door is known at a reopened model port by the machine's own authority, which it proves at the door and which is kept beside the pin as `machine-ca.pem` |
 | `accounts_key_set.py`, `accounts_key_admin.py` | the signing-key rollover: current, next and retiring key files, the timetable, `ragon-admin node signing-key {status,rotate,rotate-and-retire,auto}` |
 | `accounts_bindings.py` | phone and chat pairings |
 | `accounts_usage.py` | usage per user, day and client kind, and the unauthenticated counts |

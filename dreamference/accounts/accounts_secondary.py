@@ -32,7 +32,7 @@ from dreamference.accounts.accounts_source import (
     AccountsSource,
 )
 from dreamference.node.join_transport import PAIRING_PATH
-from dreamference.node.primary_connection import PrimaryConnection
+from dreamference.node.primary_connection import MACHINE_CA, PrimaryConnection
 from dreamference.node.primary_door import PrimaryDoor
 from dreamference.node.service_key import ServiceKey
 
@@ -160,6 +160,11 @@ class AccountsSecondary:
         return Path("~/.ragon/nodes").expanduser() / node_id / "ca.pem"
 
     @classmethod
+    def machine_ca_path(cls, node_id: str) -> Path:
+        """Where the authority of its model port is kept when the pin is its cluster's."""
+        return cls.ca_path(node_id).with_name(MACHINE_CA)
+
+    @classmethod
     def fetch_ca(cls, address: str, port: str | int | None, node_id: str) -> bytes:
         """A node's CA at first contact (§6): `/ragon/v1/ca.pem`, then the handshake must chain to it.
 
@@ -277,8 +282,10 @@ class AccountsSecondary:
             context.load_verify_locations(cafile=str(self.ca_file))
             context.check_hostname = False
             if self.node_id:
-                pinned = self.ca_file.read_bytes()
-                opener = PrimaryConnection.opener(context, self.node_id, pinned)
+                own = self.ca_file.with_name(MACHINE_CA)
+                if own.is_file():
+                    context.load_verify_locations(cafile=str(own))
+                opener = PrimaryConnection.opener(context, self.node_id, self.ca_file)
         else:
             context = ssl.create_default_context()
         request = urllib.request.Request(url, data=body or None, headers=headers, method=method)
