@@ -274,25 +274,74 @@ fn open_line(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Resul
     ))
 }
 
-/// Why `ragon uninstall` stops: where rollback is set up, the old files are closed and the services start
-/// from other folders, so a removal would end halfway. No command undoes a finished set-up yet (#219).
-pub fn blocks_uninstall() -> Option<String> {
-    // Without the folder there is no record, and nothing else is looked at.
-    if !Folders::here().is_ok_and(|folders| folders.state.exists()) {
-        return None;
-    }
-    match here() {
-        Ok(here) if !counts(&here.layout, only_administrators_write) => None,
-        Ok(here) => set_up_there(&here.layout),
-        Err(why) => Some(format!("{why:#}")),
-    }
+/// What `ragon uninstall` has to do first where rollback is set up: the old files are closed there and the
+/// services start from the kept versions, so a removal would end halfway.
+pub struct Undo {
+    rescue: Vec<String>,
+    /// The folder of the client that the uninstall then removes; the running `ragon` may be a kept one.
+    pub client: PathBuf,
 }
 
-fn set_up_there(layout: &Layout) -> Option<String> {
+/// `None` where rollback was never set up. Changes nothing.
+pub fn undo_before_uninstall() -> Result<Option<Undo>, String> {
+    // Without the folder there is no record, and nothing else is looked at.
+    if !Folders::here().is_ok_and(|folders| folders.state.exists()) {
+        return Ok(None);
+    }
+    let here = here().map_err(|why| format!("{why:#}"))?;
+    if !counts(&here.layout, only_administrators_write) {
+        return Ok(None);
+    }
+    undo_there(&here)
+}
+
+fn undo_there(here: &Here) -> Result<Option<Undo>, String> {
     // Also a record that cannot be read: the files are closed all the same.
-    layout.record().symlink_metadata().is_ok().then(|| {
-        "update rollback is set up on this machine, and this version cannot undo that yet; nothing was removed".into()
-    })
+    if here.layout.record().symlink_metadata().is_err() {
+        return Ok(None);
+    }
+    let mut rescue = vec![here.folders.rescue().display().to_string(), "--undo".to_string()];
+    if here.layout.state != here.folders.state {
+        let user = here.layout.state.file_name().unwrap_or_default();
+        rescue.push(format!("--user={}", user.to_string_lossy()));
+    }
+    if cfg!(windows) {
+        // A running program cannot be deleted there, and this may be the kept version's.
+        return Err(format!(
+            "update rollback is set up on this machine. In an administrator's console run {} {}, then `ragon uninstall` again; nothing was removed",
+            quoted(Path::new(&rescue[0])),
+            rescue[1..].join(" ")
+        ));
+    }
+    let client = here.place.installed.client.clone().ok_or("no installed client was found; nothing was removed")?;
+    Ok(Some(Undo { rescue, client }))
+}
+
+impl Undo {
+    /// Takes the set-up back, as root, and then runs `ragon uninstall <args>` of the installed client.
+    /// Returns the exit code.
+    pub fn then_uninstall(&self, args: &[String], yes: bool, administrator: bool) -> i32 {
+        let mut command = if administrator { Vec::new() } else { vec!["sudo".to_string()] };
+        // With `--yes` nobody is there to type a password.
+        command.extend((yes && !administrator).then(|| "-n".to_string()));
+        command.extend(self.rescue.iter().cloned());
+        command.extend(yes.then(|| "--yes".to_string()));
+        println!("Update rollback is set up on this machine, so that is taken back first.");
+        let done = std::process::Command::new(&command[0]).args(&command[1..]).status();
+        if !done.as_ref().is_ok_and(std::process::ExitStatus::success) {
+            let why = done.map_or_else(|error| error.to_string(), |status| status.to_string());
+            eprintln!("❌ Not uninstalled: `{}` failed ({why}).", command.join(" "));
+            return 1;
+        }
+        let ragon = self.client.join(format!("ragon{}", std::env::consts::EXE_SUFFIX));
+        match std::process::Command::new(&ragon).arg("uninstall").args(args).status() {
+            Ok(status) => status.code().unwrap_or(1),
+            Err(error) => {
+                eprintln!("❌ Not uninstalled: {}: {error}.", ragon.display());
+                1
+            }
+        }
+    }
 }
 
 /// The installation of the running `ragon`.
@@ -573,14 +622,46 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_stops_only_where_rollback_is_set_up() {
+    fn uninstall_undoes_only_what_was_set_up() {
         let root = tempfile::tempdir().unwrap();
-        let layout = test_install(root.path()).layout;
-        assert_eq!(set_up_there(&layout), None);
-        std::fs::create_dir_all(&layout.state).unwrap();
-        assert_eq!(set_up_there(&layout), None);
-        std::fs::write(layout.record(), "torn").unwrap();
-        assert!(set_up_there(&layout).unwrap().contains("nothing was removed"));
+        let here = test_install(root.path());
+        let record = here.layout.record();
+        assert!(undo_there(&here).unwrap().is_none());
+        std::fs::create_dir_all(&here.layout.state).unwrap();
+        assert!(undo_there(&here).unwrap().is_none());
+        std::fs::write(record, "torn").unwrap();
+        if cfg!(windows) {
+            let why = undo_there(&here).err().unwrap();
+            assert!(why.contains("--undo") && why.contains("nothing was removed"), "{why}");
+        } else {
+            let undo = undo_there(&here).unwrap().unwrap();
+            assert_eq!(undo.rescue[..2], [here.folders.rescue().display().to_string(), "--undo".into()]);
+            assert_eq!(Some(undo.client), here.place.installed.client);
+        }
+    }
+
+    /// The set-up is taken back first, and then the client at the old path removes itself. Nothing is
+    /// removed when the first part fails.
+    #[test]
+    #[cfg(unix)]
+    fn uninstall_continues_with_the_client_at_the_old_path_after_the_undo() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("log");
+        let script = |name: &str, code: i32| {
+            let path = root.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\nexit {code}\n", log.display())).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.display().to_string()
+        };
+        script("ragon", 7);
+        let undo = |code| Undo { rescue: vec![script("rescue", code), "--undo".into(), "--user=501".into()], client: root.path().into() };
+        let args = ["--purge".to_string(), "--yes".to_string()];
+        assert_eq!(undo(1).then_uninstall(&args, true, true), 1);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "rescue --undo --user=501 --yes\n");
+        assert_eq!(undo(0).then_uninstall(&args, true, true), 7, "the exit code is the uninstall's own");
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert!(said.ends_with("rescue --undo --user=501 --yes\nragon uninstall --purge --yes\n"), "{said}");
     }
 
     #[test]
