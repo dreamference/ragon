@@ -50,11 +50,17 @@ server.serve_forever()
 
 NETSTAT_STAND_IN = """#!{python}
 import psutil, sys
-assert sys.argv[1:] == ["-an", "-p", "tcp"], sys.argv
+options = sys.argv[1:]
+assert options[-2:] == ["-p", "tcp"] and set(options[:-2]) in ({{"-an"}}, {{"-an", "-l"}}), options
+def row(proto, ip, port):
+    # Like macOS, an IPv6 address is cut to 16 characters unless -l asks for all of it.
+    local = f"{{ip if '-l' in options else ip[:16]}}.{{port}}"
+    print(f"{{proto:<5}}      0      0  {{local:<45}} {{'*.*':<45}} LISTEN")
 print("Active Internet connections (including servers)")
 print("Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)")
-print("tcp4       0      0  *.22                   *.*                    LISTEN")
-print("tcp4       0      0  *.8888                 *.*                    LISTEN")
+row("tcp4", "*", 22)
+row("tcp4", "*", 8888)
+row("tcp6", "fe80::1234:5678:9abc:def0%en0", 7000)  # another program's link-local listener
 seen = set()
 for pid in psutil.pids():
     try:
@@ -67,7 +73,7 @@ for pid in psutil.pids():
         seen.add((conn.laddr.ip, conn.laddr.port))
         ip = "*" if conn.laddr.ip in ("0.0.0.0", "::") else conn.laddr.ip
         proto = "tcp6" if ":" in conn.laddr.ip else "tcp4"
-        print(f"{{proto:<5}}      0      0  {{ip}}.{{conn.laddr.port:<16}} *.*                    LISTEN")
+        row(proto, ip, conn.laddr.port)
 """
 
 
