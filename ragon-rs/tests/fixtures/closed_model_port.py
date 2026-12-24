@@ -117,8 +117,9 @@ def fixture(case, command, directory):
         "stopped": dict.fromkeys(PUBLIC - {"/ragon/v1/ca.pem"}, (503, b'{"error":{"code":"model_down"}}')),
         "another-server": {},
         "impostor": answers("stranger.pem"),
+        "both-impostor": answers("stranger.pem"),
     }.get(case, answers("cluster.pem"))
-    if case == "impostor":
+    if case in ("impostor", "both-impostor"):
         door = context("claimed")
     else:
         door = context("door")
@@ -137,7 +138,7 @@ def fixture(case, command, directory):
         for held in (closed, no_door):
             held.bind(("127.0.0.1", 0))
         door_port = no_door.getsockname()[1] if case == "no-door" else serve(door, behind, at_door, closes=True)
-        is_open = case in ("open-again", "door-off")
+        is_open = case in ("open-again", "door-off", "both-open", "both-impostor")
         port = serve(context("model"), answers("machine.pem"), at_port) if is_open else closed.getsockname()[1]
         own = {name: os.environ[name] for name in ("RAGON_TEST_CASE_FILE",) if name in os.environ}
         env = dict(own, HOME=directory, CODEX_HOME=directory, PATH=os.defpath,
