@@ -284,6 +284,8 @@ fn version(to: &Path, version: &str, base: &Path) {
         fs::write(folder.join("version"), version).unwrap();
         fs::write(folder.join("base"), base.to_str().unwrap()).unwrap();
     }
+    let rescue = format!("rescue of {version}");
+    fs::write(to.join(r"client\ragon-rescue.exe"), rescue).unwrap();
 }
 
 /// The version `NEW` is installed, and `OLD` is kept.
@@ -400,6 +402,9 @@ fn an_update_runs_the_new_version_and_a_rollback_the_one_before_it() {
     let node = Node::new();
     assert_eq!(node.update(NEXT), Ok(Outcome::Done));
     assert_eq!(node.runs(), [(NODE, NEXT), (SEARCH, NEXT)]);
+    // Tracker #1867: the program that guards the starts comes with the version.
+    let rescue = fs::read_to_string(node.folders.rescue()).unwrap();
+    assert_eq!(rescue, format!("rescue of {NEXT}"));
     let record = node.record();
     let previous = record.previous.unwrap();
     assert_eq!(

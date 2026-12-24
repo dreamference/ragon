@@ -128,6 +128,83 @@ fn the_set_up_leaves_the_program_at_one_path_and_says_where_the_installation_is(
     }
 }
 
+/// Tracker #1867. The program at the fixed path guards every start, so it has to read what the installed
+/// version writes: an update brings its own.
+#[cfg(unix)]
+#[test]
+fn an_update_puts_its_own_program_at_the_fixed_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = Layout {
+        // Linux reserves no empty file.
+        reserve_bytes: 1,
+        ..set_up(root.path(), &place, State::Stable)
+    };
+    let folders = folders(root.path());
+    let fixed = || fs::read_to_string(folders.rescue()).unwrap();
+    let daemons = root.path().join("daemons");
+    fs::create_dir_all(&daemons).unwrap();
+    let machine = || Machine {
+        trusted: anybody,
+        // No service is defined there.
+        entries: vec![daemons.clone()],
+        tool: |_| Ok(String::new()),
+        patience: std::time::Duration::from_millis(200),
+        ..Machine::new(&folders, &place)
+    };
+    machine().guard_starts(true).unwrap();
+    let update = |version: &str, starts: bool, brings: bool| {
+        let source = root.path().join("new").join(version);
+        fs::create_dir_all(source.join("client")).unwrap();
+        let ragon = source.join("client/ragon");
+        let code = i32::from(!starts);
+        fs::write(&ragon, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        fs::set_permissions(&ragon, fs::Permissions::from_mode(0o755)).unwrap();
+        if brings {
+            let rescue = source.join("client").join(program());
+            fs::write(rescue, format!("rescue of {version}")).unwrap();
+        }
+        let mut engine = Engine {
+            layout: &layout,
+            host: &mut machine(),
+            enabled: true,
+        };
+        engine.update(&Update {
+            id: version,
+            version,
+            source: &source,
+            launch: Launch::default(),
+            stores: known_stores(),
+            changes: Vec::new(),
+            asked_by: "test",
+        })
+    };
+    assert_eq!(fixed(), "rescue of 501");
+    assert_eq!(update("0.9.14", true, true), Ok(Outcome::Done));
+    assert_eq!(fixed(), "rescue of 0.9.14");
+    assert_eq!(
+        fs::metadata(folders.rescue()).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    // A version that does not start is taken back. The newer program reads the older records, so it stays.
+    let done = update("0.9.15", false, true);
+    assert!(matches!(done, Ok(Outcome::Returned(_))), "{done:?}");
+    assert_eq!(fixed(), "rescue of 0.9.15");
+    // A version without the program would leave its records to one that may not read them.
+    let done = update("0.9.16", true, false);
+    assert!(
+        matches!(&done, Ok(Outcome::Returned(why)) if why.contains(&program())),
+        "{done:?}"
+    );
+    assert_eq!(fixed(), "rescue of 0.9.15");
+    let record = Record::read(&layout).unwrap().unwrap();
+    assert_eq!(
+        (record.state, &*record.installed.version),
+        (State::Stable, "0.9.14")
+    );
+}
+
 #[test]
 fn a_program_of_a_generation_finds_its_installation() {
     let root = tempfile::tempdir().unwrap();

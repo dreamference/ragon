@@ -499,9 +499,16 @@ fn a_mac_is_set_up_updated_and_taken_back() {
         fs::remove_file(stage.folder.join(part)).unwrap();
         script(&stage.folder.join(part), &program(NEW, &base));
     }
+    // Tracker #1867: the program that guards the starts comes with the version.
+    let rescue = stage.folder.join("client/ragon-rescue");
+    let newer = fs::read_to_string(&rescue).unwrap() + "# newer\n";
+    fs::remove_file(&rescue).unwrap();
+    fs::write(&rescue, &newer).unwrap();
+    fs::set_permissions(&rescue, fs::Permissions::from_mode(0o755)).unwrap();
     let done = engine.install(stage, NEW, known_stores(), "test");
     assert_eq!(done, Ok(Outcome::Done));
     assert_eq!(mac.runs(), [(NODE, NEW), (SEARCH, NEW)]);
+    assert_eq!(fs::read_to_string(mac.folders.rescue()).unwrap(), newer);
     assert_eq!(mac.record().previous.unwrap().version, OLD);
 
     assert_eq!(
