@@ -55,9 +55,12 @@ MAX_REASON: Final[int] = 200
 LEFT: Final[str] = "left"  # what a node prints once it has left (`NodeLeave.serve`)
 NOT_REACHED: Final[str] = "it did not answer"
 NO_REASON: Final[str] = "it did not say why"
+NOT_ASKED: Final[str] = "it was not asked yet"
 PAIRED_NOW: Final[str] = "a pairing with it has begun, so it was not asked"
 NOT_CONFIRMED: Final[str] = "has not confirmed that it deleted the cluster's secrets"
-PIN_LATER: Final[str] = "this machine still has its host key, and tries every minute to forget it"
+PIN_LATER: Final[str] = (
+    "this machine still has its host key; `ragon-admin node check` tries again to forget it"
+)
 PIN_HELD: Final[str] = (
     "a pairing with it has begun and may need its host key; try again in 10 minutes"
 )
@@ -327,7 +330,7 @@ class RemovedNodes:
             with NodePairing.member_lock(removal["node"], wait=wait):
                 return cls._tell(removal)
         except BlockingIOError:
-            return False, NOT_REACHED
+            return False, NOT_ASKED
 
     @classmethod
     def _tell(cls, removal: dict[str, Any]) -> tuple[bool, str]:
@@ -376,9 +379,11 @@ class RemovedNodes:
                 return False, PAIRED_NOW
             answer = NodePairing.run(removal, UNPAIR_OPERATION, timeout=NODE_TIMEOUT_S)
             if NodePairing.confirmed(answer, UNPAIRED):
-                return True, "; ".join(filter(None, [CANNOT, cls._left_there(removal, answer)]))
+                return True, "; ".join([CANNOT, *filter(None, [cls._left_there(removal, answer)])])
         said = " ".join((answer.stderr or "").split())[-MAX_REASON:]
-        why = said or (NOT_REACHED if answer.returncode == SSH_FAILED else NO_REASON)
+        # 255 and a signal are of the ssh here: nobody knows then what the node did.
+        ended = 0 <= answer.returncode < SSH_FAILED
+        why = said or (NO_REASON if ended else NOT_REACHED)
         return False, KEY_REFUSED if NodePairing.key_refused(answer) else why
 
     @staticmethod
@@ -438,14 +443,14 @@ class RemovedNodes:
             return f"its removal was cut off. To finish it: {command}"
         if NODE in removal[STEPS]:
             return (
-                f"removed, but it {NOT_CONFIRMED} ({removal[REASON] or NOT_REACHED}). "
-                "It is asked every minute to delete them. "
+                f"removed, but it {NOT_CONFIRMED} ({removal[REASON] or NOT_ASKED}). "
+                "`ragon-admin node check` asks it again. "
                 f"If it is gone for good: {cls.give_up_command(removal)}"
             )
         if removal[REASON] and not removal.get(READ):
             done = cls.give_up_command(removal)
             return f"removed, but {removal[REASON]}. To clear this line afterwards: {done}"
-        return "removed; the rest is done on this machine within a minute"
+        return "removed; `ragon-admin node check` does the rest on this machine"
 
     @staticmethod
     def give_up_command(removal: dict[str, Any]) -> str:
