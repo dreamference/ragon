@@ -52,7 +52,9 @@ def test_each_docker_smoke_control_finds_its_one_mutation_target():
     root = Path(__file__).resolve().parents[1]
     script = (root / "tests/integration/searxng-docker-controls.sh").read_text(encoding="utf-8")
     files = dict(re.findall(r"^(\w+)=(dreamference/\S+\.py)$", script, re.MULTILINE))
-    controls = re.findall(r"""^replace_once "\$scratch/\$(\w+)" (\$?)'([^']*)' """, script, re.MULTILINE)
+    controls = re.findall(
+        r"""^replace_once "\$scratch/\$(\w+)" (\$?)'([^']*)' """, script, re.MULTILINE
+    )
     assert len(controls) == len(re.findall(r'^replace_once "', script, re.MULTILINE)) > 0
     for name, ansi, target in controls:
         text = (root / files[name]).read_text(encoding="utf-8")
