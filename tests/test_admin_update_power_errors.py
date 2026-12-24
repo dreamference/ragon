@@ -305,3 +305,62 @@ def test_power_refuses_wrong_target_busy_node_and_missing_ticket_key(
     res = Act.node_reboot({"name": OWN, "force": True})
     assert res["ok"] is False
     assert "signing key" in res["summary"]
+
+
+def test_a_rolling_update_that_stops_part_way_says_that_programs_changed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #1984: the first node is updated and the second fails."""
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
+    monkeypatch.setattr(
+        Act,
+        "REMOTE_NODE_CALL",
+        lambda _n, _s, _p: {"ok": True, "fields": {"version": "0.9.11", "changed": True}},
+    )
+    monkeypatch.setattr(
+        Act,
+        "update_run",
+        classmethod(
+            lambda _c, _i: {"ok": False, "summary": "bad sig", "fields": {"changed": False}}
+        ),
+    )
+    roll_partial = Act.update_roll({"nodes": [OWN, PEER]})
+    assert roll_partial["ok"] is False
+    assert roll_partial["fields"]["stoppedOn"] == OWN
+    assert roll_partial["fields"]["changed"] is True
+
+
+@pytest.mark.parametrize("lost", ["the kept program", "the record"])
+def test_a_failed_update_whose_undo_fails_too_says_that_programs_changed(
+    home: Path, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """Bug #1984: the new program stays, because what would undo the update is gone."""
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    ragon = bin_dir / "ragon"
+    ragon.write_text("#!/bin/sh\necho 'ragon 0.9.10'\n", encoding="utf-8")
+    ragon.chmod(0o755)
+    monkeypatch.setattr(Act, "_ragon_executable", staticmethod(lambda: str(ragon)))
+    monkeypatch.setattr(
+        Act,
+        "_installed_version",
+        classmethod(
+            lambda _c: "0.9.11" if "0.9.11" in ragon.read_text(encoding="utf-8") else "0.9.10"
+        ),
+    )
+
+    def failing_update(binary: str) -> tuple[bool, str]:
+        Path(binary).write_text("#!/bin/sh\necho 'ragon 0.9.11'\n", encoding="utf-8")
+        if lost == "the record":
+            (Act._admin_state_dir() / UPDATE_PREV_FILE).unlink()
+        else:
+            (bin_dir / ".ragon.rollback").unlink()
+        return False, "post-swap check failed"
+
+    monkeypatch.setattr(Act, "UPDATE_RUNNER", failing_update)
+    failed = Act.update_run({})
+    assert failed["ok"] is False
+    assert failed["fields"]["previousVersion"] == "0.9.10"
+    assert failed["fields"]["version"] == "0.9.11"
+    assert failed["fields"]["changed"] is True

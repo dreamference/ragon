@@ -609,9 +609,13 @@ class AccountsOauth:
             user, wait = self.store.browser_password(username, password, source)
         else:
             user, wait = self.limits.sign_in(source, username, password)
-        if user is None or Enforcement.password_refused(self.store, user, client_id):
-            said = SIGNIN_FAILED if user is None else USE_COMPANY
-            refusal = self.oauth_error(400, "invalid_grant", said)
+        said = (
+            SIGNIN_FAILED
+            if user is None
+            else Enforcement.password_refused(self.store, user, client_id)
+        )
+        if user is None or said:
+            refusal = self.oauth_error(400, "invalid_grant", said or SIGNIN_FAILED)
             return self.limits.after(refusal, wait) if wait else refusal
         enrolling = client_id == RESERVED_CLIENT and BROWSER_HOME in fields
         if enrolling and (
@@ -1390,8 +1394,9 @@ class AccountsOauth:
             )
         result = self.step_up.check(user["username"], password)
         if result == OK and not user["must_change"]:
-            if Enforcement.password_refused(self.store, user, "ragon-cli"):
-                return self.api_error(403, "company_signin_required", USE_COMPANY)
+            said = Enforcement.password_refused(self.store, user, "ragon-cli")
+            if said:
+                return self.api_error(403, "company_signin_required", said)
             return None
         refusals = {
             LOCKED: (429, "step_up_locked", STEP_UP_TEXT["accounts.stepUp.locked"]),

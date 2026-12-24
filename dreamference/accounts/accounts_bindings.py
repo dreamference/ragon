@@ -450,7 +450,8 @@ class AccountsBindings:
             " JOIN keys k ON k.key_hash = c.key_hash AND k.user_id = b.user_id"
             " JOIN users u ON u.user_id = k.user_id"
             " WHERE c.key_hash = ? AND b.chat_kind = ? AND b.chat_identity = ?"
-            " AND k.revoked IS NULL AND u.removed IS NULL AND u.service = 0 AND u.role = ?",
+            " AND k.revoked IS NULL AND u.removed IS NULL AND u.service = 0 AND u.role = ?"
+            " AND u.user_id NOT IN (SELECT user_id FROM provider_suspensions)",
             (self.store._hash(credential), kind, identity, ROLE_ADMIN),
         ).fetchone()
 
