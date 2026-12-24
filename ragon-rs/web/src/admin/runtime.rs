@@ -2234,11 +2234,16 @@ esac
         assert!(is_node_id("node-b") && is_node_id("a.b_c-d") && !is_node_id("-node"));
     }
 
+    // A shell builtin sends the greeting before Python starts. The fixture
+    // tests warm routing even when the interpreter is slow to start under load.
     fn write_warm_admin_fixture(script: &Path, python: &str) -> std::io::Result<()> {
         std::fs::write(script.with_extension("py"), python)?;
         std::fs::write(
             script,
             r#"#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = admin-exec ] && [ "$2" = --read-worker ]; then
+    printf '%s\n' '{"ready":true,"mode":"read-only"}'
+fi
 exec python3 "${0}.py" "$@"
 "#,
         )?;
@@ -2247,8 +2252,8 @@ exec python3 "${0}.py" "$@"
 
     #[tokio::test]
     async fn warm_worker_serves_reads_while_every_change_spawns_a_fresh_process() {
-        let home =
-            std::env::temp_dir().join(format!("ragon-admin-warm-rt-{}", rand::random::<u64>()));
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path();
         let config = home.join(".config/dreamference");
         let bin = home.join(".local/bin");
         let result = async {
@@ -2260,14 +2265,10 @@ exec python3 "${0}.py" "$@"
             write_warm_admin_fixture(
                 &script,
                 r#"import json, os, sys, time
+from pathlib import Path
 
 if sys.argv[1:] == ["admin-exec", "--read-worker"]:
-    # Model a cold interpreter: the fixture cannot answer before it has a request.
-    ready = False
     for raw in sys.stdin:
-        if not ready:
-            print('{"ready":true,"mode":"read-only"}', flush=True)
-            ready = True
         req = json.loads(raw)
         if req.get("op") == "job.receipt":
             reply = {"ok": True, "node": req["node"], "job": None}
@@ -2283,15 +2284,19 @@ if sys.argv[1:] == ["admin-exec"]:
         sys.stdout.write(json.dumps({"ok": True, "node": req["node"], "job": None}) + "\n")
         sys.exit(0)
     if req.get("inputs", {}).get("slow"):
-        time.sleep(0.35)
+        home = Path(os.environ["HOME"])
+        started = home / "write-started"
+        started.touch()
+        while started.exists() and not (home / "release-write").exists():
+            time.sleep(0.01)
     sys.stdout.write(json.dumps({"ok": True, "fields": {"pid": os.getpid(), "mode": "fresh"}}) + "\n")
     sys.exit(0)
 
 sys.exit(2)
 "#,
             )?;
-            let server = Server::new(Config::for_test(&home, home.join("ragon"), 3102))?;
-            install(&server, &home);
+            let server = Server::new(Config::for_test(home, home.join("ragon"), 3102))?;
+            install(&server, home);
             let runner = server.admin.parts().runner.clone();
 
             let read_req = RunRequest {
@@ -2339,12 +2344,25 @@ sys.exit(2)
             };
             let runner_write = runner.clone();
             let write_task = tokio::spawn(async move { runner_write.run(slow_write).await });
-            tokio::time::sleep(Duration::from_millis(40)).await;
-            let read_started = std::time::Instant::now();
-            let RunAnswer::Done { result: r3 } = runner.run(read_req).await else {
+            let started = home.join("write-started");
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !started.is_file() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("fresh write did not reach its fixture");
+
+            let read_answer = tokio::time::timeout(Duration::from_secs(30), runner.run(read_req)).await;
+            let write_waited = !write_task.is_finished();
+            std::fs::write(home.join("release-write"), "")?;
+            let RunAnswer::Done { result: r3 } =
+                read_answer.expect("warm read waited for the fresh write")
+            else {
                 panic!("expected concurrent read done");
             };
-            assert!(read_started.elapsed() < Duration::from_millis(250));
+            assert!(write_waited, "fresh write finished before it was released");
+            assert_eq!(r3["fields"]["mode"], "warm");
             assert_eq!(r3["fields"]["pid"], r1["fields"]["pid"]);
             let RunAnswer::Done { result: w3 } = write_task.await.unwrap() else {
                 panic!("expected slow write done");
@@ -2355,7 +2373,6 @@ sys.exit(2)
             Ok::<_, std::io::Error>(())
         }
         .await;
-        let _ = std::fs::remove_dir_all(&home);
         result.unwrap();
     }
 
@@ -2513,16 +2530,16 @@ sys.exit(2)
 
     #[tokio::test]
     async fn installed_venv_runner_without_local_bin_symlink_serves_warm_reads_availability_and_fresh_writes() {
-        let home =
-            std::env::temp_dir().join(format!("ragon-admin-mac-venv-{}", rand::random::<u64>()));
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path();
         let config = home.join(".config/dreamference");
         let venv_bin = home.join("Library/Application Support/dreamference/venv/bin");
         let result = async {
             std::fs::create_dir_all(&config)?;
             let id = "11111111-1111-4111-8111-111111111111";
             std::fs::write(config.join("node-id"), id)?;
-            let server = Server::new(Config::for_test(&home, home.join("ragon"), 3103))?;
-            install(&server, &home);
+            let server = Server::new(Config::for_test(home, home.join("ragon"), 3103))?;
+            install(&server, home);
             let runner = server.admin.parts().runner.clone();
 
             // Before `ragon-admin` is installed anywhere under `home`, availability and reads fail closed.
@@ -2567,12 +2584,7 @@ def answer(req, mode):
     }
 
 if sys.argv[1:] == ["admin-exec", "--read-worker"]:
-    # Model a cold interpreter: the fixture cannot answer before it has a request.
-    ready = False
     for raw in sys.stdin:
-        if not ready:
-            print('{"ready":true,"mode":"read-only"}', flush=True)
-            ready = True
         req = json.loads(raw)
         rid = req.pop("_rid", None)
         rep = answer(req, "warm")
@@ -2618,7 +2630,6 @@ sys.exit(2)
             Ok::<_, std::io::Error>(())
         }
         .await;
-        let _ = std::fs::remove_dir_all(&home);
         result.unwrap();
     }
 
