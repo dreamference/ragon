@@ -236,6 +236,52 @@ fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_releas
     assert_eq!(version_of(&bin), CANDIDATE);
 }
 
+/// Tracker #2037: `install.sh` leaves a `VERSION` beside the install folder, and an update keeps it true.
+#[test]
+fn an_update_names_the_installed_release_in_version_and_leaves_it_on_failure() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let version_file = root.path().join("VERSION");
+    let named = || std::fs::read_to_string(&version_file).unwrap();
+    std::fs::write(&version_file, format!("v{OLD}\n")).unwrap();
+
+    let tampered = serve("v0.9.11", false, &key, true);
+    update(&tampered, &bin, &key, false).unwrap_err();
+    assert_eq!((version_of(&bin).as_str(), named()), (OLD, format!("v{OLD}\n")));
+
+    let release = serve("v0.9.11", false, &key, false);
+    update(&release, &bin, &key, false).expect("the release installs");
+    assert_eq!((version_of(&bin).as_str(), named().as_str()), ("0.9.11", "v0.9.11\n"));
+    assert!(!root.path().join(".VERSION.new").exists());
+}
+
+/// Tracker #2037: an older updater left `VERSION` behind; `ragon update` on the current release mends it.
+#[test]
+fn an_update_with_nothing_due_mends_a_version_file_left_behind() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let version_file = root.path().join("VERSION");
+    std::fs::write(&version_file, "v0.0.1\n").unwrap();
+    update(&serve(&format!("v{OLD}"), false, &key, false), &bin, &key, false).expect("nothing is due");
+    assert_eq!(std::fs::read_to_string(&version_file).unwrap(), format!("v{OLD}\n"));
+}
+
+#[test]
+fn an_update_writes_no_version_file_where_none_was_and_survives_one_it_cannot_write() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let release = serve("v0.9.11", false, &key, false);
+    let (root, bin) = installed_old();
+    update(&release, &bin, &key, false).expect("the release installs");
+    assert!(!root.path().join("VERSION").exists());
+
+    let (root, bin) = installed_old();
+    std::fs::write(root.path().join("VERSION"), format!("v{OLD}\n")).unwrap();
+    std::fs::create_dir(root.path().join(".VERSION.new")).unwrap();
+    update(&release, &bin, &key, false).expect("the programs are in place, so the update succeeded");
+    assert_eq!(version_of(&bin), "0.9.11");
+    assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), format!("v{OLD}\n"));
+}
+
 /// `ragon update` and `ragon update --rollback` through the record (tracker #216), on a Linux node with
 /// real files. Only the services, the fence and the restart are stood in for.
 #[cfg(target_os = "linux")]
