@@ -63,6 +63,8 @@ CODE: Final = re.compile("-".join([CODE_GROUP] * CODE_GROUPS))
 POLL_S: Final = 2.0
 MAX_HOST_LENGTH: Final = 253
 MAX_PORT: Final = 65535
+# Names a primary in the certificate of its door.
+PRIMARY_ORGANIZATION: Final = "ragon-primary"
 BRACKETED: Final = re.compile(r"\[([^\[\]]+)\](?::([0-9]{1,5}))?")
 WITH_PORT: Final = re.compile(r"([^:]+):([0-9]{1,5})")  # an IPv6 address has more colons
 PENDING: Final = "pending"
@@ -304,6 +306,9 @@ class SecondaryPairing:
         with closing(
             http.client.HTTPSConnection(address, port, timeout=timeout, context=context)
         ) as connection:
+            connection.connect()
+            if context.verify_mode is ssl.CERT_REQUIRED:
+                SecondaryPairing._check_holder(connection.sock)
             body = json.dumps(fields).encode() if fields is not None else None
             connection.request(
                 method, path, body=body, headers={"Content-Type": "application/json"}
@@ -313,6 +318,23 @@ class SecondaryPairing:
                 if len(raw) > INFO_LIMIT:
                     raise OSError("oversize pairing response")
                 return response.status, raw
+
+    @staticmethod
+    def _check_holder(link: ssl.SSLSocket) -> None:
+        """Refuses a verified certificate that names another member, before anything is asked.
+
+        The door's authority signs one for every machine of the cluster. The root helper writes
+        the subject (host_root_helper.py, `sign-node`, `sign-primary`), not the machine that asks.
+        A machine's own authority, at the model port, signs for itself only and names no
+        organization.
+        """
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+
+        certificate = x509.load_der_x509_certificate(link.getpeercert(binary_form=True) or b"")
+        named = certificate.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
+        if any(name.value != PRIMARY_ORGANIZATION for name in named):
+            raise OSError("it showed another machine's certificate, not a primary's")
 
     @staticmethod
     def _object(raw: bytes) -> dict[str, object]:
@@ -334,7 +356,7 @@ class SecondaryPairing:
         # Load the same single certificate whose fingerprint is checked below.
         der = ssl.PEM_cert_to_DER_cert(pem.decode("ascii").strip())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.check_hostname = False  # The CA belongs to one node, including at a typed IP.
+        context.check_hostname = False  # A typed IP has no name; see _check_holder.
         context.load_verify_locations(cadata=der)
         fingerprint = ModelGateTls.fingerprint(ssl.DER_cert_to_PEM_cert(der).encode("ascii"))
         if expected_ca is not None and fingerprint != expected_ca:

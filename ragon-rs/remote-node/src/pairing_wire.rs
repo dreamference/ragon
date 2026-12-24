@@ -3,8 +3,9 @@
 //!
 //! The rules are the Linux node's (dreamference/node/secondary_pairing.py `_connect`, `_send`;
 //! pairing_proof.py). First contact reads the primary's public CA and nothing else; every later
-//! call is verified against that one certificate. The CA belongs to one node, so the name in the
-//! gate's certificate is not compared: a primary may be reached at a typed address. The admin
+//! call is verified against that one certificate. The host name in the certificate is not
+//! compared, since a primary may be reached at a typed address; one that names another member of the
+//! cluster is refused. The admin
 //! compares the two displayed codes before approving, which is what catches a wrong first contact.
 
 use std::io::{self, Read, Write};
@@ -19,6 +20,7 @@ use ragon_supervisor::json::{self, Value};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use sha2::{Digest, Sha256};
+use x509_parser::prelude::{FromDer, X509Certificate};
 
 pub const CA_PATH: &str = "/ragon/v1/ca.pem";
 pub const INFO_PATH: &str = "/ragon/v1/info";
@@ -30,6 +32,8 @@ pub const COMPLETE_PATH: &str = "/ragon/v1/nodes/pairing/complete";
 pub const DEFAULT_PORT: u16 = 8000;
 /// A primary's door, the one address of its cluster (`DOOR_PORT`).
 pub const DOOR_PORT: u16 = 443;
+/// Names a primary in the certificate of its door (`PRIMARY_ORGANIZATION`).
+const PRIMARY_ORGANIZATION: &str = "ragon-primary";
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an address may take to connect while the name has another one to try.
@@ -133,6 +137,14 @@ fn fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(":")
 }
 
+/// Whether this verified certificate may be a primary's. The door's authority signs one for every
+/// machine of the cluster; the root helper writes the subject (host_root_helper.py, `sign-node`,
+/// `sign-primary`). A machine's own authority, at the model port, names no organization.
+fn may_be_a_primarys(certificate: &[u8]) -> bool {
+    X509Certificate::from_der(certificate)
+        .is_ok_and(|(_, parsed)| parsed.subject().iter_organization().all(|name| name.as_str() == Ok(PRIMARY_ORGANIZATION)))
+}
+
 /// Trusts one authority whatever the certificate's name; without one, anything (first contact).
 #[derive(Debug)]
 struct OneAuthority {
@@ -153,6 +165,9 @@ impl ServerCertVerifier for OneAuthority {
             let leaf = rustls::server::ParsedCertificate::try_from(end_entity)?;
             let algorithms = self.provider.signature_verification_algorithms.all;
             rustls::client::verify_server_cert_signed_by_trust_anchor(&leaf, roots, intermediates, now, algorithms)?;
+            if !may_be_a_primarys(end_entity) {
+                return Err(rustls::Error::General("it showed another machine's certificate, not a primary's".into()));
+            }
         }
         Ok(ServerCertVerified::assertion())
     }
