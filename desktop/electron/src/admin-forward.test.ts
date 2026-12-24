@@ -962,16 +962,16 @@ describe("the transport (a loopback server with its own certificate)", () => {
       const port = (server.address() as AddressInfo).port;
       const url = `https://127.0.0.1:${port}/api/admin/nodes`;
       try {
-        const reply = await pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null });
+        const reply = await pinnedHttps({ method: "GET", url, ca: good.cert, node: null, headers, body: null });
         expect(reply).toMatchObject({ status: 200, body: '{"ok":true}' });
         // The reply's headers come back lower-cased, so Retry-After can reach the Ask box.
         expect(reply.headers?.["content-type"]).toBe("application/json");
         expect(reply.bodyBytes).toBeUndefined();
         expect(requests).toEqual([`GET /api/admin/nodes Bearer t host=127.0.0.1:${port}`]);
-        await expect(pinnedHttps({ method: "GET", url, ca: other.cert, headers, body: null })).rejects.toThrow(/pinned CA/);
+        await expect(pinnedHttps({ method: "GET", url, ca: other.cert, node: null, headers, body: null })).rejects.toThrow(/pinned CA/);
         expect(requests).toHaveLength(1);
         // The name must match too: a CA-signed certificate for another host is refused.
-        await expect(pinnedHttps({ method: "GET", url: `https://localhost:${port}/x`, ca: good.cert, headers, body: null })).resolves.toMatchObject({ status: 200 });
+        await expect(pinnedHttps({ method: "GET", url: `https://localhost:${port}/x`, ca: good.cert, node: null, headers, body: null })).resolves.toMatchObject({ status: 200 });
       } finally {
         server.close();
       }
@@ -988,7 +988,7 @@ describe("the transport (a loopback server with its own certificate)", () => {
       await new Promise<void>((resolve) => wrong.listen(0, "127.0.0.1", resolve));
       try {
         const url = `https://127.0.0.1:${(wrong.address() as AddressInfo).port}/x`;
-        await expect(pinnedHttps({ method: "GET", url, ca: named.cert, headers, body: null })).rejects.toThrow(/pinned CA/);
+        await expect(pinnedHttps({ method: "GET", url, ca: named.cert, node: null, headers, body: null })).rejects.toThrow(/pinned CA/);
       } finally {
         wrong.close();
       }
@@ -1001,7 +1001,7 @@ describe("the transport (a loopback server with its own certificate)", () => {
       await new Promise<void>((resolve) => resetting.listen(0, "127.0.0.1", resolve));
       try {
         const url = `https://127.0.0.1:${(resetting.address() as AddressInfo).port}/x`;
-        await expect(pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null })).rejects.toThrow(/did not answer/);
+        await expect(pinnedHttps({ method: "GET", url, ca: good.cert, node: null, headers, body: null })).rejects.toThrow(/did not answer/);
       } finally {
         resetting.close();
       }
@@ -1011,7 +1011,7 @@ describe("the transport (a loopback server with its own certificate)", () => {
   });
 
   it.skipIf(!openssl)("shows the page a plain sentence when nothing listens, never the address", async () => {
-    await expect(pinnedHttps({ method: "GET", url: "https://127.0.0.1:1/x", ca: CA, headers, body: null })).rejects.toThrow(/^The primary did not answer\.$/);
+    await expect(pinnedHttps({ method: "GET", url: "https://127.0.0.1:1/x", ca: CA, node: null, headers, body: null })).rejects.toThrow(/^The primary did not answer\.$/);
   });
 
   it("reads the primary's public certificate authority without a token, and says when there is none", async () => {
@@ -1029,7 +1029,7 @@ describe("the transport (a loopback server with its own certificate)", () => {
     expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: "PEM", ...own } });
     expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: null, web: null } });
     expect(await ask()).toEqual({ status: 500, body: {} });
-    expect(seen[0]).toEqual({ method: "GET", url: `${origin}/ragon/v1/ca.pem`, ca: CA, headers: {}, body: null });
+    expect(seen[0]).toEqual({ method: "GET", url: `${origin}/ragon/v1/ca.pem`, ca: CA, node: NODE, headers: {}, body: null });
     await expect(forwarder.forward({ type: "admin/public/authority", path: "/x" })).rejects.toBeInstanceOf(AdminRefusal);
     expect(seen).toHaveLength(3);
   });

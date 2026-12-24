@@ -286,10 +286,11 @@ async function requestCloudJson(
     const ca = resolvePinnedCa(codexHome, localHome, baseUrl, auth.activeNodeId, env);
     if (!ca) throw new Error(MISSING_PIN_MESSAGE);
     const transport = options.httpsTransport ?? pinnedHttps;
-    reply = await transport({ method, url: fullUrl, ca, headers, body, maxBytes: CLOUD_REPLY_MAX });
+    const node = auth.activeNodeId, operatorCa = !!env[CA_ENV]?.trim();
+    reply = await transport({ method, url: fullUrl, ca, node, operatorCa, headers, body, maxBytes: CLOUD_REPLY_MAX });
   } else {
     const transport = options.httpTransport ?? loopbackHttp;
-    reply = await transport({ method, url: fullUrl, ca: "", headers, body, maxBytes: CLOUD_REPLY_MAX });
+    reply = await transport({ method, url: fullUrl, ca: "", node: null, headers, body, maxBytes: CLOUD_REPLY_MAX });
   }
 
   let data: unknown = null;

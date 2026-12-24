@@ -7,13 +7,13 @@
 // pin stay here: the page gets the status and the JSON answer, never either. Another hop checks again.
 
 import https from "node:https";
-import tls from "node:tls";
 
 import adminRestFile from "../../../ragon-rs/web/admin-rest.json";
 import policyFile from "../../../ragon-rs/web/policy.json";
 import { AdminRefusal, vetAdminMessage } from "../../shared/policy";
 import { sendOnV1, withLegacyConfirm } from "../../ui/src/admin/v1Send";
 import { ADMIN_TEXT } from "./admin-text";
+import { primarySocket } from "./primary-trust";
 
 /** Where the primary is and what to present to it: its node id names the pinned CA that its certificate must chain to. */
 export interface AdminTarget {
@@ -27,6 +27,10 @@ export interface AdminRequest {
   url: string;
   /** The pinned CA (PEM) of the primary node: the trust root of this one request. */
   ca: string;
+  /** The id of the primary whose authority `ca` is, which its certificate has to name; null where none is known. */
+  node: string | null;
+  /** `ca` was named by the person, not taken from the pin store. */
+  operatorCa?: boolean;
   headers: Record<string, string>;
   body: string | null;
   maxBytes?: number;
@@ -158,15 +162,13 @@ export const ADMIN_REPLY_MAX = 4 * 1024 * 1024;
 export const ADMIN_BUNDLE_MAX = 16 * 1024 * 1024;
 export const ADMIN_TIMEOUT_MS = 30_000;
 
-/** HTTPS to the primary: the certificate must chain to the pinned CA and carry the dialled name, checked before one byte is written. */
+/** HTTPS to the primary: the certificate must pass {@link primarySocket}, checked before one byte is written. */
 export const pinnedHttps: AdminTransport = (request) =>
   new Promise((resolve, reject) => {
     const url = new URL(request.url);
     if (url.protocol !== "https:") return reject(new Error(ADMIN_TEXT["admin.plainHttp"]));
     if (!request.ca) return reject(new Error(ADMIN_TEXT["admin.badPin"]));
     const host = url.hostname.replace(/^\[|\]$/g, "");
-    const options: tls.ConnectionOptions = { host, port: Number(url.port || 443), ca: [request.ca], rejectUnauthorized: true };
-    if (!/^[0-9.]+$/.test(host) && !host.includes(":")) options.servername = host;
     let settled = false;
     const finish = (done: () => void): void => {
       if (settled) return;
@@ -175,20 +177,13 @@ export const pinnedHttps: AdminTransport = (request) =>
       done();
     };
     const fail = (message: string): void => finish(() => reject(new Error(message)));
-    const socket = tls.connect(options);
+    const { socket, proven } = primarySocket(url, request);
     const timer = setTimeout(() => {
       fail(ADMIN_TEXT["admin.unreachable"]);
       socket.destroy();
     }, ADMIN_TIMEOUT_MS);
-    socket.once("error", (error) => {
-      const code = (error as NodeJS.ErrnoException).code ?? "";
-      fail(/CERT|SELF_SIGNED|UNABLE_TO|ERR_TLS|HOSTNAME/i.test(code) ? ADMIN_TEXT["admin.badPin"] : ADMIN_TEXT["admin.unreachable"]);
-    });
-    socket.once("secureConnect", () => {
-      if (!socket.authorized) {
-        socket.destroy();
-        return fail(ADMIN_TEXT["admin.badPin"]);
-      }
+    proven.then(() => {
+      if (settled) return;
       const sent = https.request(
         {
           method: request.method,
@@ -233,7 +228,7 @@ export const pinnedHttps: AdminTransport = (request) =>
       );
       sent.once("error", () => fail(ADMIN_TEXT["admin.unreachable"]));
       sent.end(request.body ?? undefined);
-    });
+    }).catch((error: Error) => fail(error.message));
   });
 
 type Lists = Record<string, readonly string[]>;
@@ -418,7 +413,7 @@ export class AdminForwarder {
     };
     if (body !== null) headers["Content-Length"] = String(Buffer.byteLength(body));
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
-    const reply = await this.transport({ method, url: new URL(path, target.url).toString(), ca, headers, body });
+    const reply = await this.transport({ method, url: new URL(path, target.url).toString(), ca, node: target.nodeId, headers, body });
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     let parsed: unknown = null;
     if (reply.body.length > 0) {
@@ -446,7 +441,7 @@ export class AdminForwarder {
     const ca = await this.caOf(target.nodeId);
     if (!ca) throw new Error(ADMIN_TEXT["admin.badPin"]);
     const url = new URL("/ragon/v1/ca.pem", target.url);
-    const reply = await this.transport({ method: "GET", url: url.toString(), ca, headers: {}, body: null });
+    const reply = await this.transport({ method: "GET", url: url.toString(), ca, node: target.nodeId, headers: {}, body: null });
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     if (reply.status !== 200 && reply.status !== 404) return { status: reply.status, body: {} };
     // The address the server says its certificate covers, never the one this app dials.
@@ -496,6 +491,7 @@ export class AdminForwarder {
       method: "POST",
       url: base.toString(),
       ca,
+      node: target.nodeId,
       headers,
       body,
       maxBytes: ADMIN_BUNDLE_MAX,
