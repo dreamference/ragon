@@ -19177,6 +19177,12 @@
    "action": "images.status"
   },
   {
+   "path": "images renew",
+   "help": "Replace a SigLIP container of an older version, which sends usage statistics",
+   "options": [],
+   "action": null
+  },
+  {
    "path": "images mcp",
    "help": "Serve the image_search tool over stdio (ragon starts this)",
    "options": [],
