@@ -5,12 +5,13 @@ use crate::engine::{Engine, NOT_SET_UP};
 #[cfg(unix)]
 use crate::entries;
 use crate::machine::{Machine, PLACE, Place};
+#[cfg(windows)]
+use crate::services;
 use crate::{Folders, RECORD, Result, os};
 use std::path::Path;
 
 /// One client-only installation of several.
 const USER: &str = "--user=";
-#[cfg(unix)]
 const START: &str = "--start=";
 #[cfg(unix)]
 const WHICH: &str = "--which";
@@ -20,6 +21,23 @@ const WHICH_USAGE: &str = "usage: ragon-rescue --which -- <program>";
 /// Run `ragon-rescue <args>` on this machine and return its exit code.
 pub fn run(args: &[&str], io: &mut Io) -> i32 {
     match Folders::here() {
+        #[cfg(windows)]
+        Ok(folders) if args.first().is_some_and(|first| first.starts_with(START)) => {
+            // Nobody sees what a service prints.
+            let mut said = Vec::new();
+            let mut inner = Io {
+                input: &mut *io.input,
+                out: &mut said,
+                terminal: false,
+            };
+            let code = run_in(&folders, os::only_administrators_write, args, &mut inner);
+            let said = String::from_utf8_lossy(&said);
+            if !said.trim().is_empty() {
+                os::log_error(said.trim());
+                say(io, said.trim());
+            }
+            code
+        }
         Ok(folders) => run_in(&folders, os::only_administrators_write, args, io),
         Err(why) => {
             say(io, &why);
@@ -36,13 +54,13 @@ pub fn run_in(
     args: &[&str],
     io: &mut Io,
 ) -> i32 {
-    #[cfg(unix)]
     if let [first, "--", command @ ..] = args
         && let Some(service) = first.strip_prefix(START)
     {
-        let why = start(folders, trusted, service, command).unwrap_or_else(|why| why);
-        say(io, &why);
-        return 1;
+        return start(folders, trusted, service, command).unwrap_or_else(|why| {
+            say(io, &why);
+            1
+        });
     }
     #[cfg(unix)]
     if let [WHICH, rest @ ..] = args {
@@ -170,15 +188,15 @@ fn which(
     Ok(vec![program.into()])
 }
 
-/// `--start=<service> -- <command line>`: what a guarded launchd definition runs, in the account of its
-/// service. Returns only if nothing was started.
-#[cfg(unix)]
+/// `--start=<service> -- <command line>`: what a guarded service entry runs, in the account of its
+/// service. On Windows it returns when the service has ended, with its exit code; elsewhere only if
+/// nothing was started.
 fn start(
     folders: &Folders,
     trusted: fn(&Path) -> Result<()>,
     service: &str,
     args: &[&str],
-) -> Result<String> {
+) -> Result<i32> {
     let lock = format!("services/{service}.lock");
     let found = folders.installations(&lock)?;
     let state = found
@@ -192,5 +210,8 @@ fn start(
     .iter()
     .try_for_each(|path| trusted(path))?;
     let layout = Place::read(state)?.layout(folders);
-    Ok(crate::entries::start(&layout, service, args))
+    #[cfg(unix)]
+    return Err(entries::start(&layout, service, args));
+    #[cfg(windows)]
+    services::start(&layout, service, args)
 }

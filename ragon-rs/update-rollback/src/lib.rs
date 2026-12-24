@@ -14,6 +14,8 @@
 mod adopt;
 mod boot;
 pub mod cli;
+#[cfg(any(windows, test))]
+mod command_line;
 #[cfg(target_os = "linux")]
 mod containers;
 mod engine;
@@ -29,6 +31,8 @@ mod record;
 pub mod rescue;
 #[cfg(any(windows, test))]
 mod sddl;
+#[cfg(windows)]
+mod services;
 #[cfg(target_os = "linux")]
 pub mod units;
 

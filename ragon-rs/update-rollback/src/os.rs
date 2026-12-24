@@ -529,28 +529,49 @@ mod unix {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use crate::machine::{Service, Services};
     use crate::sddl;
     use std::fs::OpenOptions;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Foundation::{
+        ERROR_NO_MORE_ITEMS, ERROR_SHARING_VIOLATION, HANDLE_FLAG_INHERIT, LocalFree,
+        SetHandleInformation,
+    };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW,
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetFileSecurityW,
-        OWNER_SECURITY_INFORMATION, SetFileSecurityW,
+        LookupAccountNameW, OWNER_SECURITY_INFORMATION, SetFileSecurityW,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_OPEN_REPARSE_POINT, GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW,
         GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING,
         MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
-    use windows_sys::Win32::System::Registry::{
-        HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+    use windows_sys::Win32::System::EventLog::{
+        DeregisterEventSource, EVENTLOG_ERROR_TYPE, RegisterEventSourceW, ReportEventW,
     };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_NOEXPAND, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
+        RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegFlushKey, RegGetValueW, RegOpenKeyExW,
+    };
+    use windows_sys::Win32::System::Services::{
+        ChangeServiceConfigW, CloseServiceHandle, OpenSCManagerW, OpenServiceW, SC_MANAGER_CONNECT,
+        SERVICE_CHANGE_CONFIG, SERVICE_NO_CHANGE, SERVICE_WIN32_OWN_PROCESS,
+        SERVICE_WIN32_SHARE_PROCESS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
     const RIGHTS: u32 =
@@ -858,6 +879,321 @@ mod windows {
             path,
             "O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)",
         )
+    }
+
+    /// Only `account`, the administrators and the system may open the lock of a service.
+    pub(crate) fn lock_belongs_to(path: &Path, account: &str) -> io::Result<()> {
+        let account = match account.to_lowercase().as_str() {
+            "" | "localsystem" | r"nt authority\system" => None,
+            r"nt authority\localservice" => Some("LS".into()),
+            r"nt authority\networkservice" => Some("NS".into()),
+            _ => Some(sid_of(account.strip_prefix(r".\").unwrap_or(account))?),
+        };
+        let account = account.map_or_else(String::new, |sid| format!("(A;;FR;;;{sid})"));
+        let access = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA){account}");
+        set_rights(path, &access, DACL_SECURITY_INFORMATION)
+    }
+
+    fn sid_of(account: &str) -> io::Result<String> {
+        let account = wide(account.as_ref());
+        // The longest identifier has 68 bytes, and eight-byte words align it.
+        let mut sid = [0u64; 9];
+        let mut domain = [0u16; 256];
+        let (mut size, mut length, mut kind) = (72, 256, 0);
+        // SAFETY: the name ends with a zero, and both buffers have the sizes that are given.
+        done(unsafe {
+            LookupAccountNameW(
+                null(),
+                account.as_ptr(),
+                sid.as_mut_ptr().cast(),
+                &raw mut size,
+                domain.as_mut_ptr(),
+                &raw mut length,
+                &raw mut kind,
+            )
+        })?;
+        let mut text = null_mut::<u16>();
+        // SAFETY: `sid` was filled above; the call allocates `text`.
+        done(unsafe { ConvertSidToStringSidW(sid.as_mut_ptr().cast(), &raw mut text) })?;
+        // SAFETY: `text` ends with a zero, and is freed once.
+        unsafe {
+            let length = (0..).take_while(|&at| *text.add(at) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+            LocalFree(text.cast());
+            Ok(sid)
+        }
+    }
+
+    /// Opens a file that nobody else can open for as long as this handle or an inherited one lives.
+    pub(crate) fn open_alone(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+
+    /// The answer to opening a file that somebody has open with [`open_alone`].
+    pub(crate) fn is_in_use(error: &io::Error) -> bool {
+        error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+    }
+
+    /// Every program started from now on has this file open too.
+    pub(crate) fn inherit(file: &File) -> io::Result<()> {
+        // SAFETY: the handle is open for as long as `file` lives.
+        done(unsafe {
+            SetHandleInformation(
+                file.as_raw_handle() as isize,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            )
+        })
+    }
+
+    /// However this program ends, Windows then ends every program that it started.
+    pub(crate) fn end_with_this_program() -> io::Result<()> {
+        // SAFETY: both pointers may be null: a job without a name that nobody inherits.
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        if job == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: zero is a valid value of every field.
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        // A program may still start one that it wants to outlive it, as without this job.
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        // SAFETY: `job` was made above and `limits` has the size that is given. The job is never closed
+        // here: Windows does that when this program ends.
+        unsafe {
+            done(SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            ))?;
+            done(AssignProcessToJobObject(job, GetCurrentProcess()))
+        }
+    }
+
+    /// One line in the application log of this machine.
+    pub(crate) fn log_error(text: &str) {
+        let (source, text) = (wide("Ragon".as_ref()), wide(text.as_ref()));
+        // SAFETY: all names end with a zero and live through the calls. Nothing can be done on failure.
+        unsafe {
+            let log = RegisterEventSourceW(null(), source.as_ptr());
+            if log != 0 {
+                ReportEventW(
+                    log,
+                    EVENTLOG_ERROR_TYPE,
+                    0,
+                    1,
+                    null_mut(),
+                    1,
+                    0,
+                    &text.as_ptr(),
+                    null(),
+                );
+                DeregisterEventSource(log);
+            }
+        }
+    }
+
+    /// The text with every `%name%` replaced.
+    pub(crate) fn expanded(text: &str) -> String {
+        let from = wide(text.as_ref());
+        // SAFETY: `from` ends with a zero; without a buffer the call only asks for the size.
+        let size = unsafe { ExpandEnvironmentStringsW(from.as_ptr(), null_mut(), 0) };
+        let mut to = vec![0u16; size as usize];
+        // SAFETY: as above, and the buffer has the size that is given.
+        let size = unsafe { ExpandEnvironmentStringsW(from.as_ptr(), to.as_mut_ptr(), size) };
+        to.truncate((size as usize).saturating_sub(1));
+        String::from_utf16_lossy(&to)
+    }
+
+    /// The service manager of this machine.
+    pub(crate) struct ServiceManager;
+
+    const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
+
+    struct Key(HKEY);
+
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: opened by `Key::open` and closed once.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    fn registry(result: u32) -> io::Result<()> {
+        match result {
+            0 => Ok(()),
+            error => Err(io::Error::from_raw_os_error(error as i32)),
+        }
+    }
+
+    impl Key {
+        fn open(name: &str) -> io::Result<Self> {
+            let (name, mut key) = (wide(name.as_ref()), 0);
+            // SAFETY: `name` ends with a zero, and the call fills `key`.
+            registry(unsafe {
+                RegOpenKeyExW(HKEY_LOCAL_MACHINE, name.as_ptr(), 0, KEY_READ, &raw mut key)
+            })?;
+            Ok(Self(key))
+        }
+
+        fn names(&self) -> io::Result<Vec<String>> {
+            let mut names = Vec::new();
+            loop {
+                // No name of a key is longer.
+                let mut name = [0u16; 256];
+                let mut length = 256;
+                // SAFETY: the buffer has the length that is given; the rest may be null.
+                let result = unsafe {
+                    RegEnumKeyExW(
+                        self.0,
+                        names.len() as u32,
+                        name.as_mut_ptr(),
+                        &raw mut length,
+                        null(),
+                        null_mut(),
+                        null_mut(),
+                        null_mut(),
+                    )
+                };
+                if result == ERROR_NO_MORE_ITEMS {
+                    return Ok(names);
+                }
+                registry(result)?;
+                names.push(String::from_utf16_lossy(&name[..length as usize]));
+            }
+        }
+
+        /// A text value as it is stored; `None` when there is none.
+        fn text(&self, service: &str, value: &str) -> io::Result<Option<String>> {
+            let (service, value) = (wide(service.as_ref()), wide(value.as_ref()));
+            let read = |buffer: *mut u16, size: &mut u32| {
+                // SAFETY: the names end with a zero, and `size` is the size of `buffer`, which may be null.
+                registry(unsafe {
+                    RegGetValueW(
+                        self.0,
+                        service.as_ptr(),
+                        value.as_ptr(),
+                        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                        null_mut(),
+                        buffer.cast(),
+                        size,
+                    )
+                })
+            };
+            let mut size = 0;
+            match read(null_mut(), &mut size) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                other => other?,
+            }
+            let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+            read(buffer.as_mut_ptr(), &mut size)?;
+            let end = buffer.iter().position(|unit| *unit == 0);
+            buffer.truncate(end.unwrap_or(buffer.len()));
+            String::from_utf16(&buffer)
+                .map(Some)
+                .map_err(|_| io::Error::other("the command line is not text"))
+        }
+
+        fn number(&self, service: &str, value: &str) -> io::Result<u32> {
+            let (service, value) = (wide(service.as_ref()), wide(value.as_ref()));
+            let (mut number, mut size) = (0u32, 4u32);
+            // SAFETY: the names end with a zero, and `size` is the size of `number`.
+            registry(unsafe {
+                RegGetValueW(
+                    self.0,
+                    service.as_ptr(),
+                    value.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    null_mut(),
+                    (&raw mut number).cast(),
+                    &raw mut size,
+                )
+            })?;
+            Ok(number)
+        }
+    }
+
+    impl Services for ServiceManager {
+        fn all(&self) -> crate::Result<Vec<Service>> {
+            let read = || -> io::Result<Vec<Service>> {
+                let key = Key::open(SERVICES)?;
+                let mut found = Vec::new();
+                for name in key.names()? {
+                    let one = || -> io::Result<Option<Service>> {
+                        let kind = key.number(&name, "Type")?;
+                        let Some(command) = key.text(&name, "ImagePath")? else {
+                            return Ok(None);
+                        };
+                        // The rest are drivers.
+                        let program =
+                            kind & (SERVICE_WIN32_OWN_PROCESS | SERVICE_WIN32_SHARE_PROCESS);
+                        Ok((program != 0).then_some(Service {
+                            account: key.text(&name, "ObjectName")?.unwrap_or_default(),
+                            alone: kind & SERVICE_WIN32_SHARE_PROCESS == 0,
+                            name: name.clone(),
+                            command,
+                        }))
+                    };
+                    match one() {
+                        Ok(service) => found.extend(service),
+                        // Removed just now, no service at all, or one that hides itself from administrators.
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                            ) => {}
+                        Err(error) => return Err(io::Error::other(format!("{name}: {error}"))),
+                    }
+                }
+                Ok(found)
+            };
+            read().map_err(|error| format!("the services of this machine cannot be read: {error}"))
+        }
+
+        fn set(&self, name: &str, command: &str) -> crate::Result<()> {
+            let change = || -> io::Result<()> {
+                let (wide_name, command) = (wide(name.as_ref()), wide(command.as_ref()));
+                // SAFETY: the names end with a zero and live through the calls, null leaves a value as it
+                // is, and each handle is closed once.
+                unsafe {
+                    let manager = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
+                    if manager == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let service = OpenServiceW(manager, wide_name.as_ptr(), SERVICE_CHANGE_CONFIG);
+                    let changed = if service == 0 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        let changed = done(ChangeServiceConfigW(
+                            service,
+                            SERVICE_NO_CHANGE,
+                            SERVICE_NO_CHANGE,
+                            SERVICE_NO_CHANGE,
+                            command.as_ptr(),
+                            null(),
+                            null_mut(),
+                            null(),
+                            null(),
+                            null(),
+                            null(),
+                        ));
+                        CloseServiceHandle(service);
+                        changed
+                    };
+                    CloseServiceHandle(manager);
+                    changed?;
+                }
+                let key = Key::open(&format!(r"{SERVICES}\{name}"))?;
+                // SAFETY: the key is open.
+                registry(unsafe { RegFlushKey(key.0) })
+            };
+            change().map_err(|error| format!("the service {name} cannot be changed: {error}"))
+        }
     }
 
     /// What this user can still write on the volume of `path`.
