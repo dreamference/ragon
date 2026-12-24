@@ -229,6 +229,16 @@ fn it_answers_for_an_installation_whose_ragon_cannot_start() {
         code == 1 && out.contains("501") && out.lines().count() == 1,
         "{out}"
     );
+    // It is still seen when nobody read the output of that job.
+    let (code, out) = ask(root.path(), anybody, &["--status"]);
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &status["state"]), (0, &"stable".into()), "{out}");
+    assert!(
+        status["open"]
+            .as_str()
+            .is_some_and(|open| open.contains("501")),
+        "{out}"
+    );
     // Both versions are whole. This program cannot look at the live services and data yet.
     let (code, out) = ask(root.path(), anybody, &["--rollback", "--yes"]);
     assert_eq!((code, out), (1, format!("{}\n", machine::NOT_YET)));

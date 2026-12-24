@@ -462,7 +462,49 @@ mod unix {
         data: &Metadata,
         _above: bool,
     ) -> io::Result<bool> {
-        Ok(data.uid() == 0 && data.mode() & 0o022 == 0)
+        Ok(data.uid() == root() && data.mode() & 0o022 == 0)
+    }
+
+    /// The owner that this process sees on what root owns. A user namespace without root, as a sandbox on
+    /// Linux makes one, shows the overflow owner there, and 0 is then a user of the namespace.
+    fn root() -> u32 {
+        #[cfg(target_os = "linux")]
+        {
+            let read = |name: &str| fs::read_to_string(name).unwrap_or_default();
+            let top = fs::symlink_metadata("/").map_or(0, |data| data.uid());
+            root_shows_as(
+                top,
+                &read("/proc/sys/kernel/overflowuid"),
+                &read("/proc/self/uid_map"),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        0
+    }
+
+    /// `top` owns `/`; the other two are the kernel's files. Other users that the namespace does not map
+    /// show the overflow owner as well. Only a folder that root gave to such a user could pass for root's.
+    #[cfg(target_os = "linux")]
+    fn root_shows_as(top: u32, overflow: &str, map: &str) -> u32 {
+        let everybody = map.split_whitespace().eq(["0", "0", "4294967295"]);
+        match overflow.trim().parse() {
+            Ok(overflow) if !everybody && top == overflow => overflow,
+            _ => 0,
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn root_is_the_overflow_owner_only_where_a_namespace_hides_it() {
+        let everybody = "         0          0 4294967295\n";
+        let sandbox = "      1000       1000          1\n";
+        assert_eq!(root_shows_as(0, "65534\n", everybody), 0);
+        assert_eq!(root_shows_as(65534, "65534\n", sandbox), 65534);
+        assert_eq!(root_shows_as(65534, "65534\n", ""), 65534);
+        // The real `nobody`, a sandbox with a `/` of its user, and a kernel that does not say.
+        assert_eq!(root_shows_as(65534, "65534\n", everybody), 0);
+        assert_eq!(root_shows_as(1000, "65534\n", sandbox), 0);
+        assert_eq!(root_shows_as(65534, "", sandbox), 0);
     }
 
     /// What a user without special rights can still write on the volume of `path`.

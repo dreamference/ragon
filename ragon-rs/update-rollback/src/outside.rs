@@ -58,6 +58,17 @@ pub fn is_set_up(layout: &Layout) -> Result<bool> {
     Ok(Record::read(layout)?.is_some_and(|record| settled(record).is_ok()))
 }
 
+/// What the boot job found open at the last boot, for whoever can be told: nobody reads its output.
+/// Ask [`ignored`] first.
+pub fn open_paths(layout: &Layout) -> Option<String> {
+    // Without a record nothing is closed on purpose.
+    if !layout.record().exists() {
+        return None;
+    }
+    let found = std::fs::read_to_string(layout.open_report()).ok()?;
+    Some(found.trim().into())
+}
+
 fn never_set_up(layout: &Layout) -> Result<()> {
     match Record::read(layout)? {
         None => Ok(()),

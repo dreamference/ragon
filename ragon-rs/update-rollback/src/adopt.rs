@@ -185,6 +185,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             self.host.fence(self.layout, false)?;
             files::remove_tree(&self.layout.generation(&record.installed.id))?;
             files::forget(&self.layout.reserve())?;
+            files::forget(&self.layout.open_report())?;
             files::forget(&self.layout.record())
         });
         if let Err(error) = undone {
