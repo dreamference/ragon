@@ -847,9 +847,17 @@ fn project_v1_operation(
             map.remove("once");
         }
         let summary = clean.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
-        let changed = clean.get("changed").and_then(Value::as_bool).unwrap_or(true);
+        let changed = clean
+            .get("changed")
+            .and_then(Value::as_bool)
+            .or_else(|| clean.pointer("/fields/changed").and_then(Value::as_bool))
+            .unwrap_or(true);
         let mut out = json!({ "summary": summary, "changed": changed });
-        if let Some(rr) = clean.get("restartRequired").and_then(Value::as_bool) {
+        if let Some(rr) = clean
+            .get("restartRequired")
+            .and_then(Value::as_bool)
+            .or_else(|| clean.pointer("/fields/restartRequired").and_then(Value::as_bool))
+        {
             out["restartRequired"] = json!(rr);
         }
         if effective_action == "node.primary"
@@ -4223,5 +4231,26 @@ mod tests {
         assert!(other["result"].get("move").is_none());
         let partial = move_result(json!({"ok": true, "summary": "x", "primary": "n2"}));
         assert!(partial.get("move").is_none());
+    }
+
+    #[test]
+    fn a_succeeded_operation_projects_the_stored_changed_field() {
+        let unchanged = json!({
+            "id": "j",
+            "node": "n1",
+            "action": "index.budget",
+            "state": "done",
+            "started": "2026-01-01T00:00:00Z",
+            "result": {
+                "ok": true,
+                "summary": "Memory budget remains 1024 MB.",
+                "fields": { "memoryMb": 1024, "changed": false },
+            },
+        });
+        let projected = project_v1_operation("j", "n1", "index.budget", 0, Some(&unchanged))
+            .ok()
+            .expect("projects");
+        assert_eq!(projected["result"]["changed"], json!(false));
+        assert_eq!(projected["result"]["summary"], json!("Memory budget remains 1024 MB."));
     }
 }
