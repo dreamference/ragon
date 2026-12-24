@@ -896,8 +896,9 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn ragon_browser_status_is_a_command_of_its_own() {
-        // Without the dispatch the word falls through to the usage line, which exits 2.
-        assert_eq!(run_cli(&["status".to_owned()]), 0);
+        // Without the dispatch the word falls through to the usage line, which exits 2. Status
+        // itself exits 0 or 1 by what it can read here; it writes and connects nothing.
+        assert_ne!(run_cli(&["status".to_owned()]), 2);
     }
 
     #[test]
