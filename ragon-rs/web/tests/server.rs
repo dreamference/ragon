@@ -505,7 +505,6 @@ async fn a_new_project_gets_its_own_folder_and_files_go_only_into_it() {
 /// A thread's `cwd` is the plain `C:\...`, and the page compares the two (`plain_path` in relay.rs).
 #[cfg(windows)]
 #[tokio::test]
-#[ignore = "issue 1508: the folder is answered with the verbatim prefix"]
 async fn a_new_projects_folder_is_answered_as_a_plain_path() {
     let scratch = scratch("projects-plain");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
