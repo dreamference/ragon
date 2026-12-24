@@ -911,6 +911,11 @@ class AdminUpdatePowerActions:
         }
 
     @classmethod
+    def _unchanged(cls, message: str, code: str) -> dict[str, Any]:
+        """A refusal before the rollback began, so the installed version is the same."""
+        return {**cls._refused(message, code=code), "fields": {"changed": False}}
+
+    @classmethod
     def _generation_rollback(cls, previous: str) -> dict[str, Any]:
         """Starts the confirmed rollback through the root helper, in a unit of its own, and waits.
 
@@ -921,21 +926,21 @@ class AdminUpdatePowerActions:
         from dreamference.vllm_server.host_root_helper import HostRootHelper
 
         if not UpdateGenerations.helper_can(HostRootHelper.status()):
-            return cls._refused(
+            return cls._unchanged(
                 "The root helper of this node cannot start it. Run on the node:"
                 f" {UpdateGenerations.command()}",
                 code=MANUAL,
             )
         why = UpdateGenerations.why_not()
         if why is not None:
-            return cls._refused(why, code="unavailable")
+            return cls._unchanged(why, code="unavailable")
         job = AdminRunner.current_job()
         if job is None:
-            return cls._refused("A rollback runs only as an Admin job.", code="not_long")
+            return cls._unchanged("A rollback runs only as an Admin job.", code="not_long")
         try:
             ok, summary = cls._call_helper(VERB, [previous], job)
         except RootTicketError:
-            return cls._refused("The key that signs root tickets cannot be used.", code="ticket")
+            return cls._unchanged("The key that signs root tickets cannot be used.", code="ticket")
         if ok:
             return UpdateGenerations.wait(job)
         return {
@@ -959,7 +964,7 @@ class AdminUpdatePowerActions:
         """Why this node does not take an `update.rollback`; asked before its job starts, too."""
         own = NodeIdentity.read() or ""
         refusal = UpdateGenerations.refusal(inputs, cls._rollback_targets(inputs, own), own)
-        return None if refusal is None else cls._refused(refusal[1], code=refusal[0])
+        return None if refusal is None else cls._unchanged(refusal[1], code=refusal[0])
 
     @classmethod
     def update_rollback(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
