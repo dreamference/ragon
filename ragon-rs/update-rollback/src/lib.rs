@@ -145,6 +145,12 @@ pub trait Host {
     /// the first record, because only that program can finish or undo a set-up. Repeatable; the undo
     /// leaves it there, and without a record it does nothing.
     fn prepare_rescue(&mut self, layout: &Layout) -> Result<()>;
+    /// Put the `ragon-rescue` of the generation `folder` at the fixed path. It reads the records of that
+    /// version and of older ones, so a rollback leaves it there. Called while every service is stopped: on
+    /// Windows a service that runs keeps the program in use. Repeatable.
+    fn replace_rescue(&mut self, _folder: &Path) -> Result<()> {
+        Ok(())
+    }
     /// Make every service start through its guarded entry, enable the boot job and give the containers
     /// in scope the restart policy `no`; or, with `on` false, put back what was there. Repeatable.
     fn guard_starts(&mut self, on: bool) -> Result<()>;

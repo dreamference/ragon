@@ -352,6 +352,9 @@ impl Host for NotRoot<'_> {
     fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
         self.machine.prepare_rescue(layout)
     }
+    fn replace_rescue(&mut self, folder: &Path) -> Result<()> {
+        self.machine.replace_rescue(folder)
+    }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         self.machine.guard_starts(on)
     }

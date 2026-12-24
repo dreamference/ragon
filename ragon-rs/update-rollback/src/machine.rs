@@ -455,6 +455,9 @@ fn unknown<T>() -> Result<T> {
     Err(NOT_YET.into())
 }
 
+/// How long the program at the fixed path may stay in use once every service has stopped.
+const RESCUE_FREE: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 0 });
+
 impl Host for Machine<'_> {
     fn free_space(&self, path: &Path) -> io::Result<(String, u64)> {
         Ok((path.display().to_string(), os::free_bytes(path)?))
@@ -517,6 +520,20 @@ impl Host for Machine<'_> {
         let bytes = fs::read(&from).map_err(|error| files::at(&from, error))?;
         files::install_program(&to, &bytes).map_err(|error| files::at(&to, error))?;
         self.place.write(&layout.state)
+    }
+    fn replace_rescue(&mut self, folder: &Path) -> Result<()> {
+        let to = self.folders.rescue();
+        let from = folder
+            .join("client")
+            .join(to.file_name().unwrap_or_default());
+        let bytes = fs::read(&from).map_err(|error| files::at(&from, error))?;
+        if fs::read(&to).is_ok_and(|now| now == bytes) {
+            return Ok(());
+        }
+        // On Windows the parent of a service ends a moment after the service.
+        stopping::wait(self.patience.min(RESCUE_FREE), || {
+            files::install_program(&to, &bytes).map_err(|error| files::at(&to, error))
+        })
     }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         if on {

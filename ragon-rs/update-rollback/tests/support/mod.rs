@@ -605,6 +605,12 @@ impl Host for Machine {
         self.effect("rescue");
         Ok(())
     }
+    fn replace_rescue(&mut self, _folder: &Path) -> Result<()> {
+        self.effect("replace rescue");
+        assert!(self.running.is_none(), "a service still uses the program");
+        self.effect("replaced rescue");
+        Ok(())
+    }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         self.effect("guard");
         self.mark("guarded", on);

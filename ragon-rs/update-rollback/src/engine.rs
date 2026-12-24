@@ -461,6 +461,14 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 self.repair(record, &why)
             };
         }
+        // Before the new version runs and writes a record that the older program may not read.
+        if changes.is_some() {
+            let folder = self.layout.generation(&target.id);
+            if let Err(why) = self.host.replace_rescue(&folder) {
+                let why = format!("ragon-rescue could not be replaced: {why}");
+                return self.go_back(record, &why);
+            }
+        }
         record.state = State::Checking;
         self.write(&record)?;
         match self.try_start(&target, &manifest) {
