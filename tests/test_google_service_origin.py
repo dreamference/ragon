@@ -51,11 +51,14 @@ def _post(port: int, path: str, origin=None) -> int:
     headers = {"Content-Type": "application/json"}
     if origin:
         headers["Origin"] = origin
+    # A foreign origin is refused before the body is read, and Windows then resets the connection
+    # under the answer: no body there.
+    asked = json.dumps({"email": "nobody@example.com"}).encode()
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}",
         method="POST",
         headers=headers,
-        data=json.dumps({"email": "nobody@example.com"}).encode(),
+        data=asked if origin in (None, HOST_ORIGIN) else b"",
     )
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
