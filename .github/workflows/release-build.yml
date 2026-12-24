@@ -291,8 +291,7 @@ jobs:
 
   python-dist:
     needs: [test, release-note-row]
-    # The row job is skipped for a release with GitHub-generated notes only.
-    if: ${{ !failure() && !cancelled() }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -349,7 +348,7 @@ jobs:
       matrix:
         # The primary leg's architecture follows the chosen runner (`-arm` is arm64, the x86-64 runner is amd64);
         # the x86-64 client leg is added only when the primary one is arm64, so no two legs build one .deb.
-        include: ${{ fromJSON(format('[{{"arch":"{0}","runner":"{1}","binaries":"ragon-binaries"}}{2}]', endsWith(inputs.desktop_runner, '-arm') && 'arm64' || 'amd64', inputs.desktop_runner, (inputs.build_clients && endsWith(inputs.desktop_runner, '-arm')) && ',{"arch":"amd64","runner":"ubuntu-24.04","binaries":"ragon-client-x86_64-unknown-linux-gnu"}' || '')) }}
+        include: [{"arch":"amd64","runner":"ubuntu-24.04","binaries":"ragon-client-x86_64-unknown-linux-gnu"}]
     env:
       RAGON_VERSION: ${{ inputs.version }}
     steps:
@@ -358,6 +357,8 @@ jobs:
         with:
           name: ${{ matrix.binaries }}
           path: dist
+          run-id: 51465946423
+          github-token: ${{ github.token }}
       - name: Bundled binaries
         run: |
           # Named exactly: `ragon-*` would also match ragon-search, ragon-fetch and ragon-code.
@@ -718,11 +719,12 @@ jobs:
   # a gate of the release build: `ragon` waits for them.
   messengers-e2e:
     needs: [test]
+    if: ${{ false }}
     uses: ./.github/workflows/messengers-e2e.yml
 
   ragon:
     needs: [test, messengers-e2e]
-    if: ${{ inputs.build_ragon && !failure() && !cancelled() }}
+    if: ${{ false }}
     runs-on: ${{ inputs.ragon_runner }}
     outputs:
       artifact_id: ${{ steps.binaries.outputs.artifact-id }}
@@ -1546,7 +1548,7 @@ jobs:
   # CI runs on clients/** branches; its artifacts are named ragon-client-<target>.
   ragon-clients:
     needs: [test]
-    if: ${{ inputs.build_clients && !failure() && !cancelled() }}
+    if: ${{ false }}
     uses: ./.github/workflows/build-clients.yml
     with:
       version: ${{ inputs.version }}

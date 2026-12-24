@@ -3,7 +3,7 @@ name: Dry run, Linux proof steps
 
 on:
   push:
-    branches: ["r12/dry4-proof"]
+    branches: ["r12/dry4-amd64"]
 
 permissions:
   contents: read
