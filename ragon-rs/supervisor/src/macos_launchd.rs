@@ -335,27 +335,26 @@ pub fn bootstrap_failure(kind: Kind, service: &str, state: ServiceState, failed:
     )
 }
 
-/// The state folder of the node that is installed as a daemon, whatever its `--name` and
-/// `--state-dir`: the one plist in `daemons` ([`DAEMONS_DIR`]) that runs `server run`. None when
+/// The name and the state folder of the node that is installed as a daemon, whatever its `--name`
+/// and `--state-dir`: the one plist in `daemons` ([`DAEMONS_DIR`]) that runs `server run`. None when
 /// there is none; a reason when a plist cannot be read or two of them run a node.
-pub fn daemon_state_dir(daemons: &Path) -> Result<Option<PathBuf>, String> {
+pub fn daemon_node(daemons: &Path) -> Result<Option<(String, PathBuf)>, String> {
     let Ok(entries) = std::fs::read_dir(daemons) else { return Ok(None) };
-    let mut found: Option<(PathBuf, PathBuf)> = None;
+    let mut found: Option<(PathBuf, String, PathBuf)> = None;
     for path in entries.flatten().map(|entry| entry.path()) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if !(name.starts_with(&label_for("")) && name.ends_with(".plist")) {
-            continue;
-        }
+        let Some(service) = name.strip_prefix(&label_for("")).and_then(|rest| rest.strip_suffix(".plist")) else { continue };
         let text = std::fs::read_to_string(&path).map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
         let arguments = program_arguments(&text).ok_or_else(|| format!("{} does not say what it runs", path.display()))?;
         let Some(at) = arguments.windows(2).position(|two| two == ["server", "run"]) else { continue };
         let state = crate::cli::parse(&arguments[at + 1..]).map_err(|error| format!("{}: {error}", path.display()))?.state_dir;
-        if let Some((other, _)) = &found {
+        if let Some((other, ..)) = &found {
             return Err(format!("two nodes are installed on this Mac: {} and {}; keep one", other.display(), path.display()));
         }
-        found = Some((path, state));
+        let service = service.to_string();
+        found = Some((path, service, state));
     }
-    Ok(found.map(|(_, state)| state))
+    Ok(found.map(|(_, service, state)| (service, state)))
 }
 
 /// The command line in a plist as [`plist`] writes it.
@@ -424,7 +423,7 @@ mod tests {
     fn the_installed_daemon_is_found_by_what_it_runs() {
         let dir = std::env::temp_dir().join(format!("ragon-daemons-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(daemon_state_dir(&dir), Ok(None), "no folder");
+        assert_eq!(daemon_node(&dir), Ok(None), "no folder");
         std::fs::create_dir_all(&dir).unwrap();
         let put = |service: &str, words: &[&str]| {
             let words = words.iter().map(|word| word.to_string()).collect();
@@ -432,15 +431,15 @@ mod tests {
         };
         put("ragon-voice", &["/x/ragon", "server", "sidecar", "run", "--state-dir", "/voice"]);
         std::fs::write(dir.join("org.example.plist"), "bplist00").unwrap();
-        assert_eq!(daemon_state_dir(&dir), Ok(None), "no node among them");
+        assert_eq!(daemon_node(&dir), Ok(None), "no node among them");
         // Another name, another folder, and the engine's own argument of the same name.
         put("my-node", &["/x/ragon", "server", "run", "--service", "--name", "my-node", "--state-dir", "/a & b's <c>", "--", "/x/e", "--state-dir", "/no"]);
-        assert_eq!(daemon_state_dir(&dir), Ok(Some(PathBuf::from("/a & b's <c>"))));
+        assert_eq!(daemon_node(&dir), Ok(Some(("my-node".to_string(), PathBuf::from("/a & b's <c>")))));
         put("ragon-node", &["/x/ragon", "server", "run", "--state-dir", STATE_DIR, "--", "/x/e"]);
-        let two = daemon_state_dir(&dir).unwrap_err();
+        let two = daemon_node(&dir).unwrap_err();
         assert!(two.contains("ai.dreamference.my-node.plist") && two.contains("ai.dreamference.ragon-node.plist"), "{two}");
         std::fs::write(dir.join("ai.dreamference.my-node.plist"), "bplist00").unwrap();
-        let unknown = daemon_state_dir(&dir).unwrap_err();
+        let unknown = daemon_node(&dir).unwrap_err();
         assert!(unknown.contains("ai.dreamference.my-node.plist does not say what it runs"), "{unknown}");
         std::fs::remove_dir_all(&dir).unwrap();
     }

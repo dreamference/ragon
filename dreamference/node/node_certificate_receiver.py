@@ -271,7 +271,7 @@ class NodeCertificateReceiver:
         except (OSError, ValueError) as error:
             raise ClusterTlsError(
                 "this node follows no primary: add the node again on the primary "
-                "with `ragon-admin node add`"
+                f"with `ragon-admin node add {NodeIdentity.read() or '<name>'}`"
             ) from error
         claims = NodeAdminHop.hop_claims(token, pem) or {}
         expires = claims.get("exp")
