@@ -128,7 +128,7 @@ fn codex_home_dir(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".ragon"))
 }
 
-fn user_config_path(home: &Path) -> PathBuf {
+pub(super) fn user_config_path(home: &Path) -> PathBuf {
     config_dir(home).join("config.toml")
 }
 
@@ -198,7 +198,7 @@ fn read_json_file(path: &Path) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -2891,12 +2891,20 @@ mod tests {
         assert!(std::fs::read_to_string(&policy).unwrap().contains("\"off\""));
     }
 
+    /// Not on Windows, nor where the environment puts the state elsewhere: a test does not write there.
+    fn keeps_its_state(home: &Path) -> bool {
+        ragon_log::telemetry::export_dir(home).is_some_and(|dir| dir.starts_with(home))
+    }
+
     /// #1692: no exporter is beside this test program, so nobody is asked. The file that Admin leaves is the
     /// one that holds a later exporter (`ragon-rs/telemetry-export/tests/program.rs`,
     /// `an_air_gap_set_on_while_the_program_was_missing_holds_the_first_export_under_an_override`).
     #[test]
     fn an_air_gap_set_on_without_the_exporter_is_in_the_file_that_the_exporter_reads() {
         let home = tempfile::tempdir().unwrap();
+        if !keeps_its_state(home.path()) {
+            return;
+        }
         let answer = action_airgap_set(home.path(), &json!({ "level": "on" }));
         assert_eq!(answer["ok"], true, "{answer}");
         let file = home.path().join(".config/dreamference/config.toml");
@@ -2904,15 +2912,13 @@ mod tests {
     }
 
     /// Admin itself names its policy file for an exporter whose home folder is another one, at every change,
-    /// also without the exporter; what it cannot name it does not report as done (#1784, #1692). Not on a
-    /// machine whose environment puts the state elsewhere: a test does not write there.
-    #[cfg(unix)]
+    /// also without the exporter; what it cannot name it does not report as done (#1784, #1692).
     #[test]
     fn a_change_of_the_air_gap_names_the_policy_file_for_the_export() {
-        if std::env::var_os("XDG_STATE_HOME").is_some() {
+        let home = tempfile::tempdir().unwrap();
+        if !keeps_its_state(home.path()) {
             return;
         }
-        let home = tempfile::tempdir().unwrap();
         let policy = home.path().join(".config/dreamference/config.toml");
         let name = home.path().join(".local/state/dreamference/logs/telemetry-export/admin-policy");
         for level in ["on", "off"] {

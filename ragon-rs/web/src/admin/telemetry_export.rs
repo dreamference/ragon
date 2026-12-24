@@ -9,7 +9,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use super::native_runner::{ok_answer, refused};
+use ragon_log::telemetry::{ADMIN_POLICY_FILE, admin_policy_name, export_dir, private_dir};
+
+use super::native_runner::{atomic_write_bytes, ok_answer, refused, user_config_path};
 
 pub const STATUS: &str = "telemetry.export.status";
 pub const SET: &str = "telemetry.export.set";
@@ -22,9 +24,30 @@ pub fn act(home: &Path, action: &str, inputs: &Value) -> Value {
 
 /// Returns once no export runs and the next one has answered that it reads the air gap as on:
 /// `airgap.set` asks this after it wrote the policy (O6). Without the program nobody is asked; the policy
-/// file itself holds every export that a later program begins, whatever its environment says.
+/// file itself holds every export that a later program begins, whatever its environment says and whatever
+/// its home folder is: it is named for the exporter first.
 pub fn ended(home: &Path) -> Result<(), String> {
-    ended_with(&program(), home)
+    let named = name_policy(home);
+    // Asked also if that failed: an export that runs has to end.
+    let ended = ended_with(&program(), home);
+    named.and(ended)
+}
+
+/// Writes down where Admin's policy file is, for an exporter with another home folder and the same state.
+/// After the policy: until then the file of the last change counts.
+fn name_policy(home: &Path) -> Result<(), String> {
+    let write = || {
+        let policy = user_config_path(home);
+        let none = || std::io::Error::other("a folder's path is not usable");
+        let name = admin_policy_name(&policy).ok_or_else(none)?;
+        let dir = export_dir(home).ok_or_else(none)?;
+        if let Some(logs) = dir.parent() {
+            std::fs::create_dir_all(logs)?;
+        }
+        private_dir(&dir)?;
+        atomic_write_bytes(&dir.join(ADMIN_POLICY_FILE), name.as_bytes())
+    };
+    write().map_err(|e| format!("the policy file could not be named for the telemetry export: {e}"))
 }
 
 fn ended_with(program: &Path, home: &Path) -> Result<(), String> {
@@ -36,7 +59,9 @@ fn ended_with(program: &Path, home: &Path) -> Result<(), String> {
 
 /// The admin set the air gap off again: a refusal of [`ended`] holds the export no more.
 pub fn lifted(home: &Path) -> Result<(), String> {
-    lifted_with(&program(), home)
+    let named = name_policy(home);
+    let lifted = lifted_with(&program(), home);
+    named.and(lifted)
 }
 
 fn lifted_with(program: &Path, home: &Path) -> Result<(), String> {
