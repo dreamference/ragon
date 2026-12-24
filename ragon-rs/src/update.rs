@@ -3049,7 +3049,7 @@ mod tests {
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-telemetry-export-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-telemetry-export-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-name-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
