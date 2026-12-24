@@ -1304,8 +1304,18 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
         async move {
             let path = uri.path().to_string();
             let parsed = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+            let state = path.ends_with("/state");
             calls.lock().unwrap().push((path, parsed));
-            Json(json!({ "event_id": "$mx1" }))
+            Json(if state {
+                json!([
+                    { "type": "m.room.member", "state_key": "@ragon:node.tail.ts.net", "content": { "membership": "join" } },
+                    { "type": "m.room.member", "state_key": "@owner:node.tail.ts.net", "content": { "membership": "join" } },
+                    { "type": "m.room.join_rules", "state_key": "", "content": { "join_rule": "invite" } },
+                    { "type": "m.room.history_visibility", "state_key": "", "content": { "history_visibility": "invited" } },
+                ])
+            } else {
+                json!({ "event_id": "$mx1" })
+            })
         }
     });
     let mx_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1354,6 +1364,12 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     let (mx_out_tx, mut mx_out_rx) = mpsc::unbounded_channel();
     hub.add_adapter("matrix", mx_out_tx);
     let (mx_dummy_tx, _mx_dummy_rx) = mpsc::unbounded_channel();
+    // The direct room the bridge opened for the one allowed person.
+    let mx_config = json!({ "homeserver": mx_root, "user_id": "@ragon:node.tail.ts.net", "access_token": "bot-token", "allowed": ["@owner:node.tail.ts.net"] });
+    let mx_state = json!({ "rooms": { "@owner:node.tail.ts.net": "!dm:node.tail.ts.net" } });
+    for (name, value) in [("matrix.json", mx_config), ("matrix-state.json", mx_state)] {
+        ragon_chat::store::write_private(&root_dir.join("mx-state").join(name), &value.to_string()).unwrap();
+    }
     let (_, mx_renderer) = ragon_chat::matrix::pair_for_tests(
         MatrixApi::new(&mx_root, "bot-token"),
         root_dir.join("mx-state"),
@@ -2960,6 +2976,62 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     assert!(told[0]["text"].as_str().unwrap().starts_with("The air gap was turned on"), "{told:?}");
     assert!(!serde_json::to_string(&*stand.bodies("sendMessageDraft")).unwrap().contains("build tool"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_button_in_a_group_reaches_the_hub_as_a_group_answer_only_with_groups_on() {
+    let press = |user: i64, kind: &str, data: &str, topic: Option<i64>| {
+        let mut msg = json!({ "message_id": 9, "chat": { "id": GROUP, "type": kind } });
+        if let Some(t) = topic {
+            msg["is_topic_message"] = json!(true);
+            msg["message_thread_id"] = json!(t);
+        }
+        json!({ "update_id": 50, "callback_query": { "id": "cb-g", "from": { "id": user, "is_bot": false }, "data": data, "message": msg } })
+    };
+
+    // Negative control: with the Telegram groups switch off, a group button press starts nothing.
+    let (off_stand, off_api) = stand_in(group_answer()).await;
+    let (off_tx, mut off_rx) = mpsc::unbounded_channel();
+    let mut off_poller = Poller::new(off_api, scratch("g-press-off"), off_tx);
+    off_poller.handle(&press(77, "supergroup", "a:abc123:1", None)).await;
+    off_poller.handle(&press(111, "group", "a:abc123:0", None)).await;
+    assert!(off_rx.try_recv().is_err(), "with groups off, group button presses are ignored");
+    assert!(off_stand.bodies("answerCallbackQuery").is_empty());
+
+    // With groups on, anyone's approval press in a group or supergroup (topics included) becomes GroupAnswer.
+    let (stand, api) = stand_in(group_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-press-on");
+    poller.handle(&press(77, "supergroup", "a:abc123:1", Some(41))).await;
+    assert_eq!(
+        inbound.try_recv().unwrap(),
+        Inbound::GroupAnswer { chat: format!("telegram:{GROUP}"), sender: "77".into(), approval: "abc123".into(), choice: 1 }
+    );
+    assert_eq!(stand.bodies("answerCallbackQuery"), vec![json!({ "callback_query_id": "cb-g" })]);
+
+    poller.handle(&press(111, "group", "a:abc123:0", None)).await;
+    assert_eq!(
+        inbound.try_recv().unwrap(),
+        Inbound::GroupAnswer { chat: format!("telegram:{GROUP}"), sender: "111".into(), approval: "abc123".into(), choice: 0 }
+    );
+
+    // Non-groups, non-approval data, node-pairing nonces, bots and missing senders never become GroupAnswer.
+    poller.handle(&press(77, "channel", "a:abc123:1", None)).await;
+    poller.handle(&press(77, "supergroup", "not-an-approval", None)).await;
+    poller.handle(&press(111, "supergroup", "a:f0410011223344556677:0", None)).await;
+    let mut from_bot = press(77, "supergroup", "a:abc123:1", None);
+    from_bot["callback_query"]["from"]["is_bot"] = json!(true);
+    poller.handle(&from_bot).await;
+    let mut no_from = press(77, "supergroup", "a:abc123:1", None);
+    no_from["callback_query"]["from"] = json!({});
+    poller.handle(&no_from).await;
+    assert!(inbound.try_recv().is_err());
+
+    // Private 1:1 approval buttons for a paired user remain Inbound::Answer.
+    poller.handle(&callback(111, "a:abc123:0")).await;
+    assert_eq!(
+        inbound.try_recv().unwrap(),
+        Inbound::Answer { chat: "telegram:111".into(), approval: "abc123".into(), choice: 0 }
+    );
 }
 
 #[tokio::test]

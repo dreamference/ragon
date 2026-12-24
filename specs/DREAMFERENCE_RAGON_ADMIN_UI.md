@@ -492,7 +492,7 @@ These are `ragon` launcher commands, not `ragon-admin` ones. The runner starts t
 |---|---|---|---|---|---|---|---|
 | `signal.status` | — | each instance: linked or not, unit up, bindings | read | — | — | — | 1 |
 | `signal.setup` | `name name?`, `number text?` (`+` and digits), `voice bool`, `refresh bool`, `dryRun bool` | `once.qr`: the link code, shown as a QR on the page; then "linked" | change | yes (waits for the phone to scan) | helper (bridge system unit) | yes | 1 |
-| `signal.start`, `signal.stop` | `name pick:signal.instances?` | unit state | change (stop: risky) | — | helper | — | 1 |
+| `signal.start`, `signal.stop` | `name pick:signal.instances?` | unit state | change (stop: risky) | — | helper | yes for start | 1 |
 | `signal.trust` | `name pick:signal.instances?`, `identity pick:signal.untrusted` | trusted | risky | — | — | — | 1 |
 | `signal.remove` | `name pick:signal.instances?` | removed, device unlinked | danger | yes | helper | — | 1 |
 | `signal.delivery` | `name pick:signal.instances?`, `mode` [edit, messages] | old and new | change | — | — | — | 1 |
@@ -511,7 +511,7 @@ These are `ragon` launcher commands, not `ragon-admin` ones. The runner starts t
 | `matrix.start` | `network` (the parser's choices) | homeserver address on the overlay | change | yes | helper (one package from the fixed list) | yes (image pull, once) | 1 |
 | `matrix.stop` | — | stopped | risky | — | — | — | 1 |
 | `matrix.add-user` | `user pick:node.user.list` | the homeserver account, linked to that Ragon user; its password is shown on the person's own Account page, never to the admin (answer 27) | change | — | — | — | 1 |
-| `matrix.push` | `on bool` | old and new | change | — | — | — | 1 |
+| `matrix.push` | `on bool` | old and new | change | — | — | refused when `on` | 1 |
 | `matrix.remove` | — (the runner passes `--yes`) | removed with its data | danger | yes | — | — | 1 |
 
 `ragon chat serve` has no action: it is the daemon the unit runs.
@@ -590,12 +590,12 @@ Answer 49: one card per sidecar (running, on or off, settings, memory, restart).
 |---|---|---|---|---|---|---|---|
 | `searxng.start`, `searxng.status` | — | state, port | change, read | yes for start | — | yes (image pull, once) | 2 |
 | `google.start`, `google.stop`, `google.status` | — | state; sign-in needs a browser at the node (§16.2) | change, risky, read | — | — | yes | 2 |
-| `images.start` | `noSiglip bool` | state | change | yes | — | — | 2 |
+| `images.start` | `noSiglip bool` | state | change | yes | — | yes (image pull, web images) | 2 |
 | `images.stop`, `images.status` | — | state | risky, read | — | — | — | 2 |
-| `voice.start`, `voice.stop`, `voice.status` | — | state | change, risky, read | yes for start | — | — | 2 |
+| `voice.start`, `voice.stop`, `voice.status` | — | state | change, risky, read | yes for start | — | yes for start (image pull and model, once) | 2 |
 | `codex.build` | `force bool`, `noAudit bool` | built version | change | yes | — | yes | 3 |
 | `codex.start`, `codex.stop` | — | state | change, risky | — | — | — | 2 |
-| `codex.test` | `filter text?` (§7.0), `testThreads int:1..64`, `jobs int:1..64`, `memoryMax text` (`<n>G`), `acceptSnapshots bool` | passed, failed, the failures | change | yes | — | — | 3 |
+| `codex.test` | `filter text?` (§7.0), `testThreads int:1..64`, `jobs int:1..64`, `memoryMax text` (`<n>G`), `acceptSnapshots bool` | passed, failed, the failures | change | yes | — | yes | 3 |
 | `code.setup`, `docs.setup` | — | state | change | yes | — | yes (first fetch) | 2 |
 | `desktop.status` | — | installed or not, version | read | — | — | — | 2 |
 | `desktop.install` | — | installed | change | yes | helper (sandbox profile) | yes | 2 |
@@ -610,9 +610,9 @@ Answer 49: one card per sidecar (running, on or off, settings, memory, restart).
 | `swe-bench.status` | — | runs, images, disk | read | — | — | — | 3 |
 | `swe-bench.setup` | `dataset` (parser choices), `validate bool`, `instances` (list of `text`, instance-id form), `limit int:1..5000?`, `force bool` | instances ready | change | yes | — | yes | 3 |
 | `swe-bench.build-images` | `dataset`, `instances`, `subset text?`, `languages` (parser choices), `limit`, `force bool`, `validate bool` | images built, failed | change | yes | — | yes | 3 |
-| `swe-bench.smoke` | `idleMinutes int:0..120?`, `ignoreOpenSessions bool` | pass or fail | risky (takes the GPU) | yes | — | — | 3 |
-| `swe-bench.run` | the parser's run flags, each typed: enums as lists, numbers as ranges, `prompt`, `taskRules` and `hooks` as `pick:swe-bench.files` (§7.0), `shard` as `I/K`, `label name?`, `name name?`, `until text?` | run name, resolved count, report path | risky (takes the GPU for hours) | yes | — | — | 3 |
-| `swe-bench.eval` | `run pick:swe-bench.runs`, `dropTestHunks bool`, `removeImages bool`, `imageChunk int:1..500?` | scores | change | yes | — | — | 3 |
+| `swe-bench.smoke` | `idleMinutes int:0..120?`, `ignoreOpenSessions bool` | pass or fail | risky (takes the GPU) | yes | — | yes (image pull) | 3 |
+| `swe-bench.run` | the parser's run flags, each typed: enums as lists, numbers as ranges, `prompt`, `taskRules` and `hooks` as `pick:swe-bench.files` (§7.0), `shard` as `I/K`, `label name?`, `name name?`, `until text?` | run name, resolved count, report path | risky (takes the GPU for hours) | yes | — | yes (image pull) | 3 |
+| `swe-bench.eval` | `run pick:swe-bench.runs`, `dropTestHunks bool`, `removeImages bool`, `imageChunk int:1..500?` | scores | change | yes | — | yes (image pull) | 3 |
 | `swe-bench.report` | `run pick:swe-bench.runs`, `against pick:swe-bench.runs?`, `dropTestHunks bool` | the report | read | — | — | — | 3 |
 | `swe-bench.clean` | `run pick:swe-bench.runs?`, `images bool` | bytes freed | risky; danger with `images` | yes | — | — | 3 |
 | `swe-bench.pin-images` | `accept pick:swe-bench.images` (list), `new bool` | pins changed | risky | — | — | — | 3 |

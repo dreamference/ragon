@@ -186,6 +186,7 @@ pub fn base_env(plan: &Plan) -> Vec<(String, String)> {
     let mut env = vec![
         ("RAGON_SIDECAR_ID".to_string(), plan.id.clone()),
         ("RAGON_NODE_DIR".to_string(), plan.node_dir.display().to_string()),
+        (sidecar::STATE_DIR_VAR.to_string(), plan.state_dir.display().to_string()),
         // On demand, the sidecar may end itself when idle (exit 0); always, it keeps running.
         ("RAGON_SIDECAR_START_MODE".to_string(), plan.start.key().to_string()),
     ];

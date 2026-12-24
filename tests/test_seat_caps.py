@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -84,7 +84,9 @@ class Engine:
 
     def __init__(self):
         self.lock, self.writing, self.asked, self.busy = threading.Lock(), 0, [], 0
+        self.warmed, self.wave = 0, threading.Barrier(1)
         self.answers, self.speeds, self.unlisted = dict(ANSWERS), dict(self.SPEEDS), 0
+        self.clocks, self.step_s = threading.local(), 0.0
         engine = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -93,6 +95,9 @@ class Engine:
                     load = f"sglang:num_running_reqs {engine.busy}\nsglang:num_queue_reqs 0\n"
                     self.reply(f"{load}ragon:sessions 10\nragon:batch {engine.BATCH}\n")
                 else:
+                    with engine.lock:
+                        engine.warmed = 0
+                        engine.wave = threading.Barrier(1)
                     self.reply(json.dumps({"data": [{"id": "m", "max_model_len": 65536}]}))
 
             def do_POST(self):
@@ -118,25 +123,47 @@ class Engine:
         self.host = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def prepare_level(self, count):
+        """Sets a level's clock (tracker #1708).
+
+        What a session reads between two chunks is what the engine means them to take, however late
+        this machine runs the threads.
+        """
+        self.step_s = 20 / self.speeds.get(count, self.SLOW)
+        self.clocks = threading.local()
+
+    def monotonic(self):
+        self.clocks.now = getattr(self.clocks, "now", 0.0) + self.step_s
+        return self.clocks.now
+
     def write(self, messages, out):
         def line(chunk):
             out.write(f"data: {json.dumps(chunk)}\n\n".encode())
             out.flush()
 
         if len(messages) == 1:  # the history, which nobody times
+            with self.lock:
+                self.warmed += 1
+                self.wave = threading.Barrier(self.warmed)
             line({"choices": [chunk("yes", 1)], "usage": {"completion_tokens": 1}})
             return
         with self.lock:
             self.writing += 1
             self.asked.append(messages)
-        text = next(text for word, text in self.answers.items() if word in messages[-1]["content"])
-        words = re.findall(r"\S+\s*", text)  # a word is a token here
-        for at in range(0, len(words), 20):
-            time.sleep(20 / self.speeds.get(self.writing, self.SLOW))
-            some = words[at : at + 20]
-            line({"choices": [chunk("".join(some), len(some))]})
-        with self.lock:
-            self.writing -= 1
+            wave = self.wave
+        try:
+            if wave.parties > 1:
+                wave.wait(5)
+            text = next(
+                text for word, text in self.answers.items() if word in messages[-1]["content"]
+            )
+            words = re.findall(r"\S+\s*", text)  # a word is a token here
+            for at in range(0, len(words), 20):
+                some = words[at : at + 20]
+                line({"choices": [chunk("".join(some), len(some))]})
+        finally:
+            with self.lock:
+                self.writing -= 1
         line(
             {
                 "choices": [],
@@ -150,6 +177,17 @@ class Engine:
 def engine(monkeypatch):
     monkeypatch.setenv(gpu_platform.PLATFORM_ENV, "gb10")
     made = Engine()
+    real_once = measure_seats.SeatMeasurement.once
+
+    def timed_once(measurement, model, count):
+        made.prepare_level(count)
+        return real_once(measurement, model, count)
+
+    clock = SimpleNamespace(
+        monotonic=made.monotonic, sleep=time.sleep, strftime=time.strftime, gmtime=time.gmtime
+    )
+    monkeypatch.setattr(measure_seats.SeatMeasurement, "once", timed_once)
+    monkeypatch.setattr(measure_seats, "time", clock)
     yield made
     made.server.shutdown()
     made.server.server_close()
@@ -244,6 +282,24 @@ def test_a_floor_that_no_number_holds_keeps_the_curve(engine, tmp_path, capsys):
     assert [level["sessions"] for level in record["levels"]] == [1, 2, 4, 6]
 
 
+def test_a_floor_that_no_number_holds_keeps_the_curve_when_one_session_starts_late(
+    engine, tmp_path, capsys, monkeypatch
+):
+    real_write = engine.write
+    delayed = False
+
+    def write_with_one_stalled_arrival(messages, out):
+        nonlocal delayed
+        if len(messages) > 1 and not delayed and engine.writing == 1:
+            delayed = True
+            time.sleep(0.25)
+        return real_write(messages, out)
+
+    monkeypatch.setattr(engine, "write", write_with_one_stalled_arrival)
+    assert measure(engine, "--floor", "9000", "--build", "abc", "--out", str(tmp_path)) == 0
+    assert "one session misses the floor of 9000.0 tok/s: no cap" in capsys.readouterr().out
+
+
 def test_a_cap_needs_three_runs_also_without_a_record(engine, capsys):
     with pytest.raises(SystemExit):
         measure(engine, "--floor", "100", "--runs", "2")
@@ -271,3 +327,20 @@ def test_a_measurement_that_means_nothing_writes_no_record(engine, tmp_path, cap
         with pytest.raises(SystemExit):
             measure(engine, "--floor", "800", *too_little)
     assert not (tmp_path / "records").exists()
+
+
+def test_a_loaded_machine_measures_the_same_curve(engine, tmp_path, capsys, monkeypatch):
+    real_write, real_sleep = engine.write, time.sleep
+
+    def write_late(messages, out):
+        # A busy host: every line leaves late, by several times what the engine would take.
+        def flush():
+            real_flush()
+            real_sleep(0.05)
+
+        real_flush, out.flush = out.flush, flush
+        real_write(messages, out)
+
+    monkeypatch.setattr(engine, "write", write_late)
+    assert measure(engine, "--floor", "800", "--build", "abc", "--out", str(tmp_path)) == 0
+    assert "gb10: 2 sessions (limited by the floor)" in capsys.readouterr().out

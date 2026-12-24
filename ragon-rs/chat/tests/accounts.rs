@@ -99,6 +99,7 @@ struct Rig {
     events: mpsc::UnboundedSender<Value>,
     matrix: mpsc::UnboundedReceiver<Outbound>,
     telegram: mpsc::UnboundedReceiver<Outbound>,
+    discord: mpsc::UnboundedReceiver<Outbound>,
 }
 
 impl Rig {
@@ -140,10 +141,12 @@ fn rig(tag: &str, owner: Option<&str>, bound: &[(&str, &str, &str, &str)], repli
     let (tg_tx, telegram) = mpsc::unbounded_channel();
     hub.add_adapter("matrix", mx_tx);
     hub.add_adapter("telegram", tg_tx);
+    let (dc_tx, discord) = mpsc::unbounded_channel();
+    hub.add_adapter("discord", dc_tx);
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    Rig { dir, owner_link, links, inbound, events, matrix, telegram }
+    Rig { dir, owner_link, links, inbound, events, matrix, telegram, discord }
 }
 
 fn text(chat: &str, text: &str) -> Inbound {
@@ -368,4 +371,102 @@ async fn a_yes_on_the_same_pairing_is_carried_out_on_the_link_that_asked() {
     assert!(link.requests.lock().unwrap().iter().any(|request| request == "DELETE /api/automations/daily"));
     let answers = link.responses.lock().unwrap().clone();
     assert_eq!((answers.len(), &answers[0].1["success"]), (1, &json!(true)));
+}
+
+const DISCORD: &str = "discord:7";
+const USE_THE_BUTTONS: &str = "Answer with the buttons on the request, or at a computer: a typed answer does not count in Discord.";
+
+fn discord_rig(tag: &str) -> Rig {
+    rig(tag, Some("account-one"), &[(DISCORD, "account-one", "initial-key", DISCORD)], ok_script(), |_| {})
+}
+
+/// Sends the request `method` of the running turn; the id and text of the card the Discord chat got.
+async fn discord_card(rig: &mut Rig, id: u64, method: &str, params: Value) -> (String, String) {
+    rig.events.send(json!({ "id": id, "method": method, "params": params })).unwrap();
+    pause(200).await;
+    all(&mut rig.discord)
+        .into_iter()
+        .find_map(|out| if let Outbound::Approval { id, text, .. } = out { Some((id, text)) } else { None })
+        .expect("the request is asked with a card")
+}
+
+async fn command_card(rig: &mut Rig) -> String {
+    discord_card(rig, 40, "item/commandExecution/requestApproval", json!({ "threadId": "th1", "turnId": "tu1", "itemId": "i1", "command": "rm -rf build", "cwd": "/w" })).await.0
+}
+
+async fn delete_card(rig: &mut Rig) -> (String, String) {
+    discord_card(rig, 41, "item/tool/call", json!({ "threadId": "th1", "turnId": "tu1", "namespace": "codex_app", "tool": "automation_update", "arguments": { "mode": "delete", "id": "daily" } })).await
+}
+
+/// Types each word into the Discord chat: nothing is answered or written, and the chat is told why.
+async fn typed_words_answer_nothing(rig: &mut Rig, words: &[String]) {
+    for word in words {
+        rig.inbound.send(text(DISCORD, word)).unwrap();
+        pause(150).await;
+        let link = rig.link("initial-key").unwrap();
+        assert!(link.responses.lock().unwrap().is_empty(), "{word:?} answered a card: {:?}", link.responses.lock().unwrap());
+        assert!(!link.requests.lock().unwrap().iter().any(|request| request.starts_with("DELETE")), "{word:?} wrote");
+        assert_eq!(notices(&all(&mut rig.discord)), [USE_THE_BUTTONS], "{word:?}");
+    }
+}
+
+/// The text of an automation's card may have been withheld from a Discord chat, and then it has no
+/// buttons either. So a typed yes never carries one out, with or without the card's code.
+#[tokio::test]
+async fn a_typed_yes_never_answers_an_automation_write_on_discord() {
+    let mut rig = discord_rig("typed-yes-auto");
+    rig.inbound.send(text(DISCORD, "remove the daily check")).unwrap();
+    pause(300).await;
+    let (approval, asked) = delete_card(&mut rig).await;
+    assert_eq!(asked, "Delete scheduled automation `daily`?", "the card asks for no typed answer");
+    let code = &approval[..8];
+    typed_words_answer_nothing(&mut rig, &["yes".into(), "YES".into(), "no".into(), format!("YES {code}"), format!("NO {code}")]).await;
+    // The button still answers it.
+    rig.inbound.send(Inbound::Answer { chat: DISCORD.into(), approval, choice: 0 }).unwrap();
+    pause(300).await;
+    let link = rig.link("initial-key").unwrap();
+    assert!(link.requests.lock().unwrap().iter().any(|request| request == "DELETE /api/automations/daily"));
+}
+
+/// The control: where a typed answer is the way to answer, it still carries the write out.
+#[tokio::test]
+async fn a_typed_yes_still_answers_an_automation_write_on_telegram() {
+    let bound = [("telegram:7", "account-one", "initial-key", "telegram:7")];
+    let mut rig = rig("typed-yes-tg", Some("account-one"), &bound, ok_script(), |_| {});
+    ask_delete(&mut rig).await;
+    rig.inbound.send(text("telegram:7", "yes")).unwrap();
+    pause(300).await;
+    let link = rig.link("initial-key").unwrap();
+    assert!(link.requests.lock().unwrap().iter().any(|request| request == "DELETE /api/automations/daily"));
+}
+
+#[tokio::test]
+async fn a_typed_yes_on_discord_never_answers_a_plain_command_approval() {
+    let mut rig = discord_rig("typed-yes-cmd");
+    rig.inbound.send(text(DISCORD, "clean up")).unwrap();
+    pause(300).await;
+    let approval = command_card(&mut rig).await;
+    typed_words_answer_nothing(&mut rig, &["yes".into(), "ok".into(), "1".into(), "no".into()]).await;
+    rig.inbound.send(Inbound::Answer { chat: DISCORD.into(), approval, choice: 0 }).unwrap();
+    pause(300).await;
+    let answers = rig.link("initial-key").unwrap().responses.lock().unwrap().clone();
+    assert_eq!((answers.len(), &answers[0].0), (1, &json!(40)), "the button still answers it");
+}
+
+#[tokio::test]
+async fn a_typed_yes_on_discord_never_falls_through_to_an_older_approval() {
+    let mut rig = discord_rig("typed-yes-older");
+    rig.inbound.send(text(DISCORD, "clean up and remove the daily check")).unwrap();
+    pause(300).await;
+    command_card(&mut rig).await;
+    let (approval, _) = delete_card(&mut rig).await;
+    typed_words_answer_nothing(&mut rig, &["yes".into(), "1".into(), "no".into()]).await;
+    // With the newer card answered, a typed yes does not reach the older one either.
+    rig.inbound.send(Inbound::Answer { chat: DISCORD.into(), approval, choice: 1 }).unwrap();
+    pause(300).await;
+    all(&mut rig.discord);
+    rig.inbound.send(text(DISCORD, "yes")).unwrap();
+    pause(200).await;
+    let answers = rig.link("initial-key").unwrap().responses.lock().unwrap().clone();
+    assert_eq!((answers.len(), &answers[0].0), (1, &json!(41)), "only the card whose button was pressed: {answers:?}");
 }

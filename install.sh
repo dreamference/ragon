@@ -338,6 +338,8 @@ esac
 # and apple-silicon min_os and min_memory_gb (scripts/fit/fit.sh) and ragon-rs/vectors/metal-recipes.json (a test keeps them equal).
 MAC_PREFIX="${RAGON_MAC_PREFIX:-/usr/local/lib/ragon}"
 MAC_STATE="${RAGON_MAC_STATE:-/Library/Application Support/Ragon}"
+# Where the sidecars' own installer puts their daemons, data and logs (dreamference/chat/mac_sidecars.py).
+MAC_LIBRARY="${RAGON_MAC_LIBRARY:-/Library}"
 MAC_LABEL="ai.dreamference.ragon-node"
 MAC_ROLE_USER="_ragon"
 MAC_SSH_RECEIPT="$MAC_PREFIX/remote-login-enabled"
@@ -379,6 +381,29 @@ drafter/sparse-head/model.safetensors https://github.com/dreamference/ragon/rele
 
 # A probe's answer, or nothing: every probe is read-only and runs as this user.
 probe() { "$@" 2>/dev/null || true; }
+# The install record's first line (ragon-rs/src/install_record.rs); a file without it, whole and to the byte
+# as the uninstaller reads it, is somebody else's, and so is a link. $( ) would drop a NUL and the newline.
+RECORD_HEADER="ragon-install-record	1"
+record_bytes() { od -An -v -tx1 | tr -d ' \n'; }
+is_record() {
+    [ -f "$1" ] && [ ! -L "$1" ] \
+        && [ "$(probe head -c $((${#RECORD_HEADER} + 1)) "$1" | record_bytes)" = "$(printf '%s\n' "$RECORD_HEADER" | record_bytes)" ]
+}
+# record_lines: what the record $1 has so far, or the header when there is none. A line that a stopped run cut
+# short is left out, so the next one does not run into it.
+record_lines() {
+    if [ ! -e "$1" ]; then printf '%s\n' "$RECORD_HEADER"
+    elif [ "$(tail -c 1 "$1" | record_bytes)" = 0a ]; then cat "$1"
+    else LC_ALL=C sed '$d' "$1"; fi
+}
+# record_put <record> [sudo]: puts its input in place as the record, whole or not at all, through a new file
+# whose name nothing has: the folder may be shared. The same as `PUT` in ragon-rs/src/install_record.rs.
+RECORD_PUT='new="$(mktemp "$1.XXXXXX")" || exit 1; cat > "$new" && chmod 0644 "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }'
+record_put() {
+    local record="$1"
+    shift
+    "$@" sh -c "$RECORD_PUT" sh "$record"
+}
 
 # Read the current setting without sudo or Full Disk Access. An unknown state is never writable.
 mac_remote_login_state() {
@@ -671,7 +696,13 @@ mac_account() {
     id="$(probe dscl . -read "/Users/$1" UniqueID | awk '{print $2; exit}')"
     if [ -n "$id" ] && [ "$(probe dscl . -read "/Users/$1" IsHidden | awk '{print $2; exit}')" = 1 ]; then return 0; fi
     # A half-made account (an earlier run stopped) is finished with its own id; the sets are idempotent.
-    [ -n "$id" ] || id="$(free_id)" || return 1
+    if [ -z "$id" ]; then
+        id="$(free_id)" || return 1
+        mac_note account "$id" "$1" || return 1
+        if ! probe dscl . -list /Groups PrimaryGroupID | awk '{print $1}' | grep -qx "$1"; then
+            mac_note group "$id" "$1" || return 1
+        fi
+    fi
     mac_root dscl . -create "/Groups/$1" PrimaryGroupID "$id" \
         && mac_root dscl . -create "/Groups/$1" Password '*' \
         && mac_root dscl . -create "/Users/$1" UniqueID "$id" \
@@ -681,6 +712,97 @@ mac_account() {
         && mac_root dscl . -create "/Users/$1" RealName "$2" \
         && mac_root dscl . -create "/Users/$1" Password '*' \
         && mac_root dscl . -create "/Users/$1" IsHidden 1
+}
+
+# The install record: what this script puts on the Mac, so that `ragon uninstall --node` removes that and
+# nothing else (the format is in ragon-rs/src/install_record.rs). A folder, an account or a file that a
+# person may have is noted only when it is not there yet, and before it is made; a file that every run
+# writes over is noted each time.
+MAC_RECORD="$MAC_PREFIX/ragon-install-record"
+MAC_RECORDED=0  # 1: it has Ragon's header, so lines may go into it
+# What the daemon and the pairing write in the node's folder, and in the two folders of settings.
+MAC_NODE_DATA="launchd.log engine.log supervisor.log status.txt status.txt.tmp stop sidecars.txt pmset-before.txt follows.json"
+MAC_NODE_CONFIG="node-id node-advertise.json node-power.json joins-cluster primary-jwt.pub.pem service-key follows.json"
+MAC_NODE_TLS="node.pem primary.pem trust.pem"
+mac_absent() { [ "$($SUDO sh -c '[ -e "$1" ] || [ -L "$1" ] || echo absent' sh "$1" 2>/dev/null < /dev/null)" = absent ]; }
+mac_note() {  # <kind> <value> <path>
+    [ "$MAC_RECORDED" = 1 ] || return 1
+    printf '%s\t%s\t%s\n' "$1" "$2" "$3" | $SUDO tee -a "$MAC_RECORD" 2>> "$LOG" > /dev/null
+}
+mac_note_new() {  # <kind> <path>...: those that are not there
+    [ "$MAC_RECORDED" = 1 ] || return 1
+    $SUDO sh -c 'kind="$1"; record="$2"; shift 2
+        for path in "$@"; do
+            [ -e "$path" ] || [ -L "$path" ] || printf "%s\t-\t%s\n" "$kind" "$path"
+        done >> "$record"' sh "$1" "$MAC_RECORD" "${@:2}" 2>> "$LOG" < /dev/null
+}
+mac_note_dirs() {  # <root> <path>: the folders of <path> below <root>
+    local dir="$1" rest="${2#"$1"/}/" dirs=()
+    while [ -n "$rest" ]; do dir="$dir/${rest%%/*}"; rest="${rest#*/}"; dirs+=("$dir"); done
+    mac_note_new dir "${dirs[@]}"
+}
+mac_record_begin() {
+    local made=0 older=0
+    if mac_absent "$MAC_PREFIX"; then made=1; fi
+    mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" || return 1
+    if mac_absent "$MAC_RECORD"; then
+        # A node of a release that kept no record: the uninstaller leaves and names what that release made.
+        if ! mac_absent "$MAC_PREFIX/engine" || ! mac_absent "$MAC_PREFIX/bin/ragon"; then older=1; fi
+    elif ! is_record "$MAC_RECORD"; then
+        say "⚠️  $MAC_RECORD is not an install record of this version's; it stays as it is. Look whose it is, and move it away before you run this again."
+        return 1
+    fi
+    record_lines "$MAC_RECORD" > "$WORK/install-record" \
+        && record_put "$MAC_RECORD" $SUDO < "$WORK/install-record" 2>> "$LOG" || return 1
+    MAC_RECORDED=1
+    if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
+    if [ "$made" = 1 ]; then mac_note dir - "$MAC_PREFIX" || return 1; fi
+    mac_note root prefix "$MAC_PREFIX" && mac_note root state "$MAC_STATE" && mac_note root library "$MAC_LIBRARY"
+}
+# mac_note_state: the node's folders and what the daemon will write in them.
+mac_note_state() {
+    local node="$MAC_STATE/node" config tls name data=()
+    for name in $MAC_NODE_DATA; do data+=("$node/$name"); done
+    for config in "$MAC_STATE/.config/dreamference" "$node/.config/dreamference"; do
+        for name in $MAC_NODE_CONFIG; do data+=("$config/$name"); done
+    done
+    for tls in "$MAC_STATE/.local/share/dreamference/cluster-tls" "$node/.local/share/dreamference/cluster-tls"; do
+        for name in $MAC_NODE_TLS; do data+=("$tls/$name"); done
+    done
+    mac_note_new dir "$MAC_STATE" "$node" "$node/logs" \
+        && mac_note_dirs "$MAC_STATE" "$MAC_STATE/.config/dreamference" \
+        && mac_note_dirs "$MAC_STATE" "$MAC_STATE/.local/share/dreamference/cluster-tls" \
+        && mac_note_dirs "$node" "$node/.config/dreamference" \
+        && mac_note_dirs "$node" "$node/.local/share/dreamference/cluster-tls" \
+        && mac_note_new data "${data[@]}"
+}
+# mac_note_engine: writes the record of the unpacked engine folder $1 into it.
+mac_note_engine() {
+    local sum="shasum -a 256"
+    command -v shasum >/dev/null 2>&1 || sum=sha256sum
+    mac_root sh -c 'cd "$1" && {
+            printf "ragon-install-record\t1\n"
+            find . -mindepth 1 -type d | sed "s|^\./|dir	-	|"
+            find . -type f ! -path ./.install-record -exec $2 {} + | sed -n "s|^\([0-9a-f]*\)  \./|file	\1	|p"
+        } > .install-record && chmod 0644 .install-record' sh "$1" "$sum"
+}
+# The sidecars' installer keeps what it finds, so what it will make is noted before it runs, and the
+# search settings (a person may have their own) afterwards, with their sha256.
+MAC_NEW_SETTINGS=0
+mac_note_sidecars() {
+    local data="$MAC_LIBRARY/Application Support/Ragon" logs="$MAC_LIBRARY/Logs/Ragon" label
+    MAC_NEW_SETTINGS=0
+    if mac_absent "$data/searxng/settings.yml"; then MAC_NEW_SETTINGS=1; fi
+    mac_note_new dir "$data" "$data/searxng" "$data/images" "$data/speech" "$data/images-data" "$data/images-data/data" "$logs" \
+        && mac_note_new data "$data/images-data/secret" "$logs/searxng.log" "$logs/images.log" "$logs/speech.log" || return 1
+    for label in "ragon-searxng	searxng" "ragon.images	images" "ragon.speech	speech"; do
+        mac_note daemon "ai.dreamference.${label%	*}" "$data/${label#*	}" || return 1
+    done
+}
+mac_note_settings() {
+    local settings="$MAC_LIBRARY/Application Support/Ragon/searxng/settings.yml"
+    [ "$MAC_NEW_SETTINGS" = 1 ] && ! mac_absent "$settings" || return 0
+    mac_note file "$(mac_sha "$settings")" "$settings"
 }
 
 # Every change outside the home folder goes through "$SUDO" (asked for once), logged.
@@ -750,6 +872,7 @@ mac_model_fetch() {
         if [ "$(mac_size "$dir/$path")" = "$size" ] && { [ "$sha" = - ] || [ "$(mac_sha "$dir/$path")" = "$sha" ]; }; then
             continue
         fi
+        mac_note_dirs "$dir" "$(dirname "$dir/$path")" && mac_note_new data "$dir/$path.part" || return 1
         mac_root install -d -m 0750 "$(dirname "$dir/$path")" || return 1
         have="$(mac_size "$dir/$path.part")"
         if [ -n "$have" ] && [ "$have" -gt "$size" ]; then mac_root rm -f "$dir/$path.part"; fi
@@ -759,10 +882,11 @@ mac_model_fetch() {
             [ "$(mac_size "$dir/$path.part")" = "$size" ] || return 1
         }
         [ "$(mac_size "$dir/$path.part")" = "$size" ] || { mac_root rm -f "$dir/$path.part"; return 1; }
+        got="$(mac_sha "$dir/$path.part")"
         if [ "$sha" != - ]; then
-            got="$(mac_sha "$dir/$path.part")"
             [ "$got" = "$sha" ] || { mac_root rm -f "$dir/$path.part"; echo "$path: sha256 $got, expected $sha" >> "$LOG"; return 1; }
         fi
+        mac_note file "$got" "$dir/$path" || return 1
         mac_root mv "$dir/$path.part" "$dir/$path" || return 1
     done
     mac_root chown -R "$MAC_ROLE_USER" "$dir/model" "$dir/drafter" \
@@ -904,11 +1028,36 @@ else
     TAG="$(awk -F'"' '/^[[:space:]]*"tag_name"[[:space:]]*:/ {print $4; exit}' "$WORK/release.lines")"
     [ -n "$TAG" ] || fail "the release at $release_url has no tag."
 
-    # "name<TAB>API url" for every asset. GitHub prints an asset's own "url" before its "name"; the
-    # uploader's "url" in between is a user URL and is not taken.
-    awk -F'"' '
-        /^[[:space:]]*"url"[[:space:]]*:[[:space:]]*"[^"]*\/releases\/assets\/[0-9]+"/ { url = $4 }
-        /^[[:space:]]*"name"[[:space:]]*:/ && url != "" { print $4 "\t" url; url = "" }
+    # "name<TAB>download url" for every asset. Anonymous public reads prefer browser_download_url on
+    # github.com so only /releases/latest uses api.github.com's 60/hr IP limit; authenticated reads
+    # keep the API asset URL (where Bearer auth works for private repositories) and stand-ins
+    # without browser_download_url fall back to it. Only depth 2 inside "assets" is read, skipping
+    # the nested uploader object regardless of field order.
+    want_browser=1
+    [ -n "$TOKEN" ] && want_browser=0
+    awk -F'"' -v want_browser="$want_browser" '
+        function flush() {
+            if (name != "" && (api_url != "" || browser_url != "")) {
+                chosen = (want_browser == "1" && browser_url != "") ? browser_url : api_url
+                if (chosen == "") chosen = browser_url
+                print name "\t" chosen
+            }
+            name = ""; api_url = ""; browser_url = ""
+        }
+        depth == 1 && $2 == "assets" && $3 ~ /^[[:space:]]*:/ { in_assets = 1 }
+        in_assets && depth == 2 && $3 ~ /^[[:space:]]*:/ {
+            if ($2 == "name") name = $4
+            else if ($2 == "url" && $4 ~ /\/releases\/assets\/[0-9]+/) api_url = $4
+            else if ($2 == "browser_download_url") browser_url = $4
+        }
+        {
+            line = $0
+            opens = gsub(/\{/, "{", line)
+            closes = gsub(/\}/, "}", line)
+            if (in_assets && depth == 2 && closes > opens) flush()
+            depth += opens - closes
+            if (in_assets && depth == 1 && /\]/) in_assets = 0
+        }
     ' "$WORK/release.lines" > "$WORK/assets.tsv"
 
     asset_url() { awk -F'\t' -v name="$1" '$1 == name {print $2; exit}' "$WORK/assets.tsv"; }
@@ -1273,6 +1422,8 @@ REQUIRED="ragon codex-code-mode-host"
 # fixed path.
 OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue ragon-primary-watchdog"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
+# Sends telemetry to the admin's own collector once an admin sets one; the node's supervisor starts it.
+[ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-telemetry-export"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -1438,13 +1589,28 @@ link() {  # link <target> <name>: ~/.local/bin/<name> -> target, never over a re
     fi
     ln -sfn "$1" "$LINK_DIR/$2"
 }
+# The client's install record, by which `ragon uninstall` knows its files from another program's in the
+# same folder (ragon-rs/src/install_record.rs); `ragon update` adds to it. Written before the files are
+# placed, with the lines of earlier runs, so a run cut short leaves nothing unnamed.
+CLIENT_RECORD="$INSTALL_DIR/ragon-install-record"
+if { [ -e "$CLIENT_RECORD" ] || [ -L "$CLIENT_RECORD" ]; } && ! is_record "$CLIENT_RECORD"; then
+    say "⚠️  $CLIENT_RECORD is not an install record of this version's; it stays as it is, and \`ragon uninstall\` will not remove this install."
+else
+    {
+        record_lines "$CLIENT_RECORD"
+        for name in $INSTALLED; do printf 'file\t%s\tbin/%s\n' "$(sha256 "$WORK/$name")" "$name"; done
+        printf '%s\n' "$TAG" > "$WORK/VERSION"
+        printf 'file\t%s\tVERSION\n' "$(sha256 "$WORK/VERSION")"
+    } > "$WORK/install-record"
+    record_put "$CLIENT_RECORD" < "$WORK/install-record"
+fi
 for name in $INSTALLED; do
     install -m 0755 "$WORK/$name" "$INSTALL_DIR/bin/.$name.new"
     mv -f "$INSTALL_DIR/bin/.$name.new" "$INSTALL_DIR/bin/$name"
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-telemetry-export|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
@@ -1904,6 +2070,11 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             sg docker -c "$(printf '%q ' "$VENV_DIR/bin/ragon-admin" "$@") < /dev/null"
         fi
     }
+    # An image-search container of 0.9.11 or earlier sends usage statistics to its maker. `server
+    # start` replaces it too, but an update may end without one (#2279).
+    if [ "$existing_admin" = 1 ] && ! with_docker images renew; then
+        say "⚠️  The older image search container may still send usage statistics to its maker: run \`ragon-admin images renew\` once Docker answers."
+    fi
     # The local file index's run-time files: PDFium, ONNX Runtime and its embedding model, about
     # 320 MB, each pinned and checked (`ragon-admin docs setup`; ragon-docs itself opens no socket).
     case " $INSTALLED " in
@@ -2002,7 +2173,9 @@ if [ "$MAC_NODE" = 1 ]; then
 
     # The engine and a root-owned ragon: the daemon runs nothing a user can rewrite.
     MAC_BROKEN=""
-    if mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" "$MAC_PREFIX/bin" \
+    if mac_record_begin && mac_note_new dir "$MAC_PREFIX/bin" && mac_note_new data "$MAC_PREFIX/remote-login.flock" \
+        && mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" "$MAC_PREFIX/bin" \
+        && mac_note file "$(sha256 "$INSTALL_DIR/bin/ragon")" "$MAC_PREFIX/bin/ragon" \
         && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon" "$MAC_PREFIX/bin/ragon"; then
         step done "ragon for the node daemon, root-owned, in $MAC_PREFIX/bin"
     else
@@ -2014,11 +2187,13 @@ if [ "$MAC_NODE" = 1 ]; then
     if mac_root rm -rf "$staged" \
         && mac_root install -d -m 0755 -o root -g wheel "$staged" \
         && mac_root tar -xzf "$WORK/$ENGINE" -C "$staged" \
+        && mac_note_engine "$staged" \
         && mac_root chown -R root:wheel "$staged" \
         && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old" \
         && { [ ! -e "$MAC_PREFIX/engine-$engine_version" ] \
             || mac_root mv "$MAC_PREFIX/engine-$engine_version" "$MAC_PREFIX/.engine-$engine_version.old"; } \
         && mac_root mv "$staged" "$MAC_PREFIX/engine-$engine_version" \
+        && mac_note link "engine-$engine_version" "$MAC_PREFIX/engine" \
         && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine" \
         && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old"; then
         step done "engine $engine_version in $MAC_PREFIX/engine, checked against SHA256SUMS, root-owned"
@@ -2029,6 +2204,7 @@ if [ "$MAC_NODE" = 1 ]; then
 
     # The role account runs the daemon and has no shell; a re-run keeps what exists.
     if mac_account "$MAC_ROLE_USER" "Ragon node" /usr/bin/false "$MAC_STATE/node" \
+        && mac_note_state \
         && mac_root install -d -m 0755 -o root -g wheel "$MAC_STATE" \
         && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/node" "$MAC_STATE/node/logs"; then
         step done "account $MAC_ROLE_USER (hidden, no password, no shell) and $MAC_STATE"
@@ -2078,7 +2254,8 @@ if [ "$MAC_NODE" = 1 ]; then
     # The daemon: the release's own ragon writes and loads its LaunchDaemon, as the role account.
     if [ -n "$MAC_BROKEN" ]; then
         step failed "node daemon: not installed, a step before it failed ($MAC_BROKEN); run this again"
-    elif mac_root env $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install; then
+    elif mac_note daemon "$MAC_LABEL" "$MAC_STATE/node" \
+        && mac_root env $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install; then
         step done "node daemon $MAC_LABEL (ragon server install, mode $MAC_MODE), started at every boot as $MAC_ROLE_USER"
     else
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
@@ -2090,7 +2267,9 @@ if [ "$MAC_NODE" = 1 ]; then
     if [ -z "$MAC_BROKEN" ] && [ -d "$sidecars" ]; then
         sidecar_args=(install --bundle "$sidecars")
         if [ -f "$sidecars/platform.json" ]; then sidecar_args+=(--entry "$sidecars/platform.json"); fi
-        if mac_root "$sidecars/python/bin/python3" -I -m dreamference.chat.mac_sidecars "${sidecar_args[@]}"; then
+        # -B: no .pyc files, which would be in the engine's folder and in no record.
+        if mac_note_sidecars \
+            && { mac_root "$sidecars/python/bin/python3" -I -B -m dreamference.chat.mac_sidecars "${sidecar_args[@]}"; sidecars_rc=$?; mac_note_settings && [ "$sidecars_rc" = 0 ]; }; then
             step done "sidecar daemons installed"
         else
             step failed "sidecar daemons: the packed runtime could not install them"

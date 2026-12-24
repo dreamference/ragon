@@ -564,13 +564,19 @@ fn a_job_a_session_and_a_service_that_would_not_return_stop_it_first() {
     fs::write(&job, "{\"status\": \"done\"}").unwrap();
 
     // Somebody works in the old client; its program is no script.
-    let session = mac.base().join("client/session");
+    // It keeps its name: where one program is all of coreutils, as on Ubuntu 26.04, the name says which.
+    let session = mac.base().join("client/sleep");
     // By another program: one that this test has open for writing cannot start while another test forks.
     let copied = Command::new("cp").arg("/bin/sleep").arg(&session).status();
     assert!(copied.unwrap().success());
     let mut person = Command::new(&session).arg("600").spawn().unwrap();
     let id = person.id().to_string();
     refused(&id);
+    assert_eq!(
+        person.try_wait().unwrap(),
+        None,
+        "the session ended by itself"
+    );
     person.kill().unwrap();
     person.wait().unwrap();
 

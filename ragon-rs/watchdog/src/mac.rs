@@ -30,8 +30,7 @@ impl System for Real {
     }
 
     fn is_roots(&self, file: &Path) -> bool {
-        fs::symlink_metadata(file).is_ok_and(|found| found.is_file())
-            && file.ancestors().all(local::is_roots)
+        fs::symlink_metadata(file).is_ok_and(|found| found.is_file()) && local::is_protected(file)
     }
 
     fn exists(&self, file: &Path) -> bool {

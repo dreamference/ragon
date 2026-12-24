@@ -64,6 +64,7 @@ def test_it_is_built_in_the_run_of_the_client_and_installed_beside_it(monkeypatc
         "AUTOMATIONS_RUNNER",
         "AUTOMATIONS_CLI",
         "WATCHDOG",
+        "EXPORT",
     ):
         monkeypatch.setattr(cbb, f"BUILDS_{name}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)
@@ -211,7 +212,11 @@ def test_the_databases_of_codex_are_the_ones_that_a_rollback_knows():
 @pytest.mark.parametrize(
     ("system", "installer", "listed"),
     [
-        ("MAC", "install.sh", r'(?m)^OPTIONAL="([^"$]+)"'),
+        (
+            "MAC",
+            "install.sh",
+            r'(?m)^(?:\[ "\$\(uname -s\)" = Darwin \] && )?OPTIONAL="(?:\$OPTIONAL )?([^"$]+)"',
+        ),
         ("WINDOWS", "install.ps1", r"(?m)^\s*\$Optional = @\(([^)]+)\)"),
     ],
 )
@@ -219,6 +224,6 @@ def test_an_update_brings_every_program_that_the_installer_puts_there(system, in
     """A program that only the installer knows stays old in every update, and refuses the set-up."""
     update = (ROOT / "ragon-rs/src/update.rs").read_text(encoding="utf-8")
     ours = re.search(rf"const {system}: \[&str; \d+\] = \[([^\]]+)\]", update).group(1)
-    theirs = re.search(listed, (ROOT / installer).read_text(encoding="utf-8")).group(1)
+    theirs = " ".join(re.findall(listed, (ROOT / installer).read_text(encoding="utf-8")))
     names = r"[a-z][a-z-]+"
     assert sorted(re.findall(names, ours)) == sorted(re.findall(names, theirs))

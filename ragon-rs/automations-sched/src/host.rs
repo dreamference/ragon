@@ -15,7 +15,7 @@ use ragon_automations::{
 use ragon_node_locator::{self as locator, Node};
 use serde_json::{Value, json};
 
-use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_MODEL_DOWN, REASON_NO_LIVE_APP_SERVER};
+use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_MODEL_DOWN, REASON_NO_LIVE_APP_SERVER, SessionPool};
 use crate::place::{self, Held, Place};
 use crate::vpn;
 
@@ -263,6 +263,8 @@ enum Question {
     Who,
     /// Whether its model server is up.
     Health,
+    /// How many resident model sessions its engine has allocated.
+    Metrics,
 }
 
 /// Where `question` is asked of the machine at the base address `host`, in this order. `None` when it may
@@ -280,11 +282,12 @@ fn asked_at(question: Question, host: &str, known: &[Option<&Node>], in_vpn: imp
     }
     Some(match question {
         Question::Who => locator::info_urls(host),
-        Question::Health => {
+        Question::Health | Question::Metrics => {
             if !matches!(url.scheme(), "http" | "https") || url.set_username("").and_then(|()| url.set_password(None)).is_err() {
                 return Some(Vec::new());
             }
-            let below = format!("{}/health", url.path().trim_end_matches('/'));
+            let route = if matches!(question, Question::Health) { "health" } else { "metrics" };
+            let below = format!("{}/{route}", url.path().trim_end_matches('/'));
             url.set_path(&below);
             url.set_query(None);
             url.set_fragment(None);
@@ -310,8 +313,8 @@ fn asker(question: Question) -> Option<reqwest::blocking::Client> {
 /// 500 counts: the model gate answers 401 to a caller without its token and is up). One that may not be asked
 /// ([`asked_at`]) counts as up while this machine is on the overlay: `ragon` finds out. `node_file` is this
 /// client's `node.json`.
-pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>], node_file: &Path) -> bool {
-    let base = if host.contains("://") {
+fn host_base(host: &str, port: u16) -> String {
+    if host.contains("://") {
         host.to_string()
     } else if host.parse::<Ipv6Addr>().is_ok() {
         format!("http://[{host}]:{port}")
@@ -319,10 +322,160 @@ pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>], node_file: 
         format!("http://{host}:{port}")
     } else {
         format!("http://{host}")
-    };
+    }
+}
+
+pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>], node_file: &Path) -> bool {
+    let base = host_base(host, port);
     let Some(urls) = asked_at(Question::Health, &base, known, |url| vpn::leads_to(url, node_file)) else { return locator::overlay_up() };
     let Some(client) = asker(Question::Health) else { return false };
-    urls.into_iter().any(|url| client.get(url).send().is_ok_and(|answer| answer.status().as_u16() < 500))
+    let up = |url: String| client.get(url).send().is_ok_and(|answer| answer.status().as_u16() < 500);
+    if urls.into_iter().any(up) {
+        return true;
+    }
+    // Its model port may be closed to the network (tracker #2047). Any machine may have a web server at
+    // the door's port, so one that does not say that it is a node is not taken for one.
+    let Some(door) = locator::door_of(&base) else { return false };
+    let info = client.get(format!("{door}{}", locator::INFO_PATH)).send().ok().filter(|answer| answer.status().is_success());
+    let info = info.and_then(|answer| read_bounded(answer, 64 * 1024)).and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    info.is_some_and(|info| info["node_id"].as_str().is_some_and(|id| !id.is_empty())) && up(format!("{door}/health"))
+}
+
+/// Largest `/health` body read for the session pool; a longer body counts as unknown.
+pub const HEALTH_BODY_MAX: u64 = 4096;
+
+/// Largest session count taken from a node's configuration; a larger value is ignored (unknown).
+pub const SESSION_POOL_MAX: usize = 4096;
+
+/// The session pool the node launched its engine with (`DREAMFERENCE_MODEL_SESSIONS`), or `None`
+/// when unset, not a positive integer or above `SESSION_POOL_MAX`.
+pub fn configured_session_pool() -> Option<usize> {
+    let value = std::env::var("DREAMFERENCE_MODEL_SESSIONS").ok()?;
+    parse_pool(value.trim())
+}
+
+fn parse_pool(text: &str) -> Option<usize> {
+    text.parse::<usize>().ok().filter(|pool| (1..=SESSION_POOL_MAX).contains(pool))
+}
+
+const METRICS_BODY_MAX: u64 = 256 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HealthPool {
+    Reported(usize),
+    /// ragon-serve's answer; its metrics tell the pool.
+    ReadMetrics,
+    /// SGLang and vLLM answer with an empty body; the metrics settle it.
+    Empty,
+}
+
+fn health_pool(body: &[u8]) -> Option<HealthPool> {
+    if body.len() as u64 > HEALTH_BODY_MAX {
+        return None;
+    }
+    let text = std::str::from_utf8(body).ok()?.trim();
+    if text.is_empty() {
+        return Some(HealthPool::Empty);
+    }
+    if text.eq_ignore_ascii_case("ok") {
+        return Some(HealthPool::ReadMetrics);
+    }
+    let value: Value = serde_json::from_str(text).ok()?;
+    if let Some(status) = value.as_str() {
+        return status.eq_ignore_ascii_case("ok").then_some(HealthPool::ReadMetrics);
+    }
+    let object = value.as_object()?;
+    if let Some(status) = object.get("status")
+        && !status.as_str()?.eq_ignore_ascii_case("ok")
+    {
+        return None;
+    }
+    match object.get("session_pool") {
+        Some(count) => parse_pool(&count.as_u64()?.to_string()).map(HealthPool::Reported),
+        None if object.contains_key("status") => Some(HealthPool::ReadMetrics),
+        None => None,
+    }
+}
+
+fn metrics_pool(body: &[u8]) -> Option<usize> {
+    let mut pool = None;
+    for line in std::str::from_utf8(body).ok()?.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("ragon:sessions") else { continue };
+        if !rest.starts_with('{') && !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let (series, sample) = line.rsplit_once(char::is_whitespace)?;
+        if series != "ragon:sessions" && !(series.starts_with("ragon:sessions{") && series.ends_with('}')) {
+            return None;
+        }
+        let (whole, fraction) = sample.split_once('.').unwrap_or((sample, ""));
+        if pool.is_some() || !whole.bytes().all(|b| b.is_ascii_digit()) || !fraction.bytes().all(|b| b == b'0') {
+            return None;
+        }
+        pool = Some(parse_pool(whole)?);
+    }
+    pool
+}
+
+/// Whether these metrics are of an engine that has no session pool to report. ragon-serve writes `ragon:`
+/// series beside the `sglang:` ones, so one `ragon:` series, readable or not, is a pool that is not known now.
+/// SGLang may write no series before its first request: then the empty health answer alone tells.
+fn reports_no_pool(health: HealthPool, metrics: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(metrics) else { return false };
+    let has = |prefix: &str| text.lines().any(|line| line.trim_start().starts_with(prefix));
+    !text.contains("ragon:") && (health == HealthPool::Empty || has("sglang:") || has("vllm:"))
+}
+
+/// The live engine reports its allocated resident slots in the ragon:sessions gauge.
+/// A configured limit can restrict admission, but cannot supply an unobserved capacity.
+pub fn model_session_pool(host: &str, port: u16, configured: Option<usize>) -> SessionPool {
+    model_session_pool_for(host, port, configured, &[], Path::new(""))
+}
+
+fn model_session_pool_for(
+    host: &str,
+    port: u16,
+    configured: Option<usize>,
+    known: &[Option<&Node>],
+    node_file: &Path,
+) -> SessionPool {
+    let ask = |question, limit| probe_response_for(question, host, port, limit, known, node_file);
+    let Some((200..300, body)) = ask(Question::Health, HEALTH_BODY_MAX) else { return SessionPool::Unanswered };
+    let count = match health_pool(&body) {
+        None => None,
+        Some(HealthPool::Reported(pool)) => Some(pool),
+        Some(health) => match ask(Question::Metrics, METRICS_BODY_MAX) {
+            Some((200..300, metrics)) if reports_no_pool(health, &metrics) => return SessionPool::NotReported,
+            Some((200..300, metrics)) => metrics_pool(&metrics),
+            // SGLang without `--enable-metrics` has no such route; ragon-serve always has it.
+            Some((404, _)) if health == HealthPool::Empty => return SessionPool::NotReported,
+            _ => None,
+        },
+    };
+    count.filter(|count| *count <= configured.unwrap_or(SESSION_POOL_MAX)).map_or(SessionPool::Unanswered, SessionPool::Known)
+}
+
+fn probe_response_for(
+    question: Question,
+    host: &str,
+    port: u16,
+    limit: u64,
+    known: &[Option<&Node>],
+    node_file: &Path,
+) -> Option<(u16, Vec<u8>)> {
+    let base = host_base(host, port);
+    let urls = asked_at(question, &base, known, |url| vpn::leads_to(url, node_file))?;
+    let client = asker(question)?;
+    let url = urls.into_iter().next()?;
+    let response = client.get(url).send().ok()?;
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    response.take(limit + 1).read_to_end(&mut body).ok()?;
+    if body.len() as u64 > limit {
+        return None;
+    }
+    Some((status, body))
 }
 
 /// Reads at most `limit` bytes of `body` as UTF-8 text. `None` when it is longer than `limit`, not
@@ -407,7 +560,8 @@ fn stands_for(
 /// launcher asks (`ask_who` in ragon-rs/src/auth/mod.rs). What it says only turns this program away from that
 /// machine, to a primary that is known here or to none.
 fn follows(saved: &str, known: &[Option<&Node>], node_file: &Path) -> Option<String> {
-    let urls = asked_at(Question::Who, saved, known, |url| vpn::leads_to(url, node_file))?;
+    let mut urls = asked_at(Question::Who, saved, known, |url| vpn::leads_to(url, node_file))?;
+    urls.extend(locator::door_of(saved).iter().flat_map(|door| locator::info_urls(door)));
     let client = asker(Question::Who)?;
     for url in urls {
         let answer = client.get(url).send().ok().filter(|answer| answer.status().is_success());
@@ -431,6 +585,27 @@ fn is_own_address(ip: IpAddr) -> bool {
     vpn::sent_from(ip) == Some(ip)
 }
 
+/// The system `requirements.toml` (`RAGON_REQUIREMENTS_TOML`, else the platform default; empty = none).
+fn system_requirements_path() -> Option<PathBuf> {
+    match std::env::var("RAGON_REQUIREMENTS_TOML") {
+        Ok(val) if val.trim().is_empty() => None,
+        Ok(val) => Some(PathBuf::from(val)),
+        Err(_) => Some(if cfg!(windows) { PathBuf::from(r"C:\requirements.toml") } else { PathBuf::from("/etc/codex/requirements.toml") }),
+    }
+}
+
+/// Whether one `requirements.toml` sets `[features] in_app_local_automation = false`.
+/// A missing, non-regular or unparsable file disables nothing.
+fn requirements_disable_automations(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else { return false };
+    let Ok(table) = raw.parse::<toml::Table>() else { return false };
+    table.get("features").and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).and_then(toml::Value::as_bool) == Some(false)
+}
+
 /// The machine the scheduler runs on.
 pub struct HostMachine {
     home: PathBuf,
@@ -438,6 +613,8 @@ pub struct HostMachine {
     /// The configured model server; [`HostMachine::model_server`] says which one is used.
     model_host: Option<ModelHost>,
     model_port: u16,
+    /// Sessions the node's engine was launched with; `/health` only says `ok`.
+    session_pool: Option<usize>,
     /// The runner executable beside Ragon, or explicit argv for a synthetic machine.
     run_one: Vec<OsString>,
     /// Optional explicit command line for `ragon-admin` (Night Shift window runner).
@@ -448,6 +625,8 @@ pub struct HostMachine {
     app_server_socket: Option<PathBuf>,
     connect_app_server: Option<ConnectAppServer>,
     codex_home: PathBuf,
+    /// Extra `requirements.toml` files read besides `<codex_home>/requirements.toml`.
+    requirements_paths: Vec<PathBuf>,
     children: Vec<Child_>,
     /// The place of the run that starts next, held in the machine's queue of agent runs.
     held: Option<Held>,
@@ -464,12 +643,14 @@ impl HostMachine {
             night_dir: codex_home.join("night"),
             model_host: ModelHost::read(|name| std::env::var(name).ok()).or_else(|| ModelHost::in_file(home)),
             model_port,
+            session_pool: configured_session_pool(),
             run_one,
             night_admin: None,
             ragon_bin: None,
             app_server_socket: None,
             connect_app_server: None,
             codex_home: codex_home.to_path_buf(),
+            requirements_paths: system_requirements_path().into_iter().collect(),
             children: Vec::new(),
             held: None,
             search_path: std::env::var_os("PATH").unwrap_or_default(),
@@ -489,11 +670,23 @@ impl HostMachine {
         self
     }
 
+    /// Sets the session pool the engine was launched with (tests, and a caller that knows it).
+    pub fn with_session_pool(mut self, pool: Option<usize>) -> Self {
+        self.session_pool = pool;
+        self
+    }
+
     /// Uses the same configured model endpoint as the caller's app-server.
     pub fn with_model_host(mut self, host: Option<ModelHost>) -> Self {
         if host.is_some() {
             self.model_host = host;
         }
+        self
+    }
+
+    /// Replaces the system `requirements.toml` paths (tests).
+    pub fn with_requirements_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.requirements_paths = paths;
         self
     }
 
@@ -786,7 +979,7 @@ impl HostMachine {
         let (program, base_args) = admin_argv.split_first().ok_or_else(|| "no night runner is configured".to_string())?;
         let mut command = Command::new(program);
         command.args(base_args).args(["night", "run"]);
-        if let Some(end) = sidecar.window_end.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(end) = sidecar.effective_window_end() {
             command.args(["--until", end]);
         }
         if self.home.is_dir() {
@@ -931,6 +1124,14 @@ impl Machine for HostMachine {
         self.reap();
     }
 
+    fn automations_disabled(&self) -> bool {
+        self.requirements_paths
+            .iter()
+            .cloned()
+            .chain(std::iter::once(self.codex_home.join("requirements.toml")))
+            .any(|path| requirements_disable_automations(&path))
+    }
+
     /// A machine without `ragon-admin` is a client: it has no queue, as it has no Night Shift.
     fn place(&mut self, run_id: &str) -> Place {
         self.held = None;
@@ -972,6 +1173,17 @@ impl Machine for HostMachine {
 
     fn benchmark(&self) -> Option<String> {
         benchmark_reason(&self.night_dir, &self.home, crate::service::wave2_enabled(&self.codex_home))
+    }
+
+    fn session_pool(&self) -> SessionPool {
+        let (url, node) = self.model_server();
+        model_session_pool_for(
+            &url,
+            self.model_port,
+            self.session_pool,
+            &[node.as_ref(), self.remembered().as_ref()],
+            &self.node_file(),
+        )
     }
 
     fn model_up(&self) -> bool {
@@ -1656,6 +1868,24 @@ mod tests {
         assert!(!known("192.0.2.7") && !known("node.example."));
     }
 
+    /// Tracker #2047: the model port is closed to the network, and the cluster's own address serves.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_model_server_behind_its_door_is_up() {
+        let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/closed_model_port.py");
+            for case in ["serves", "stopped", "another-server", "no-door"] {
+                let mut run = Command::new("python3");
+                run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap());
+                let run = run.args(["--exact", "host::tests::a_model_server_behind_its_door_is_up", "--nocapture"]).output().unwrap();
+                assert!(run.status.success(), "{case}: {}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            }
+            return;
+        };
+        let host = format!("http://[::ffff:127.0.0.1]:{}", std::env::var("RAGON_TEST_MODEL_PORT").unwrap());
+        assert_eq!(model_answers(&host, 8000, &[], Path::new("no-node.json")), case == "serves");
+    }
+
     /// Tracker #1898: every request of the scheduler itself to a model server or a node.
     #[test]
     fn what_the_scheduler_asks_by_itself_and_where() {
@@ -1703,5 +1933,36 @@ mod tests {
         assert_eq!(saved(&[host]), Some(false));
         assert_eq!(saved(&[host, (mark, "http://b:1")]), Some(false), "typed later");
         assert_eq!(saved(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    #[test]
+    fn ambiguous_or_out_of_range_capacity_is_unknown() {
+        for report in [
+            "ragon:sessions 0", "ragon:sessions 4097", "ragon:sessions 2.5",
+            "ragon:sessions NaN", "ragon:sessions_resident 4", "ragon:sessions 4\nragon:sessions 6",
+        ] {
+            assert_eq!(metrics_pool(report.as_bytes()), None);
+        }
+        assert!(health_pool(br#"{"status":"down","session_pool":4}"#).is_none());
+        assert!(health_pool(br#"{"session_pool":4097}"#).is_none());
+    }
+
+    #[test]
+    fn an_engine_without_a_pool_is_told_from_a_ragon_serve_that_says_too_little() {
+        let (ok, empty) = (health_pool(b"ok").unwrap(), health_pool(b"").unwrap());
+        for (health, metrics, never) in [
+            (empty, "", true),
+            (empty, "vllm:num_requests_running 0", true),
+            (ok, "sglang:num_running_reqs 0", true),
+            (ok, "", false),
+            (ok, "sglang:num_running_reqs 0\nragon:batch 4", false),
+            (empty, "ragon:sessions x", false),
+        ] {
+            assert_eq!(reports_no_pool(health, metrics.as_bytes()), never, "{health:?} {metrics:?}");
+        }
     }
 }

@@ -19,6 +19,7 @@ These are the default keys of the terminal agent, the screen you get when you ru
 | `Alt+R` | Switch raw output on or off |
 | `Alt+,` or `Shift+Down` | Lower the reasoning effort |
 | `Alt+.` or `Shift+Up` | Raise the reasoning effort |
+| `Alt+S` | Stop waiting for the [advisor](advisor.md), while its line is shown |
 
 ## Edit a message
 

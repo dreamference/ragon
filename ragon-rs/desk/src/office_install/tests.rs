@@ -127,6 +127,7 @@ fn the_platform_command_builders_install_for_this_user_only() {
     assert_eq!(soffice_in(Os::Windows, Path::new("/r"), Path::new("/h"), None), None);
 }
 
+#[cfg(unix)]
 #[test]
 fn linux_downloads_after_consent_checks_the_digest_and_installs_without_root() {
     let tarball = b"pretend archive";

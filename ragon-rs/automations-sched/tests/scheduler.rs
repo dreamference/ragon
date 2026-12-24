@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use ragon_automations::{
     AutomationCreate, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, RunRecord, RunState, Sidecar,
 };
-use ragon_automations_sched::engine::{Control, Machine, Scheduler, Settings};
+use ragon_automations_sched::engine::{Control, Machine, Scheduler, SessionPool, Settings};
 use ragon_automations_sched::place::Place;
 use tempfile::TempDir;
 
@@ -28,15 +28,32 @@ struct Fake {
     room: Result<bool, String>,
     asked: Vec<String>,
     left: Vec<String>,
+    disabled: bool,
+    pool: Option<usize>,
+    /// People's sessions open on the node (AU-3).
+    people: usize,
 }
 
 impl Fake {
+    /// A person opens a model session: it takes a free one of the pool, the way the engine does.
+    fn open_person_session(&mut self) -> bool {
+        let pool = self.pool.unwrap_or(0);
+        if self.running + self.people < pool {
+            self.people += 1;
+            true
+        } else {
+            false
+        }
+    }
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new() }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), people: 0 }
     }
 }
 
 impl Machine for Fake {
+    fn automations_disabled(&self) -> bool {
+        self.disabled
+    }
     fn running(&self, night: bool) -> usize {
         if night { 0 } else { self.running }
     }
@@ -45,6 +62,9 @@ impl Machine for Fake {
     }
     fn benchmark(&self) -> Option<String> {
         self.benchmark.clone()
+    }
+    fn session_pool(&self) -> SessionPool {
+        self.pool.map_or(SessionPool::Unanswered, SessionPool::Known)
     }
     fn model_up(&self) -> bool {
         self.model_up
@@ -311,16 +331,17 @@ fn the_queue_is_first_in_first_out() {
 }
 
 #[test]
-fn a_benchmark_skips_then_the_run_is_caught_up_after_it() {
+fn a_benchmark_holds_the_run_in_the_queue_with_a_note_then_it_runs() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
     rig.machine.benchmark = Some("a SWE-bench run".to_string());
     rig.tick(T0 + HOUR + 10_000);
     rig.tick(T0 + HOUR + 20 * MIN);
     assert!(rig.machine.started.is_empty());
-    let skipped = rig.records();
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0].skip_reason.as_deref(), Some("benchmark running"));
+    let notes = rig.records();
+    assert_eq!(notes.len(), 1, "one inbox note, however long the gate holds");
+    assert_eq!(notes[0].skip_reason.as_deref(), Some(ragon_automations_sched::engine::NOTE_GATE_WAIT));
+    assert!(!notes[0].archived, "the note shows in the inbox");
     rig.machine.benchmark = None;
     rig.tick(T0 + HOUR + 30 * MIN);
     assert_eq!(rig.machine.started.len(), 1);
@@ -472,7 +493,8 @@ fn the_night_kind_is_not_run_late() {
 
 #[test]
 fn a_benchmark_skip_is_not_caught_up_after_a_pause_and_resume() {
-    let mut rig = rig(HOURLY);
+    // A heartbeat is stale after a benchmark, so it still skips (AU-7 holds standalone runs only).
+    let mut rig = rig_with(AutomationKind::Heartbeat, HOURLY, "UTC", None);
     rig.tick(T0 + 10 * MIN);
     rig.machine.benchmark = Some("a SWE-bench run".to_string());
     rig.tick(T0 + HOUR + 10_000);
@@ -748,6 +770,9 @@ fn heartbeat_admission_enforces_five_minute_floor_and_never_catches_up_on_busy_b
         fn running(&self, _night: bool) -> usize {
             2
         }
+        fn session_pool(&self) -> SessionPool {
+            SessionPool::Known(4)
+        }
         fn automation_running(&self, _id: &str) -> bool {
             false
         }
@@ -799,6 +824,9 @@ fn heartbeats_never_run_two_at_once_on_same_thread_or_mid_turn_thread() {
     impl Machine for ThreadAwareMachine {
         fn running(&self, night: bool) -> usize {
             if night { 0 } else { self.active_threads.len() }
+        }
+        fn session_pool(&self) -> SessionPool {
+            SessionPool::Known(4)
         }
         fn automation_running(&self, _id: &str) -> bool {
             false
@@ -1010,7 +1038,7 @@ done
             for mut stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = stream.read(&mut [0; 4096]);
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"session_pool\":3}");
             }
         });
         address
@@ -1183,4 +1211,393 @@ fn a_paused_automation_gives_up_its_turn() {
     rig.tick(T0 + HOUR + MIN);
     assert_eq!(rig.machine.left, rig.machine.asked);
     assert!(rig.machine.started.is_empty());
+}
+
+#[test]
+fn requirements_disabling_automations_keep_the_scheduler_silent_and_write_no_record() {
+    // Spec §1 row 2: under `in_app_local_automation = false` nothing is scheduled. Every condition
+    // that would otherwise write a skip (model down, benchmark) is set, so a record would show.
+    let mut rig = rig(HOURLY);
+    rig.machine.disabled = true;
+    rig.machine.model_up = false;
+    rig.machine.benchmark = Some("night benchmark".to_string());
+    rig.control.request_run("watch", "r-manual");
+    for hour in 1..=6 {
+        let report = rig.tick(T0 + hour * HOUR + 5 * MIN);
+        assert!(report.started.is_empty() && report.skipped.is_empty() && report.errors.is_empty());
+        assert_eq!((report.missed, report.interrupted), (0, 0));
+    }
+    assert!(rig.machine.started.is_empty());
+    assert!(rig.records().is_empty(), "no run record, not even a skipped one");
+    assert_eq!(rig.count(RunState::Skipped), 0);
+    assert!(rig.control.take_requested().is_empty(), "the manual request was dropped, not queued");
+
+    // Lifting the requirement does not catch up the hours spent off.
+    rig.machine.disabled = false;
+    rig.machine.model_up = true;
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 6 * HOUR + 10 * MIN);
+    assert!(rig.machine.started.is_empty() && rig.records().is_empty());
+    rig.tick(T0 + 7 * HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 1);
+}
+
+#[test]
+fn a_pool_of_four_runs_two_of_five_due_runs_and_keeps_two_sessions_for_people() {
+    // AU-3: the pool minus two sessions kept for people; the rest queue.
+    let mut rig = rig(HOURLY);
+    for n in 1..=4 {
+        create(&rig.store, &format!("extra-{n}"), AutomationKind::Cron, HOURLY, T0, None);
+    }
+    rig.machine.pool = Some(4);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 2, "two run");
+    assert_eq!(rig.machine.running, 2, "two of the four sessions stay free for people");
+    assert!(rig.machine.running <= 4 - ragon_automations_sched::engine::PEOPLE_SESSIONS);
+    assert!(rig.machine.open_person_session(), "the first person's session opens");
+    assert!(rig.machine.open_person_session(), "the second person's session opens");
+    assert!(!rig.machine.open_person_session(), "the pool is full, the third waits");
+    rig.machine.people = 0;
+    let all = rig.store.list_runs(None, None).unwrap();
+    assert_eq!(all.len(), 2, "the other three wait in the queue, not skipped");
+    assert!(all.iter().all(|r| r.state != RunState::Skipped));
+    rig.machine.running = 1;
+    rig.tick(T0 + HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 3);
+    assert_eq!(rig.machine.running, 2);
+}
+
+#[test]
+fn a_pool_of_two_or_less_allows_no_automation_and_a_pool_that_grows_starts_the_waiting_run() {
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "second", AutomationKind::Cron, HOURLY, T0, None);
+    rig.machine.pool = Some(2);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert!(rig.machine.started.is_empty(), "no slot, nothing starts");
+    assert_eq!(rig.count(RunState::Skipped), 0, "waiting, not skipped");
+    rig.machine.pool = Some(1);
+    rig.tick(T0 + HOUR + 2 * MIN);
+    assert!(rig.machine.started.is_empty());
+    rig.machine.pool = Some(3);
+    rig.tick(T0 + HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 1, "one slot opened, one run starts");
+    assert_eq!(rig.machine.running, 1);
+    rig.machine.pool = Some(4);
+    rig.tick(T0 + HOUR + 6 * MIN);
+    assert_eq!(rig.machine.started.len(), 2);
+}
+
+#[test]
+fn an_unknown_pool_starts_nothing_and_a_run_that_waits_too_long_is_skipped_with_that_reason() {
+    let mut rig = rig(HOURLY);
+    rig.machine.pool = None;
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert!(rig.machine.started.is_empty(), "capacity unknown fails closed");
+    let skipped = rig.tick(T0 + HOUR + 40 * MIN).skipped;
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.count(RunState::Skipped), 1, "a heartbeat-free run gives up after the slot wait");
+    assert_eq!(skipped[0].1, ragon_automations_sched::engine::REASON_POOL_UNANSWERED);
+}
+
+#[test]
+fn a_run_held_by_the_gate_for_hours_is_not_skipped_and_runs_once_after_it_opens() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    for step in 0..=24 {
+        rig.tick(T0 + HOUR + 10_000 + step * 10 * MIN);
+    }
+    assert!(rig.machine.started.is_empty());
+    let notes: Vec<_> = rig.records().into_iter().filter(|r| r.skip_reason.as_deref() == Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).collect();
+    assert_eq!(notes.len(), 1, "one note and one waiting run; later due times while it waits are missed");
+    assert!(rig.count(RunState::Missed) >= 3);
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 5 * HOUR + 30 * MIN);
+    assert_eq!(rig.machine.started.len(), 1, "runs after the gate opens");
+}
+
+#[test]
+fn a_manual_run_ignores_the_gate_wait_note() {
+    let mut rig = rig(HOURLY);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    rig.control.request_run("watch", "run-manual-1");
+    rig.tick(T0 + 10 * MIN);
+    assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
+}
+
+#[test]
+fn runs_held_by_the_gate_all_run_after_it_opens_and_none_is_skipped_busy() {
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "second", AutomationKind::Cron, HOURLY, T0, None);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    for step in 0..=12 {
+        rig.tick(T0 + HOUR + 10_000 + step * 10 * MIN);
+    }
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 4 * HOUR);
+    assert_eq!(rig.machine.started.len(), 1, "cap 1");
+    rig.machine.running = 0;
+    rig.tick(T0 + 4 * HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 2, "the second runs after the first ends");
+    assert!(rig.records().iter().chain(rig.store.list_runs(Some("second"), None).unwrap().iter()).all(|r| r.skip_reason.as_deref() != Some("node busy")));
+}
+
+#[test]
+fn a_gate_note_does_not_count_toward_the_three_skip_alert() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    rig.tick(T0 + HOUR + 10_000);
+    rig.machine.benchmark = None;
+    rig.machine.project_missing = true;
+    rig.tick(T0 + HOUR + 30 * MIN);
+    rig.tick(T0 + 2 * HOUR + 10_000);
+    let real_skips = rig.records().into_iter().filter(|r| r.state == RunState::Skipped && r.skip_reason.as_deref() != Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).count();
+    assert_eq!(real_skips, 2);
+    let alerts = rig.records().into_iter().filter(|r| r.state == RunState::Skipped && !r.archived && r.skip_reason.as_deref() != Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).count();
+    assert_eq!(alerts, 0, "the gate note plus two real skips is not three");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_launched_pool_reserves_two_live_sessions_for_interactive_requests() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use ragon_automations_sched::host::{HostMachine, ModelHost};
+
+    let mut rig = rig(HOURLY);
+    for n in 1..5 {
+        create(&rig.store, &format!("extra-{n}"), AutomationKind::Cron, HOURLY, T0, None);
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (opened, sessions) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let mut running = Vec::new();
+        let mut people = 0;
+        for connection in listener.incoming() {
+            let mut socket = connection.unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut interactive = false;
+            for header in reader.lines() {
+                let header = header.unwrap();
+                if header.is_empty() { break }
+                interactive |= header.eq_ignore_ascii_case("x-fixture-person: yes");
+            }
+            let mut status = "200 OK";
+            let body = if first.starts_with("GET /metrics ") {
+                "ragon:sessions{model_name=\"fixture\"} 4.000000\n"
+            } else if first.starts_with("GET /health ") {
+                "ok"
+            } else if first.starts_with("POST /v1/chat/completions ") {
+                if running.len() + people >= 4 {
+                    status = "503 Service Unavailable";
+                } else if interactive {
+                    people += 1;
+                } else {
+                    running.push(socket);
+                    opened.send(()).unwrap();
+                    continue;
+                }
+                "{}"
+            } else {
+                panic!("unexpected fixture request: {first}");
+            };
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            if status.starts_with("503") { break }
+        }
+        for mut socket in running {
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        }
+    });
+    let runner = r#"import os, urllib.request as http
+client = http.build_opener(http.ProxyHandler({}))
+client.open(http.Request(os.environ['DREAMFERENCE_VLLM_HOST'] + '/v1/chat/completions', method='POST'), timeout=8).read()
+"#;
+    let home = rig._dir.path();
+    let mut machine = HostMachine::new(home, home)
+        .with_model_host(Some(ModelHost { url: url.clone(), saved: false }))
+        .with_runner(vec!["python3".into(), "-c".into(), runner.into()])
+        .with_search_path("");
+    rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+    let tick = rig.scheduler.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+    assert_eq!(tick.started.len(), 2);
+    assert_eq!(rig.store.list_runs(None, None).unwrap().len(), 2);
+    for _ in 0..2 {
+        sessions.recv_timeout(Duration::from_secs(5)).expect("an automation opened its session");
+    }
+    let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+    for expected in [200, 200, 503] {
+        let response = client.post(format!("{url}/v1/chat/completions")).header("x-fixture-person", "yes").send().unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+    }
+    server.join().unwrap();
+}
+
+/// A status and a body, or `None` for a connection that closes without an answer.
+#[cfg(unix)]
+type Answer = Option<(u16, &'static str)>;
+
+/// A stand-in model server: what `GET /health` and `GET /metrics` answer now. It serves until the test
+/// process ends.
+#[cfg(unix)]
+struct ModelStandIn {
+    url: String,
+    answers: std::sync::Arc<std::sync::Mutex<(Answer, Answer)>>,
+}
+
+#[cfg(unix)]
+impl ModelStandIn {
+    fn new(health: Answer, metrics: Answer) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let answers = std::sync::Arc::new(std::sync::Mutex::new((health, metrics)));
+        let shared = answers.clone();
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut lines = BufReader::new(socket.try_clone().unwrap()).lines().map_while(Result::ok);
+                let first = lines.next().unwrap_or_default();
+                let _ = lines.take_while(|line| !line.is_empty()).count();
+                let (health, metrics) = *shared.lock().unwrap();
+                let answer = if first.starts_with("GET /health ") { health } else { metrics };
+                if let Some((status, body)) = answer {
+                    let _ = write!(socket, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            }
+        });
+        Self { url, answers }
+    }
+
+    /// This machine's scheduler side, following the stand-in, with a runner that stays until it is killed.
+    fn machine(&self, home: &std::path::Path) -> ragon_automations_sched::host::HostMachine {
+        use ragon_automations_sched::host::{HostMachine, ModelHost};
+        HostMachine::new(home, home)
+            .with_model_host(Some(ModelHost { url: self.url.clone(), saved: false }))
+            .with_session_pool(None)
+            .with_runner(vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()])
+            .with_search_path("")
+    }
+}
+
+/// Three hourly automations and a scheduler with this `max_parallel`.
+#[cfg(unix)]
+fn three_due(max_parallel: usize) -> Rig {
+    let mut rig = rig(HOURLY);
+    for id in ["second", "third"] {
+        create(&rig.store, id, AutomationKind::Cron, HOURLY, T0, None);
+    }
+    let mut settings = Settings::new("box-a", "UTC");
+    settings.max_parallel = max_parallel;
+    rig.scheduler = Scheduler::new(rig.store.clone(), settings);
+    rig
+}
+
+/// The reasons in the inbox: what is on a record that is not archived.
+fn inbox_reasons(rig: &Rig) -> Vec<String> {
+    rig.store.list_runs(None, None).unwrap().into_iter().filter(|r| !r.archived).filter_map(|r| r.skip_reason).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pool_the_engine_reports_is_the_limit_and_max_parallel_is_not() {
+    let server = ModelStandIn::new(Some((200, "ok")), Some((200, "sglang:num_running_reqs 0\nragon:sessions 5\n")));
+    let mut rig = three_due(1);
+    let mut machine = server.machine(rig._dir.path());
+    rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+    let tick = rig.scheduler.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+    assert_eq!(tick.started.len(), 3, "a pool of five less two for people");
+    assert_eq!(inbox_reasons(&rig), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_engine_that_never_reports_a_pool_runs_under_max_parallel() {
+    for (engine, health, metrics) in [
+        ("SGLang", "", (200, "sglang:num_running_reqs{model_name=\"m\"} 0.0\n")),
+        ("SGLang before its first request", "", (200, "")),
+        ("SGLang without --enable-metrics", "", (404, "{\"detail\":\"Not Found\"}")),
+        ("vLLM", "", (200, "# TYPE vllm:num_requests_running gauge\nvllm:num_requests_running{engine=\"0\"} 0.0\n")),
+        ("vLLM behind a proxy that says ok", "ok", (200, "vllm:num_requests_running{engine=\"0\"} 0.0\n")),
+    ] {
+        for max_parallel in [1, 2] {
+            let server = ModelStandIn::new(Some((200, health)), Some(metrics));
+            let mut rig = three_due(max_parallel);
+            let mut machine = server.machine(rig._dir.path());
+            rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+            let tick = rig.scheduler.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+            assert_eq!(tick.started.len(), max_parallel, "{engine}, max_parallel = {max_parallel}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ragon_serve_that_does_not_answer_just_now_holds_the_runs_and_the_inbox_says_why() {
+    // It answers its health check, but not how many sessions it has.
+    for (health, silent) in [
+        ("ok", None),
+        ("ok", Some((503, "busy"))),
+        ("ok", Some((404, "not found"))),
+        ("ok", Some((200, ""))),
+        ("ok", Some((200, "sglang:num_running_reqs 0\nragon:batch 4\n"))),
+        ("", None),
+        ("", Some((503, "busy"))),
+    ] {
+        let server = ModelStandIn::new(Some((200, health)), silent);
+        let mut rig = three_due(2);
+        let mut machine = server.machine(rig._dir.path());
+        rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+        let due = T0 + HOUR + 10_000;
+        for at in [due, due + 6 * MIN, due + 7 * MIN] {
+            let tick = rig.scheduler.tick(&mut machine, &rig.control, at).unwrap();
+            assert!(tick.started.is_empty() && tick.skipped.is_empty(), "{health:?} {silent:?}: {tick:?}");
+        }
+        let reasons = inbox_reasons(&rig);
+        assert_eq!(reasons.len(), 3, "one note per waiting run, {health:?} {silent:?}: {reasons:?}");
+        assert!(reasons.iter().all(|reason| reason.contains("did not say how many sessions")), "{reasons:?}");
+
+        server.answers.lock().unwrap().1 = Some((200, "ragon:sessions 5\n"));
+        let tick = rig.scheduler.tick(&mut machine, &rig.control, due + 8 * MIN).unwrap();
+        assert_eq!(tick.started.len(), 3, "{health:?} {silent:?}: they start once it answers");
+    }
+}
+
+#[test]
+fn a_pool_with_no_session_beyond_the_two_for_people_says_so_in_the_inbox() {
+    let mut rig = rig(HOURLY);
+    rig.machine.pool = Some(2);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert!(inbox_reasons(&rig).is_empty(), "a short wait is no news");
+    rig.tick(T0 + HOUR + 6 * MIN);
+    rig.tick(T0 + HOUR + 7 * MIN);
+    let reasons = inbox_reasons(&rig);
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(reasons[0].contains("kept for people"), "{reasons:?}");
+    let skipped = rig.tick(T0 + HOUR + 40 * MIN).skipped;
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].1.contains("kept for people"), "{skipped:?}");
+    assert!(rig.machine.started.is_empty());
+}
+
+#[test]
+fn a_run_that_waits_behind_another_run_leaves_no_note() {
+    let mut rig = rig(HOURLY);
+    rig.machine.running = 1;
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    rig.tick(T0 + HOUR + 6 * MIN);
+    assert!(inbox_reasons(&rig).is_empty());
+    assert_eq!(rig.tick(T0 + HOUR + 40 * MIN).skipped[0].1, "node busy");
 }

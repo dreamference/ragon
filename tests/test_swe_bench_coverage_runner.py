@@ -9,8 +9,11 @@ from dreamference.swe_bench import SweBenchRunStore
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
 from dreamference.swe_bench.swe_bench_runtime import SweBenchRuntime
+from tests.test_swe_bench import (
+    _bench_clock,  # noqa: F401
+    run,
+)
 from tests.test_swe_bench import bench as swe_bench_machine  # noqa: F401
-from tests.test_swe_bench import run
 
 
 @pytest.fixture

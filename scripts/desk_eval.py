@@ -82,6 +82,7 @@ USAGE_ERROR_EXIT: Final[int] = 2
 MIN_CSV_COLUMNS: Final[int] = 1
 INTERNAL_WORKER_MIN_ARGS: Final[int] = 4
 EXEC_WORKER_MIN_ARGS: Final[int] = 2
+WINDOWS_OS_NAME: Final[str] = "nt"
 
 WEIGHT_INPUT: Final[float] = 0.25
 WEIGHT_CACHED: Final[float] = 0.025
@@ -110,6 +111,7 @@ MODE_NONE: Final[str] = "none"
 
 EVENT_MSG_TYPE: Final[str] = "event_msg"
 TOKEN_COUNT_SUBTYPE: Final[str] = "token_count"
+TURN_COMPLETED_TYPE: Final[str] = "turn.completed"
 AGENT_MESSAGE_SUBTYPE: Final[str] = "agent_message"
 RESPONSE_ITEM_TYPE: Final[str] = "response_item"
 MESSAGE_SUBTYPE: Final[str] = "message"
@@ -568,6 +570,9 @@ def parse_ragon_json_stream(stream_text: str) -> tuple[TokenUsage, str]:
         updated_usage = _extract_event_usage(record)
         if updated_usage is not None:
             usage = updated_usage
+        turn_usage = _extract_turn_usage(record)
+        if turn_usage is not None:
+            usage = usage.add(turn_usage)
         msg = _extract_assistant_text(record)
         if msg:
             last_message = msg
@@ -583,6 +588,20 @@ def _loads_dict(raw: str) -> dict[str, object] | None:
     except json.JSONDecodeError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _extract_turn_usage(record: Mapping[str, object]) -> TokenUsage | None:
+    """Read one turn's usage from ``ragon exec --json``, which reports it per turn."""
+    if record.get("type") != TURN_COMPLETED_TYPE:
+        return None
+    usage = record.get("usage")
+    if not isinstance(usage, Mapping):
+        return None
+    return TokenUsage(
+        input_tokens=_as_int(usage.get("input_tokens")),
+        cached_input_tokens=_as_int(usage.get("cached_input_tokens")),
+        output_tokens=_as_int(usage.get("output_tokens")),
+    )
 
 
 def _extract_event_usage(record: Mapping[str, object]) -> TokenUsage | None:
@@ -676,6 +695,8 @@ def run_agent(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
             check=False,
         )
@@ -849,6 +870,8 @@ def _check_binary_deliverable(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=DEFAULT_CHECK_TIMEOUT_S,
             check=False,
         )
@@ -1132,10 +1155,12 @@ def _internal_desk_worker(argv: Sequence[str]) -> int:
     if action == WORKER_CHECK_OFFICE:
         return _worker_check_office(lock_root, office_mode, rest)
     desk_formats_mod = importlib.import_module("desk_check_formats")
-    desk_limits_mod = importlib.import_module("desk_limits")
     cap = int(rest[0])
-    if cap:
-        desk_limits_mod.apply_address_limit(cap)
+    if cap and os.name == WINDOWS_OS_NAME:
+        # Windows has no RLIMIT_AS: the shim's job object caps the worker, as in desk_tool.py.
+        importlib.import_module("desk_windows").enter_job(cap)
+    elif cap:
+        importlib.import_module("desk_limits").apply_address_limit(cap)
     if action == WORKER_EXEC:
         return (
             OPEN_FAILURE_EXIT
@@ -1184,6 +1209,8 @@ def grade_correct(task: DeskTask, workdir: Path) -> CorrectResult:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=DEFAULT_CHECK_TIMEOUT_S,
             check=False,
         )

@@ -265,6 +265,14 @@ pub struct Primary {
     ca_pem: Option<Vec<u8>>,
 }
 
+/// This machine's node id, when it is a node.
+fn own_node_id() -> Option<String> {
+    ragon_node_locator::node_id_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+}
+
 fn http_error(error: reqwest::Error) -> anyhow::Error {
     anyhow::anyhow!("could not reach the accounts server: {error}")
 }
@@ -297,7 +305,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         let lenient = base().danger_accept_invalid_certs(true).build().context("could not build the HTTP client")?;
         if let Some(found) = get_text(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info) {
             if let Some(pem) = get_text(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
-                super::meet(codex_home, &gate, &found, &pem)?;
+                super::meet_at(codex_home, &gate, &found, &pem).await?;
                 ca_pem = Some(pem.into_bytes());
             }
             info = Some(found);
@@ -308,7 +316,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         if ca_pem.is_none() {
             let remembered = pin::trusted_at(codex_home, &super::node_label(&gate))?.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
             if let Some(id) = remembered {
-                let path = pin::path(codex_home, &id);
+                let path = pin::path_at(codex_home, &id, &gate);
                 match std::fs::read(&path) {
                     Ok(pem) => {
                         ca_pem = Some(pem);
@@ -333,10 +341,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     if verified_node_id.is_none()
         && reqwest::Url::parse(&gate).is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
     {
-        verified_node_id = ragon_node_locator::node_id_file()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty());
+        verified_node_id = own_node_id();
     }
     let client = builder.build().context("could not build the HTTP client")?;
     if info.is_none() {
@@ -361,7 +366,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
 ///
 /// `text` is the string table in `lang`, placeholders unfilled, keyed by the [`Key`] names.
 /// `accounts` is the gate's info, `setup` and `local` its `GET /ragon/v1/setup` (`false` when the
-/// gate has none), `signedIn` whether the stored entry holds a session, `user` and `role` its own claims (read offline, as `ragon
+/// gate has none); with accounts off, `local` is whether the gate is this machine's own. `signedIn` whether the stored entry holds a session, `user` and `role` its own claims (read offline, as `ragon
 /// doctor` does), `apiKey` whether the bearer is a key rather than a session.
 pub async fn status_json(gate: &str, codex_home: &Path, lang: Lang) -> Value {
     match connect(gate, codex_home).await {
@@ -460,6 +465,12 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         doc["local"] = Value::Bool(setup.local);
         doc["company"] = Value::Bool(setup.company);
         doc["passwordLogin"] = Value::Bool(setup.password_login);
+    } else if let Some(info) = &primary.info
+        && !info.accounts
+    {
+        // With accounts off the gate has no setup page: the primary is this machine when it
+        // names this machine's own id and follows no other.
+        doc["local"] = Value::Bool(info.follows.is_none() && own_node_id().as_deref() == Some(info.node_id.as_str()));
     }
     let entry = primary.entry();
     let session = entry.as_ref().and_then(|e| e.pointer("/tokens/access_token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
@@ -581,7 +592,7 @@ impl Primary {
             return Some(bound.ca_path);
         }
         self.ca_pem.as_ref()?;
-        let path = pin::path(&self.home, self.verified_node_id.as_deref()?);
+        let path = pin::path_at(&self.home, self.verified_node_id.as_deref()?, &self.gate);
         path.is_file().then_some(path)
     }
 

@@ -1,3 +1,5 @@
 {
+  "desktop-app.title": "Threads, side-by-side diffs and commits in one window",
+  "desktop-app.body": "Keep projects and conversations on the left, comment on a hunk or stage and revert lines on the right, and commit or push from the same screen.",
   "desktop-app.alt": "A desktop window with a list of sessions and a diff"
 }

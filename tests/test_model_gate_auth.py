@@ -581,3 +581,65 @@ def test_a_config_that_can_be_read_or_is_absent_decides_as_before(
     monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: False)
     with pytest.raises(RuntimeError, match="Docker"):
         VLLMServerManager().start_server()
+
+
+DAMAGED = {
+    "empty": b"",
+    "half written": b'{"enfo',
+    "not UTF-8": b'{"enforce": false, "x": "\xe9"}',
+    "a number of 5000 digits": b'{"enforce": false, "x": ' + b"9" * 5000 + b"}",
+    "100000 brackets": b"[" * 100000,
+    "a list": b"[]",
+    "no setting": b"{}",
+    "a setting that is no boolean": b'{"enforce": "false"}',
+}
+
+
+@pytest.mark.parametrize("text", DAMAGED.values(), ids=DAMAGED.keys())
+def test_a_damaged_gate_setting_keeps_the_last_value_or_enforces(live, text):
+    """ragon-tracker#2307: it read as "off", so a request without a credential was served."""
+    path = live["state"] / "auth.json"
+    path.write_bytes(text)
+    assert call(live)[:2] == (401, SIGN_IN_BYTES), "no value is known: refused"
+    for value, status in ((False, 200), (True, 401), (False, 200)):
+        enforce(live, value)
+        assert call(live)[0] == status
+        path.write_bytes(text)
+        assert call(live)[0] == status, "the last value read holds"
+
+
+def test_only_a_gate_setting_that_never_was_there_is_off(tmp_path):
+    path = tmp_path / "auth.json"
+    auth = ModelGateAuth(str(tmp_path), None)
+    assert auth.enforce() is False
+    path.mkdir()
+    assert auth.enforce() is True, "there, and not readable"
+    path.rmdir()
+    path.write_text('{"enforce": true}', encoding="utf-8")
+    assert auth.enforce() is True
+    path.unlink()
+    assert auth.enforce() is True, "it was there"
+    if sys.platform != "win32":  # a link there needs a right a test may lack
+        path.symlink_to(tmp_path / "not-mounted.json")
+        assert ModelGateAuth(str(tmp_path), None).enforce() is True
+
+
+def test_a_running_gate_never_meets_a_half_written_setting(node_config, monkeypatch):
+    """The write cut off at its worst moment: the file is open and empty, then the disk is full."""
+    node_config.write_bytes(ENFORCED)
+    seen = []
+
+    def cut_off(self, *_, **__):
+        with self.open("w"):
+            seen.append((model_gate.GATE_DIR / "auth.json").read_bytes())
+        raise OSError(28, "No space left on device")
+
+    before = (model_gate.GATE_DIR / "auth.json").read_bytes()
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "write_text", cut_off)
+        with pytest.raises(OSError, match="No space"):
+            ModelGate.write_auth_settings()
+    assert seen == [before]
+    assert (model_gate.GATE_DIR / "auth.json").read_bytes() == before
+    ModelGate.write_auth_settings()
+    assert staged_enforce() is True

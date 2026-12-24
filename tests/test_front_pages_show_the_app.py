@@ -27,10 +27,25 @@ LANGUAGES: Final[tuple[str, ...]] = tuple(
 SWITCHED: Final[tuple[tuple[str, str, str], ...]] = (
     (r"JetBrains", "jetbrains_plugin", "ragon-rs/web/src/ide_bridge.rs"),
     (r"Claude API", "claude_api", "dreamference"),
+    (r"ragon claude", "claude_api", "ragon-rs/src/claude.rs"),
+    (r"claude_takeover", "claude_takeover", "ragon-rs/src/compat.rs"),
     (r"node pairing", "node_pairing_v2", "ragon-rs/src/auth/mod.rs"),
     (r"remote sessions", "remote_sessions", "ragon-rs/src/lib.rs"),
     (r"native diff", "ide_native_diffs", "ide/vscode/src/diff.ts"),
     (r"messenger groups", "messenger_groups", "ragon-rs/chat/src/cli.rs"),
+    (r"scheduled_view", "scheduled_view", "ragon-rs/web/src/app_session.rs"),
+    (r"Automations in Scheduled", "scheduled_view", "desktop/electron/src/automations.ts"),
+    (r"desk_work", "desk_work", "ragon-rs/desk/src/lib.rs"),
+    (r"Undo in the Files view", "desk_work", "ragon-rs/desk/src/lib.rs"),
+    (r"chat_kakao_images", "chat_kakao_images", "ragon-rs/chat/src/cli.rs"),
+    (r"node_health", "node_health", "dreamference"),
+    (r"public_names", "public_names", "dreamference"),
+    (r"update_rollback", "update_rollback", "ragon-rs/src/update_e2e.rs"),
+    (r"primary_watchdog", "primary_watchdog", "ragon-rs/watchdog/src/lib.rs"),
+    (r"ragon uninstall --node", "node_uninstall", "ragon-rs/src/uninstall.rs"),
+    (r"public_web", "public_web", "ragon-rs/web/src/public_restart.rs"),
+    (r"automations_wave2", "automations_wave2", "ragon-rs/automations-sched/src/service.rs"),
+    (r"ask_typed_reply", "ask_typed_reply", "ragon-rs/web/src/admin/ask/check.rs"),
 )
 OFF: Final[re.Pattern[str]] = re.compile(r"\boff by default\b", re.IGNORECASE)
 
@@ -128,3 +143,62 @@ def test_the_switches_are_real_and_the_check_sees_them(name: str, switch: str, s
     assert any(switch in file.read_text(encoding="utf-8") for file in files)
     assert unmarked(f"Try {name} today.") == [name]
     assert unmarked(f"Try {name}, off by default.") == []
+
+
+@pytest.mark.parametrize("code", ["", *LANGUAGES])
+def test_the_desktop_app_section_has_its_own_heading_and_caption(code: str) -> None:
+    """section#desktop-app carries its own caption and repeats neither surfaces.desktop nor features.c6."""
+    lang = code or "en"
+    html = page(code)
+    section = re.search(
+        r'<section id="desktop-app"[^>]*>\s*<header class="section-intro"><h2>([^<]+)</h2>'
+        r'<p>(.*?)\s*<a href="/docs/apps/desktop/use/">',
+        html,
+        re.DOTALL,
+    )
+    own = strings("desktop-app", lang)
+    surfaces = strings("surfaces", lang)
+    features = strings("features", lang)
+
+    assert section is not None
+    assert (section[1], section[2]) == (own["desktop-app.title"], own["desktop-app.body"])
+    assert own["desktop-app.title"] not in {
+        surfaces["surfaces.desktop.title"],
+        features["features.c6_h"],
+    }
+    assert own["desktop-app.body"] not in {
+        surfaces["surfaces.desktop.body"],
+        features["features.c6_a"],
+        features["features.c6_b"],
+    }
+    headings = re.findall(r"<h[23][^>]*>([^<]+)</h[23]>", html)
+    assert headings.count(own["desktop-app.title"]) == 1
+
+
+def test_the_switch_list_covers_every_user_feature_switch() -> None:
+    """SWITCHED covers scheduled_view, desk_work, ragon claude and the user [features] switches."""
+    covered = {switch for _, switch, _ in SWITCHED}
+
+    assert {
+        "jetbrains_plugin",
+        "claude_api",
+        "claude_takeover",
+        "node_pairing_v2",
+        "remote_sessions",
+        "ide_native_diffs",
+        "messenger_groups",
+        "scheduled_view",
+        "desk_work",
+        "chat_kakao_images",
+        "node_health",
+        "public_names",
+        "update_rollback",
+        "primary_watchdog",
+        "node_uninstall",
+        "public_web",
+        "automations_wave2",
+        "ask_typed_reply",
+    } <= covered
+    assert unmarked("Run ragon claude against your node.") == ["ragon claude"]
+    assert unmarked("Enable scheduled_view in config.toml.") == ["scheduled_view"]
+    assert unmarked("Enable desk_work in config.toml.") == ["desk_work"]

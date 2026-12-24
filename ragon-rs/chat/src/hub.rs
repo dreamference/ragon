@@ -573,6 +573,8 @@ impl Turn {
 
 /// How many messages may wait behind a group thread's running turn, and how many of them one sender's.
 pub const GROUP_QUEUE_PER_THREAD: usize = 8;
+/// Answers-only turns running at once on the node (GR-9); GR-11 adds the per-user and per-group rates.
+pub const ANSWERS_RUNNING_MAX: usize = 4;
 pub const GROUP_QUEUE_PER_SENDER: usize = 2;
 
 /// When no repository can take a phone's Night Shift task.
@@ -837,6 +839,10 @@ enum Reply {
     Choice(&'static str),
 }
 
+/// Every request in a Discord chat is answered with its buttons, and one whose text could not be shown
+/// whole has none. So a typed yes never answers one there: it could approve what nobody has read.
+const DISCORD_BUTTONS_ONLY: &str = "Answer with the buttons on the request, or at a computer: a typed answer does not count in Discord.";
+
 /// The browser's questions waiting on the phone at once; more are refused.
 const MAX_BROWSER_QUESTIONS: usize = 32;
 
@@ -933,6 +939,14 @@ struct NodePairPrompt {
 pub struct Hub {
     config: HubConfig,
     agent: AgentHandle,
+    /// The link that `ragon web` holds to the answers-only profile (`policy.json` `answersOnly`):
+    /// a stranger's tag in a group runs on it and nowhere else. `None` means no answers-only turn
+    /// runs at all (fail closed, GR-9).
+    answers: Option<AgentHandle>,
+    /// The threads of running answers-only turns: each runs on `answers`, alone in its own thread.
+    answers_threads: HashSet<String>,
+    /// The hourly limits of answers-only turns in groups (GR-11).
+    rate: crate::groups::RateLimits,
     /// One link to `ragon web` per bound user (their binding key), started on first use.
     agents: std::sync::Mutex<HashMap<String, AgentHandle>>,
     /// Starts a link that signs in with a binding key; `None` keeps every chat on `agent`.
@@ -1048,6 +1062,9 @@ impl Hub {
         Hub {
             config,
             agent,
+            answers: None,
+            answers_threads: HashSet::new(),
+            rate: crate::groups::RateLimits::default(),
             agents: std::sync::Mutex::new(HashMap::new()),
             factory: None,
             owner: None,
@@ -1077,6 +1094,12 @@ impl Hub {
             airgap_read: Instant::now(),
             accepted: None,
         }
+    }
+
+    /// The answers-only link (GR-9): without it a stranger's tag starts nothing.
+    pub fn with_answers_link(mut self, answers: AgentHandle) -> Hub {
+        self.answers = Some(answers);
+        self
     }
 
     /// Makes every chat with a binding reach the model as its user: `factory` opens a link that
@@ -1386,11 +1409,39 @@ impl Hub {
         // Size (GR-12): 8,000 characters reach the model.
         let text = crate::grouplog::cut_for_model(text);
         let role = self.group_role(chat, sender);
-        // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
-        // until the answers-only profile (GR1) can run one without tools.
-        if role != Role::Member {
+        // Fail closed (GR-9): without the answers-only link, an answers-only sender gets no turn,
+        // no thread and no queue place.
+        if role != Role::Member && self.answers.is_none() {
             if self.refuse(chat, sender, "not-a-member") {
                 crate::grouplog::record(&self.config.dir, (self.clock)(), chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
+            }
+            return;
+        }
+        if role != Role::Member {
+            if off_node(adapter_of(chat)) && self.airgapped {
+                self.notice(chat, airgap_pause(adapter_of(chat)));
+                return;
+            }
+            // GR-11: counted per user and per group, and only here: a member's task is not.
+            let now = (self.clock)();
+            let (line, kind) = match self.rate.check_answers(chat, sender, now) {
+                crate::groups::RateVerdict::Allowed => (None, ""),
+                crate::groups::RateVerdict::User { tell } => (tell.then_some(crate::groups::USER_OVER_LIMIT), "refused-rate-user"),
+                crate::groups::RateVerdict::Group { tell } => (tell.then_some(crate::groups::GROUP_OVER_LIMIT), "refused-rate-group"),
+            };
+            if kind.is_empty() {
+                // The count stays only when a turn started: a busy or unreachable backend costs nothing.
+                if self.answers_turn(chat, sender, &text).await {
+                    crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
+                } else {
+                    self.rate.refund_answers(chat, sender, now);
+                }
+            } else {
+                // Every refusal is audited (GR-15); only the line to the group is said once an hour.
+                crate::grouplog::refusal(&self.config.dir, now, chat, sender, kind);
+                if let Some(line) = line {
+                    self.notice(chat, line);
+                }
             }
             return;
         }
@@ -1549,6 +1600,45 @@ impl Hub {
         if let Some(turn) = self.turns.get_mut(thread) {
             turn.role = Some(role);
             turn.sender = Some(sender.to_string());
+        }
+    }
+
+    /// A stranger's tag (GR-9): a thread of its own on the answers-only link, so it shares nothing
+    /// with the group's thread, the owner's threads or another stranger's tag (GR-10), and a
+    /// request of its own is never run with a member's tools. Capped, so a flood is told to wait.
+    async fn answers_turn(&mut self, chat: &str, sender: &str, text: &str) -> bool {
+        let Some(link) = self.answers.clone() else { return false };
+        if self.answers_threads.len() >= ANSWERS_RUNNING_MAX {
+            // A refusal for capacity is a refusal too (GR-15): audited, though the allowance is refunded.
+            crate::grouplog::refusal(&self.config.dir, (self.clock)(), chat, sender, "refused-capacity");
+            self.notice(chat, "Too many questions are being answered right now: ask again in a minute.");
+            return false;
+        }
+        let started = match link.request("thread/start", json!({ "prompt": "ask" })).await {
+            Ok(started) => started,
+            Err(err) => {
+                self.notice(chat, format!("Ragon is not reachable right now: {err}"));
+                return false;
+            }
+        };
+        let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return false };
+        self.subscribed.insert(thread.clone());
+        self.answers_threads.insert(thread.clone());
+        self.start_turn(chat, &thread, text_input(text)).await;
+        if let Some(turn) = self.turns.get_mut(&thread) {
+            turn.sender = Some(sender.to_string());
+            true
+        } else {
+            self.answers_threads.remove(&thread);
+            false
+        }
+    }
+
+    /// The link a turn on `thread` for `chat` runs on: the answers-only one for a stranger's.
+    fn link_for_turn(&self, chat: &str, thread: &str) -> AgentHandle {
+        match &self.answers {
+            Some(answers) if self.answers_threads.contains(thread) => answers.clone(),
+            _ => self.agent_for(chat),
         }
     }
 
@@ -2170,7 +2260,8 @@ impl Hub {
     }
 
     async fn start_turn(&mut self, chat: &str, thread: &str, input: Value) {
-        let agent = self.agent_for(chat);
+        let agent = self.link_for_turn(chat, thread);
+        let strangers = self.answers_threads.contains(thread);
         self.mark_browser(chat, thread);
         self.turns.insert(
             thread.to_string(),
@@ -2190,7 +2281,7 @@ impl Hub {
                 sealed: Arc::default(),
                 level_asked: Instant::now(),
                 started_ms: now_ms(),
-                role: None,
+                role: strangers.then_some(Role::AnswersOnly),
                 sender: None,
                 changes: Changes::default(),
             },
@@ -3218,6 +3309,7 @@ impl Hub {
     /// After a turn's answer: its approvals close, and messages that waited start the next turn.
     async fn after_turn(&mut self, chat: &str, thread: &str) {
         let chat = chat.to_string();
+        self.answers_threads.remove(thread);
         // Approvals of a finished turn can no longer be answered.
         let stale: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.thread == thread).map(|(id, _)| id.clone()).collect();
         for id in stale {
@@ -3260,6 +3352,13 @@ impl Hub {
     /// that ended while the bridge was away.
     async fn reconnected(&mut self) {
         self.subscribed.clear();
+        // A stranger's turn does not outlive its connection: its link cannot resume or read a thread back.
+        for thread in std::mem::take(&mut self.answers_threads) {
+            if let Some(turn) = self.turns.remove(&thread) {
+                self.send(Outbound::TurnEnded { chat: turn.chat.clone() });
+                self.notice(&turn.chat, "That answer was cut off; ask again.");
+            }
+        }
         let running: Vec<String> = self.turns.keys().cloned().collect();
         for thread in running {
             // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
@@ -3330,6 +3429,16 @@ impl Hub {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
         let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
+        // A stranger's turn asks no one and answers nothing: its link refuses every answer, so the
+        // turn is interrupted instead of left waiting.
+        if self.answers_threads.contains(&thread) {
+            if let (Some(link), Some(turn)) = (self.answers.clone(), self.turns.get(&thread).and_then(|t| t.id.clone())) {
+                tokio::spawn(async move {
+                    let _ = link.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await;
+                });
+            }
+            return;
+        }
         // A group's task asks the owner and the named members, and only about its own folder (GR-7);
         // every other request of a group's turn is declined.
         let in_group = self.turns.get(&thread).is_some_and(|t| t.role.is_some()) || Groups::load(&self.config.dir).is_allowed(&chat);
@@ -3494,7 +3603,12 @@ impl Hub {
                     });
                     return;
                 }
-                let Some(text) = ragon_web_server::automation_tool::phone_question_with_code(&op, &approval[..8]) else { return };
+                // On Discord only the buttons answer, so its card asks for no typed answer.
+                let discord = adapter_of(&chat) == "discord";
+                let Some(mut text) = ragon_web_server::automation_tool::phone_question_with_code(&op, if discord { "" } else { &approval[..8] }) else { return };
+                if discord && let Some(question) = text.strip_suffix("\n\nReply YES or NO.") {
+                    text = question.to_string();
+                }
                 (text, vec!["Yes".to_string(), "No".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "mcpServer/elicitation/request" if ragon_web_server::phone_browser::is_question(method, &json!({ "params": &params })) => {
@@ -3846,6 +3960,10 @@ impl Hub {
                 })
                 .map(|(id, _)| id.clone());
             if let Some(approval) = matched {
+                if adapter_of(chat) == "discord" {
+                    self.notice(chat, DISCORD_BUTTONS_ONLY);
+                    return true;
+                }
                 self.resolve(&approval, if approve { Reply::Approve } else { Reply::Decline });
                 return true;
             }
@@ -3877,6 +3995,14 @@ impl Hub {
         let looks_like_generic_reply = ragon_web_server::automation_tool::parse_automation_confirmation(text).is_some()
             || matches!(word.as_str(), "yes" | "y" | "approve" | "ok" | "✅" | "no" | "n" | "decline" | "❌")
             || ragon_web_server::ascii_uint::<usize>(&word).is_some_and(|n| (1..=9).contains(&n));
+
+        // Before any choice of a card, so a typed yes never reaches an older one either.
+        if adapter_of(chat) == "discord" {
+            if looks_like_generic_reply {
+                self.notice(chat, DISCORD_BUTTONS_ONLY);
+            }
+            return looks_like_generic_reply;
+        }
 
         if let Some((auto_id, _)) = open.iter().filter(|(_, p)| p.method == "item/tool/call").max_by_key(|(_, p)| p.seq) {
             let code = &auto_id[..8.min(auto_id.len())];
@@ -3933,7 +4059,7 @@ impl Hub {
             self.airgapped = (self.airgap)();
             self.airgap_read = now;
             if let Some(file) = &self.config.settings_file {
-                self.config.settings = ChatSettings::load_from(Some(file));
+                self.config.settings = ChatSettings::load_for(self.config.browser_home.as_deref(), Some(file));
             }
         }
         self.withhold_sealed();

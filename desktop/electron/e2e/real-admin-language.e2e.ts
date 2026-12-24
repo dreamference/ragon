@@ -30,12 +30,16 @@ function grant(aud: string): string {
   }), "fixture"].join(".");
 }
 
-interface Primary { gate: string; ca: string; adminReads: () => number; close(): void }
+interface Primary { gate: string; ca: string; programData: string; adminReads: () => number; close(): void }
 
 async function startPrimary(): Promise<Primary> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "language-e2e-tls-"));
   const [key, cert] = [path.join(dir, "k.pem"), path.join(dir, "c.pem")];
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"], { stdio: "ignore" });
+  // On Windows a machine's node id is in its ProgramData, not in anybody's home.
+  const programData = path.join(dir, "ProgramData");
+  fs.mkdirSync(path.join(programData, "Ragon"), { recursive: true });
+  fs.writeFileSync(path.join(programData, "Ragon", "node-id"), NODE);
   const web = grant("ragon-web");
   let adminReads = 0;
   const answer = (response: http.ServerResponse, status: number, body: unknown) => {
@@ -89,7 +93,7 @@ async function startPrimary(): Promise<Primary> {
     close();
     throw error;
   }
-  return { gate: `http://127.0.0.1:${(gate.address() as AddressInfo).port}`, ca: fs.readFileSync(cert, "utf8"), adminReads: () => adminReads, close };
+  return { gate: `http://127.0.0.1:${(gate.address() as AddressInfo).port}`, ca: fs.readFileSync(cert, "utf8"), programData, adminReads: () => adminReads, close };
 }
 
 let app: DrivenApp | null = null;
@@ -114,7 +118,7 @@ async function openWindow(from: Page, view: "ask" | "work"): Promise<Page> {
 test("an open Admin window follows the language, and its own picker reaches Ask and Work", async () => {
   test.setTimeout(180_000);
   const node = primary = await startPrimary();
-  app = await launchOverCdp(packagedExe(), appEnv(node.gate), 45_000, home => {
+  app = await launchOverCdp(packagedExe(), { ...appEnv(node.gate), ...(process.platform === "win32" ? { ProgramData: node.programData } : {}) }, 45_000, home => {
     welcomed(home);
     // This machine is the node: its id and its own CA, as the node install leaves them.
     const files = { [path.join(".config", "dreamference", "node-id")]: NODE, [path.join(".local", "share", "dreamference", "tls", "ca.pem")]: node.ca };

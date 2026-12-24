@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ragon_automations::{
     ADDITIONAL_CONTEXT_KEY, AutomationFile, AutomationInfo, AutomationKind, AutomationPatch,
-    AutomationStatus, AutomationStore, LoadedAutomation, MAX_ID_LEN,
+    AutomationStatus, AutomationStore, EarlierAttempt, LoadedAutomation, MAX_ID_LEN,
     MAX_STANDALONE_PROMPT_CHARS, RunMode, RunRecord, RunState, THREAD_SOURCE_AUTOMATION,
     HEARTBEAT_CLIENT_ID_PREFIX, TURN_TRIGGER_CRON, TURN_TRIGGER_HEARTBEAT, format_automation_info, format_heartbeat_envelope,
     has_findings, parse_rrule, validate_automation_id, validate_heartbeat_prompt,
@@ -44,8 +44,8 @@ pub trait Host {
     fn airgapped_on(&self, cwd: &Path) -> bool;
     /// Whether `/airgapped` is `on` for a turn in the chat `thread`, whose own level comes first.
     fn airgapped_in_thread(&self, thread: &str, cwd: &Path) -> bool;
-    /// Whether scheduled desk work is enabled on this node.
-    fn desk_work_enabled(&self) -> bool { false }
+    /// Whether scheduled desk work is enabled for `codex_home`.
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
     /// The clock, in epoch milliseconds.
     fn now_ms(&self) -> i64;
 }
@@ -109,8 +109,8 @@ impl Host for SystemHost {
         level_counts_as_on(&ragon_airgapped::resolve_automation_thread_in(thread, cwd))
     }
 
-    fn desk_work_enabled(&self) -> bool {
-        user_home().as_deref().is_some_and(ragon_desk::desk_work_enabled)
+    fn desk_work_enabled(&self, codex_home: &Path) -> bool {
+        ragon_desk::desk_work_enabled(codex_home)
     }
 
     fn now_ms(&self) -> i64 {
@@ -179,6 +179,14 @@ struct Ctx<'a> {
     host: &'a dyn Host,
     rec: RunRecord,
     browser_report: Option<BrowserReport>,
+    /// Names this attempt's worktree and branch: the run id for the first attempt, a distinct
+    /// one for each retry, so a retained checkout of a failed attempt never blocks the next.
+    checkout_id: String,
+}
+
+/// The checkout identity of attempt `attempt` (1-based) of a run.
+fn checkout_id(run_id: &str, attempt: u32) -> String {
+    if attempt <= 1 { run_id.to_owned() } else { format!("{run_id}-a{attempt}") }
 }
 
 impl Ctx<'_> {
@@ -221,15 +229,38 @@ where
     T: Transport,
     F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
 {
+    run_attempt(input, 1, Vec::new(), host, connect)
+}
+
+/// One attempt of a run: `attempt` is 1-based and picks the checkout identity; `earlier` is the
+/// evidence of the failed attempts before it, carried into this attempt's record.
+fn run_attempt<T, F>(
+    input: &RunInput<'_>,
+    attempt: u32,
+    earlier: Vec<EarlierAttempt>,
+    host: &dyn Host,
+    connect: F,
+) -> RunRecord
+where
+    T: Transport,
+    F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
+{
     let now = host.now_ms();
-    let rec = RunRecord::starting(
+    let mut rec = RunRecord::starting(
         input.run_id.clone(),
         input.automation.id.clone(),
         input.scheduled_at_ms,
         now,
         input.machine.clone(),
     );
-    let mut ctx = Ctx { input, host, rec, browser_report: None };
+    rec.earlier_attempts = earlier;
+    let mut ctx = Ctx {
+        input,
+        host,
+        rec,
+        browser_report: None,
+        checkout_id: checkout_id(&input.run_id, attempt),
+    };
     // The id names a file and a folder: nothing runs under one the store would refuse, and
     // nothing runs that cannot leave a record.
     if let Err(e) = validate_automation_id(&input.run_id) {
@@ -245,6 +276,55 @@ where
         return ctx.rec;
     }
     execute(ctx, connect)
+}
+
+/// AU-4: runs an automation up to `sidecar.effective_attempts()` times, one after the other, and
+/// returns the last record. A further attempt starts only after a failed one and only while the
+/// run's time limit has not passed; its deadline is what is left of it. A skipped or finished
+/// run is never repeated. The record says how many attempts were made.
+pub fn run_attempts<T, F>(input: &RunInput<'_>, host: &dyn Host, mut connect: F) -> RunRecord
+where
+    T: Transport,
+    F: FnMut(&Path, bool, bool) -> Result<Client<T>, String>,
+{
+    let attempts = input.automation.sidecar.effective_attempts();
+    let started = Instant::now();
+    let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
+    let mut made = 0;
+    let mut earlier: Vec<EarlierAttempt> = Vec::new();
+    loop {
+        made += 1;
+        let left = limit.saturating_sub(started.elapsed());
+        let attempt = RunInput {
+            store: input.store,
+            automation: input.automation,
+            run_id: input.run_id.clone(),
+            scheduled_at_ms: input.scheduled_at_ms,
+            project: input.project.clone(),
+            machine: input.machine.clone(),
+            limits: input.limits.clone(),
+            deadline_override: Some(left),
+        };
+        let mut rec = run_attempt(&attempt, made, earlier.clone(), host, |cwd, air, br| connect(cwd, air, br));
+        let again = rec.state == RunState::Failed
+            && made < attempts
+            && !limit.saturating_sub(started.elapsed()).is_zero();
+        if again {
+            earlier.push(EarlierAttempt {
+                attempt: made,
+                worktree: rec.worktree.clone(),
+                branch: rec.branch.clone(),
+                error: rec.error.clone(),
+            });
+        }
+        if !again {
+            if attempts > 1 || made > 1 {
+                rec.attempts = made;
+                let _ = input.store.save_run(&rec);
+            }
+            return rec;
+        }
+    }
 }
 
 fn execute<T, F>(mut ctx: Ctx<'_>, connect: F) -> RunRecord
@@ -334,8 +414,8 @@ where
     let git = worktree::is_git_repo(project);
     let mut managed: Option<(PathBuf, String)> = None;
     let thread_cwd: PathBuf = if git && input.automation.sidecar.effective_run_in() == RunMode::Worktree {
-        let dest = worktree::worktree_path(input.store.codex_home(), &input.run_id);
-        let branch = worktree::branch_name(&input.automation.id, &input.run_id);
+        let dest = worktree::worktree_path(input.store.codex_home(), &ctx.checkout_id);
+        let branch = worktree::branch_name(&input.automation.id, &ctx.checkout_id);
         if worktree::exists(project, &dest, &branch) {
             // Another run's worktree or branch: it is neither used nor removed here.
             return ctx.fail("this run's worktree or branch already exists");
@@ -361,7 +441,7 @@ where
 
     // DK-6: a scheduled desk task has the undo snapshot a live one has. A run that cannot be
     // undone does not start.
-    if ctx.host.desk_work_enabled() && !git && crate::desk::is_desk_folder(project, user_home().as_deref()) {
+    if ctx.host.desk_work_enabled(input.store.codex_home()) && !git && crate::desk::is_desk_folder(project, user_home().as_deref()) {
         let notices = match crate::desk::snapshot_before_run(input.store.codex_home(), project, &input.run_id) {
             Ok(notices) => notices,
             Err(error) => return ctx.fail(format!("could not take the undo snapshot of the desk folder: {error}")),

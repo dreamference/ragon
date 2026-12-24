@@ -1477,3 +1477,124 @@ async fn wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_
     assert_eq!(restarted.expect("the bridge started a WeChat that was turned off"), 1);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A primary that answers a redeem with `body` once the test lets it. Returns the home, the chat folder
+/// and the two gates: the redeem arrived, and it may be answered.
+async fn slow_primary(tag: &str, body: fn() -> axum::body::Body) -> (std::path::PathBuf, std::path::PathBuf, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let app = Router::new().route("/ragon/v1/bindings/redeem", axum::routing::post({
+        let (entered, release) = (entered.clone(), release.clone());
+        move || async move {
+            entered.notify_one();
+            release.notified().await;
+            body()
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let gate = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let home = scratch(tag);
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
+    let dir = home.join("chat");
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    config(&gate).save(&dir).unwrap();
+    (home, dir, entered, release)
+}
+
+const REDEEMED: &str = r#"{"username":"member","key":"bound"}"#;
+
+/// Pairs the WeChat user and, while the primary holds its answer, makes `change` to the setup. Whether
+/// the pairing succeeded, and the chat folder.
+async fn wechat_pair_while(tag: &str, body: fn() -> axum::body::Body, change: impl FnOnce(&std::path::Path)) -> (bool, std::path::PathBuf) {
+    let (home, dir, entered, release) = slow_primary(tag, body).await;
+    let user = chat();
+    let (result, ()) = tokio::join!(
+        ragon_chat::bindings::pair(&dir, &home, "wechat", "ABC234", USER, &user),
+        async {
+            tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
+            change(&dir);
+            release.notify_one();
+        }
+    );
+    (result.is_ok(), dir)
+}
+
+#[tokio::test]
+async fn a_wechat_pairing_under_an_unchanged_setup_binds() {
+    let (paired, dir) = wechat_pair_while("pair-same", || REDEEMED.into(), |_| {}).await;
+    assert!(paired);
+    assert_eq!(Bindings::load(&dir).get("wechat", USER).unwrap().username, "member");
+}
+
+/// The redeem reply is bounded: a chunked body past the cap is refused and nothing is bound.
+#[tokio::test]
+async fn oversized_chunked_wechat_pairing_reply_cannot_write_a_binding() {
+    let body = || {
+        let chunks = [Bytes::from_static(REDEEMED.as_bytes()), Bytes::from(vec![b' '; 65536])];
+        axum::body::Body::from_stream(futures::stream::iter(chunks.map(Ok::<_, std::io::Error>)))
+    };
+    let (paired, dir) = wechat_pair_while("pair-big", body, |_| {}).await;
+    assert!(!paired);
+    assert!(!dir.join("bindings.json").exists());
+}
+
+/// A code redeemed under one setup never binds under another: `wechat off`, a new consent, or another bot.
+#[tokio::test]
+async fn a_late_wechat_pairing_reply_writes_nothing_after_the_setup_changed() {
+    let changes: [(&str, fn(&mut WechatConfig)); 3] = [
+        ("late-consent", |setup| setup.consented += 60),
+        ("late-token", |setup| setup.bot_token.push('2')),
+        ("late-root", |setup| setup.baseurl.push_str("/other")),
+    ];
+    for (tag, edit) in changes {
+        let (paired, dir) = wechat_pair_while(tag, || REDEEMED.into(), |dir| {
+            let mut setup = WechatConfig::load_unchecked(dir).unwrap();
+            edit(&mut setup);
+            setup.save(dir).unwrap();
+        }).await;
+        assert!(!paired, "{tag}");
+        assert!(!dir.join("bindings.json").exists(), "{tag}");
+    }
+    let (paired, dir) = wechat_pair_while("late-off", || REDEEMED.into(), |dir| std::fs::remove_file(WechatConfig::path(dir)).unwrap()).await;
+    assert!(!paired);
+    assert!(!dir.join("bindings.json").exists());
+}
+
+/// An answer belongs to the pairing and the setup its question came under. Once the user is paired with
+/// another account, or WeChat was set up again, it is not delivered, until the user writes again.
+#[tokio::test]
+async fn an_answer_from_an_earlier_pairing_or_setup_is_not_delivered() {
+    for case in ["binding", "consent", "token", "root"] {
+        let mut rig = rig(&format!("stale-{case}"), false, true).await;
+        let bind = |username: &str, key: &str| {
+            let mut bindings = Bindings::load(&rig.dir);
+            bindings.bind("wechat", USER, Binding { username: username.into(), key: key.into(), chat: chat() });
+            bindings.save(&rig.dir).unwrap();
+        };
+        bind("ada", "key-1");
+        let mut renderer = out_renderer(&rig).with_accounts(true);
+        let mut asked = Poller::new(IlinkApi::new(&rig.root, TOKEN), &config(&rig.root), rig.dir.clone(), mpsc::unbounded_channel().0, rig.shared.clone()).with_accounts(true);
+        rig.stand.queue_updates(batch("c1", vec![msg(1, USER, "a private question", "ctx-1")]));
+        asked.step().await;
+        let answer = |text: &str| Outbound::Message { chat: chat(), markdown: text.to_string() };
+        renderer.render(answer("the first answer")).await;
+        assert_eq!(rig.stand.sent_texts(), ["the first answer"], "{case}");
+        let mut setup = WechatConfig::load_unchecked(&rig.dir).unwrap();
+        match case {
+            "binding" => bind("bob", "key-2"),
+            "consent" => setup.consented += 1,
+            "token" => setup.bot_token.push('2'),
+            _ => setup.baseurl.push_str("/other"),
+        }
+        setup.save(&rig.dir).unwrap();
+        renderer.render(answer("ada's private answer")).await;
+        assert_eq!(rig.stand.sent_texts(), ["the first answer"], "{case}");
+        if case == "binding" {
+            rig.poll(batch("c2", vec![msg(2, USER, "/help", "ctx-2")])).await;
+            renderer.render(answer("bob's answer")).await;
+            assert!(rig.stand.sent_texts().iter().any(|text| text == "bob's answer"), "the new pairing talks");
+        }
+    }
+}

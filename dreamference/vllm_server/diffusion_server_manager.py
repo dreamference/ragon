@@ -27,7 +27,7 @@ from typing import Final
 
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
-from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE
+from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE, TELEMETRY_OPT_OUT_ARGS
 
 DEFAULT_DIFFUSION_PORT: Final[int] = 8001
 DEFAULT_DIFFUSION_HOST: Final[str] = "http://localhost:8001"
@@ -186,6 +186,7 @@ class DiffusionServerManager:
             f"DREAMFERENCE_DIFFUSION_MODEL_ID={hf_repo}",
             "-e",
             f"DREAMFERENCE_DIFFUSION_PORT={port}",
+            *TELEMETRY_OPT_OUT_ARGS,
         ]
         if hf_token:
             # By name only: Docker copies the value from the environment start_server gives the

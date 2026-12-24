@@ -319,7 +319,18 @@ mod matrix {
     async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, _body: Bytes) -> Json<Value> {
         let path = uri.path().to_string();
         stand.calls.lock().unwrap().push((method.to_string(), path.clone()));
-        Json(if path.contains("/send/") { json!({ "event_id": "$e1" }) } else { json!({}) })
+        Json(if path.contains("/send/") {
+            json!({ "event_id": "$e1" })
+        } else if path.ends_with("/state") {
+            json!([
+                { "type": "m.room.member", "state_key": BOT, "content": { "membership": "join" } },
+                { "type": "m.room.member", "state_key": OWNER, "content": { "membership": "join" } },
+                { "type": "m.room.join_rules", "state_key": "", "content": { "join_rule": "invite" } },
+                { "type": "m.room.history_visibility", "state_key": "", "content": { "history_visibility": "invited" } },
+            ])
+        } else {
+            json!({})
+        })
     }
 
     async fn stand_in() -> (Stand, String) {

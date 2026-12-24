@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import types
 from datetime import UTC, datetime
@@ -124,12 +125,16 @@ IDS = ["acme__widget-1", "acme__widget-2", "beta__gadget-7", "beta__gadget-9"]
 class FakeProcess:
     """The `docker exec … ragon exec` client: finished at once, or hanging until stopped."""
 
+    on_hang: ClassVar[object] = None
+
     def __init__(self, code, hang=False):
         self.code, self.hang, self.stopped = code, hang, False
 
     def wait(self, timeout=None):
         if self.hang and not self.stopped:
             time.sleep(0.01)
+            if callable(FakeProcess.on_hang):
+                FakeProcess.on_hang()
             raise subprocess.TimeoutExpired("docker", timeout)
         return self.code
 
@@ -1179,7 +1184,28 @@ class FakeHost:
 
 
 @pytest.fixture
-def bench(tmp_path, monkeypatch):
+def _bench_clock(monkeypatch):
+    clock_lock = threading.Lock()
+    clock_now = [time.time()]
+
+    def advance_hang() -> None:
+        with clock_lock:
+            clock_now[0] += 0.2
+
+    fake_time = types.SimpleNamespace(
+        time=lambda: clock_now[0],
+        localtime=time.localtime,
+        strftime=time.strftime,
+        monotonic=time.monotonic,
+        sleep=time.sleep,
+    )
+    monkeypatch.setattr(FakeProcess, "on_hang", advance_hang)
+    monkeypatch.setattr("dreamference.swe_bench.swe_bench_runner.time", fake_time)
+    monkeypatch.setattr("dreamference.swe_bench.swe_bench_instance_run.time", fake_time)
+
+
+@pytest.fixture
+def bench(tmp_path, monkeypatch, _bench_clock):
     """A machine after `setup`: dataset snapshot, image tags, runtime, and the stand-ins."""
     docker = FakeDocker(tmp_path)
     harness = FakeHarness()
@@ -4577,6 +4603,9 @@ def test_the_review_turn_resumes_the_same_session_in_the_same_container_before_c
 
 
 def test_a_review_that_changes_the_diff_is_what_is_collected_and_its_lines_are_counted(bench):
+    # Subprocess setup (`git gc` in SCRUB_SCRIPT) taking longer in wall clock than the budget must
+    # not eat the simulated task's time before the review turn (#1540).
+    bench["settings"].task_timeout_s = 0.01
     bench["docker"].review_modes = {"acme__widget-1": "edit"}
     assert run(bench, instances=["acme__widget-1", "acme__widget-2"], review_turn=True) == 0
     store = SweBenchRunStore("r1")
@@ -6764,8 +6793,28 @@ def test_merged_shards_report_as_one_run(bench):
     )
 
 
-def test_merged_shards_link_scratch_without_the_symlink_privilege(bench, monkeypatch, no_symlinks):
+def _skip_where_a_junction_cannot_be_followed(folder: Path) -> None:
+    """Windows may refuse to follow a junction an ordinary account made (Redirection Trust)."""
     from dreamference import link_or_copy as link_module
+
+    target, link = folder / "junction-target", folder / "junction-probe"
+    target.mkdir()
+    link_module._junction(target, link)
+    try:
+        list(link.iterdir())  # open() would lose the Windows error number
+    except OSError as error:
+        if getattr(error, "winerror", None) != 448:
+            raise
+        pytest.skip("this session does not follow a junction its account made (WinError 448)")
+
+
+def test_merged_shards_link_scratch_without_the_symlink_privilege(
+    bench, monkeypatch, no_symlinks, tmp_path
+):
+    from dreamference import link_or_copy as link_module
+
+    if sys.platform == "win32":
+        _skip_where_a_junction_cannot_be_followed(tmp_path)
 
     junctions: list[tuple[Path, Path]] = []
     if sys.platform != "win32":

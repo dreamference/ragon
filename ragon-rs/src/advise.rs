@@ -5,12 +5,66 @@
 //! `ragon advise --hook <PostToolUse|Stop>` is a hook command: JSON on stdin, JSON on stdout, exit 0
 //! always, so a failing advisor never shows up in a session. `ragon advise "<question>"` asks once.
 
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::node::Advert;
 use ragon_advise::resolve::{self, Peer, Source};
 use ragon_advise::search::Search;
+
+/// The key that ends an advisor's wait in the terminal app, with Alt (ruling 76).
+const SKIP_KEY: char = 's';
+
+/// Codex's line when several hooks with different messages run at once.
+const SEVERAL_HOOKS: &str = "Running hooks";
+
+/// Whether the session runs on another machine: its hooks wait for a file there, not here.
+static REMOTE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static SKIP_FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Called once at the start with the command line's words: whether one of them is a `--remote`.
+pub fn note_remote(words: &[String]) {
+    REMOTE.store(has_remote(words), Ordering::Relaxed);
+}
+
+fn has_remote(words: &[String]) -> bool {
+    words.iter().any(|word| word == "--remote" || word.starts_with("--remote="))
+}
+
+/// Makes this thread's skip key write `file`: for tests of the key inside Codex's own test suite
+/// (codex-tests/patches), which run on one thread each.
+pub fn skip_file_on_this_thread(file: PathBuf) {
+    SKIP_FILE.with(|slot| *slot.borrow_mut() = Some(file));
+}
+
+/// The line the terminal app shows for a running hook (patch 0067): the advisor's names the skip
+/// key, in front, because a narrow window cuts the end. Every other hook's stays as it is.
+pub fn waiting_text(message: &str) -> String {
+    waiting_line(message, REMOTE.load(Ordering::Relaxed))
+}
+
+fn waiting_line(message: &str, remote: bool) -> String {
+    if remote || !resolve::is_consult(message) { message.to_string() } else { format!("Alt+S to skip: {message}") }
+}
+
+/// Alt and `key` pressed while the terminal app shows `shown` for its running hooks (patch 0067).
+/// True when it was the skip key and the skip is written. Beside another hook the advisor's own
+/// line is not shown; a skip that nobody waits for is ignored by the next consult.
+pub fn skip_key(key: char, shown: &str) -> bool {
+    let file = SKIP_FILE.with(|slot| slot.borrow().clone());
+    let file = file.unwrap_or_else(|| ragon_advise::skip_file(&|name| std::env::var(name).ok()));
+    skip_key_to(key, shown, REMOTE.load(Ordering::Relaxed), &file)
+}
+
+fn skip_key_to(key: char, shown: &str, remote: bool, file: &Path) -> bool {
+    let waits = resolve::is_consult(shown) || shown == SEVERAL_HOOKS;
+    key.eq_ignore_ascii_case(&SKIP_KEY) && waits && !remote && ragon_advise::press_skip(file).is_ok()
+}
 
 const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
 
@@ -915,6 +969,29 @@ mod tests {
             assert!(gone.contains("model = \"m\""));
         }
         assert_eq!(with_advisor_hooks("model = \"m\"\n", config, Path::new("/bin/ragon"), &[], true, false).unwrap(), "model = \"m\"\n");
+    }
+
+    #[test]
+    fn the_skip_key_writes_the_file_only_while_an_advisor_may_be_waiting_here() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("advisor").join("skip");
+        let consult = waiting_line(&resolve::status_message("adv", 3), false);
+        assert_eq!(consult, "Alt+S to skip: Advisor on adv is reviewing (up to 3 min)");
+        assert_eq!(waiting_line("checking command policy", false), "checking command policy");
+        for (key, shown, remote) in [('x', consult.as_str(), false), ('s', "checking command policy", false), ('s', consult.as_str(), true)] {
+            assert!(!skip_key_to(key, shown, remote, &file), "{key} {shown} {remote}");
+            assert!(!file.exists(), "{key} {shown} {remote}");
+        }
+        // On another machine the key does nothing, so the line does not name it.
+        for (line, remote) in [("resume --remote wss://box:1", true), ("--remote=wss://box:1", true), ("--remote-auth-token-env X", false), ("", false)] {
+            let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+            assert_eq!(has_remote(&words), remote, "{line}");
+        }
+        assert_eq!(waiting_line(&resolve::status_message("adv", 3), true), "Advisor on adv is reviewing (up to 3 min)");
+        for (key, shown) in [('s', consult.as_str()), ('S', consult.as_str()), ('s', SEVERAL_HOOKS)] {
+            assert!(skip_key_to(key, shown, false, &file), "{key} {shown}");
+            std::fs::remove_file(&file).expect("the skip file is there");
+        }
     }
 }
 
