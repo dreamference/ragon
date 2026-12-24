@@ -81,7 +81,13 @@ fn prepare(home: &Path, switch: &str) {
         ),
     );
     let routes = r#"{"peer":{"options":["-p","22"],"user":"u","hosts":["127.0.0.1"]}}"#;
-    program(&bin.join("routes"), &format!("echo '{routes}'"));
+    program(
+        &bin.join("routes"),
+        &format!(
+            "printf '%s\\n' \"$2\" >> '{}'\necho '{routes}'",
+            home.join("python.log").display()
+        ),
+    );
 }
 
 /// The monitor's program in this home, with the stand-ins first on its path.
@@ -400,5 +406,64 @@ fn the_watchdog_asks_the_program_and_gets_one_restart() {
         &[],
     ] {
         assert_eq!(ask(wrong).0, 2, "{wrong:?}");
+    }
+}
+
+/// How often the monitor in this home has had the older pairings checked.
+fn checks(home: &Path) -> usize {
+    let log = std::fs::read_to_string(home.join("python.log")).unwrap_or_default();
+    log.matches("check_older_pairings").count()
+}
+
+fn samples(home: &Path) -> bool {
+    let db = home.join(".local/share/dreamference/monitor/node/monitor.sqlite");
+    db.exists()
+        && ragon_node_monitor::store::Store::open(&db).is_ok_and(|store| store.sample_count() > 0)
+}
+
+/// #1871: a primary without the door has its older pairings checked by the monitor, once per start.
+#[test]
+fn each_start_on_a_primary_has_the_older_pairings_checked_once() {
+    let home = tempfile::tempdir().unwrap();
+    prepare(home.path(), "false");
+    for start in 1..=2 {
+        let _monitor = monitor(home.path(), &[]);
+        wait_for("no check", || checks(home.path()) == start);
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(checks(home.path()), start);
+    }
+}
+
+#[test]
+fn no_check_is_started_on_a_node_or_without_an_older_pairing() {
+    let node = tempfile::tempdir().unwrap();
+    prepare(node.path(), "true");
+    let advert = r#"{"primary":"22222222-2222-4222-8222-222222222222"}"#;
+    std::fs::write(
+        node.path().join(".config/dreamference/node-advertise.json"),
+        advert,
+    )
+    .unwrap();
+    let mut homes = vec![node];
+    for more in [
+        r#""membership":"m""#,
+        r#""old_way":false"#,
+        r#""checked_after_upgrade":true"#,
+        r#""unconfirmed":true"#,
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        prepare(home.path(), "true");
+        std::fs::write(
+            home.path().join(".config/dreamference/nodes/peer.json"),
+            format!(r#"{{"node":"peer","name":"p","user":"u",{more}}}"#),
+        )
+        .unwrap();
+        homes.push(home);
+    }
+    let _monitors: Vec<Monitor> = homes.iter().map(|home| monitor(home.path(), &[])).collect();
+    wait_for("not all sample", || homes.iter().all(|home| samples(home.path())));
+    std::thread::sleep(Duration::from_secs(3));
+    for home in &homes {
+        assert_eq!(checks(home.path()), 0);
     }
 }
