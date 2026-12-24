@@ -25,6 +25,12 @@ const entry = (id: string, words: string) => ({ id, repo: "/work/shop", task: `$
 
 interface Sent { type: string; message?: unknown; method?: string; path?: string; body?: { value?: boolean; cwd?: string }; values?: Record<string, unknown>; id?: string }
 
+/** What a repeating automation leaves when it queues a task: a kept run that names the task, without its result. */
+const queued = (task: string) => sampleRun({
+  run_id: `run-${task}`, automation_id: "weekly-check", night_task_id: task, night_task: "Fix the cart", night_repo: "/work/shop",
+  thread_id: null, worktree: null, branch: null, final_message: `Queued ${task} on branch night/${task}.`, findings: false, archived: true, ended_at_ms: ENDED,
+});
+
 /** The main process, `ragon web` and the app-server behind the window. `down`: `ragon web` does not answer. */
 function fakeBridge(features: Record<string, boolean>, saved: Record<string, unknown> = {}) {
   const state = {
@@ -219,6 +225,31 @@ describe("with night_in_scheduled on", () => {
     expect(oldTable()).toBe(true);
     expect(row("Fix the cart")).toHaveLength(1);
     expect(state.prefs.nightMarksMoved).toBeUndefined();
+  });
+
+  it("does not take the run that queued a task for the task's result", async () => {
+    const state = fakeBridge(ON);
+    state.runs = [queued(FIRST), state.runs[1]!];
+    await start();
+    expect(badge()).toBe("2 new");
+    await open();
+    expect(oldTable()).toBe(true);
+    expect(row("Fix the cart")).toHaveLength(1);
+    await click("All runs (2)");
+    expect(button(`weekly-check: Completed with no findings`)).toBeDefined();
+  });
+
+  it("shows the result of a task that went on after its run was marked, and does not mark an interrupted one", async () => {
+    const state = fakeBridge(ON, { nightSeen: "2026-11-07T00:00:00Z" });
+    // Cut off the night before; the first was marked then, so its run is kept as it was.
+    const cutOff = { state: "timed_out" as const, ended_at_ms: Date.parse("2026-11-06T06:00:00Z") };
+    state.runs = [night(FIRST, "Fix the cart", { ...cutOff, read: true }), night(SECOND, "Sort the logs", cutOff)];
+    await start();
+    expect(state.runs.map((run) => run.read)).toEqual([true, false]);
+    await open();
+    expect(oldTable()).toBe(true);
+    await click("Fix the cart");
+    expect(page().textContent).toContain("Kept result");
   });
 
   it("keeps a finished task that no run stands for in the old table", async () => {

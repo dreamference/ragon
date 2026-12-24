@@ -16,6 +16,7 @@ import {
   folderName,
   isConsecutiveSkipAlert,
   isNightAutomation,
+  isNightResult,
   resolveAutomationPermissions,
   runSummaryLine,
   runTitle,
@@ -139,7 +140,7 @@ function AutomationRuns(props: RunsProps) {
   // A chat's Night Shift card opens on its task's run, once the runs are read.
   const wanted = useRef(props.openTask);
   useEffect(() => {
-    const run = wanted.current ? props.runs.find((entry) => entry.night_task_id === wanted.current) : undefined;
+    const run = wanted.current ? props.runs.find((entry) => isNightResult(entry) && entry.night_task_id === wanted.current) : undefined;
     if (!run) return;
     wanted.current = null;
     setTab("all");
@@ -169,7 +170,7 @@ function AutomationRuns(props: RunsProps) {
               const automation = byId.get(run.automation_id) ?? null;
               const fresh = !run.read && !run.archived;
               const open = opened === run.run_id;
-              const night = props.night && isNightAutomation(automation, run);
+              const night = props.night && isNightResult(run);
               return (
                 <Fragment key={run.run_id}>
                   <tr className={`night-run${fresh ? " unseen" : ""}${open ? " open" : ""}`}>
