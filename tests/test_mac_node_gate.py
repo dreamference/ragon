@@ -373,12 +373,14 @@ def test_real_run_g1_passes_a_clean_host_healthy_soon_after_boot(
     The gate box's real kern.boottime carries usec = 436584; an unanchored parse read that as the
     boot time (1970-01-06) and failed a good restart (2026-12-13).
     """
+    booted = int(time.time()) - 46
     env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
     _, rows, _ = _gate(tmp_path, "--stage", "preview", "--engine-url", stand_in, env_extra=env)
+    most = int(time.time()) - booted  # the gate itself takes seconds on a busy machine
     status, detail = rows["G1"]
     assert status == "pass", detail
     seconds = int(re.search(r"healthy (\d+)s after boot", detail).group(1))  # type: ignore[union-attr]
-    assert 46 <= seconds < 60
+    assert 46 <= seconds <= most
 
 
 def test_real_run_g1_fails_when_the_boot_time_cannot_be_read(tmp_path: Path, stand_in: str) -> None:
