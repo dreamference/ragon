@@ -56,6 +56,8 @@ from queue import Empty, SimpleQueue
 from shutil import which
 from typing import Final
 
+from dreamference.vllm_server.open_once_gate import OpenOnceGate
+
 PSI_MEMORY_PATH: Final[str] = "/proc/pressure/memory"
 # Percentage of wall time during which *every* runnable task was stalled on memory. The `full`
 # line is the right signal here: `some` runs high during any large sequential read and would fire
@@ -106,6 +108,7 @@ DOCKER_NOT_RUNNING: Final[str] = "false"
 REPORT_HOLD_S: Final[float] = 5.0
 REPORT_WAIT_S: Final[float] = 5.0
 INBOX_TIMEOUT_S: Final[float] = 4.0
+CHILD_KILLS: Final[int] = 2  # How often to try to end a child: a try can fail for lack of memory.
 JOURNAL_REPORT: Final[str] = "journal"  # The one report with a second line, the outcome.
 FILE_REPORT: Final[str] = "file"  # The first to get a thread; the lasting record.
 # How long stop() lets a trip in progress get its last kill action and its reports out. With the two
@@ -145,10 +148,8 @@ def _full_line_averages(line: str) -> tuple[float, float] | None:
 def read_memory_pressure_full() -> tuple[float, float] | None:
     """Reads the `full` line from the kernel's memory pressure accounting.
 
-    Returns:
-        Optional[Tuple[float, float]]: (avg10, avg60) — the percentages of the last 10 and 60
-        seconds during which all tasks were stalled on memory — or None if PSI is unavailable
-        (kernel built without CONFIG_PSI).
+    Returns (avg10, avg60), the percentages of the last 10 and 60 seconds during which all tasks were
+    stalled on memory, or None if PSI is unavailable (kernel built without CONFIG_PSI).
     """
     with contextlib.suppress(OSError, ValueError), pathlib.Path(PSI_MEMORY_PATH).open() as f:
         for line in f:
@@ -165,14 +166,10 @@ class MemoryPressureWatchdog:
     load it was guarding finishes.
 
     Attributes:
-        container_name (str): Docker container to kill when a threshold is breached.
-        limit_pct (float): `full avg10` percentage that counts as dangerous.
-        trip_duration_s (float): How long limit_pct must hold continuously before killing.
-        sustained_pct (float): `full avg60` percentage that trips on sight.
-        sample_interval_s (float): Delay between samples.
         tripped (bool): True if the watchdog fired.
         stop_requested (bool): Set by a signal handler, which may take no lock; the sampler reads it
-            before each sample and before a kill. stop() still has to follow.
+            before each sample and before a kill. stop() still has to follow: it settles which of
+            the two came first.
     """
 
     def __init__(
@@ -220,27 +217,27 @@ class MemoryPressureWatchdog:
         self._report_threads: dict[str, threading.Thread | None] = dict.fromkeys(self._unclaimed)
         # Set once the kill is out, or just before its last and slowest path. On that path the
         # reports then hold back for REPORT_HOLD_S, or until _hold_over.
-        self._reports_due = threading.Event()
-        self._hold_over = threading.Event()
+        self._reports_due = OpenOnceGate()
+        self._hold_over = OpenOnceGate()
         # Set once the result of the kill is known and no child is left. The outcome waits for it,
         # and so does what the sampler sends beyond the file.
-        self._kill_over = threading.Event()
-        # Set once every trip line is out, or the watchdog has stopped waiting for them.
-        self._settled = threading.Event()
-        self._stop = threading.Event()
+        self._kill_over = OpenOnceGate()
+        # Set once every trip line is out, the watchdog has stopped waiting for them, or a stop won.
+        self._settled = OpenOnceGate()
+        # Opened by the trip or by stop(), whichever is first: either no kill ever begins, or stop()
+        # knows of the trip and waits for it.
+        self._decided = OpenOnceGate()
         self.stop_requested = False
+        self._stop = OpenOnceGate()  # Only ends the sampler's wait between two samples.
         self._thread: threading.Thread | None = None
         # Resolved lazily while the host is healthy, so that tripping never has to fork.
         self._cgroup_procs: str | None = None
         self._resolve_attempts = 0
-        # The container's full ID, kept from the same `docker inspect` that finds the cgroup. The
-        # socket kill path addresses the container by ID, and resolving it at trip time would mean
-        # the fork this class exists to avoid.
+        # The container's full ID, kept from the same `docker inspect` that finds the cgroup;
+        # resolving it at trip time would mean the fork this class exists to avoid.
         self._container_id: str | None = None
-        # Whether this process may actually signal the container's processes. Probed while healthy
-        # rather than assumed: reading cgroup.procs needs no privilege, but signalling the root-owned
-        # processes it lists does, so "I can see the PIDs" and "I can kill them" are different
-        # questions and the code used to conflate them.
+        # Whether this process may actually signal the container's processes. Probed while healthy:
+        # reading cgroup.procs needs no privilege, but signalling the root-owned processes does.
         self._direct_kill_ok: bool | None = None
 
     def start(self) -> bool:
@@ -249,14 +246,12 @@ class MemoryPressureWatchdog:
         The sampler is the guard, and the reports are optional: it alone hands out their threads,
         so if it cannot start, the error is the caller's and no report thread is left waiting.
         After a stop or a failed start the object is used up: another start() watches nothing.
-
-        Returns:
-            bool: False if PSI is unavailable, otherwise True: the watchdog is running, or a stop
-            came first and there is nothing left to watch.
+        Returns False if PSI is unavailable, otherwise True: the watchdog is running, or a stop came
+        first and there is nothing left to watch.
         """
         if read_memory_pressure_full() is None:
             return False
-        if self._stopping():
+        if self.stop_requested:
             return True
         self._thread = threading.Thread(target=self._run, name="psi-watchdog", daemon=True)
         try:
@@ -270,45 +265,40 @@ class MemoryPressureWatchdog:
             raise
         return True
 
-    def _stopping(self) -> bool:
-        """True once a stop was asked for, by a signal handler or by stop()."""
-        return self.stop_requested or self._stop.is_set()
-
     def sampler_lost(self) -> bool:
         """True if the sampler has ended by itself: no trip, no stop, and nobody watches any more."""
         ended = self._thread is not None and not self._thread.is_alive()
-        return ended and not self.tripped and not self._stopping()
+        return ended and not self.tripped and not self.stop_requested
 
     def stop(self) -> None:
         """Stops watching. Safe to call whether or not the watchdog was started or has fired.
 
-        A trip in progress first gets its last kill action and its reports out, for at most
-        STOP_WAIT_S: the caller may be a process about to exit, and the threads end with it.
+        No kill begins after this. A trip that has begun, visibly or not, first gets its last kill
+        action and its reports out, for at most STOP_WAIT_S: the caller may be a process about to
+        exit, and the threads end with it.
         """
+        self.stop_requested = True
+        if self._decided.set():
+            self._settled.set()  # No trip will come; a second stop() has nothing to wait for.
         self._stop.set()
         if self._thread is None:
             return
         self._thread.join(timeout=self.sample_interval_s * 2)
-        if self.tripped and self._thread.is_alive():
+        if self._thread.is_alive():
             self._settled.wait(STOP_WAIT_S)
 
     def _run(self) -> None:
         """Samples pressure until told to stop, killing the container if either rule fires.
 
-        Everything in the loop is wrapped, because an exception here does not merely lose one
-        reading — it ends the thread, and the guard is then silently absent for the rest of the load.
-        A watchdog that has stopped watching is worse than one that never started. Losing a sample to
-        a transient error costs one second. Should the thread end all the same, main() notices.
-
-        The report threads are handed out before the first sample, which may already trip.
+        Everything in the loop is wrapped: an error that ends the thread would leave the rest of the
+        load without its guard, while a lost sample costs one second. Should the thread end all the
+        same, main() notices. The report threads come before the first sample, which may trip.
         """
         breach_started_at: float | None = None
         handed_out = False
 
-        while not self.tripped:
+        while not self.tripped and not self.stop_requested:
             try:
-                if self._stopping():
-                    break
                 if not handed_out:
                     handed_out = True
                     self._start_reports()
@@ -324,12 +314,7 @@ class MemoryPressureWatchdog:
     def _sample(self, breach_started_at: float | None) -> float | None:
         """Takes one pressure reading and acts on it.
 
-        Args:
-            breach_started_at (Optional[float]): monotonic time the current run of over-limit
-                avg10 samples began, or None if the last sample was below the limit.
-
-        Returns:
-            Optional[float]: The breach start to carry into the next sample.
+        Takes and returns the time since when avg10 has been over its limit, None if it is not.
         """
         reading = read_memory_pressure_full()
         if reading is None:
@@ -364,15 +349,15 @@ class MemoryPressureWatchdog:
         """Resolves and caches the container's cgroup.procs path, if it has not been already.
 
         Called only from healthy samples. Resolution needs `docker inspect` to turn the container
-        name into an ID, which is exactly the fork-and-exec that must not happen once the host is
-        stalling — so it happens now, seconds after launch, and the result is kept. The name is
-        asked once: a container that takes it over later is not the one being guarded.
+        name into an ID, a fork-and-exec that must not happen once the host is stalling. The name
+        is asked once: a container that takes it over later is not the one being guarded.
         """
         if self._cgroup_procs is not None or self._resolve_attempts >= MAX_CGROUP_RESOLVE_ATTEMPTS:
             return
         self._resolve_attempts += 1
         if self._container_id is None:
-            self._container_id = self._inspect_id()
+            question = ("inspect", "--format", "{{.Id}}", self.container_name)
+            self._container_id = self._ask_docker(*question) or None
         if self._container_id is None:
             # Container has not started yet, or is already gone. Try again on the next sample.
             return
@@ -385,18 +370,19 @@ class MemoryPressureWatchdog:
                 self._probe_direct_kill(self._read_cgroup_pids())
                 return
 
-    def _inspect_id(self) -> str | None:
-        """Asks docker for the full ID of the container that has the name now, or None."""
+    @staticmethod
+    def _ask_docker(*command: str) -> str | None:
+        """Runs one `docker` question; subprocess.run ends it after its limit or an error."""
         try:
             result = subprocess.run(
-                ["docker", "inspect", "--format", "{{.Id}}", self.container_name],
+                ["docker", *command],
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=DOCKER_INSPECT_TIMEOUT_S,
             )
         except (OSError, subprocess.SubprocessError):
             return None
-        return (result.stdout.strip() or None) if result.returncode == 0 else None
+        return result.stdout.strip() if result.returncode == 0 else None
 
     def _target(self) -> str:
         """The container in every call about it: its ID, or its name if no ID was ever resolved."""
@@ -408,12 +394,7 @@ class MemoryPressureWatchdog:
         Signal 0 asks the kernel the permission question without delivering anything, so this is
         free and safe to run against a healthy container. The answer is almost always no: the
         container runs as root and `ragon-admin` does not, so `os.kill` raises EPERM. Knowing that in
-        advance is what lets `_kill` choose a path that works instead of discovering the problem
-        while the host is stalling — which is what happened before, silently, because EPERM was
-        swallowed by the same handler that ignores already-dead PIDs.
-
-        Args:
-            pids (List[int]): PIDs currently in the container's cgroup.
+        advance is what lets `_kill` choose a path that works.
         """
         for pid in pids:
             try:
@@ -428,11 +409,7 @@ class MemoryPressureWatchdog:
                 continue
 
     def _read_cgroup_pids(self) -> list[int]:
-        """Reads the PIDs currently in the container's cgroup.
-
-        Returns:
-            List[int]: The PIDs, or an empty list if the cgroup is unknown or unreadable.
-        """
+        """The PIDs now in the container's cgroup; none if it is unknown or unreadable."""
         if self._cgroup_procs is None:
             return []
         try:
@@ -445,17 +422,12 @@ class MemoryPressureWatchdog:
         """Kills the container and waits a bounded time for the reports, unless a stop came first.
 
         `_kill` lets the reports out as soon as its kill is out; here they are due at the latest.
-        A stop that arrives while the pressure is read still prevents the kill; one that arrives
-        later finds `tripped` set and waits.
-
-        Args:
-            reason (str): Which rule fired — TRIP_REASON_SPIKE or TRIP_REASON_SUSTAINED.
-            pressure (float): The reading that triggered the kill.
-            held_for_s (float): The window that reading covers.
+        `_decided` settles which came first; from there to `tripped` nothing needs memory.
         """
-        if self._stopping():
+        reading = (reason, pressure, held_for_s)
+        if self.stop_requested or not self._decided.set():
             return
-        self._trip_reading = (reason, pressure, held_for_s)
+        self._trip_reading = reading
         self.tripped = True
         try:
             self.killed = self._kill()
@@ -473,10 +445,9 @@ class MemoryPressureWatchdog:
 
         One each, so that a destination that never answers holds up only itself. They start with
         the watchdog, because a new thread needs memory; one that could not start is tried again
-        once the kill is out or its last command runs. Runs on the sampler thread only: with a
-        second caller two threads could go to one report and none to the next. Whatever goes wrong
-        here, the sampler goes on without the thread. Each is noted before it starts: if memory runs
-        out after it began, it still counts as soon as it runs.
+        once the kill is out or its last command runs. On the sampler thread only: with a second
+        caller two threads could go to one report. Each is noted before it starts, so that it counts
+        as soon as it runs, even if memory runs out after it began.
         """
         with contextlib.suppress(Exception):
             for name in tuple(self._unclaimed):
@@ -552,9 +523,8 @@ class MemoryPressureWatchdog:
             if self._on_trip is not None:
                 self._on_trip(reason, pressure, held_for_s)
             return
-        # Never claim a kill that did not happen. The caller's message says the memory has been
-        # given back, and acting on that when the container is still running is worse than the
-        # silence — it sends the operator looking for a different cause while the host freezes.
+        # Never claim a kill that did not happen: it sends the operator looking for a different
+        # cause while the host freezes.
         sys.stdout.write(
             f"\n🛑 Memory stalled {pressure:.0f}% of the last {held_for_s:.0f}s ({reason}) "
             f"and every path to kill '{self.container_name}' failed.\n"
@@ -584,27 +554,41 @@ class MemoryPressureWatchdog:
     def _report_to_inbox(cls, line: str) -> None:
         """Hands the trip to the coordinator's inbox command, where there is one."""
         if executable := which("coord-inbox"):
-            inbox = subprocess.Popen(
-                [executable, "add", f"psi-watchdog: {line}"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            cls._reap(inbox, INBOX_TIMEOUT_S)
+            cls._command([executable, "add", f"psi-watchdog: {line}"], INBOX_TIMEOUT_S)
 
     @staticmethod
-    def _reap(process: subprocess.Popen[bytes], limit_s: float) -> bool:
-        """Waits for a child, and ends it after limit_s. True if it succeeded in time."""
+    def _command(
+        argv: list[str],
+        limit_s: float,
+        meanwhile: Callable[[subprocess.Popen[bytes]], None] | None = None,
+    ) -> bool:
+        """Runs one command and ends it after limit_s. True if it succeeded in time.
+
+        The limit counts from the launch, which has none; an error in the launch is the caller's.
+        Once the child runs, nothing leaves before the loop that reaps it: an error in the optional
+        `meanwhile` ends there, one in the wait or in ending the child takes another turn.
+        """
+        quiet = subprocess.DEVNULL
+        deadline = time.monotonic() + limit_s
+        kills = 0
+        process = subprocess.Popen(argv, stdin=quiet, stdout=quiet, stderr=quiet)
         try:
-            return process.wait(timeout=limit_s) == 0
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                process.kill()
-                process.wait(timeout=1)
-            return False
+            deadline = time.monotonic() + limit_s
+            if meanwhile is not None:
+                meanwhile(process)
+        except Exception:  # noqa: BLE001, S110 - the child comes first
+            pass
+        while kills <= CHILD_KILLS:
+            try:
+                if kills:
+                    process.kill()
+                return process.wait(timeout=max(min(kills, 1), deadline - time.monotonic())) == 0
+            except Exception:  # noqa: BLE001 - mostly TimeoutExpired
+                kills += 1
+        return False
 
     def _kill(self) -> bool:
-        """Frees the container's memory as fast as the host allows.
+        """Frees the container's memory as fast as the host allows. True if a path reports the kill.
 
         Three paths, in order of how much the host has to be working for them to succeed:
 
@@ -613,29 +597,19 @@ class MemoryPressureWatchdog:
         2. A kill request written to Docker's control socket. One connect and one small write, no
            process creation. This is the path that actually runs in normal use.
         3. The `docker` CLI. Forks and execs a large Go binary and waits on dockerd, which is the
-           work least likely to be scheduled during a reclaim livelock — so it is the last resort,
-           not the fallback it used to be.
+           work least likely to be scheduled during a reclaim livelock — so it is the last resort.
 
         Each path is tried once, and any error in it means that it did not kill, so that the next has
         its turn: memory that runs out in one is no reason to spare the container. The guards are
         plain `try` statements, because entering one needs no memory.
 
-        Nothing is asked before the last path has run: whether the container stopped after a
-        request that got no answer, or that an error cut off, is checked only when the `docker` CLI
-        could not kill it either.
-
-        The previous version returned after step 1 whenever the cgroup listed any PIDs, treating a
-        successful *read* as a successful *kill*. Since EPERM was caught alongside "process already
-        gone", an unprivileged watchdog killed nothing, reported a kill, and left the host to freeze.
+        Whether the container stopped after a request that got no answer, or that an error cut off,
+        is asked only when the `docker` CLI could not kill it either.
 
         After path 1, dockerd has seen the processes die, not a stop, so `--restart unless-stopped`
-        would start the container again and reload the model on the host that just ran out of
-        memory, with this watchdog already tripped. The memory is free by then, so turning the
-        restart policy off may cost a fork. The reports are let out first: dockerd may never
-        answer, and the guard may be stopped meanwhile.
-
-        Returns:
-            bool: True if one of the paths reports having killed the container.
+        would reload the model on the host that just ran out of memory, with this watchdog already
+        tripped. The memory is free by then, so turning the restart policy off may cost a fork. The
+        reports are let out first: dockerd may never answer, and the guard may be stopped meanwhile.
         """
         try:
             signalled = bool(self._direct_kill_ok) and self._signal_container()
@@ -646,7 +620,7 @@ class MemoryPressureWatchdog:
             try:
                 self._keep_down()
             except Exception:  # noqa: BLE001 - not from its last step, which is thus still to come
-                self._keep_down_by_cli()
+                self._docker_cli("update", "--restart=no")
             return True
 
         try:
@@ -656,11 +630,7 @@ class MemoryPressureWatchdog:
         if answer:
             return True
 
-        try:
-            killed = self._docker_cli("kill")
-        except Exception:  # noqa: BLE001 - as above
-            killed = False
-        if killed:
+        if self._docker_cli("kill"):
             return True
         # Only a question is left, and it may take DOCKER_INSPECT_TIMEOUT_S.
         self._release_reports()
@@ -691,52 +661,33 @@ class MemoryPressureWatchdog:
         """
         if self._docker_api("update", b'{"RestartPolicy": {"Name": "no"}}'):
             return
-        self._keep_down_by_cli()
-
-    def _keep_down_by_cli(self) -> None:
-        """The last step of `_keep_down`; an error ends here, for the container is dead already."""
-        try:
-            self._docker_cli("update", "--restart=no")
-        except Exception:  # noqa: BLE001 - it may not turn the kill into a failure
-            return
+        self._docker_cli("update", "--restart=no")
 
     def _docker_cli(self, *command: str) -> bool:
-        """Runs one `docker` command about the container, the last one there is, for up to 30 s.
+        """Runs one `docker` command about the container for up to 30 s; True if it succeeded.
 
         It may hang with the host, so the reports go out beside it: at once if the kill is already
         out, otherwise REPORT_HOLD_S after it began. Report threads that could not start before are
-        tried again only when the command runs, so that they never hold up a kill. An error while the
-        reports are let out does not keep the command from running, and one beside the running
-        command does not abandon it.
-
-        Returns:
-            bool: True if the command succeeded.
+        tried again only when the command runs, so that they never hold up a kill. No error in the
+        reports keeps the command from running or from its deadline.
         """
-        deadline = time.monotonic() + DOCKER_CLI_LIMIT_S
-        with contextlib.suppress(Exception):
-            self._reports_due.set()
+        self._reports_due.set()
         try:
-            process = subprocess.Popen(
-                ["docker", *command, self._target()],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except (OSError, subprocess.SubprocessError):
+            argv = ["docker", *command, self._target()]
+            return self._command(argv, DOCKER_CLI_LIMIT_S, self._report_beside)
+        except Exception:  # noqa: BLE001 - it could not be started
             return False
+
+    def _report_beside(self, command: subprocess.Popen[bytes]) -> None:
+        """Hands out the missing report threads, and lets the reports out if the command hangs."""
         try:
             self._start_reports()
-            return process.wait(timeout=0 if self._hold_over.is_set() else REPORT_HOLD_S) == 0
-        except Exception:  # noqa: BLE001 - mostly TimeoutExpired; the child runs on after any error
+            command.wait(timeout=0 if self._hold_over.is_set() else REPORT_HOLD_S)
+        except Exception:  # noqa: BLE001 - mostly TimeoutExpired
             self._release_reports()
-        return self._reap(process, max(0.0, deadline - time.monotonic()))
 
     def _kill_via_docker_socket(self) -> bool | None:
-        """Asks dockerd to SIGKILL the container over its unix socket, without forking.
-
-        Returns:
-            Optional[bool]: True if dockerd acknowledged the kill, None if the request was sent
-            and no answer came, False otherwise.
-        """
+        """Asks dockerd to SIGKILL the container, without forking; returns as `_docker_api`."""
         return self._docker_api(DOCKER_KILL_ACTION)
 
     @staticmethod
@@ -750,10 +701,8 @@ class MemoryPressureWatchdog:
     def _docker_api(self, action: str, body: bytes = b"") -> bool | None:
         """Sends one POST about the container to dockerd over its unix socket, without forking.
 
-        Addressed by container ID when one was resolved and by name otherwise; the Engine API
-        accepts either. Everything here is deliberately hand-rolled rather than routed through an
-        HTTP client library, because the point is to make exactly one connect and one write while
-        the machine is stalling. Connect, send and reply share DOCKER_REQUEST_LIMIT_S.
+        Hand-rolled instead of an HTTP client library, to make exactly one connect and one write
+        while the machine is stalling. Connect, send and reply share DOCKER_REQUEST_LIMIT_S.
 
         Args:
             action: The path after `/containers/<target>/`, with its query.
@@ -807,24 +756,9 @@ class MemoryPressureWatchdog:
 
     def _docker_container_stopped(self) -> bool:
         """Checks the same container on the same socket after a kill request got no answer."""
-        try:
-            result = subprocess.run(
-                [
-                    "docker",
-                    "--host",
-                    f"unix://{self._docker_socket_path()}",
-                    "inspect",
-                    "--format",
-                    "{{.State.Running}}",
-                    self._target(),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=DOCKER_INSPECT_TIMEOUT_S,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return result.returncode == 0 and result.stdout.strip() == DOCKER_NOT_RUNNING
+        host = f"unix://{self._docker_socket_path()}"
+        question = ("inspect", "--format", "{{.State.Running}}", self._target())
+        return self._ask_docker("--host", host, *question) == DOCKER_NOT_RUNNING
 
 
 def main(argv: list[str] | None = None) -> int:
