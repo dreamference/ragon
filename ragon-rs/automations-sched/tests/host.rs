@@ -1101,9 +1101,21 @@ fn host_machine_reads_the_feature_requirement_from_requirements_toml() {
     assert!(!machine().automations_disabled(), "an unparsable file disables nothing");
     std::fs::write(&sys, "[features]\nin_app_local_automation = false\n").unwrap();
     assert!(machine().automations_disabled(), "the system file");
+    std::fs::write(&sys, "[feature_requirements]\nin_app_local_automation = false\n").unwrap();
+    assert!(machine().automations_disabled(), "the other name Codex takes for the table");
     std::fs::remove_file(&sys).unwrap();
     std::fs::write(home.join("requirements.toml"), "[features]\nin_app_local_automation = false\n").unwrap();
     assert!(machine().automations_disabled(), "the user's CODEX_HOME file");
+}
+
+/// The administrator's off switch is read where Codex and the web page read it. From `C:\\requirements.toml`
+/// no switch would reach the scheduler.
+#[cfg(windows)]
+#[test]
+fn the_requirements_of_a_windows_machine_are_under_program_data() {
+    let path = host::system_requirements_path().unwrap();
+    assert!(path.ends_with(r"OpenAI\Codex\requirements.toml"), "{}", path.display());
+    assert!(path.starts_with(host::known_program_data().unwrap()), "{}", path.display());
 }
 
 #[cfg(unix)]
@@ -1120,7 +1132,6 @@ fn serve_health(reply: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
     (url, handle)
 }
 
-#[cfg(unix)]
 fn ok_reply(body: &[u8]) -> Vec<u8> {
     [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes(), body.to_vec()].concat()
 }
