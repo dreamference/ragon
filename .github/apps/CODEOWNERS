@@ -1092,6 +1092,7 @@
 /scripts/ci/node_update_container.py             @dreamference/release
 /scripts/ci/primary_watchdog_container.py       @dreamference/nodes
 /scripts/ci/primary_watchdog_mac.py             @dreamference/nodes
+/scripts/ci/primary_watchdog_windows.ps1        @dreamference/nodes
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /.github/workflows/desktop-remote-awake.yml     @dreamference/release @dreamference/desktop
 /tests/test_linux_node_update.py                @dreamference/release
