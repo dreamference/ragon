@@ -2080,9 +2080,7 @@ class NodePairing:
         )
         cls._say_notes(followed.stdout)
         if followed.returncode:
-            again = cls.push_command(
-                session.host, session.user, session.ssh_port, session.identity
-            )
+            again = cls.push_command(session.host, session.user, session.ssh_port, session.identity)
             _say(f"❌ The secondary could not follow this primary. To push again: {again}")
             return False
         cls.keep_wipe_token(record, followed.stdout or "")
