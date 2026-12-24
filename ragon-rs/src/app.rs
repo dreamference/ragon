@@ -580,7 +580,7 @@ const IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A client for the installer at `url`, or for the node that serves it. Over HTTPS a node is
 /// trusted by its `pin` alone, as for a remote session; a release URL by the public authorities.
-fn installer_client(
+pub(crate) fn installer_client(
     url: &reqwest::Url,
     home: &Path,
     pin: Option<&Path>,
