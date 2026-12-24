@@ -90,6 +90,24 @@ pub fn is_address(address: &str) -> bool {
     }
 }
 
+/// A typed address, and the port when it names one: `<name>:<port>`, `[<IPv6 address>]:<port>`.
+pub fn typed(text: &str) -> Option<(&str, Option<u16>)> {
+    let (address, port) = match text.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((address, "")) => (address, None),
+        Some((address, rest)) => (address, Some(rest.strip_prefix(':')?)),
+        None => match text.split_once(':') {
+            Some((address, port)) if !port.contains(':') => (address, Some(port)),
+            _ => (text, None), // An IPv6 address has more colons.
+        },
+    };
+    let number = |port: &str| port.bytes().all(|b| b.is_ascii_digit()).then(|| port.parse::<u16>().ok()).flatten().filter(|port| *port != 0);
+    let port = match port {
+        Some(port) => Some(number(port)?),
+        None => None,
+    };
+    is_address(address).then_some((address, port))
+}
+
 fn is_label(label: &str) -> bool {
     (1..=63).contains(&label.len())
         && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -417,11 +435,20 @@ impl PrimaryLink {
         if !is_address(address) || port == 0 {
             return Err(invalid("invalid primary address"));
         }
-        let pem = match expected_id.and_then(pinned) {
+        // The door shows the cluster's authority, the model port the machine's own (R35).
+        let other_ca = |node: &str| {
+            Fault::Invalid(format!(
+                "its certificate is not from the authority this machine remembers for it. If you are sure that it is the \
+                 right primary, delete ~/.ragon/nodes/{node}/ca.pem and try again"
+            ))
+        };
+        let kept = expected_id.and_then(pinned);
+        let known = expected_id.filter(|_| kept.is_some());
+        let pem = match kept {
             Some(pem) => pem,
             None => match send(address, port, tls_config(None)?, ("GET", CA_PATH), None, stop)? {
                 (200, pem) => pem,
-                _ => return Err(invalid("primary CA unavailable")),
+                (status, _) => return Err(Fault::Invalid(format!("it showed no certificate authority (status {status})"))),
             },
         };
         let der = single_certificate(&pem).ok_or_else(|| invalid("primary CA unavailable"))?;
@@ -430,19 +457,24 @@ impl PrimaryLink {
             return Err(invalid("primary CA changed since the request"));
         }
         let config = tls_config(Some(&der))?;
-        let (status, raw) = send(address, port, config.clone(), ("GET", INFO_PATH), None, stop)?;
+        let (status, raw) = send(address, port, config.clone(), ("GET", INFO_PATH), None, stop).map_err(|fault| match (known, fault) {
+            (Some(node), Fault::Network(why)) if why.starts_with("invalid peer certificate") => other_ca(node),
+            (_, fault) => fault,
+        })?;
+        if status != 200 {
+            return Err(Fault::Invalid(format!("it did not say which node it is (status {status})")));
+        }
         let info = object(&raw)?;
         let field = |name: &str| info.get(name).and_then(Value::as_str);
         let node = field("node_id").filter(|node| {
-            status == 200
-                && is_node_id(node)
+            is_node_id(node)
                 && expected_id.is_none_or(|expected| expected == *node)
                 && field("primary_id") == Some(*node)
                 && field("ca_fingerprint_sha256") == Some(&ca_fingerprint)
         });
         let node = node.ok_or_else(|| invalid("gate identity does not match the primary"))?.to_string();
         if pinned(&node).is_some_and(|held| single_certificate(&held).map(|der| fingerprint(&der)) != Some(ca_fingerprint.clone())) {
-            return Err(invalid("primary CA changed"));
+            return Err(other_ca(&node));
         }
         Ok(PrimaryLink { node, ca_fingerprint, address: address.into(), port, config, stop: stop.clone() })
     }
