@@ -3,7 +3,8 @@
 //! (what the tool-call canary asks for) and 404 to anything else, and can be killed on demand
 //! (by pid, or `GET /exit` makes it exit with `--exit-code`).
 //!
-//! `ragon-standin-engine --port P [--host H] [--pid-file F] [--exit-code N] [--exit-after-ms MS] [--refuse] [--print TEXT] [--read FILE]`
+//! `ragon-standin-engine --port P [--host H] [--pid-file F] [--exit-code N] [--exit-after-ms MS] [--fail-once F] [--refuse] [--print TEXT] [--read FILE]`
+//! `--fail-once` removes the file F and exits 1 at once, and starts as usual when there is none;
 //! `--refuse` exits 3 at once (the "do not retry" code); `--exit-after-ms` exits on its own;
 //! `--print` writes a line of text to stdout and to stderr; `--read` says whether its account may read FILE.
 
@@ -27,6 +28,12 @@ fn main() {
             "--host" => host = value,
             "--pid-file" => pid_file = Some(value),
             "--hold-file" => hold_file = Some(value),
+            "--fail-once" => {
+                if std::fs::remove_file(&value).is_ok() {
+                    eprintln!("standin: failed once, as asked");
+                    std::process::exit(1);
+                }
+            }
             "--exit-code" => exit_code = value.parse().expect("--exit-code needs a number"),
             "--exit-after-ms" => exit_after_ms = Some(value.parse::<u64>().expect("--exit-after-ms needs a number")),
             "--print" => {

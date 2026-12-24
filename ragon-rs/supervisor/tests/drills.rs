@@ -16,7 +16,6 @@
 //!
 //! Ports come from the OS (port 0), never the node's.
 
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
@@ -39,8 +38,19 @@ fn free_port() -> u16 {
     }
 }
 
+/// Whether nobody listens at `port`, found out without listening there. On Unix a process that
+/// another drill starts at that moment inherits this one's sockets: until its exec, and on macOS,
+/// where a new socket is marked close-on-exec in a second step, sometimes as long as it runs. A
+/// listener opened here to try the port would then keep it from the drill's own engine (#1901).
+#[cfg(unix)]
 fn is_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+}
+
+/// Windows makes a socket uninheritable as it opens it, and takes 2 s to refuse a connection.
+#[cfg(windows)]
+fn is_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 /// #1901: trying a port must not leave it held by a process started beside it. The ports are below
@@ -213,19 +223,22 @@ fn a_kill_after_a_failed_launch_adds_one_restart() {
 
 fn check_restart_backoff(fail_first_launch: bool, backoffs: &[u64]) {
     let dir = state_dir(if fail_first_launch { "restart-after-failure" } else { "restart" });
-    // Reserve the port until the first stand-in fails to bind it.
-    let listener = fail_first_launch.then(|| TcpListener::bind(("127.0.0.1", free_port())).unwrap());
-    let port = listener.as_ref().map_or_else(free_port, |s| s.local_addr().unwrap().port());
+    let port = free_port();
     let _stop = Stop(&dir, port);
-    let mut sup = run_supervisor(&dir, port, &[]);
-    if let Some(listener) = listener {
-        wait_until(30, "the failed first launch", || field(&dir, "state").as_deref() == Some("waiting"));
-        drop(listener);
-    }
-    let mut engine = wait_for_engine(&dir, None);
+    let fail_once = dir.join("fail-once");
     if fail_first_launch {
-        assert!(engine.restarts > 0, "the failed launch is counted");
+        std::fs::write(&fail_once, b"").unwrap();
     }
+    let mut sup = run_supervisor(&dir, port, &["--fail-once", fail_once.to_str().unwrap()]);
+    let mut engine = wait_for_engine(&dir, None);
+    // Each launch that failed before the first kill doubles the wait after it: four make it 16 s.
+    assert_eq!(
+        engine.restarts,
+        u64::from(fail_first_launch),
+        "launches that failed before the first kill (last exit {:?}); the engine printed:\n{}",
+        engine.last_exit,
+        std::fs::read_to_string(dir.join("engine.log")).unwrap_or_default()
+    );
     for (round, &backoff_s) in backoffs.iter().enumerate() {
         let killed_at = Instant::now();
         kill_pid(engine.pid);
