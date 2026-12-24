@@ -14,6 +14,7 @@ const switches = vi.hoisted(() => ({ estimate: false, requests: false }));
 vi.mock("./releaseSwitches", () => ({
   get NEXT_PROMPT_IN_STATUS() { return switches.estimate; },
   get SERVER_REQUEST_COUNTS() { return switches.requests; },
+  SERVER_REQUEST_ROWS: false,
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

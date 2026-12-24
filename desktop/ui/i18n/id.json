@@ -2105,5 +2105,16 @@
   "admin.updates.updatesText.stale": "Versi pada node ini berubah. Tidak ada yang dikembalikan. Periksa kedua versi dan coba lagi.",
   "admin.updates.updatesText.disabled": "Pengembalian pembaruan dimatikan pada node ini. Tidak ada yang diubah.",
   "admin.updates.updatesText.conflict": "Pembaruan atau pengembalian node ini belum selesai. Tidak ada yang diubah.",
-  "admin.updates.updatesText.failed": "Pengembalian tidak dimulai."
+  "admin.updates.updatesText.failed": "Pengembalian tidak dimulai.",
+  "admin.shell.en.serverRequests": "Permintaan yang berjalan",
+  "admin.shell.en.serverRequestCounts": "{active} aktif, {waiting} menunggu",
+  "admin.shell.en.serverRequestCountsOnly": "Node ini hanya melaporkan jumlah, bukan satu baris per permintaan.",
+  "admin.shell.en.serverNoRequests": "Tidak ada permintaan saat ini.",
+  "admin.shell.en.serverRequestsMore": "Hanya {shown} permintaan pertama yang ditampilkan.",
+  "admin.shell.en.serverRequestRow": "{id}: dibaca {done} dari {total} ({share}), dari cache {cached}, dihasilkan {generated}",
+  "admin.shell.en.serverRequestWaited": "menunggu {seconds} dtk",
+  "admin.shell.en.serverRequestReasons.queue": "dalam antrean",
+  "admin.shell.en.serverRequestReasons.memory": "menunggu memori",
+  "admin.shell.en.serverRequestReasons.session": "menunggu sesi",
+  "admin.shell.en.serverRequestReasons.other": "menunggu"
 }

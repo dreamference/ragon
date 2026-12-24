@@ -2105,5 +2105,16 @@
   "admin.updates.updatesText.stale": "Las versiones de este nodo han cambiado. No se revirtió nada. Compruebe las dos versiones e inténtelo de nuevo.",
   "admin.updates.updatesText.disabled": "La reversión de actualizaciones se desactivó en este nodo. No se cambió nada.",
   "admin.updates.updatesText.conflict": "Una actualización o reversión de este nodo no ha terminado. No se cambió nada.",
-  "admin.updates.updatesText.failed": "La reversión no se inició."
+  "admin.updates.updatesText.failed": "La reversión no se inició.",
+  "admin.shell.en.serverRequests": "Solicitudes en curso",
+  "admin.shell.en.serverRequestCounts": "{active} activas, {waiting} en espera",
+  "admin.shell.en.serverRequestCountsOnly": "Este nodo solo informa de los totales, no de una fila por solicitud.",
+  "admin.shell.en.serverNoRequests": "No hay solicitudes en este momento.",
+  "admin.shell.en.serverRequestsMore": "Solo se muestran las primeras {shown} solicitudes.",
+  "admin.shell.en.serverRequestRow": "{id}: leídos {done} de {total} ({share}), en caché {cached}, generados {generated}",
+  "admin.shell.en.serverRequestWaited": "esperó {seconds} s",
+  "admin.shell.en.serverRequestReasons.queue": "en la cola",
+  "admin.shell.en.serverRequestReasons.memory": "esperando memoria",
+  "admin.shell.en.serverRequestReasons.session": "esperando una sesión",
+  "admin.shell.en.serverRequestReasons.other": "en espera"
 }
