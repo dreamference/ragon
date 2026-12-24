@@ -492,6 +492,84 @@ fn b7_the_question() {
 }
 
 #[test]
+fn d1_the_offer_for_admin_names_both_versions_and_what_stops() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path());
+    let offer = |machine: &mut Machine, enabled| -> serde_json::Value {
+        let (code, out) = machine.cli(enabled, &["--offer"], None);
+        assert_eq!(code, 0, "{out}");
+        serde_json::from_str(&out).unwrap()
+    };
+    // Set up, and nothing was updated yet.
+    let first = offer(&mut machine, true);
+    assert_eq!(
+        (&first["state"], &first["previous"], &first["stops"]),
+        (
+            &"stable".into(),
+            &serde_json::Value::Null,
+            &serde_json::Value::Null
+        )
+    );
+    assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
+    let before = machine.files();
+    assert_eq!(
+        offer(&mut machine, true),
+        serde_json::json!({
+            "state": "stable",
+            "enabled": true,
+            "installed": { "id": N1, "version": N1 },
+            "previous": { "id": N, "version": N },
+            "stops": ["ragon-web", "ragon-engine"],
+            "model_loads": true,
+            "needs_administrator": true,
+        })
+    );
+    let off = offer(&mut machine, false);
+    assert_eq!(
+        (&off["enabled"], &off["stops"]),
+        (&false.into(), &serde_json::Value::Null)
+    );
+    assert_eq!(machine.files(), before);
+    machine.rollback().unwrap();
+    let alone = offer(&mut machine, true);
+    assert_eq!(
+        (&alone["previous"], &alone["stops"]),
+        (&serde_json::Value::Null, &serde_json::Value::Null)
+    );
+    fs::remove_file(machine.layout.record()).unwrap();
+    assert_eq!(
+        offer(&mut machine, true),
+        serde_json::json!({ "state": "none", "enabled": true })
+    );
+}
+
+#[test]
+fn d9_a_confirmed_rollback_goes_only_to_the_version_it_names() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.update(true, N2).unwrap();
+    let before = machine.files();
+    let (code, out) = machine.cli(true, &["--rollback", "--yes", &format!("--to={N}")], None);
+    assert!(
+        code == 1 && out.contains("no longer the confirmed one"),
+        "{out}"
+    );
+    // Without the confirmation it names nothing.
+    let to = format!("--to={N1}");
+    for args in [
+        vec!["--rollback", &to],
+        vec!["--rollback", "--check", &to],
+        vec!["--resume", &to],
+    ] {
+        assert_eq!(machine.cli(true, &args, None).0, 2, "{args:?}");
+    }
+    assert_eq!(machine.files(), before);
+    let (code, out) = machine.cli(true, &["--rollback", "--yes", &to], None);
+    assert_eq!(code, 0, "{out}");
+    machine.assert_installed(N1, &[N1]);
+}
+
+#[test]
 fn b7_the_answer_counts_only_for_the_versions_it_named() {
     let root = tempfile::tempdir().unwrap();
     let mut machine = updated(root.path());
