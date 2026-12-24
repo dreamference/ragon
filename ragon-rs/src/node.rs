@@ -6252,7 +6252,7 @@ mod tests {
                 }
                 "a relay command" => {
                     let account = crate::relay_cmd::Account { home: home.clone(), bearer: "a-key".into(), primary: "fixture-id".into() };
-                    let nobody: crate::auth::Resolver<'_> = &|_| panic!("no VPN name is asked for");
+                    let nobody: crate::auth::Resolver<'_> = &|_, _| panic!("no VPN name is asked for");
                     info(crate::relay_cmd::relay_client(url, &account, nobody).await.unwrap().1, &gate).await
                 }
                 "the relay's forwarder" => {
