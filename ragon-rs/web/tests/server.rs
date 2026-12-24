@@ -3092,7 +3092,8 @@ impl ragon_web_server::public::TurnSlots for FreeTurns {
     }
     fn release(&self, _: &str) {}
     fn settle(&self, _: &str) {}
-    fn settled(&self) -> Vec<String> {
+    fn rename(&self, _: &str, _: &str) {}
+    fn askable(&self) -> Vec<String> {
         Vec::new()
     }
 }

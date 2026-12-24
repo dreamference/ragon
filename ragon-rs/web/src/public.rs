@@ -419,7 +419,11 @@ pub trait TurnSlots: Send + Sync {
     /// The app-server has the turn now (or nobody is left to hear it end): asking it says from now
     /// on whether the place is still used.
     fn settle(&self, thread: &str);
-    fn settled(&self) -> Vec<String>;
+    /// The place taken under the name `from` is `thread`'s, whose turn the app-server has.
+    fn rename(&self, from: &str, thread: &str);
+    /// The threads the app-server can be asked about: the settled ones, and those whose request
+    /// should have been answered long ago.
+    fn askable(&self) -> Vec<String>;
 }
 
 /// Carries the [`PublicSocket`] of an upgrade from `authorize` to the `/ws` handler, which takes it.
