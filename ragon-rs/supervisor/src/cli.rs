@@ -1723,6 +1723,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn an_install_without_root_changes_nothing() {
+        assert!(!super::mac::is_root(), "run the tests as an ordinary user");
+        let state = std::env::temp_dir().join(format!("install-without-root-{}", std::process::id()));
+        let words = ["install", "--state-dir", state.to_str().unwrap(), "--", "/x/ragon-serve"].map(String::from);
+        assert_eq!(super::mac::install(&parse(&words).unwrap()), 1);
+        assert!(!state.exists());
+    }
+
+    #[test]
     fn four_windows_sessions_default_to_batch_four() {
         let engine = r"C:\Ragon\engine\RAGON-SERVE.EXE";
         let selected = args(&[engine, "--max-context", "131072", "--sessions", "4", "--kv-pool-mb", "8192"]);

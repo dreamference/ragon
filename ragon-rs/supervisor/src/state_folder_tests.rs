@@ -19,6 +19,9 @@ struct Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
+        // A test that failed may leave an entry that denies the deletion.
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("/bin/chmod").arg("-RN").arg(&self.base).status();
         let _ = std::fs::remove_dir_all(&self.base);
     }
 }
