@@ -349,6 +349,48 @@ fn read_frame(payload: &[u8]) -> Option<Said> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cumulative_drop_reports_are_counted_once_by_the_writer() {
+        for component in ["admin", "app"] {
+            let home = tempfile::tempdir().unwrap();
+            let directory = home.path().join("telemetry");
+            let dir = directory.as_path();
+            let report = |value: serde_json::Value| {
+                let frame = super::super::frame(value.to_string().as_bytes()).unwrap();
+                ipc::connect(dir, component)
+                    .unwrap()
+                    .write_all(&frame)
+                    .unwrap();
+            };
+            let totals =
+                |count| json!({"producer": "0123456789abcdef", "dropped": {"unavailable": count}});
+            let dropped = || super::super::view::overview(dir, now_ms(), 1)["dropped"].clone();
+
+            let writer = Writer::start(true, dir).unwrap().unwrap();
+            report(totals(5));
+            drop(writer);
+            assert_eq!(dropped(), json!({"unavailable": 5}), "{component}");
+
+            let writer = Writer::start(true, dir).unwrap().unwrap();
+            report(totals(5));
+            report(totals(7));
+            report(totals(7));
+            drop(writer);
+            assert_eq!(dropped(), json!({"unavailable": 7}), "{component}");
+
+            let writer = Writer::start(true, dir).unwrap().unwrap();
+            report(json!({"dropped": {"unavailable": 1}}));
+            report(json!({"producer": "invalid", "dropped": {"unavailable": 99}}));
+            drop(writer);
+            assert_eq!(
+                dropped(),
+                json!({"unavailable": 8, "invalid_record": 1}),
+                "{component}"
+            );
+        }
+    }
 
     #[test]
     fn a_dropped_lock_is_free_while_a_copy_of_the_file_is_open() {
