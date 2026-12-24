@@ -310,7 +310,7 @@ whether the call needs one; a no is open to an unsigned caller.
 | `GET /nodes/{nodeId}/pairing-requests` | `pairingRequests` | yes | secondaries that ask to join, with their comparison codes; 404 while `[features] node_pairing_v2` is off |
 | `POST /nodes/{nodeId}/pairing-requests/{id}:approve` | `approvePairing` | yes | approve one of them; an expired or decided request answers 404 `approval_refused` |
 | `GET /nodes/{nodeId}/operations` | `operations` | yes | the operations of the node, newest first |
-| `GET /nodes/{nodeId}/operations/{id}` | `getOperation` | yes | one operation: `state`, `result`, `error` |
+| `GET /nodes/{nodeId}/operations/{id}` | `getOperation` | yes | one operation: `state`, `result`, `error`; a failed `update.rollback` still has `result.changed` when the node knows whether its version changed |
 | `POST /nodes/{nodeId}/operations/{id}:cancel` | `cancelOperation` | yes | ask a cancellable operation to stop |
 | `GET /nodes/{nodeId}/operations/{id}/log` | `operationLog` | yes | the log of one operation |
 | `GET /nodes/{nodeId}/operations/{id}/artifact` | `operationArtifact` | yes | the file an operation produced |
