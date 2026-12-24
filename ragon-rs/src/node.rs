@@ -3986,6 +3986,9 @@ mod tests {
     fn the_way_out_of_a_damaged_pin_works_beside_a_saved_address() {
         let saved = Inputs { configured: Some(crate::DEFAULT_VLLM_HOST.into()), saved: true, is_node: true, primary: Some(String::new()), ..Inputs::default() };
         assert!(refusal(resolve(&saved, &Fixed::new(vec![spark1()]))).contains(PIN_ENV));
+        // Tracker #1749: with a final dot too, also when this machine's own addresses cannot be read.
+        let dotted = Inputs { configured: Some("http://localhost.:8000".into()), ..saved.clone() };
+        assert!(refusal(resolve(&dotted, &Fixed::new(Vec::new()))).contains("damaged"));
         let named = Inputs { pinned: Some(spark1().node.name), ..saved.clone() };
         assert_eq!(used(resolve(&named, &Fixed::new(vec![spark1()]))), spark1().node.node);
         // A saved address that leads somewhere else, and a primary that is known, stay as they were.
