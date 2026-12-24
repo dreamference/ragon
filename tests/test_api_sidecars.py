@@ -167,8 +167,10 @@ def test_a_machine_that_is_no_node_starts_none(node, monkeypatch):
     from dreamference.node.node_identity import NodeIdentity
 
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: None))
-    node.start()
-    assert node.runs() == {}
+    for settings in (ON, ""):
+        node.settings.write_text(settings)
+        node.start()
+    assert node.docker.argv() == []  # docker is not even asked
 
 
 @pytest.mark.parametrize(("platform", "named"), [("darwin", "macOS"), ("win32", "Windows")])

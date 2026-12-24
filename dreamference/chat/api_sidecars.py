@@ -129,7 +129,9 @@ class ApiSidecars:
         Returns:
             list[str]: One sentence per service that did not start.
         """
-        if sys.platform != LINUX:
+        from dreamference.node.node_identity import NodeIdentity
+
+        if sys.platform != LINUX or not NodeIdentity.read():
             return []
         problems = []
         for sidecar in SIDECARS:
@@ -145,12 +147,10 @@ class ApiSidecars:
     @classmethod
     def ensure(cls, sidecar: ApiSidecar) -> str:
         """Starts one service, or removes it where it is not wanted; why it did not start, or ""."""
-        from dreamference.node.node_identity import NodeIdentity
-
-        if not cls.wanted(sidecar):
-            cls.remove(sidecar)
-            return ""
-        return cls.start(sidecar) if NodeIdentity.read() else ""
+        if cls.wanted(sidecar):
+            return cls.start(sidecar)
+        cls.remove(sidecar)
+        return ""
 
     @classmethod
     def allowances(cls) -> list[tuple[str, float]]:
