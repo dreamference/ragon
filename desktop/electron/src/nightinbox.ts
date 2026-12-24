@@ -37,6 +37,23 @@ export function nightUnread(nightDir: string, prefs: Record<string, unknown>): n
   return unreadRuns(readTasks(nightDir), prefs.nightSeen, prefs.nightRead);
 }
 
+/** What the count needs of a run (`/api/automations/runs`). */
+interface CountedRun { night_task_id?: string | null; read?: boolean; archived?: boolean; findings?: boolean; state?: string }
+
+/**
+ * The unread count while Night Shift's results are runs (`[features] night_in_scheduled`), as the
+ * window counts them (desktop/ui/src/automations.ts `badgeRuns`): the unread runs to look at, and the
+ * finished tasks no run stands for, by the window's preferences. Pure.
+ */
+export function unreadAsRuns(tasks: Pick<NightTask, "id" | "status" | "at">[], prefs: Record<string, unknown>, answer: unknown): number {
+  const listed = (answer as { runs?: unknown } | null)?.runs;
+  if (!Array.isArray(listed)) throw new Error("the runs could not be read");
+  const runs = (listed as CountedRun[]).filter((run) => run?.night_task_id);
+  const shown = new Set(runs.map((run) => run.night_task_id));
+  const unread = runs.filter((run) => !run.read && !run.archived && run.state !== "starting" && run.state !== "running" && (run.findings || run.state === "needs_approval" || run.state === "skipped"));
+  return unread.length + unreadRuns(tasks.filter((task) => !shown.has(task.id)), prefs.nightSeen, prefs.nightRead);
+}
+
 /** The archive's folder under `night/` (night_shift_archive.py `ARCHIVE_DIR_NAME`). */
 export const ARCHIVE = "archive";
 

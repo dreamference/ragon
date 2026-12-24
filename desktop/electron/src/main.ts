@@ -46,7 +46,7 @@ import * as handoff from "./handoff";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
 import { runRagon } from "./account";
-import { automationsRequest, closeLocalWebSession, localWebSession, scheduledViewEnabled } from "./automations";
+import { automationsRequest, closeLocalWebSession, localWebSession, nightInScheduledEnabled, scheduledViewEnabled } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
@@ -61,7 +61,7 @@ import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightSta
 import { applyTask, taskNote } from "./night";
 import { accountMessage, type AccountMessage, type AccountIpc } from "./ipc-account";
 import { CompanyLogin } from "./company-login";
-import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
+import { ARCHIVE, nightUnread, searchArchive, unreadAsRuns } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
@@ -426,14 +426,29 @@ export async function main(options: MainOptions): Promise<void> {
   }
   // Night Shift's unread results in the tray (DESKTOP §16 B41, nightinbox.ts): counted from the files
   // and the window's marks, every two minutes and whenever a window changes the marks.
+  // While its results are runs (`[features] night_in_scheduled`), once the window has moved the marks
+  // onto them, the runs' own marks count, or the files again while `ragon web` does not answer.
+  let nightLook = 0;
   const syncNight = () => {
     const home = codexHome();
-    try {
-      nightCount = home ? nightUnread(path.join(home, "night"), prefs.read()) : 0;
-    } catch {
-      nightCount = 0;
-    }
-    updateTray({ ...petStatus.counts(), night: nightCount });
+    const look = ++nightLook;
+    const counted = (count: number) => {
+      if (look !== nightLook) return;
+      nightCount = count;
+      updateTray({ ...petStatus.counts(), night: nightCount });
+    };
+    const fromFiles = () => {
+      try {
+        return home ? nightUnread(path.join(home, "night"), prefs.read()) : 0;
+      } catch {
+        return 0;
+      }
+    };
+    if (!home || prefs.read().nightMarksMoved !== true || !nightInScheduledEnabled(home)) return counted(fromFiles());
+    automationsRequest(home, app.getPath("home"), "GET", "/api/automations/runs", undefined, renewSignIn)
+      .then((answer) => unreadAsRuns(readTasks(path.join(home, "night")), prefs.read(), answer))
+      .catch(fromFiles)
+      .then(counted);
   };
   const syncPet = () => {
     const wanted = prefs.read().petShown === true;
@@ -1133,7 +1148,9 @@ export function createMessageHandler({
       case "automations/request": {
         const home = codexHome();
         if (!home) throw new Error("there is no CODEX_HOME");
-        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn);
+        const answer = await automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn);
+        if (message.method === "POST" && /\/(read|archive)$/.test(message.path)) syncNight();
+        return answer;
       }
       case "notify/test":
         notify([own], { title: "Ragon", body: "Notifications reach you like this.", always: true }, () => own.show());
@@ -1550,7 +1567,7 @@ export function createMessageHandler({
         if ("keepRemoteAwake" in message.values) remoteAwake.setPreference(written.keepRemoteAwake === true);
         if (["petShown", "petSize", "petImage"].some((key) => key in (message.values ?? {}))) syncPet();
         if ("recallQuestions" in (message.values ?? {})) syncRecall();
-        if (["nightSeen", "nightRead"].some((key) => key in (message.values ?? {}))) syncNight();
+        if (["nightSeen", "nightRead", "nightMarksMoved"].some((key) => key in (message.values ?? {}))) syncNight();
         if (["quickEntry", "quickEntryShortcut"].some((key) => key in (message.values ?? {}))) syncQuick();
         if ("theme" in (message.values ?? {})) {
           nativeTheme.themeSource = themeChoice(prefs.read().theme);
