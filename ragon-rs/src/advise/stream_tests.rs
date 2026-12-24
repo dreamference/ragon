@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
@@ -130,20 +131,38 @@ fn pair(listener: TcpListener, case: Case, first_word: Receiver<()>) {
     }
 }
 
+/// What the terminal shows. The question's writer owns the terminal, so the test keeps a second handle.
+#[derive(Clone, Default)]
+struct Screen(Arc<Mutex<Vec<u8>>>);
+
+impl Screen {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+impl Write for Screen {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(data)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 struct Terminal {
-    bytes: Vec<u8>,
+    screen: Screen,
     flushed: Option<Sender<()>>,
     skip: Option<std::path::PathBuf>,
 }
 
 impl Write for Terminal {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.bytes.extend_from_slice(data);
-        Ok(data.len())
+        self.screen.write(data)
     }
     fn flush(&mut self) -> std::io::Result<()> {
         if let Some(signal) = self.flushed.take() {
-            assert_eq!(self.bytes, b"first");
+            assert_eq!(self.screen.text(), "first");
             if let Some(skip) = &self.skip {
                 std::fs::write(skip, [])?;
             }
@@ -172,15 +191,16 @@ fn streamed(case: Case) -> (String, Result<(), String>) {
     env.wait = Duration::from_secs(4);
     let (tx, rx) = mpsc::channel();
     let skip = matches!(case, Case::CancelLate | Case::CancelSilent).then(|| env.skip_file.clone());
-    let mut terminal = Terminal {
-        bytes: Vec::new(),
+    let screen = Screen::default();
+    let terminal = Terminal {
+        screen: screen.clone(),
         flushed: Some(tx),
         skip,
     };
     let worker = std::thread::spawn(move || pair(listener, case, rx));
-    let result = manual(&env, "fixture", home.path(), &mut terminal);
+    let result = manual(&env, "fixture", home.path(), terminal);
     worker.join().unwrap();
-    (String::from_utf8(terminal.bytes).unwrap(), result)
+    (screen.text(), result)
 }
 
 #[test]
@@ -204,24 +224,24 @@ fn cancel_disconnects_a_silent_pair() {
     );
 }
 
-/// Holds what it took while there is no room for it, as the process's stdout does.
+/// Has no room for a while after the first words, and then takes three bytes at a time.
 struct Full {
     out: Terminal,
-    held: Vec<u8>,
     no_room: usize,
 }
 
 impl Write for Full {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.held.extend_from_slice(data);
-        Ok(data.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        if self.out.flushed.is_none() && self.no_room > 0 {
+        if self.out.flushed.is_some() {
+            return self.out.write(data);
+        }
+        if self.no_room > 0 {
             self.no_room -= 1;
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
-        self.out.write_all(&std::mem::take(&mut self.held))?;
+        self.out.write(&data[..data.len().min(3)])
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
         self.out.flush()
     }
 }
@@ -235,12 +255,12 @@ fn a_terminal_without_room_for_a_while_gets_every_word_once() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     env.url = Some(format!("http://{}", listener.local_addr().unwrap()));
     let (tx, rx) = mpsc::channel();
-    let out = Terminal { bytes: Vec::new(), flushed: Some(tx), skip: None };
-    let mut full = Full { out, held: Vec::new(), no_room: 3 };
+    let screen = Screen::default();
+    let out = Terminal { screen: screen.clone(), flushed: Some(tx), skip: None };
     let worker = std::thread::spawn(move || pair(listener, Case::Complete, rx));
-    let result = manual(&env, "fixture", home.path(), &mut full);
+    let result = manual(&env, "fixture", home.path(), Full { out, no_room: 3 });
     worker.join().unwrap();
-    assert_eq!((String::from_utf8(full.out.bytes).unwrap(), result), ("first word\n".into(), Ok(())));
+    assert_eq!((screen.text(), result), ("first word\n".into(), Ok(())));
 }
 
 #[test]
@@ -268,9 +288,9 @@ fn stream_disabled_preserves_the_complete_terminal_answer() {
     let mut env = ragon_advise::Env::new(home.path());
     env.stream = stream_enabled();
     env.url = Some(stub.url());
-    let mut out = Vec::new();
-    manual(&env, "fixture", home.path(), &mut out).unwrap();
-    assert_eq!(out, b"Next step: whole answer\n");
+    let screen = Screen::default();
+    manual(&env, "fixture", home.path(), screen.clone()).unwrap();
+    assert_eq!(screen.text(), "Next step: whole answer\n");
     let requests = stub.requests();
     let body: Value = serde_json::from_str(&requests.last().unwrap().body).unwrap();
     assert_eq!(body["stream"], false);

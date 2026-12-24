@@ -63,7 +63,10 @@ pub fn run_cli(args: &[String]) -> i32 {
         Some(question) if !question.starts_with("--") => {
             bind_record(&mut env, &recorded, config.as_deref(), discover);
             let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-            match manual(&env, &args.join(" "), &cwd, &mut ragon_advise::terminal::Stdout) {
+            let answered = ragon_advise::terminal::stdout()
+                .map_err(|error| error.to_string())
+                .and_then(|out| manual(&env, &args.join(" "), &cwd, out));
+            match answered {
                 Ok(()) => 0,
                 Err(reason) => {
                     eprintln!("ragon advise: no advice: {reason}");
@@ -110,8 +113,8 @@ fn answer_hook(
     ragon_advise::run_hook_finding(event, input, env, &find, &ledger)
 }
 
-fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: &mut impl Write) -> Result<(), String> {
-    let mut terminal = ragon_advise::terminal::Terminal::new(env, out);
+fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: impl Write + Send + 'static) -> Result<(), String> {
+    let terminal = ragon_advise::terminal::Terminal::new(env, out);
     let mut shown = false;
     let mut failed = None;
     let answer = ragon_advise::hook::ask_answer(env, question, cwd, |text| {

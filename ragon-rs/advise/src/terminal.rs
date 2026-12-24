@@ -1,99 +1,100 @@
-//! The terminal of `ragon advise "<question>"`. A text is handed over once: while the terminal has no
-//! room, its writer waits and goes on from the byte it has reached, until the question's skip or limit.
+//! The terminal of `ragon advise "<question>"`. One thread writes each text once and goes on from the
+//! byte the terminal took. The question waits until the text is written, but never past the user's skip
+//! or the time limit: a terminal that takes nothing holds up the thread, not the command.
 use crate::hook::Env;
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
 /// How often a terminal without room, and the skip, are looked at.
 const TICK: Duration = Duration::from_millis(25);
-/// At most this much is written at once. Every POSIX pipe that reports room takes 512 bytes without waiting.
-const PIECE: usize = 512;
+/// How long the line end of a question without an answer may hold up the end of the command.
+const LINE_END: Duration = Duration::from_millis(200);
 
-pub struct Terminal<'a, W> {
+/// A text, and where the thread says that it is written.
+type Text = (String, SyncSender<io::Result<()>>);
+
+pub struct Terminal<'a> {
     env: &'a Env,
-    out: &'a mut W,
+    texts: Sender<Text>,
+    given_up: Arc<AtomicBool>,
     until: Instant,
 }
 
-impl<'a, W: Write> Terminal<'a, W> {
-    /// For a question that starts now.
-    pub fn new(env: &'a Env, out: &'a mut W) -> Self {
-        Terminal { env, out, until: env.deadline.unwrap_or_else(|| Instant::now() + env.wait) }
+impl<'a> Terminal<'a> {
+    /// For a question that starts now. `out` has no buffer, or one that its flush empties.
+    pub fn new(env: &'a Env, mut out: impl Write + Send + 'static) -> Self {
+        let (texts, queue) = mpsc::channel::<Text>();
+        let given_up = Arc::new(AtomicBool::new(false));
+        let stop = given_up.clone();
+        std::thread::spawn(move || {
+            for (text, written) in queue {
+                let _ = written.send(write_once(&mut out, text.as_bytes(), &stop));
+            }
+        });
+        Terminal { env, texts, given_up, until: env.deadline.unwrap_or_else(|| Instant::now() + env.wait) }
+    }
+
+    fn hand_over(&self, text: &str) -> Receiver<io::Result<()>> {
+        let (written, result) = mpsc::sync_channel(1);
+        // Without its thread, the terminal drops `written`, and the receiver reports that.
+        let _ = self.texts.send((text.to_owned(), written));
+        result
     }
 
     /// Writes all of `text`, or says why its end is missing. The error is never `WouldBlock`, which
     /// would ask for the whole text again.
-    pub fn put(&mut self, text: &str) -> io::Result<()> {
-        let mut rest = text.as_bytes();
-        let mut unflushed = false;
-        while unflushed || !rest.is_empty() {
-            // A buffered writer has taken what it still holds: only its flush is repeated.
-            let step = if unflushed {
-                self.out.flush().map(|()| unflushed = false)
-            } else {
-                match self.out.write(&rest[..rest.len().min(PIECE)]) {
-                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                    taken => taken.map(|count| {
-                        rest = &rest[count..];
-                        unflushed = true;
-                    }),
+    pub fn put(&self, text: &str) -> io::Result<()> {
+        let result = self.hand_over(text);
+        let error = loop {
+            match result.recv_timeout(TICK) {
+                Ok(written) => return written,
+                Err(RecvTimeoutError::Disconnected) => break io::Error::other("the terminal's writer has stopped"),
+                Err(RecvTimeoutError::Timeout) if self.env.skip_pressed() => break io::Error::other("skipped by the user"),
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= self.until => {
+                    break io::Error::new(ErrorKind::TimedOut, "the terminal did not take the text in time");
                 }
-            };
-            match step {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if self.env.skip_pressed() {
-                        return Err(io::Error::other("skipped by the user"));
-                    }
-                    if Instant::now() >= self.until {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "the terminal did not take the text in time"));
-                    }
-                    std::thread::sleep(TICK);
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                result => result?,
+                Err(RecvTimeoutError::Timeout) => {}
             }
-        }
-        Ok(())
+        };
+        self.given_up.store(true, Ordering::Relaxed);
+        Err(error)
     }
 
-    /// Ends the line of a question that gave no answer, if there is room for it now.
-    pub fn end_line(mut self) {
-        self.until = Instant::now();
-        let _ = self.put("\n");
-    }
-}
-
-/// The process's stdout. On Unix it says `WouldBlock` instead of waiting for room, so that the skip and
-/// the limit also end a question whose terminal is stopped, and it has no buffer: what it took is out,
-/// and a flush does not ask for room again. Windows cannot be asked for room: there a write waits.
-pub struct Stdout;
-
-#[cfg(unix)]
-impl Write for Stdout {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        use std::os::fd::FromRawFd;
-        let mut room = libc::pollfd { fd: libc::STDOUT_FILENO, events: libc::POLLOUT, revents: 0 };
-        // SAFETY: one valid descriptor record, and no waiting. Any other result is left to the write to report.
-        if unsafe { libc::poll(&mut room, 1, 0) } == 0 {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        // SAFETY: stdout stays open for the whole process, and this handle never closes it.
-        let mut stdout = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(libc::STDOUT_FILENO) });
-        stdout.write(data)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+    /// Ends the line of a question that gave no answer, if the terminal takes it at once.
+    pub fn end_line(self) {
+        let _ = self.hand_over("\n").recv_timeout(LINE_END);
     }
 }
 
-#[cfg(not(unix))]
-impl Write for Stdout {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        io::stdout().write(data)
+/// Writes `rest`. A terminal that does not wait says `WouldBlock` while it has no room: the same bytes
+/// are offered again until it takes them or the question has given up.
+fn write_once(out: &mut impl Write, mut rest: &[u8], given_up: &AtomicBool) -> io::Result<()> {
+    while !rest.is_empty() {
+        match out.write(rest) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(count) => rest = &rest[count..],
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock && !given_up.load(Ordering::Relaxed) => std::thread::sleep(TICK),
+            Err(error) => return Err(error),
+        }
     }
+    out.flush()
+}
 
-    fn flush(&mut self) -> io::Result<()> {
-        io::stdout().flush()
-    }
+/// The process's stdout without the buffer of `std`, which can hold a text back and still say that it
+/// took it.
+#[cfg(not(windows))]
+pub fn stdout() -> io::Result<std::fs::File> {
+    use std::os::fd::AsFd;
+    Ok(io::stdout().as_fd().try_clone_to_owned()?.into())
+}
+
+/// The process's stdout. Only `std` writes a console's text as UTF-16, and Windows has no stdout that
+/// says `WouldBlock`, so the flush after each text empties the buffer.
+#[cfg(windows)]
+pub fn stdout() -> io::Result<io::Stdout> {
+    Ok(io::stdout())
 }

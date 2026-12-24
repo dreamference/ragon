@@ -1,7 +1,9 @@
 //! The terminal of a by-hand question gets every byte once, also when it has no room for a while or
-//! takes a part of a character (tracker #1810). A pipe without room and a buffered writer stand in for it.
+//! takes a part of a character (tracker #1810), and a text that fits is written without a question about
+//! room (tracker #1829). A pipe stands in for it, as blocking and as nonblocking stdout.
 use ragon_advise::{Env, terminal::Terminal};
-use std::io::{self, ErrorKind, LineWriter, Write};
+use std::io::{self, ErrorKind, Write};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LONG: Duration = Duration::from_secs(20);
@@ -12,33 +14,25 @@ fn env(home: &std::path::Path, wait: Duration) -> Env {
     env
 }
 
-/// Takes `piece` bytes at a time and has no room at every other call, for a write as for a flush.
-#[derive(Default)]
+/// Takes `piece` bytes at a time, and at the calls between them has no room or is interrupted.
+#[derive(Clone, Default)]
 struct Narrow {
     piece: usize,
-    got: Vec<u8>,
-    held: Vec<u8>,
+    got: Arc<Mutex<Vec<u8>>>,
     calls: usize,
-}
-
-impl Narrow {
-    fn room(&mut self) -> io::Result<()> {
-        self.calls += 1;
-        if self.calls % 2 == 1 { Err(ErrorKind::WouldBlock.into()) } else { Ok(()) }
-    }
 }
 
 impl Write for Narrow {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.room()?;
-        let count = data.len().min(self.piece);
-        self.held.extend_from_slice(&data[..count]);
-        Ok(count)
+        self.calls += 1;
+        match self.calls % 3 {
+            1 => Err(ErrorKind::WouldBlock.into()),
+            2 => Err(ErrorKind::Interrupted.into()),
+            _ => self.got.lock().unwrap().write(&data[..data.len().min(self.piece)]),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.room()?;
-        self.got.append(&mut self.held);
         Ok(())
     }
 }
@@ -48,11 +42,12 @@ fn a_terminal_that_takes_a_part_of_a_character_gets_the_rest_of_it() {
     let home = tempfile::tempdir().unwrap();
     let env = env(home.path(), LONG);
     for piece in [1, 2, 3, 5] {
-        let mut out = Narrow { piece, ..Narrow::default() };
-        let mut terminal = Terminal::new(&env, &mut out);
+        let out = Narrow { piece, ..Narrow::default() };
+        let terminal = Terminal::new(&env, out.clone());
         terminal.put("aé€").unwrap();
         terminal.put("😀b\n").unwrap();
-        assert_eq!(String::from_utf8(out.got).unwrap(), "aé€😀b\n", "{piece} bytes at a time");
+        let got = out.got.lock().unwrap().clone();
+        assert_eq!(String::from_utf8(got).unwrap(), "aé€😀b\n", "{piece} bytes at a time");
     }
 }
 
@@ -60,8 +55,23 @@ fn a_terminal_that_takes_a_part_of_a_character_gets_the_rest_of_it() {
 fn a_terminal_that_takes_nothing_is_an_error() {
     let home = tempfile::tempdir().unwrap();
     let env = env(home.path(), LONG);
-    let mut out = Narrow::default();
-    assert_eq!(Terminal::new(&env, &mut out).put("a").unwrap_err().kind(), ErrorKind::WriteZero);
+    assert_eq!(Terminal::new(&env, Narrow::default()).put("a").unwrap_err().kind(), ErrorKind::WriteZero);
+}
+
+#[test]
+fn a_flush_that_fails_is_an_error() {
+    struct Lost;
+    impl Write for Lost {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(ErrorKind::BrokenPipe.into())
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let env = env(home.path(), LONG);
+    assert_eq!(Terminal::new(&env, Lost).put("a").unwrap_err().kind(), ErrorKind::BrokenPipe);
 }
 
 #[cfg(unix)]
@@ -71,8 +81,8 @@ mod pipe {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
 
-    /// A pipe whose writing end does not wait, filled up. It is buffered as the process's stdout is.
-    fn full() -> (File, LineWriter<File>, usize) {
+    /// A pipe filled up, whose writing end waits for room or says `WouldBlock`.
+    fn full(waits: bool) -> (File, File, usize) {
         let mut ends = [0; 2];
         // SAFETY: `ends` has room for the two descriptors, and each gets one owner.
         let (read, mut write) = unsafe {
@@ -80,16 +90,21 @@ mod pipe {
             (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
         };
         // SAFETY: a flag of a descriptor that is open here.
-        assert_eq!(unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+        let set = |flags| assert_eq!(unsafe { libc::fcntl(ends[1], libc::F_SETFL, flags) }, 0);
+        set(libc::O_NONBLOCK);
         let mut filled = 0;
         for piece in [4096, 1] {
             while let Ok(count) = write.write(&vec![b'X'; piece]) {
                 filled += count;
             }
         }
-        (read, LineWriter::new(write), filled)
+        if waits {
+            set(0);
+        }
+        (read, write, filled)
     }
 
+    /// Everything behind the filling, once the writing end is closed.
     fn after(mut read: File, filled: usize) -> String {
         let mut bytes = Vec::new();
         read.read_to_end(&mut bytes).unwrap();
@@ -98,57 +113,121 @@ mod pipe {
     }
 
     #[test]
-    fn a_full_pipe_that_empties_after_a_while_gets_every_word_once() {
-        let home = tempfile::tempdir().unwrap();
-        let env = env(home.path(), LONG);
-        let (read, mut out, filled) = full();
-        let reader = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            after(read, filled)
-        });
-        let long = format!("a{}", "é".repeat(3000));
-        let mut terminal = Terminal::new(&env, &mut out);
-        for text in ["first", " second", &long, "\n"] {
-            terminal.put(text).unwrap();
+    fn a_text_that_fits_is_written_although_nobody_reads() {
+        for waits in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let env = env(home.path(), LONG);
+            let (mut read, out, filled) = full(waits);
+            // All but the last 24 bytes stay unread: less room than poll asks for.
+            read.read_exact(&mut vec![0; filled]).unwrap();
+            let mut held = File::from(std::os::fd::AsFd::as_fd(&out).try_clone_to_owned().unwrap());
+            held.write_all(&vec![b'X'; filled - 24]).unwrap();
+            drop(held);
+            let terminal = Terminal::new(&env, out);
+            for text in ["first", " second", " and third", "!\n"] {
+                terminal.put(text).unwrap();
+            }
+            drop(terminal);
+            assert_eq!(after(read, filled - 24), "first second and third!\n");
         }
-        drop(out);
-        assert_eq!(reader.join().unwrap(), format!("first second{long}\n"));
+    }
+
+    #[test]
+    fn a_full_pipe_that_empties_after_a_while_gets_every_word_once() {
+        for waits in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let env = env(home.path(), LONG);
+            let (read, out, filled) = full(waits);
+            let reader = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                after(read, filled)
+            });
+            let long = format!("a{}", "é".repeat(100_000));
+            let terminal = Terminal::new(&env, out);
+            for text in ["first", " second", &long, "\n"] {
+                terminal.put(text).unwrap();
+            }
+            drop(terminal);
+            assert_eq!(reader.join().unwrap(), format!("first second{long}\n"));
+        }
     }
 
     #[test]
     fn a_pipe_that_stays_full_ends_with_the_time_limit() {
+        for waits in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let env = env(home.path(), Duration::from_millis(300));
+            let (_read, out, _) = full(waits);
+            let start = Instant::now();
+            let error = Terminal::new(&env, out).put("first").unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::TimedOut);
+            assert!((Duration::from_millis(300)..LONG / 4).contains(&start.elapsed()), "{:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_pipe_that_empties_after_the_failure_was_reported_gets_nothing_more() {
         let home = tempfile::tempdir().unwrap();
-        let env = env(home.path(), Duration::from_millis(300));
-        let (_read, mut out, _) = full();
-        let start = Instant::now();
-        let error = Terminal::new(&env, &mut out).put("first").unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::TimedOut);
-        assert!((Duration::from_millis(300)..LONG / 4).contains(&start.elapsed()), "{:?}", start.elapsed());
+        let env = env(home.path(), Duration::ZERO);
+        let (read, out, filled) = full(false);
+        let terminal = Terminal::new(&env, out);
+        assert_eq!(terminal.put("first").unwrap_err().kind(), ErrorKind::TimedOut);
+        drop(terminal);
+        // Several looks of the writer at the full pipe.
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(after(read, filled), "");
     }
 
     #[test]
     fn a_skip_ends_the_wait_for_a_full_pipe() {
-        let home = tempfile::tempdir().unwrap();
-        let env = env(home.path(), LONG);
-        let (_read, mut out, _) = full();
-        let skip = env.skip_file.clone();
-        let user = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            std::fs::write(skip, "").unwrap();
-        });
-        let start = Instant::now();
-        let error = Terminal::new(&env, &mut out).put("first").unwrap_err();
-        user.join().unwrap();
-        assert_eq!(error.to_string(), "skipped by the user");
-        assert!(start.elapsed() < LONG / 4, "{:?}", start.elapsed());
+        for waits in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let env = env(home.path(), LONG);
+            let (_read, out, _) = full(waits);
+            let skip = env.skip_file.clone();
+            let user = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                std::fs::write(skip, "").unwrap();
+            });
+            let start = Instant::now();
+            let error = Terminal::new(&env, out).put("first").unwrap_err();
+            user.join().unwrap();
+            assert_eq!(error.to_string(), "skipped by the user");
+            assert!(start.elapsed() < LONG / 4, "{:?}", start.elapsed());
+        }
     }
 
     #[test]
-    fn a_closed_pipe_is_an_error_at_once() {
-        let home = tempfile::tempdir().unwrap();
-        let env = env(home.path(), LONG);
-        let (read, mut out, _) = full();
-        drop(read);
-        assert_eq!(Terminal::new(&env, &mut out).put("first").unwrap_err().kind(), ErrorKind::BrokenPipe);
+    fn the_line_end_of_a_question_without_an_answer_is_written_after_a_skip_and_waits_for_no_room() {
+        for waits in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let env = env(home.path(), LONG);
+            std::fs::write(&env.skip_file, "").unwrap();
+            let out = Narrow { piece: 1, ..Narrow::default() };
+            Terminal::new(&env, out.clone()).end_line();
+            assert_eq!(*out.got.lock().unwrap(), b"\n");
+
+            let (_read, out, _) = full(waits);
+            let start = Instant::now();
+            Terminal::new(&env, out).end_line();
+            assert!(start.elapsed() < LONG / 4, "{:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_full_pipe_that_is_closed_is_an_error_at_once() {
+        for waits in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let env = env(home.path(), LONG);
+            let (read, out, _) = full(waits);
+            let reader = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(read);
+            });
+            let start = Instant::now();
+            assert_eq!(Terminal::new(&env, out).put("first").unwrap_err().kind(), ErrorKind::BrokenPipe);
+            reader.join().unwrap();
+            assert!(start.elapsed() < LONG / 4, "{:?}", start.elapsed());
+        }
     }
 }
