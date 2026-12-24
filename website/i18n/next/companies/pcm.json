@@ -60,7 +60,7 @@
   "companies.page_f_tracker": "Public tracker for issues",
   "companies.page_f_email": "Support by email for business hours",
   "companies.page_f_notices": "Security notices wey dey come by email",
-  "companies.page_f_lts": "One long-term support release, na only fixes",
+  "companies.page_f_lts": "One long-term support release, na only fixes, for 15 months",
   "companies.page_f_custom": "Faster replies, one engineer wey get name and roll-out help, as both side agree",
   "companies.page_replies_title": "Time to reply",
   "companies.page_severity": "How serious e be",
@@ -88,7 +88,6 @@
   "companies.page_col_release": "Release version",
   "companies.page_col_measured": "Wetin we measure",
   "companies.page_spark": "Four answers wey dey stream together write 89.1 tokens a second in total (we measure am on 6 December 2026).",
-  "companies.page_spark_ten": "Ten conversations at once: one 20-minute test write 45.6 tokens a second in total, and no error come (we measure am on 30 November 2026).",
   "companies.page_m5max": "Four conversations at once, each one with up to 262,144 tokens of context. Four answers wey dey stream together write 116 tokens for one second in total.",
   "companies.page_m5pro": "E set for two conversations at once. One 8-hour test make 1,466 requests and none fail.",
   "companies.page_amdlinux": "One conversation: 45.8 tokens for one second wey e write as e dey code.",
@@ -118,6 +117,6 @@
   "companies.page_life_older": "Old releases",
   "companies.page_life_older_text": "We no promise any fix.",
   "companies.page_life_lts": "1.0, support for long time",
-  "companies.page_life_lts_text": "Na only fixes. Every year one new long-term support release dey come. We no give any date for 1.0.",
+  "companies.page_life_lts_text": "Na only fixes. Each long-term line get support for 15 months. One new line dey start every 12 months, with 3 months overlap. We no give any date for 1.0.",
   "companies.page_close_title": "Start am free, or talk to us"
 }

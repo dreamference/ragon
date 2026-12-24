@@ -60,7 +60,7 @@
   "companies.page_f_tracker": "Trang theo dõi sự cố công khai",
   "companies.page_f_email": "Hỗ trợ qua email trong giờ hành chính",
   "companies.page_f_notices": "Thông báo bảo mật qua email",
-  "companies.page_f_lts": "Một bản phát hành hỗ trợ dài hạn, chỉ có bản sửa lỗi",
+  "companies.page_f_lts": "Một bản phát hành hỗ trợ dài hạn, chỉ có bản sửa lỗi, trong 15 tháng",
   "companies.page_f_custom": "Phản hồi nhanh hơn, một kỹ sư được chỉ định và hỗ trợ triển khai, theo thỏa thuận",
   "companies.page_replies_title": "Thời gian phản hồi",
   "companies.page_severity": "Mức độ nghiêm trọng",
@@ -88,7 +88,6 @@
   "companies.page_col_release": "Bản phát hành",
   "companies.page_col_measured": "Kết quả đo",
   "companies.page_spark": "Bốn câu trả lời được phát trực tiếp cùng một lúc đã viết tổng cộng 89.1 token mỗi giây (đo ngày 6 tháng 12 năm 2026).",
-  "companies.page_spark_ten": "Mười cuộc hội thoại cùng lúc: bài kiểm tra 20 phút đã viết tổng cộng 45.6 token mỗi giây, không có lỗi (đo ngày 30 tháng 11 năm 2026).",
   "companies.page_m5max": "Bốn cuộc hội thoại cùng lúc, mỗi cuộc có tối đa 262,144 token ngữ cảnh. Bốn câu trả lời truyền cùng nhau viết tổng cộng 116 token mỗi giây.",
   "companies.page_m5pro": "Được thiết lập cho hai cuộc hội thoại cùng lúc. Một bài kiểm tra 8 giờ đã thực hiện 1,466 yêu cầu và không yêu cầu nào thất bại.",
   "companies.page_amdlinux": "Một cuộc hội thoại: viết 45.8 token mỗi giây khi lập trình.",
@@ -118,6 +117,6 @@
   "companies.page_life_older": "Các bản phát hành cũ hơn",
   "companies.page_life_older_text": "Chúng tôi không cam kết sửa lỗi.",
   "companies.page_life_lts": "1.0, hỗ trợ dài hạn",
-  "companies.page_life_lts_text": "Chỉ có bản sửa lỗi. Mỗi năm sẽ có một bản phát hành dài hạn mới. Chúng tôi không đưa ra ngày cho 1.0.",
+  "companies.page_life_lts_text": "Chỉ có bản sửa lỗi. Mỗi nhánh dài hạn được hỗ trợ 15 tháng. Cứ 12 tháng lại có một nhánh mới, với 3 tháng gối nhau. Chúng tôi không đưa ra ngày cho 1.0.",
   "companies.page_close_title": "Bắt đầu miễn phí, hoặc trao đổi với chúng tôi"
 }
