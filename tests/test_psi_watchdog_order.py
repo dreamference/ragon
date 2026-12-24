@@ -2,7 +2,8 @@
 
 The rule: the sampler starts before the reports; the kill comes before every report; the reports
 wait for nothing after the kill; only the outcome waits for the result. A stop during a trip
-leaves the kill's last action and the record behind.
+leaves the kill's last action and the record behind. While a kill action or a command is pending, the
+sampler itself writes only the trip file; what else has no thread follows when every child is gone.
 """
 
 import contextlib
@@ -26,12 +27,31 @@ from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 
 NOTHING = {"journal": 0, "file": 0, "inbox": 0}
 ONCE = {"journal": 1, "file": 1, "inbox": 1}
+TARGET_PIDS = (99990001, 99990002)  # Above any pid the kernel gives out.
+FILE_ONLY = {**NOTHING, "file": 1}
 TRIP = "memory stalled 27%"
 SOON_S = 3.0
 # A stop during a trip ends before PsiGuardUnit's `systemctl stop` gives up after 15 s.
 STOP_LIMIT_S = 14.0
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="Linux processes and FIFOs")
+
+
+class Child:
+    """A child process that ends when `release` is set or when it is killed."""
+
+    def __init__(self, argv, release, status=0):
+        self.argv, self.release, self.status = argv, release, status
+        self.killed = self.reaped = False
+
+    def wait(self, timeout):
+        if not self.killed and not self.release.wait(timeout):
+            raise subprocess.TimeoutExpired(self.argv, timeout)
+        self.reaped = True
+        return -signal.SIGKILL if self.killed else self.status
+
+    def kill(self):
+        self.killed = True
 
 
 class Host:
@@ -48,6 +68,7 @@ class Host:
         self.status = 0  # The exit status of every `docker` command.
         self.hangs = {}  # what -> set once it hangs
         self.release = threading.Event()
+        self.children = []  # Those that do not end by themselves.
         self.pressure = threading.Event()
         self.outcomes = []
         self.guard = guard = MemoryPressureWatchdog(
@@ -55,11 +76,16 @@ class Host:
         )
         guard._container_id = "original-id"
         guard._direct_kill_ok = route == "direct"
-        monkeypatch.setattr(guard, "_read_cgroup_pids", lambda: [10001, 10002])
+        monkeypatch.setattr(guard, "_read_cgroup_pids", lambda: list(TARGET_PIDS))
         monkeypatch.setattr(guard, "_ensure_cgroup_resolved", lambda: None)
         monkeypatch.setattr(guard, "_docker_api", self._api)
         monkeypatch.setattr(psi_watchdog, "sys", SimpleNamespace(stdout=self.out))
-        monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: self._act("signal", pid))
+        kill = os.kill
+        monkeypatch.setattr(
+            psi_watchdog.os,
+            "kill",
+            lambda pid, sig: self._act("signal", pid) if pid in TARGET_PIDS else kill(pid, sig),
+        )
         monkeypatch.setattr(psi_watchdog.subprocess, "run", self._docker)
         monkeypatch.setattr(psi_watchdog.subprocess, "Popen", self._popen)
         monkeypatch.setattr(psi_watchdog, "which", lambda command: command)
@@ -120,14 +146,9 @@ class Host:
         self.actions.append((argv[1], argv[-1], self.record()))
         if argv[1] not in self.hangs:
             return SimpleNamespace(wait=lambda timeout: self.status)
+        self.children.append(Child(argv, self.release, self.status))
         self.hangs[argv[1]].set()
-
-        def wait(timeout):
-            if self.release.wait(timeout):
-                return self.status
-            raise subprocess.TimeoutExpired(argv, timeout)
-
-        return SimpleNamespace(wait=wait, kill=lambda: None)
+        return self.children[-1]
 
     def _inbox(self, argv, **kwargs):
         self.notices.append(argv)
@@ -353,9 +374,11 @@ def test_a_hanging_fallback_holds_the_record_for_a_moment_only(monkeypatch, host
     time.sleep(0.3)
     assert host.record() == NOTHING
 
-    assert _within(SOON_S, lambda: host.record() == ONCE), host.record()
+    beside = ONCE if room else FILE_ONLY
+    assert _within(SOON_S, lambda: host.record() == beside), host.record()
     assert host.outcomes == []
     host.end()
+    assert host.record() == ONCE
     assert len(host.outcomes) == 1
 
 
@@ -618,8 +641,8 @@ def test_a_stop_during_an_unanswered_request_waits_for_the_fallback(host):
 # Every state from the kill on, with every shortage of threads, stalled destination and stop
 
 
-# When a report thread can start: the sampler sends the reports that have none in the end.
-ROOM = ("always", "by the trip", "after a kill action", "for one", "never")
+# When a report thread can start.
+ROOM = ("always", "by the trip", "after a kill action", "for two", "for one", "never")
 # Where the trip is held: (route, the calls that stay silent, the calls until the stop).
 STAGES = {
     "answered": ("socket", (), ["api kill"]),
@@ -629,22 +652,28 @@ STAGES = {
     "fallback": ("fallback", ("kill",), ["api kill", "kill"]),
     "question": ("fallback", ("inspect",), ["api kill", "kill", "inspect"]),
 }
+LATER_CALLS = ("api update", "update", "inspect")
+# The stages held by a command that runs until its deadline; the others end soon by themselves.
+UNTIL_DEADLINE = ("policy command", "fallback")
 # What each stalled destination costs. An inbox command that hangs was still handed the line.
 STALLS = {
     "nothing": ONCE,
-    "journal": {"journal": 0, "file": 1, "inbox": 1},
-    "file": {"journal": 1, "file": 0, "inbox": 1},
+    "journal": {**ONCE, "journal": 0},
+    "file": {**ONCE, "file": 0},
     "inbox": ONCE,
-    "inbox launch": {"journal": 1, "file": 1, "inbox": 0},
+    "inbox launch": {**ONCE, "inbox": 0},
 }
-# Starting a process cannot be given a time limit, so the sampler gets no further than that.
-LOST = {
-    ("for one", "inbox launch"): {"journal": 1, "file": 0, "inbox": 0},
-    ("never", "inbox launch"): {"journal": 0, "file": 0, "inbox": 0},
-}
-# Where the sampler is held by its own report, it no longer asks whether the container stopped.
-# That costs the outcome only: every kill action is out by then.
-NOT_ASKED = {("for one", "inbox launch"), ("never", "inbox launch"), ("never", "journal")}
+# The reports the sampler has to leave until every command is over.
+AFTER_THE_COMMANDS = {"for one": ("inbox",), "never": ("journal", "inbox")}
+
+
+def _expected(room, stalled):
+    """The record while a command hangs, and once every command is over."""
+    after = STALLS[stalled]
+    beside = {**after, **dict.fromkeys(AFTER_THE_COMMANDS.get(room, ()), 0)}
+    if (room, stalled) == ("never", "inbox launch"):
+        after = FILE_ONLY  # Starting a process has no time limit, and the journal comes after it.
+    return beside, after
 
 
 def _stall(monkeypatch, host, stalled):
@@ -666,26 +695,23 @@ def _stall(monkeypatch, host, stalled):
             if stalled == "inbox launch":
                 host.release.wait(30)
 
-            def wait(timeout):
-                if not host.release.wait(timeout):
-                    raise subprocess.TimeoutExpired(argv, timeout)
-
             host.notices.append(argv)
-            return SimpleNamespace(wait=wait, kill=lambda: None)
+            host.children.append(Child(argv, host.release))
+            return host.children[-1]
 
         monkeypatch.setattr(host, "_inbox", inbox)
 
 
 def _limit_room(monkeypatch, host, room):
     """Refuses report threads as `room` says; the caller sets the event once start() is done."""
-    started, one = threading.Event(), []
+    started, fit = threading.Event(), []
 
     def refuse(thread):
         if thread.name != "psi-report":
             return False
-        if room == "for one":
-            one.append(thread)
-            return thread is not one[0]
+        if room in ("for one", "for two"):
+            fit.append(thread)
+            return len(fit) > (1 if room == "for one" else 2)
         room_now = {
             "always": True,
             "by the trip": started.is_set(),
@@ -706,9 +732,15 @@ def _limit_room(monkeypatch, host, room):
 def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, stage, stalled, stop):
     route, silent, calls = STAGES[stage]
     host = Host(monkeypatch, tmp_path, route)
-    expected = LOST.get((room, stalled), STALLS[stalled])
+    beside, after = _expected(room, stalled)
+    assert beside["file"] == after["file"] == int(stalled != "file")  # The promise in every cell.
     # The limits to scale, so that a wait for one of them shows.
-    for limit, seconds in (("REPORT_HOLD_S", 0.2), ("INBOX_TIMEOUT_S", 0.2), ("STOP_WAIT_S", 1.5)):
+    for limit, seconds in (
+        ("REPORT_HOLD_S", 0.2),
+        ("INBOX_TIMEOUT_S", 0.2),
+        ("STOP_WAIT_S", 1.0),
+        ("DOCKER_CLI_LIMIT_S", 2.5),
+    ):
         monkeypatch.setattr(psi_watchdog, limit, seconds)
     for call in silent:
         host.hang(call)
@@ -716,9 +748,6 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
         host.answers["api kill"] = None
     if stage == "question":
         host.status = 1
-
-    if stage == "question" and (room, stalled) in NOT_ASKED:
-        calls = calls[:-1]
 
     def bounded(what, target):  # A silent request or question ends by itself.
         host.actions.append((what, target, host.record()))
@@ -733,24 +762,138 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
         started.set()
         host.pressure.set()
         assert _within(SOON_S, lambda: host.did()[: len(calls)] == calls), host.did()
+        now = beside if stage in UNTIL_DEADLINE else after
         if stop:
             began = time.monotonic()
             host.guard.stop()
             assert time.monotonic() - began < SOON_S
         else:
-            assert _within(SOON_S, lambda: host.record() == expected), host.record()
-        assert host.record() == expected
+            assert _within(SOON_S, lambda: host.record() == now), host.record()
+        assert host.record() == now
+        if stage in UNTIL_DEADLINE:
+            assert not any(child.killed for child in host.children if child.argv[0] == "docker")
+        # The destination is still stalled: every child is gone, and the rest has followed.
+        assert _within(SOON_S + 1, lambda: host.record() == after), host.record()
+        assert _within(SOON_S, lambda: all(child.reaped for child in host.children))
+        assert len(host.children) == (stage in UNTIL_DEADLINE) + (stalled == "inbox")
     finally:
         host.end()
 
     kills = [record for what, _, record in host.actions if what in ("signal", "api kill", "kill")]
     assert kills == [NOTHING] * len(kills)
     assert {target for what, target, _ in host.actions if what != "signal"} == {"original-id"}
-    if room == "never" and calls[-1] == "inspect":  # The question may take long; it comes last.
-        assert host.actions[-1][2] == expected
+    if room == "never":  # The file is out before a call that only follows the kill.
+        later = [record for what, _, record in host.actions if what in LATER_CALLS]
+        assert later == [beside] * len(later)
     # Once the destination answers again, nothing is missing and nothing went out twice.
     in_the_end = {**ONCE, "file": int(stalled != "file")}
     assert _within(SOON_S, lambda: host.record() == in_the_end), host.record()
+
+
+COMMAND_SCRIPT = """#!/bin/sh
+case " $* " in *" $HANGS "*) ;; *) exit 1 ;; esac
+echo $$ > "$HOME/child.new" && mv "$HOME/child.new" "$HOME/child"
+exec sleep 60
+"""
+
+
+@linux_only
+@pytest.mark.parametrize("stalled", ["journal", "inbox launch"])
+@pytest.mark.parametrize("room", ["always", "for one", "never"])
+@pytest.mark.parametrize("command", ["update", "kill", "inspect", "add"])
+def test_a_child_is_gone_at_its_deadline_while_a_report_is_blocked(
+    monkeypatch, tmp_path, command, room, stalled
+):
+    # Real children of a stand-in program for both commands ("add" is the inbox's); the stalled
+    # destination answers only in the teardown.
+    if (command, stalled) == ("add", "inbox launch"):
+        pytest.skip("no inbox child exists then")
+    popen, run = subprocess.Popen, subprocess.run
+    host = Host(monkeypatch, tmp_path, "direct" if command == "update" else "fallback")
+    host.answers["api kill"] = None
+    _stall(monkeypatch, host, stalled)
+    stand_in = tmp_path / "stand-in"
+    stand_in.write_text(COMMAND_SCRIPT)
+    stand_in.chmod(0o755)
+    monkeypatch.setenv("HANGS", command)
+    children = []
+
+    def launch(argv, **kwargs):
+        if argv[0] == "coord-inbox" and stalled == "inbox launch":
+            return host._inbox(argv)
+        children.append(popen([str(stand_in), *argv[1:]], **kwargs))
+        return children[-1]
+
+    monkeypatch.setattr(psi_watchdog.subprocess, "Popen", launch)
+    monkeypatch.setattr(
+        psi_watchdog.subprocess, "run", lambda argv, **kw: run([str(stand_in), *argv[1:]], **kw)
+    )
+    for limit, seconds in (
+        ("REPORT_HOLD_S", 0.2),
+        ("INBOX_TIMEOUT_S", 0.5),
+        ("DOCKER_CLI_LIMIT_S", 1.0),
+        ("DOCKER_INSPECT_TIMEOUT_S", 0.5),
+    ):
+        monkeypatch.setattr(psi_watchdog, limit, seconds)
+    _limit_room(monkeypatch, host, room).set()
+    try:
+        host.trip()
+        assert _within(SOON_S + 2, (tmp_path / "child").exists)
+        child = Path("/proc") / (tmp_path / "child").read_text().strip()
+        # A child that is killed but not reaped keeps its entry.
+        assert _within(SOON_S, lambda: not child.exists()), (child / "stat").read_text()
+        assert _within(SOON_S, lambda: host.record()["file"] == 1), host.record()
+        assert host.record()[stalled.split()[0]] == 0
+    finally:
+        host.end()
+        for process in children:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+
+
+@linux_only
+@pytest.mark.parametrize("held", [False, True], ids=["responsive", "held"])
+@pytest.mark.parametrize("room", [0, 1, 3], ids=["none", "one", "all"])
+def test_a_writable_file_has_the_trip_while_the_inbox_command_cannot_start(
+    monkeypatch, tmp_path, room, held
+):
+    # A write lease on the command makes the kernel hold the exec until the lease is given back.
+    import fcntl
+
+    launch = subprocess.Popen
+    host = Host(monkeypatch, tmp_path, "socket")
+    monkeypatch.setattr(psi_watchdog.subprocess, "Popen", launch)
+    inbox, received = tmp_path / "coord-inbox", tmp_path / "received"
+    inbox.write_text('#!/bin/sh\necho delivered >> "$HOME/received"\n')
+    inbox.chmod(0o755)
+    monkeypatch.setattr(psi_watchdog, "which", lambda command: str(tmp_path / command))
+    started, opened = [], threading.Event()
+
+    def refuse(thread):
+        if thread.name == "psi-report":
+            started.append(thread)
+        return thread.name == "psi-report" and len(started) > room
+
+    _limit_threads(monkeypatch, refuse)
+    previous = signal.signal(signal.SIGIO, lambda *_: opened.set())
+    lease = os.open(inbox, os.O_RDONLY)
+    try:
+        if held:
+            fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+        host.trip()
+        assert _within(SOON_S, opened.is_set if held else received.exists)
+        assert host.did() == ["api kill"]
+        assert _within(SOON_S, lambda: host.record()["file"] == 1), host.record()
+        assert received.exists() != held
+    finally:
+        if held:
+            fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+        os.close(lease)
+        host.end()
+        signal.signal(signal.SIGIO, previous)
+    assert host.record() == {**ONCE, "inbox": 0}  # The real command took the notice.
+    assert received.read_text() == "delivered\n"
 
 
 def test_a_stop_allows_for_every_limit_on_the_way_to_the_record():

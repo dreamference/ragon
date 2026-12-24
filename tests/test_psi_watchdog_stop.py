@@ -2,7 +2,9 @@
 
 import contextlib
 import io
+import json
 import os
+import runpy
 import socket
 import subprocess
 import sys
@@ -414,3 +416,32 @@ def test_the_report_threads_end_with_a_watchdog_that_never_fired(monkeypatch):
     for thread in threads:
         thread.join(timeout=5)
         assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("fails", ["inspect", "create", "start"])
+def test_the_box_proof_removes_its_containers_when_the_setup_fails(monkeypatch, tmp_path, fails):
+    proof = runpy.run_path(str(Path(__file__).with_name("psi_watchdog_box.py")))["_run"]
+    live = set()
+
+    def docker(*argv):
+        if argv[0] == fails:
+            raise subprocess.CalledProcessError(1, ["docker", fails])
+        if argv[0] in ("run", "create"):
+            live.add(argv[0])  # Its ID.
+            return argv[0]
+        if argv[0] == "inspect":
+            return json.dumps([{"Running": True, "StartedAt": "before"}, 0])
+        assert argv[:2] == ("rm", "-f")
+        live.difference_update(argv[2:])
+        return ""
+
+    def start(argv, **kwargs):
+        raise OSError("docker is missing")
+
+    monkeypatch.setitem(proof.__globals__, "_docker", docker)
+    monkeypatch.setitem(proof.__globals__, "_prepare_backing_file", lambda: tmp_path / "load")
+    monkeypatch.setattr("subprocess.Popen", start)
+    with pytest.raises((OSError, subprocess.CalledProcessError)):
+        proof(None, False, "unless-stopped")
+
+    assert live == set()
