@@ -224,7 +224,7 @@ test("the shell's controls are neutral and home shows the model's whole name: a 
     await page.evaluate(() => { const probe = document.createElement("button"); probe.className = "icon bar-action active"; document.querySelector("main .bar")!.append(probe); });
     expect(await tint("main .bar .bar-action.active", "backgroundColor"), "a bar button that is on").toBeLessThanOrEqual(6);
     expect(await tint("main .bar .bar-action.active", "color"), "its icon").toBeLessThanOrEqual(6);
-    await page.getByRole("button", { name: "Add project" }).first().dispatchEvent("click");
+    await page.getByRole("button", { name: "Add new project" }).first().dispatchEvent("click");
     const main = page.locator("[role=dialog] button.primary");
     await main.waitFor();
     expect(await tint("[role=dialog] button.primary", "backgroundColor"), "a dialog's main button").toBeLessThanOrEqual(6);
