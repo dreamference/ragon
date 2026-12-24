@@ -165,7 +165,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `update.run` | risky | yes | none |
 | `update.restart` | risky | no (can resolve to danger) | `which`: `server|web|bridges` |
 | `update.roll` | risky | yes | `nodes`: `list:pick:node.list?` |
-| `update.rollback` | risky | yes | `nodes`: `list:pick:node.list?` |
+| `update.rollback` | risky | yes | `nodes`: `list:pick:node.list?`; `installed`: `id?`; `previous`: `id?` |
 | `update.full` | read | yes | `nodes`: `list:pick:node.list?`; `all`: `bool` |
 | `host.check` | read | yes | none |
 | `host.setup` | risky | yes | none |

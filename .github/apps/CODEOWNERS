@@ -1159,9 +1159,11 @@
 /tests/test_admin_root.py                      @dreamference/nodes @dreamference/security
 /tests/test_move_primary.py                    @dreamference/nodes @dreamference/security
 /dreamference/admin/root_ticket_error.py       @dreamference/nodes @dreamference/security
+/dreamference/admin/update_generations.py      @dreamference/security @dreamference/web
 /dreamference/admin/update_power_actions.py    @dreamference/security @dreamference/web
 /tests/test_admin_x14_3.py                     @dreamference/security @dreamference/web
 /tests/test_admin_forced_power.py             @dreamference/security @dreamference/web
+/tests/test_admin_update_generations.py           @dreamference/security @dreamference/web
 /tests/test_admin_update_power_errors.py          @dreamference/security @dreamference/web
 /tests/test_admin_update_real_binary.py              @dreamference/quality
 /tests/test_fleet_monitor_messages.py            @dreamference/nodes

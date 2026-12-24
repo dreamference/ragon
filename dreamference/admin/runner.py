@@ -1561,6 +1561,8 @@ class AdminRunner:
             )
         finally:
             cls._admin.reset(admin_token)
+        # Asked here too, so that the request itself is refused and no job starts.
+        refusal = refusal or cls._rollback_refusal(action, inputs)
         if refusal is not None:
             return refusal
         changing = catalogue.effective(action, inputs, section)["risk"] != READ_RISK
@@ -1578,6 +1580,17 @@ class AdminRunner:
             return cls._start_bound(job_request, request.get("requestKey"), changing)
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+
+    @classmethod
+    def _rollback_refusal(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any] | None:
+        from dreamference.admin.update_power_actions import (
+            UPDATE_ROLLBACK,
+            AdminUpdatePowerActions,
+        )
+
+        return (
+            AdminUpdatePowerActions.rollback_refusal(inputs) if action == UPDATE_ROLLBACK else None
+        )
 
     @classmethod
     def _accounts_job_gate(
@@ -3936,10 +3949,13 @@ class AdminRunner:
     def host_check(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`host.check`: structured ok/warn/fail checks, plain explanations, and fixes (RQ-22.1)."""
         del inputs
+        from dreamference.admin.update_generations import UpdateGenerations
         from dreamference.node.node_identity import NodeIdentity
         from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 
         report = HostSafetySetup.checks()
+        helper = report.get("rootHelper")
+        rollback = UpdateGenerations.for_page(helper if isinstance(helper, Mapping) else {})
         raw_checks = report.get("checks")
         checks = raw_checks if isinstance(raw_checks, list) else []
         attention = sum(
@@ -3959,6 +3975,7 @@ class AdminRunner:
                 "ok": bool(report.get("ok")),
                 "checks": checks,
                 "rootHelper": report.get("rootHelper", {}),
+                **({"rollback": rollback} if rollback is not None else {}),
             },
         }
 
