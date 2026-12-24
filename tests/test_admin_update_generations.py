@@ -286,3 +286,26 @@ def test_a_client_installed_for_one_user_is_named_to_the_rescue_program(node: No
     (own / "record.json").write_text("{}")
     assert UpdateGenerations.offer() == STABLE
     assert node.asked.read_text() == f"--offer --user={os.getuid()}\n"
+
+
+def test_an_installation_of_one_user_gets_the_command_and_no_button(
+    node: Node, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from dreamference.node.move_primary import MovePrimary
+
+    key = tmp_path / "ticket-key"
+    key.write_text("key")
+    monkeypatch.setattr(MovePrimary, "paths", classmethod(lambda _cls: {"ticketKey": key}))
+    helper = {"works": True, "verbs": ["update-rollback"]}
+    node.adopt(ADOPTED["on"])
+    assert UpdateGenerations.for_page(helper)["button"] is True
+    (node.state / "record.json").rename(node.state / "kept")
+    own = node.state / str(os.getuid())
+    own.mkdir()
+    (node.state / "kept").rename(own / "record.json")
+    shown = UpdateGenerations.for_page(helper)
+    # The root helper's verb names no user, so it would look at another installation.
+    assert shown["button"] is False
+    assert shown["command"] == f"sudo {node.rescue} --rollback --user={os.getuid()}"

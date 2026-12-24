@@ -176,13 +176,26 @@ class UpdateGenerations:
     @classmethod
     def command(cls) -> str:
         """What an administrator types on the node; it asks before it goes back."""
+        try:
+            named = cls._selector() or []
+        except OSError:
+            named = []
+        args = " ".join(["--rollback", *named])
         if sys.platform == WINDOWS:
-            return f'& "{cls.rescue()}" --rollback'
-        return f"sudo {cls.rescue()} --rollback"
+            return f'& "{cls.rescue()}" {args}'
+        return f"sudo {cls.rescue()} {args}"
 
     @classmethod
     def helper_can(cls, root_helper: Mapping[str, Any]) -> bool:
-        """Whether the installed root helper takes the verb, so that a button can do it."""
+        """Whether the installed root helper takes the verb, so that a button can do it.
+
+        The verb goes back the machine's own installation, never the one of a single user.
+        """
+        try:
+            if cls._selector() != []:
+                return False
+        except OSError:
+            return False
         verbs = root_helper.get("verbs")
         if root_helper.get("works") is not True or not isinstance(verbs, list) or VERB not in verbs:
             return False
