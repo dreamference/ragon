@@ -922,6 +922,19 @@ class DreamferenceCLIController:
                 f"{concurrency.group(2)}x at {concurrency.group(1)} tokens/request"
             )
 
+        # SGLang's idle check is a warning on our launches (SGLangLaunchBuilder.container_env), so
+        # what it found is shown here: per pool, the total less everything it could account for.
+        reports = re.findall(r"pool memory leak detected! ((?:\[[\w-]+\] total=.*\n?)+)", blob)
+        lost = []
+        for name, total, parts in re.findall(
+            r"\[([\w-]+)\] total=(\d+)((?:, \w+=\d+)+)", reports[-1] if reports else ""
+        ):
+            missing = int(total) - sum(int(n) for n in re.findall(r"=(\d+)", parts))
+            if missing:
+                lost.append(f"{name}: {missing:,} of {int(total):,} lost")
+        if lost:
+            rows["KV Pool Leak"] = "; ".join(lost)
+
         return rows
 
     @classmethod
