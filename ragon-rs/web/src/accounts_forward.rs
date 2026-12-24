@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ragon_remote_node::primary_trust::Trust;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
@@ -119,23 +120,16 @@ pub fn upstream(home: &Path, codex_home: &Path) -> Result<Upstream, String> {
     Ok(Upstream { node_id, host, port, ca_pem })
 }
 
-/// A client TLS configuration that trusts the pinned CA alone.
-pub fn tls_config(ca_pem: &str) -> Result<Arc<rustls::ClientConfig>, String> {
-    use rustls::pki_types::CertificateDer;
-    use rustls::pki_types::pem::PemObject;
-    let mut roots = rustls::RootCertStore::empty();
-    for certificate in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
-        roots.add(certificate.map_err(|err| format!("pinned CA: {err}"))?).map_err(|err| format!("pinned CA: {err}"))?;
-    }
-    if roots.is_empty() {
-        return Err("pinned CA: no certificate".into());
-    }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|err| err.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
+/// What a client trusts that calls the primary `node` at `host` and `port`: that primary, by `ca_pem`,
+/// its authority there, and with `system` whom the system's authorities vouch for as well.
+pub fn trust(ca_pem: &[u8], node: Option<&str>, host: &str, port: u16, system: bool) -> Trust {
+    Trust { pem: ca_pem.to_vec(), node: node.map(str::to_string), at_door: ragon_node_locator::shows_door(host, port), system, any_name: false }
+}
+
+/// A client TLS configuration that trusts the pinned primary alone.
+pub fn tls_config(upstream: &Upstream) -> Result<Arc<rustls::ClientConfig>, String> {
+    let trust = trust(upstream.ca_pem.as_bytes(), Some(&upstream.node_id), &upstream.host, upstream.port, false);
+    trust.config().map(Arc::new).map_err(|why| format!("pinned CA: {why}"))
 }
 
 /// The request line's method and path, and the head rewritten for the primary: its own `Host`,
@@ -700,7 +694,7 @@ mod tests {
             async move {
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap().to_string();
-                let tls = tls_config(&upstream.ca_pem).unwrap();
+                let tls = tls_config(&upstream).unwrap();
                 tokio::spawn(serve(listener, upstream, tls));
                 addr
             }

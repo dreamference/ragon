@@ -128,7 +128,6 @@ fn primary_page_for(
         return None;
     }
     let pin = crate::remote_attach::load_pin(crate::remote_attach::Host::current().ok()?, codex_home, node_id).ok()?;
-    let ca = reqwest::Certificate::from_pem(pin.pem.as_bytes()).ok()?;
 
     let mut seen = HashSet::new();
     let mut endpoints = Vec::new();
@@ -157,7 +156,7 @@ fn primary_page_for(
     tokio::runtime::Handle::current().block_on(async {
         use futures::StreamExt;
         let probes = futures::stream::iter(endpoints)
-            .map(|(host, socket)| verify_primary_web(host, socket, ca.clone()))
+            .map(|(host, socket)| verify_primary_web(host, socket, &pin))
             .buffer_unordered(8)
             .filter_map(futures::future::ready);
         tokio::pin!(probes);
@@ -165,15 +164,14 @@ fn primary_page_for(
     })
 }
 
-async fn verify_primary_web(host: String, address: SocketAddr, ca: reqwest::Certificate) -> Option<PrimaryPage> {
+async fn verify_primary_web(host: String, address: SocketAddr, pin: &crate::remote_attach::Pin) -> Option<PrimaryPage> {
     // Use the advertised IP for this connection and the advertised DNS hostname for TLS and Host.
-    // Send no credentials and trust only the CA saved when this primary was paired.
+    // Send no credentials and trust only this primary, by the CA saved when it was paired.
     let url = format!("https://{host}:{}", address.port());
-    let client = reqwest::Client::builder()
+    let trust = crate::auth::pin::trust(pin.pem.as_bytes(), &pin.node_id, &url);
+    let client = crate::proxy::trusting(reqwest::Client::builder(), &trust)
         .no_proxy()
         .https_only(true)
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(ca)
         .redirect(reqwest::redirect::Policy::none())
         .resolve(&host, address)
         .timeout(Duration::from_secs(2))
