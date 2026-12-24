@@ -838,3 +838,47 @@ fn what_stays_of_the_accounts_is_given_to_root_before_it_goes() {
     other.remove();
     assert!(!other.log().contains("chown"), "{}", other.log());
 }
+
+/// The primary's watchdog as its own `install` leaves it: the program beside the node's files, in no
+/// record, and a daemon of root's that starts the node's daemons again.
+fn watchdog(node: &Node) -> PathBuf {
+    let (program, root) = (node.mac.prefix.join("ragon-primary-watchdog"), node.root());
+    script(&program, "#!/bin/sh\n[ \"$1\" = uninstall ] && rm \"$ROOT/loaded/ai.dreamference.ragon-primary-watchdog\" \"$0\"\n", &root);
+    write(&root.join("loaded/ai.dreamference.ragon-primary-watchdog"), "");
+    program
+}
+
+#[test]
+fn the_primarys_watchdog_goes_first_through_its_own_uninstall() {
+    for (purge, words) in [(false, "uninstall"), (true, "uninstall --purge")] {
+        let node = node();
+        let program = watchdog(&node);
+        assert!(node.mac.plan(purge).iter().any(|line| line.contains(&*program.to_string_lossy())), "{:?}", node.mac.plan(purge));
+        let report = node.mac.remove(&node.root().join("client/ragon"), purge);
+        assert_eq!(report.left, Vec::<String>::new());
+        assert!(!report.kept.iter().any(|line| line.contains("watchdog")), "{:?}", report.kept);
+        assert_eq!(names(&node.root().join("loaded")), Vec::<String>::new());
+        assert_eq!(node.log().lines().next(), Some(format!("{} {words}", program.display()).as_str()), "before the daemons that it would start again");
+    }
+}
+
+#[test]
+fn a_watchdog_that_stays_stops_the_rest_and_is_named() {
+    let node = node();
+    let program = watchdog(&node);
+    write(&node.root().join("fails"), "ragon-primary-watchdog uninstall");
+    let before = (node.tree(), names(&node.root().join("loaded")));
+    let report = node.remove();
+    assert!(report.left[0].contains(&format!("sudo {} uninstall", program.display())), "{report:?}");
+    assert_eq!((node.tree(), names(&node.root().join("loaded"))), before, "it would start the daemons again");
+    std::fs::remove_file(node.root().join("fails")).unwrap();
+    assert_eq!(node.remove().left, Vec::<String>::new(), "the next run finishes");
+    assert_eq!(node.tree(), MODEL);
+}
+
+#[test]
+fn a_watchdog_that_others_can_write_is_not_run() {
+    let node = node();
+    std::fs::set_permissions(watchdog(&node), std::fs::Permissions::from_mode(0o777)).unwrap();
+    refused(&node, "anyone can write it");
+}
