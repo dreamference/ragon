@@ -87,10 +87,9 @@ pub fn run<H: Host + ?Sized>(
         let asked_by = job.map_or_else(|| asked_by.into(), by_job);
         rollback(engine, has("--yes"), to, &asked_by, io)
     };
+    let kept = job.map_or(Ok(()), |job| engine.keep_answer(job, &result));
     let (line, code) = told(result);
-    if let Some(job) = job
-        && let Err(why) = engine.keep_answer(job, code == 0, &line)
-    {
+    if let Err(why) = kept {
         say(io, &why);
     }
     say(io, &line);
