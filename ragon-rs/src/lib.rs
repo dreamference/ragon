@@ -1991,12 +1991,17 @@ fn vllm_host_from_toml(text: &str) -> Option<String> {
 
 /// `DREAMFERENCE_CONFIG_PATH`, then `./dreamference.toml`, then `~/.config/dreamference/config.toml`.
 pub(crate) fn config_file() -> Option<PathBuf> {
+    config_file_at(Path::new(""))
+}
+
+/// Resolve the same config as a command started in this working directory.
+pub(crate) fn config_file_at(cwd: &Path) -> Option<PathBuf> {
     if let Ok(path) = std::env::var("DREAMFERENCE_CONFIG_PATH")
         && !path.is_empty()
     {
-        return Some(PathBuf::from(path));
+        return Some(cwd.join(path));
     }
-    let local = PathBuf::from("dreamference.toml");
+    let local = cwd.join("dreamference.toml");
     if local.is_file() {
         return Some(local);
     }

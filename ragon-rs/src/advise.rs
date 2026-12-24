@@ -135,6 +135,14 @@ fn stream_enabled() -> bool {
     stream_enabled_in(&crate::compaction::dreamference_settings())
 }
 
+/// The switch as a command started in `cwd` reads it.
+fn stream_enabled_at(cwd: &Path) -> bool {
+    crate::config_file_at(cwd)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|settings| stream_enabled_in(&settings))
+}
+
 fn stream_enabled_in(settings: &toml::Table) -> bool {
     settings.get("features")
         .and_then(|features| features.get("advisor_stream")).and_then(toml::Value::as_bool) == Some(true)
@@ -144,8 +152,66 @@ fn stream_enabled_in(settings: &toml::Table) -> bool {
 /// terminal reads the in-progress advice belonging to its own session.
 pub fn hook_preview<T: std::fmt::Display>(thread: Option<T>) -> Option<String> {
     let session = thread?.to_string();
+    advisor_store().current_preview(&session)
+}
+
+fn advisor_store() -> ragon_advise::store::Store {
     let home = ragon_advise::hook::advisor_home(&|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
-    ragon_advise::store::Store::new(&home).current_preview(&session)
+    ragon_advise::store::Store::new(&home)
+}
+
+/// The app-server listener owns one preview for its subscribed thread. A terminal
+/// turn event clears it even when the interrupted hook never sends a completion.
+pub struct HookPreview {
+    turn: String,
+    run: String,
+    previous: String,
+}
+
+impl HookPreview {
+    pub fn next(&mut self, thread: impl std::fmt::Display) -> Option<(String, String, String)> {
+        self.next_from(&advisor_store(), &thread.to_string())
+    }
+
+    fn next_from(
+        &mut self,
+        store: &ragon_advise::store::Store,
+        thread: &str,
+    ) -> Option<(String, String, String)> {
+        let text = store.current_preview(thread)?;
+        if text.trim().is_empty() || self.previous == text {
+            return None;
+        }
+        self.previous.clone_from(&text);
+        Some((self.turn.clone(), self.run.clone(), text))
+    }
+}
+
+pub fn track_hook_preview(
+    preview: &mut Option<HookPreview>,
+    event: &codex_protocol::protocol::EventMsg,
+    cwd: &Path,
+) {
+    use codex_protocol::protocol::EventMsg;
+
+    match event {
+        EventMsg::HookStarted(event)
+            if event.run.status_message.as_deref().is_some_and(|text| text.starts_with("Advisor on ")) =>
+        {
+            *preview = event.turn_id.as_ref()
+                .filter(|_| stream_enabled_at(cwd))
+                .map(|turn| HookPreview {
+                    turn: turn.clone(),
+                    run: event.run.id.clone(),
+                    previous: String::new(),
+                });
+        }
+        EventMsg::HookCompleted(event) if preview.as_ref().is_some_and(|active| active.run == event.run.id) => {
+            *preview = None;
+        }
+        EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) => *preview = None,
+        _ => {}
+    }
 }
 
 /// Whether air-gap is on for this process, from the canonical reader of a command's level.
