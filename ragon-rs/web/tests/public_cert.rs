@@ -218,7 +218,7 @@ async fn a_renewal_drops_no_open_connection_and_new_ones_see_the_new_certificate
     let listener = PublicListener::new(tcp, config, TAG.to_vec()).unwrap();
     let app = public::public_router(PublicConfig::new(NAME, true).unwrap(), Router::new().route("/ok", get(|| async { "fine" })));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(public::serve_public(listener, app, async move {
+    let server = tokio::spawn(public::serve_public(listener, app, Default::default(), async move {
         let _ = stopped.await;
     }));
 
@@ -285,7 +285,7 @@ async fn port80(sources: Option<Arc<dyn Fn(std::net::IpAddr) -> bool + Send + Sy
     };
     let router = public_cert::challenge_router(NAME, folder.path().to_path_buf());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let task = tokio::spawn(public_cert::serve_plain(listener, router, async move {
+    let task = tokio::spawn(public_cert::serve_plain(listener, router, Default::default(), async move {
         let _ = stopped.await;
     }));
     Port80 { port, folder, stop: Some(stop), task }

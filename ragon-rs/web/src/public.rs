@@ -21,7 +21,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use axum::serve::{IncomingStream, Listener};
+use axum::serve::Listener;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -322,12 +322,6 @@ impl Listener for PublicListener {
     }
 }
 
-impl axum::extract::connect_info::Connected<IncomingStream<'_, PublicListener>> for ClientAddr {
-    fn connect_info(stream: IncomingStream<'_, PublicListener>) -> Self {
-        ClientAddr(*stream.remote_addr())
-    }
-}
-
 /// Every path answers 401 with no body (PW-34): served when the sign-in cannot be built.
 pub fn deny_router() -> Router {
     Router::new().fallback(|| async { StatusCode::UNAUTHORIZED })
@@ -504,6 +498,9 @@ fn authorize<'a>(
         return Ok(None);
     }
     let session = auth.verified_session(request).ok_or(StatusCode::UNAUTHORIZED)?;
+    if let Some(connection) = request.extensions().get::<crate::public_serve::Connection>() {
+        connection.mark();
+    }
     let forwarded = sessions.begin(&session).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     // A WebSocket outlives this request: it is held to the session (and its account's socket
     // limit) for as long as it is open, or not opened at all. `/ws` refuses an upgrade from the
@@ -603,7 +600,29 @@ pub fn origin_ok(config: &PublicConfig, headers: &HeaderMap) -> bool {
     single(headers, header::ORIGIN).is_some_and(|origin| origin.eq_ignore_ascii_case(&format!("https://{}", config.name)))
 }
 
-const FORWARDING: [&str; 5] = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
+/// Headers in which a client could name its own address, path or method. Every `x-forwarded-*` and
+/// `x-original-*` header is dropped too (`is_forwarding`).
+const FORWARDING: [&str; 15] = [
+    "forwarded",
+    "via",
+    "x-real-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    "x-cluster-client-ip",
+    "x-originating-ip",
+    "x-remote-addr",
+    "x-remote-ip",
+    "x-envoy-external-address",
+    "x-http-method-override",
+    "x-method-override",
+    "x-rewrite-url",
+];
+
+fn is_forwarding(name: &str) -> bool {
+    FORWARDING.contains(&name) || name.starts_with("x-forwarded-") || name.starts_with("x-original-")
+}
 
 async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> Response {
     let mut response = if !host_ok(&config, request.headers()) {
@@ -612,7 +631,8 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
         refuse()
     } else {
         // The client's own forwarding headers are never believed: the address is the PROXY header's.
-        for name in FORWARDING {
+        let named: Vec<HeaderName> = request.headers().keys().filter(|name| is_forwarding(name.as_str())).cloned().collect();
+        for name in named {
             request.headers_mut().remove(name);
         }
         next.run(request).await
@@ -632,14 +652,15 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
     response
 }
 
-/// Serves `router` (from `public_router`) on `listener` until `shutdown` resolves.
+/// Serves `router` (from `public_router`) on `listener` until `shutdown` resolves, within
+/// `limits` (§8, `public_serve`).
 pub async fn serve_public(
     listener: PublicListener,
     router: Router,
+    limits: crate::public_limits::Config,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let app = router.into_make_service_with_connect_info::<ClientAddr>();
-    axum::serve(listener, app).with_graceful_shutdown(shutdown).await
+    crate::public_serve::serve(listener, router, limits.into(), shutdown).await
 }
 
 #[cfg(test)]
@@ -665,6 +686,21 @@ mod tests {
     fn session_request(cookie: &'static str) -> Request {
         Request::builder().uri("/api/repos/status").header(header::COOKIE, cookie)
             .header(header::AUTHORIZATION, "Bearer from-client").body(Body::empty()).unwrap()
+    }
+
+    #[test]
+    fn only_a_request_with_a_session_makes_its_connection_a_signed_in_one() {
+        let sessions = ForwardedSessions::default();
+        let (connection, counts) = crate::public_serve::stranger();
+        let strangers = || counts.lock().unwrap().unauthenticated_open();
+        let mut refused = session_request("__Host-session=unknown");
+        refused.extensions_mut().insert(connection.clone());
+        assert!(matches!(authorize(&CookieSessions, &sessions, &mut refused), Err(StatusCode::UNAUTHORIZED)));
+        assert_eq!(strangers(), 1);
+        let mut let_in = session_request("__Host-session=one");
+        let_in.extensions_mut().insert(connection);
+        let _guard = authorize(&CookieSessions, &sessions, &mut let_in).unwrap();
+        assert_eq!(strangers(), 0);
     }
 
     #[test]

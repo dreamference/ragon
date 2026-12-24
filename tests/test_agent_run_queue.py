@@ -31,8 +31,10 @@ class Box:
         self.config = folder / "config.toml"
         self.free: int | None = PLENTY
         self.live: dict[str, int] = {}
+        self.coming: set[str] = set()  # recorded and counted, and no unit yet
         self.night: list[tuple[int, int]] = []
         self.now = 1000.0
+        self.wall = 1000.0
 
     def queue(self) -> AgentRunQueue:
         return AgentRunQueue(
@@ -41,6 +43,8 @@ class Box:
             used=lambda run: self.live.get(run.run_id),
             available=lambda: self.free,
             others=lambda: self.night,
+            launched=lambda run: run.run_id not in self.coming,
+            clock=lambda: self.wall,
         )
 
     def ask(self, *names: str, memory: int = 8 * GIB) -> None:
@@ -165,6 +169,139 @@ def test_a_run_whose_starter_dies_right_after_the_launch_is_not_launched_again(b
     assert [run.run_id for run in box.queue().waiting()] == ["b"]
     box.end("a")
     assert box.start() == ["b"]
+
+
+def cut_off(box: Box, *names: str) -> None:
+    """The starter records these runs and dies: they are counted, and no unit comes up."""
+    box.live.update(dict.fromkeys(names, 0))
+    box.coming.update(names)
+
+
+def given_up(box: Box, *names: str) -> None:
+    """Their records have gone stale."""
+    for name in names:
+        box.end(name)
+        box.coming.remove(name)
+
+
+def test_a_run_that_never_launched_keeps_its_place_when_it_is_asked_for_again(box: Box):
+    box.limit(1)
+    box.ask("a", "b")
+    cut_off(box, "a")
+    assert box.start() == [], "its unit may still come up"
+    box.ask("a", "b")
+    given_up(box, "a")
+    assert box.start() == ["a"]
+    assert [run.run_id for run in box.queue().waiting()] == ["b"]
+
+
+def test_runs_that_never_launched_go_back_between_the_runs_they_came_between(box: Box):
+    box.limit(2)
+    box.ask("silent")
+    box.wall += run_queue.STARTER_GONE_S + 1
+    box.ask("a", "b", "c")
+    cut_off(box, "a", "b")
+    assert [
+        run.run_id for run in box.queue().start(box.launch, lambda r: r.run_id != "silent")
+    ] == []
+    given_up(box, "a", "b")
+    box.ask("b", "a")
+    assert [run.run_id for run in box.queue().waiting()] == ["silent", "a", "b", "c"]
+
+
+def test_another_starter_does_not_overtake_a_run_that_never_launched(box: Box):
+    """It looks after the record went stale and before the run's own starter asks again."""
+    box.limit(1)
+    box.ask("a")
+    cut_off(box, "a")
+    assert box.start() == []
+    given_up(box, "a")
+    box.ask("other")
+    mine = lambda run: run.run_id == "other"  # noqa: E731
+    assert box.queue().start(box.launch, mine) == []
+    assert box.start() == ["a"]
+    box.end("a")
+    assert [run.run_id for run in box.queue().start(box.launch, mine)] == ["other"]
+
+
+def test_a_run_that_never_launched_and_is_not_asked_for_again_holds_nobody_up(box: Box):
+    box.limit(1)
+    box.ask("a")
+    cut_off(box, "a")
+    assert box.start() == []
+    given_up(box, "a")
+    box.wall += run_queue.STARTER_GONE_S + 1
+    box.ask("other")
+    started = box.queue().start(box.launch, lambda run: run.run_id == "other")
+    assert [run.run_id for run in started] == ["other"]
+
+
+def test_a_run_without_a_unit_yet_is_counted_once_and_the_next_one_starts_beside_it(box: Box):
+    box.limit(2)
+    box.ask("a", "b", "c")
+    cut_off(box, "a")
+    assert box.start() == ["b"]
+    assert len(box.queue().places()) == 2
+    assert [run.run_id for run in box.queue().running()] == ["b"]
+
+
+def test_a_run_whose_unit_came_up_late_does_not_come_back_after_its_end(box: Box):
+    box.limit(1)
+    box.ask("a", "b")
+    cut_off(box, "a")
+    assert box.start() == []
+    box.ask("a")
+    box.coming.clear()
+    assert box.start() == []
+    assert [run.run_id for run in box.queue().waiting()] == ["b"]
+    box.end("a")
+    assert box.start() == ["b"]
+    assert box.queue().waiting() == []
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_unit_that_does_not_come_up_is_not_started_twice_in_one_pass_nor_overtaken(
+    box: Box, seen: bool
+):
+    """The start was accepted; the unit is still coming, or has failed already."""
+    box.limit(1)
+    box.ask("a", "b")
+    tried: list[str] = []
+
+    def launch(run: AgentRun) -> bool:
+        tried.append(run.run_id)
+        box.coming.add(run.run_id)
+        if seen:
+            box.live[run.run_id] = 0
+        return True
+
+    assert [run.run_id for run in box.queue().start(launch)] == ["a"]
+    assert tried == ["a"]
+    box.live.clear()
+    box.coming.clear()
+    assert box.start() == ["a"]
+
+
+def test_a_run_that_was_cut_off_and_is_asked_for_again_is_the_last_in_line_at_once(box: Box):
+    box.limit(1)
+    box.ask("a", "b")
+    assert box.start() == ["a"]
+    box.end("a")
+    box.ask("a")
+    assert [run.run_id for run in box.queue().waiting()] == ["b", "a"]
+    assert box.queue().running() == []
+    assert box.start() == ["b"]
+    box.end("b")
+    assert box.start() == ["a"]
+
+
+def test_a_run_that_ended_at_once_is_not_launched_again(box: Box):
+    box.limit(1)
+    box.ask("a", "b")
+    tried: list[str] = []
+    box.queue().start(lambda run: not tried.append(run.run_id))
+    assert tried == ["a", "b"]
+    assert box.queue().waiting() == []
 
 
 def test_a_second_starter_waits_while_the_first_one_launches(box: Box):
@@ -307,7 +444,7 @@ def test_the_state_is_private_and_holds_only_what_the_queue_needs(box: Box):
     assert stat.S_IMODE(state.stat().st_mode) == 0o600
     assert stat.S_IMODE(box.folder.stat().st_mode) == 0o700
     row = json.loads(state.read_text())["waiting"][0]
-    assert set(row) == {"run_id", "kind", "memory_bytes", "since"}
+    assert set(row) == {"run_id", "kind", "memory_bytes", "since", "asked"}
 
 
 RACER = """

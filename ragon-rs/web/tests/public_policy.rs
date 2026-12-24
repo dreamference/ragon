@@ -832,3 +832,108 @@ async fn a_public_session_lists_attaches_approves_and_interrupts() {
     }
     assert!(received.try_recv().is_err(), "a frame nobody sent reached the app-server");
 }
+
+const SHORT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// The public application behind the public listener's own limits, a request body limit of `SHORT`,
+/// with an Ask thread `thr-1` to attach to: the port and the thread's folder.
+async fn limited(env: &Env) -> (u16, PathBuf) {
+    use ragon_web_server::public_serve::{ServeLimits, serve};
+    let root = env.server.ask_root();
+    let folder = ragon_web_server::ask::new_folder(&root).unwrap();
+    ragon_web_server::ask::link_thread(&root, "thr-1", &folder).unwrap();
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let app = public_app(env);
+    tokio::spawn(serve(tcp, app, ServeLimits { body: SHORT, ..ServeLimits::default() }, std::future::pending()));
+    (port, folder)
+}
+
+/// Opens an upload of `length` bytes and sends its head.
+async fn upload(port: u16, uri: &str, length: usize) -> tokio::net::TcpStream {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let head = format!(
+        "POST {uri} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: {PUBLIC_COOKIE}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
+}
+
+async fn whole_answer(stream: &mut tokio::net::TcpStream) -> String {
+    let mut got = Vec::new();
+    let _ = tokio::time::timeout(SHORT * 50, stream.read_to_end(&mut got)).await.expect("the page held the connection open");
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+/// Waits until `folder` holds `count` files.
+async fn holds(folder: &std::path::Path, count: usize) {
+    let files = || std::fs::read_dir(folder).unwrap().count();
+    for _ in 0..200 {
+        if files() == count {
+            return;
+        }
+        tokio::time::sleep(SHORT / 8).await;
+    }
+    panic!("{} files in the thread's folder, not {count}", files());
+}
+
+/// #1498: the limit is on the time without progress, not on the whole of a signed-in person's upload.
+#[tokio::test]
+async fn a_slow_upload_of_a_signed_in_person_that_keeps_arriving_finishes() {
+    let env = env("slow-upload", &[NAME]).await;
+    let (port, folder) = limited(&env).await;
+    let mut stream = upload(port, "/api/upload?thread=thr-1&name=slow.bin&kind=file", 20).await;
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        tokio::time::sleep(SHORT / 8).await;
+        stream.write_all(b"x").await.expect("the page cut an upload that kept arriving");
+    }
+    assert!(started.elapsed() > SHORT * 2);
+    let answer = whole_answer(&mut stream).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!(std::fs::read(folder.join("slow.bin")).unwrap(), [b'x'; 20]);
+}
+
+/// #1498: an upload that is cut, by the limit or by the visitor, leaves no file; the limit says why.
+#[tokio::test]
+async fn a_cut_upload_leaves_no_file_and_the_answer_says_why() {
+    let env = env("cut-upload", &[NAME]).await;
+    let (port, folder) = limited(&env).await;
+    let before = std::fs::read_dir(&folder).unwrap().count();
+    let mut stream = upload(port, "/api/upload?thread=thr-1&name=cut.bin&kind=file", 100).await;
+    stream.write_all(b"some").await.unwrap();
+    holds(&folder, before + 1).await;
+    let answer = whole_answer(&mut stream).await;
+    assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    assert!(answer.contains("The upload broke off: nothing arrived for"), "{answer}");
+    holds(&folder, before).await;
+
+    let mut stream = upload(port, "/api/upload?thread=thr-1&name=left.bin&kind=file", 100).await;
+    stream.write_all(b"some").await.unwrap();
+    holds(&folder, before + 1).await;
+    drop(stream);
+    holds(&folder, before).await;
+}
+
+/// #1498: a project's file is written the same way and is cut the same way.
+#[tokio::test]
+async fn a_cut_project_file_leaves_no_file() {
+    let env = env("cut-project", &[NAME]).await;
+    std::fs::create_dir_all(&env.server.config.state_dir).unwrap();
+    std::fs::write(env.server.config.state_dir.join("served-account.json"), r#"{"user_id":"u1","username":"operator"}"#).unwrap();
+    let (port, _) = limited(&env).await;
+    let body = r#"{"name":"site"}"#;
+    let mut made = upload(port, "/api/projects/folder", body.len()).await;
+    made.write_all(body.as_bytes()).await.unwrap();
+    let made = whole_answer(&mut made).await;
+    let made: Value = serde_json::from_str(made.split_once("\r\n\r\n").unwrap().1.trim()).unwrap_or_else(|_| panic!("{made}"));
+    let folder = made["path"].as_str().unwrap();
+    let before = std::fs::read_dir(folder).unwrap().count();
+    let uri = format!("/api/projects/file?folder={}&path=main.rs", folder.replace('/', "%2F"));
+    let mut stream = upload(port, &uri, 100).await;
+    stream.write_all(b"some").await.unwrap();
+    holds(std::path::Path::new(folder), before + 1).await;
+    let answer = whole_answer(&mut stream).await;
+    assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    holds(std::path::Path::new(folder), before).await;
+}

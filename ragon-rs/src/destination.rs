@@ -444,6 +444,18 @@ fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
     crate::auth::system_resolver(host, port)
 }
 
+/// A server's name has no address: a machine that is off takes its own `.local` name with it.
+#[derive(Debug)]
+pub(crate) struct Unresolved;
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the node's address could not be resolved")
+    }
+}
+
+impl std::error::Error for Unresolved {}
+
 type AddressBook = Mutex<BTreeMap<String, Vec<SocketAddr>>>;
 
 fn check_addresses(
@@ -462,7 +474,7 @@ fn check_addresses(
         _ => resolve(host, port),
     };
     if addresses.is_empty() {
-        bail!("the node's address could not be resolved");
+        return Err(Unresolved.into());
     }
     let mut overlay = Vec::new();
     for address in &addresses {
@@ -693,7 +705,7 @@ mod tests {
             );
             client.write_all(response.as_bytes()).await.unwrap();
         });
-        let (model, _) = crate::wait_for_model_within(&host, Duration::ZERO, Duration::ZERO)
+        let (model, _) = crate::wait_for_model_within(&host, Duration::ZERO, Duration::ZERO, &|| false)
             .await
             .unwrap();
         assert_eq!(model.id, "checked-readiness");

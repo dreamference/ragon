@@ -1134,12 +1134,13 @@ class CleanBrowserInstaller:
             top_root = staged_top.resolve(strict=False)
             if root_entries != [top_dir]:
                 return False
-            for dirpath, dirnames, filenames in staging_dir.walk(
-                on_error=cls._raise_os_error,
-                follow_symlinks=False,
+            for dirpath, dirnames, filenames in os.walk(
+                staging_dir,
+                onerror=cls._raise_os_error,
+                followlinks=False,
             ):
                 if not cls._entries_confined(
-                    dirpath, (*dirnames, *filenames), staged_top, top_root
+                    Path(dirpath), (*dirnames, *filenames), staged_top, top_root
                 ):
                     return False
         except (OSError, RuntimeError):

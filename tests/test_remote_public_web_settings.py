@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference import toml_reader
 from dreamference.remote import remote_public_web_settings
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_settings import MAX_BYTES, PublicWebSettings
@@ -182,3 +183,36 @@ def test_a_restart_permission_that_is_not_private_refuses_enable_and_read(tmp_pa
     # A symlinked permission is refused by O_NOFOLLOW as a raw OSError (not wrapped: reported).
     with pytest.raises(OSError if kind == "symlink" else PublicRouteError):
         settings.write(NAME, staging=False)
+
+
+@REQUIRES_RESTART_PERMIT
+def test_the_limits_an_admin_set_survive_disable_and_enable(tmp_path):
+    """Bug #1417: the file is where an admin sets the limits, and each command rewrote it whole."""
+    settings = _settings(tmp_path)
+    _plain(
+        settings.path,
+        f'enabled = true\nname = "{NAME}"\n[limits]\nconns_per_addr = 7\nws_per_account = 3\n',
+    )
+    limits = {"conns_per_addr": 7, "ws_per_account": 3}
+    settings.turn_off()
+    off = toml_reader.loads(settings.path.read_text(encoding="utf-8"))
+    assert off == {"enabled": False, "name": NAME, "staging": False, "limits": limits}
+    settings.write(NAME, staging=True)
+    on = toml_reader.loads(settings.path.read_text(encoding="utf-8"))
+    assert on == {"enabled": True, "name": NAME, "staging": True, "limits": limits}
+
+
+@REQUIRES_RESTART_PERMIT
+@pytest.mark.parametrize(
+    "limits",
+    ["limits = 7\n", '[limits]\nconns_per_addr = "7"\n', '[limits]\n"a b" = 7\n'],
+)
+def test_unusable_limits_stop_enable_but_never_disable(tmp_path, limits):
+    settings = _settings(tmp_path)
+    text = f'enabled = true\nname = "{NAME}"\n{limits}'
+    _plain(settings.path, text)
+    with pytest.raises(PublicRouteError, match="limits"):
+        settings.write(NAME, staging=False)
+    assert settings.path.read_text(encoding="utf-8") == text
+    settings.turn_off()
+    assert not settings.recorded_on()

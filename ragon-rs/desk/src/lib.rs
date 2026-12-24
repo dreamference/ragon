@@ -111,11 +111,7 @@ fn check_with_office(env: &Env, file: &str, source: &dyn office::OfficeSource, h
         eprintln!("{message}");
         return 2;
     }
-    let python = root.join(if cfg!(windows) {
-        "python/python.exe"
-    } else {
-        "python/bin/python3"
-    });
+    let python = root.join(setup::BUNDLED_PYTHON);
     let tool = root.join("bin/desk_tool.py");
     if !python.is_file() || !tool.is_file() {
         eprintln!("The desk tools are not installed. Run `ragon desk setup` or `ragon desk setup --from <bundle>`.");

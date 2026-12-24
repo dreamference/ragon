@@ -1424,7 +1424,8 @@ mod tests {
         let (mut stub, folder) = saver("caps", "f.bin", b"abc");
         stub.folder = Some(folder.join("missing"));
         assert_eq!(call(App::Drive, &stub, "drive_save", &json!({"id": "1"}))["isError"], true);
-        stub.folder = Some(PathBuf::from("/"));
+        // The root of the folder's own drive: a bare `/` is no absolute path on Windows.
+        stub.folder = folder.ancestors().last().map(PathBuf::from);
         assert!(text(&call(App::Drive, &stub, "drive_save", &json!({"id": "1"}))).contains("home or root"));
         stub.folder = Some(folder.clone());
         stub.file = Some(("big.bin".into(), vec![0; MAX_ATTACHMENT_SAVE_BYTES + 1]));

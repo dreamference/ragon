@@ -7283,6 +7283,8 @@ def test_swe_bench_container_argv_makes_a_mocked_sudo_fail(bench):
     )
     run._start_container()
     created = next(call for call in docker.calls if call[0] == "run")
+    # An absent node does not end the turn: the task's own time limit does (tracker #1336).
+    assert "DREAMFERENCE_RAGON_NETWORK_WAIT=0" in created
     result = sudo_in_container(["docker", *created], image)
     assert result.returncode != 0 and "no new privileges" in result.stderr
     # Negative control: the same argv without the option is not refused.

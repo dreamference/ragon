@@ -23,6 +23,7 @@ use ragon_chat::agent::AgentHandle;
 use ragon_chat::hub::Hub;
 use ragon_chat::hub::HubConfig;
 use ragon_chat::hub::Outbound;
+use ragon_chat::hub::WecomRequest;
 use ragon_chat::store::WecomConfig;
 use ragon_chat::groups::{Change, Groups};
 use ragon_chat::store::WecomState;
@@ -287,13 +288,15 @@ async fn rig_core(tag: &str, airgapped: Arc<AtomicBool>, timing: Timing, cfg: We
     });
     let mut hub_config = HubConfig::new(dir.clone());
     hub_config.draft_interval = Duration::from_millis(10);
+    let level = airgapped.clone();
+    let adapter_level: wecom::AirGap = Arc::new(move || level.load(Ordering::SeqCst));
     let mut hub = Hub::new(hub_config, agent, Box::new(move || airgapped.load(Ordering::SeqCst)));
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     hub.add_adapter("wecom", out_tx.clone());
     let (hub_in, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, accounts, None, timing);
+    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, accounts, None, adapter_level, timing);
     let rig = Rig { _root: root, stand, dir, events, out: out_tx, agent_log, responses };
     until("the subscription", || rig.stand.subscriptions() == 1).await;
     rig
@@ -337,7 +340,7 @@ async fn the_first_connection_says_it_was_taken_over_in_its_status_and_does_not_
     cfg.save(&dir).unwrap();
     let (hub_in, _inbound_rx) = mpsc::unbounded_channel();
     let (_out_tx, out_rx) = mpsc::unbounded_channel();
-    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, fast());
+    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, Arc::new(|| false), fast());
     until("the first subscription", || stand.subscriptions() == 1).await;
     // A second machine subscribes with the same bot.
     let (mut other, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
@@ -364,7 +367,7 @@ async fn a_refused_secret_stops_the_link_and_says_so_without_the_secret() {
     cfg.save(&dir).unwrap();
     let (hub_in, _inbound_rx) = mpsc::unbounded_channel();
     let (_out_tx, out_rx) = mpsc::unbounded_channel();
-    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, fast());
+    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, Arc::new(|| false), fast());
     until("the status", || WecomState::load(&dir).refused).await;
     let line = wecom::health_line(&dir).unwrap();
     assert!(line.contains("refused") && !line.contains(SECRET), "{line}");
@@ -401,7 +404,7 @@ async fn an_address_outside_wecoms_name_gets_no_connection_and_no_secret() {
     for url in [format!("ws://localhost:{port}"), format!("ws://{loopback}@evil.example:{port}"), format!("wss://{loopback}:{port}")] {
         let (hub_in, _inbound_rx) = mpsc::unbounded_channel();
         let (_out_tx, out_rx) = mpsc::unbounded_channel();
-        wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, fast());
+        wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, Arc::new(|| false), fast());
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!*touched.lock().unwrap(), "nothing connected");
@@ -780,7 +783,6 @@ async fn a_second_group_member_cannot_adopt_a_revoked_turn() {
 
 #[tokio::test]
 async fn the_socket_rechecks_replies_that_were_already_rendered() {
-    use ragon_chat::hub::WecomRequest;
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
@@ -977,7 +979,6 @@ async fn drafts_without_a_free_slot_are_dropped_and_the_final_answer_still_arriv
 }
 
 #[tokio::test]
-#[ignore = "bug #1329"]
 async fn a_part_waiting_for_its_slot_is_not_sent_once_the_air_gap_is_on() {
     let timing = Timing { rate_limit: 1, rate_window: Duration::from_secs(2), ..fast() };
     let level = Arc::new(AtomicBool::new(false));
@@ -994,6 +995,112 @@ async fn a_part_waiting_for_its_slot_is_not_sent_once_the_air_gap_is_on() {
     level.store(true, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(parts(), 1, "parts of the answer left after /airgapped on");
+    let withheld = ragon_chat::hub::airgap_withheld("wecom");
+    let lines = || rig.stand.texts().iter().filter(|t| **t == withheld).count();
+    assert_eq!(lines(), 1, "the chat gets one line about it");
+    // Off again: what was withheld is not sent later, and the next output goes out.
+    level.store(false, Ordering::SeqCst);
+    rig.out.send(Outbound::Notice { chat: format!("wecom:{OWNER}"), text: "after".into() }).unwrap();
+    until("the next output", || rig.stand.texts().iter().any(|t| t == "after")).await;
+    assert_eq!((parts(), lines()), (1, 1));
+}
+
+/// Every kind of output that waits for its slot is withheld when the gap comes on meanwhile.
+#[tokio::test]
+async fn each_kind_of_output_waiting_for_its_slot_is_withheld_once_the_air_gap_is_on() {
+    let chat = || format!("wecom:{OWNER}");
+    let (stopped, paused) = (ragon_chat::hub::airgap_withheld("wecom"), ragon_chat::hub::airgap_pause("wecom"));
+    let approval = Outbound::Approval { chat: chat(), id: "ab12".into(), text: "SECRET command".into(), options: vec!["Approve".into(), "Decline".into()] };
+    let cases = [
+        ("answer", Outbound::Message { chat: chat(), markdown: "SECRET answer".into() }, stopped.clone()),
+        ("approval", approval, stopped.clone()),
+        ("notice", Outbound::Notice { chat: chat(), text: "SECRET threads".into() }, paused),
+    ];
+    for (tag, out, line) in cases {
+        let dir = scratch(&format!("gap-{tag}"));
+        config().save(dir.path()).unwrap();
+        let timing = Timing { rate_limit: 1, rate_window: Duration::from_millis(500), ..fast() };
+        let level = Arc::new(AtomicBool::new(false));
+        let read = level.clone();
+        let (tx, mut frames) = mpsc::channel(8);
+        let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), wecom::Replier::new(tx, &timing), &timing)
+            .with_airgapped(Arc::new(move || read.load(Ordering::SeqCst)));
+        let request = WecomRequest { id: "r1".into(), member: OWNER.into() };
+        renderer.render(Outbound::WecomCallback { chat: chat(), request }).await;
+        renderer.render(Outbound::Notice { chat: chat(), text: "first".into() }).await;
+        assert_eq!(frames.try_recv().unwrap().text(), "first", "{tag}");
+        let gap = level.clone();
+        let switch = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            gap.store(true, Ordering::SeqCst);
+        });
+        renderer.render(out).await;
+        switch.await.unwrap();
+        assert_eq!(frames.try_recv().unwrap().text(), line, "{tag}");
+        // The hub's own line about the stopped answer comes after it: not said twice.
+        renderer.render(Outbound::Notice { chat: chat(), text: stopped.clone() }).await;
+        renderer.render(Outbound::Draft { chat: chat(), text: "SECRET so far".into() }).await;
+        assert!(frames.try_recv().is_err(), "{tag}: nothing else leaves");
+        level.store(false, Ordering::SeqCst);
+        renderer.render(Outbound::Notice { chat: chat(), text: "after".into() }).await;
+        assert_eq!(frames.try_recv().unwrap().text(), "after", "{tag}: nothing withheld is sent later");
+    }
+}
+
+/// A turn's open stream is finished without its draft when the gap comes on before the answer.
+#[tokio::test]
+async fn an_open_stream_is_finished_without_its_draft_once_the_air_gap_is_on() {
+    let dir = scratch("gap-stream");
+    config().save(dir.path()).unwrap();
+    let timing = Timing { end_grace: Duration::from_millis(50), ..fast() };
+    let level = Arc::new(AtomicBool::new(false));
+    let read = level.clone();
+    let (tx, mut frames) = mpsc::channel(8);
+    let renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), wecom::Replier::new(tx, &timing), &timing)
+        .with_airgapped(Arc::new(move || read.load(Ordering::SeqCst)));
+    let (out, outbound) = mpsc::unbounded_channel();
+    tokio::spawn(renderer.run(outbound));
+    let chat = || format!("wecom:{OWNER}");
+    let request = WecomRequest { id: "r1".into(), member: OWNER.into() };
+    out.send(Outbound::WecomCallback { chat: chat(), request }).unwrap();
+    out.send(Outbound::Draft { chat: chat(), text: "SECRET so far".into() }).unwrap();
+    assert_eq!(frames.recv().await.unwrap().text(), "SECRET so far");
+    level.store(true, Ordering::SeqCst);
+    out.send(Outbound::TurnEnded { chat: chat() }).unwrap();
+    assert_eq!(frames.recv().await.unwrap().text(), "…");
+}
+
+/// The level is read again at the socket: a frame already queued there is not written.
+#[tokio::test]
+async fn a_queued_part_is_not_written_once_the_air_gap_is_on() {
+    let stand = Stand::default();
+    stand_secret(&stand);
+    let url = serve(&stand).await;
+    let dir = scratch("gap-queued");
+    config().save(dir.path()).unwrap();
+    let timing = fast();
+    let level = Arc::new(AtomicBool::new(false));
+    let read = level.clone();
+    let (to_socket, incoming) = mpsc::channel(4);
+    let (events, _rx) = mpsc::channel(4);
+    let link = wecom::Link::new(&url, &config(), dir.path().into(), events, incoming, timing).with_airgapped(Arc::new(move || read.load(Ordering::SeqCst)));
+    tokio::spawn(link.run());
+    until("subscribed", || stand.subscriptions() == 1 && !stand.frames("ping").is_empty()).await;
+    let (tx, mut rendered) = mpsc::channel(4);
+    let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), wecom::Replier::new(tx, &timing), &timing);
+    let chat = wecom::chat_key(OWNER);
+    let request = WecomRequest { id: "r1".into(), member: OWNER.into() };
+    renderer.render(Outbound::WecomCallback { chat: chat.clone(), request }).await;
+    let pause = ragon_chat::hub::airgap_pause("wecom");
+    for text in ["SECRET part", pause.as_str()] {
+        renderer.render(Outbound::Notice { chat: chat.clone(), text: text.into() }).await;
+    }
+    level.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        to_socket.send(rendered.try_recv().unwrap()).await.unwrap();
+    }
+    until("the bridge's own line", || stand.texts().contains(&pause)).await;
+    assert_eq!(stand.texts(), [pause]);
 }
 
 // ---------------------------------------------------------------------------------- setup

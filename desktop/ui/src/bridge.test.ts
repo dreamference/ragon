@@ -2,12 +2,12 @@
 // base64 over the one channel, since `app://` has no `/api/upload`; and the app's menu can switch
 // the view. No window: `window` is a stub for the length of each case.
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   account, alwaysOnTop, applyOpenTarget, base64, bridgeTransport, canRecord, consumeOpenTarget, docs, fileSize, forgeAvailable, git, host,
   incognito, knowledge, listenBridge, mcpBundles, memoryFiles, night, nodes, openDocument, openTarget, openWebLink,
-  parseOpenTarget, pathForFile, popOut, preview, prs, quitApp, readBoards, recall, relaunchApp, startServer, telegram, terminals,
+  parseOpenTarget, pathForFile, popOut, preview, projectFolders, prs, quitApp, readBoards, recall, relaunchApp, startServer, telegram, terminals,
   toggleFullScreen, transcribe, upload, windowControl, windows, workAttach, worktrees,
 } from "./bridge";
 import { recordCheckout, resetChatRepos, setActiveChatRepoCwd, setChatReposFetcher } from "./repos";
@@ -84,6 +84,20 @@ describe("the app's host", () => {
     const landed = await upload("thread-1", file, "image", "shot.png");
     expect(landed.path).toMatch(/shot\.png$/);
     expect(sent).toEqual([{ type: "ask/upload", thread: "thread-1", name: "shot.png", kind: "image", data: "iVBO" }]);
+  });
+
+  it("says in the browser why an upload stopped: the node's sentence, or that the connection was lost", async () => {
+    stubWindow(undefined);
+    const file = new Blob([new Uint8Array([1])]);
+    const why = "The upload broke off: nothing arrived for 60 seconds.";
+    const slow = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(`${why}\n`, { status: 408 }));
+    await expect(upload("thread-1", file, "file", "a.bin")).rejects.toThrow(why);
+    await expect(projectFolders.write("/p", "a.bin", file)).rejects.toThrow(why);
+    slow.mockImplementation(async () => { throw new TypeError("Failed to fetch"); });
+    const lost = "The upload broke off: the connection to the page was lost.";
+    await expect(upload("thread-1", file, "file", "a.bin")).rejects.toThrow(lost);
+    await expect(projectFolders.write("/p", "a.bin", file)).rejects.toThrow(lost);
+    slow.mockRestore();
   });
 
   it("encodes large files whole", async () => {

@@ -224,6 +224,7 @@ _ARG_WAIT: Final[str] = "wait"
 _ARG_UPGRADE: Final[str] = "upgrade"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
+_ARG_AGENT_RUN: Final[str] = "agent-run"
 _ARG_SETUP: Final[str] = "setup"
 _ARG_SWE_BENCH_CMD: Final[str] = "swe-bench"
 _ARG_SYNC_MODEL: Final[str] = "sync-model"
@@ -231,6 +232,7 @@ _ARG_TEST: Final[str] = "test"
 _ARG_VOICE: Final[str] = "voice"
 _ARG_WEB: Final[str] = "web"
 _ARG_PUBLIC: Final[str] = "public"
+_ARG_NAME: Final[str] = "name"
 _SLOT_BUSY_FRACTION: Final[float] = 0.5
 _HTTP_OK: Final[int] = 200
 _MIN_FENCE_PARTS: Final[int] = 2
@@ -1275,6 +1277,7 @@ class DreamferenceCLIController:
         from dreamference.remote.remote_public_setup import RemotePublicSetup
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
         from dreamference.remote.remote_public_web_enable import PublicWebEnable
+        from dreamference.remote.remote_public_web_name import PublicWebName
         from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 
         actions = {
@@ -1289,6 +1292,12 @@ class DreamferenceCLIController:
             "schedule-renewal": lambda: PublicWebAdmin().schedule(),
             "deny": lambda: PublicWebAdmin().deny(args.user),
             "allow": lambda: PublicWebAdmin().allow(args.user),
+            _ARG_NAME: lambda: PublicWebName.run(
+                args.name_command,
+                getattr(args, "name", None),
+                getattr(args, "address", None),
+                args.service,
+            ),
         }
         action = actions.get(getattr(args, "public_command", None) or "")
         if action is None:
@@ -3172,6 +3181,10 @@ class DreamferenceCLIController:
         push_authorize.add_argument("--follow-primary", action="store_true", help=argparse.SUPPRESS)
         push_authorize.add_argument("--revoke-push", metavar="TAG", help=argparse.SUPPRESS)
         node_subparsers.add_parser(_ARG_ADMIN_HOP, help=argparse.SUPPRESS)
+        agent_run = node_subparsers.add_parser(_ARG_AGENT_RUN, help=argparse.SUPPRESS)
+        asked = agent_run.add_mutually_exclusive_group(required=True)
+        asked.add_argument("--start", metavar="RUN_ID", help=argparse.SUPPRESS)
+        asked.add_argument("--leave", metavar="RUN_ID", help=argparse.SUPPRESS)
         node_serve_parser = node_subparsers.add_parser(
             "serve-job",
             help="(Run by sshd as a paired key's forced command) carry out one node operation",
@@ -3646,6 +3659,7 @@ class DreamferenceCLIController:
             web_public_subparsers.add_parser(bar, help=said).add_argument(
                 "user", help="The account name"
             )
+        cls._add_public_name_parser(web_public_subparsers)
         cloud_parser = cls._add_cloud_parser(subparsers)
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.
@@ -3688,6 +3702,40 @@ class DreamferenceCLIController:
             advisor_setup_parser.add_argument("--service-executable", help=argparse.SUPPRESS)
             for verb in ("start", "stop", "restart"):
                 advisor_subparsers.add_parser(verb)
+
+    @classmethod
+    def _add_public_name_parser(
+        cls,
+        subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    ) -> None:
+        """Add `ragon-admin web public name claim|update|release` (PUBLIC_WEB PW-17).
+
+        Args:
+            subparsers: The `web public` subparsers action.
+        """
+        name_parser = subparsers.add_parser(
+            _ARG_NAME,
+            help="A name under the project's domain (off by default: `[features] public_names`)",
+        )
+        verbs = name_parser.add_subparsers(dest="name_command", required=True)
+        claim = verbs.add_parser("claim", help="Claim a name for the relay box; names are public")
+        claim.add_argument("name", help="3 to 32 letters, digits and hyphens")
+        update = verbs.add_parser(
+            "update", help="Tell the name service the relay box's new address"
+        )
+        release = verbs.add_parser(
+            "release", help="Give the name back, or give up a claim that was never answered"
+        )
+        for verb_parser in (claim, update):
+            verb_parser.add_argument(
+                "--address", required=True, help="The relay box's public IP address"
+            )
+        for verb_parser in (claim, update, release):
+            verb_parser.add_argument(
+                "--service",
+                default=None,
+                help="The name service's https address (`RAGON_NAME_SERVICE` by default)",
+            )
 
     @classmethod
     def _add_cloud_parser(
@@ -3776,6 +3824,15 @@ class DreamferenceCLIController:
         else:
             print(json.dumps(doc, indent=2))
         return code
+
+    @staticmethod
+    def _run_agent_run(start: str | None, leave: str | None) -> int:
+        """Answer the automation scheduler about one run's place; standard output is its protocol."""
+        from dreamference.node.agent_runs.automation_place import AutomationPlace
+
+        if leave is not None:
+            return AutomationPlace.leave(leave)
+        return AutomationPlace.ask(start or "", sys.stdin, lambda word: print(word, flush=True))
 
     @staticmethod
     def _run_cloud_env_cli(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
@@ -5438,6 +5495,9 @@ class DreamferenceCLIController:
             from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
             sys.exit(NodeAdminRuntime.run(sys.stdin, sys.stdout))
+
+        if args.command == _ARG_NODE and args.node_command == _ARG_AGENT_RUN:
+            sys.exit(cls._run_agent_run(args.start, args.leave))
 
         # Loopback and the model server never go through a proxy a shell left set, for every request
         # made here and every process started from here (specs/DREAMFERENCE_RAGON_EGRESS.md §11).
