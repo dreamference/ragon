@@ -4018,12 +4018,13 @@ mod tests {
     #[test]
     fn a_node_service_that_has_not_said_whom_it_follows_is_not_known_to_follow_nobody() {
         use ragon_remote_node::primary_only::{Places, publish};
+        use ragon_remote_node::node_account::Unsure;
         use ragon_web_server::primary_only::service_primary_in;
         let dir = tempfile::tempdir().unwrap();
         let (state, common) = (dir.path().join("node"), dir.path().join("common"));
-        let places = Places { state: state.clone(), common: Some(common.clone()) };
+        let places = Places { state: state.clone(), common: Some(common.clone()), program: None };
         let (not_known, installed) = (Some(String::new()), || Ok(Some(places.clone())));
-        let unsure = || service_primary_in(Err("two nodes are installed".into()), &places);
+        let unsure = || service_primary_in(Err(Unsure::Unread("closed".into())), &places);
         assert_eq!(service_primary_in(installed(), &places), not_known, "installed a moment ago, without a folder yet");
         assert_eq!(service_primary_in(Ok(None), &places), None, "no service");
         assert_eq!(unsure(), None, "nothing says that there is one");

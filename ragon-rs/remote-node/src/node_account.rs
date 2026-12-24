@@ -30,6 +30,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ragon_supervisor::cli::{DEFAULT_SERVICE_NAME, default_state_dir};
+pub use ragon_supervisor::installed_node::{FoundNode, Unsure};
+#[cfg(any(windows, test))]
+use ragon_supervisor::installed_node::{Entry, the_one};
 #[cfg(unix)]
 use ragon_supervisor::job_socket::{current_uid, peer_uid};
 use ragon_supervisor::json::{self, Value};
@@ -333,6 +336,8 @@ pub struct InstalledNode {
     pub service: ServiceNode,
     /// The service's state folder, which holds the key, the certificate and the pin.
     pub state: PathBuf,
+    /// The program it runs.
+    pub program: PathBuf,
 }
 
 impl InstalledNode {
@@ -341,11 +346,15 @@ impl InstalledNode {
     ///
     /// # Errors
     /// It cannot be found out, or two nodes are installed.
-    pub fn find() -> Result<Option<InstalledNode>, String> {
+    pub fn find() -> Result<Option<InstalledNode>, Unsure> {
         #[cfg(target_os = "macos")]
         return InstalledNode::in_plists(Path::new(ragon_supervisor::macos_launchd::DAEMONS_DIR));
         #[cfg(windows)]
-        return Ok(among(&services::command_lines()?)?.map(|(name, state)| InstalledNode { service: ServiceNode::new(&name).in_folder(&state), state }));
+        return Ok(among(&services::command_lines().map_err(Unsure::Unread)?)?.map(|FoundNode { name, program, state }| InstalledNode {
+            service: ServiceNode::new(&name).in_folder(&state),
+            state,
+            program,
+        }));
         #[cfg(not(any(target_os = "macos", windows)))]
         Ok(None)
     }
@@ -360,27 +369,26 @@ impl InstalledNode {
     /// # Errors
     /// As [`InstalledNode::find`].
     #[cfg(unix)]
-    pub fn in_plists(daemons: &Path) -> Result<Option<InstalledNode>, String> {
+    pub fn in_plists(daemons: &Path) -> Result<Option<InstalledNode>, Unsure> {
         let node = ragon_supervisor::macos_launchd::daemon_node(daemons)?;
-        Ok(node.map(|(name, state)| InstalledNode { service: ServiceNode::new(&state).named(&name), state }))
+        Ok(node.map(|FoundNode { name, program, state }| InstalledNode { service: ServiceNode::new(&state).named(&name), state, program }))
     }
 }
 
-/// The node among Windows services (name, command line): the name and state folder of the one that
-/// `server install` made.
+/// The node among Windows services (name, command line): the one that `server install` made.
 #[cfg(any(windows, test))]
-fn among(services: &[(String, String)]) -> Result<Option<(String, PathBuf)>, String> {
-    let mut found: Option<(String, PathBuf)> = None;
-    for (name, line) in services {
+fn among(services: &[(String, String)]) -> Result<Option<FoundNode>, Unsure> {
+    let entry = |(name, line): &(String, String)| {
         let words = split_windows(line);
-        let Some(at) = words.windows(3).position(|three| three == ["server", "run", "--service"]) else { continue };
-        let state = ragon_supervisor::cli::parse(&words[at + 1..]).map_err(|error| format!("the service {name}: {error}"))?.state_dir;
-        if let Some((other, _)) = &found {
-            return Err(format!("two nodes are installed on this PC, the services {other} and {name}; keep one"));
-        }
-        found = Some((name.clone(), state));
-    }
-    Ok(found)
+        let at = words.windows(3).position(|three| three == ["server", "run", "--service"])?;
+        Some(match ragon_supervisor::cli::parse(&words[at + 1..]) {
+            Ok(options) => Entry::Node(FoundNode { name: name.clone(), program: PathBuf::from(&words[0]), state: options.state_dir }),
+            Err(error) => Entry::Unclear(format!("the service {name}: {error}")),
+        })
+    };
+    the_one(services.iter().filter_map(entry).collect(), |one, other| {
+        format!("two nodes are installed on this PC, the services {} and {}; keep one", one.name, other.name)
+    })
 }
 
 /// The words of a Windows command line, as `CommandLineToArgvW` reads what
@@ -888,12 +896,17 @@ mod files_tests {
         let node = |name: &str, state: &str| (name.to_string(), service_line(name, state));
         for (name, state) in [("ragon-node", r"C:\ProgramData\Ragon\node"), ("custom-node", r"D:\my nodes\one\")] {
             let services = [&others[..], &[node(name, state)]].concat();
-            assert_eq!(among(&services), Ok(Some((name.to_string(), PathBuf::from(state)))));
+            let node = FoundNode { name: name.into(), program: r"C:\Program Files\Ragon\ragon.exe".into(), state: state.into() };
+            assert_eq!(among(&services), Ok(Some(node)));
         }
         let two = [node("ragon-node", r"C:\a"), node("custom-node", r"C:\b")];
-        assert!(among(&two).is_err_and(|reason| reason.contains("ragon-node") && reason.contains("custom-node")));
+        let Err(Unsure::Several { reason, nodes: Some(nodes) }) = among(&two) else { panic!("two") };
+        assert!(reason.contains("ragon-node") && reason.contains("custom-node"), "{reason}");
+        assert_eq!(nodes.iter().map(|node| node.state.to_str().unwrap()).collect::<Vec<_>>(), [r"C:\a", r"C:\b"]);
         let newer = [other("ragon-node", "ragon.exe server run --service --unheard-of")];
-        assert!(among(&newer).is_err(), "never the login account instead");
+        let unclear = |found| matches!(found, Err(Unsure::Several { nodes: None, .. }));
+        assert!(unclear(among(&newer)), "never the login account instead");
+        assert!(unclear(among(&[&newer[..], &two].concat())));
     }
 
     /// The words of a command line as PowerShell reads them; it may use nothing that this does not know.
