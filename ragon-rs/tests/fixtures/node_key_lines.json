@@ -1,0 +1,161 @@
+{
+ "about": "Lines of an authorized_keys file and what a node reads in them. tag: the key's tag in Ragon's forced command, null for a line that is not Ragon's and is never removed. primary: whose key the line says it is, empty when it does not say. dreamference/node/key_line.py and ragon-rs/src/node_pairing.rs both answer to this file.",
+ "cases": [
+  {
+   "about": "as Ragon writes it",
+   "line": "command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "as a released version wrote it",
+   "line": "command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": ""
+  },
+  {
+   "about": "staged: the primary has not confirmed yet",
+   "line": "command=\"/x/ragon node serve-job --key probe-0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": "probe-0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "the forced command names no program before serve-job",
+   "line": "command=\"serve-job --key 0123456789abcdef\",restrict ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "a Windows path with a blank",
+   "line": "command=\"\\\"C:\\Program Files\\Ragon\\ragon.exe\\\" node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "an option before command=",
+   "line": "from=\"192.0.2.0/24\",command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "an option before command=, no primary",
+   "line": "from=\"192.0.2.0/24\",command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": ""
+  },
+  {
+   "about": "command= is the last option",
+   "line": "restrict,no-pty,command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\" ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "command= is the only option",
+   "line": "command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\" ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "blanks, a comma and quotes inside an earlier option",
+   "line": "environment=\"NOTE=a \\\"b, c\\\" d\",command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "an option name in capitals",
+   "line": "Command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "blanks at both ends",
+   "line": " \tcommand=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node \t ",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "more than one blank between the fields",
+   "line": "command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty\t ssh-ed25519  AAAAfirst   primary=node-a  ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "a Windows line end",
+   "line": "command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node\r",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "a remark after the mark",
+   "line": "command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node the rack upstairs",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "a remark before the mark",
+   "line": "command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst the rack upstairs primary=node-a ragon-node",
+   "tag": "0123456789abcdef",
+   "primary": "node-a"
+  },
+  {
+   "about": "a user's own key whose comment names the tag",
+   "line": "ssh-ed25519 AAAAfirst my laptop --key 0123456789abcdef",
+   "tag": null,
+   "primary": null
+  },
+  {
+   "about": "a user's own key with Ragon's comment",
+   "line": "ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": null,
+   "primary": null
+  },
+  {
+   "about": "a user's own command with the tag and Ragon's comment",
+   "line": "command=\"/usr/bin/backup --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": null,
+   "primary": null
+  },
+  {
+   "about": "Ragon's command in another option",
+   "line": "environment=\"X=/x/ragon node serve-job --key 0123456789abcdef\" ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": null,
+   "primary": null
+  },
+  {
+   "about": "without Ragon's mark",
+   "line": "command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a laptop",
+   "tag": null,
+   "primary": null
+  },
+  {
+   "about": "the mark is a part of a word",
+   "line": "command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a my-ragon-node",
+   "tag": null,
+   "primary": null
+  },
+  {
+   "about": "a longer tag",
+   "line": "command=\"/x/ragon node serve-job --key 0123456789abcdef0\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": null,
+   "primary": null
+  },
+  {
+   "about": "switched off with #",
+   "line": "# command=\"/x/ragon-admin node serve-job --key 0123456789abcdef\",restrict,no-pty ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": null,
+   "primary": null
+  },
+  {
+   "about": "a quote that is not closed",
+   "line": "command=\"/x/ragon node serve-job --key 0123456789abcdef ssh-ed25519 AAAAfirst primary=node-a ragon-node",
+   "tag": null,
+   "primary": null
+  },
+  {
+   "about": "empty",
+   "line": "",
+   "tag": null,
+   "primary": null
+  }
+ ]
+}
