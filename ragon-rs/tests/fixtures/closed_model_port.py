@@ -3,6 +3,10 @@
 Beside the test runs a primary: its model port, closed unless the case opens it, whose certificate
 is from the machine's own authority, and its door, which shows one of the cluster's authority, and
 for the name `localhost` the model port's. Usage: closed_model_port.py CASE COMMAND...
+
+The test changes the door while it runs by making a file in its home: `door-off`, and nothing
+answers there any more; `intercepted`, and every name is shown the certificate of a stranger, whom
+this computer's system store trusts, before the same answers.
 """
 
 import os
@@ -45,8 +49,11 @@ def context(name):
     return tls
 
 
-def serve(tls, answers, asked):
-    """Serves `answers` over `tls`; what it does not know is no route here."""
+def serve(tls, answers, asked, closes=False):
+    """Serves `answers` over `tls`; what it does not know is no route here.
+
+    With `closes` it hangs up on everybody while the file `door-off` is there.
+    """
 
     class Side(BaseHTTPRequestHandler):
         timeout = 10
@@ -64,6 +71,8 @@ def serve(tls, answers, asked):
 
     class Server(ThreadingHTTPServer):
         def finish_request(self, request, client_address):
+            if closes and Path("door-off").exists():
+                return
             # A request that is not TLS ends here, on record.
             if request.recv(1, socket.MSG_PEEK) not in (b"\x16", b""):
                 asked.append(("plain", None))
@@ -110,23 +119,28 @@ def fixture(case, command, directory):
         door = context("claimed")
     else:
         door = context("door")
-        proof = context("model")
+        proof, stranger = context("model"), context("claimed")
 
         def shown(connection, name, _context):
-            if name == "localhost":
+            if Path("intercepted").exists():
+                connection.context = stranger
+            elif name == "localhost":
                 connection.context = proof
 
         door.sni_callback = shown
+    Path("no-store").mkdir()
     # Held and never listening: a connection to it is refused, and nothing else can get it.
     with socket.socket() as closed, socket.socket() as no_door:
         for held in (closed, no_door):
             held.bind(("127.0.0.1", 0))
-        door_port = no_door.getsockname()[1] if case == "no-door" else serve(door, behind, at_door)
-        port = serve(context("model"), answers("machine.pem"), at_port) if case == "open-again" else closed.getsockname()[1]
+        door_port = no_door.getsockname()[1] if case == "no-door" else serve(door, behind, at_door, closes=True)
+        is_open = case in ("open-again", "door-off")
+        port = serve(context("model"), answers("machine.pem"), at_port) if is_open else closed.getsockname()[1]
         own = {name: os.environ[name] for name in ("RAGON_TEST_CASE_FILE",) if name in os.environ}
         env = dict(own, HOME=directory, CODEX_HOME=directory, PATH=os.defpath,
                    LD_PRELOAD=str(Path("network.so").resolve()), RAGON_TEST_DOOR_CASE=case,
-                   RAGON_TEST_DOOR_PORT=str(door_port), RAGON_TEST_MODEL_PORT=str(port))
+                   RAGON_TEST_DOOR_PORT=str(door_port), RAGON_TEST_MODEL_PORT=str(port),
+                   SSL_CERT_FILE=str(Path("stranger.pem").resolve()), SSL_CERT_DIR=str(Path("no-store").resolve()))
         subprocess.run(command, env=env, check=True, timeout=120)
     # Nothing but public documents is asked here, never without TLS and never with a key.
     for path, key in at_door + at_port:

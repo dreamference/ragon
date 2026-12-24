@@ -5803,7 +5803,7 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     async fn a_primary_is_reached_at_its_door_while_its_model_port_is_closed() {
-        const CASES: [&str; 9] = ["remembered", "unattended", "found", "address", "open-again", "stopped", "another-server", "no-door", "impostor"];
+        const CASES: [&str; 11] = ["remembered", "unattended", "found", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted"];
         const DOOR: &str = "https://fixture.local";
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
@@ -5831,6 +5831,9 @@ mod tests {
             ..Node::default()
         };
         let pin = crate::auth::pin::path(&home, "fixture-id");
+        // The cluster's authority is kept beside the model port's, never in its place.
+        let at_door = pin.with_file_name("door-ca.pem");
+        let door_holds = |ca: &str| std::fs::read(&at_door).is_ok_and(|held| held == std::fs::read(home.join(ca)).unwrap());
         let hold = |ca: &str| {
             std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
             std::fs::copy(home.join(ca), &pin).unwrap();
@@ -5846,17 +5849,28 @@ mod tests {
             // It holds the certificate that the model port showed, and is asked nothing about the other.
             "remembered" => {
                 hold("machine.pem");
+                assert!(listed(&node).await.0.is_some(), "the machine proves itself to a list too");
+                assert!(!at_door.exists(), "a list remembers no certificate");
                 for session in [true, false] {
                     assert_eq!(search(&remembered, &nobody, session).await.unwrap(), DOOR);
                 }
-                assert!(holds("cluster.pem") && names_node(DOOR, &node));
+                assert!(holds("machine.pem") && door_holds("cluster.pem") && names_node(DOOR, &node));
                 assert_eq!(model_listing(DOOR).await.unwrap().id, "stub");
+                // The steps of a start after the search, and a sign-in, know the door by the same file.
+                assert_eq!(crate::auth::trust_pinned_ca(DOOR, &home).await.unwrap(), Some(at_door.clone()));
+                assert!(crate::auth::start(DOOR, &home, false).await.unwrap());
+                assert_eq!(std::env::var_os(crate::auth::CA_ENV), Some(at_door.clone().into_os_string()));
+                assert_eq!(crate::auth::commands::connect(DOOR, &home).await.unwrap().ca_file(), Some(at_door.clone()));
+                let attach = |address: &str| crate::remote_attach::prepare(std::env::consts::OS, &home, "fixture-id", address, Some("-"), None).unwrap().pin.ca_path;
+                assert_eq!(attach("wss://fixture.local:443/"), at_door);
+                assert_eq!(attach("wss://fixture.local:8000/"), pin);
+                assert!(holds("machine.pem") && door_holds("cluster.pem"));
             }
             "unattended" => {
                 hold("machine.pem");
                 write_node_file(&home.join(locator::NODE_FILE), &node).unwrap();
                 assert_eq!(known_host().await.unwrap(), DOOR);
-                assert!(holds("cluster.pem"));
+                assert!(holds("machine.pem") && door_holds("cluster.pem"));
             }
             "found" => {
                 assert!(answer_times(std::slice::from_ref(&advert)).await[0].is_some(), "it serves");
@@ -5880,11 +5894,48 @@ mod tests {
                 }
                 assert!(holds("cluster.pem"));
             }
+            // The model port is open to the network again and the door is off: the pin still fits.
+            "door-off" => {
+                hold("machine.pem");
+                let url = node.model_url();
+                let gate = crate::auth::https_gate_for(&url, "fixture").unwrap();
+                assert_eq!(at_its_door(&url, &node).await.unwrap().as_deref(), Some(DOOR));
+                std::fs::write(home.join("door-off"), "").unwrap();
+                assert!(at_its_door(&url, &node).await.unwrap().is_none(), "the door is off");
+                for session in [true, false] {
+                    assert_eq!(search(&remembered, &nobody, session).await.unwrap(), gate);
+                }
+                assert_eq!(model_listing(&gate).await.unwrap().id, "stub");
+                assert_eq!(crate::auth::trust_pinned_ca(&gate, &home).await.unwrap(), Some(pin.clone()));
+                assert!(holds("machine.pem"));
+            }
+            // Somebody in between whom this computer's system store trusts, and who passes on what the
+            // door says: it is never the primary, before its door was met or after.
+            "intercepted" => {
+                let intercept = home.join("intercepted");
+                std::fs::write(&intercept, "").unwrap();
+                assert_eq!(model_listing(DOOR).await.unwrap().id, "stub", "the system store trusts it");
+                for ca in ["cluster.pem", "machine.pem"] {
+                    hold(ca);
+                    assert!(listed(&node).await.0.is_none(), "{ca}: listed");
+                    assert!(search(&remembered, &nobody, true).await.is_err(), "{ca}: used");
+                    assert!(holds(ca) && !at_door.exists());
+                }
+                std::fs::remove_file(&intercept).unwrap();
+                assert_eq!(search(&remembered, &nobody, true).await.unwrap(), DOOR);
+                assert_eq!(model_listing(DOOR).await.unwrap().id, "stub");
+                std::fs::write(&intercept, "").unwrap();
+                assert!(model_listing(DOOR).await.is_err(), "the session trusts the paired authority alone");
+                assert!(search(&remembered, &nobody, true).await.is_err(), "a door met before proves itself again");
+            }
             "impostor" => {
                 hold("machine.pem");
+                let (model, door) = listed(&node).await;
+                assert!(model.is_none() && door.is_none(), "a list shows no model of a machine that is not the paired one");
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].is_none(), "nor does it count as answering");
                 let refused = search(&remembered, &nobody, true).await.unwrap_err();
                 assert!(refused.is::<crate::auth::pin::Replaced>(), "{refused}");
-                assert!(holds("machine.pem"));
+                assert!(holds("machine.pem") && !at_door.exists());
             }
             _ => {
                 hold("machine.pem");

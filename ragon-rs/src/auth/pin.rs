@@ -674,6 +674,23 @@ mod name_tests {
         assert!(!web.exists());
     }
 
+    /// Tracker #2047: what was kept of the cluster under a pin goes with that pin.
+    #[test]
+    fn the_authority_of_the_door_goes_with_the_pin_it_was_proven_by() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let door = path(home, "id").with_file_name("door-ca.pem");
+        meet(home, "ragon.local", "id", OLD).unwrap();
+        std::fs::write(&door, OLD).unwrap();
+        replaced("ragon.local", "id", None).trust(home).unwrap();
+        assert!(!door.exists());
+        std::fs::write(&door, OLD).unwrap();
+        assert!(reset(home, "id") && !door.exists());
+        // It is no pin itself: without one the next contact is the first.
+        std::fs::write(&door, OLD).unwrap();
+        assert!(matches!(meet(home, "ragon.local", "id", NEW).unwrap(), Outcome::Pinned(_)));
+    }
+
     #[test]
     fn a_moved_or_restored_primary_is_not_a_change() {
         let dir = tempfile::tempdir().unwrap();
