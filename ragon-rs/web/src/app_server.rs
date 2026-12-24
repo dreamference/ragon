@@ -165,7 +165,7 @@ pub fn default_socket(state_dir: &Path) -> PathBuf {
 /// folder. A second home on the node (a person's root, served by a `ragon web` of its own) must
 /// never reach the owner's app-server through the shared socket: it starts its own.
 pub fn socket_for(codex_home: &Path, home: &Path, state_dir: &Path) -> PathBuf {
-    if codex_home == home.join(".ragon") {
+    if ragon_automations_sched::host::is_owner_home(codex_home, home) {
         default_socket(state_dir)
     } else if cfg!(unix) {
         state_dir.join("run").join("app-server.sock")
@@ -471,6 +471,30 @@ mod tests {
         assert_eq!(socket_for(&own, home, &own.join("web")), default_socket(&own.join("web")));
         let theirs = socket_for(&other, home, &other.join("web"));
         assert!(theirs.starts_with(other.join("web").join("run")), "{theirs:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_reached_through_a_link_uses_the_shared_socket() {
+        let _env = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (home, link) = (dir.path().join("user"), dir.path().join("link"));
+        std::fs::create_dir_all(home.join(".ragon")).unwrap();
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        let before = std::env::var_os("XDG_RUNTIME_DIR");
+        // SAFETY: `ENV` keeps the other tests that read this variable away.
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path().join("run")) };
+        let (own, linked) = (home.join(".ragon"), link.join(".ragon"));
+        let sockets = [(&own, &link), (&linked, &home), (&own, &home)].map(|(codex_home, home)| socket_for(codex_home, home, &codex_home.join("web")));
+        unsafe {
+            match before {
+                Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
+                None => std::env::remove_var("XDG_RUNTIME_DIR"),
+            }
+        }
+        for socket in sockets {
+            assert_eq!(socket, dir.path().join("run/ragon/app-server.sock"));
+        }
     }
 
     fn scratch_base_for(windows: bool, short_exists: bool, platform_tmp: PathBuf) -> PathBuf {
