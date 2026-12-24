@@ -1217,6 +1217,12 @@ pub(crate) fn admin_node_id(id: &str) -> bool {
     UUID.is_match(id)
 }
 
+/// Whether a node's record is there only because the node may have this machine's key: nobody has confirmed
+/// which machine that is, so it is no paired node (`UNCONFIRMED` in dreamference/node/key_accounts.py).
+pub(crate) fn unconfirmed_node(record: &serde_json::Value) -> bool {
+    record["unconfirmed"] == true
+}
+
 /// The patterned string kinds.
 fn admin_pattern_of(kind: &str) -> Option<&'static std::sync::LazyLock<regex::Regex>> {
     Some(match kind {
