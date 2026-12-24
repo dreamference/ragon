@@ -121,7 +121,8 @@ def node(monkeypatch):
             cwd=root,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=90,
             check=False,
         )
@@ -173,7 +174,8 @@ def select(node, selection):
         daemon.symlink_to(node.ragon)
         (package / "current").symlink_to(release)
     if selection == "legacy":
-        node.state.mkdir(exist_ok=True)
+        # A `daemon` command makes the folder, private to the user: Windows refuses any other.
+        reply(node.daemon("stop"))
         # What a legacy daemon leaves behind is what makes Codex go on using its package.
         (node.state / "app-server.stderr.log").touch()
     return package / "current" / "bin" / name
