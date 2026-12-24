@@ -10,7 +10,11 @@ score, the mounts and the PSI watchdog -- so this class produces only what follo
 import os
 from typing import Any, Final
 
-from dreamference.hardware.model_matrix_registry import ENGINE_RAGON, ModelMatrixRegistry
+from dreamference.hardware.model_matrix_registry import (
+    ENGINE_FEATURE_TELEMETRY,
+    ENGINE_RAGON,
+    ModelMatrixRegistry,
+)
 from dreamference.vllm_server.sglang_launch_builder import SGLangLaunchBuilder
 
 # The program in the image (docker/ragon-serve/Dockerfile), named after the image as SGLang's launch
@@ -56,6 +60,11 @@ VISION_FLAG: Final[str] = "--vision"
 VISION_ON: Final[str] = "on"
 VISION_OFF: Final[str] = "off"
 
+# ragon-serve's flag for the telemetry writer's socket, and the socket's name in the writer's
+# directory (one per component, ragon-rs/log/src/telemetry/ipc.rs).
+TELEMETRY_FLAG: Final[str] = "--telemetry"
+TELEMETRY_SOCKET: Final[str] = "engine.sock"
+
 # What `owned_by` says in ragon-serve's /v1/models.
 RAGON_SERVE_OWNER: Final[str] = "ragon-engine"
 
@@ -74,6 +83,18 @@ class RagonServeLaunchBuilder:
             bool: True for `engine: ragon`.
         """
         return ModelMatrixRegistry.engine_of(recipe) == ENGINE_RAGON
+
+    @classmethod
+    def takes_telemetry(cls, recipe: dict[str, Any]) -> bool:
+        """Tells whether the recipe's engine build knows `--telemetry`; an older one exits 2 on it.
+
+        Args:
+            recipe: The model's launch recipe (`engine: ragon`).
+
+        Returns:
+            bool: True when `engine_features` names "telemetry".
+        """
+        return ENGINE_FEATURE_TELEMETRY in (recipe.get("engine_features") or [])
 
     @classmethod
     def switch(cls, recipe: dict[str, Any], key: str, env_name: str, default: bool) -> bool:

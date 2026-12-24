@@ -24,6 +24,7 @@ from dreamference.config.dreamference_config import (
 )
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import DEFAULT_MODEL_PORT, DEFAULT_VLLM_HOST
+from dreamference.config.setup_logging import telemetry_enabled
 from dreamference.hardware.gpu_platform import (
     PLATFORM_STRIX_HALO_LINUX,
     STRIX_MIN_CONTEXT,
@@ -50,6 +51,8 @@ from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 from dreamference.vllm_server.ragon_serve_launch_builder import (
     RAGON_SERVE_PROGRAM,
+    TELEMETRY_FLAG,
+    TELEMETRY_SOCKET,
     RagonServeLaunchBuilder,
 )
 from dreamference.vllm_server.sglang_launch_builder import SGLangLaunchBuilder
@@ -829,6 +832,7 @@ class VLLMServerManager:
         # public server itself, on every interface (image search and the benchmark's containers reach it
         # from Docker's networks).
         from dreamference.vllm_server.model_gate import (
+            CONTAINER_TELEMETRY_DIR,
             ENGINE_BIND_ADDRESS,
             ModelGate,
         )
@@ -915,6 +919,12 @@ class VLLMServerManager:
             # No HuggingFace token: the weights are fetched on the host before the launch, and the
             # engine never reaches the Hub.
             cmd = self._docker_run_prefix(port, gpu_memory_utilization, recipe, None)
+            telemetry = (
+                ModelGate.telemetry_volumes()
+                if RagonServeLaunchBuilder.takes_telemetry(recipe)
+                else []
+            )
+            cmd.extend(telemetry)
             cmd.append(docker_image)
             cmd.extend(
                 RagonServeLaunchBuilder.server_args(
@@ -925,6 +935,8 @@ class VLLMServerManager:
                     host=engine_host,
                 )
             )
+            if telemetry:
+                cmd.extend([TELEMETRY_FLAG, f"{CONTAINER_TELEMETRY_DIR}/{TELEMETRY_SOCKET}"])
             # Installed adapters, for a build that lists the feature: the key it is given guards
             # only the load routes and only the gate holds it (the caller's key stays refused).
             from dreamference.vllm_server.adapter_serving import AdapterServing
@@ -2670,6 +2682,11 @@ class VLLMServerManager:
         cmd = HostMountSources.ensure(
             self.build_launch_command(**launch, gate=gate, serve_adapters=serve_adapters)
         )
+        if TELEMETRY_FLAG not in cmd and telemetry_enabled():
+            _say(
+                "⚠️  Telemetry is on, but the engine starts without --telemetry (its build does not "
+                "take it, or the writer's folder cannot be made): its requests leave no span."
+            )
 
         # Step 3: Cleanup potential container name conflicts prior to launch
         if cmd and cmd[0] == DOCKER_BINARY:
