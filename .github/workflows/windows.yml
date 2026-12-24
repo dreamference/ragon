@@ -1216,6 +1216,8 @@ jobs:
           cd ragon-rs/update-rollback
           # The examples are the programs that the tests start.
           cargo build --examples
+          # Everything that needs no service first: also what compares the installed programs (#1979).
+          cargo test --no-fail-fast
           cargo test --test services -- --include-ignored --nocapture | tee services.log
           grep -q "^test result: ok. 9 passed" services.log
           cargo test --test windows_rollback -- --include-ignored --nocapture | tee rollback.log
