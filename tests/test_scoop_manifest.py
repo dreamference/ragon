@@ -33,6 +33,21 @@ esac
 """
 
 
+def _supports_gnu_base64() -> bool:
+    """Return whether `base64` on PATH accepts the Linux release runner's `-w0` flag."""
+    binary = shutil.which("base64")
+    if binary is None:
+        return False
+    probe = subprocess.run(
+        [binary, "-w0"],
+        input=b"",
+        capture_output=True,
+        check=False,
+        timeout=5,
+    )
+    return probe.returncode == 0
+
+
 @unittest.skipUnless(shutil.which("jq"), "the release step needs jq")
 class ScoopManifestTests(unittest.TestCase):
     """Run the exact release shell step with no credentials or HTTP calls."""
@@ -63,8 +78,10 @@ class ScoopManifestTests(unittest.TestCase):
 
     def run_step(self, **overrides: str) -> subprocess.CompletedProcess:
         """Run with only synthetic environment variables."""
+        py_bin = str(Path(sys.executable).parent)
+        caller_path = os.environ.get("PATH", os.defpath)
         env = {
-            "PATH": os.pathsep.join((str(self.work), str(Path(sys.executable).parent), os.defpath)),
+            "PATH": os.pathsep.join((str(self.work), py_bin, caller_path)),
             "GH_TOKEN": "fixture",
             "RELEASE_READ_TOKEN": "read-fixture",
             "DRAFT": "false",
@@ -87,6 +104,8 @@ class ScoopManifestTests(unittest.TestCase):
 
     def test_publishes_signed_hashes_and_executable_names(self) -> None:
         """Enable publishing and verify both create and update payloads."""
+        if not _supports_gnu_base64():
+            self.skipTest("the release step uses GNU base64 -w0 (Linux runner)")
         for sha in ("", "b" * 40):
             with self.subTest(sha=sha):
                 result = self.run_step(BUCKET_SHA=sha)
