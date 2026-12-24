@@ -1762,37 +1762,60 @@ async fn an_upload_the_machine_behind_refuses_counts_only_what_was_taken_of_it()
     }
 }
 
+const LONG: std::time::Duration = std::time::Duration::from_secs(60);
+const SHORT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// `app` behind the public page's own listener, until `stop` resolves; and a connection to it that
+/// has sent an upload of 25 of which one byte came.
+async fn upload_under_way(
+    app: &Router,
+    (id, csrf): &(String, String),
+    chunked: bool,
+    (body, grace): (std::time::Duration, std::time::Duration),
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> (tokio::task::JoinHandle<std::io::Result<()>>, tokio::net::TcpStream) {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let counts = public_limits::Config::default();
+    let limits = ragon_web_server::public_serve::ServeLimits { header: LONG, body, stall: LONG, grace, counts };
+    let page = tokio::spawn(ragon_web_server::public_serve::serve(listener, app.clone(), limits, stop));
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let (framing, came) = if chunked { ("Transfer-Encoding: chunked", "1\r\nx\r\n") } else { ("Content-Length: 25", "x") };
+    let request = format!(
+        "POST /api/upload HTTP/1.1\r\nHost: a\r\nCookie: __Host-ragon_session={id}\r\nx-ragon-csrf: {csrf}\r\n{framing}\r\n\r\n{came}"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    (page, stream)
+}
+
 #[tokio::test]
 async fn an_upload_that_takes_too_long_counts_only_what_came() {
-    use ragon_web_server::public_serve::{ServeLimits, serve};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let long = std::time::Duration::from_secs(60);
-    for (framing, came) in [("Content-Length: 25", "x"), ("Transfer-Encoding: chunked", "1\r\nx\r\n")] {
+    use tokio::io::AsyncReadExt;
+    for chunked in [false, true] {
         let r = upload_rig();
         let app = r.app();
         let ann = signed_in(&r, &app, "ann").await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let limits = ServeLimits {
-            header: long,
-            body: std::time::Duration::from_millis(400),
-            stall: long,
-            grace: long,
-            counts: public_limits::Config::default(),
-        };
-        let page = tokio::spawn(serve(listener, app.clone(), limits, std::future::pending()));
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let head = format!(
-            "POST /api/upload HTTP/1.1\r\nHost: a\r\nCookie: __Host-ragon_session={}\r\nx-ragon-csrf: {}\r\n{framing}\r\n\r\n{came}",
-            ann.0, ann.1
-        );
-        stream.write_all(head.as_bytes()).await.unwrap();
+        let (page, mut stream) = upload_under_way(&app, &ann, chunked, (SHORT, LONG), std::future::pending()).await;
         let mut answer = Vec::new();
-        tokio::time::timeout(long, stream.read_to_end(&mut answer)).await.expect("no answer").unwrap();
+        tokio::time::timeout(LONG, stream.read_to_end(&mut answer)).await.expect("no answer").unwrap();
         let answer = String::from_utf8_lossy(&answer);
         assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
-        assert_left(&app, &ann, 29, framing).await;
+        assert_left(&app, &ann, 29, if chunked { "no length" } else { "a length" }).await;
         page.abort();
+    }
+}
+
+#[tokio::test]
+async fn an_upload_that_a_stop_of_the_server_cuts_off_counts_only_what_came() {
+    for chunked in [false, true] {
+        let r = upload_rig();
+        let app = r.app();
+        let ann = signed_in(&r, &app, "ann").await;
+        let (page, stream) = upload_under_way(&app, &ann, chunked, (LONG, SHORT), tokio::time::sleep(SHORT)).await;
+        tokio::time::timeout(LONG, page).await.expect("the stop hung").unwrap().unwrap();
+        assert_left(&app, &ann, 29, if chunked { "no length" } else { "a length" }).await;
+        drop(stream);
     }
 }
 
@@ -1801,16 +1824,20 @@ async fn an_upload_without_a_length_counts_what_came_unless_it_is_refused_for_it
     let r = upload_rig();
     let app = r.app();
     let ann = signed_in(&r, &app, "ann").await;
-    // Over a file's size: 413, and none of the 20 that came first counts.
-    let over = cut_upload("/api/upload", &ann, None, &[vec![b'x'; 20], vec![b'x'; 6]], true);
-    assert_eq!(send(&app, over).await.status, 413);
     let cut = cut_upload("/api/upload", &ann, None, &[vec![b'x'; 4], vec![b'x']], true);
     assert_eq!(send(&app, cut).await.status, 400);
-    // Over what the day has left, 25: the same.
-    assert_eq!(posted(&app, "/api/upload", &ann, 5, true).await, 200);
+    assert_left(&app, &ann, 25, "5 came").await;
+
+    // Refused for its size, a file's or what the day has left: none of what came first counts.
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    let over = cut_upload("/api/upload", &ann, None, &[vec![b'x'; 20], vec![b'x'; 6]], true);
+    assert_eq!(send(&app, over).await.status, 413);
+    assert_eq!(posted(&app, "/api/upload", &ann, 10, true).await, 200);
     let over = cut_upload("/api/upload", &ann, None, &[vec![b'x'; 15], vec![b'x'; 6]], true);
     assert_eq!(send(&app, over).await.status, 413);
-    assert_eq!(posted(&app, "/api/upload", &ann, 20, false).await, 200, "5 cut off and 5 whole are counted");
+    assert_eq!(posted(&app, "/api/upload", &ann, 20, false).await, 200, "only the whole 10 are counted");
     assert_eq!(posted(&app, "/api/upload", &ann, 1, false).await, 413);
 }
 
