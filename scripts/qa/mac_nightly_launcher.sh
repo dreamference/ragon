@@ -31,6 +31,7 @@ JOBS="${MAC_NIGHTLY_JOBS:-6}"
 REPO="${MAC_NIGHTLY_REPO:-https://github.com/dreamference/ragon.git}"
 ENGINE_REPO="${MAC_NIGHTLY_ENGINE_REPO:-https://github.com/dreamference/ragon-engine.git}"
 HOLD="${MAC_HOLD_BIN:-$HOME/bin/mac-hold}"
+PERL=/usr/bin/perl
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 export TZ=UTC
 mkdir -p "$DIR/logs"
@@ -90,7 +91,8 @@ PY
 
 # Every target of the newest engine line. Its last line is "engine ok: ..." or "engine failed: ...".
 engine() {
-    local line="next/*" build="$DIR/engine-build" out="$DIR/logs/engine-$STAMP.log" prefixes="" name path targets programs
+    local line="next/*" build="$DIR/engine-build" out="$DIR/logs/engine-$STAMP.log" prefixes="" name path targets err=""
+    local build_targets=() program_paths=()
     bad() { echo "engine failed: $line: $1"; return 1; }
     cd "$DIR" || return 1
     PATH="$PATH:/opt/homebrew/bin"
@@ -104,12 +106,16 @@ engine() {
     for name in cmake ninja pkg-config; do
         command -v "$name" >/dev/null || { bad "$name is not installed"; return 1; }
     done
+    [ -x "$PERL" ] || { bad "$PERL is not installed"; return 1; }
     for name in openssl@3 nlohmann-json pcre2 icu4c; do
         path="$(brew --prefix --installed "$name" 2>/dev/null)" || { bad "the library $name is not installed"; return 1; }
         prefixes="$prefixes;$path"
     done
     # REQUIRE_FIND_PACKAGE: the engine asks for these two quietly and drops the link's targets without them.
+    # codemodel-v2: CMake's own executable inventory, including EXCLUDE_FROM_ALL targets.
     rm -rf "$build"
+    mkdir -p "$build/.cmake/api/v1/query"
+    : >"$build/.cmake/api/v1/query/codemodel-v2"
     if ! cmake -S engine -B "$build" -G Ninja -DRAGON_BACKEND=metal -DCMAKE_BUILD_TYPE=Release \
         "-DCMAKE_PREFIX_PATH=${prefixes#;}" "-DPython3_EXECUTABLE=$DIR/venv/bin/python" \
         -DCMAKE_REQUIRE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_REQUIRE_FIND_PACKAGE_Python3=ON >"$out" 2>&1; then
@@ -117,19 +123,202 @@ engine() {
         bad "$(grep -m1 -E 'Could NOT find|no XGrammar' "$out" | cut -c1-160 | grep . || echo "cmake could not configure it")"
         return 1
     fi
-    # Programs that a test starts, also the ones the engine leaves out of its default build.
-    ninja -C "$build" -t targets all | sed -n 's/^\([A-Za-z0-9_-]*\): .*/\1/p' >"$build/program-names"
-    programs=$(grep -oE "$build/[A-Za-z0-9_-]+" "$build/CTestTestfile.cmake" | sed 's#.*/##' | sort -u \
-        | grep -xF -f "$build/program-names")
-    [ -n "$programs" ] || { bad "its test list names no program"; return 1; }
+    if ! ninja -C "$build" -t targets all >"$build/ninja-targets" 2>>"$out"; then
+        bad "ninja could not list the build targets"
+        return 1
+    fi
+    # Compare CMake's executable inventory and Ninja's link targets against CTest's required programs.
+    if ! err="$("$PERL" -e '
+        use strict;
+        use warnings;
+        use File::Find qw(find);
+        use JSON::PP qw(decode_json);
+
+        my ($build, $real_build) = @ARGV;
+        my $reply = "$build/.cmake/api/v1/reply";
+        opendir(my $dh, $reply) or die "cmake wrote no target inventory\n";
+        my ($cm_file) = sort grep { /^codemodel-v2-.*\.json$/ } readdir($dh);
+        closedir($dh);
+        die "cmake wrote no target inventory\n" unless defined $cm_file;
+
+        my $slurp = sub {
+            my ($p) = @_;
+            open(my $fh, "<", $p) or die "could not read $p\n";
+            local $/;
+            return <$fh>;
+        };
+
+        my $cm = eval { decode_json($slurp->("$reply/$cm_file")) }
+            or die "cmake wrote an unreadable target inventory\n";
+        my (%exec_target, %other_target);
+        for my $cfg (@{ $cm->{configurations} || [] }) {
+            for my $t (@{ $cfg->{targets} || [] }) {
+                my $jf = $t->{jsonFile};
+                die "cmake target entry lacks jsonFile\n"
+                    unless defined $jf && $jf !~ m{(?:^|/)\.\.(?:/|$)};
+                my $tj = eval { decode_json($slurp->("$reply/$jf")) }
+                    or die "cmake wrote an unreadable target file $jf\n";
+                my $name = $tj->{name};
+                my $type = $tj->{type} || "";
+                next unless defined $name && length $name;
+                for my $art (@{ $tj->{artifacts} || [] }) {
+                    my $p = $art->{path};
+                    next unless defined $p && length $p;
+                    $p =~ s{^\./+}{};
+                    if ($type eq "EXECUTABLE") {
+                        $exec_target{$p} = $name;
+                    } else {
+                        $other_target{$p} = $type;
+                    }
+                }
+            }
+        }
+        die "cmake listed no executable target\n" unless %exec_target;
+
+        my %ninja_exec;
+        open(my $nfh, "<", "$build/ninja-targets") or die "could not read ninja targets\n";
+        while (my $line = <$nfh>) {
+            chomp $line;
+            if ($line =~ /^(.+?): ([A-Za-z0-9_.-]+)$/) {
+                my ($out, $rule) = ($1, $2);
+                $out =~ s{^\./+}{};
+                $ninja_exec{$out} = 1 if $rule =~ /^(?:LINK|.*EXECUTABLE_LINKER.*)$/;
+            }
+        }
+        close($nfh);
+
+        my @ctest_files;
+        if (-f "$build/CTestTestfile.cmake") {
+            find(sub { push @ctest_files, $File::Find::name if $_ eq "CTestTestfile.cmake" }, $build);
+        }
+        die "cmake wrote no test list\n" unless @ctest_files;
+
+        my @roots = ($build);
+        push @roots, $real_build
+            if defined $real_build && length $real_build && $real_build ne $build;
+        s{/+$}{} for @roots;
+
+        my $rel_under_build = sub {
+            my ($val) = @_;
+            for my $r (@roots) {
+                if (index($val, "$r/") == 0) {
+                    my $rel = substr($val, length($r) + 1);
+                    $rel =~ s{^/+}{};
+                    $rel =~ s{/+$}{};
+                    return $rel if length $rel;
+                }
+            }
+            return undef;
+        };
+
+        my $parse_cmake = sub {
+            my ($txt) = @_;
+            my @cmds;
+            pos($txt) = 0;
+            while (1) {
+                $txt =~ /\G(?:\s+|#[^\n]*)*/gc;
+                last if pos($txt) >= length($txt);
+                if (!($txt =~ /\G([A-Za-z_][A-Za-z0-9_]*)\s*\(/gc)) {
+                    $txt =~ /\G[^\n]*\n?/gc;
+                    next;
+                }
+                my $cname = lc($1);
+                my @toks;
+                while (1) {
+                    $txt =~ /\G(?:\s+|#[^\n]*)*/gc;
+                    last if $txt =~ /\G\)/gc || pos($txt) >= length($txt);
+                    if ($txt =~ /\G\[(=*)\[(.*?)\]\1\]/gcs) {
+                        push @toks, $2;
+                    } elsif ($txt =~ /\G"((?:\\.|[^"\\])*)"/gcs) {
+                        my $q = $1;
+                        $q =~ s/\\(.)/$1/g;
+                        push @toks, $q;
+                    } elsif ($txt =~ /\G([^\s()#"]+)/gc) {
+                        push @toks, $1;
+                    } else {
+                        pos($txt) += 1;
+                    }
+                }
+                push @cmds, [$cname, \@toks];
+            }
+            return @cmds;
+        };
+
+        my (%fixtures, @tests);
+        for my $cf (sort @ctest_files) {
+            for my $entry ($parse_cmake->($slurp->($cf))) {
+                my ($cname, $toks) = @$entry;
+                if ($cname eq "add_test" && @$toks >= 2) {
+                    push @tests, $toks;
+                } elsif ($cname eq "set_tests_properties") {
+                    for (my $i = 0; $i < $#$toks; $i++) {
+                        if ($toks->[$i] eq "FIXTURES_SETUP" || $toks->[$i] eq "FIXTURES_REQUIRED") {
+                            $fixtures{$_} = 1 for split /;/, $toks->[$i + 1];
+                        }
+                    }
+                }
+            }
+        }
+
+        my %required;
+        for my $t (@tests) {
+            my ($tname, $cmd, @args) = @$t;
+            my $cmd_rel = $rel_under_build->($cmd);
+            $required{$cmd_rel} = 1 if defined $cmd_rel;
+            for my $arg ($cmd, @args) {
+                my @vals = ($arg);
+                push @vals, $1 if $arg =~ /^[A-Za-z_][A-Za-z0-9_]*=(.+)$/s;
+                for my $v (@vals) {
+                    my $rel = $rel_under_build->($v);
+                    next unless defined $rel;
+                    if (exists $exec_target{$rel}) {
+                        $required{$rel} = 1;
+                    } elsif (!defined $cmd_rel) {
+                        my ($top) = split m{/}, $rel;
+                        next if exists $other_target{$rel} || $fixtures{$top} || $fixtures{$rel};
+                        next if $top eq $tname || $rel eq $tname || -e "$build/$rel";
+                        $required{$rel} = 1;
+                    }
+                }
+            }
+        }
+        die "its test list names no program\n" unless %required;
+        $required{"ragon-link-tests"} = 1;
+
+        my (%targets, @paths);
+        for my $rel (sort keys %required) {
+            my $tname = $exec_target{$rel};
+            die "cmake has no executable target for $rel\n" unless defined $tname;
+            die "ninja has no target for $rel\n" unless $ninja_exec{$rel};
+            $targets{$tname} = 1;
+            push @paths, $rel;
+        }
+        my @ordered = ("ragon-link-tests", grep { $_ ne "ragon-link-tests" } @paths);
+
+        open(my $tfh, ">", "$build/build-targets") or die "could not write build-targets\n";
+        print $tfh "$_\n" for sort keys %targets;
+        close($tfh);
+        open(my $pfh, ">", "$build/program-paths") or die "could not write program-paths\n";
+        print $pfh "$_\n" for @ordered;
+        close($pfh);
+    ' "$build" "$(cd "$build" && pwd -P)" 2>&1)"; then
+        bad "${err%%$'\n'*}"
+        return 1
+    fi
+    while IFS= read -r name; do
+        [ -n "$name" ] && build_targets+=("$name")
+    done <"$build/build-targets"
+    while IFS= read -r name; do
+        [ -n "$name" ] && program_paths+=("$name")
+    done <"$build/program-paths"
+    [ "${#build_targets[@]}" -gt 0 ] || { bad "its test list names no program"; return 1; }
     # -k 0: every target that does not build is listed, not only the first.
-    # shellcheck disable=SC2086
-    if ! nice -n 10 cmake --build "$build" -j "$JOBS" --target all $programs -- -k 0 >>"$out" 2>&1; then
+    if ! nice -n 10 cmake --build "$build" -j "$JOBS" --target all "${build_targets[@]}" -- -k 0 >>"$out" 2>&1; then
         grep -E '^FAILED|error:|ld: symbol|Undefined' "$out" | head -n 60
         bad "$(grep -m1 -E 'error:' "$out" | sed "s#$DIR/engine/##" | cut -c1-160 | grep . || echo "the build failed, see $out")"
         return 1
     fi
-    for name in ragon-link-tests $programs; do
+    for name in "${program_paths[@]}"; do
         [ -x "$build/$name" ] || { bad "the build left out $name"; return 1; }
     done
     targets="$(find "$build" -maxdepth 1 -type f -perm -100 | wc -l | tr -d ' ')"
@@ -147,7 +336,7 @@ if [ "${1:-}" = --build ]; then
     exit
 fi
 
-BUILD="" ID="" OURS="" PERL=/usr/bin/perl FOLDER="$(cd "$DIR" && pwd -P)"
+BUILD="" ID="" OURS="" FOLDER="$(cd "$DIR" && pwd -P)"
 
 # Sets OURS to the live process groups of the build. The build runs in a session of its own, which every
 # process it starts is in from its first moment, whatever becomes of its parent and its process group (Ninja
