@@ -243,7 +243,7 @@ def test_a_used_request_whose_key_is_gone_is_closed_and_the_next_run_pairs(pair)
     command = pair.requested()
     pair.approve()
     code, text = _end(command)
-    assert code == 1 and KEY_GONE.format(command="ragon node request") in text, text
+    assert code == 1 and KEY_GONE.format(command="ragon node request --switched-on") in text, text
     assert [record["node"] for record in NodePairing.paired()] == [NODE]
     assert pair.follows() is None and not pair.record().exists()
     gone.unlink()
