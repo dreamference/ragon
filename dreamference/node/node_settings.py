@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import Any, Final, NoReturn
 
+from dreamference import toml_reader
+
 LOOPBACK: Final[str] = "127.0.0.1"
 EVERY_INTERFACE: Final[str] = "0.0.0.0"
 AUTH_PRIMARY: Final[str] = "primary"
@@ -351,23 +353,51 @@ class NodeSettings:
 
     @classmethod
     def features(cls) -> dict[str, bool]:
-        """List the node's opt-in features from the user configuration."""
+        """List the node's opt-in features from the user configuration.
+
+        Every `ragon-admin` command asks while it builds its parser.
+        """
         from dreamference.config.config_path_resolver import ConfigPathResolver
+
+        settings = cls._opt_in_table(ConfigPathResolver.user_path())
+        return {NODE_PAIRING_V2: settings.get(NODE_PAIRING_V2) is True}
+
+    @classmethod
+    def _opt_in_table(cls, path: Path) -> dict[str, Any]:
+        """`[features]` for a switch that opens something when on: empty for a file not readable."""
         from dreamference.night_shift.night_shift_settings import NightShiftSettings
 
-        settings = NightShiftSettings.read_table(ConfigPathResolver.user_path(), section="features")
-        return {NODE_PAIRING_V2: settings.get(NODE_PAIRING_V2) is True}
+        try:
+            return NightShiftSettings.read_table(path, section="features")
+        except (ValueError, RecursionError):  # not UTF-8, a number too long, nested too deep
+            return {}
 
     @classmethod
     def auth_enforce(cls) -> bool:
         """Whether a model request with no credential is refused (`[node] auth_enforce`, false).
 
-        Read from the user-level `config.toml`; false (serve and count) unless set to true.
-        """
-        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+        Read from the user-level `config.toml`; false (serve and count) unless set to true. A file
+        that is there and cannot be read may say true, so it never counts as false.
 
+        Raises:
+            SystemExit: The file cannot be read; the message names it.
+        """
         path = Path("~/.config/dreamference/config.toml").expanduser()
-        return NightShiftSettings.read_table(path, section="node").get("auth_enforce") is True
+        try:
+            try:
+                path.lstat()
+            except FileNotFoundError:  # Only this is "no file"; a folder closed to us is not.
+                return False
+            with path.open("rb") as handle:
+                table = toml_reader.load(handle).get("node")
+        # Damaged text is a ValueError of some kind (not UTF-8, not TOML, a number too long).
+        except (OSError, ValueError, RecursionError) as error:
+            raise SystemExit(
+                f"❌ Nothing was started: {path} cannot be read "
+                f"({type(error).__name__}: {str(error)[:200]}). `[node] auth_enforce` in it says "
+                "whether requests without a sign-in are refused. Repair the file, then start again."
+            ) from None
+        return isinstance(table, dict) and table.get("auth_enforce") is True
 
     @classmethod
     def claude_api(cls) -> bool:
@@ -435,12 +465,11 @@ class NodeSettings:
     def public_names(cls) -> bool:
         """Whether a name under the project's domain can be claimed (`[features] public_names`, false).
 
-        Read from the user-level `config.toml` each time a name command runs.
+        Read from the user-level `config.toml` each time a name command runs; off for a file that
+        cannot be read.
         """
-        from dreamference.night_shift.night_shift_settings import NightShiftSettings
-
         path = Path("~/.config/dreamference/config.toml").expanduser()
-        return NightShiftSettings.read_table(path, section="features").get("public_names") is True
+        return cls._opt_in_table(path).get("public_names") is True
 
     @classmethod
     def accounts_enabled(cls) -> bool:
