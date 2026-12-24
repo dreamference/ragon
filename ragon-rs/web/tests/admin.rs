@@ -5773,3 +5773,43 @@ async fn with_telemetry_off_the_trace_routes_are_paths_that_do_not_exist() {
     telemetry_of(&env, true);
     assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N1}/traces/{TRACE}"))).await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn ask_advisor_row_44_clarifies_bare_it_and_links_clear_forge_twin_through_router() {
+    let guessed = r#"{"answer": "I can propose turning it on.", "propose": {"action": "forge.on", "node": "11111111-1111-4111-8111-111111111111", "inputs": {}}}"#;
+    let (model, seen) = local_model(guessed).await;
+    let env = env_with_model("ask-row-44-advisor", true, &[], Some(model)).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+
+    for (idx, words) in ["Enable it here.", "Restart it.", "Turn it off.", "please enable it", "Delete that now."]
+        .into_iter()
+        .enumerate()
+    {
+        let token: &'static str = Box::leak(format!("e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.row44-{idx}").into_boxed_str());
+        env.users.lock().unwrap().insert(token.into(), profile(&format!("u-r44-{idx}"), "ana", "admin"));
+        let req = ask(json!({ "node": N1, "page": "dashboard", "question": words })).as_token(token);
+        let (status, body) = send(&env, &req).await;
+        assert_eq!(status, StatusCode::OK, "{words}: {body}");
+        let reply = json_of(&body);
+        assert_eq!(
+            reply["clarify"],
+            "What do you mean by \"it\"? Name the feature, node or account.",
+            "{words}: {reply}"
+        );
+        assert!(reply.get("destination").is_none() || reply["destination"].is_null(), "{words}: {reply}");
+        assert_eq!(reply["review"], Value::Null, "{words}: {reply}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "bare-it questions on dashboard must not call the model");
+
+    for (idx, words) in ["Enable the forge on this node.", "Turn on the forge here."].into_iter().enumerate() {
+        let token: &'static str = Box::leak(format!("e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.row41-{idx}").into_boxed_str());
+        env.users.lock().unwrap().insert(token.into(), profile(&format!("u-r41-{idx}"), "ana", "admin"));
+        let req = ask(json!({ "node": N1, "page": "dashboard", "question": words })).as_token(token);
+        let (status, body) = send(&env, &req).await;
+        assert_eq!(status, StatusCode::OK, "{words}: {body}");
+        let reply = json_of(&body);
+        assert!(reply.get("clarify").is_none() || reply["clarify"].is_null(), "{words}: {reply}");
+        assert_eq!(reply["destination"], json!({ "node": N1, "page": "forge", "control": "forge.on" }), "{words}: {reply}");
+        assert_eq!(reply["review"], Value::Null, "{words}: {reply}");
+    }
+}
