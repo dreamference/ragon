@@ -370,9 +370,9 @@ class NodeServe:
     def wipe(cls, token: str, key_tag: str) -> int:
         """Deletes this node's Ragon data for the key that holds the wipe token.
 
-        The advisor stage of this node ends first. Remove the key before deleting data. If the stage
-        does not stop or replacing authorized_keys fails, the installation and the token are
-        available for retry.
+        The advisor stage of this node ends first, then the data goes, and the key after it. Until
+        then the installed program and the token's digest stay, so that a wipe that was refused or
+        failed part-way can be asked again. They are deleted last.
 
         Args:
             token: What the caller sent.
@@ -395,21 +395,41 @@ class NodeServe:
 
     @classmethod
     def _wipe_here(cls, token: str, key_tag: str) -> int:
+        from dreamference.advisor.link_authorization import LOCK_NAME, STATE_REL
         from dreamference.node.node_remove import NodeRemove
 
+        # What the request needs to arrive and be accepted a second time, and the lock held here.
+        lock = Path.home() / STATE_REL / LOCK_NAME
+        keep = [cls.wipe_tokens(), Path(sys.prefix), Path(sys.base_prefix), lock]
+        elsewhere = NodeRemove.linked_elsewhere()
+        beyond = NodeRemove.links_beyond(keep)
+        note = f"; left, for links led to it: {', '.join(beyond)}" if beyond else ""
+        try:
+            wiped = NodeRemove.wipe_here(keep=keep)
+        except OSError:
+            wiped = False
+        if not wiped:
+            why = "some of the data could not be deleted"
+            if elsewhere:
+                why = f"{', '.join(elsewhere)}: not a folder of Ragon alone, delete it or the link"
+            _say(f"not wiped: {why}; retry wipe{note}")
+            return 1
         try:
             cls._drop_authorized_key(key_tag)
         except OSError:
-            _say("not wiped: could not update authorized_keys; retry wipe")
+            _say(f"not wiped: could not update authorized_keys; retry wipe{note}")
             return 1
+        # Nothing can be asked again from here on, and what is left is no data of the user's.
         try:
-            wiped = NodeRemove.wipe_here()
-            if wiped:
-                cls.consume_wipe_token(key_tag, token)
+            cls.consume_wipe_token(key_tag, token)
+            deleted = NodeRemove.wipe_here()
         except OSError:
-            wiped = False
-        _say("wiped" if wiped else "not wiped")
-        return 0 if wiped else 1
+            deleted = False
+        if not deleted:
+            left = ", ".join(str(path) for path in NodeRemove.data_folders() if path.exists())
+            note = f"; delete by hand on it: {left}{note}"
+        _say(f"wiped{note}")
+        return 0
 
     @classmethod
     def issue_wipe_token(cls, tag: str) -> str:

@@ -22,7 +22,8 @@ import os
 import shutil
 import sqlite3
 import stat
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
 
 WIPE_OPERATION: Final[str] = "wipe"
 WIPE_CONFIRMED: Final[str] = "wipe_confirmed"
+WIPED: Final[str] = "wiped"  # the node's answer, "not wiped: ..." and "wiped; ..." included
 OWNER_PAIRING: Final[str] = "automation-owner-pairing"
 PAIRING_APPROVAL: Final[str] = "pairing-approval"
 MAX_OWNER_PAIRING_BYTES: Final[int] = 32 * 1024
@@ -134,6 +136,11 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "node.remove.declined": "Nothing was removed.",
 }
+
+
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or the junction that Windows has beside it."""
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
 class NodeRemove:
@@ -430,11 +437,20 @@ class NodeRemove:
             return cls.answer(
                 False, False, [], [], MESSAGES["node.remove.no_token"].format(name=label)
             )
-        # The token travels on stdin. The secondary drops the pairing key before wiping.
-        if NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n").returncode != 0:
+        # The token travels on stdin. The secondary drops the pairing key once the data is gone.
+        done = NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n")
+        said = next((line for line in (done.stdout or "").splitlines() if WIPED in line), "")
+        if done.returncode == 0 and said not in ("", WIPED):
+            sys.stderr.write(f"⚠️  {label}: {NodePairing.node_reason(said)}\n")
+        if done.returncode != 0:
             message = MESSAGES["node.remove.wipe_failed"].format(name=label)
             return cls.answer(
-                False, False, [], [], f"{message}{NodePairing.local_only_guidance(label)}"
+                False,
+                False,
+                [],
+                [],
+                f"{message} {NodePairing.node_reason(said)}"
+                f"{NodePairing.local_only_guidance(label).lstrip()}",
             )
         record[WIPE_CONFIRMED] = True
         try:
@@ -621,23 +637,127 @@ class NodeRemove:
                 found = True
         return found
 
+    @staticmethod
+    def data_folders(home: Path | None = None) -> list[Path]:
+        """Returns where a home folder, by default the user's own, holds Ragon's data."""
+        base = home if home is not None else Path.home()
+        return [base / folder.removeprefix("~/") for folder in DATA_FOLDERS]
+
     @classmethod
-    def wipe_here(cls, home: Path | None = None) -> bool:
+    def linked_elsewhere(cls, home: Path | None = None) -> list[str]:
+        """Names the data folders that are links to what a wipe does not delete, and where to."""
+        places = cls._places(home)
+        return [f"{at} leads to {os.path.realpath(at)}" for at, real in places if real is None]
+
+    @classmethod
+    def _places(cls, home: Path | None) -> list[tuple[Path, Path | None]]:
+        """Returns each data folder with what a wipe empties for it.
+
+        That is the folder itself, or what it leads to as a link, when that is Ragon's own; else
+        None. It is Ragon's own when it lies in what is emptied anyway, or as `_own` says.
+        """
+        reals = [(at, Path(os.path.realpath(at))) for at in cls.data_folders(home)]
+        around = {Path(os.path.realpath(at.parent)) for at, _ in reals}
+        emptied = [real for at, real in reals if not _is_link(at) or cls._own(at, real, around)]
+        return [
+            (at, real if any(real.is_relative_to(each) for each in emptied) else None)
+            for at, real in reals
+        ]
+
+    @classmethod
+    def _own(cls, link: Path, real: Path, around: set[Path]) -> bool:
+        """Tells whether what a linked data folder leads to was made for Ragon alone.
+
+        It bears the link's name (the dot aside) and is the account's. No git work tree holds it
+        but one that holds the links too, and it holds none of the places `around` where Ragon's
+        data is looked for. What cannot be read, or is not there, may be on a disk that is away: it
+        is not taken for deleted.
+        """
+
+        def outer(folder: Path) -> bool:
+            return any(place.is_relative_to(folder) for place in around)
+
+        try:
+            return (
+                cls._mine(real)
+                and real.name.lstrip(".") == link.name.lstrip(".")
+                and not outer(real)
+                and not any((at / ".git").exists() for at in (real, *real.parents) if not outer(at))
+            )
+        except OSError:
+            return False
+
+    @classmethod
+    def links_beyond(cls, keep: Sequence[Path] = (), home: Path | None = None) -> list[str]:
+        """Names what links inside the data folders lead to outside them: a wipe leaves it.
+
+        Not named: what is another account's, as the system's files are, and what lies in `keep`.
+        """
+        inside = [Path(os.path.realpath(folder)) for folder in cls.data_folders(home)]
+        known = [*inside, *(Path(os.path.realpath(path)) for path in keep)]
+        entries = (
+            Path(at, name)
+            for root in inside
+            for at, folders, files in os.walk(root)
+            for name in (*folders, *files)
+        )
+        targets = {Path(os.path.realpath(path)) for path in entries if _is_link(path)}
+        return sorted(
+            str(real)
+            for real in targets
+            if cls._mine(real) and not any(real.is_relative_to(each) for each in known)
+        )
+
+    @staticmethod
+    def _mine(path: Path) -> bool:
+        """Tells whether something is there and the account's (Windows names no owner)."""
+        try:
+            owner = path.stat().st_uid
+            return not hasattr(os, "getuid") or owner == os.getuid()
+        except OSError:
+            return False
+
+    @classmethod
+    def wipe_here(cls, home: Path | None = None, keep: Sequence[Path] = ()) -> bool:
         """Deletes this machine's Ragon data (runs on the removed node).
+
+        A data folder that is a link goes with what it leads to, when that is Ragon's own; else
+        both stay (`linked_elsewhere`).
 
         Args:
             home: The home folder (tests pass a mocked one); the user's own by default.
+            keep: What a repeat of the wipe needs; it stays, and so does a link that leads to it.
 
         Returns:
-            bool: True once no Ragon data folder remains.
+            bool: True once nothing but `keep` remains in the Ragon data folders.
         """
-        base = home if home is not None else Path.home()
-        for folder in DATA_FOLDERS:
-            target = base / folder.removeprefix("~/")
-            if target.is_symlink() or target.is_file():
+        needed = [Path(os.path.realpath(path)) for path in keep if path.exists()]
+        gone = True
+        for at, real in cls._places(home):
+            # The link goes last: while it is there, a repeat finds what it leads to.
+            if real is None or not cls._delete(real if _is_link(at) else at, needed):
+                gone = False
+            elif _is_link(at) and not any(path.is_relative_to(real) for path in needed):
+                at.unlink()
+        return gone
+
+    @classmethod
+    def _delete(cls, target: Path, needed: list[Path]) -> bool:
+        """Deletes all of `target` but what is `needed`; True once nothing else is left."""
+        real = Path(os.path.realpath(target))
+        holds = any(path.is_relative_to(real) for path in needed)
+        if _is_link(target):
+            if not holds:
                 target.unlink()
-            elif target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-        with contextlib.suppress(OSError):
-            return not any((base / f.removeprefix("~/")).exists() for f in DATA_FOLDERS)
-        return False
+        elif real in needed:
+            return True
+        elif holds and target.is_dir():
+            gone = [cls._delete(each, needed) for each in sorted(target.iterdir())]
+            return all(gone)
+        elif target.is_file():
+            target.unlink()
+        elif target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+            # The root of a disk, or a folder in one that is not the account's, stays, empty.
+            return not target.exists() or not any(target.iterdir())
+        return holds or not os.path.lexists(target)
