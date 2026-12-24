@@ -127,6 +127,19 @@ async fn desk_send_allowed(
     args: &[std::ffi::OsString],
     home: &std::path::Path,
 ) -> Option<bool> {
+    let unattended_env = std::env::var(crate::request_class::CLASS_ENV)
+        .ok()
+        .is_some_and(|v| v.trim() == crate::request_class::BACKGROUND)
+        || std::env::var_os("RAGON_AUTOMATION_ID").is_some_and(|v| !v.is_empty());
+    desk_send_allowed_with_env(command, args, home, unattended_env).await
+}
+
+async fn desk_send_allowed_with_env(
+    command: &clap::Command,
+    args: &[std::ffi::OsString],
+    home: &std::path::Path,
+    unattended_env: bool,
+) -> Option<bool> {
     use codex_config::{LoaderOverrides, ProfileV2Name};
     use codex_core::config::{ConfigBuilder, ConfigOverrides, resolve_profile_v2_config_path};
     use codex_protocol::{
@@ -134,20 +147,120 @@ async fn desk_send_allowed(
     };
     use codex_utils_cli::{ApprovalModeCliArg, CliConfigOverrides, SandboxModeCliArg};
 
+    if unattended_env {
+        return Some(false);
+    }
     let parsed = command.clone().try_get_matches_from(args).ok()?;
-    if parsed.subcommand_name().is_some()
-        || parsed.try_get_one::<String>("remote").ok()?.is_some()
+    let has_str = |m: &clap::ArgMatches, id: &str| m.try_get_one::<String>(id).ok().flatten().is_some();
+    let get_bool = |m: &clap::ArgMatches, id: &str| m.try_get_one::<bool>(id).ok().flatten().copied().unwrap_or(false);
+
+    if parsed.try_get_one::<String>("remote").ok()?.is_some()
         || parsed
             .try_get_one::<String>("remote_auth_token_env")
             .ok()?
             .is_some()
         || *parsed.try_get_one::<bool>("auto_review").ok()??
-        || *parsed
-            .try_get_one::<bool>("dangerously_bypass_approvals_and_sandbox")
-            .ok()??
     {
         return Some(false);
     }
+
+    let root_bypass = *parsed
+        .try_get_one::<bool>("dangerously_bypass_approvals_and_sandbox")
+        .ok()??;
+    let root_profile = parsed
+        .try_get_one::<ProfileV2Name>("config_profile_v2")
+        .ok()?
+        .cloned();
+    let root_cwd = parsed
+        .try_get_one::<std::path::PathBuf>("cwd")
+        .ok()?
+        .cloned();
+    let root_approval = parsed
+        .try_get_one::<ApprovalModeCliArg>("approval_policy")
+        .ok()?
+        .copied();
+    let root_sandbox = parsed
+        .try_get_one::<SandboxModeCliArg>("sandbox_mode")
+        .ok()?
+        .copied();
+    let root_strict = *parsed.try_get_one::<bool>("strict_config").ok()??;
+
+    let (profile, cwd, approval_policy, sandbox_mode, strict_config) = match parsed.subcommand() {
+        None => {
+            if root_bypass {
+                return Some(false);
+            }
+            (root_profile, root_cwd, root_approval, root_sandbox, root_strict)
+        }
+        Some(("resume" | "fork", sub)) => {
+            if has_str(sub, "remote")
+                || has_str(sub, "remote_auth_token_env")
+                || get_bool(sub, "auto_review")
+            {
+                return Some(false);
+            }
+            let sub_sandbox = sub
+                .try_get_one::<SandboxModeCliArg>("sandbox_mode")
+                .ok()
+                .flatten()
+                .copied();
+            let sub_bypass = get_bool(sub, "dangerously_bypass_approvals_and_sandbox");
+            let sub_selected_sandbox = sub_sandbox.is_some() || sub_bypass;
+            let effective_bypass = if sub_selected_sandbox { sub_bypass } else { root_bypass };
+            if effective_bypass {
+                return Some(false);
+            }
+            let effective_sandbox = if sub_selected_sandbox { sub_sandbox } else { root_sandbox };
+            let sub_approval = sub
+                .try_get_one::<ApprovalModeCliArg>("approval_policy")
+                .ok()
+                .flatten()
+                .copied();
+            let sub_profile = sub
+                .try_get_one::<ProfileV2Name>("config_profile_v2")
+                .ok()
+                .flatten()
+                .cloned();
+            let sub_cwd = sub
+                .try_get_one::<std::path::PathBuf>("cwd")
+                .ok()
+                .flatten()
+                .cloned();
+            (
+                sub_profile.or(root_profile),
+                sub_cwd.or(root_cwd),
+                sub_approval.or(root_approval),
+                effective_sandbox,
+                root_strict || get_bool(sub, "strict_config"),
+            )
+        }
+        Some(("app-server", sub)) => {
+            if root_bypass || root_profile.is_some() || sub.subcommand_name().is_some() {
+                return Some(false);
+            }
+            let stdio = get_bool(sub, "stdio");
+            let listen_off = !stdio
+                && sub
+                    .try_get_raw("listen")
+                    .ok()
+                    .flatten()
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v == "off");
+            if listen_off {
+                return Some(false);
+            }
+            (
+                None,
+                root_cwd,
+                root_approval,
+                root_sandbox,
+                root_strict || get_bool(sub, "strict_config"),
+            )
+        }
+        Some(_) => return Some(false),
+    };
+
     let mut raw_overrides: Vec<String> = parsed
         .try_get_many::<String>("raw_overrides")
         .ok()?
@@ -171,10 +284,6 @@ async fn desk_send_allowed(
     let overrides = CliConfigOverrides { raw_overrides }
         .parse_overrides()
         .ok()?;
-    let profile = parsed
-        .try_get_one::<ProfileV2Name>("config_profile_v2")
-        .ok()?
-        .cloned();
     let loader = LoaderOverrides {
         user_config_path: profile
             .as_ref()
@@ -183,25 +292,14 @@ async fn desk_send_allowed(
         ..Default::default()
     };
     let harness = ConfigOverrides {
-        cwd: parsed
-            .try_get_one::<std::path::PathBuf>("cwd")
-            .ok()?
-            .cloned(),
-        approval_policy: parsed
-            .try_get_one::<ApprovalModeCliArg>("approval_policy")
-            .ok()?
-            .copied()
-            .map(Into::into),
-        sandbox_mode: parsed
-            .try_get_one::<SandboxModeCliArg>("sandbox_mode")
-            .ok()?
-            .copied()
-            .map(Into::into),
+        cwd,
+        approval_policy: approval_policy.map(Into::into),
+        sandbox_mode: sandbox_mode.map(Into::into),
         ..Default::default()
     };
     let config = ConfigBuilder::default()
         .codex_home(home.to_path_buf())
-        .strict_config(*parsed.try_get_one::<bool>("strict_config").ok()??)
+        .strict_config(strict_config)
         .cli_overrides(overrides)
         .harness_overrides(harness)
         .loader_overrides(loader)
@@ -369,6 +467,259 @@ mod tests {
         assert!(text.contains("gmail_save_attachment") && text.contains("drive_save"));
         assert!(!text.contains("read-only tools"));
         assert!(FORWARDED_ENV.contains(&ragon_apps::mcp::FOLDER_ENV));
+    }
+}
+
+#[cfg(test)]
+mod desk_send_subcommand_tests {
+    use super::*;
+    use clap::{Args, CommandFactory, Parser, Subcommand};
+    use codex_utils_cli::{ApprovalModeCliArg, CliConfigOverrides, SharedCliOptions};
+
+    #[derive(Args, Clone, Debug, Default)]
+    struct TestFeatureToggles {
+        #[arg(long = "enable", action = clap::ArgAction::Append, global = true)]
+        enable: Vec<String>,
+        #[arg(long = "disable", action = clap::ArgAction::Append, global = true)]
+        disable: Vec<String>,
+    }
+
+    #[derive(Args, Clone, Debug, Default)]
+    struct TestRemoteOptions {
+        #[arg(long = "remote")]
+        remote: Option<String>,
+        #[arg(long = "remote-auth-token-env")]
+        remote_auth_token_env: Option<String>,
+    }
+
+    #[derive(Args, Clone, Debug, Default)]
+    struct TestTuiArgs {
+        #[arg(value_name = "PROMPT")]
+        prompt: Option<String>,
+        #[arg(long = "strict-config", default_value_t = false)]
+        strict_config: bool,
+        #[command(flatten)]
+        shared: SharedCliOptions,
+        #[arg(short = 'a', long = "ask-for-approval", value_enum)]
+        approval_policy: Option<ApprovalModeCliArg>,
+        #[arg(long = "no-alt-screen", default_value_t = false)]
+        no_alt_screen: bool,
+        #[arg(long = "no-daemon", default_value_t = false)]
+        no_daemon: bool,
+    }
+
+    #[derive(Parser)]
+    #[command(subcommand_negates_reqs = true)]
+    struct TestMultitoolCli {
+        #[command(flatten)]
+        config_overrides: CliConfigOverrides,
+        #[command(flatten)]
+        feature_toggles: TestFeatureToggles,
+        #[command(flatten)]
+        remote: TestRemoteOptions,
+        #[command(flatten)]
+        interactive: TestTuiArgs,
+        #[command(subcommand)]
+        subcommand: Option<TestSubcommand>,
+    }
+
+    #[derive(Subcommand)]
+    enum TestSubcommand {
+        #[command(visible_alias = "e")]
+        Exec {
+            #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+            args: Vec<String>,
+        },
+        Review {
+            #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+            args: Vec<String>,
+        },
+        Agents {
+            #[command(flatten)]
+            remote: TestRemoteOptions,
+        },
+        AppServer(TestAppServerCommand),
+        RemoteControl {
+            #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+            args: Vec<String>,
+        },
+        Resume(TestResumeCommand),
+        Fork(TestForkCommand),
+        ExecServer {
+            #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+            args: Vec<String>,
+        },
+        Mcp {
+            #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+            args: Vec<String>,
+        },
+    }
+
+    #[derive(Parser)]
+    struct TestAppServerCommand {
+        #[command(subcommand)]
+        subcommand: Option<TestAppServerSubcommand>,
+        #[arg(long = "strict-config", default_value_t = false)]
+        strict_config: bool,
+        #[arg(long = "listen", default_value = "stdio://")]
+        listen: String,
+        #[arg(long = "stdio", conflicts_with = "listen", default_value_t = false)]
+        stdio: bool,
+        #[arg(long = "remote-control", default_value_t = false)]
+        remote_control: bool,
+        #[arg(long = "managed-daemon", default_value_t = false)]
+        managed_daemon: bool,
+        #[arg(long = "analytics-default-enabled", default_value_t = false)]
+        analytics_default_enabled: bool,
+    }
+
+    #[derive(Subcommand)]
+    enum TestAppServerSubcommand {
+        Daemon,
+        Proxy,
+        GenerateTs,
+        GenerateJsonSchema,
+        GenerateInternalJsonSchema,
+    }
+
+    #[derive(Parser)]
+    struct TestResumeCommand {
+        #[arg(value_name = "SESSION_ID")]
+        session_id: Option<String>,
+        #[arg(long = "last", default_value_t = false)]
+        last: bool,
+        #[arg(long = "all", default_value_t = false)]
+        all: bool,
+        #[arg(long = "include-non-interactive", default_value_t = false)]
+        include_non_interactive: bool,
+        #[command(flatten)]
+        remote: TestRemoteOptions,
+        #[command(flatten)]
+        tui: TestTuiArgs,
+    }
+
+    #[derive(Parser)]
+    struct TestForkCommand {
+        #[arg(value_name = "SESSION_ID")]
+        session_id: Option<String>,
+        #[arg(long = "last", default_value_t = false)]
+        last: bool,
+        #[arg(long = "all", default_value_t = false)]
+        all: bool,
+        #[command(flatten)]
+        remote: TestRemoteOptions,
+        #[command(flatten)]
+        tui: TestTuiArgs,
+    }
+
+    async fn allowed(home: &std::path::Path, args: &[&str]) -> Option<bool> {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        desk_send_allowed(&TestMultitoolCli::command(), &args, home).await
+    }
+
+    #[test]
+    async fn allows_attended_app_server_resume_and_fork_and_refuses_unattended_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+        std::fs::write(home.join("attended.config.toml"), "approval_policy = 'on-request'\n").unwrap();
+        std::fs::write(home.join("blocked.config.toml"), "approval_policy = 'never'\n").unwrap();
+
+        for args in [
+            vec!["ragon", "app-server"],
+            vec!["ragon", "-c", "features.code_mode_host=true", "app-server"],
+            vec![
+                "ragon",
+                "-c",
+                "features.code_mode_host=true",
+                "-c",
+                "features.guardian_approval=false",
+                "-c",
+                "allow_login_shell=false",
+                "app-server",
+            ],
+            vec!["ragon", "app-server", "--stdio"],
+            vec!["ragon", "app-server", "--listen", "unix:///tmp/ragon.sock"],
+            vec!["ragon", "resume"],
+            vec!["ragon", "resume", "--last"],
+            vec!["ragon", "resume", "11111111-1111-1111-1111-111111111111"],
+            vec!["ragon", "resume", "-a", "on-request"],
+            vec!["ragon", "-a", "never", "resume", "-a", "on-request"],
+            vec!["ragon", "resume", "-p", "attended"],
+            vec!["ragon", "fork"],
+            vec!["ragon", "fork", "--last"],
+            vec!["ragon", "fork", "11111111-1111-1111-1111-111111111111", "-a", "on-request"],
+            vec!["ragon", "-p", "attended", "fork"],
+        ] {
+            assert_eq!(allowed(home, &args).await, Some(true), "expected attended allow: {args:?}");
+        }
+
+        for args in [
+            vec!["ragon", "exec", "hi"],
+            vec!["ragon", "e", "hi"],
+            vec!["ragon", "review"],
+            vec!["ragon", "agents"],
+            vec!["ragon", "remote-control"],
+            vec!["ragon", "exec-server"],
+            vec!["ragon", "mcp"],
+            vec!["ragon", "app-server", "daemon"],
+            vec!["ragon", "app-server", "proxy"],
+            vec!["ragon", "app-server", "generate-ts"],
+            vec!["ragon", "app-server", "generate-json-schema"],
+            vec!["ragon", "app-server", "--listen", "off"],
+            vec!["ragon", "-a", "never", "app-server"],
+            vec!["ragon", "--yolo", "app-server"],
+            vec!["ragon", "--approve-for-me", "app-server"],
+            vec!["ragon", "-s", "danger-full-access", "app-server"],
+            vec!["ragon", "-c", "approval_policy='never'", "app-server"],
+            vec!["ragon", "app-server", "-c", "approval_policy='never'"],
+            vec!["ragon", "-p", "attended", "app-server"],
+            vec!["ragon", "--remote", "unix://", "app-server"],
+            vec!["ragon", "resume", "--yolo"],
+            vec!["ragon", "--yolo", "resume"],
+            vec!["ragon", "resume", "-a", "never"],
+            vec!["ragon", "-a", "never", "resume"],
+            vec!["ragon", "-a", "on-request", "resume", "-a", "never"],
+            vec!["ragon", "resume", "-s", "danger-full-access"],
+            vec!["ragon", "resume", "--approve-for-me"],
+            vec!["ragon", "--approve-for-me", "resume"],
+            vec!["ragon", "resume", "-c", "approval_policy='never'"],
+            vec!["ragon", "resume", "--remote", "unix://codex.sock"],
+            vec!["ragon", "--remote", "unix://codex.sock", "resume"],
+            vec!["ragon", "resume", "--remote-auth-token-env", "DESK_TEST_AUTH"],
+            vec!["ragon", "resume", "-p", "blocked"],
+            vec!["ragon", "-p", "blocked", "resume"],
+            vec!["ragon", "fork", "--yolo"],
+            vec!["ragon", "fork", "-a", "never"],
+            vec!["ragon", "fork", "--approve-for-me"],
+            vec!["ragon", "fork", "-s", "danger-full-access"],
+            vec!["ragon", "fork", "-c", "approvals_reviewer='auto_review'"],
+            vec!["ragon", "fork", "--remote", "ws://127.0.0.1:4500"],
+            vec!["ragon", "fork", "-p", "blocked"],
+        ] {
+            assert_eq!(allowed(home, &args).await, Some(false), "expected unattended refusal: {args:?}");
+        }
+
+        std::fs::write(
+            home.join("config.toml"),
+            "approval_policy = 'never'\n[features]\ndesk_work = true\n",
+        )
+        .unwrap();
+        for args in [
+            vec!["ragon", "app-server"],
+            vec!["ragon", "resume"],
+            vec!["ragon", "fork"],
+        ] {
+            assert_eq!(allowed(home, &args).await, Some(false), "expected config never refusal: {args:?}");
+        }
+
+        std::fs::write(home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+        let app_args: Vec<OsString> = ["ragon", "app-server"].iter().map(OsString::from).collect();
+        assert_eq!(
+            desk_send_allowed_with_env(&TestMultitoolCli::command(), &app_args, home, true).await,
+            Some(false),
+            "unattended background automation app-server must refuse sends"
+        );
     }
 }
 
