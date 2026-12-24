@@ -112,8 +112,7 @@ pub const SIGNAL_COMMAND: &str = "ragon-signal";
 /// `~/.local/bin`, so it is linked onto PATH.
 pub const MONITOR_COMMAND: &str = "ragon-node-monitor";
 
-/// Scheduled automations' standalone runner (`ragon-rs/automations-runner/`, Linux only until
-/// phase 12). The scheduler in `ragon web` and `ragon automations serve` starts it beside `ragon`
+/// Scheduled automations' standalone runner (`ragon-rs/automations-runner/`, Linux and macOS). The scheduler in `ragon web` and `ragon automations serve` starts it beside `ragon`
 /// (`automations_sched::host::HostMachine::new`). Never linked onto PATH: the user commands are
 /// `ragon automations …`.
 pub const AUTOMATIONS_RUNNER_COMMAND: &str = "ragon-automation-run-one";
@@ -158,9 +157,9 @@ pub fn optional_commands() -> [&'static str; 11] {
 fn optional_on(os: &str) -> Vec<&'static str> {
     let mut names = optional_commands().to_vec();
     names.retain(|&name| match name {
-        DOCS_COMMAND | SIGNAL_COMMAND | MONITOR_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND => {
-            os == "linux"
-        }
+        DOCS_COMMAND | SIGNAL_COMMAND | MONITOR_COMMAND | AUTOMATIONS_CLI_COMMAND => os == "linux",
+        // The `ragon web` of a Mac's user starts it too.
+        AUTOMATIONS_RUNNER_COMMAND => os != "windows",
         // Linux releases do not carry it.
         EXPORT_COMMAND => os != "linux",
         _ => true,
@@ -188,18 +187,18 @@ pub fn linked_onto_path(name: &str) -> bool {
 /// startup runner repairs across processes and `CODEX_HOME` stores.
 pub const DESTINATION_LOCK_FILE: &str = ".install.lock";
 
-/// Outcome of checking and (when stamped and online) repairing the Linux sibling runner
+/// Outcome of checking and (when stamped and online) repairing the sibling runner
 /// `ragon-automation-run-one` before starting the automations scheduler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunnerRepairStatus {
-    /// Not on Linux: the standalone Linux sibling runner is not required here.
+    /// This system's releases carry no such sibling.
     NotRequired,
     /// `ragon-automation-run-one` was already executable beside the launcher.
     Ready,
     /// `ragon-automation-run-one` was missing, fetched from the matching signed release, verified,
     /// and atomically installed beside the launcher executable.
     Repaired,
-    /// `ragon-automation-run-one` is required on Linux and remains unavailable beside the launcher.
+    /// `ragon-automation-run-one` is required and remains unavailable beside the launcher.
     Missing { reason: String },
 }
 
@@ -215,7 +214,7 @@ pub struct DestinationLock {
     _file: std::fs::File,
 }
 
-/// Whether the Linux automations runner is absent or not executable beside `ragon`.
+/// Whether the automations runner is absent or not executable beside `ragon`.
 ///
 /// Updaters before automations (`v0.9.9.2` and older) enumerated a fixed asset list without
 /// `ragon-automation-run-one`, so upgrading from one of those builds leaves the new `ragon` at
@@ -243,8 +242,13 @@ pub fn any_binary_sibling_missing_beside(install_dir: &Path) -> bool {
         || monitor_missing_beside(install_dir)
 }
 
+/// Whether releases for this system carry `command`, one of [`optional_commands`].
+fn sibling_built_here(command: &str) -> bool {
+    optional_on(std::env::consts::OS).contains(&command)
+}
+
 fn sibling_missing_beside(install_dir: &Path, binary_name: &str) -> bool {
-    cfg!(target_os = "linux")
+    sibling_built_here(binary_name)
         && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(binary_name))
 }
 
@@ -1528,7 +1532,7 @@ pub fn require_signature(has_sums: bool, has_signature: bool) -> anyhow::Result<
     )
 }
 
-/// Whether the release carries `<command>-$target.gz` on Linux.
+/// Whether the release carries `<command>-$target.gz` for a system that has it.
 fn release_carries_sibling(
     command: &str,
     sums: &HashMap<String, String>,
@@ -1536,7 +1540,7 @@ fn release_carries_sibling(
     assets: &HashMap<&str, &str>,
     target: &str,
 ) -> bool {
-    if !cfg!(target_os = "linux") {
+    if !sibling_built_here(command) {
         return false;
     }
     let asset = format!("{command}-{target}.gz");
@@ -1546,17 +1550,14 @@ fn release_carries_sibling(
 }
 
 /// Ensures the release-wide `SHA256SUMS` and the per-target `.sha256sums` agree when either lists
-/// `ragon-automation-run-one-$target.gz`, `ragon-automations-$target.gz` or `ragon-node-monitor-$target.gz` on Linux.
+/// `ragon-automation-run-one-$target.gz`, `ragon-automations-$target.gz` or `ragon-node-monitor-$target.gz`, where this system has them.
 pub fn check_manifest_runner_consistency(
     sums: &HashMap<String, String>,
     signed_sums: &HashMap<String, String>,
     sums_asset: &str,
     target: &str,
 ) -> anyhow::Result<()> {
-    if !cfg!(target_os = "linux") {
-        return Ok(());
-    }
-    for command in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND, MONITOR_COMMAND] {
+    for command in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND, MONITOR_COMMAND].into_iter().filter(|command| sibling_built_here(command)) {
         let sibling_asset = format!("{command}-{target}.gz");
         if let Some(signed_digest) = signed_sums.get(&sibling_asset) {
             let Some(target_digest) = sums.get(&sibling_asset) else {
@@ -1618,7 +1619,7 @@ where
 /// without fetching the new sibling runner.
 ///
 /// Returns an explicit [`RunnerRepairStatus`] so callers never enter the scheduler admission loop
-/// while the required Linux sibling binary is still unavailable.
+/// while the required sibling binary is still unavailable.
 pub async fn reconcile_missing_runner(_codex_home: &Path) -> RunnerRepairStatus {
     reconcile_missing_sibling(AUTOMATIONS_RUNNER_COMMAND).await
 }
@@ -1630,7 +1631,7 @@ pub async fn reconcile_missing_automations_cli() -> RunnerRepairStatus {
 }
 
 async fn reconcile_missing_sibling(command: &'static str) -> RunnerRepairStatus {
-    if !cfg!(target_os = "linux") {
+    if !sibling_built_here(command) {
         return RunnerRepairStatus::NotRequired;
     }
     let (install_dir, launcher_name) = match resolve_launcher_exe() {
@@ -1727,7 +1728,7 @@ where
     F: FnOnce(&Path, &str, &str) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<bool>>,
 {
-    if !cfg!(target_os = "linux") {
+    if !sibling_built_here(command) {
         return RunnerRepairStatus::NotRequired;
     }
     if !sibling_missing_beside(install_dir, command) {
@@ -2891,10 +2892,11 @@ mod tests {
     /// As install.sh and install.ps1 have them (tests/test_update_rollback_packaging.py compares the lists).
     #[test]
     fn an_update_brings_every_program_that_an_installer_puts_there() {
-        const MAC: [&str; 6] = [
+        const MAC: [&str; 7] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
+            "ragon-automation-run-one",
             "ragon-rescue",
             "ragon-primary-watchdog",
             "ragon-telemetry-export",
@@ -3204,7 +3206,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_mac_s_release_brings_the_runner_and_no_other_linux_sibling() {
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(sibling_built_here(AUTOMATIONS_RUNNER_COMMAND), linux || cfg!(target_os = "macos"));
+        assert_eq!(sibling_built_here(AUTOMATIONS_CLI_COMMAND), linux);
+        assert_eq!(sibling_built_here(MONITOR_COMMAND), linux);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_automations_runner_is_updated_beside_ragon_without_a_path_link() {
         use std::os::unix::fs::PermissionsExt;
@@ -3237,7 +3247,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn omitting_the_runner_archive_listed_in_target_sums_fails_closed_without_partial_install() {
         let dir = install_scratch("missing-listed-runner");
@@ -3452,7 +3462,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn write_fake_launcher(dir: &Path, name: &str, version: &str) {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
@@ -3460,7 +3470,7 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn has_leftover_staging(dir: &Path) -> bool {
         std::fs::read_dir(dir)
             .unwrap()
@@ -3516,7 +3526,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn same_version_install_without_runner_does_not_short_circuit_and_reconciles_from_signed_release()
     {
@@ -3600,7 +3610,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn reconciling_runner_fails_closed_when_signed_release_omits_listed_runner_archive() {
         let dir = install_scratch("reconcile-missing-archive");
@@ -3916,7 +3926,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     async fn reconcile_missing_runner_reports_explicit_status_across_all_gate_states() {
         let dir = install_scratch("repair-statuses");
