@@ -79,12 +79,12 @@ jobs:
       - name: Check the hand run against this commit's pin
         env:
           BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           HAND_RUN_COMMIT: ${{ inputs.engine_commit }}
           HAND_RUN_SHA256: ${{ inputs.results_sha256 }}
         run: |
           named=()
-          # What this change is compared with, to see whether it moves the pin or its record. A new branch has no
-          # commit before it: its last commit is the change.
+          # The commit this change is compared with, to see whether it moves the pin or its record.
           since=HEAD^1
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             named=("--named=$HAND_RUN_COMMIT" "--sha256=$HAND_RUN_SHA256")
@@ -92,6 +92,19 @@ jobs:
           elif [[ "$GITHUB_EVENT_NAME" == push && ! "$BEFORE" =~ ^0+$ ]]; then
             git fetch --quiet --depth 1 origin "$BEFORE"
             since=$BEFORE
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # A new branch has no commit before it: all it adds to the default branch is the change. If their merge
+            # base cannot be found, nothing is exempt. The commits of both, without files, go into a repository of
+            # their own: in this checkout git would fetch the missing trees one by one, for more than ten minutes.
+            since=
+            history=$(mktemp -d)
+            git init --quiet --bare "$history"
+            if git -C "$history" fetch --quiet --filter=tree:0 "$(git remote get-url origin)" \
+                "$(git rev-parse HEAD):refs/pushed" "refs/heads/$DEFAULT_BRANCH:refs/default" &&
+              base=$(git -C "$history" merge-base refs/pushed refs/default) &&
+              git fetch --quiet --depth 1 origin "$base"; then
+              since=$base
+            fi
           fi
           pin=$(git rev-parse HEAD:ragon-engine)
-          python3 scripts/engine_hand_run.py check .github/engine-hand-runs "$pin" ragon-engine --since "$since" "${named[@]}"
+          python3 scripts/engine_hand_run.py check .github/engine-hand-runs "$pin" ragon-engine ${since:+"--since=$since"} "${named[@]}"

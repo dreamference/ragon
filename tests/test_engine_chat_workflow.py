@@ -227,6 +227,10 @@ class HandRun:
         """Put what is there now on the line; what follows is another change."""
         self.before = self.commit()
 
+    def branch(self, name: str, commit: str) -> None:
+        """What GitHub has as this branch."""
+        git(self.root, "update-ref", f"refs/heads/{name}", commit)
+
     def write(self, results: bytes, runs: object = None, **changes: object) -> None:
         """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
         pytests = json.dumps([pytest_run(name) for name in CONTRACTS] if runs is None else runs)
@@ -268,6 +272,7 @@ class HandRun:
         checkout, _engine, _pytest, step = workflow()["jobs"]["gpu-hand-run"]["steps"]
         assert step["env"] == {
             "BEFORE": "${{ github.event.before }}",
+            "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
             "HAND_RUN_COMMIT": "${{ inputs.engine_commit }}",
             "HAND_RUN_SHA256": "${{ inputs.results_sha256 }}",
         }
@@ -298,6 +303,7 @@ class HandRun:
                 "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
                 "GITHUB_EVENT_NAME": event,
                 "BEFORE": (before or self.before) if event == "push" else "",
+                "DEFAULT_BRANCH": "main",
                 "HAND_RUN_COMMIT": commit,
                 "HAND_RUN_SHA256": sha256,
             },
@@ -467,7 +473,7 @@ def test_a_change_of_the_pin_or_its_record_needs_the_key_of_the_program(
     assert "No fault" not in output
 
 
-@pytest.mark.parametrize("event", ["push", "pull_request", "workflow_dispatch", "new branch"])
+@pytest.mark.parametrize("event", ["push", "pull_request", "workflow_dispatch"])
 def test_a_later_change_of_the_program_is_one_line_in_the_log(
     recorded: HandRun, event: str
 ) -> None:
@@ -475,14 +481,46 @@ def test_a_later_change_of_the_program_is_one_line_in_the_log(
     recorded.change_program_source()
     recorded.commit()  # so that the commit before the push is not in a checkout of depth 2
     recorded.commit()
-    if event == "new branch":
-        assert recorded.gate(before=NEW_BRANCH) is None
-    else:
-        assert recorded.gate(event, recorded.pin, recorded.sha256) is None
+    assert recorded.gate(event, recorded.pin, recorded.sha256) is None
     assert recorded.log.count(NO_FAULT) == 1 and "::error::" not in recorded.log
 
 
-def test_a_new_branch_whose_last_commit_moves_the_pin_needs_the_key(recorded: HandRun) -> None:
+@pytest.mark.parametrize("behind", [False, True], ids=["main as it was", "main moved on"])
+def test_a_new_branch_takes_the_pin_of_main_without_its_key(
+    recorded: HandRun, behind: bool
+) -> None:
+    recorded.land()
+    recorded.branch("main", recorded.before)
+    if behind:
+        tree = f"{recorded.before}^{{tree}}"
+        later = git(recorded.root, "commit-tree", tree, "-p", recorded.before, "-m", "later")
+        recorded.branch("main", later)
+    recorded.change_program_source()
+    recorded.commit()
+    recorded.commit()
+    assert recorded.gate(before=NEW_BRANCH) is None
+    assert recorded.log.count(NO_FAULT) == 1 and "::error::" not in recorded.log
+
+
+@pytest.mark.parametrize("pin_in", ["the last commit", "an earlier commit", "another new branch"])
+def test_a_new_branch_that_brings_a_pin_needs_the_key(recorded: HandRun, pin_in: str) -> None:
+    recorded.branch("main", recorded.before)
+    if pin_in != "the last commit":
+        recorded.commit()
+    recorded.change_program_source()
+    if pin_in == "another new branch":  # pushed together with this one
+        recorded.branch("next/0.9.14", recorded.commit())
+    output = recorded.gate(before=NEW_BRANCH)
+    assert output and "::error::stale: the ragon program" in output
+
+
+@pytest.mark.parametrize("main", ["missing", "without a common commit"])
+def test_a_new_branch_that_cannot_be_compared_needs_the_key(recorded: HandRun, main: str) -> None:
+    recorded.land()
+    if main != "missing":
+        tree = f"{recorded.before}^{{tree}}"
+        recorded.branch("main", git(recorded.root, "commit-tree", tree, "-m", "apart"))
+    assert recorded.gate(before=NEW_BRANCH) is None, "the key fits"
     recorded.change_program_source()
     output = recorded.gate(before=NEW_BRANCH)
     assert output and "::error::stale: the ragon program" in output

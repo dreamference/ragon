@@ -41,7 +41,7 @@ A record is one person's statement. The check finds a record that is incomplete,
 
 - The key has to fit when the pin lands: the check compares it in a push or pull request that moves `ragon-engine` or changes the record of the pinned commit. A push is compared with the branch as it was before, a pull request with the line it goes to.
 - Once the pin has landed, the program may change. Any other push, and a start by hand, checks the record without the key; another key is then one line in the log ("No fault, ...").
-- The push that creates a branch has nothing before it, so only its last commit counts as the change. Do not bring a new pin to GitHub deeper in a new `next/` branch.
+- The push that creates a branch has nothing before it, so all it adds to `main` counts as the change: it is compared with the merge base of the two. If that cannot be found, the key has to fit. A new `next/` branch that takes a pin `main` does not have yet therefore needs the key once, also when the pin has landed on another `next/` branch; if the program has changed since, that first run is red and the later ones are not.
 
 ### The line moved between the run and the landing
 
