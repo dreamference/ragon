@@ -101,7 +101,7 @@ mod tests {
             "169.254.169.254",
             "168.63.129.16",
             "100.64.0.1",
-            "100.127.255.255",
+            "100.101.102.103",
             "224.0.0.1",
             "255.255.255.255",
             "::",
@@ -116,6 +116,9 @@ mod tests {
         ] {
             assert!(forbidden(bad.parse().unwrap()).is_some(), "{bad}");
         }
+        // The last one of the overlay's range.
+        let end = u32::from(std::net::Ipv4Addr::new(100, 128, 0, 0)) - 1;
+        assert!(forbidden(std::net::Ipv4Addr::from(end).into()).is_some());
         for good in ["203.0.113.7", "192.0.2.7", "100.63.0.1", "2001:db8::7"] {
             assert_eq!(forbidden(good.parse().unwrap()), None, "{good}");
         }
