@@ -399,4 +399,40 @@ mod tests {
         .await
         .unwrap();
     }
+
+    /// Tracker #2507: a former primary of the cluster still has a certificate with the cluster's names.
+    #[test]
+    async fn the_primary_page_is_not_a_former_primarys() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        let ca = params.self_signed(&key).unwrap().pem();
+        let issuer = Issuer::new(params, key);
+        let shown_by = async |node: &str| {
+            let dir = fixture.path().join(node);
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(vec![PRIMARY_NAME.into(), format!("{node}.node.ragon.internal")]).unwrap();
+            params.distinguished_name.push(DnType::OrganizationName, "ragon-primary");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("server.pem"), params.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+            std::fs::write(dir.join("server.key"), key.serialize_pem()).unwrap();
+            let tls = ragon_web_server::tls::load(&dir).unwrap().unwrap();
+            web_fixture(&dir.join("web"), tls, true).await
+        };
+        let (primary, former) = (shown_by(PRIMARY_ID).await, shown_by("former-primary").await);
+        let codex_home = fixture.path().join(".ragon");
+        let pin = crate::auth::pin::path(&codex_home, PRIMARY_ID);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(pin, ca).unwrap();
+        tokio::task::spawn_blocking(move || {
+            let page = |port| primary_page_for(PRIMARY_ID, &codex_home, || vec![web_advert(port)]).map(|page| page.url);
+            assert_eq!(page(primary), Some(format!("https://{PRIMARY_NAME}:{primary}")));
+            assert_eq!(page(former), None);
+        })
+        .await
+        .unwrap();
+    }
 }
