@@ -380,11 +380,11 @@ jobs:
             if ($null -ne $savedPath) { $envKey.SetValue("Path", "$savedPath;$($env:RAGON_INSTALL_DIR)", $savedKind) }
             $envKey.Close()
           }
-      # Killed, hung, off and foreign services under Ragon's own names, about five minutes. Only on a
+      # Killed, hung, off and foreign services under Ragon's own names, about eleven minutes. Only on a
       # disposable computer: the script refuses one that has anything of Ragon's.
       - name: The primary's watchdog against the service manager
         shell: powershell
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           $watchdog = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon-primary-watchdog.exe"
           & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ci\primary_watchdog_windows.ps1 $watchdog

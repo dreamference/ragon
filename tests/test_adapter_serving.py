@@ -60,9 +60,9 @@ def _docker_is_present(monkeypatch):
     monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
 
 
-def install(name="rust", base_revision=None, files=None):
+def install(name="rust", base_revision=None, files=None, commit=COMMIT):
     """An installed adapter whose files exist in the test's hub cache."""
-    snapshot = f"models--dreamference--ragon-{name}/snapshots/{COMMIT}"
+    snapshot = f"models--dreamference--ragon-{name}/snapshots/{commit}"
     folder = ModelDownloader.get_hf_cache_dir() / snapshot
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "adapter_model.safetensors").write_bytes(b"x" * (3 << 20))
@@ -74,7 +74,7 @@ def install(name="rust", base_revision=None, files=None):
         "description": "d",
         "trust": "dreamference",
         "repo": f"dreamference/ragon-{name}",
-        "commit": COMMIT,
+        "commit": commit,
         "snapshot": snapshot,
         "manifest_sha256": "sha256:" + "0" * 64,
         "base_repo": BASE,

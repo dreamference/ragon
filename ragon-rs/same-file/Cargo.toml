@@ -1,0 +1,23 @@
+# Whether two names in a patch mean one file, so that `apply_patch` loses no content (patch 0066,
+# tracker #1999). Its own crate, because Codex's apply-patch calls it and the launcher crate depends
+# on crates that depend on apply-patch.
+[package]
+name = "ragon-same-file"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_same_file"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+codex-exec-server = { workspace = true }
+codex-utils-path-uri = { workspace = true }
+unicode-normalization = "0.1.25"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }

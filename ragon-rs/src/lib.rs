@@ -587,6 +587,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && matches!(user_args[index].as_str(), "login" | "logout" | "sessions")
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
+        let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
+        if let Some(usage) = auth::commands::help(which, rest) {
+            println!("{usage}");
+            std::process::exit(0);
+        }
         let codex_home = codex_utils_home_dir::find_codex_home()
             .context("could not resolve CODEX_HOME")?
             .as_path()
@@ -596,7 +601,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let mut input = stdin.lock();
         let mut out = std::io::stdout();
         let mut io = auth::commands::Io { input: &mut input, out: &mut out, tty };
-        let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
         let mut found = login_command(which, rest, &codex_home, &mut io).await;
         if let Err(error) = found {
             match auth::commands::met_replaced(which, rest, error, &codex_home, &mut io)? {

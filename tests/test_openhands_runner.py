@@ -94,7 +94,8 @@ def test_launch_builds_command(env):
     assert f"LLM_BASE_URL={url}" in cmd
     assert f"{env.cwd}:/opt/workspace_base" in cmd
     assert f"127.0.0.1:{mod.OPENHANDS_HOST_PORT}:3000" in cmd
-    assert cmd[-1] == mod.OPENHANDS_IMAGE
+    # After the image, the command that switches its statistics off (test_container_telemetry_opt_out).
+    assert cmd[cmd.index(mod.OPENHANDS_IMAGE) + 1 :][:3] == ["sh", "-c", mod.START_SCRIPT]
 
 
 def test_oserror_on_launch_returns_one(env, capsys):

@@ -71,8 +71,13 @@ pub(crate) fn direct_client_builder(timeout: std::time::Duration) -> reqwest::Cl
         // address the launcher resolved, and follows no redirect (REMOTE_ACCESS §16.4.1).
         return bound.apply(builder);
     }
-    if let Some(cert) = NODE_CA.get().and_then(|pem| reqwest::Certificate::from_pem(pem).ok()) {
-        builder = builder.add_root_certificate(cert);
+    if let Some(ca) = NODE_CA.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+        if ca.alone {
+            builder = builder.tls_built_in_root_certs(false);
+        }
+        if let Ok(cert) = reqwest::Certificate::from_pem(&ca.pem) {
+            builder = builder.add_root_certificate(cert);
+        }
     }
     builder
 }
@@ -81,7 +86,7 @@ pub(crate) fn direct_client_builder(timeout: std::time::Duration) -> reqwest::Cl
 /// escapes, an ideographic full stop and a backslash cannot make a host look like another. A
 /// scheme-less `host:port` is read as `http://host:port`; what no parser reads falls back to
 /// [`host_name`].
-fn parsed_host(url: &str) -> Option<String> {
+pub(crate) fn parsed_host(url: &str) -> Option<String> {
     let text = url.trim();
     let parsed = reqwest::Url::parse(text).ok().filter(|url| url.host_str().is_some()).or_else(|| reqwest::Url::parse(&format!("http://{text}")).ok());
     parsed.and_then(|url| url.host_str().map(str::to_ascii_lowercase)).or_else(|| host_name(text))
@@ -172,13 +177,29 @@ pub fn bound_for(url: &str, builder: reqwest::ClientBuilder) -> reqwest::ClientB
     }
 }
 
-/// The session node's CA (PEM), set once by `auth::secure_gate` when the session moves to the
-/// node's HTTPS gate.
-static NODE_CA: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+/// The session node's CA, set by `auth::secure_gate` when the session moves to the node's HTTPS gate,
+/// and again when it moves on: the model port and the door of one primary show two authorities.
+static NODE_CA: std::sync::RwLock<Option<NodeCa>> = std::sync::RwLock::new(None);
+
+struct NodeCa {
+    pem: Vec<u8>,
+    /// Trusted alone, without the system's authorities.
+    alone: bool,
+}
+
+fn set_node_ca(pem: &[u8], alone: bool) {
+    *NODE_CA.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(NodeCa { pem: pem.to_vec(), alone });
+}
 
 /// Makes every later [`direct_client`] of this process trust `pem`, the session node's pinned CA.
 pub fn trust_node_ca(pem: &[u8]) {
-    let _ = NODE_CA.set(pem.to_vec());
+    set_node_ca(pem, false);
+}
+
+/// [`trust_node_ca`] for a primary proven at its door (tracker #2047): `pem`, its cluster's authority, is
+/// the only one these clients trust, so nobody whom the system's store vouches for gets in between.
+pub(crate) fn trust_door_ca(pem: &[u8]) {
+    set_node_ca(pem, true);
 }
 
 /// The `NO_PROXY` value: every entry of `upper` and `lower` in their order without repeats, then

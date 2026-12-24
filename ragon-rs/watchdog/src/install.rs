@@ -87,6 +87,8 @@ mod manager {
     use std::time::Instant;
 
     pub const PLATFORM: Platform = Platform::MacOs;
+    /// Where launchd reads its services.
+    pub const FOLDER: &str = "/Library/LaunchDaemons";
 
     /// Whether launchd has the service, or `None` without an answer.
     fn is_loaded() -> Option<bool> {
@@ -136,6 +138,11 @@ pub fn install(settings: Settings, role: Role) -> io::Result<()> {
         return Err(refused(
             "this node is not the primary, so nothing was installed",
         ));
+    }
+    // Who can write there can put another service in the place of this one.
+    #[cfg(target_os = "macos")]
+    for folder in Path::new(manager::FOLDER).ancestors() {
+        only_roots(folder)?;
     }
     let program = Path::new(PROGRAM);
     copy_to(program)?;

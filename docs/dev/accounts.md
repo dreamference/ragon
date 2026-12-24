@@ -12,7 +12,7 @@ It runs beside the model gate, not in it: the user unit `ragon-accounts.service`
 | `accounts_service.py`, `accounts_oauth.py`, `accounts_jwt.py`, `accounts_auth_code.py` | `/oauth/token` grants, the vendor-shaped tokens and claims, authorization codes |
 | `accounts_device.py`, `accounts_device_entry.py` | the device authorization flow and its entry page |
 | `accounts_admin.py`, `accounts_migrate.py` | `ragon-admin node user …`, `node primary`, `node migrate` |
-| `accounts_secondary.py` | a secondary's pinned primary, its key set (re-read hourly and on an unknown key id, at most once a minute) and 60 s answer cache; it keeps no accounts |
+| `accounts_secondary.py` | a secondary's pinned primary, its key set (re-read hourly and on an unknown key id, at most once a minute) and 60 s answer cache; it keeps no accounts. When nobody answers at the primary's model port it asks at the primary's door (`node/primary_door.py`), whose certificate has to name the pinned primary |
 | `accounts_key_set.py`, `accounts_key_admin.py` | the signing-key rollover: current, next and retiring key files, the timetable, `ragon-admin node signing-key {status,rotate,rotate-and-retire,auto}` |
 | `accounts_bindings.py` | phone and chat pairings |
 | `accounts_usage.py` | usage per user, day and client kind, and the unauthenticated counts |
@@ -30,7 +30,7 @@ The primary reads `[accounts] shared_throttle` from its user-level `config.toml`
 
 `mod.rs::start` runs at every start: it asks the gate who it is (`/ragon/v1/info`), pins the node's CA at first contact (`pin.rs`), marks the primary's entry active (`switcher.rs`) and sets the environment every Codex process inherits. Against a node with no gate it does nothing.
 
-**One pin store, one rule** (`pin.rs`). The terminal, the desktop app and the editor extension all reach the primary through this launcher, so the pins under `$CODEX_HOME/nodes` are the only ones. What is pinned is the cluster's authority (`/ragon/v1/ca.pem`), by the primary's id, plus the id last trusted at each name (`nodes/.names`). The first connect remembers it silently, before the wait for the model (`trust_pinned_ca`). A certificate renewed by the same authority is no change. Another authority, or another primary at a remembered name, is `pin::Replaced`: the start stops at once and asks once. The terminal asks on its own line (`ask_replaced`), the two windows draw `replaced` from `ragon login status --json`, and a command without a terminal ends with the line that names `ragon login --reset-pin`. A yes pins the new authority, and a remembered node that was the old primary becomes the new one.
+**One pin store, one rule** (`pin.rs`). The terminal, the desktop app and the editor extension all reach the primary through this launcher, so the pins under `$CODEX_HOME/nodes` are the only ones. What is pinned is the cluster's authority (`/ragon/v1/ca.pem`), by the primary's id, plus the id last trusted at each name (`nodes/.names`). The first connect remembers it silently, before the wait for the model (`trust_pinned_ca`). A certificate renewed by the same authority is no change. Neither is the cluster's authority at the door (port 443) for a client that remembers the one of the model port, which is the machine's own: while the model port is closed, the machine proves itself at the door under the remembered one and names the other over that connection (`door_gate`, tracker #2047). With a pin held that proof is asked every time, by a list too, and an authority of the system never stands in for it. The cluster's authority is kept in `door-ca.pem` beside the pin, which stays as it is and still fits when the model port is open again; the launcher's own clients trust that authority alone at the door. `pin::path_at` gives the file for an address. Another authority, or another primary at a remembered name, is `pin::Replaced`: the start stops at once and asks once. The terminal asks on its own line (`ask_replaced`), the two windows draw `replaced` from `ragon login status --json`, and a command without a terminal ends with the line that names `ragon login --reset-pin`. A yes pins the new authority, and a remembered node that was the old primary becomes the new one.
 
 `screen.rs` is the sign-in screen, `commands.rs` the `login`, `logout` and `sessions` forms, `slash.rs` the account slash commands, `signin_rpc.rs` the app-server request, `strings.rs` the five-language table. It writes `auth.json` only through Codex's `save_auth`; the `active` marker is the one thing it edits directly.
 
@@ -62,6 +62,10 @@ The test with a real app-server runs with `RAGON_MANAGED_CONFIG_TEST_BIN=<built 
 - A password never goes on a command line, into a log or an audit line.
 - A secondary stores no accounts; do not add a table to it.
 - The gate check of AUTH §10 (served and counted in 0.9.9, refused at 1.0) has its own tests; a change to the gate runs them.
+
+## Directory provisioning and roles from groups (ENTERPRISE_AUTH part 2, planned for 0.9.13)
+
+Not built yet. [DREAMFERENCE_ENTERPRISE_AUTH.md](../../specs/DREAMFERENCE_ENTERPRISE_AUTH.md) §10–§18 specifies the SCIM service (§11), the viewer role, the local administrator and the group mapping (§12), one test per rule (§15) and the issues in build order (§16). Until then two roles exist, group claims are ignored and nothing is pushed. When you change the re-check, the suspension flag, `set_role` or the last-admin check, read §11.5 and §12.2 first: both change what those mean.
 
 ## Signing-key rollover (ENTERPRISE_AUTH §6.2)
 

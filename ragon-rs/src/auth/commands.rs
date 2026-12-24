@@ -74,6 +74,55 @@ pub enum Cmd {
     Forward(Vec<String>),
 }
 
+const LOGIN_USAGE: &str = "\
+usage: ragon login [--create] [--username <name> [--password-stdin]]
+       ragon login --device-auth
+       ragon login --with-api-key
+       ragon login status [--all | --json]
+       ragon login sessions [--revoke <id>]
+       ragon login --reset-pin [--certificate <sha256>]
+
+Signs in to your node. Without arguments it asks how.
+
+Options:
+  --create                Create an account instead of signing in
+  --username <name>       The account; its password is asked for
+  --password-stdin        Read the password from standard input (needs --username)
+  --device-auth           Show a one-time code to approve on another device
+  --with-api-key          Read an sk-ragon- key from standard input
+  --reset-pin             Trust the node's certificate after it changed
+  --certificate <sha256>  Trust it only if it has this fingerprint
+
+Commands:
+  status    Who is signed in here; --all lists every node this machine knows, --json is for programs
+  sessions  The machines signed in as you; --revoke signs one of them out";
+
+const LOGOUT_USAGE: &str = "\
+usage: ragon logout [--all]
+
+Signs this machine out of your node.
+
+Options:
+  --all  Sign out every machine that is signed in as you; API keys stay";
+
+const SESSIONS_USAGE: &str = "\
+usage: ragon sessions [--revoke <id>]
+
+Lists the machines signed in as you, with the last use of each.
+
+Options:
+  --revoke <id>  Sign that machine out";
+
+/// The usage text of `login`, `logout` or `sessions` when `args` ask for it. The launcher prints it
+/// before it looks for a node, so it is there without one.
+pub fn help(which: &str, args: &[String]) -> Option<&'static str> {
+    args.iter().any(|arg| arg == "--help" || arg == "-h").then_some(match which {
+        "login" => LOGIN_USAGE,
+        "logout" => LOGOUT_USAGE,
+        _ => SESSIONS_USAGE,
+    })
+}
+
 /// Reads the arguments after `login` (`logout` for `logout_args`).
 ///
 /// # Errors
@@ -86,7 +135,7 @@ pub fn parse_login(args: &[String]) -> Result<Cmd, String> {
         Some("sessions") => return parse_sessions(&args[1..]),
         _ => {}
     }
-    if has("--device-auth") || has("--with-api-key") || has("--help") || has("-h") {
+    if has("--device-auth") || has("--with-api-key") {
         let mut forward = vec!["login".to_string()];
         forward.extend(args.iter().cloned());
         return Ok(Cmd::Forward(forward));
@@ -216,6 +265,14 @@ pub struct Primary {
     ca_pem: Option<Vec<u8>>,
 }
 
+/// This machine's node id, when it is a node.
+fn own_node_id() -> Option<String> {
+    ragon_node_locator::node_id_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+}
+
 fn http_error(error: reqwest::Error) -> anyhow::Error {
     anyhow::anyhow!("could not reach the accounts server: {error}")
 }
@@ -259,7 +316,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         if ca_pem.is_none() {
             let remembered = pin::trusted_at(codex_home, &super::node_label(&gate))?.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
             if let Some(id) = remembered {
-                let path = pin::path(codex_home, &id);
+                let path = pin::path_at(codex_home, &id, &gate);
                 match std::fs::read(&path) {
                     Ok(pem) => {
                         ca_pem = Some(pem);
@@ -284,10 +341,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     if verified_node_id.is_none()
         && reqwest::Url::parse(&gate).is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
     {
-        verified_node_id = ragon_node_locator::node_id_file()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty());
+        verified_node_id = own_node_id();
     }
     let client = builder.build().context("could not build the HTTP client")?;
     if info.is_none() {
@@ -312,7 +366,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
 ///
 /// `text` is the string table in `lang`, placeholders unfilled, keyed by the [`Key`] names.
 /// `accounts` is the gate's info, `setup` and `local` its `GET /ragon/v1/setup` (`false` when the
-/// gate has none), `signedIn` whether the stored entry holds a session, `user` and `role` its own claims (read offline, as `ragon
+/// gate has none); with accounts off, `local` is whether the gate is this machine's own. `signedIn` whether the stored entry holds a session, `user` and `role` its own claims (read offline, as `ragon
 /// doctor` does), `apiKey` whether the bearer is a key rather than a session.
 pub async fn status_json(gate: &str, codex_home: &Path, lang: Lang) -> Value {
     match connect(gate, codex_home).await {
@@ -411,6 +465,12 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         doc["local"] = Value::Bool(setup.local);
         doc["company"] = Value::Bool(setup.company);
         doc["passwordLogin"] = Value::Bool(setup.password_login);
+    } else if let Some(info) = &primary.info
+        && !info.accounts
+    {
+        // With accounts off the gate has no setup page: the primary is this machine when it
+        // names this machine's own id and follows no other.
+        doc["local"] = Value::Bool(info.follows.is_none() && own_node_id().as_deref() == Some(info.node_id.as_str()));
     }
     let entry = primary.entry();
     let session = entry.as_ref().and_then(|e| e.pointer("/tokens/access_token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
@@ -532,7 +592,7 @@ impl Primary {
             return Some(bound.ca_path);
         }
         self.ca_pem.as_ref()?;
-        let path = pin::path(&self.home, self.verified_node_id.as_deref()?);
+        let path = pin::path_at(&self.home, self.verified_node_id.as_deref()?, &self.gate);
         path.is_file().then_some(path)
     }
 

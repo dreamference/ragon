@@ -38,6 +38,8 @@ To be asked before every edit, choose **Read only** in the message box. When Rag
 
 Download the `ragon-vscode-<version>.vsix` from the [release page](https://github.com/dreamference/ragon/releases) on a connected computer and copy it to the editor machine. In the editor, run **Extensions: Install from VSIX…** and select that file. Editor-store distribution is planned.
 
+The **Extensions** view shows the number the editor stores use, not the Ragon release, because they take three parts only. Release X.Y.Z shows as X.Y.((Z + 1) × 1000): Ragon 0.9.12 shows as 0.9.13000. A patch release X.Y.Z.P shows as X.Y.((Z + 1) × 1000 + P + 1): Ragon 0.9.12.1 shows as 0.9.13002.
+
 ## Use a remote editor window
 
 In an SSH, WSL or container window, install Ragon in the remote environment where the files are. If the extension cannot find the agent there, open the editor's settings and set `ragon.executable` to its absolute path. Leave this setting empty to use `PATH` and the standard install locations.

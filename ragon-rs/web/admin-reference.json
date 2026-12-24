@@ -16160,7 +16160,7 @@
   },
   {
    "path": "browser install",
-   "help": "Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin",
+   "help": "Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin. On macOS the browser runs without the sandbox confinement other platforms add",
    "options": [
     {
      "name": "--from",
@@ -19175,6 +19175,12 @@
    "help": "Show the containers, the store and whether the tool is offered",
    "options": [],
    "action": "images.status"
+  },
+  {
+   "path": "images renew",
+   "help": "Replace a SigLIP container of an older version, which sends usage statistics",
+   "options": [],
+   "action": null
   },
   {
    "path": "images mcp",

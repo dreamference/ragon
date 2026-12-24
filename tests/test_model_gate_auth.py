@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import sys
 import threading
 import time
 import types
@@ -12,7 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.vllm_server import model_gate_auth
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.node.node_settings import NodeSettings
+from dreamference.vllm_server import model_gate, model_gate_auth
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_auth import (
     CACHE_TTL_S,
@@ -22,6 +26,7 @@ from dreamference.vllm_server.model_gate_auth import (
 from dreamference.vllm_server.model_gate_compat import ModelGateCompat
 from dreamference.vllm_server.model_gate_managed import BUNDLE_PATH
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
 PASSWORD = "pw-alice-1"
 INVALID_BYTES = (
@@ -463,3 +468,178 @@ def test_model_gate_auth_url_has_credential_flags_only_credential_names_in_the_q
     assert not has_credential(b"GET /v1/chat/completions?q=api_key HTTP/1.1\r\nHost: gate\r\n\r\n")
     assert not has_credential(b"GET /v1/chat/completions HTTP/1.1\r\nHost: gate\r\n\r\n")
     assert not has_credential(b"GARBAGE\r\nHost: gate\r\n\r\n")
+
+
+ENFORCED = b"[node]\nauth_enforce = true\n"
+UNREADABLE = {
+    "a byte that is not UTF-8 in a comment": b"# caf\xe9\n" + ENFORCED,
+    "a typo": b"[features\n" + ENFORCED,
+    "a number of 5000 digits": ENFORCED + b"port = " + b"9" * 5000 + b"\n",
+    "20000 brackets": ENFORCED + b"deep = " + b"[" * 20000 + b"\n",
+}
+
+
+@pytest.fixture
+def node_config(tmp_path, monkeypatch):
+    """The owner's `config.toml`, not written yet, and a gate folder an earlier start enforced in."""
+    folder = tmp_path / "gate-folder"
+    folder.mkdir()
+    (folder / "auth.json").write_text('{"enforce": true}\n', encoding="utf-8")
+    monkeypatch.setattr(model_gate, "GATE_DIR", folder)
+    path = Path.home() / ".config" / "dreamference" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def staged_enforce():
+    return ModelGateAuth(model_gate.GATE_DIR, None).enforce()
+
+
+def assert_refused(start, path):
+    with pytest.raises(SystemExit) as ended:
+        start()
+    said = str(ended.value)
+    assert str(path) in said and "cannot be read" in said and "auth_enforce" in said
+    assert staged_enforce(), "the gate's own copy no longer refuses"
+
+
+@pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE.keys())
+def test_a_config_that_cannot_be_read_never_turns_enforcement_off(node_config, monkeypatch, text):
+    """ragon-tracker#2215: it read as an empty file, so the gate served without a credential."""
+    node_config.write_bytes(text)
+    commands = []
+    monkeypatch.setattr(model_gate.subprocess, "run", lambda command, **_: commands.append(command))
+    assert_refused(ModelGate.write_auth_settings, node_config)
+    assert_refused(lambda: ModelGate.start(8000, "image"), node_config)
+    assert commands == [], "the gate that runs was touched"
+
+
+@pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE.keys())
+def test_server_start_ends_before_docker_on_a_config_that_cannot_be_read(
+    node_config, monkeypatch, text
+):
+    """Not only the gate: without one the engine would serve the public port itself."""
+    node_config.write_bytes(text)
+    looked = []
+    monkeypatch.setattr(
+        VLLMServerManager, "is_docker_available", lambda self: looked.append(1) or False
+    )
+    assert_refused(lambda: DreamferenceCLIController.run_cli(["server", "start"]), node_config)
+    assert_refused(lambda: VLLMServerManager().start_server(), node_config)
+    assert looked == []
+
+
+def test_a_config_that_is_a_folder_or_a_dead_link_cannot_be_read_either(node_config):
+    node_config.mkdir()
+    assert_refused(ModelGate.write_auth_settings, node_config)
+    node_config.rmdir()
+    if sys.platform != "win32":  # a link there needs a right a test may lack
+        node_config.symlink_to(node_config.with_name("not-mounted.toml"))
+        assert_refused(ModelGate.write_auth_settings, node_config)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs file modes that hold for the user"
+)
+@pytest.mark.parametrize("closed", ["the file", "its folder"])
+def test_a_config_closed_to_the_user_is_not_an_absent_one(node_config, closed):
+    node_config.write_bytes(ENFORCED)
+    path = node_config if closed == "the file" else node_config.parent
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        assert_refused(ModelGate.write_auth_settings, node_config)
+    finally:
+        path.chmod(mode)
+
+
+@pytest.mark.parametrize(
+    ("text", "enforced"),
+    [
+        (ENFORCED, True),
+        (b"[node]\nauth_enforce = false\n", False),
+        (b"[features]\npublic_web = true\n", False),
+        (None, False),
+    ],
+)
+def test_a_config_that_can_be_read_or_is_absent_decides_as_before(
+    node_config, monkeypatch, text, enforced
+):
+    if text is not None:
+        node_config.write_bytes(text)
+    ModelGate.write_auth_settings()
+    assert staged_enforce() is enforced
+    assert NodeSettings.auth_enforce() is enforced
+    (model_gate.GATE_DIR / "auth.json").write_text(json.dumps({"enforce": not enforced}))
+    with monkeypatch.context() as patched:
+        patched.setattr(ModelGate, "stage_tls", classmethod(lambda cls: None))
+        patched.setattr(ModelGate, "app_server_launcher", classmethod(lambda cls: None))
+        patched.setattr(model_gate.subprocess, "run", lambda *_, **__: None)
+        assert ModelGate.start(8000, "image") is False  # no container here: files only
+    assert staged_enforce() is enforced
+    # The start goes on to its next step, which looks for Docker.
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: False)
+    with pytest.raises(RuntimeError, match="Docker"):
+        VLLMServerManager().start_server()
+
+
+DAMAGED = {
+    "empty": b"",
+    "half written": b'{"enfo',
+    "not UTF-8": b'{"enforce": false, "x": "\xe9"}',
+    "a number of 5000 digits": b'{"enforce": false, "x": ' + b"9" * 5000 + b"}",
+    "100000 brackets": b"[" * 100000,
+    "a list": b"[]",
+    "no setting": b"{}",
+    "a setting that is no boolean": b'{"enforce": "false"}',
+}
+
+
+@pytest.mark.parametrize("text", DAMAGED.values(), ids=DAMAGED.keys())
+def test_a_damaged_gate_setting_keeps_the_last_value_or_enforces(live, text):
+    """ragon-tracker#2307: it read as "off", so a request without a credential was served."""
+    path = live["state"] / "auth.json"
+    path.write_bytes(text)
+    assert call(live)[:2] == (401, SIGN_IN_BYTES), "no value is known: refused"
+    for value, status in ((False, 200), (True, 401), (False, 200)):
+        enforce(live, value)
+        assert call(live)[0] == status
+        path.write_bytes(text)
+        assert call(live)[0] == status, "the last value read holds"
+
+
+def test_only_a_gate_setting_that_never_was_there_is_off(tmp_path):
+    path = tmp_path / "auth.json"
+    auth = ModelGateAuth(str(tmp_path), None)
+    assert auth.enforce() is False
+    path.mkdir()
+    assert auth.enforce() is True, "there, and not readable"
+    path.rmdir()
+    path.write_text('{"enforce": true}', encoding="utf-8")
+    assert auth.enforce() is True
+    path.unlink()
+    assert auth.enforce() is True, "it was there"
+    if sys.platform != "win32":  # a link there needs a right a test may lack
+        path.symlink_to(tmp_path / "not-mounted.json")
+        assert ModelGateAuth(str(tmp_path), None).enforce() is True
+
+
+def test_a_running_gate_never_meets_a_half_written_setting(node_config, monkeypatch):
+    """The write cut off at its worst moment: the file is open and empty, then the disk is full."""
+    node_config.write_bytes(ENFORCED)
+    seen = []
+
+    def cut_off(self, *_, **__):
+        with self.open("w"):
+            seen.append((model_gate.GATE_DIR / "auth.json").read_bytes())
+        raise OSError(28, "No space left on device")
+
+    before = (model_gate.GATE_DIR / "auth.json").read_bytes()
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "write_text", cut_off)
+        with pytest.raises(OSError, match="No space"):
+            ModelGate.write_auth_settings()
+    assert seen == [before]
+    assert (model_gate.GATE_DIR / "auth.json").read_bytes() == before
+    ModelGate.write_auth_settings()
+    assert staged_enforce() is True

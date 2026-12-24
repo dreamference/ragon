@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Final
 from dreamference import __version__, toml_reader
 from dreamference.hardware.gpu_platform import current_platform
 from dreamference.hardware.support_bundle_error import SupportBundleError
+from dreamference.link_or_copy import is_link
 
 if TYPE_CHECKING:
     from dreamference.config.log_redactor import LogRedactor
@@ -1747,8 +1748,8 @@ class SupportBundle:
             path = directory / f"{name}.jsonl"
             if (
                 not CONTENT_RECORD_RE.fullmatch(name)
-                or directory.is_symlink()
-                or path.is_symlink()
+                or is_link(directory)
+                or not cls._lies_below(path, directory)
                 or not path.is_file()
             ):
                 raise SupportBundleError(f"No content-debug record {name!r}.")
@@ -1762,6 +1763,14 @@ class SupportBundle:
             entries.append((f"{CONTENT_RECORDS_ARCHIVE_ROOT}/{name}.jsonl", clean))
             redacted += count
         return entries, redacted
+
+    @staticmethod
+    def _lies_below(path: Path, folder: Path) -> bool:
+        """Whether `path` is the entry of that name in `folder`, and no link leads elsewhere."""
+        try:
+            return not is_link(path) and path.resolve(strict=True).parent == folder.resolve()
+        except (OSError, RuntimeError):
+            return False
 
     @classmethod
     def _collect_entries(
@@ -2021,7 +2030,7 @@ class SupportBundle:
 
     @classmethod
     def _iter_safe_log_files(cls, root: Path, excluded: Path) -> list[tuple[Path, str]]:
-        if not root.exists() or root.is_symlink() or not root.is_dir():
+        if is_link(root) or not root.is_dir():
             return []
         found: list[tuple[Path, str]] = []
         stack: list[tuple[Path, tuple[str, ...]]] = [(root, ())]
@@ -2044,7 +2053,7 @@ class SupportBundle:
         except OSError:
             return
         for child in children:
-            if child.is_symlink():
+            if not cls._lies_below(child, current):
                 continue
             if child.is_dir() and cls._allow_dir(child, parts, excluded):
                 stack.append((child, (*parts, child.name)))

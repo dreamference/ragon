@@ -64,6 +64,10 @@ SIGLIP_PORT: Final[int] = 9100
 SIGLIP_CONTAINER_URL: Final[str] = f"http://{SIGLIP_CONTAINER_NAME}:{SIGLIP_PORT}"
 
 RUNNING: Final[str] = "running"
+# The states in which a container is up, or Docker is bringing it up again.
+UP_STATES: Final[frozenset[str]] = frozenset({RUNNING, "restarting"})
+# Docker's answer about a container that does not exist, in lower case.
+NO_SUCH: Final[str] = "no such"
 HEALTH_WAIT_SECONDS: Final[int] = 30
 
 # Pillow is the service's one third-party need; the stock image lacks it and the container runs as
@@ -243,18 +247,25 @@ class ImageSearchSidecar:
         return ["-v", f"{ca}:{GATE_CA_PATH}:ro", "-e", f"RAGON_VISION_CA={GATE_CA_PATH}"]
 
     @classmethod
-    def siglip_command(cls) -> list[str]:
+    def siglip_command(cls, image: str = SIGLIP_IMAGE) -> list[str]:
         """Builds the `docker run` command for the SigLIP embeddings server.
+
+        Args:
+            image (str): The image to run: a name, or the id of one this machine has.
 
         Returns:
             List[str]: The argv, on the sidecar network, its weights in a named volume.
         """
+        # Imported here: the web tools load this module without the model server's.
+        from dreamference.vllm_server.vllm_server_manager import TELEMETRY_OPT_OUT_ARGS
+
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("image-search"), "--name", SIGLIP_CONTAINER_NAME,
             *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "-v", f"{SIGLIP_CONTAINER_NAME}-cache:/app/.cache",
             "-p", f"127.0.0.1:{SIGLIP_PORT}:{SIGLIP_PORT}",
-            SIGLIP_IMAGE, "v2", "--engine", "torch", "--model-id", SIGLIP_MODEL_ID,
+            *TELEMETRY_OPT_OUT_ARGS,
+            image, "v2", "--engine", "torch", "--model-id", SIGLIP_MODEL_ID,
             "--port", str(SIGLIP_PORT),
         ]  # fmt: skip
 
@@ -272,20 +283,140 @@ class ImageSearchSidecar:
         return bool(mode) and mode != SIDECAR_NETWORK
 
     @classmethod
+    def _siglip_reports_usage(cls) -> bool:
+        """Tells whether the existing SigLIP container lacks the usage-statistics opt-out.
+
+        Returns:
+            bool: True if it was created without it, by an older version, and must be recreated.
+        """
+        from dreamference.vllm_server.vllm_server_manager import CONTAINER_TELEMETRY_OPT_OUT
+
+        result = subprocess.run(
+            [
+                "docker", "inspect", SIGLIP_CONTAINER_NAME,
+                "--format", "{{range .Config.Env}}{{println .}}{{end}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )  # fmt: skip
+        wanted = {f"{name}={value}" for name, value in CONTAINER_TELEMETRY_OPT_OUT.items()}
+        return not wanted <= set(result.stdout.splitlines())
+
+    @classmethod
+    def renew_siglip(cls) -> bool | None:
+        """Replaces a SigLIP container an older version made, which reports its usage (#2279).
+
+        `server start` and the installer call it. It is removed first, so that Docker never starts
+        it again, and made anew from the image it ran: nothing is downloaded, and a machine without
+        the container gets none. A stopped one is made anew without being started.
+
+        Returns:
+            bool|None: None when there is nothing to replace, True when it was replaced, False when
+            it could not be (see `problem`).
+        """
+        try:
+            found = subprocess.run(
+                [
+                    "docker", "inspect", SIGLIP_CONTAINER_NAME,
+                    "--format", "{{.State.Status}}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )  # fmt: skip
+        except FileNotFoundError:
+            return None  # No Docker, no container.
+        if found.returncode != 0:
+            said = found.stderr.strip()
+            if not said or NO_SUCH in said.lower():
+                return None
+            cls.problem = f"Could not look for {SIGLIP_CONTAINER_NAME}: {said[:200]}"
+            return False
+        if not cls._siglip_reports_usage():
+            return None
+        return cls._replace_siglip(up=found.stdout.strip() in UP_STATES)
+
+    @classmethod
+    def _replace_siglip(cls, up: bool) -> bool:
+        """Removes the SigLIP container and makes it anew from the image it ran.
+
+        Args:
+            up (bool): Whether the new one is started too.
+
+        Returns:
+            bool: True if the new one exists; otherwise `problem` says why not.
+        """
+        image = subprocess.run(
+            ["docker", "inspect", SIGLIP_CONTAINER_NAME, "--format", "{{.Image}}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        ).stdout.strip()
+        removed = subprocess.run(
+            ["docker", "rm", "-f", SIGLIP_CONTAINER_NAME],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if removed.returncode != 0:
+            cls.problem = (
+                f"{SIGLIP_CONTAINER_NAME} sends usage statistics to its maker and could not be "
+                f"removed: {removed.stderr.strip()[:200]}."
+            )
+            return False
+        command = cls.siglip_command(image or SIGLIP_IMAGE)
+        if not up:
+            command[1] = "create"
+            command.remove("-d")
+        command[2:2] = ["--pull", "never"]
+        made = None
+        if SidecarNetwork.ensure():
+            made = subprocess.run(
+                HostMountSources.ensure(command),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        if made is None or made.returncode != 0:
+            why = made.stderr.strip()[:200] if made else f"no Docker network {SIDECAR_NETWORK}"
+            cls.problem = (
+                f"{SIGLIP_CONTAINER_NAME} sent usage statistics to its maker and was removed; "
+                f"it could not be made anew: {why}."
+            )
+            return False
+        return True
+
+    @classmethod
     def start_siglip(cls) -> bool:
-        """Runs the SigLIP server, best-effort: a stopped one is started, one elsewhere replaced.
+        """Runs the SigLIP server, best-effort: a stopped one is started.
+
+        One on another network, or without the usage-statistics opt-out, is replaced.
 
         Returns:
             bool: True if it is running once this returns.
         """
-        if cls._off_network(SIGLIP_CONTAINER_NAME):
+        state = cls.state(SIGLIP_CONTAINER_NAME)
+        if state and cls._siglip_reports_usage():
+            if cls._replace_siglip(up=True):
+                return True
+            state = cls.state(SIGLIP_CONTAINER_NAME)
+            if state:
+                return False
+            cls.problem = ""  # It is gone; the run below may fetch the image.
+        if state and cls._off_network(SIGLIP_CONTAINER_NAME):
             subprocess.run(
                 ["docker", "rm", "-f", SIGLIP_CONTAINER_NAME],
                 capture_output=True,
                 timeout=60,
                 check=False,
             )
-        state = cls.state(SIGLIP_CONTAINER_NAME)
+            state = cls.state(SIGLIP_CONTAINER_NAME)
         if state == RUNNING:
             return True
         if state:
@@ -405,11 +536,12 @@ class ImageSearchSidecar:
 
     @classmethod
     def ensure_on_node(cls, vllm_host: str, model: str) -> bool | None:
-        """Starts the service on a node when it is absent.
+        """Starts the service on a node when it is absent, and replaces an old SigLIP container.
 
         As `server start` does for the Google service (decided). Never raises and never waits for
-        its health: the model server must start anyway. SigLIP is left to
-        `ragon-admin images start`, since its image is large and has no arm64 build upstream.
+        its health: the model server must start anyway. A SigLIP container is never added here: that is
+        left to `ragon-admin images start`, since its image is large and has no arm64 build upstream.
+        One an older version made is replaced, on a node or not (`renew_siglip`).
 
         Args:
             vllm_host (str): The model server's base URL on the host.
@@ -417,14 +549,21 @@ class ImageSearchSidecar:
 
         Returns:
             bool|None: None when this machine is not a node or the container exists already
-            (running or not); otherwise whether it started (see `problem` when it did not).
+            (running or not); otherwise whether it started. False too when an old SigLIP container
+            could not be replaced (`problem` says what failed).
         """
         from dreamference.node.node_identity import NodeIdentity
 
         try:
-            if not NodeIdentity.read() or cls.state():
-                return None
-            return cls.start(vllm_host, model, siglip=False, wait=False)
+            renewed = cls.renew_siglip()
+            left = cls.problem
+            started = None
+            if NodeIdentity.read() and not cls.state():
+                started = cls.start(vllm_host, model, siglip=False, wait=False)
+            if renewed is False:
+                cls.problem = left if started is not False else f"{left} {cls.problem}"
+                return False
+            return started
         except (OSError, subprocess.SubprocessError) as exc:
             cls.problem = f"Image search was not started: {exc}"
             return False

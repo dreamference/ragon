@@ -243,7 +243,7 @@ Install or inspect the pinned clean Chromium build used by ragon-browser.
 
 #### `ragon-admin browser install`
 
-Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin.
+Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin. On macOS the browser runs without the sandbox confinement other platforms add.
 
 Alias: `setup`.
 
@@ -1701,6 +1701,10 @@ Remove the image search containers; stored images stay.
 #### `ragon-admin images status`
 
 Show the containers, the store and whether the tool is offered.
+
+#### `ragon-admin images renew`
+
+Replace a SigLIP container of an older version, which sends usage statistics.
 
 #### `ragon-admin images mcp`
 

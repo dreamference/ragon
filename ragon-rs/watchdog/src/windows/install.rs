@@ -5,6 +5,7 @@
 use super::access::Closed;
 use super::api::{self, Known};
 use super::child;
+use super::scm;
 use crate::service::{self, Host, Operation, Platform, WINDOWS_SERVICE};
 use crate::{Role, Settings};
 use std::fs;
@@ -178,12 +179,20 @@ pub fn uninstall(folder: Option<&Path>) -> io::Result<()> {
     service.and(program).and(folder)
 }
 
+/// A service of the watchdog's name that runs another program is not Ragon's, and stays (tracker #2248).
 fn remove_service(program: &str) -> io::Result<()> {
-    if api::is_there(WINDOWS_SERVICE)? {
-        service::uninstall(Platform::Windows, program, &mut System)
-    } else {
-        Ok(())
+    let Some(shown) = api::show(WINDOWS_SERVICE)
+        .ok_or_else(|| refused("the watchdog's service cannot be read, so it stays"))?
+    else {
+        return Ok(());
+    };
+    if !scm::runs(&shown.command, program) {
+        let command = shown.command;
+        return Err(refused(&format!(
+            "the service {WINDOWS_SERVICE} runs another program and stays: {command}"
+        )));
     }
+    service::uninstall(Platform::Windows, program, &mut System)
 }
 
 /// The folder goes only when nothing else is in it. Windows keeps the program that runs right now, so
