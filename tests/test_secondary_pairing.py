@@ -564,5 +564,5 @@ def test_a_forgotten_request_makes_a_member_only_with_the_primarys_key(
 
 def test_both_clients_say_the_same_of_a_key_that_is_gone():
     source = Path(__file__).resolve().parents[1] / "ragon-rs/remote-node/src/pairing_request.rs"
-    words = KEY_GONE.format(command="ragon node request")
+    words = KEY_GONE.format(command="ragon node request --switched-on")
     assert f'const KEY_GONE: &str = "{words}";' in source.read_text(encoding="utf-8")

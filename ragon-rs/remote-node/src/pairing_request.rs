@@ -35,8 +35,11 @@ const INVALID_STATUS: &str = "The primary returned an invalid pairing status.";
 const REFUSED: &str = "The primary refused the pairing request.";
 const CANCELLED: &str = "Pairing request cancelled.";
 const NOT_CANCELLED: &str = "Stopped waiting. The primary did not confirm cancellation.";
+/// The command to go on with, as the messages below name it. Without the flag it is there only while
+/// `node_pairing_v2` is on, and an installer starts it whatever that says.
+pub const COMMAND: &str = "ragon node request --switched-on";
 /// The other client says the same (secondary_pairing.py, KEY_GONE; a test compares them).
-const KEY_GONE: &str = "The primary has used this approval, but its SSH key is no longer on this machine. That request is closed here. To pair again, run `ragon node request`.";
+const KEY_GONE: &str = "The primary has used this approval, but its SSH key is no longer on this machine. That request is closed here. To pair again, run `ragon node request --switched-on`.";
 const UNREADABLE: &str = "Could not read the pairing request. Any pending request will expire on the primary.";
 /// The answer with `joining` when this is to be the first machine after all, as on Linux
 /// (dreamference/node/secondary_pairing.py), and the words of contracts/install-question.json.
@@ -47,7 +50,7 @@ const OFFER_FIRST: &str = "Make this the first machine instead? [Y/n] ";
 const NOT_ALONE: &str = "Pairing requires an installed node without a primary or its own accounts.";
 const NO_NODE_ID: &str = "This machine has no node id, by which a primary finds it: --no-advertise leaves it out. \
                           To add it to a cluster, run the installer again without --no-advertise.";
-const RUN_AGAIN: &str = "run `ragon node request` again to finish it.";
+const RUN_AGAIN: &str = "run `ragon node request --switched-on` again to finish it.";
 /// How a node that has a primary gets its certificate.
 pub(crate) const CERTIFICATE_COMES: &str = "the primary sends one within a day; at once with: ragon-admin node certificates --renew (on the primary)";
 const STOPPED: i32 = 130;
@@ -763,7 +766,7 @@ fn unfinished(last: LastAnswer, record: &Record) -> String {
              Check ~/.ssh and ~/.config/dreamference; then {RUN_AGAIN}"
         ),
         Some((_, 400 | 404)) => "The primary no longer accepts this approval; it is valid for ten minutes. \
-                                 Run `ragon node request` again to send a new request."
+                                 Run `ragon node request --switched-on` again to send a new request."
             .into(),
         Some((wire::PREPARE_PATH, 409)) => format!(
             "The primary still lists this machine from an earlier pairing. On the primary, run \
