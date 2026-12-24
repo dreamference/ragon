@@ -1488,11 +1488,22 @@ fn is_running_executable(_destination: &Path) -> bool {
 }
 
 /// Notes the new programs in the client's install record, by which `ragon uninstall` knows them. An
-/// install of before the record, and one on Windows, has none.
+/// install.sh client of before the record gets one here, which also names the programs that are replaced:
+/// an update that is cut short leaves some of them. Another folder, and one on Windows, has none.
 fn note_installed(bin: &Path, binaries: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
     let record = bin.with_file_name(crate::install_record::NAME);
     let lines: Vec<_> = binaries.iter().map(|(name, binary)| ("file", hex_sha256(binary), format!("bin/{name}"))).collect();
-    crate::install_record::note(&record, &lines)
+    #[cfg(not(windows))]
+    let begun = if crate::uninstall::not_an_install(bin).is_none() && !record.exists() {
+        let replaced = binaries.iter().filter_map(|(name, _)| Some(("file", crate::install_record::sha256(&bin.join(name)).ok()?, format!("bin/{name}"))));
+        crate::install_record::begin(&record, &std::iter::once(("older", "-".to_string(), "bin".to_string())).chain(replaced).collect::<Vec<_>>())
+    } else {
+        Ok(())
+    };
+    #[cfg(windows)]
+    let begun = Ok(());
+    begun
+        .and_then(|()| crate::install_record::note(&record, &lines))
         .with_context(|| format!("could not write the install record {}; nothing was installed", record.display()))
 }
 

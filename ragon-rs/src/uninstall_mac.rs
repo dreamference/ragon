@@ -59,6 +59,15 @@ pub struct Mac {
 pub struct Report {
     pub left: Vec<String>,
     pub kept: Vec<String>,
+    /// The paths of `kept` that no later run takes.
+    pub by_hand: Vec<PathBuf>,
+}
+
+impl Report {
+    fn keep(&mut self, path: &Path, why: &str) {
+        self.kept.push(format!("{}{why}", path.display()));
+        self.by_hand.push(path.to_path_buf());
+    }
 }
 
 /// A path as it is, links not followed.
@@ -531,7 +540,7 @@ impl Mac {
             return report;
         }
         self.remote_login(&mut report);
-        self.files(&made, record.is_some(), purge, &mut report);
+        self.files(&made, !older(record.as_ref()), purge, &mut report);
         self.account(record.as_ref(), &mut report);
         // Whoever has no other ragon runs the next try with the node's own, so it goes when the rest went.
         if report.left.is_empty() {
@@ -586,7 +595,7 @@ impl Mac {
         match is(path) {
             Is::Absent => {}
             Is::Link => report.left.push(format!("{}: a link, which the installer does not make; look where it leads and remove it by hand", path.display())),
-            Is::Folder => report.kept.push(format!("{} (not the installer's)", path.display())),
+            Is::Folder => report.keep(path, " (not the installer's)"),
             Is::File => {
                 let removed = self.root(&["rm", "-f", &path.to_string_lossy()]);
                 if is(path) != Is::Absent {
@@ -710,7 +719,9 @@ impl Mac {
         }
         // Not what an earlier step named already.
         kept.retain(|path, _| !report.left.iter().chain(&report.kept).any(|line| names_path(line, path)));
-        report.kept.extend(kept.iter().map(|(path, why)| format!("{} ({why})", path.display())));
+        for (path, why) in &kept {
+            report.keep(path, &format!(" ({why})"));
+        }
         Ok(())
     }
 
@@ -725,7 +736,7 @@ impl Mac {
                 _ => false,
             };
             if !ours {
-                report.kept.push(format!("{} (not the ragon that the installer put there)", own.display()));
+                report.keep(&own, " (not the ragon that the installer put there)");
             } else {
                 self.delete(&own, report);
                 if !report.left.is_empty() {
@@ -756,7 +767,7 @@ impl Mac {
                 self.root(&["rm", "-f", &path.to_string_lossy()])
             };
             if let Err(why) = done {
-                report.kept.push(format!("{}: {why}", path.display()));
+                report.keep(&path, &format!(": {why}"));
             }
         }
         for dir in [self.prefix.join("bin"), self.prefix.clone()] {
@@ -767,7 +778,9 @@ impl Mac {
                 Some(Made::Folder) => self.root(&["rmdir", &dir.to_string_lossy()]).err(),
                 _ => Some("no install record says that it is the node's".into()),
             };
-            report.kept.extend(why.map(|why| format!("{}, an empty folder: {why}", dir.display())));
+            if let Some(why) = why {
+                report.keep(&dir, &format!(", an empty folder: {why}"));
+            }
         }
     }
 
@@ -787,7 +800,7 @@ impl Mac {
         if !self.has_receipt() {
             // Something else of that name says nothing about Remote Login, which is then the person's.
             if is(&receipt) != Is::Absent {
-                report.kept.push(format!("{} (not the installer's record); Remote Login (SSH) stays as it is", receipt.display()));
+                report.keep(&receipt, " (not the installer's record); Remote Login (SSH) stays as it is");
             }
             return;
         }
@@ -912,6 +925,9 @@ pub fn run(mac: &Mac, options: &Options, exe: &Path, client: Option<&str>) -> Op
         println!("Kept: {line}");
     }
     if report.left.is_empty() {
+        if let Some(line) = super::by_hand("sudo rm -rf", &report.by_hand) {
+            println!("{line}");
+        }
         println!("✅ The Ragon node is removed from this Mac.");
         return client.is_none().then_some(0);
     }

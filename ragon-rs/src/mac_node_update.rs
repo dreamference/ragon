@@ -183,15 +183,20 @@ fn undo(node: &MacNode, new_version: &str, moved_ragon: bool, moved_aside: bool)
     left
 }
 
-/// Notes in the install record what [`swap`] is about to put in place; the engine folder has its own.
+/// Notes in the install record what [`swap`] is about to put in place; the engine folder has its own. An
+/// install of before the record gets one here.
 fn note_update(node: &MacNode, new_version: &str) -> std::io::Result<()> {
     let record = node.prefix.join(crate::install_record::NAME);
-    if !record.exists() {
-        return Ok(());
-    }
     let (new, old) = (crate::install_record::sha256(&node.staged_ragon())?, crate::install_record::sha256(&node.ragon())?);
     let file = |sum: &str, path: PathBuf| ("file", sum.to_string(), path.display().to_string());
     let target = format!("{ENGINE_PREFIX}{new_version}");
+    let prefix = node.prefix.display().to_string();
+    crate::install_record::begin(&record, &[
+        ("older", "-".into(), prefix.clone()),
+        ("root", "prefix".into(), prefix),
+        // A rollback puts the old one back.
+        file(&old, node.ragon()),
+    ])?;
     let lines = [
         file(&new, node.staged_ragon()),
         file(&new, node.ragon()),

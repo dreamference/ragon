@@ -5,10 +5,12 @@
 //! - a Mac node's, `install-record` in its prefix, root's: the two folders (`root`), each folder it made
 //!   (`dir`), each file with its sha256 (`file`), the files the daemon will write (`data`), links with
 //!   their target (`link`), daemons with their data folder (`daemon`), and the role account and its group
-//!   with their numbers (`account`, `group`) when it made them. `older` says that a node without a record
-//!   was there before.
+//!   with their numbers (`account`, `group`) when it made them.
 //! - an engine folder's, `.install-record` in it, with paths in the folder; the updater writes it too.
 //! - the client's, `install-record` beside `VERSION`, with paths in the install folder.
+//!
+//! `older` says that there was an install without a record before: the installer or `ragon update` began this
+//! one over it, so what it does not name is judged as without a record.
 //!
 //! A thing is noted before it is made, and only when it was not there: what a person had stays theirs. A
 //! file or a link that is replaced with each version is noted each time, so one path can have more than one
@@ -108,6 +110,23 @@ impl Record {
     }
 }
 
+/// Begins the record of an install that was made before there was one, with these lines, an `older`
+/// one among them: it names what an update puts in place, and says nothing of the rest. One that is there stays.
+pub fn begin(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(record).is_ok() {
+        return Ok(());
+    }
+    // Whole or not at all: a record without its header is refused.
+    let new = record.with_extension("new");
+    let mut text = format!("{HEADER}\n");
+    text.extend(lines.iter().map(|(kind, value, path)| format!("{kind}\t{value}\t{path}\n")));
+    std::fs::write(&new, text)?;
+    // Whatever the umask: the uninstaller refuses a record that others can write.
+    #[cfg(unix)]
+    std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    std::fs::rename(&new, record)
+}
+
 /// Notes files and links that are about to be put in place, as (kind, value, path), in a record that is
 /// there; without one there is none to keep, and the uninstall of such an install goes by other proof.
 pub fn note(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result<()> {
@@ -179,6 +198,10 @@ mod tests {
         let new = [("file", "b".to_string(), "bin/ragon".to_string()), ("link", "engine-2".to_string(), "engine".to_string())];
         note(&path, &new).unwrap();
         assert!(!path.exists());
+        begin(&path, &[("older", "-".into(), "bin".into())]).unwrap();
+        begin(&path, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{HEADER}\nolder\t-\tbin\n"), "one that is there stays");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         std::fs::write(&path, format!("{HEADER}\nfile\ta\tbin/ragon\nlink\tengine-1\tengine\nfile\tcut sh")).unwrap();
         note(&path, &new).unwrap();
         let record = Record::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
