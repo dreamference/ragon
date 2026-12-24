@@ -6,7 +6,7 @@ use crate::gate::{self, Consult};
 use crate::packet::{self, Inputs};
 use crate::rollout::{self, Item};
 use crate::schema::{self, Answer, Verdict};
-use crate::store::{State, Store};
+use crate::store::Store;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -508,30 +508,26 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     };
     let rollout = rollout::parse(&rollout_text);
     let items = &rollout.items;
-    let state = store.load(&session).unwrap_or_else(|| State { head: git_head(&cwd), ..State::default() });
-
-    // Whether the retry after the last stuck consult passed. The hook that takes it off the state records it.
-    let passed = |state: &State| {
-        state.pending.as_ref().is_some_and(|(_, key, at)| {
-            items.iter().enumerate().skip(*at).any(|(index, item)| {
-                item.exit_code() == Some(0)
-                    && item.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str())
-                    && rollout.follows(index, key, state)
-            })
-        })
-    };
-    if passed(&state) {
-        let recorded = store.update(&session, &state.head, |saved| {
-            let ours = passed(saved);
-            if ours {
-                saved.pending = None;
-            }
-            // An answer about another command may have taken its place: the retry passed all the same.
-            ours || (saved.pending.is_some() && saved.pending != state.pending)
-        });
-        if recorded == Some(true) {
-            store.record_retry(&session, "stuck", true);
+    let state = match store.resume(&session, || git_head(&cwd)) {
+        Ok(state) => state,
+        Err(why) => {
+            // What was answered before is not known, and nothing can be saved: asking now would ask at every failure.
+            store.log(&session, "state", "not-read", &why.to_string());
+            return None;
         }
+    };
+
+    // Whether the retry after the last stuck consult passed. The hook that marks the watch records it. The
+    // record follows the save: when that fails there is none, and the watch stays for the next hook.
+    let passed = state.pending.as_ref().filter(|(_, key, at)| {
+        items.iter().enumerate().skip(*at).any(|(index, item)| {
+            item.exit_code() == Some(0)
+                && item.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str())
+                && rollout.follows(index, key, &state)
+        })
+    });
+    if passed.is_some_and(|watch| store.update(&session, &state.head, |saved| saved.take(watch)) == Some(true)) {
+        store.record_retry(&session, "stuck", true);
     }
 
     // Codex runs this hook after every tool. Only the event of the failed command itself is about the
@@ -653,7 +649,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         entry.at_ms = crate::store::now_ms().max(entry.at_ms);
         if let Some(advice) = advised {
             entry.advice = advice;
-            saved.pending = Some((String::new(), slot, items.len()));
+            saved.pending = Some((data["tool_use_id"].as_str().unwrap_or_default().into(), slot, items.len()));
         }
     });
     output

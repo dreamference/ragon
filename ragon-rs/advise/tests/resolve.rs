@@ -233,7 +233,7 @@ fn a_session_name_cannot_leave_the_folder_and_the_log_keeps_one_clipped_line() {
     let long = "a".repeat(120);
     store.update(&long, "", |saved| *saved = Default::default());
     assert!(dir.join(format!("{}.state.json", "a".repeat(80))).exists());
-    assert!(store.load(&long).is_some());
+    assert!(store.load(&long).is_ok());
     assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");
     assert_eq!(iso(4_107_542_399), "2100-02-28T23:59:59Z");
     let _ = std::fs::remove_dir_all(&dir);

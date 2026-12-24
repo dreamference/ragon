@@ -123,6 +123,6 @@ fn a_state_file_from_an_older_build_loads_with_defaults_and_a_torn_one_is_none()
     assert_eq!(state.commands["make t"], CommandState { rounds: 1, at: 0, advice: String::new(), told: false, ..CommandState::default() });
     assert!(state.pending.is_none());
     std::fs::write(dir.join("torn.state.json"), r#"{"head":"h","comm"#).unwrap();
-    assert_eq!(store.load("torn"), None);
+    assert_eq!(store.load("torn").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     let _ = std::fs::remove_dir_all(&dir);
 }
