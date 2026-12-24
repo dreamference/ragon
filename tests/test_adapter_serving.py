@@ -174,7 +174,6 @@ def test_an_installed_adapter_turns_on_the_recipes_lora_flags_behind_the_gate(
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1889: SGLang's idle check ends the server")
 @pytest.mark.parametrize("adapters", [False, True])
 def test_sglangs_idle_check_warns_instead_of_ending_the_server(verified, adapters):
     # Strict (the image's default), one request that fills the context ended the server at idle:
