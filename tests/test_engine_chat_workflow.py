@@ -4,6 +4,7 @@ import functools
 import hashlib
 import json
 import os
+import py_compile
 import shutil
 import socket
 import subprocess
@@ -975,6 +976,30 @@ def test_an_output_that_ctest_cut_is_refused(recorded: HandRun) -> None:
     recorded.write(report(PASSES | {"tiny_chat": f"....\n{cut}"}))
     output = recorded.gate()
     assert output and "tiny_chat: truncated CTest output" in output
+
+
+def test_python_bytecode_under_ragon_rs_does_not_change_the_build_key(
+    recorded: HandRun, tmp_path: Path
+) -> None:
+    ragon_rs = tmp_path / "ragon-rs"
+    # A copy of its own: the test writes into it, and the key's walk does not follow linked folders.
+    shutil.copytree(
+        ROOT / "ragon-rs",
+        ragon_rs,
+        symlinks=True,
+        ignore=shutil.ignore_patterns("__pycache__", "target"),
+    )
+    (recorded.root / "ragon-rs").unlink()
+    (recorded.root / "ragon-rs").symlink_to(ragon_rs)
+    assert recorded.gate() is None, "the copy must have the checkout's key before the bytecode"
+    bytecode = ragon_rs / "desk-env/bin/__pycache__/desk_limits.cpython-312.pyc"
+    py_compile.compile(
+        str(ragon_rs / "desk-env/bin/desk_limits.py"),
+        cfile=str(bytecode),
+        doraise=True,
+    )
+    assert bytecode.is_file()
+    assert recorded.gate() is None
 
 
 class Build:
