@@ -1888,3 +1888,53 @@ async fn a_forge_attachment_that_is_cut_off_counts_the_bytes_of_its_files_that_c
     }
     assert_left(&app, &ann, 28, "1 of 20 came, twice").await;
 }
+
+/// A form with one file of 20, cut into the head with the file's first `len` bytes and the rest.
+fn form_up_to(len: usize) -> (usize, Vec<u8>) {
+    let whole = form_of("b7", &[(r#"Content-Disposition: form-data; name="a"; filename="b""#, 20)]);
+    let tail = 20 - len + "\r\n--b7--\r\n".len();
+    (whole.len(), whole[..whole.len() - tail].to_vec())
+}
+
+fn cut_form(session: &(String, String), len: usize, came: &[Vec<u8>], breaks: bool) -> Request<Body> {
+    let mut request = cut_upload("/forge/ann/repo/issues/attachments", session, Some(len), came, breaks);
+    request.headers_mut().insert(header::CONTENT_TYPE, "multipart/form-data; boundary=b7".parse().unwrap());
+    request
+}
+
+#[tokio::test]
+async fn a_forge_attachment_is_refused_as_soon_as_the_day_is_used_up() {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    assert_eq!(posted(&app, "/api/upload", &ann, 25, true).await, 200);
+    // 5 are left, and the file's sixth byte is one too many: the rest is not waited for.
+    let (len, five) = form_up_to(5);
+    let mut fits = Box::pin(send(&app, cut_form(&ann, len, std::slice::from_ref(&five), false)));
+    assert!(futures::future::poll_immediate(&mut fits).await.is_none(), "5 fit");
+    let one = Box::pin(send(&app, cut_form(&ann, len, &[form_up_to(1).1], false)));
+    assert_eq!(futures::future::poll_immediate(one).await.expect("read on past the day").status, 413, "the first holds all 5");
+    drop(fits);
+    assert_eq!(posted(&app, "/api/upload", &ann, 1, true).await, 413, "the 5 that came count");
+}
+
+#[tokio::test]
+async fn an_upload_that_gives_back_leaves_what_a_form_beside_it_has_counted() {
+    let r = upload_rig();
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    let mut under_way = Box::pin(send(&app, cut_upload("/api/upload", &ann, Some(25), &[vec![b'x']], false)));
+    assert!(futures::future::poll_immediate(&mut under_way).await.is_none());
+    // The upload holds 25 of the day's 30. A form that is cut off after 4 counts them, and so does one
+    // whose last bytes, a line that may be a boundary, are told to be the file's only when it breaks off.
+    let (len, came) = form_up_to(4);
+    assert_eq!(send(&app, cut_form(&ann, len, &[came], true)).await.status, 400);
+    let (len, mut came) = form_up_to(0);
+    came.extend_from_slice(b"\r\n--b");
+    assert_eq!(send(&app, cut_form(&ann, len, &[came], true)).await.status, 400);
+    drop(under_way);
+    // 1 of the upload, 4 and 5 of the forms: 20 are left.
+    assert_eq!(posted(&app, "/api/upload", &ann, 21, true).await, 413);
+    assert_eq!(posted(&app, "/api/upload", &ann, 20, true).await, 200);
+    assert_eq!(posted(&app, "/api/upload", &ann, 1, true).await, 413);
+}

@@ -1028,11 +1028,12 @@ impl Allowance {
         Self { svc: svc.clone(), account: account.to_string(), day: 0, taken: 0, received: 0 }
     }
 
-    /// Whether the day has `len` more bytes; they are taken if so.
-    fn take(&mut self, len: u64) -> bool {
+    /// Whether `count` ([`Limiter::upload`] or [`Limiter::upload_more`]) has `len` more bytes; they
+    /// are taken if so.
+    fn take(&mut self, len: u64, count: fn(&mut Limiter, &str, u64, u64) -> Size) -> bool {
         let now = self.svc.now();
         let mut limiter = lock(&self.svc.limiter);
-        if limiter.upload(&self.account, len, now) != Size::Ok {
+        if count(&mut limiter, &self.account, len, now) != Size::Ok {
             return false;
         }
         let day = limiter.upload_day(now);
@@ -1123,7 +1124,7 @@ async fn within_size(svc: &Arc<Service>, account: &str, request: Request) -> Res
             let size = lock(&svc.limiter).check_body(len);
             return if size == Size::Ok { Ok(request) } else { Err(too_large()) };
         };
-        if !allowance.take(len) {
+        if !allowance.take(len, Limiter::upload) {
             return Err(too_large());
         }
         return Ok(request.map(|inner| Body::new(Received { inner, allowance: Some(allowance) })));
@@ -1138,7 +1139,7 @@ async fn within_size(svc: &Arc<Service>, account: &str, request: Request) -> Res
     while let Some(piece) = stream.next().await {
         let piece = piece.map_err(|_| bare(StatusCode::BAD_REQUEST))?;
         let len = piece.len() as u64;
-        let fits = read.len() as u64 + len <= max && allowance.as_mut().is_none_or(|allowance| allowance.take(len));
+        let fits = read.len() as u64 + len <= max && allowance.as_mut().is_none_or(|allowance| allowance.take(len, Limiter::upload));
         if !fits {
             if let Some(allowance) = allowance {
                 allowance.refuse();
@@ -1186,59 +1187,93 @@ impl Drop for Reading<'_> {
     }
 }
 
-/// What has come of a form. Dropped before the form is over (the visitor broke it off, or it took too
-/// long), the bytes of its files that came count for the account's day.
-struct Form<'a> {
-    svc: &'a Service,
-    account: &'a str,
-    boundary: &'a str,
+/// A form as it comes. The bytes of its files are taken from the account's day piece by piece and
+/// stay counted when it is dropped before it is over (the visitor broke it off, or it took too long).
+struct Form {
+    allowance: Allowance,
     read: Vec<u8>,
+    files: FormFiles,
+    /// The file bytes counted so far.
+    counted: u64,
     over: bool,
 }
 
-impl Drop for Form<'_> {
-    fn drop(&mut self) {
-        if !self.over {
-            let came = form_files(&self.read, self.boundary).iter().sum();
-            lock(&self.svc.limiter).upload_cut(self.account, came, self.svc.now());
+impl Form {
+    /// Takes the file bytes that came since the last look; `end` when the form is whole. False when a
+    /// file is over its size, the files over the day or the rest over `body_max`.
+    fn count(&mut self, end: bool, file_max: u64, rest_max: u64) -> bool {
+        self.files.read(&self.read, end);
+        let (all, largest) = self.files.sizes(&self.read);
+        // Until the form is whole, a few bytes may still turn out to be a file's or a boundary's.
+        let unsure = if end { 0 } else { self.files.unsure() };
+        if largest > file_max || (self.read.len() as u64).saturating_sub(all) > rest_max.saturating_add(unsure) {
+            return false;
         }
+        let more = all.saturating_sub(self.counted);
+        if more > 0 && !self.allowance.take(more, Limiter::upload_more) {
+            return false;
+        }
+        // A long line that was taken for a file's can prove to be a boundary with blanks behind it.
+        self.allowance.received = (self.allowance.received + more).saturating_sub(self.counted.saturating_sub(all));
+        self.counted = all;
+        true
+    }
+
+    /// The page itself refuses the form for its size: nothing of it counts.
+    fn refuse(mut self) -> Response {
+        self.over = true;
+        self.allowance.received = 0;
+        bare(StatusCode::PAYLOAD_TOO_LARGE)
+    }
+}
+
+impl Drop for Form {
+    fn drop(&mut self) {
+        if self.over {
+            return;
+        }
+        // The last bytes can no longer be a boundary's.
+        self.files.read(&self.read, true);
+        let rest = self.files.sizes(&self.read).0.saturating_sub(self.counted);
+        let svc = &self.allowance.svc;
+        lock(&svc.limiter).upload_cut(&self.allowance.account, rest, svc.now());
     }
 }
 
 /// A form sent to the forge: each of its files within a file's size, all of them within the account's
-/// day, and the rest (its fields and the frame around the files) within `body_max`. It is read whole
-/// before it goes on; an account's forms together hold no more than a day's files and one body.
-async fn form_within_size(svc: &Service, account: &str, request: Request, boundary: &str) -> Result<Request, Response> {
-    let too_large = || bare(StatusCode::PAYLOAD_TOO_LARGE);
-    let (rest_max, max) = {
+/// day, and the rest (its fields and the frame around the files) within `body_max`; it is refused as
+/// soon as what came is over one of them. It is read whole before it goes on; an account's forms
+/// together hold no more than a day's files and one body.
+async fn form_within_size(svc: &Arc<Service>, account: &str, request: Request, boundary: &str) -> Result<Request, Response> {
+    let (file_max, rest_max, max) = {
         let limiter = lock(&svc.limiter);
         let cfg = limiter.config();
-        (cfg.body_max, cfg.upload_account_day_max.saturating_add(cfg.body_max))
+        (cfg.upload_file_max, cfg.body_max, cfg.upload_account_day_max.saturating_add(cfg.body_max))
     };
     let declared = request.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| crate::ascii_uint::<u64>(v));
     if declared.is_some_and(|len| len > max) {
-        return Err(too_large());
+        return Err(bare(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let mut reading = Reading { svc, key: name_key(account), bytes: 0 };
     let (parts, body) = request.into_parts();
     let mut stream = body.into_data_stream();
-    let mut form = Form { svc, account, boundary, read: Vec::new(), over: false };
+    let mut form =
+        Form { allowance: Allowance::new(svc, account), read: Vec::new(), files: FormFiles::new(boundary), counted: 0, over: false };
     while let Some(piece) = stream.next().await {
         let piece = piece.map_err(|_| bare(StatusCode::BAD_REQUEST))?;
         if !reading.add(piece.len() as u64, max) {
-            form.over = true;
-            return Err(too_large());
+            return Err(form.refuse());
         }
         form.read.extend_from_slice(&piece);
+        if !form.count(false, file_max, rest_max) {
+            return Err(form.refuse());
+        }
+    }
+    if !form.count(true, file_max, rest_max) {
+        return Err(form.refuse());
     }
     form.over = true;
-    let read = std::mem::take(&mut form.read);
-    let files = form_files(&read, boundary);
-    let rest = (read.len() as u64).saturating_sub(files.iter().sum());
-    if rest > rest_max || lock(&svc.limiter).upload_files(account, &files, svc.now()) != Size::Ok {
-        return Err(too_large());
-    }
-    Ok(Request::from_parts(parts, Body::from(read)))
+    Ok(Request::from_parts(parts, Body::from(std::mem::take(&mut form.read))))
 }
 
 /// The `boundary` of a multipart content type; empty when it names none.
@@ -1290,57 +1325,157 @@ fn names_file(line: &str) -> bool {
     })
 }
 
-/// The sizes of the files in a multipart body: the parts whose headers give a file name. Bytes that
-/// cannot be told to be a file's are left out, so they fall to the caller's limit for the rest.
-fn form_files(body: &[u8], boundary: &str) -> Vec<u64> {
-    let mut files = Vec::new();
-    if boundary.is_empty() {
-        return files;
+/// How long an unfinished line may grow with blanks behind the boundary and still be taken for one.
+const BOUNDARY_BLANKS: usize = 1024;
+
+/// The files in a multipart body that is still coming: the parts whose headers give a file name.
+/// Bytes that cannot be told to be a file's are left out, so they fall to the caller's limit for the
+/// rest.
+struct FormFiles {
+    /// `--` and the boundary; empty when the content type names none.
+    mark: Vec<u8>,
+    /// Where the first line that is not read yet starts, and how far its end was looked for.
+    at: usize,
+    looked: usize,
+    /// The headers of the part whose head is being read.
+    head: Option<Vec<String>>,
+    /// Where the content of the file being read starts.
+    file: Option<usize>,
+    /// The files that are over: their bytes, and the largest.
+    whole: u64,
+    largest: u64,
+    /// The closing boundary came.
+    last: bool,
+}
+
+impl FormFiles {
+    fn new(boundary: &str) -> Self {
+        let mark = if boundary.is_empty() { Vec::new() } else { format!("--{boundary}").into_bytes() };
+        Self { mark, at: 0, looked: 0, head: None, file: None, whole: 0, largest: 0, last: false }
     }
-    let mark = format!("--{boundary}");
-    // Where the content of the file being read starts.
-    let mut file: Option<usize> = None;
-    let mut close = |file: &mut Option<usize>, end: usize| {
-        if let Some(start) = file.take() {
-            files.push(end.saturating_sub(start) as u64);
+
+    /// Reads the lines of `body` that are new; `end` when no more comes, so the last line is one too.
+    fn read(&mut self, body: &[u8], end: bool) {
+        if self.mark.is_empty() {
+            return;
         }
-    };
-    let line_end = |from: usize| body[from..].iter().position(|b| *b == b'\n').map_or(body.len(), |n| from + n + 1);
-    let mut at = 0;
-    while at < body.len() {
-        let next = line_end(at);
-        let after = body[at..next].strip_prefix(mark.as_bytes());
-        let last = after.is_some_and(|after| after.starts_with(b"--"));
-        if !last && !after.is_some_and(|after| after.trim_ascii().is_empty()) {
-            at = next;
-            continue;
+        while !self.last && self.at < body.len() {
+            let next = match body[self.looked..].iter().position(|b| *b == b'\n') {
+                Some(n) => self.looked + n + 1,
+                None if end => body.len(),
+                None => {
+                    self.looked = body.len();
+                    return;
+                }
+            };
+            self.line(body, next);
+            (self.at, self.looked) = (next, next);
         }
-        // The line end before a boundary is the boundary's.
-        let end = at - usize::from(at > 0) - usize::from(at > 1 && body[at - 2] == b'\r');
-        close(&mut file, end);
-        if last {
-            return files;
+        if end {
+            self.close(body.len());
         }
-        // The part's headers, up to an empty line.
-        at = next;
-        let mut headers: Vec<String> = Vec::new();
-        while at < body.len() {
-            let next = line_end(at);
-            let line = String::from_utf8_lossy(&body[at..next]);
-            at = next;
-            if line.trim_ascii().is_empty() {
-                break;
+    }
+
+    /// The line from `at` to `next`.
+    fn line(&mut self, body: &[u8], next: usize) {
+        let at = self.at;
+        let line = &body[at..next];
+        if let Some(head) = &mut self.head {
+            let text = String::from_utf8_lossy(line);
+            if text.trim_ascii().is_empty() {
+                self.file = head.iter().any(|header| names_file(header)).then_some(next);
+                self.head = None;
+                return;
             }
             // A line that begins with a blank goes on with the header before it.
-            match headers.last_mut().filter(|_| line.starts_with([' ', '\t'])) {
-                Some(header) => header.push_str(line.trim_end()),
-                None => headers.push(line.trim_ascii().to_string()),
+            match head.last_mut().filter(|_| text.starts_with([' ', '\t'])) {
+                Some(header) => header.push_str(text.trim_end()),
+                None => head.push(text.trim_ascii().to_string()),
+            }
+            return;
+        }
+        let Some(after) = line.strip_prefix(self.mark.as_slice()) else { return };
+        self.last = after.starts_with(b"--");
+        if !self.last && !after.trim_ascii().is_empty() {
+            return;
+        }
+        // The line end before a boundary is the boundary's.
+        self.close(at - usize::from(at > 0) - usize::from(at > 1 && body[at - 2] == b'\r'));
+        self.head = (!self.last).then(Vec::new);
+    }
+
+    fn close(&mut self, end: usize) {
+        if let Some(start) = self.file.take() {
+            let len = end.saturating_sub(start) as u64;
+            self.whole += len;
+            self.largest = self.largest.max(len);
+        }
+    }
+
+    /// The file bytes read so far, and the largest file's. Of a file that is still coming, a last line
+    /// that may be a boundary and the line end before it are left out.
+    fn sizes(&self, body: &[u8]) -> (u64, u64) {
+        let Some(start) = self.file else { return (self.whole, self.largest) };
+        let line = &body[self.at..];
+        let boundary = match line.strip_prefix(self.mark.as_slice()) {
+            Some(after) => {
+                after.starts_with(b"--") || after == b"-" || (after.len() <= BOUNDARY_BLANKS && after.trim_ascii().is_empty())
+            }
+            None => self.mark.starts_with(line),
+        };
+        let content = &body[start..if boundary { self.at } else { body.len() }];
+        let content = content.strip_suffix(b"\n").unwrap_or(content);
+        let content = content.strip_suffix(b"\r").unwrap_or(content);
+        let len = content.len() as u64;
+        (self.whole + len, self.largest.max(len))
+    }
+
+    /// The most bytes that [`FormFiles::sizes`] leaves out though they may be a file's.
+    fn unsure(&self) -> u64 {
+        (self.mark.len() + BOUNDARY_BLANKS + 2) as u64
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::FormFiles;
+
+    /// The file bytes and the largest file of `body`, read in pieces of `size`; what is told on the
+    /// way never goes down and is never more than the whole.
+    fn sizes(body: &[u8], size: usize) -> (u64, u64) {
+        let mut files = FormFiles::new("b7");
+        let mut told = Vec::new();
+        for end in (0..body.len()).step_by(size).skip(1).chain([body.len()]) {
+            files.read(&body[..end], false);
+            told.push(files.sizes(&body[..end]));
+        }
+        files.read(body, true);
+        let whole = files.sizes(body);
+        assert!(told.iter().all(|(all, largest)| *all <= whole.0 && *largest <= whole.1), "pieces of {size}: {told:?}, {whole:?}");
+        assert!(told.is_sorted(), "pieces of {size}: {told:?}");
+        whole
+    }
+
+    #[test]
+    fn a_form_has_the_same_files_however_it_is_cut_into_pieces() {
+        let file = "--b7\r\nContent-Disposition: form-data; name=\"a\";\r\n filename=\"b\"\r\n\r\n";
+        let field = "--b7 \r\nContent-Disposition: form-data; name=\"filename\"\r\n\r\nabc\r\n";
+        for (body, all, largest) in [
+            (format!("{file}12345\r\n{field}{file}123\r\n--b7--\r\n"), 8, 5),
+            // Line ends and lines that only begin like a boundary are the file's.
+            (format!("{file}\r\n\r\n--b7x\r\n--b\r\n-\r\n\r\r\n--b7--"), 20, 20),
+            (format!("{file}\n\n\n--b7--\r\nafter it\r\n{file}12"), 2, 2),
+            // Broken off within a file, a boundary and a head.
+            (format!("{file}12\r"), 3, 3),
+            (format!("{file}12\r\n--b"), 7, 7),
+            (file[..file.len() - 4].to_string(), 0, 0),
+            ("no form at all\r\n".to_string(), 0, 0),
+        ] {
+            for size in 1..=body.len() {
+                assert_eq!(sizes(body.as_bytes(), size), (all, largest), "pieces of {size}: {body:?}");
             }
         }
-        file = headers.iter().any(|header| names_file(header)).then_some(at);
     }
-    close(&mut file, body.len());
-    files
 }
 
 async fn session_layer(State(svc): State<Arc<Service>>, request: Request, next: Next) -> Response {
