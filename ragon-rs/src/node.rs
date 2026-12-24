@@ -752,13 +752,19 @@ pub enum Resolution {
 
 /// Runs the tiers.
 pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
+    let pinned = inputs.pinned.as_deref().filter(|name| !name.trim().is_empty());
     if let Some(host) = inputs.configured.as_deref().filter(|host| !host.trim().is_empty()) {
-        return match &inputs.primary {
+        let resolution = match &inputs.primary {
             Some(id) if inputs.saved => saved_host(host, id, inputs, browser),
-            _ => Resolution::Host(host.to_string()),
+            _ => return Resolution::Host(host.to_string()),
         };
+        // It leads to a primary that cannot be told: the name typed for this command is the way out.
+        let way_out = pinned.is_some() && inputs.primary.as_deref() == Some("");
+        if !(way_out && matches!(resolution, Resolution::Refused(_))) {
+            return resolution;
+        }
     }
-    if let Some(name) = inputs.pinned.as_deref().filter(|name| !name.trim().is_empty()) {
+    if let Some(name) = pinned {
         let found = browser.browse(Some(&named(name)));
         return match the_one(&found, name) {
             Ok(Some(advert)) => arrive(&found, advert.clone(), false, None),
