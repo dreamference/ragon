@@ -9,6 +9,7 @@ union merge brings back after a fix removed them. It never adds a row: a mark wi
 
 import argparse
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -159,7 +160,12 @@ def differences(sources: dict[str, str], text: str) -> list[str]:
 
 
 def repository_sources(repo: Path = REPO, *, untracked: bool = True) -> dict[str, str]:
-    """Ragon's own Python, Rust and TypeScript sources: never ``codex/`` or a vendored tree."""
+    """Ragon's own Python, Rust and TypeScript sources: never ``codex/`` or a vendored tree.
+
+    Raises:
+        UnreadableTreeError: Without ``untracked`` the tree is the one that a commit holds, and a file of
+            it is not on disk, as in a sparse checkout, so nobody can say which marks it carries.
+    """
     others = ("--others", "--exclude-standard") if untracked else ()
     names = subprocess.run(
         ["git", "ls-files", "-z", "--cached", *others],
@@ -171,11 +177,11 @@ def repository_sources(repo: Path = REPO, *, untracked: bool = True) -> dict[str
     sources: dict[str, str] = {}
     for name in names:
         file = repo / name
-        if (
-            name.endswith((".py", ".rs", *TS_SUFFIXES))
-            and not FOREIGN & set(Path(name).parts)
-            and file.is_file()
-        ):
+        if not name.endswith((".py", ".rs", *TS_SUFFIXES)) or FOREIGN & set(Path(name).parts):
+            continue
+        if not untracked and not os.path.lexists(file):
+            raise UnreadableTreeError(f"{name} is in the index and not on disk")
+        if file.is_file():
             sources[name] = file.read_text(encoding="utf-8", errors="replace")
     return sources
 
