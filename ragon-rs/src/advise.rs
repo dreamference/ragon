@@ -289,7 +289,8 @@ fn discover() -> Discovery {
     let codex_home = ragon_airgapped::codex_home();
     let pin_of = |id: &str| {
         let home = codex_home.as_deref()?;
-        Some(crate::auth::pin::path(home, id)).filter(|path| !id.trim().is_empty() && path.is_file())
+        // The advert is at the model port: the machine's own authority where the pin is the cluster's.
+        Some(crate::auth::pin::of_machine(home, id)).filter(|path| !id.trim().is_empty() && path.is_file())
     };
     let (mut paired, mut unpaired) = (Vec::new(), Vec::new());
     for advert in crate::node::MdnsBrowser.browse(None) {
