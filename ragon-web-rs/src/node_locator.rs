@@ -541,7 +541,7 @@ static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> Option<String>> = std::sync:
 
 /// Gives this program the way to ask whom the installed node's service follows. That service of a Mac
 /// or Windows node has an account of its own and keeps the pin itself, so no person's home has it. What
-/// it says is read by a crate that is too large for this one (`ragon_remote_node::primary_only`).
+/// it says is read by a crate that is too large for this one (`ragon_supervisor::followed_primary`).
 pub fn set_service_primary(ask: fn() -> Option<String>) {
     let _ = SERVICE_PRIMARY.set(ask);
 }

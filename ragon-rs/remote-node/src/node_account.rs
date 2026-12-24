@@ -31,8 +31,10 @@ use std::time::{Duration, Instant};
 
 use ragon_supervisor::cli::{DEFAULT_SERVICE_NAME, default_state_dir};
 pub use ragon_supervisor::installed_node::{FoundNode, Unsure};
-#[cfg(any(windows, test))]
-use ragon_supervisor::installed_node::{Entry, the_one};
+#[cfg(test)]
+use ragon_supervisor::installed_node::{among, split_windows};
+#[cfg(all(test, windows))]
+use ragon_supervisor::installed_node::services;
 #[cfg(unix)]
 use ragon_supervisor::job_socket::{current_uid, peer_uid};
 use ragon_supervisor::json::{self, Value};
@@ -347,16 +349,15 @@ impl InstalledNode {
     /// # Errors
     /// It cannot be found out, or two nodes are installed.
     pub fn find() -> Result<Option<InstalledNode>, Unsure> {
-        #[cfg(target_os = "macos")]
-        return InstalledNode::in_plists(Path::new(ragon_supervisor::macos_launchd::DAEMONS_DIR));
+        Ok(ragon_supervisor::installed_node::find()?.map(InstalledNode::of))
+    }
+
+    fn of(FoundNode { name, program, state }: FoundNode) -> InstalledNode {
         #[cfg(windows)]
-        return Ok(among(&services::command_lines().map_err(Unsure::Unread)?)?.map(|FoundNode { name, program, state }| InstalledNode {
-            service: ServiceNode::new(&name).in_folder(&state),
-            state,
-            program,
-        }));
-        #[cfg(not(any(target_os = "macos", windows)))]
-        Ok(None)
+        let service = ServiceNode::new(&name).in_folder(&state);
+        #[cfg(unix)]
+        let service = ServiceNode::new(&state).named(&name);
+        InstalledNode { service, state, program }
     }
 
     /// The state folder of a service that was installed without `--state-dir`.
@@ -370,124 +371,7 @@ impl InstalledNode {
     /// As [`InstalledNode::find`].
     #[cfg(unix)]
     pub fn in_plists(daemons: &Path) -> Result<Option<InstalledNode>, Unsure> {
-        let node = ragon_supervisor::macos_launchd::daemon_node(daemons)?;
-        Ok(node.map(|FoundNode { name, program, state }| InstalledNode { service: ServiceNode::new(&state).named(&name), state, program }))
-    }
-}
-
-/// The node among Windows services (name, command line): the one that `server install` made.
-#[cfg(any(windows, test))]
-fn among(services: &[(String, String)]) -> Result<Option<FoundNode>, Unsure> {
-    let entry = |(name, line): &(String, String)| {
-        let words = split_windows(line);
-        let at = words.windows(3).position(|three| three == ["server", "run", "--service"])?;
-        Some(match ragon_supervisor::cli::parse(&words[at + 1..]) {
-            Ok(options) => Entry::Node(FoundNode { name: name.clone(), program: PathBuf::from(&words[0]), state: options.state_dir }),
-            Err(error) => Entry::Unclear(format!("the service {name}: {error}")),
-        })
-    };
-    the_one(services.iter().filter_map(entry).collect(), |one, other| {
-        format!("two nodes are installed on this PC, the services {} and {}; keep one", one.name, other.name)
-    })
-}
-
-/// The words of a Windows command line, as `CommandLineToArgvW` reads what
-/// `ragon_supervisor::cli::quote_windows_arg` wrote.
-#[cfg(any(windows, test))]
-fn split_windows(line: &str) -> Vec<String> {
-    let (mut words, mut word, mut quoted, mut slashes) = (Vec::new(), None::<String>, false, 0);
-    for c in line.chars() {
-        if c == '\\' {
-            slashes += 1;
-            continue;
-        }
-        let before = std::mem::take(&mut slashes);
-        if before > 0 {
-            // Before a quote, two are one.
-            word.get_or_insert_default().push_str(&"\\".repeat(if c == '"' { before / 2 } else { before }));
-        }
-        match c {
-            '"' if before % 2 == 1 => word.get_or_insert_default().push('"'),
-            '"' => {
-                quoted = !quoted;
-                word.get_or_insert_default();
-            }
-            ' ' | '\t' if !quoted => words.extend(word.take()),
-            _ => word.get_or_insert_default().push(c),
-        }
-    }
-    if slashes > 0 {
-        word.get_or_insert_default().push_str(&"\\".repeat(slashes));
-    }
-    words.extend(word);
-    words
-}
-
-/// The command lines of the installed services, from the registry: every account may read them
-/// there, while the service manager lists its services to nobody who came over SSH.
-#[cfg(windows)]
-mod services {
-    use std::ffi::c_void;
-    use std::ptr::{null, null_mut};
-
-    type Key = isize;
-    const LOCAL_MACHINE: Key = 0x8000_0002_u32 as i32 as Key;
-    const READ: u32 = 0x0002_0019;
-    /// A plain or an expandable text, given as it is written.
-    const TEXT: u32 = 0x1000_0000 | 0x2 | 0x4;
-    const DONE: i32 = 0;
-    const NO_MORE: i32 = 259;
-    const NAME_MAX: usize = 256;
-    /// Characters of the longest command line Windows takes.
-    const LINE_MAX: usize = 32_768;
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn RegOpenKeyExW(key: Key, path: *const u16, options: u32, access: u32, opened: *mut Key) -> i32;
-        fn RegEnumKeyExW(key: Key, index: u32, name: *mut u16, length: *mut u32, reserved: *const u32, class: *mut u16, class_length: *mut u32, written: *mut c_void) -> i32;
-        fn RegGetValueW(key: Key, path: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
-        fn RegCloseKey(key: Key) -> i32;
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain([0]).collect()
-    }
-
-    /// (name, command line) of each service that has one this account may read.
-    pub fn command_lines() -> Result<Vec<(String, String)>, String> {
-        let failed = |code: i32| format!("the installed services cannot be read: {}", std::io::Error::from_raw_os_error(code));
-        let (path, value) = (wide(r"SYSTEM\CurrentControlSet\Services"), wide("ImagePath"));
-        let mut services: Key = 0;
-        // SAFETY: the path ends in a NUL; the key is written before it is used and closed once.
-        let opened = unsafe { RegOpenKeyExW(LOCAL_MACHINE, path.as_ptr(), 0, READ, &mut services) };
-        if opened != DONE {
-            return Err(failed(opened));
-        }
-        let (mut lines, mut line) = (Vec::new(), vec![0u16; LINE_MAX]);
-        let ended = (0u32..).find_map(|index| {
-            let mut name = [0u16; NAME_MAX];
-            let (mut length, mut size) = (NAME_MAX as u32, (LINE_MAX * 2) as u32);
-            // SAFETY: each buffer lives through the call, which gets its true size and keeps to it;
-            // the name ends in a NUL.
-            let read = unsafe {
-                let listed = RegEnumKeyExW(services, index, name.as_mut_ptr(), &mut length, null(), null_mut(), null_mut(), null_mut());
-                if listed != DONE {
-                    return Some(listed);
-                }
-                RegGetValueW(services, name.as_ptr(), value.as_ptr(), TEXT, null_mut(), line.as_mut_ptr().cast(), &mut size)
-            };
-            if read == DONE {
-                let text = String::from_utf16_lossy(&line[..size as usize / 2]);
-                lines.push((String::from_utf16_lossy(&name[..length as usize]), text.trim_end_matches('\0').to_string()));
-            }
-            None
-        });
-        // SAFETY: opened above.
-        unsafe { RegCloseKey(services) };
-        match ended {
-            Some(NO_MORE) => Ok(lines),
-            other => Err(failed(other.unwrap_or_default())),
-        }
+        Ok(ragon_supervisor::macos_launchd::daemon_node(daemons)?.map(InstalledNode::of))
     }
 }
 
