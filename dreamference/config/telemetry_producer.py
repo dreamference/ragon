@@ -16,6 +16,7 @@ import socket
 import threading
 import time
 from collections import Counter, deque
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
@@ -68,7 +69,11 @@ class TelemetryProducer:
         self.path = directory / f"{component}.sock"
         self.queue: deque[bytes] = deque()
         self.queued = 0
+        # What was dropped since the start, told under a name of this producer's own.
         self.dropped: Counter[str] = Counter()
+        self.producer = secrets.token_hex(8)
+        # Whether `dropped` holds more than the present connection was told.
+        self.untold = False
         self.sending = False
         self.changed = threading.Condition()
         self.wire: socket.socket | None = None
@@ -141,7 +146,7 @@ class TelemetryProducer:
                 len(self.queue) >= QUEUE_MAX_RECORDS or self.queued + len(frame) > QUEUE_MAX_BYTES
             )
             if full:
-                self.dropped[QUEUE_FULL] += 1
+                self._drop(QUEUE_FULL)
             else:
                 self.queue.append(frame)
                 self.queued += len(frame)
@@ -161,7 +166,7 @@ class TelemetryProducer:
             return self.changed.wait_for(lambda: not self.queue and not self.sending, timeout)
 
     @classmethod
-    def _frame(cls, record: dict[str, str | int] | dict[str, dict[str, int]]) -> bytes:
+    def _frame(cls, record: Mapping[str, str | int | dict[str, int]]) -> bytes:
         payload = json.dumps(record, separators=(",", ":")).encode("ascii")
         return len(payload).to_bytes(4, "big") + payload
 
@@ -176,7 +181,7 @@ class TelemetryProducer:
             with self.changed:
                 self.sending = False
                 if not sent:
-                    self.dropped[UNAVAILABLE] += 1
+                    self._drop(UNAVAILABLE)
                 self.changed.notify_all()
 
     def _deliver(self, frame: bytes) -> bool:
@@ -198,14 +203,22 @@ class TelemetryProducer:
                 return True
         return False
 
+    def _drop(self, reason: str) -> None:
+        """Count one lost record; the caller holds the lock."""
+        self.dropped[reason] += 1
+        self.untold = True
+
     def _tell_drops(self, wire: socket.socket) -> None:
+        """Tell this connection the totals, unless it knows them.
+
+        Whether the last connection was read, or died with a report in its buffer, cannot be seen
+        from here: each one is told everything, and the writer counts what is new (tracker #1577).
+        """
         with self.changed:
-            dropped = dict(self.dropped)
+            dropped = dict(self.dropped) if self.untold else {}
+            self.untold = False
         if dropped:
-            wire.sendall(self._frame({"dropped": dropped}))
-            with self.changed:
-                self.dropped.subtract(dropped)
-                self.dropped += Counter()  # forgets the reasons that are back at zero
+            wire.sendall(self._frame({"producer": self.producer, "dropped": dropped}))
 
     def _connect(self) -> None:
         # A Windows Python has no Unix sockets; there every record is dropped as `unavailable`.
@@ -220,6 +233,8 @@ class TelemetryProducer:
             wire.close()
             raise
         self.wire = wire
+        with self.changed:
+            self.untold = True
 
     def _disconnect(self) -> None:
         # Part of a record may be on the wire: only a new connection starts at a boundary.
