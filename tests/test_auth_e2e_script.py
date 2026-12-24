@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import py_compile
+import shutil
 import subprocess
 import sys
 import threading
@@ -646,6 +647,21 @@ def test_a_required_e11_that_was_not_run_fails_the_gate(tmp_path: Path) -> None:
     assert done.returncode == 1, done.stdout + done.stderr
     assert "[FAIL] E11:" in done.stdout and "AUTH_E2E_REQUIRE_E11" in done.stdout
     assert "RED: hold the release" in done.stdout
+
+
+def test_required_e11_skips_when_timeout_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "without-timeout"
+    bin_dir.mkdir()
+    for command in ("bash", "dirname", "od", "tr"):
+        executable = shutil.which(command)
+        assert executable is not None, command
+        (bin_dir / command).symlink_to(executable)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    with pytest.raises(pytest.skip.Exception, match="GNU timeout"):
+        test_a_required_e11_that_was_not_run_fails_the_gate(tmp_path)
 
 
 def test_a_broken_owner_step_fails_e11(tmp_path: Path) -> None:
