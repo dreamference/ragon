@@ -307,6 +307,7 @@ fn write_record(layout: &Layout, base: &Path) {
         installed: kept(NEW),
         previous: Some(kept(OLD)),
         activated: 0,
+        since: None,
         operation: None,
         target: None,
         operation_id: String::new(),
@@ -317,6 +318,9 @@ fn write_record(layout: &Layout, base: &Path) {
         result: String::new(),
         leftovers: Vec::new(),
         boot: None,
+        copy: FirstCopy::Sealed,
+        prepared: false,
+        tried: None,
         watchdog: None,
     };
     atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();

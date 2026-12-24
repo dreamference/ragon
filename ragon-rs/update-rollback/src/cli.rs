@@ -69,6 +69,7 @@ pub fn run<H: Host + ?Sized>(
         Ok(Outcome::Nothing) => ("Nothing was unfinished.".into(), 0),
         Ok(Outcome::Restart) => (PREPARED.into(), 0),
         Ok(Outcome::Adopted) => ("Done: update rollback is set up.".into(), 0),
+        Ok(Outcome::Kept(why)) => (format!("{why}."), 1),
         Ok(Outcome::Done) => ("Done: the previous version is installed.".into(), 0),
         Ok(Outcome::Returned(why)) => (
             format!("Went back to the version that was installed: {why}."),

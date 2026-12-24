@@ -143,6 +143,7 @@ impl Mac {
             },
             previous: None,
             activated: 0,
+            since: None,
             operation: None,
             target: None,
             operation_id: String::new(),
@@ -153,6 +154,9 @@ impl Mac {
             result: String::new(),
             leftovers: Vec::new(),
             boot: None,
+            copy: FirstCopy::Sealed,
+            prepared: false,
+            tried: None,
             watchdog: None,
         };
         atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
@@ -436,6 +440,9 @@ fn only_a_restart_ends_the_set_up_and_open_old_paths_undo_it() {
         let path = mac.layout().record();
         let mut record: Record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         record.boot = Some(boot);
+        // No copy was made here.
+        record.copy = FirstCopy::Unsealed;
+        record.prepared = true;
         atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
         let engine = &mut Engine {
             layout: &mac.layout(),

@@ -222,6 +222,7 @@ impl Linux {
             },
             previous: None,
             activated: 0,
+            since: None,
             operation: None,
             target: None,
             operation_id: String::new(),
@@ -232,6 +233,9 @@ impl Linux {
             result: String::new(),
             leftovers: Vec::new(),
             boot: None,
+            tried: None,
+            copy: FirstCopy::Sealed,
+            prepared: false,
             watchdog: None,
         };
         atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();

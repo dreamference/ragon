@@ -1,5 +1,5 @@
 use crate::files::{self, Change, Launch, Manifest};
-use crate::record::{Attempt, Generation, Operation, Record, State, check_id};
+use crate::record::{Attempt, Generation, Moment, Operation, Record, State, check_id};
 use crate::{Host, Layout, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -66,6 +66,8 @@ pub enum Outcome {
     Restart,
     /// Rollback is set up.
     Adopted,
+    /// Rollback is not set up, and the copy of the installed version is kept, for this reason.
+    Kept(String),
     /// Nothing was unfinished.
     Nothing,
     /// The target is installed.
@@ -215,6 +217,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             "state": record.state,
             "update": record.installed.number(),
             "activated": record.activated,
+            // Whole seconds, rounded up; absent if not known.
+            "age": self.age_ms(&record).map(|age| age.div_ceil(1000)),
             "untried": self.enabled && record.previous.is_some() && record.watchdog.is_none(),
             "open": crate::open_paths(self.layout),
         })
@@ -291,7 +295,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         if self.host.healthy() {
             return refuse("The installed version is healthy");
         }
-        let at = match self.in_window(record.activated, record.activated) {
+        let at = match self.in_window(&record, None) {
             Ok(at) => at,
             Err(why) => return refuse(&why),
         };
@@ -299,17 +303,33 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         self.start_rollback(record, plan, "watchdog")
     }
 
-    /// The present time, if it is known, not before `earliest`, and inside the watchdog's window.
-    fn in_window(&self, activated: u64, earliest: u64) -> Result<u64> {
-        let now = self
-            .host
-            .now()
-            .filter(|now| activated != 0 && *now >= earliest)
-            .ok_or("The time since the update is not known")?;
-        if now - activated > WATCHDOG_WINDOW_S {
-            return Err("The time for an automatic rollback is over".into());
+    pub(crate) fn moment(&self) -> Option<Moment> {
+        Some(Moment {
+            boot: self.host.boot().ok()?,
+            ms: self.host.elapsed_ms()?,
+        })
+    }
+
+    /// The milliseconds since the installed version was committed, if they are known.
+    fn age_ms(&self, record: &Record) -> Option<u64> {
+        record.since.as_ref()?.until(&self.moment()?)
+    }
+
+    /// The present [`Host::elapsed_ms`], if the time since the update is known and inside the watchdog's
+    /// window. `last` is the reading before this one.
+    fn in_window(&self, record: &Record, last: Option<u64>) -> Result<u64> {
+        let since = record.since.as_ref();
+        let now = since
+            .zip(self.age_ms(record))
+            .map(|(since, age)| (age, since.ms + age))
+            .filter(|(_, now)| last.is_none_or(|last| *now >= last));
+        match now {
+            None => Err("The time since the update is not known".into()),
+            Some((age, _)) if age > WATCHDOG_WINDOW_S * 1000 => {
+                Err("The time for an automatic rollback is over".into())
+            }
+            Some((_, now)) => Ok(now),
         }
-        Ok(now)
     }
 
     fn alert_unless_done(&mut self, result: &Result<Outcome>) {
@@ -381,10 +401,11 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 Ok(Outcome::Nothing)
             }
             State::Adopting => self.finish_adoption(record),
-            State::Leaving => {
+            State::Leaving | State::Kept => {
                 let why = record.result.clone();
-                self.leave(record, &why)
+                self.withdraw(record, &why)
             }
+            State::Fallback => self.fall_back_again(record),
             State::Repair => Err(format!("the installation needs repair: {}", record.result)),
             State::Claimed => {
                 let why = self.abandon(record, interrupted);
@@ -429,7 +450,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         if let Some(attempt) = record.watchdog.filter(|_| unconfirmed(&record)) {
             // A time inside the record is older than the record. Only a clock read after the write
             // shows that the record was on the disk in time, and nothing has been stopped yet.
-            if let Err(why) = self.in_window(record.activated, attempt.at) {
+            if let Err(why) = self.in_window(&record, Some(attempt.at)) {
                 return Err(self.abandon(record, &why));
             }
         }
@@ -472,7 +493,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         }
     }
 
-    fn try_start(&mut self, generation: &Generation, manifest: &Manifest) -> Result<()> {
+    pub(crate) fn try_start(&mut self, generation: &Generation, manifest: &Manifest) -> Result<()> {
         self.host
             .start(&self.layout.generation(&generation.id), &manifest.launch)?;
         if self.host.healthy() {
@@ -502,6 +523,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             record.leftovers.push(old.id);
         }
         record.activated = self.host.now().unwrap_or(0);
+        // Before the write, so the age counted from here is never too small.
+        record.since = self.moment();
         record.watchdog = None;
         record.result = if unhealthy.is_some() {
             "unhealthy"
@@ -696,7 +719,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     /// Seal, hashes, data, images and models of a target.
-    fn check(&self, target: &Generation, from: Option<&Generation>) -> Result<Manifest> {
+    pub(crate) fn check(&self, target: &Generation, from: Option<&Generation>) -> Result<Manifest> {
         let manifest = files::verify(self.layout, target)?;
         for (name, id) in &manifest.launch.images {
             if !self.host.image_present(id) {
@@ -793,6 +816,14 @@ pub(crate) fn settled(record: Record) -> Result<Record> {
         State::Adopting | State::Leaving => {
             Err("update rollback is being set up; restart this machine to finish that".into())
         }
+        State::Kept => Err(format!(
+            "update rollback was not set up ({}), and the installed version has not been started since; restart this machine to finish that",
+            record.result
+        )),
+        State::Fallback => Err(format!(
+            "the installed files do not start, and the kept copy of version {} runs in their place ({}). It cannot be updated from here yet (tracker #216). If the installed files are repaired, restart this machine: they are then tried again",
+            record.installed.version, record.result
+        )),
         _ => Err("an update or rollback is unfinished; run ragon-rescue --resume".into()),
     }
 }

@@ -290,6 +290,19 @@ mod tests {
         assert_eq!(os::boot().unwrap(), name);
     }
 
+    /// Whether it counts a suspend needs a real one (#219); this shows that it runs, in milliseconds.
+    #[test]
+    fn the_clock_of_the_deadline_counts_milliseconds() {
+        let (started, first) = (std::time::Instant::now(), os::elapsed_ms().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let passed = os::elapsed_ms().unwrap() - first;
+        let limit = started.elapsed().as_millis() + 50;
+        assert!(
+            passed >= 99 && u128::from(passed) <= limit,
+            "{passed} ms of {limit}"
+        );
+    }
+
     /// Makes and removes a real task that runs as SYSTEM, so only on request and as an administrator.
     #[cfg(windows)]
     #[test]

@@ -27,14 +27,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// What the set-up needs on a real machine and this version does not have (§7 of the spec); empty on a
-/// Mac and on Windows, which have every part.
+/// What the set-up needs on a real machine and this version does not have (§7 of the spec). No system has
+/// a check of all programs yet, see [`Host::one_version`]; a Mac and Windows lack only that.
 pub const MISSING: &str = if cfg!(target_os = "linux") {
-    "guarded containers"
+    "guarded containers, and a check that all installed programs are of one version"
 } else {
-    ""
+    "a check that all installed programs are of one version"
 };
 /// Why a rollback of Linux goes no further than its checks.
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
@@ -545,8 +545,19 @@ impl Host for Machine<'_> {
     fn fenced(&self, layout: &Layout) -> Result<()> {
         fence::verify(layout, os::FENCE)
     }
+    /// Not built yet, so nothing is sealed: a launcher that names its version says nothing about the
+    /// programs beside it.
+    fn one_version(&self, _folder: &Path, version: &str) -> Result<()> {
+        Err(format!(
+            "it is not known whether all installed programs are of version {version}"
+        ))
+    }
     fn now(&self) -> Option<u64> {
-        None
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        since.ok().map(|time| time.as_secs())
+    }
+    fn elapsed_ms(&self) -> Option<u64> {
+        os::elapsed_ms().ok()
     }
     fn boot(&self) -> Result<String> {
         os::boot().map_err(|error| format!("this boot has no name: {error}"))
@@ -582,6 +593,9 @@ impl Host for Machine<'_> {
     fn start(&mut self, folder: &Path, _launch: &Launch) -> Result<()> {
         self.admitted = Some(self.with_services(|services| services.start(folder))?);
         Ok(())
+    }
+    fn start_old(&mut self) -> Result<()> {
+        unknown()
     }
     fn healthy(&mut self) -> bool {
         let started = self.admitted.is_some();
