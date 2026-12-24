@@ -1,0 +1,30 @@
+{
+  "totals": [
+    {
+      "producer": "0123456789abcdef",
+      "dropped": { "unavailable": 5 }
+    },
+    {
+      "producer": "0000000000000001",
+      "dropped": { "queue_full": 10, "unavailable": 1 }
+    },
+    {
+      "producer": "fedcba9876543210",
+      "dropped": { "queue_full": 2, "record_too_large": 3, "unavailable": 4 }
+    }
+  ],
+  "new": [
+    { "dropped": { "unavailable": 1 } }
+  ],
+  "refused": [
+    { "producer": "0123456789ABCDEF", "dropped": { "unavailable": 1 } },
+    { "producer": "0123456789abcde", "dropped": { "unavailable": 1 } },
+    { "producer": 1, "dropped": { "unavailable": 1 } },
+    { "producer": "0123456789abcdef", "dropped": { "storage_full": 1 } },
+    { "producer": "0123456789abcdef", "dropped": { "unavailable": -1 } },
+    { "producer": "0123456789abcdef", "dropped": { "unavailable": "1" } },
+    { "producer": "0123456789abcdef", "dropped": { "unavailable": 1 }, "component": "gate" },
+    { "component": "gate", "dropped": { "unavailable": 1 } },
+    { "producer": "0123456789abcdef" }
+  ]
+}
