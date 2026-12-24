@@ -104,14 +104,40 @@ fn healthy_pid(dir: &Path) -> Option<u32> {
     (field(dir, "state").as_deref() == Some("healthy")).then(|| field(dir, "engine_pid")?.parse().ok())?
 }
 
+// Dropped on a failure too: the supervisor and its engine must not outlive the drill.
+struct Stop<'a>(&'a Path, u16);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        let _ = server(self.0, self.1, &["stop"], false);
+        let _ = std::fs::remove_dir_all(self.0);
+    }
+}
+
 #[test]
 fn a_killed_stand_in_is_restarted_with_backoff() {
-    let dir = state_dir("restart");
-    let port = free_port();
+    check_restart_backoff(false, &[1, 2]);
+}
+
+#[test]
+fn a_kill_after_a_failed_launch_adds_one_restart() {
+    check_restart_backoff(true, &[2]);
+}
+
+fn check_restart_backoff(fail_first_launch: bool, backoffs: &[u64]) {
+    let dir = state_dir(if fail_first_launch { "restart-after-failure" } else { "restart" });
+    // Reserve the port until the first stand-in fails to bind it.
+    let listener = fail_first_launch.then(|| TcpListener::bind(("127.0.0.1", free_port())).unwrap());
+    let port = listener.as_ref().map_or_else(free_port, |s| s.local_addr().unwrap().port());
+    let _stop = Stop(&dir, port);
     let mut sup = run_supervisor(&dir, port, &[]);
+    if let Some(listener) = listener {
+        wait_until(30, "the failed first launch", || field(&dir, "state").as_deref() == Some("waiting"));
+        drop(listener);
+    }
     wait_until(30, "first healthy engine", || healthy_pid(&dir).is_some());
     let mut pid = healthy_pid(&dir).unwrap();
-    for (round, backoff_s) in [1u64, 2].into_iter().enumerate() {
+    for (round, &backoff_s) in backoffs.iter().enumerate() {
         let killed_at = Instant::now();
         kill_pid(pid);
         wait_until(30, "the restarted engine", || healthy_pid(&dir).is_some_and(|p| p != pid));
@@ -123,18 +149,17 @@ fn a_killed_stand_in_is_restarted_with_backoff() {
         assert_ne!(field(&dir, "last_exit").as_deref(), Some("none"));
         pid = healthy_pid(&dir).unwrap();
     }
-    // What the user sees after both kills: the command answers for the running engine, not the dead ones.
+    // What the user sees after the kills: the command answers for the running engine, not the dead ones.
     let out = server(&dir, port, &["status"], false);
     let text = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(text.contains(&format!("\nstate: healthy\nsupervisor_pid: {}\nengine_pid: {pid}\n", sup.id())), "{text}");
-    assert!(text.contains("\nprobe: ok\nrestarts: 2\n"), "{text}");
+    assert!(text.contains(&format!("\nprobe: ok\nrestarts: {}\n", backoffs.len())), "{text}");
     std::fs::write(dir.join("stop"), "stop\n").unwrap();
     let status = sup.wait().unwrap();
     assert!(status.success());
     assert_eq!(field(&dir, "state").as_deref(), Some("stopped"));
     assert_eq!(field(&dir, "supervisor_pid").as_deref(), Some("none"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -185,11 +210,27 @@ fn killed_engine_comes_back(dir: &Path, status: impl Fn() -> Output) {
             wait_until(5, "server status exit 3 after the kill", || code() == Some(3));
         }
         wait_until(30, "the engine back after the kill", || healthy_pid(dir).is_some_and(|p| p != pid));
-        let out = status();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(out.status.code(), Some(0), "{text}");
-        assert!(text.contains(&format!("\nprobe: ok\nrestarts: {round}\n")), "{text}");
+        check_recovered_status(round, || {
+            let out = status();
+            (out.status.code(), String::from_utf8(out.stdout).unwrap())
+        });
     }
+}
+
+fn check_recovered_status(round: u64, mut status: impl FnMut() -> (Option<i32>, String)) {
+    let (code, text) = status();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(&format!("\nprobe: ok\nrestarts: {round}\n")), "{text}");
+}
+
+#[test]
+fn a_recovery_status_is_retried_after_a_transient_probe_failure() {
+    let mut statuses = [
+        (Some(3), "state: healthy\nprobe: no answer\nrestarts: 1\n".to_string()),
+        (Some(0), "state: healthy\nprobe: ok\nrestarts: 1\n".to_string()),
+    ].into_iter();
+    check_recovered_status(1, || statuses.next().expect("the next status sample"));
+    assert!(statuses.next().is_none());
 }
 
 /// Tracker #285: `server start`, not a supervisor the test spawned itself.
@@ -197,14 +238,6 @@ fn killed_engine_comes_back(dir: &Path, status: impl Fn() -> Output) {
 fn a_started_server_comes_back_after_a_kill_and_answers() {
     let dir = state_dir("startkill");
     let port = free_port();
-    // Dropped on a failure too: the detached supervisor and its engine must not outlive the test.
-    struct Stop<'a>(&'a Path, u16);
-    impl Drop for Stop<'_> {
-        fn drop(&mut self) {
-            let _ = server(self.0, self.1, &["stop"], false);
-            let _ = std::fs::remove_dir_all(self.0);
-        }
-    }
     let _stop = Stop(&dir, port);
     let out = server(&dir, port, &["start", "--wait", "20"], true);
     assert!(out.status.success(), "start: {}", String::from_utf8_lossy(&out.stderr));
