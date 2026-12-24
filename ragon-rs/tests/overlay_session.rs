@@ -475,10 +475,7 @@ async fn a_node_that_gives_no_info_is_not_accused_of_squatting() {
     // §16.5: "no answer" and "busy" are not the proof's failure.
     let gate = ca("gate");
     let home = home("silent", Some((NODE, &gate)));
-    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let closed = socket.local_addr().unwrap();
+    let (_held, closed) = closed_port();
     let refused = auth::prove_overlay(&resolves_to(closed), OVERLAY, closed.port(), &home, NODE).await.unwrap_err();
     assert!(matches!(refused, OverlayProof::NoAnswer(_)), "{refused:?}");
     // A session waits for such a primary (FRONTDOOR R47).
@@ -504,6 +501,58 @@ async fn the_session_url_is_https_at_the_overlay_name_and_a_failed_proof_leaves_
     let refused = ragon_launcher::node::overlay_session(&resolves_to(squatter), Some(&home), &remembered(squatter)).await.unwrap_err();
     assert!(refused.to_string().contains("did not prove it is") && !refused.to_string().contains("reset-pin"), "{refused}");
     assert!(proxy::overlay_binding().is_none());
+}
+
+/// A port of this machine that refuses every connection: bound, never listening. It is taken as long
+/// as the socket lives.
+fn closed_port() -> (tokio::net::TcpSocket, SocketAddr) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    (socket, addr)
+}
+
+#[test]
+async fn a_primary_whose_model_port_is_closed_is_reached_at_its_door_over_the_vpn() {
+    // Tracker #2186. The test's door is at a port of its own: the resolver names it for port 443.
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    const DOOR: u16 = ragon_node_locator::DOOR_PORT;
+    let gate = ca("gate");
+    let home = home("door", Some((NODE, &gate)));
+    let (_held, closed) = closed_port();
+    let at = |door: SocketAddr| {
+        move |name: &str, port: u16| {
+            assert_eq!(name, OVERLAY, "only the overlay name may be resolved");
+            vec![if port == DOOR { door } else { closed }]
+        }
+    };
+
+    let (door, seen) = node(&gate, &[OVERLAY], NODE, Info::Answer).await;
+    let url = ragon_launcher::node::overlay_session(&at(door), Some(&home), &remembered(closed)).await.expect("a session at the door");
+    assert_eq!(url, format!("https://{OVERLAY}:{DOOR}"));
+    let bound = proxy::overlay_binding().expect("bound");
+    assert!(bound.covers(&url) && bound.addresses == [door]);
+    let client = proxy::direct_client(Duration::from_secs(3)).unwrap();
+    assert!(client.get(format!("{url}/v1/models")).send().await.unwrap().status().is_success());
+    assert_eq!(seen.lock().unwrap().len(), 2, "the info document and the request");
+
+    // Whoever is at that port has to be the pinned node, by the same proof as at the model port.
+    let stranger = ca("stranger");
+    let (other_ca, sent) = node(&stranger, &[OVERLAY], NODE, Info::Answer).await;
+    let (other_id, _) = node(&gate, &[OVERLAY], "22222222-2222-4222-8222-222222222222", Info::Answer).await;
+    for wrong in [other_ca, other_id] {
+        let refused = ragon_launcher::node::overlay_session(&at(wrong), Some(&home), &remembered(closed)).await.unwrap_err();
+        assert!(refused.to_string().contains("did not prove it is"), "{refused}");
+        assert!(proxy::overlay_binding().is_none());
+    }
+    assert!(sent.lock().unwrap().is_empty(), "a stranger is sent nothing");
+
+    // One that answers at the model port and fails there is refused, whoever is at the door.
+    let model_port = |name: &str, port: u16| {
+        assert_eq!((name, port), (OVERLAY, other_ca.port()), "the door is not asked");
+        vec![other_ca]
+    };
+    assert!(matches!(auth::prove_overlay(&model_port, OVERLAY, other_ca.port(), &home, NODE).await, Err(OverlayProof::Failed(_))));
 }
 
 #[test]
