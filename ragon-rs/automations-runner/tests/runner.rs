@@ -1422,7 +1422,7 @@ fn a_heartbeat_answers_nothing_in_a_turn_a_tab_was_given() {
         let (rec, log, _) = go(&fx, &beat, stub, false, Some(Duration::from_millis(600)));
         assert_eq!(declined(&log), answered, "{rec:?}");
         let saved = fx.store.load_run("daily-check", "run-1").unwrap();
-        assert_eq!(saved.person_turns, [claimed], "the run's own saves keep the claim");
+        assert!(saved.person_turns.keys().eq([claimed]), "the run's own saves keep the claim");
         assert_eq!(saved.turn_id, rec.turn_id);
         if claimed == "turn1" {
             assert_eq!((rec.state, rec.turn_id.as_deref()), (RunState::Skipped, None), "{rec:?}");

@@ -2395,7 +2395,7 @@ fn stored_run(store: &AutomationStore, record: &RunRecord) -> Option<RunRecord> 
 }
 
 /// Writes the record, with the store's lock held. Whose a turn is stays as `stored` has it: a copy
-/// read before a claim does not undo the claim.
+/// read before a claim does not undo the claim, nor bring back one that was taken back.
 fn write_run(
     store: &AutomationStore,
     record: &RunRecord,
@@ -2414,11 +2414,7 @@ fn write_run(
     let mut record = record.clone();
     if let Some(stored) = stored {
         record.turn_id = record.turn_id.or_else(|| stored.turn_id.clone());
-        for turn in &stored.person_turns {
-            if !record.person_turns.contains(turn) {
-                record.person_turns.push(turn.clone());
-            }
-        }
+        record.person_turns = stored.person_turns.clone();
     }
     let bytes =
         serde_json::to_vec_pretty(&record).map_err(|e| AutomationError::Json(e.to_string()))?;
@@ -2439,7 +2435,7 @@ pub(crate) fn store_claim_turn(
     let stored = stored_run(store, record);
     if stored
         .as_ref()
-        .is_some_and(|run| run.person_turns.iter().any(|turn| turn == turn_id))
+        .is_some_and(|run| run.person_turns.contains_key(turn_id))
     {
         return Ok(false);
     }
@@ -2450,24 +2446,50 @@ pub(crate) fn store_claim_turn(
     Ok(true)
 }
 
-pub(crate) fn store_claim_turn_for_person(
+pub(crate) fn store_give_turn_to_person(
     store: &AutomationStore,
-    automation_id: &str,
-    run_id: &str,
+    runs: &[(&str, &str)],
     turn_id: &str,
+    token: &str,
+    deliver: impl FnOnce() -> bool,
 ) -> Result<bool> {
-    validate_automation_id(automation_id)?;
-    validate_automation_id(run_id)?;
+    for (automation_id, run_id) in runs {
+        validate_automation_id(automation_id)?;
+        validate_automation_id(run_id)?;
+    }
     let _lock = store.acquire_lock()?;
-    let mut run = store_load_run(store, automation_id, run_id)?;
-    if let Some(owned) = &run.turn_id {
-        return Ok(owned != turn_id);
+    let mut written = Vec::new();
+    let mut claim = || -> Result<bool> {
+        for &(automation_id, run_id) in runs {
+            let mut run = store_load_run(store, automation_id, run_id)?;
+            match run.turn_id.as_deref() {
+                Some(owned) if owned == turn_id => return Ok(false),
+                Some(_) => continue,
+                None => {}
+            }
+            let before = run
+                .person_turns
+                .insert(turn_id.to_owned(), token.to_owned());
+            write_run(store, &run, None)?;
+            if before.is_none() {
+                written.push((automation_id, run_id));
+            }
+        }
+        Ok(true)
+    };
+    let claimed = claim();
+    if matches!(claimed, Ok(true)) && deliver() {
+        return Ok(true);
     }
-    if !run.person_turns.iter().any(|turn| turn == turn_id) {
-        run.person_turns.push(turn_id.to_owned());
-        write_run(store, &run, None)?;
+    for (automation_id, run_id) in written {
+        let mut run = store_load_run(store, automation_id, run_id)?;
+        // Where the lock keeps nobody out (Windows), another client may have taken the claim.
+        if run.person_turns.get(turn_id).is_some_and(|own| own == token) {
+            run.person_turns.remove(turn_id);
+            write_run(store, &run, None)?;
+        }
     }
-    Ok(true)
+    claimed.map(|_| false)
 }
 
 /// True when a stored run record names the folder and file it was found in,
