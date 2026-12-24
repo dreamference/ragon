@@ -1340,12 +1340,18 @@ async fn took(what: &str, mut check: impl FnMut() -> bool) -> Duration {
     started.elapsed()
 }
 
+// A scheduler stall longer than the old latency budget, without loading the host.
+fn stall_runtime() {
+    std::thread::sleep(Duration::from_millis(650));
+}
+
 #[tokio::test]
-async fn latency_a_polled_message_becomes_a_turn_inside_the_bound() {
+async fn latency_a_polled_message_becomes_a_turn_after_a_scheduler_stall() {
     let mut best = Duration::MAX;
     for n in 0..3u64 {
         let mut rig = rig("lat-turn", false, false).await;
         let started = std::time::Instant::now();
+        stall_runtime();
         rig.poll(batch("c1", vec![msg(1 + n, USER, "hello", "ctx-1")])).await;
         took("turn/start", || !rig.turn_starts().is_empty()).await;
         best = best.min(started.elapsed());
@@ -1354,12 +1360,13 @@ async fn latency_a_polled_message_becomes_a_turn_inside_the_bound() {
 }
 
 #[tokio::test]
-async fn latency_the_first_output_is_typing_and_the_working_line_soon_after_the_message() {
+async fn latency_typing_and_the_working_line_appear_after_a_scheduler_stall() {
     let mut typing_best = Duration::MAX;
     let mut line_best = Duration::MAX;
     for _ in 0..3 {
         let mut rig = rig("lat-first", false, false).await;
         let started = std::time::Instant::now();
+        stall_runtime();
         rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
         // The agent has said nothing; the hub's own draft is what shows the turn is alive.
         took("typing", || !rig.stand.calls_to("/ilink/bot/sendtyping").is_empty()).await;
