@@ -5,6 +5,7 @@ a half-written path; the removal goes through the hub's cache API and touches on
 revision of the one repository, and a cache it cannot scan is left alone.
 """
 
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -33,6 +34,7 @@ from tests.test_adapters import (
 )
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
+ADAPTER_FOLDER = "models--org--adapter"
 
 
 def _hub(monkeypatch, **functions):
@@ -76,51 +78,81 @@ def test_a_download_fetches_only_the_named_files_at_the_commit(monkeypatch, tmp_
     ]
 
 
-class _Cache:
-    def __init__(self, repos):
-        self.repos = repos
-        self.deleted = []
+def _cached(cache, folder, commit, **files):
+    """One snapshot in the hub cache's own layout; a file given as a path links to that blob."""
+    snapshot = cache / folder / "snapshots" / commit
+    snapshot.mkdir(parents=True)
+    for name, content in files.items():
+        if isinstance(content, bytes):
+            (snapshot / name).write_bytes(content)
+        else:
+            (snapshot / name).symlink_to(content)
+    return snapshot
 
-    def delete_revisions(self, *revisions):
-        self.deleted.append(revisions)
-        return types.SimpleNamespace(execute=lambda: self.deleted.append("executed"))
 
-
-def _repo(repo_id, *commits):
-    revisions = [types.SimpleNamespace(commit_hash=commit) for commit in commits]
-    return types.SimpleNamespace(repo_id=repo_id, revisions=revisions)
+def _blob(cache, folder, name):
+    blob = cache / folder / "blobs" / name
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(name.encode())
+    return blob
 
 
 @pytest.fixture
 def cache(monkeypatch, tmp_path):
-    monkeypatch.setattr(ModelDownloader, "get_hf_cache_dir", classmethod(lambda cls: tmp_path))
-    found = _Cache(
-        [
-            _repo("org/adapter", COMMIT, "f" * 40),
-            _repo("org/other", COMMIT),
-        ]
-    )
-    scanned = []
+    """An empty hub cache, read and deleted from by the real `huggingface_hub`."""
+    folder = tmp_path / "hub-cache"
+    folder.mkdir()
+    monkeypatch.setattr(ModelDownloader, "get_hf_cache_dir", classmethod(lambda cls: folder))
+    return folder
+
+
+@pytest.fixture(params=["named first", "named last"])
+def scan_order(request, monkeypatch):
+    """The library keeps the repositories in a set: each order it may give them in, forced."""
+    import huggingface_hub
+
+    real = huggingface_hub.scan_cache_dir
 
     def scan_cache_dir(path):
-        scanned.append(path)
-        return found
+        found = real(path)
+        named = [repo for repo in found.repos if repo.repo_path.name == ADAPTER_FOLDER]
+        others = [repo for repo in found.repos if repo.repo_path.name != ADAPTER_FOLDER]
+        assert named and others
+        ordered = named + others if request.param == "named first" else others + named
+        return dataclasses.replace(found, repos=tuple(ordered))
 
-    _hub(monkeypatch, scan_cache_dir=scan_cache_dir)
-    found.scanned = scanned
-    return found
+    monkeypatch.setattr(huggingface_hub, "scan_cache_dir", scan_cache_dir)
 
 
-def test_only_the_one_revision_of_the_one_repository_is_deleted(cache, tmp_path):
+@pytest.mark.usefixtures("scan_order")
+@pytest.mark.parametrize("other", ["models--org--other", "datasets--org--adapter"])
+def test_removing_an_adapter_keeps_another_repository_at_the_same_commit(cache, other):
+    removed = _cached(cache, ADAPTER_FOLDER, COMMIT, weights=b"rust")
+    kept = _cached(cache, other, COMMIT, weights=b"cpp")
+    AdapterStore.put({"name": "rust", "repo": "org/adapter", "commit": COMMIT})
+    assert AdapterInstaller.remove("rust") is True
+    assert (kept / "weights").read_bytes() == b"cpp"
+    assert not removed.exists()
+
+
+@pytest.mark.usefixtures("scan_order")
+@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
+def test_a_deleted_revision_leaves_the_files_another_revision_uses(cache):
+    shared, own = (_blob(cache, ADAPTER_FOLDER, name) for name in ("shared", "own"))
+    removed = _cached(cache, ADAPTER_FOLDER, COMMIT, config=shared, weights=own)
+    newer = _cached(cache, ADAPTER_FOLDER, "f" * 40, config=shared)
+    other = _cached(cache, "models--org--other", COMMIT, weights=b"cpp")
     AdapterInstaller.delete_snapshot("org/adapter", COMMIT)
-    assert cache.scanned == [tmp_path]
-    assert cache.deleted == [(COMMIT,), "executed"]
+    assert not removed.exists() and not own.exists()
+    assert (newer / "config").read_bytes() == b"shared"
+    assert (other / "weights").read_bytes() == b"cpp"
 
 
 @pytest.mark.parametrize(("repo", "commit"), [("org/adapter", "e" * 40), ("org/missing", COMMIT)])
 def test_without_a_matching_revision_nothing_is_deleted(cache, repo, commit):
+    kept = _cached(cache, ADAPTER_FOLDER, COMMIT, weights=b"rust")
     AdapterInstaller.delete_snapshot(repo, commit)
-    assert cache.deleted == []
+    assert (kept / "weights").read_bytes() == b"rust"
 
 
 @pytest.mark.parametrize("error", [OSError("unreadable"), ValueError("not a cache")])
