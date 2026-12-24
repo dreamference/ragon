@@ -238,7 +238,7 @@ fn known_node_ids(home: &Path) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for entry in entries.flatten() {
             if let Some(val) = read_json_file(&entry.path())
-                && !crate::policy::unconfirmed_node(&val)
+                && !crate::policy::unpaired_record(&val)
                 && let Some(id) = val.get("node").and_then(Value::as_str)
                 && valid_node_id(id)
                 && !out.iter().any(|k| k == id)

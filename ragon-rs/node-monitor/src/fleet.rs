@@ -198,9 +198,9 @@ fn scan_pairings(host: &dyn Host, dir: &str, local: &str) -> WatchedPairings {
         }
         match host.read_regular_file(&format!("{dir}/{file}"), MAX_PAIRING_BYTES) {
             Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-                // The node did not answer through its key yet, so it is no paired node (`UNCONFIRMED` in
-                // dreamference/node/key_accounts.py) and nothing of it is watched.
-                Ok(record) if record.get("unconfirmed") == Some(&Value::Bool(true)) => {}
+                // The node did not answer through its key yet or gave it back, so it is no paired node
+                // (`KeyAccounts.own_state` in dreamference/node/key_accounts.py) and nothing of it is watched.
+                Ok(record) if ["unconfirmed", "unpair_confirmed", "wipe_confirmed"].iter().any(|key| record[*key] == true) => {}
                 Ok(record)
                     if record.get("node").and_then(Value::as_str) == Some(id)
                         && record

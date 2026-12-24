@@ -173,7 +173,7 @@ fn the_request_has_the_keys_the_python_sender_sends_and_the_node_accepts_it() {
 fn git_reaches_the_node_through_a_command_sh_can_read_with_a_path_that_has_a_space() {
     let key = Path::new("C:\\Users\\a b\\.ssh\\ragon-node_ed25519");
     let known = Path::new("C:\\Users\\a b\\.config\\dreamference\\nodes\\known_hosts");
-    let command = git_ssh_command(&crate::node_pairing::ssh_options(key, known, "n1", 2222, false));
+    let command = git_ssh_command(&crate::node_pairing::ssh_options(key, known, "n1", 2222));
     assert!(command.starts_with("ssh '-i' 'C:/Users/a b/.ssh/ragon-node_ed25519' "), "{command}");
     assert!(command.contains("'UserKnownHostsFile=C:/Users/a b/.config/dreamference/nodes/known_hosts'"), "{command}");
     assert!(command.contains("'HostKeyAlias=ragon-node-n1'") && command.contains("'StrictHostKeyChecking=yes'"), "{command}");
