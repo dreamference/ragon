@@ -1565,7 +1565,7 @@ fi
 # -- the node --------------------------------------------------------------------------------
 
 if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
-    command -v python3 >/dev/null 2>&1 || fail "the node needs python3 (3.10 or newer) and it was not found."
+    command -v python3 >/dev/null 2>&1 || fail "the node needs python3 (3.11 or newer) and it was not found."
     command -v docker >/dev/null 2>&1 \
         || say "⚠️  docker was not found. The model server runs in Docker; install it before \`ragon-admin server start\`."
 

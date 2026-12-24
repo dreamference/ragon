@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent } from "react";
 
 import { listenRemoteSession, remoteSessions } from "./bridge";
+import { useDesktopText, withParts } from "./i18n/desktop";
+import type { DesktopMessage } from "./i18n/desktopMessages";
 import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import { initialState, reduce } from "./store";
 import type { ServerNotification } from "./protocol/ServerNotification";
@@ -8,7 +10,7 @@ import type { Thread } from "./protocol/v2/Thread";
 import type { RemoteControlClient } from "./protocol/v2/RemoteControlClient";
 import type { RemoteControlStatusReadResponse } from "./protocol/v2/RemoteControlStatusReadResponse";
 
-const statusLabel = { disabled: "Disabled", connecting: "Connecting…", connected: "Connected", errored: "Connection failed" };
+const statusLabel = { disabled: "remoteDisabled", connecting: "remoteConnecting", connected: "remoteConnected", errored: "remoteErrored" } as const satisfies Record<string, DesktopMessage>;
 
 async function pairedDevices(environmentId: string): Promise<RemoteControlClient[]> {
   const first = await remoteSessions.clients(environmentId, null);
@@ -23,6 +25,7 @@ async function pairedDevices(environmentId: string): Promise<RemoteControlClient
 }
 
 function ThisComputer() {
+  const { text: t, line } = useDesktopText();
   const [status, setStatus] = useState<RemoteControlStatusReadResponse | null>(null);
   const [clients, setClients] = useState<RemoteControlClient[]>([]);
   const [pairing, setPairing] = useState<{ code: string; expiresAt: number } | null>(null);
@@ -75,35 +78,35 @@ function ThisComputer() {
   const connected = status?.status === "connected";
   const environmentId = status?.environmentId;
   return (
-    <SettingCard title="Control this computer">
-      {status ? <SwitchRow title="Allow remote control" checked={status.status !== "disabled"} disabled={busy}
-        note={<span role="status">{statusLabel[status.status]}</span>}
+    <SettingCard title={t("controlThis")}>
+      {status ? <SwitchRow title={t("allowRemote")} checked={status.status !== "disabled"} disabled={busy}
+        note={<span role="status">{t(statusLabel[status.status])}</span>}
         onChange={(on) => void run(async () => {
           setStatus(await remoteSessions.access(on));
           setPairing(null);
           await refresh();
         })} /> : null}
-      {connected ? <SettingRow title="Pair a device" note="Enter the code on a device signed in to your Ragon account.">
+      {connected ? <SettingRow title={t("pairADevice")} note={t("pairADeviceNote")}>
         <button type="button" disabled={busy} onClick={() => void run(async () => {
           const pair = await remoteSessions.pair();
-          if (!pair.manualPairingCode) throw new Error("The relay did not return a pairing code.");
+          if (!pair.manualPairingCode) throw new Error(t("noPairingCode"));
           setPairing({ code: pair.manualPairingCode, expiresAt: Number(pair.expiresAt) * 1000 });
-        })}>Get pairing code</button>
+        })}>{t("getPairingCode")}</button>
       </SettingRow> : null}
-      {pairing ? <SettingRow title="Pairing code"><code>{pairing.code}</code></SettingRow> : null}
+      {pairing ? <SettingRow title={t("pairingCode")}><code>{pairing.code}</code></SettingRow> : null}
       {environmentId && status?.status !== "disabled" ? (
-        <SettingRow title="Paired devices" stacked>
-          <button type="button" disabled={busy} onClick={() => void run(refresh)}>Refresh devices</button>
-          {clients.length === 0 ? <p>No paired devices.</p> : (
-            <ul aria-label="Paired devices">
+        <SettingRow title={t("pairedDevices")} stacked>
+          <button type="button" disabled={busy} onClick={() => void run(refresh)}>{t("refreshDevices")}</button>
+          {clients.length === 0 ? <p>{t("noPairedDevices")}</p> : (
+            <ul aria-label={t("pairedDevices")}>
               {clients.map((client) => {
                 const label = client.displayName || client.deviceModel || client.platform || client.clientId;
                 return <li key={client.clientId}>
                   <span>{label}</span>{" "}
-                  <button type="button" aria-label={`Revoke ${label}`} disabled={busy} onClick={() => void run(async () => {
+                  <button type="button" aria-label={line("revokeDevice", { name: label })} disabled={busy} onClick={() => void run(async () => {
                     await remoteSessions.revoke(environmentId, client.clientId);
                     await refresh();
-                  })}>Revoke</button>
+                  })}>{t("revoke")}</button>
                 </li>;
               })}
             </ul>
@@ -118,11 +121,12 @@ function ThisComputer() {
 type Device = { id: string; name: string };
 
 function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; onClose: () => void }) {
+  const { text: t, line } = useDesktopText();
   const [enabled, setEnabled] = useState(false);
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [device, setDevice] = useState<Device | null>(null);
   const [code, setCode] = useState("");
-  const [closed, setClosed] = useState("");
+  const [closed, setClosed] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   /** Counts the ended connections: a failed message goes back only into the chat it was written in. */
@@ -144,7 +148,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
         setDevice(null);
         dispatch({ type: "clear" });
         setText("");
-        setClosed("The remote connection closed.");
+        setClosed(true);
       } else {
         dispatch({ type: "notification", notification: event.notification as ServerNotification });
       }
@@ -179,7 +183,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
   };
   const open = (id: string) => run(async () => {
     const result = await remoteSessions.open<{ device: Device; threads: Thread[] }>(id);
-    setClosed("");
+    setClosed(false);
     dispatch({ type: "clear" });
     dispatch({ type: "threads", list: result.threads });
     setDevice(result.device);
@@ -213,16 +217,16 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
     });
   };
   return (
-    <SettingCard title="Control other devices">
-      {closed && <p role="status">{closed}</p>}
+    <SettingCard title={t("controlOthers")}>
+      {closed && <p role="status">{t("remoteClosed")}</p>}
       {device ? (
         <>
-          <p>Running on <strong>{device.name}</strong></p>
-          <button type="button" disabled={busy} onClick={local}>Return to local chats</button>
+          <p>{withParts(t("runningOn"), { device: <strong>{device.name}</strong> })}</p>
+          <button type="button" disabled={busy} onClick={local}>{t("returnToLocal")}</button>
           <label>
-            Remote chat
+            {t("remoteChat")}
             <select disabled={busy} value={state.selected ?? ""} onChange={(event) => void resume(event.target.value)}>
-              <option value="" disabled>Choose a chat</option>
+              <option value="" disabled>{t("chooseChat")}</option>
               {Object.values(state.threads).map(({ thread }) => (
                 <option key={thread.id} value={thread.id}>{thread.name || thread.preview || thread.id}</option>
               ))}
@@ -236,20 +240,20 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
                   {turn.items.map((item) => {
                     if (item.type === "userMessage") return <p key={item.id}>{item.content.map((part) => part.type === "text" ? part.text : "").join("")}</p>;
                     if (item.type === "agentMessage") return <p key={item.id}>{item.text}</p>;
-                    if (item.type === "commandExecution") return <details key={item.id}><summary>Terminal output</summary><pre>{item.aggregatedOutput}</pre></details>;
+                    if (item.type === "commandExecution") return <details key={item.id}><summary>{t("terminalOutput")}</summary><pre>{item.aggregatedOutput}</pre></details>;
                     if (!turn.diff && item.type === "fileChange") return (
-                      <details key={item.id}><summary>File changes</summary>
+                      <details key={item.id}><summary>{t("fileChanges")}</summary>
                         {item.changes.map((change) => <pre key={change.path}>{change.path}{"\n"}{change.diff}</pre>)}
                       </details>
                     );
                     return null;
                   })}
-                  {turn.diff && <details><summary>Turn diff</summary><pre>{turn.diff}</pre></details>}
+                  {turn.diff && <details><summary>{t("turnDiff")}</summary><pre>{turn.diff}</pre></details>}
                 </section>
               ))}
               <form onSubmit={submit}>
-                <label>Message to {device.name}<textarea value={text} onChange={(event) => setText(event.target.value)} /></label>
-                <button disabled={busy || !text.trim()}>{chat.activeTurnId ? "Steer turn" : "Send"}</button>
+                <label>{line("messageTo", { device: device.name })}<textarea value={text} onChange={(event) => setText(event.target.value)} /></label>
+                <button disabled={busy || !text.trim()}>{chat.activeTurnId ? t("steerTheTurn") : t("send")}</button>
               </form>
             </>
           )}
@@ -257,11 +261,11 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
       ) : (
         <>
           <form onSubmit={pair}>
-            <label>Pairing code from another computer<input value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" /></label>
-            <button disabled={busy || !code.trim()}>Pair device</button>
+            <label>{t("otherPairingCode")}<input value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" /></label>
+            <button disabled={busy || !code.trim()}>{t("pairDevice")}</button>
           </form>
-          <button type="button" disabled={busy} onClick={() => void run(refresh)}>Show paired devices</button>
-          {devices?.length === 0 && <p>No paired devices are online.</p>}
+          <button type="button" disabled={busy} onClick={() => void run(refresh)}>{t("showPairedDevices")}</button>
+          {devices?.length === 0 && <p>{t("noDevicesOnline")}</p>}
           {devices?.map((entry) => (
             <p key={entry.id}><button type="button" disabled={busy} onClick={() => void open(entry.id)}>{entry.name}</button></p>
           ))}

@@ -6,7 +6,7 @@
 //! HTTP is never offered off loopback.
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use ragon_names::client::{NodeNames, TlsTransport};
+use ragon_names::client::{HttpTransport, NodeNames, TlsTransport};
 use ragon_names::dns::MemoryZone;
 use ragon_names::service::{Config, Service};
 use ragon_names::store::Store;
@@ -290,4 +290,81 @@ fn the_service_binary_answers_over_tls_on_a_wildcard_address_and_never_in_plain(
     let (status, body) = answer.expect("the service never answered over TLS");
     assert!(status == 400 && body.starts_with('{'), "{status} {body}");
     assert!(plain.is_err(), "{plain:?}");
+}
+
+// ---- the node's `ragon-name` binary ----
+
+fn run_name(args: &[&str]) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_ragon-name")).args(args).env_remove("RAGON_NAME_SERVICE").output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn the_air_gap_refusal_comes_before_any_socket_is_opened() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let t = HttpTransport { base: base.clone() };
+    let node = NodeNames { dir: tmp("ag"), transport: &t, airgapped_on: true };
+    let e = node.claim("alice", "198.51.100.7", http::now_secs()).unwrap_err();
+    assert_eq!(e, ragon_names::client::AIRGAPPED_REFUSAL);
+    // The binary: "on", an unknown level and no level at all all count as on.
+    let state = tmp("agbin");
+    for level in [&["--airgapped", "on"][..], &["--airgapped", "maybe"], &[]] {
+        let mut a = vec!["--service", base.as_str(), "--state", state.to_str().unwrap()];
+        a.extend_from_slice(level);
+        a.extend(["claim", "alice", "--address", "198.51.100.7"]);
+        let (code, err) = run_name(&a);
+        assert_eq!(code, 1);
+        assert!(err.contains("/airgapped is on"), "{err}");
+    }
+    assert!(matches!(l.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock), "a socket was opened");
+    assert!(!state.join("name-key").exists(), "no key is made while air-gapped");
+}
+
+#[test]
+fn the_name_binary_has_no_default_service_address() {
+    let state = tmp("nosvc");
+    let (code, err) = run_name(&["--airgapped", "off", "--state", state.to_str().unwrap(), "claim", "alice", "--address", "198.51.100.7"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("no name service address"), "{err}");
+}
+
+#[test]
+fn the_binary_takes_its_flags_in_the_order_ragon_admin_sends_them() {
+    // `ragon-admin web public name` runs: ragon-name --airgapped off <verb> ... --service URL.
+    let (svc, zone) = service();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || http::serve(l, svc));
+    let home = tmp("home");
+    let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
+        .args(["--airgapped", "off", "claim", "alice", "--address", "198.51.100.7", "--service", &base])
+        .env("HOME", &home)
+        .env_remove("RAGON_NAME_SERVICE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(zone.lookup("alice").is_some());
+    assert!(home.join(".config/dreamference/name/name-key").exists());
+    // A second `--airgapped` that is not `off`, even after the verb, wins.
+    let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
+        .args(["--airgapped", "off", "release", "--airgapped", "on", "--service", &base])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("/airgapped is on"));
+    assert!(zone.lookup("alice").is_some(), "nothing was released");
+}
+
+#[test]
+fn a_name_flag_without_its_value_is_an_error() {
+    let state = tmp("dangling");
+    let s = state.to_str().unwrap();
+    for args in [&["--state", s, "release", "--airgapped"][..], &["--state", s, "release", "--service", "--airgapped", "off"], &["--airgapped", "off", "release", "--state"]] {
+        let (code, err) = run_name(args);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("needs a value"), "{err}");
+    }
 }

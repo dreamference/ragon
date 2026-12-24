@@ -284,6 +284,7 @@
 /tests/test_engine_chat_workflow.py             @dreamference/release @dreamference/engine
 /tests/test_engine_host_ctest.py                @dreamference/release @dreamference/engine
 /scripts/engine_hand_run.py                     @dreamference/engine @dreamference/release
+/scripts/engine_hand_run_plugin/                @dreamference/engine @dreamference/release
 /scripts/engine_server_build.sh                 @dreamference/engine @dreamference/release
 /scripts/engine_ctest_classes.py                @dreamference/engine @dreamference/release
 /scripts/engine_ctest_classes/                  @dreamference/engine @dreamference/release
@@ -509,6 +510,8 @@
 /dreamference/web_canvas.py                     @dreamference/web
 /dreamference/toml_reader.py                    @dreamference/agent
 /dreamference/link_or_copy.py                   @dreamference/agent
+/dreamference/remove_tree.py                    @dreamference/agent
+/tests/test_oldest_python.py                    @dreamference/agent
 /tests/test_toml_reader.py                      @dreamference/agent
 /ragon-rs/src/web.rs                             @dreamference/web
 /ragon-rs/src/images.rs                          @dreamference/web
@@ -1222,6 +1225,8 @@
 /dreamference/remote/remote_public_web_accounts.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_enable.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_first_notice.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_name.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_web_name.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_launchd.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_settings.py @dreamference/nodes @dreamference/security
@@ -1437,6 +1442,8 @@
 /desktop/electron/e2e/remote-awake-native.cjs @dreamference/desktop
 /desktop/ui/src/i18n/desktop.tsx                 @dreamference/desktop
 /desktop/ui/src/i18n/desktopMessages.ts          @dreamference/desktop
+/desktop/ui/src/i18n/settingsMessages.ts         @dreamference/desktop
+/desktop/ui/src/settingsLanguage.test.tsx        @dreamference/desktop
 /desktop/ui/src/i18n/desktop.test.ts             @dreamference/desktop
 /desktop/electron/src/file-edit.ts                @dreamference/desktop
 /desktop/electron/src/preview-guard.ts            @dreamference/desktop

@@ -9,6 +9,10 @@
 //!
 //! The answer never waits for a question about the place, and no fault of one reaches the turn. A
 //! primary without nodes, or an older one, has no queue: it is asked once per slow request.
+//!
+//! A primary on another machine may also go off in the middle of a turn (R47). Then [`shown`] tells
+//! that the session waits for it, by the same way, and gives Codex the failed connection only when the
+//! primary accepts one again: Codex's own retry then goes on. On a single machine nothing changes.
 
 use std::future::Future;
 use std::sync::Mutex;
@@ -18,6 +22,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use async_channel::Sender;
+use codex_api::ApiError;
 use codex_api::Provider;
 use codex_api::ReqwestTransport;
 use codex_api::ResponsesOptions;
@@ -42,11 +47,27 @@ const LIMIT: Duration = Duration::from_secs(5);
 /// What the terminal shows while a turn runs.
 const WORKING: &str = "Working";
 
+/// Why a session waits for a primary that accepts no connection.
+pub const AWAY: &str = "which does not answer";
+
 static GATE: Mutex<Option<String>> = Mutex::new(None);
+/// The primary's name, when it is another machine.
+static ELSEWHERE: Mutex<Option<String>> = Mutex::new(None);
+
+/// The one sentence of a session that waits for its primary, at its start (ragon-rs/src/node.rs) and
+/// in a turn. The start-up screen knows it by its first words (desktop/ui/src/nodechoice.ts).
+pub fn waiting(primary: &str, why: &str) -> String {
+    format!("⏳ Waiting for the primary ({primary}), {why}; Ragon goes on by itself when it is back.")
+}
 
 /// The launcher names the primary this process talks to: no other model server is ever asked.
 pub fn set_gate(gate: &str) {
     *GATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(gate.trim_end_matches('/').to_string());
+}
+
+/// The launcher names the primary for people, or None when it is this machine.
+pub fn set_elsewhere(name: Option<String>) {
+    *ELSEWHERE.lock().unwrap_or_else(PoisonError::into_inner) = name;
 }
 
 /// Where to ask, when `base_url` is the primary's.
@@ -79,19 +100,24 @@ pub struct Asking {
     session: HeaderMap,
     events: Sender<Event>,
     turn: String,
+    /// The primary's name, when it is another machine: the turn waits while it is off.
+    elsewhere: Option<String>,
+    /// `ragon exec` has no status line: there each stream error is a line of its output. It tells one
+    /// line for a primary that is off, and no place.
+    exec: bool,
 }
 
 impl Asking {
-    /// For the request that `options` describes; None when nobody would see the place.
-    ///
-    /// `ragon exec` has no status line: there each stream error would be a line of its output.
+    /// For the request that `options` describes; None when there is nothing to tell.
     pub fn of(
         (transport, provider, auth): (&ReqwestTransport, &Provider, &SharedAuthProvider),
         options: &ResponsesOptions,
         events: Option<&Sender<Event>>,
         turn: Option<&str>,
     ) -> Option<Self> {
-        if matches!(options.session_source, Some(SessionSource::Exec)) {
+        let exec = matches!(options.session_source, Some(SessionSource::Exec));
+        let elsewhere = ELSEWHERE.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if exec && elsewhere.is_none() {
             return None;
         }
         let url = queue_url(GATE.lock().unwrap_or_else(PoisonError::into_inner).as_deref(), &provider.base_url)?;
@@ -103,19 +129,32 @@ impl Asking {
             session: build_session_headers(options.session_id.clone(), options.thread_id.clone()),
             events: events?.clone(),
             turn: turn?.to_string(),
+            elsewhere,
+            exec,
         })
+    }
+
+    /// The primary's answer to the question; None when it could not be written.
+    async fn question(&self) -> Option<Result<Vec<u8>, TransportError>> {
+        let mut request = self.provider.build_request(Method::GET, "");
+        request.url.clone_from(&self.url);
+        request.headers.extend(self.session.clone());
+        let request = self.auth.apply_auth(request).await.ok()?;
+        Some(self.transport.execute(request).await.map(|answer| answer.body.to_vec()))
     }
 
     /// The primary's answer; None when it has no queue, empty when it could not be asked now.
     async fn ask(&self) -> Option<Vec<u8>> {
-        let mut request = self.provider.build_request(Method::GET, "");
-        request.url.clone_from(&self.url);
-        request.headers.extend(self.session.clone());
-        let Ok(request) = self.auth.apply_auth(request).await else { return Some(Vec::new()) };
-        match self.transport.execute(request).await {
-            Ok(answer) => Some(answer.body.to_vec()),
-            Err(error) => no_answer(&error),
+        match self.question().await {
+            Some(Ok(answer)) => Some(answer),
+            Some(Err(error)) => no_answer(&error),
+            None => Some(Vec::new()),
         }
+    }
+
+    /// Whether the primary accepts a connection again: any answer says so, an error page too.
+    async fn is_back(&self) -> bool {
+        !matches!(self.question().await, Some(Err(TransportError::Connection(_) | TransportError::Timeout)))
     }
 
     fn tell(&self, message: String, waits: bool) {
@@ -128,11 +167,31 @@ impl Asking {
     }
 }
 
-/// Waits for `answer`, the first word of a model request's answer, and meanwhile tells the place.
-pub async fn shown<T>(asking: Option<Asking>, answer: impl Future<Output = T>) -> T {
-    match asking {
-        Some(asking) => watched(answer, || asking.ask(), |message, waits| asking.tell(message, waits)).await,
-        None => answer.await,
+/// Waits for `answer`, the first word of a model request's answer, and meanwhile tells the place. An
+/// answer that failed because a primary on another machine is off is given when that is back.
+pub async fn shown<T>(asking: Option<Asking>, answer: impl Future<Output = Result<T, ApiError>>) -> Result<T, ApiError> {
+    let Some(asking) = asking else { return answer.await };
+    let answer = if asking.exec {
+        answer.await
+    } else {
+        watched(answer, || asking.ask(), |message, waits| asking.tell(message, waits)).await
+    };
+    if let (Err(ApiError::Transport(TransportError::Connection(_))), Some(primary)) = (&answer, &asking.elsewhere) {
+        until_back(&waiting(primary, AWAY), asking.exec, || asking.is_back(), |message| asking.tell(message, true)).await;
+    }
+    answer
+}
+
+/// Returns when the primary `is_back`; meanwhile tells `sentence`, `once` or at each look (a window
+/// that opens meanwhile shows it too).
+async fn until_back<B: Future<Output = bool>>(sentence: &str, once: bool, is_back: impl Fn() -> B, tell: impl Fn(String)) {
+    let mut told = false;
+    while !tokio::time::timeout(LIMIT, is_back()).await.unwrap_or(false) {
+        if !(once && told) {
+            tell(sentence.to_string());
+            told = true;
+        }
+        tokio::time::sleep(EVERY).await;
     }
 }
 
@@ -248,6 +307,31 @@ mod tests {
             assert_eq!(told(60, vec![http(no_queue), place("1")]).await, (vec![], 1), "after a {no_queue}");
         }
         assert_eq!(no_answer(&TransportError::Timeout), Some(Vec::new()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_primary_that_is_off_is_waited_for_and_told() {
+        // Silent (a machine that is off), refused, refused, back.
+        for (once, times) in [(false, 3), (true, 1)] {
+            let (told, looks) = (Mutex::new(Vec::new()), Mutex::new(0));
+            let is_back = || {
+                let mut looks = looks.lock().unwrap();
+                *looks += 1;
+                let look = *looks;
+                async move {
+                    if look == 1 {
+                        std::future::pending::<()>().await;
+                    }
+                    look == 4
+                }
+            };
+            until_back(&waiting("spark-1", AWAY), once, is_back, |message| told.lock().unwrap().push(message)).await;
+            let sentence = "⏳ Waiting for the primary (spark-1), which does not answer; Ragon goes on by itself when it is back.";
+            assert_eq!(told.into_inner().unwrap(), vec![sentence; times]);
+            assert_eq!(*looks.lock().unwrap(), 4);
+        }
+        // Back before the first look: the turn goes on and nothing is said.
+        until_back("", false, || async { true }, |_| panic!("it is back")).await;
     }
 
     #[test]

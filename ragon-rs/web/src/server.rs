@@ -2678,6 +2678,37 @@ fn upload_paths(folder: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
         .chain((1..).map(move |n| folder.join(format!("{stem}-{n}{extension}"))))
 }
 
+/// A file an upload is writing. It is removed when this is dropped, which is also what happens when
+/// the visitor leaves or the request is cut in the middle, unless `keep` said that it is whole.
+struct Partial {
+    path: PathBuf,
+    whole: bool,
+}
+
+impl Partial {
+    /// Makes the file; refuses a name something holds. A caller who is gone by then leaves none.
+    async fn create(path: PathBuf) -> std::io::Result<(Self, tokio::fs::File)> {
+        let made = tokio::task::spawn_blocking(move || {
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+            Ok::<_, std::io::Error>((Self { path, whole: false }, file))
+        });
+        let (partial, file) = made.await.map_err(std::io::Error::other)??;
+        Ok((partial, tokio::fs::File::from_std(file)))
+    }
+
+    fn keep(mut self) {
+        self.whole = true;
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if !self.whole {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// An attachment into an Ask thread's folder: `?thread=<id>&name=<file>&kind=image|file`, the
 /// bytes as the body. Answers the path the UI then sends as `localImage` or names in the prompt.
 /// With `read=1` (the phone bridges), an image's text is read too (ocr.rs) and the answer adds
@@ -2704,15 +2735,9 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
     // The first name nothing holds: a check before the create would race another upload of the name.
     let name = clean_file_name(query.get("name").map(String::as_str).unwrap_or_default());
     let mut paths = upload_paths(&folder, &name);
-    let (path, mut file) = loop {
-        let path = paths.next().unwrap_or_default();
-        match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .await
-        {
-            Ok(file) => break (path, file),
+    let (partial, mut file) = loop {
+        match Partial::create(paths.next().unwrap_or_default()).await {
+            Ok(made) => break made,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
                 return page_refusal(
@@ -2729,35 +2754,29 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
     while let Some(chunk) = stream.next().await {
         let chunk = match chunk {
             Ok(chunk) => chunk,
-            Err(_) => {
-                let _ = tokio::fs::remove_file(&path).await;
-                return page_refusal(StatusCode::BAD_REQUEST, &req_headers, "/api/upload", "The upload broke off.\n");
-            }
+            Err(_) => return page_refusal(StatusCode::BAD_REQUEST, &req_headers, "/api/upload", "The upload broke off.\n"),
         };
         written += chunk.len() as u64;
         if written > cap {
-            drop(file);
-            let _ = tokio::fs::remove_file(&path).await;
             return page_refusal(StatusCode::PAYLOAD_TOO_LARGE, &req_headers, "/api/upload", &format!("The limit is {} MB.\n", cap >> 20));
         }
         if let Err(err) = file.write_all(&chunk).await {
-            let _ = tokio::fs::remove_file(&path).await;
             return page_refusal(StatusCode::INTERNAL_SERVER_ERROR, &req_headers, "/api/upload", &format!("Could not write the attachment: {err}\n"));
         }
     }
     // A write's error (a full disk) comes back from the next call on the file, here the flush.
     if let Err(err) = file.flush().await {
-        drop(file);
-        let _ = tokio::fs::remove_file(&path).await;
         return page_refusal(StatusCode::INTERNAL_SERVER_ERROR, &req_headers, "/api/upload", &format!("Could not write the attachment: {err}\n"));
     }
     drop(file);
+    let path = partial.path.clone();
     let mut answer = json!({ "path": path.to_string_lossy(), "bytes": written });
     if query.get("read").map(String::as_str) == Some("1") {
         let text = if query.get("kind").map(String::as_str) == Some("image") { crate::ocr::read_text(&path).await } else { None };
         answer["text"] = json!(text);
         answer["vision"] = json!(server.served_model_takes_images());
     }
+    partial.keep();
     json_response(StatusCode::OK, answer)
 }
 
@@ -2855,14 +2874,14 @@ async fn project_file(State(server): State<Arc<Server>>, Query(query): Query<Has
     if declared.is_some_and(|length| length > crate::project_folders::FILE_LIMIT) {
         return project_refusal(&Refusal::TooLarge(relative.to_string()));
     }
-    let (path, shown, mut file) = loop {
+    let (partial, shown, mut file) = loop {
         let (path, shown) = match crate::project_folders::file_target(&folder, &parts) {
             Ok(target) => target,
             Err(refusal) => return project_refusal(&refusal),
         };
         // `create_new` never follows a link put there since the check, nor overwrites a file.
-        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await {
-            Ok(file) => break (path, shown, file),
+        match Partial::create(path).await {
+            Ok((partial, file)) => break (partial, shown, file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return project_refusal(&Refusal::Io(err.to_string())),
         }
@@ -2886,9 +2905,9 @@ async fn project_file(State(server): State<Arc<Server>>, Query(query): Query<Has
     };
     drop(file);
     if let Some(refusal) = failed {
-        let _ = tokio::fs::remove_file(&path).await;
         return project_refusal(&refusal);
     }
+    partial.keep();
     json_response(StatusCode::OK, json!({ "path": shown, "bytes": written }))
 }
 

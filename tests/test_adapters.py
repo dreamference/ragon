@@ -666,9 +666,10 @@ def test_verify_catches_a_signature_pin_name_or_base_that_changed_after_the_inst
 
 def test_the_base_digest_reads_weight_hashes_from_their_blobs_and_changes_with_a_config():
     snapshot = base_snapshot()
+    config = b'{"model_type": "qwen3_5"}'
     listing = AdapterBaseDigest.listing(snapshot)
     assert listing == [
-        f"{hashlib.sha256(b'{"model_type": "qwen3_5"}').hexdigest()}  config.json",
+        f"{hashlib.sha256(config).hexdigest()}  config.json",
         f"{hashlib.sha256(b'weights').hexdigest()}  model.safetensors",
     ]
     before = AdapterBaseDigest.compute(snapshot)
