@@ -577,6 +577,16 @@ mod tests {
     }
 
     #[test]
+    fn env_lines_unset_each_alternate_provider_variable() {
+        let posix = shell_lines(&env(), Shell::Posix);
+        let power = shell_lines(&env(), Shell::PowerShell);
+        for name in REMOVED {
+            assert!(posix.lines().any(|line| line == format!("unset {name}")), "{name}");
+            assert!(power.lines().any(|line| line == format!("Remove-Item Env:{name} -ErrorAction SilentlyContinue")), "{name}");
+        }
+    }
+
+    #[test]
     fn a_key_name_fits_what_the_accounts_service_takes() {
         assert_eq!(key_name("spark-1.local"), "claude-code-spark-1.local");
         assert_eq!(key_name("Büro PC"), "claude-code-B-ro-PC");
