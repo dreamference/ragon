@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import A_RAGON_ADMIN
 
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli.monitor_command import MonitorCommand
 from dreamference.node import node_pairing
 from dreamference.node.key_accounts import KeyAccounts
@@ -34,6 +35,15 @@ from dreamference.node.node_serve import NodeServe
 REAL_BROWSE = NodeBrowser.browse
 
 NODE = "11111111-2222-4333-8444-555555555555"
+
+
+@pytest.fixture(autouse=True)
+def no_advisor_service(monkeypatch):
+    """No Advisor service on this machine: the `subprocess.run` fakes here answer their own commands.
+
+    On Windows, pairing and removal first ask `sc.exe` whether an Advisor stage is registered.
+    """
+    monkeypatch.setattr(WindowsServiceManager, "exists", lambda self: False)
 
 
 def answer(code=0, out="", err=""):
@@ -4616,3 +4626,4 @@ def test_an_older_record_with_a_stored_address_and_an_old_name_is_checked_in_one
     assert (old.ask(), old.asked) == (0, ["info", "job-list"])
     stored = NodePairing.stored(NODE)
     assert stored["checked_after_upgrade"] is True and stored["name"] == "renamed"
+
