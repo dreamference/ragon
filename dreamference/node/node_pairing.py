@@ -124,6 +124,9 @@ PAIRING_REQUEST: Final[str] = "pairing_request"
 MEMBERSHIP: Final[str] = "membership"
 PAIRING_PROBE_PREFIX: Final[str] = "probe-"
 PAIRING_PROBE_TIMEOUT: Final[int] = 5
+# Both are waited for under the node's `member_lock`, on which a removal waits.
+AUTHORIZE_TIMEOUT: Final[int] = 600  # a password is typed in this time
+CONFIRM_TIMEOUT: Final[int] = 120
 
 
 def _say(line: str) -> None:
@@ -1150,7 +1153,7 @@ class NodePairing:
             return None
         cls._prepare_certificate(record)
         cls.publish(record, confirmed=False)
-        answer = cls.run(record, INFO_OPERATION)
+        answer = cls.run(record, INFO_OPERATION, timeout=CONFIRM_TIMEOUT)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
             cls._drop_unconfirmed(record, earlier)
@@ -1342,11 +1345,11 @@ class NodePairing:
 
     @classmethod
     def _verified_push(cls, record: dict[str, Any], known_hosts: Path | None = None) -> bool:
-        answer = cls.run(record, INFO_OPERATION, known_hosts=known_hosts)
+        answer = cls.run(record, INFO_OPERATION, known_hosts=known_hosts, timeout=CONFIRM_TIMEOUT)
         if not cls._matches_info(answer, record["node"]):
             return False
         # A shell command that would succeed with an unrestricted key must be refused by serve-job.
-        denied = cls.run(record, "true", known_hosts=known_hosts)
+        denied = cls.run(record, "true", known_hosts=known_hosts, timeout=CONFIRM_TIMEOUT)
         return denied.returncode == FORCED_COMMAND_REFUSAL_EXIT and any(
             line.startswith(
                 (
@@ -1468,6 +1471,10 @@ class NodePairing:
         ):
             print(f"❌ {session.host} did not report a node id (is Ragon installed there?).")
             return None
+        if held not in (None, lines[0]):
+            # Its lock would be waited for with the other one held: two setups could wait for each other.
+            _say(f"❌ {session.host} is now another node than a moment ago. Run this again.")
+            return None
         record = {
             "node": lines[0],
             "name": lines[1],
@@ -1519,6 +1526,7 @@ class NodePairing:
         authorized = session.run(
             f"{admin} node authorize",
             input_text=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
+            timeout=AUTHORIZE_TIMEOUT,
         )
         done = authorized.returncode == 0
         said = authorized.stdout or ""
@@ -1568,7 +1576,11 @@ class NodePairing:
             if cls.record_path(node).exists() or not cls._host_keys_compatible(hosts, node, keys):
                 _say("❌ The secondary already has a pairing or a different host key.")
                 return False
-            if session.run(f"{admin} node authorize --check-primary", input_text=follow).returncode:
+            if session.run(
+                f"{admin} node authorize --check-primary",
+                input_text=follow,
+                timeout=CONFIRM_TIMEOUT,
+            ).returncode:
                 _say("❌ The secondary refused this primary's pairing trust.")
                 return False
             return cls._verify_and_save_push(session, admin, record, public_key, follow, probe)
@@ -1591,11 +1603,17 @@ class NodePairing:
         try:
             # Install only the SSH restriction here. Primary trust is committed after
             # a separate connection confirms both the node ID and the forced command.
-            authorized = session.run(f"{admin} node authorize", input_text=public_key + "\n")
+            authorized = session.run(
+                f"{admin} node authorize", input_text=public_key + "\n", timeout=CONFIRM_TIMEOUT
+            )
             if authorized.returncode != 0 or not cls._verified_push(record, probe):
                 _say("❌ The secondary did not confirm the locked pairing key.")
                 return False
-            followed = session.run(f"{admin} node authorize --follow-primary", input_text=follow)
+            followed = session.run(
+                f"{admin} node authorize --follow-primary",
+                input_text=follow,
+                timeout=CONFIRM_TIMEOUT,
+            )
             if followed.returncode:
                 _say("❌ The secondary could not follow this primary.")
                 return False
@@ -1608,7 +1626,9 @@ class NodePairing:
             complete = True
         finally:
             if not complete:
-                revoked = session.run(f"{admin} node authorize --revoke-push {tag}")
+                revoked = session.run(
+                    f"{admin} node authorize --revoke-push {tag}", timeout=CONFIRM_TIMEOUT
+                )
                 if revoked.returncode != 0:
                     _say(
                         "❌ SSH cleanup could not be confirmed on the secondary. Retry to reconcile it."
@@ -1622,7 +1642,8 @@ class NodePairing:
         # Older pairings resolve by discovery. Check the original address just this once.
         cls._prepare_certificate(record)
         cls.publish(record, confirmed=False)
-        check = cls.run(dict(record, address=host, address_fixed=True), INFO_OPERATION)
+        there = dict(record, address=host, address_fixed=True)
+        check = cls.run(there, INFO_OPERATION, timeout=CONFIRM_TIMEOUT)
         if cls._matches_info(check, record["node"]):
             cls.publish(record)
             return True
@@ -1754,6 +1775,7 @@ class NodePairing:
         Returns:
             bool: True if the node reported success.
         """
+        from dreamference.node.fleet_session import said_until
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
         command = [
@@ -1772,21 +1794,29 @@ class NodePairing:
         # Standard error is read for the hint and passed on; the password prompt is ssh's own, on
         # the terminal, and never passes through here. A Windows node does not know the Linux path
         # (its shell says so) and is asked again by its own command; a password is then asked twice.
+        key = NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n"
+
+        def ask(remote: str, text: str | None = None) -> subprocess.CompletedProcess[str]:
+            try:
+                return subprocess.run(
+                    [*command, remote],
+                    input=text,
+                    capture_output=True,
+                    text=True,
+                    timeout=AUTHORIZE_TIMEOUT,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as error:
+                late = f"{record['address']} did not finish in {AUTHORIZE_TIMEOUT // 60} minutes.\n"
+                return subprocess.CompletedProcess(command, 124, said_until(error), late)
+
         results: list[subprocess.CompletedProcess[str]] = []
         for remote in (
             "$HOME/.local/bin/ragon-admin node authorize",
             f"{WINDOWS_ADMIN} node authorize",
         ):
             try:
-                results.append(
-                    subprocess.run(
-                        [*command, remote],
-                        input=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                )
+                results.append(ask(remote, key))
             except OSError:
                 return False
             if results[-1].returncode == 0 or not cls.windows_shell_answered(results[-1].stderr):
@@ -1794,19 +1824,9 @@ class NodePairing:
         if results[0].returncode != 0 and cls.admin_missing(results[0].stderr):
             # A Mac node has the launcher and no ragon-admin (asked only when it says it is Darwin).
             try:
-                uname = subprocess.run(
-                    [*command, "uname -s"], capture_output=True, text=True, check=False
-                )
+                uname = ask("uname -s")
                 if cls.is_darwin(uname.stdout):
-                    results.append(
-                        subprocess.run(
-                            [*command, f"{MAC_ADMIN} node authorize"],
-                            input=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
-                            capture_output=True,
-                            text=True,
-                            check=False,
-                        )
-                    )
+                    results.append(ask(f"{MAC_ADMIN} node authorize", key))
             except OSError:
                 return False
         result = results[-1]
