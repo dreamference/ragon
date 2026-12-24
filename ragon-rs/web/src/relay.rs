@@ -199,28 +199,22 @@ fn turn_owner(server: &Server, thread: &str, turn: &str) -> TurnOwner {
     ragon_automations_sched::turn_owner(&server.config.codex_home, thread, turn)
 }
 
-/// Whose turn it is now. After the deadline a turn no run has named is claimed for the person in its
-/// record, so the runner cannot answer in it later; it stays undecided while that cannot be written.
-fn turn_owner_by(server: &Server, thread: &str, turn: &str, deadline: tokio::time::Instant) -> TurnOwner {
-    let owner = turn_owner(server, thread, turn);
-    if owner != TurnOwner::Undecided || tokio::time::Instant::now() < deadline {
-        return owner;
-    }
-    ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, thread, turn);
-    turn_owner(server, thread, turn)
-}
-
-/// Whether the turn is a heartbeat's, once its run says so or the turn is claimed for the person. Until
-/// then it counts as the heartbeat's; `wanted` says how long to go on asking.
+/// Whether the turn is a heartbeat's, once its run says so. When a run does not say it in time, the
+/// turn is claimed for the person in its record, so the runner cannot answer in it later. Until one of
+/// the two is written the turn counts as the heartbeat's; `wanted` says how long to go on asking.
 async fn is_heartbeat_turn(server: &Server, thread: &str, turn: &str, wanted: impl Fn() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + OWNER_WAIT;
     loop {
-        match turn_owner_by(server, thread, turn, deadline) {
+        match turn_owner(server, thread, turn) {
             TurnOwner::Heartbeat => return true,
             TurnOwner::Person => return false,
             TurnOwner::Undecided if !wanted() => return true,
-            TurnOwner::Undecided => tokio::time::sleep(Duration::from_millis(100)).await,
+            TurnOwner::Undecided => {}
         }
+        if tokio::time::Instant::now() >= deadline {
+            ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, thread, turn);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -235,14 +229,31 @@ pub fn receive(
     upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
 ) {
     let request = text.contains("item/tool/call").then(|| serde_json::from_str::<Value>(text).ok()).flatten();
-    let undecided = request.as_ref().and_then(|value| {
+    let asked = request.as_ref().and_then(|value| {
         let (thread, turn) = automation_request_turn(value["method"].as_str()?, value)?;
-        (turn_owner(server, &thread, &turn) == TurnOwner::Undecided).then(|| (value["id"].to_string(), thread, turn))
+        Some((value["id"].to_string(), thread, turn))
     });
-    let Some((key, thread, turn)) = undecided else {
-        return deliver(server, shared, out, tab, text, upstream_tx);
+    let Some((key, thread, turn)) = asked else {
+        deliver(server, shared, out, tab, text, upstream_tx);
+        return;
     };
     let arrival = NEXT_ARRIVAL.fetch_add(1, Ordering::Relaxed);
+    let token = format!("{}-{arrival}", std::process::id());
+    // Hands the request to the page if the turn is the person's; whether that was tried. A page that
+    // is gone by then gets nothing, and the claim is taken back.
+    let hand_over = move |server: &Server, shared: &Shared, out: &_, text: &str, upstream_tx: &_, thread: &str, turn: &str| {
+        let mut tried = false;
+        ragon_automations_sched::give_turn_to_person(&server.config.codex_home, thread, turn, &token, || {
+            tried = true;
+            deliver(server, shared, out, tab, text, upstream_tx)
+        });
+        tried
+    };
+    match turn_owner(server, &thread, &turn) {
+        TurnOwner::Heartbeat => return,
+        TurnOwner::Person if hand_over(server, shared, out, text, upstream_tx, &thread, &turn) => return,
+        _ => {}
+    }
     shared.held.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), HeldRequest { turn: turn.clone(), arrival });
     let (server, shared, text) = (server.clone(), shared.clone(), text.to_owned());
     // The tab may close meanwhile; a kept request does not hold its connection open.
@@ -262,12 +273,13 @@ pub fn receive(
                     held.remove(&key);
                     return;
                 };
-                let owner = turn_owner_by(&server, &thread, &turn, deadline);
-                if owner != TurnOwner::Undecided {
+                let done = match turn_owner(&server, &thread, &turn) {
+                    TurnOwner::Heartbeat => true,
+                    TurnOwner::Undecided if tokio::time::Instant::now() < deadline => false,
+                    _ => hand_over(&server, &shared, &out, &text, &upstream_tx, &thread, &turn),
+                };
+                if done {
                     held.remove(&key);
-                    if owner == TurnOwner::Person {
-                        deliver(&server, &shared, &out, tab, &text, &upstream_tx);
-                    }
                     return;
                 }
             }
@@ -1200,17 +1212,17 @@ pub fn deliver(
     tab: u64,
     text: &str,
     upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
-) {
+) -> bool {
     if text.trim().is_empty() {
-        return;
+        return false;
     }
     let (kind, value) = classify(text);
     let Some(value) = value.filter(|_| kind != Incoming::NotProtocol) else {
         let _ = out.send(event("work://protocol-error", Value::String(text.to_string())));
-        return;
+        return false;
     };
     if take_internal_id(shared, &value) || server.login.take_login_answer(&value) {
-        return;
+        return false;
     }
     if matches!(kind, Incoming::Response) {
         let key = value["id"].to_string();
@@ -1219,7 +1231,7 @@ pub fn deliver(
             let id = value.pointer("/result/thread/id").and_then(Value::as_str).unwrap_or_default();
             if let Err(error) = crate::desk_phone::record_thread(&server.config.codex_home, id, &folder) {
                 let _ = out.send(event("work://message", json!({"id":value["id"], "error":{"code":-32603,"message":format!("Could not record desk thread: {error}")}})));
-                return;
+                return false;
             }
         }
     }
@@ -1239,24 +1251,24 @@ pub fn deliver(
             let answer = server.refresh_answer(id).await;
             let _ = tx.send(UpstreamMessage::text(answer.to_string()));
         });
-        return;
+        return false;
     }
     match kind {
         Incoming::ServerRequest { key, method } => {
             // A phone thread's automation_update goes to the bridge alone: a tab that merely views
             // the thread must neither answer it nor see it, or the phone's YES is bypassed.
             if !shared.bridge && is_phone_automation_request(server, shared, &method, &value) {
-                return;
+                return false;
             }
             // What a heartbeat's own turn asks, its run's connection alone answers.
             if automation_request_turn(&method, &value)
                 .is_some_and(|(thread, turn)| turn_owner(server, &thread, &turn) == TurnOwner::Heartbeat)
             {
-                return;
+                return false;
             }
             // So with what the browser asks in a phone's thread (phone_browser.rs).
             if !shared.bridge && crate::phone_browser::is_question(&method, &value) {
-                return;
+                return false;
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone());
             if matches!(
@@ -1344,7 +1356,7 @@ pub fn deliver(
         }
         Incoming::NotProtocol => {}
     }
-    let _ = out.send(event("work://message", value));
+    out.send(event("work://message", value)).is_ok()
 }
 
 /// A path without Windows' verbatim prefix. `canonicalize` answers `\\?\C:\...` there, while a
