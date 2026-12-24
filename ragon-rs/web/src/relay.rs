@@ -1509,7 +1509,7 @@ pub fn deliver(
 
 /// A path without Windows' verbatim prefix. `canonicalize` answers `\\?\C:\...` there, while a
 /// thread's `cwd` is the plain `C:\...`: the page compares the two. Any other path is unchanged.
-fn plain_path(path: String) -> String {
+pub(crate) fn plain_path(path: String) -> String {
     let Some(rest) = path.strip_prefix(r"\\?\") else { return path };
     if let Some(share) = rest.strip_prefix(r"UNC\") {
         return format!(r"\\{share}");

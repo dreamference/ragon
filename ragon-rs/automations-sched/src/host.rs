@@ -15,7 +15,7 @@ use ragon_automations::{
 use ragon_node_locator::{self as locator, Node};
 use serde_json::{Value, json};
 
-use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_NO_LIVE_APP_SERVER};
+use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_MODEL_DOWN, REASON_NO_LIVE_APP_SERVER};
 use crate::place::{self, Held, Place};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
@@ -499,7 +499,7 @@ impl HostMachine {
         let node = match &self.model_host {
             Some(host) if host.saved => {
                 let follows = |_: &Node| follows(&host.url, &[self.remembered().as_ref()]);
-                stands_for(&host.url, locator::own_primary().as_deref(), || self.known_primary(), is_this_machine, follows)
+                stands_for(&host.url, locator::own_role().primary.as_deref(), || self.known_primary(), is_this_machine, follows)
             }
             Some(_) => None,
             None => self.known_primary(),
@@ -967,6 +967,14 @@ impl Machine for HostMachine {
     fn model_up(&self) -> bool {
         let (url, node) = self.model_server();
         model_answers(&url, self.model_port, &[node.as_ref(), self.remembered().as_ref()])
+    }
+
+    /// Names the primary that this machine follows and that nothing here leads to.
+    fn model_down_reason(&self) -> String {
+        match self.model_server().1 {
+            Some(node) if node.leads_nowhere() => format!("{REASON_MODEL_DOWN}: {}", node.name),
+            _ => REASON_MODEL_DOWN.to_string(),
+        }
     }
 
     fn project_problem(&self, file: &AutomationFile) -> Option<String> {

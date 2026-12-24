@@ -16,6 +16,7 @@ pub mod core;
 pub mod counters;
 pub mod firewall;
 pub mod fleet;
+pub mod followed_primary;
 pub mod host;
 pub mod host_watch;
 #[cfg(unix)]

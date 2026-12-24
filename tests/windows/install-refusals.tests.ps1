@@ -78,6 +78,61 @@ try {
     [IO.File]::WriteAllText($Windows10, $Text.Replace($Real, '$Build = 19045'))
     Assert-Refused (Invoke-Install "-NoPath" $Windows10) "ERROR: Ragon needs Windows 11 (build 22000 or later); this is build 19045."
 
+    # -- a node whose "Add to my cluster" was stopped (#1572) --------------------------------------
+
+    # The node role is x86_64 only. The node is a folder that looks installed, everything it touches
+    # is under $Temp, and SSH_CONNECTION stands for "nobody to ask", on every machine alike.
+    if ($Machine -ne "ARM64") {
+        $NodeHome = Join-Path $Temp "home"
+        $NodeFiles = Join-Path $Prefix "Ragon"
+        $Joining = Join-Path $NodeHome ".config\dreamference\joins-cluster"
+        $Kind = Join-Path $NodeHome ".config\dreamference\install-kind"
+        $Consent = Join-Path $NodeFiles "node-ssh-consent"
+        $NodeEnv = @{
+            RAGON_NODE_PROGRAM_FILES = $Prefix; RAGON_NODE_PROGRAM_DATA = (Join-Path $Temp "data")
+            RAGON_NODE_LINK_ROOT = (Join-Path $Temp "link"); USERPROFILE = $NodeHome; SSH_CONNECTION = "stand-in"
+        }
+        $NodeSaved = @{}
+        foreach ($Name in @($NodeEnv.Keys)) {
+            $NodeSaved[$Name] = [Environment]::GetEnvironmentVariable($Name)
+            [Environment]::SetEnvironmentVariable($Name, $NodeEnv[$Name])
+        }
+        try {
+            Remove-Installed
+            New-Item -ItemType Directory -Force -Path (Join-Path $NodeFiles "current\bin"), (Split-Path -Parent $Joining) | Out-Null
+            Copy-Item -LiteralPath $Program -Destination (Join-Path $NodeFiles "current\bin\ragon.exe")
+            foreach ($File in @($Consent, (Join-Path $NodeFiles "node-install"), $Joining)) { [IO.File]::WriteAllText($File, "kept`n") }
+            $Node = Get-Installed
+            # The node role needs the release's fit check: a stand-in that calls every PC a full node.
+            Reset-Release
+            $Fit = Join-Path $Release "fit.ps1"
+            [IO.File]::WriteAllText($Fit, "param([switch]`$Json)`n'{`"schema`":1,`"facts`":{`"chip`":`"stand-in`",`"memory_gb`":128},`"reason_key`":`"stand-in`",`"disk_short_gb`":0,`"tier`":`"full`"}'`nexit 0`n")
+            New-SignedRelease
+
+            Write-Host "A stopped 'Add to my cluster' goes on when the install is run again"
+            $Code = Invoke-Install "-Role node -NoPath"
+            Assert-True ($Code -eq 0) "install.ps1 exits 0 (got $Code)"
+            Assert-True (Test-Said 'Going on with "Add to my cluster", as answered before') "it goes on with the answer"
+            Assert-True (Test-Said "it is not paired. To ask again: runas /user:RagonJob") "it goes on with the pairing request"
+            Assert-True (Test-Said "The node was installed before and stays as it is.") "it says that the node stays"
+            Assert-True ((Get-Installed) -ceq $Node) "the node was not changed"
+            Assert-True (Test-Path -LiteralPath $Joining) "not paired yet: the next run goes on too"
+            Assert-True ([IO.File]::ReadAllText($Kind) -ceq "join`n") "the desktop app finds the answer"
+
+            Write-Host "An installed node with nothing to go on with is still refused"
+            $Installed = "ERROR: the node cannot be installed: a node is already installed in $NodeFiles"
+            Remove-Item -LiteralPath $Joining
+            Assert-Refused (Invoke-Install "-Role node -NoPath") $Installed $Node
+            [IO.File]::WriteAllText($Joining, "join`n")
+            Remove-Item -LiteralPath $Consent
+            Assert-Refused (Invoke-Install "-Role node -NoPath") $Installed (Get-Installed)
+        } finally {
+            foreach ($Name in @($NodeSaved.Keys)) { [Environment]::SetEnvironmentVariable($Name, $NodeSaved[$Name]) }
+            Remove-Item -LiteralPath (Join-Path $Release "fit.ps1") -Force -ErrorAction SilentlyContinue
+            Remove-Installed
+        }
+    }
+
     # -- -Source, with no server to ask (#695) ---------------------------------------------------
 
     Stop-ReleaseServer

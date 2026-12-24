@@ -573,6 +573,146 @@ def test_live_scan_looks_at_the_machine_once_for_all_sidecars(recwarn):
     ]
 
 
+def _macos_unprivileged_node(netstat_lines: list[str], owned: dict[int, list[tuple[str, int]]]):
+    """Stand in for macOS without root: system.net_connections raises AccessDenied."""
+    import psutil
+
+    def denied_net_connections(kind):
+        raise psutil.AccessDenied(0)
+
+    def proc(pid):
+        if pid not in owned:
+            raise psutil.AccessDenied(pid)
+        return SimpleNamespace(
+            net_connections=lambda kind: [
+                SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(ip=ip, port=port))
+                for ip, port in owned[pid]
+            ]
+        )
+
+    header = [
+        "Active Internet connections (including servers)",
+        "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)",
+    ]
+    system = SimpleNamespace(
+        pids=lambda: [1, *sorted(owned)],
+        process_iter=lambda attrs: [],
+        net_connections=denied_net_connections,
+        netstat=lambda: "\n".join([*header, *netstat_lines]) + "\n",
+    )
+    return system, proc
+
+
+def test_live_scan_without_root_uses_netstat_and_readable_processes(recwarn):
+    from ipaddress import IPv4Address
+
+    wide = str(IPv4Address(0))
+    owned = {
+        500: [(sc.LOOPBACK, HTTP_PORT), (sc.LOOPBACK, SSH_PORT)],
+        501: [("fe80:1::1", 49152), ("::", 49153)],
+    }
+    lines = [
+        f"tcp4       0      0  {sc.LOOPBACK}.{HTTP_PORT}       *.*                    LISTEN",
+        f"tcp4       0      0  {sc.LOOPBACK}.{SSH_PORT}        *.*                    LISTEN",
+        "tcp6       0      0  fe80::1%lo0.49152      *.*                    LISTEN",
+        "tcp46      0      0  *.49153                *.*                    LISTEN",
+        "tcp4       0      0  *.22                   *.*                    LISTEN",
+        f"tcp4       0      0  *.{DATA['sidecars']['search']['port']}                 *.*                    LISTEN",
+        f"tcp4       0      0  {sc.LOOPBACK}.55000      {sc.LOOPBACK}.{HTTP_PORT}       ESTABLISHED",
+        "tcp4       0      0  *.*                    *.*",
+    ]
+    system, proc = _macos_unprivileged_node(lines, owned)
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    assert live.listening("forge", process=proc, system=system) == owned[500]
+    search_port = DATA["sidecars"]["search"]["port"]
+    assert [str(w.message) for w in recwarn.list] == [
+        f"listening sockets whose owner cannot be told: {wide} port 22, {wide} port {search_port}"
+    ]
+
+
+def test_live_scan_without_root_fails_on_unowned_wildcard_or_unreadable_daemon():
+    system, proc = _macos_unprivileged_node(
+        [
+            f"tcp4       0      0  {sc.LOOPBACK}.{HTTP_PORT}       *.*                    LISTEN",
+            f"tcp6       0      0  *.{SSH_PORT}                 *.*                    LISTEN",
+        ],
+        {500: [(sc.LOOPBACK, HTTP_PORT)]},
+    )
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    with pytest.raises(ValueError, match=f"may be a sidecar's.*:: port {SSH_PORT}$"):
+        live.listening("forge", process=proc, system=system)
+    # Another user's native LaunchDaemon cannot be read without root.
+    system, proc = _macos_unprivileged_node(
+        [f"tcp4       0      0  {sc.LOOPBACK}.{HTTP_PORT}       *.*                    LISTEN"],
+        {},
+    )
+    live = sc.LivePlatform("macos", pids={"forge": 412})
+    with pytest.raises(ValueError, match="process 412 is another user's"):
+        live.listening("forge", process=proc, system=system)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "garbage without header\n",
+        "Proto\ntcp4 0 0 127.0.0.1:3200 *.* LISTEN\n",
+        "Proto\ntcp4 0 0 *.bad *.* LISTEN\n",
+        "Proto\ntcp4 0 0 *.70000 *.* LISTEN\n",
+        "Proto\ntcp4 0 0 badhost.3200 *.* LISTEN\n",
+        "Proto\ntcp9 0 0 *.3200 *.* LISTEN\n",
+        "Proto\ntcp4 0 0\n",
+    ],
+)
+def test_live_scan_without_root_refuses_unreadable_netstat_output(bad):
+    system, proc = _macos_unprivileged_node([], {500: [(sc.LOOPBACK, HTTP_PORT)]})
+    system.netstat = lambda: bad
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    with pytest.raises(ValueError, match="unreadable netstat"):
+        live.listening("forge", process=proc, system=system)
+
+
+def test_live_scan_without_root_reads_whole_ipv6_addresses(monkeypatch, recwarn):
+    """Without `-l`, netstat on macOS cuts an IPv6 address to 16 characters."""
+    linked, routed = "fe80::1234:5678:9abc:def0%en0", "2001:db8::1234:5678"
+    owned = {500: [(sc.LOOPBACK, HTTP_PORT), (routed, SSH_PORT)]}
+    system, proc = _macos_unprivileged_node([], owned)
+    delattr(system, "netstat")
+
+    def netstat(command, **_):
+        rows = ["Proto Recv-Q Send-Q  Local Address  Foreign Address  (state)"]
+        for ip, port in [*owned[500], (linked, 7000)]:
+            shown = ip if "-l" in command else ip[:16]
+            rows.append(f"tcp{6 if ':' in ip else 4} 0 0 {shown}.{port} *.* LISTEN")
+        return subprocess.CompletedProcess(command, 0, "\n".join(rows) + "\n", "")
+
+    monkeypatch.setattr(sc.shutil, "which", lambda name: name)
+    monkeypatch.setattr(sc.subprocess, "run", netstat)
+    live = sc.LivePlatform("macos", pids={"forge": 500})
+    assert live.listening("forge", process=proc, system=system) == owned[500]
+    assert [str(w.message) for w in recwarn.list] == [
+        f"listening sockets whose owner cannot be told: {linked} port 7000"
+    ]
+
+
+def test_live_scan_without_root_refuses_missing_or_failing_netstat(monkeypatch, tmp_path):
+    system, proc = _macos_unprivileged_node([], {500: [(sc.LOOPBACK, HTTP_PORT)]})
+    delattr(system, "netstat")
+    monkeypatch.setattr(sc.shutil, "which", lambda name: None)
+    monkeypatch.setattr(sc, "Path", lambda p: tmp_path / "missing")
+    with pytest.raises(ValueError, match="netstat not found"):
+        sc.LivePlatform("macos", pids={"forge": 500}).listening(
+            "forge", process=proc, system=system
+        )
+    failing = tmp_path / "netstat"
+    failing.write_text("#!/bin/sh\nexit 2\n")
+    failing.chmod(0o755)
+    monkeypatch.setattr(sc.shutil, "which", lambda name: str(failing))
+    with pytest.raises(ValueError, match="netstat exited 2"):
+        sc.LivePlatform("macos", pids={"forge": 500}).listening(
+            "forge", process=proc, system=system
+        )
+
+
 def test_stand_in_scan_uses_sockets_without_procfs(node, monkeypatch):
     from pathlib import Path
 

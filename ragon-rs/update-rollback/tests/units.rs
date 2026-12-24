@@ -500,8 +500,13 @@ fn docker(args: &[&str]) -> Result<String> {
 /// Prints which version it is and its arguments; with `HOLD` it then runs until it is killed.
 fn script(path: &Path, shell: &str, version: &str) {
     let text = format!("#!{shell}\necho {version} \"$@\"\n[ -z \"$HOLD\" ] || exec sleep 600\n");
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    // By another program: one that this test has open for writing cannot start while another test forks.
+    let written = Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .arg(text)
+        .status();
+    assert!(written.unwrap().success());
 }
 
 /// Stands for Python: prints its version and the script it was given.

@@ -125,6 +125,7 @@ def test_platform_strip_renders_only_manifest_logos_with_matching_hashes(tmp_pat
             digest = hashlib.sha256((WEBSITE / mark["file_dark"]).read_bytes()).hexdigest()
             assert digest == mark["sha256_dark"]
     assert section.count("<li") == len(shown)
+    assert [name for _, name in shown] == ["NVIDIA", "ASUS", "Dell", "Acer", "MSI"]
 
 
 def test_platform_strip_has_no_text_placeholder_where_a_logo_belongs(tmp_path: Path) -> None:
@@ -153,7 +154,7 @@ def test_a_mark_with_a_wrong_hash_stops_the_build(tmp_path: Path, monkeypatch) -
 
 def test_left_out_makers_have_no_file_and_no_slot() -> None:
     left = [m for m in _manifest() if not m.get("file")]
-    assert {m["id"] for m in left} == {"acer", "dell", "gigabyte", "hp", "lenovo"}
+    assert {m["id"] for m in left} == {"gigabyte", "hp", "lenovo", "apple", "amd"}
 
 
 def test_integration_logos_sit_where_the_integrations_are_named(tmp_path: Path) -> None:

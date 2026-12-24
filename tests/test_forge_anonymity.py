@@ -196,6 +196,30 @@ def test_the_mirror_recheck_sees_authors_messages_and_paths(work):
     assert "dgxcoder@example.com" in text
 
 
+def test_the_mirror_recheck_gives_an_older_git_no_option_on_standard_input(
+    work, tmp_path, monkeypatch
+):
+    """Bug #1537: before 2.42 git refuses every option there, also `--not`. The stand-in does too."""
+    known = commit(work, "a.txt", "before\n")
+    tip = commit(work, "b.txt", "after\n")
+    older = tmp_path / "bin" / "git"
+    older.parent.mkdir()
+    older.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" --stdin "*) ;; *) exec "$REAL_GIT" "$@" ;; esac\n'
+        "asked=$(cat)\n"
+        "if printf '%s\\n' \"$asked\" | grep -q '^-'; then\n"
+        "  echo 'fatal: options not supported in --stdin mode' >&2; exit 128\n"
+        "fi\n"
+        'printf \'%s\\n\' "$asked" | "$REAL_GIT" "$@"\n'
+    )
+    older.chmod(0o755)
+    monkeypatch.setenv("REAL_GIT", GIT)
+    monkeypatch.setenv("PATH", f"{older.parent}{os.pathsep}{os.environ['PATH']}")
+    text = ForgeAnonymity.added_text(work, [tip], [known], [])
+    assert "b.txt: after" in text and "before" not in text
+
+
 def test_the_mirror_recheck_raises_when_git_cannot_read_the_tips(work):
     commit(work, "a.txt", "a\n")
     with pytest.raises(RuntimeError):

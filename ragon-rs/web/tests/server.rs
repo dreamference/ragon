@@ -43,15 +43,48 @@ fn scratch(tag: &str) -> Scratch {
 
 /// A stand-in for `ragon`: `prompt show <name> --composed` prints a marker naming the prompt and the
 /// folder it ran in; anything else fails, so an attempt to start an app-server is visible.
-/// Windows runs no `#!/bin/sh`: there it is a batch file, which knows only the composed prompt.
+/// Windows runs no `#!/bin/sh`: there it is a batch file with the same answers.
 #[cfg(windows)]
 fn fake_ragon(dir: &Path) -> PathBuf {
+    for (id, file, rel, kind, size) in [(1, "report.pdf", "report.pdf", "pdf", 9), (2, "notes.md", "sub/notes.md", "markdown", 7), (3, "page.html", "page.html", "html", 30)] {
+        let path = std::path::absolute(dir.join("docs").join(file)).unwrap();
+        let found = json!({ "path": path, "rel": rel, "kind": kind, "size": size });
+        std::fs::write(dir.join(format!("locate-documents-{id}.json")), found.to_string()).unwrap();
+    }
+    std::fs::write(dir.join("status.json"), r#"{"collections":[{"name":"documents"}]}"#).unwrap();
     let path = dir.join("ragon.cmd");
-    std::fs::write(
-        &path,
-        "@echo off\r\nif \"%~1 %~2 %~4\"==\"prompt show --composed\" (\r\n<nul set /p \"=COMPOSED:%~3:%CD%\"\r\nexit /b 0\r\n)\r\necho unexpected: %* 1>&2\r\nexit /b 7\r\n",
-    )
-    .unwrap();
+    let script = r#"@echo off
+if "%~1 %~2 %~4"=="prompt show --composed" (
+<nul set /p "=COMPOSED:%~3:%CD%"
+exit /b 0
+)
+if "%~1 %~2 %~4"=="docs locate --json" goto locate
+if "%~1 %~2"=="docs status" goto status
+if "%~1"=="docs" goto docs
+echo unexpected: %* 1>&2
+exit /b 7
+:locate
+set "id=%~3"
+set "id=%id:/=-%"
+if not exist "%~dp0locate-%id%.json" goto missing
+type "%~dp0locate-%id%.json"
+exit /b 0
+:missing
+echo ragon-docs: no document 1>&2
+exit /b 1
+:status
+type "%~dp0status.json"
+exit /b 0
+:docs
+>>"%~dp0docs-calls" echo %~2 %~3
+if "%~nx3"==".ssh" goto refused
+echo done
+exit /b 0
+:refused
+echo ragon-docs: never indexed 1>&2
+exit /b 1
+"#;
+    std::fs::write(&path, script.replace("\r\n", "\n").replace('\n', "\r\n")).unwrap();
     path
 }
 
@@ -505,7 +538,6 @@ async fn a_new_project_gets_its_own_folder_and_files_go_only_into_it() {
 /// A thread's `cwd` is the plain `C:\...`, and the page compares the two (`plain_path` in relay.rs).
 #[cfg(windows)]
 #[tokio::test]
-#[ignore = "issue 1508: the folder is answered with the verbatim prefix"]
 async fn a_new_projects_folder_is_answered_as_a_plain_path() {
     let scratch = scratch("projects-plain");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
@@ -1131,7 +1163,6 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
 /// GR-9 end to end: a session signed in with `profile=answers` is held to the profile on the real
 /// websocket (relay.rs applies it to real traffic, not only to the Policy stub) and opens no HTTP route.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "issue 1515: a request on an answers-only thread is refused after it is opened")]
 async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() {
     let scratch = scratch("ws-answers");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1743,7 +1774,6 @@ async fn ragon_web_ask_signs_in_like_a_browser_and_runs_one_ask_thread() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
 async fn a_cited_document_is_served_by_its_id_and_never_runs_on_this_origin() {
     let scratch = scratch("docs");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
@@ -1776,7 +1806,6 @@ async fn a_cited_document_is_served_by_its_id_and_never_runs_on_this_origin() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
 async fn the_collections_are_managed_through_ragon_docs_with_names_and_full_paths_only() {
     let scratch = scratch("docset");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
@@ -1785,8 +1814,10 @@ async fn the_collections_are_managed_through_ragon_docs_with_names_and_full_path
     assert_eq!(status, StatusCode::OK);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["collections"][0]["name"], "documents");
     let post = |uri: &str, body: &str| request("POST", uri).header(header::COOKIE, &cookie).header(header::ORIGIN, ORIGIN).body(Body::from(body.to_string())).unwrap();
-    assert_eq!(call(&server, post("/api/docs/add", r#"{"folder":"/home/x/Notes"}"#)).await.0, StatusCode::OK);
-    let (status, _, body) = call(&server, post("/api/docs/add", r#"{"folder":"/home/x/.ssh"}"#)).await;
+    let (notes, secret) = if cfg!(windows) { (r"C:\Users\x\Notes", r"C:\Users\x\.ssh") } else { ("/home/x/Notes", "/home/x/.ssh") };
+    let add = |folder: &str| post("/api/docs/add", &json!({ "folder": folder }).to_string());
+    assert_eq!(call(&server, add(notes)).await.0, StatusCode::OK);
+    let (status, _, body) = call(&server, add(secret)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains("never indexed"), "{body}");
     assert_eq!(call(&server, post("/api/docs/remove", r#"{"name":"notes"}"#)).await.0, StatusCode::OK);
@@ -1799,7 +1830,7 @@ async fn the_collections_are_managed_through_ragon_docs_with_names_and_full_path
     let foreign = request("POST", "/api/docs/remove").header(header::COOKIE, &cookie).header(header::ORIGIN, "http://evil.example").body(Body::from(r#"{"name":"documents"}"#)).unwrap();
     assert_eq!(call(&server, foreign).await.0, StatusCode::FORBIDDEN);
     let calls = std::fs::read_to_string(scratch.dir.join("docs-calls")).unwrap();
-    assert_eq!(calls.lines().collect::<Vec<_>>(), ["add /home/x/Notes", "add /home/x/.ssh", "remove notes", "reindex documents"]);
+    assert_eq!(calls.lines().collect::<Vec<_>>(), [format!("add {notes}"), format!("add {secret}"), "remove notes".into(), "reindex documents".into()]);
 }
 
 #[tokio::test]

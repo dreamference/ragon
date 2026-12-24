@@ -13,9 +13,19 @@ use std::time::{Duration, Instant};
 use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, RunRecord, Sidecar, SidecarKind};
 use ragon_automations_sched::engine::Machine;
 use ragon_automations_sched::host::HostMachine;
+use ragon_supervisor::followed_primary::{FACT_FILE, Places, service_primary_in};
 
 const OWN: &str = "http://127.0.0.1:8000";
 const PRIMARY: &str = "http://192.0.2.10:8000";
+
+/// Names the state folder of the service that [`installed_service`] finds; without it none is installed.
+const SERVICE_FOLDER: &str = "TEST_NODE_SERVICE";
+
+/// The question of `ask_the_nodes_service`, to a service of the test's own.
+fn installed_service() -> Option<Option<String>> {
+    let places = std::env::var_os(SERVICE_FOLDER).map(|folder| Places::only(Path::new(&folder)));
+    service_primary_in(Ok(places), &Places::only(Path::new("/nonexistent")))
+}
 
 /// Held by the test that uses the environment.
 static ENVIRONMENT: Mutex<()> = Mutex::new(());
@@ -24,7 +34,7 @@ static ENVIRONMENT: Mutex<()> = Mutex::new(());
 fn environment(home: &Path, more: &[(&str, &str)]) {
     // SAFETY: each test holds ENVIRONMENT, and nothing else in this program reads the environment now.
     unsafe {
-        for name in ["RAGON_NODE", "RAGON_SESSION_NODE", "RAGON_SAVED_VLLM_HOST", "DREAMFERENCE_VLLM_HOST", "DREAMFERENCE_CONFIG_PATH"] {
+        for name in ["RAGON_NODE", "RAGON_SESSION_NODE", "RAGON_SAVED_VLLM_HOST", "DREAMFERENCE_VLLM_HOST", "DREAMFERENCE_CONFIG_PATH", SERVICE_FOLDER] {
             std::env::remove_var(name);
         }
         std::env::set_var("HOME", home);
@@ -103,6 +113,100 @@ fn a_saved_address_of_a_paired_machine_leads_to_its_primary_and_a_typed_one_stay
         assert_eq!(given(saved, true), PRIMARY, "{saved}");
     }
     assert_eq!(given(OWN, false), OWN, "typed");
+}
+
+/// Tracker #1821: a Mac or Windows node whose service keeps the pin, and an account whose home says nothing
+/// of it. The scheduler was not started by the launcher.
+#[test]
+fn a_scheduler_learns_the_primary_from_the_nodes_service() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (home, service) = (dir.path(), dir.path().join("service"));
+    for folder in [home.join(".config/dreamference"), home.join(".ragon"), service.clone()] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(home.join(".config/dreamference/node-id"), "this-node\n").unwrap();
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
+    ragon_node_locator::set_service_primary(installed_service);
+    let folder = service.to_str().unwrap().to_string();
+    let calls = |more: &[(&str, &str)]| {
+        environment(home, more);
+        the_window_calls(home)
+    };
+    let own = calls(&[]);
+    assert!(own.starts_with("http://127.0.0.1:"), "a machine without a service: {own}");
+    let installed = [(SERVICE_FOLDER, folder.as_str())];
+    assert!(calls(&installed).contains("primary-not-known.invalid"), "a service that has not said it yet");
+    std::fs::write(service.join(FACT_FILE), r#"{"primary": null}"#).unwrap();
+    assert_eq!(calls(&installed), own, "a single machine, and the primary itself");
+    std::fs::write(service.join(FACT_FILE), r#"{"primary": "primary-id"}"#).unwrap();
+    assert_eq!(calls(&installed), PRIMARY);
+    assert_eq!(calls(&[installed[0], ("DREAMFERENCE_VLLM_HOST", OWN)]), OWN, "typed");
+}
+
+/// Tracker #2004: a second login of a Mac node. The id that marks the machine as a node is in the home of the
+/// service, and this account remembers another machine from before.
+#[test]
+fn a_scheduler_of_a_second_login_uses_the_unpaired_nodes_own_server() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (home, service) = (dir.path().join("second"), dir.path().join("service"));
+    for folder in [home.join(".ragon"), service.join(".config/dreamference")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(service.join(".config/dreamference/node-id"), "this-node\n").unwrap();
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
+    ragon_node_locator::set_service_primary(installed_service);
+    let calls = |more: &[(&str, &str)]| {
+        environment(&home, more);
+        the_window_calls(&home)
+    };
+    let installed = (SERVICE_FOLDER, service.to_str().unwrap());
+    let says = |text: &str| std::fs::write(service.join(FACT_FILE), text).unwrap();
+    assert_eq!(calls(&[]), PRIMARY, "a client, without a service");
+    assert!(calls(&[installed]).contains("primary-not-known.invalid"), "a service that has not said it yet");
+    says(r#"{"primary": null}"#);
+    let own = calls(&[installed]);
+    assert!(own.starts_with("http://127.0.0.1:"), "it follows nobody: {own}");
+    assert_eq!(calls(&[installed, ("DREAMFERENCE_VLLM_HOST", "http://192.0.2.7:9000")]), "http://192.0.2.7:9000", "typed");
+    assert_eq!(calls(&[installed, ("RAGON_NODE", "192.0.2.8")]), "http://192.0.2.8:8000", "named");
+    says(r#"{"primary": "primary-id"}"#);
+    assert_eq!(calls(&[installed]), PRIMARY);
+}
+
+/// Tracker #1822: the scheduler of a paired machine whose person has not started `ragon` yet.
+#[test]
+fn a_primary_that_is_not_remembered_is_named_and_this_machine_is_not_used_instead() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (home, ragon) = (dir.path(), dir.path().join(".ragon"));
+    let config = home.join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&ragon).unwrap();
+    std::fs::write(config.join("node-id"), "this-node\n").unwrap();
+    let role = |text: &str| std::fs::write(config.join("node-advertise.json"), text).unwrap();
+    let calls = |more: &[(&str, &str)]| {
+        environment(home, more);
+        (the_window_calls(home), HostMachine::new(home, &ragon).model_down_reason())
+    };
+    for own in ["{}", r#"{"auth": "primary"}"#] {
+        role(own);
+        let (url, reason) = calls(&[]);
+        assert!(url.starts_with("http://127.0.0.1:"), "{own}: {url}");
+        assert_eq!(reason, "model down", "{own}");
+    }
+    role(r#"{"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#);
+    let remembered = ragon.join("node.json");
+    for other in [None, Some(r#"{"node": "another", "address": "192.0.2.3", "model_port": 8000}"#)] {
+        if let Some(other) = other {
+            std::fs::write(&remembered, other).unwrap();
+        }
+        let (url, reason) = calls(&[]);
+        assert!(url.contains("primary-not-known.invalid"), "{other:?}: {url}");
+        assert!(reason.contains("primary node-7c1e0c7a") && reason.contains("start ragon once"), "{other:?}: {reason}");
+        assert!(!HostMachine::new(home, &ragon).model_up(), "{other:?}");
+        assert_eq!(calls(&[("DREAMFERENCE_VLLM_HOST", OWN)]), (OWN.to_string(), "model down".to_string()), "typed");
+    }
 }
 
 /// Tracker #1805: the service of `ragon automations enable` gets no address from a launcher.

@@ -43,8 +43,10 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use ragon_remote_node::node_account::{FoundNode, InstalledNode, Unsure};
-use ragon_remote_node::primary_only::{self, LOOKUP, Places, Said, certified};
+use ragon_remote_node::node_account::{InstalledNode, Unsure};
+use ragon_remote_node::primary_only::{self, Places, Said, certified};
+pub use ragon_supervisor::followed_primary::{Installed, service_primary, service_primary_in};
+use ragon_supervisor::followed_primary::{each_says, installed_now, usual_places};
 use serde_json::{Value, json};
 
 use crate::node_sidecars;
@@ -76,30 +78,6 @@ fn role_beside(node: Option<String>, home: &Path) -> Role {
     node.map_or_else(|| settings_role(home), Role::Secondary)
 }
 
-/// Where the service of the installed node says whom it follows, when it has an account of its own;
-/// None without one, or why it cannot be found out.
-pub type Installed = Result<Option<Places>, Unsure>;
-
-/// [`Installed`] of this machine, looked up again after [`LOOKUP`]: a node may be installed while this
-/// server runs.
-fn installed_now() -> Installed {
-    static LAST: Mutex<Option<(Instant, Installed)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    match last.as_ref() {
-        Some((at, found)) if at.elapsed() < LOOKUP => found.clone(),
-        _ => {
-            let found = InstalledNode::find().map(|node| node.map(|node| Places::installed(&node.state).run_by(&node.program)));
-            *last = Some((Instant::now(), found.clone()));
-            found
-        }
-    }
-}
-
-/// Those of a service that was installed without `--state-dir`.
-fn usual_places() -> Places {
-    Places::installed(&InstalledNode::usual_state())
-}
-
 /// The primary's id when this machine is a node without Python that serves its primary alone, as
 /// [`primary_only::primary`] says it; empty when it is not known which. Asked at each request.
 fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
@@ -110,41 +88,6 @@ fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
     }?;
     say_unread(primary.as_ref().err());
     Some(primary.unwrap_or_default())
-}
-
-/// The id of the primary that this machine's installed node follows, as its service tells every
-/// account; empty when it cannot be told, also by a service that has not said it yet, for it may hold a
-/// pin. None when it follows nobody, and without such a service.
-pub fn service_primary() -> Option<String> {
-    service_primary_in(installed_now(), &usual_places())
-}
-
-/// [`service_primary`] of the node that is `installed`, with the `usual` places as in [`told`]. What the
-/// service says is read once, and that answer alone decides.
-pub fn service_primary_in(installed: Installed, usual: &Places) -> Option<String> {
-    let certain = installed.is_ok();
-    let places = match installed {
-        Ok(places) => places?,
-        Err(Unsure::Unread(_)) => usual.clone(),
-        // This machine follows nobody only when each of them says so. Whom it follows is not known otherwise,
-        // also when one names a primary: nothing says which of them is this machine's node.
-        Err(Unsure::Several { nodes, .. }) => {
-            return (!each_says(nodes.as_deref(), |said| *said == Said::Nobody)).then(String::new);
-        }
-    };
-    match primary_only::said(&places) {
-        Said::Primary(id) => Some(id),
-        Said::Nobody => None,
-        // When it cannot be found out whether there is a service, only the folder it left behind says so. This look
-        // comes after the answer: a service that starts in between is not known, never one that follows nobody.
-        Said::Nothing => (certain || places.state.exists()).then(String::new),
-        Said::Unreadable(_) => Some(String::new()),
-    }
-}
-
-/// Whether every one of several `nodes` says what `counts`; not when some of them are not known.
-fn each_says(nodes: Option<&[FoundNode]>, counts: impl Fn(&Said) -> bool) -> bool {
-    nodes.is_some_and(|nodes| nodes.iter().all(|node| counts(&primary_only::said(&Places::of_several(node)))))
 }
 
 /// What a server that no service started learns of its node: from the installed service, which is
@@ -509,6 +452,7 @@ pub fn kept(path: &str) -> bool {
 mod tests {
     use super::*;
     use ragon_remote_node::cluster_certificate::{self, NODE_FILE, TRUST_FILE};
+    use ragon_remote_node::node_account::FoundNode;
 
     fn home_with(text: Option<&str>) -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -551,7 +495,7 @@ mod tests {
                 found.insert(service_primary_in(Ok(Some(places.clone())), &places));
             }
             done.store(true, Ordering::Relaxed);
-            assert!(found.contains(&Some("node-7c1e0c7a".to_string())) && !found.contains(&None), "None: follows nobody: {found:?}");
+            assert!(found.contains(&Some(Some("node-7c1e0c7a".to_string()))) && found.iter().all(|says| matches!(says, Some(Some(_)))), "None: follows nobody: {found:?}");
         });
     }
 
@@ -563,7 +507,7 @@ mod tests {
         std::os::unix::fs::symlink(state.path().join("gone"), state.path().join(primary_only::FACT_FILE)).unwrap();
         let places = Places::only(state.path());
         for installed in [Ok(Some(places.clone())), Err(Unsure::Unread("closed".into()))] {
-            assert_eq!(service_primary_in(installed, &places), Some(String::new()));
+            assert_eq!(service_primary_in(installed, &places), Some(Some(String::new())));
         }
     }
 
@@ -622,7 +566,7 @@ mod tests {
         };
         let answers = |installed: Installed, usual: &Places| {
             let home = tempfile::tempdir().unwrap();
-            let shell = service_primary_in(installed.clone(), usual).map(Ok);
+            let shell = service_primary_in(installed.clone(), usual).flatten().map(Ok);
             (word(shell), word(told(installed, home.path(), usual, true)))
         };
         let (old, new, unknown) = (Nothing("v0.9.11"), Nothing("v0.9.12"), Nothing(""));

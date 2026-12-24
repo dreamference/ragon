@@ -333,7 +333,7 @@ function Test-InstallKind {
         & $Reply @()
         Check "without SSH it stays a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
         Check "looks for a primary first" $Said[0] $Look
-        Check "names the way back, and makes no request" ($Said.Count -eq 2 -and $Said[1] -match "run this install again at this PC and allow the SSH change") $true
+        Check "names the way back, and makes no request" ($Said.Count -eq 2 -and $Said[1] -match "-Role node -Uninstall \(.*\), then run this install again at this PC and allow the SSH change") $true
         Check "and goes on later" (Test-Path -LiteralPath $Joining) $true
         # No primary on the network: a first machine after all, with or without SSH, and whether or not
         # this run knows the job account's password (tracker #1408, #1412).
