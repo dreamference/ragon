@@ -6,7 +6,7 @@
   "platforms.tile_mac": "Mac-Client · Mac-Knoten",
   "platforms.tile_windows": "Windows 11-Client · AMD-Knoten",
   "platforms.any_heading": "Vier Node-Plattformen",
-  "platforms.any_note": "64 GB Unified Memory betreiben einen Einstiegs-Node, 128 GB einen vollen Node. Rechner mit physischen 32 GB werden beim Start mit einer klaren Meldung in GiB abgelehnt (nutze stattdessen den Client-Modus). AMD- und Apple-Silicon-Nodes verarbeiten nur Text und Code und lehnen Bildanfragen ab.",
+  "platforms.any_note": "64 GB Unified Memory betreiben einen Einstiegs-Node, 128 GB einen vollen Node. Rechner mit physischen 32 GB werden beim Start mit einer klaren Meldung in GiB abgelehnt (nutzen Sie stattdessen den Client-Modus). AMD- und Apple-Silicon-Nodes verarbeiten nur Text und Code und lehnen Bildanfragen ab.",
   "platforms.type0": "NVIDIA DGX Spark (128 GB Unified Memory, Linux, Text- und Bildeingabe)",
   "platforms.type1": "Apple-Silicon-Mac (M5 Max und M5 Pro, 64 GB oder 128 GB, macOS 27.2+)",
   "platforms.type2": "Windows 11 auf AMD Ryzen AI Max (Strix Halo, 64 GB oder 128 GB)",
