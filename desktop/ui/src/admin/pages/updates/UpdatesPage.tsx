@@ -100,10 +100,12 @@ function Offer({ action, node, session, transport, openJob, offer, installed, pr
     } finally { setBusy(false); }
   }
 
+  // The button has a name of its own, not the action's: Ask leads here and never proposes the rollback itself,
+  // because only this page knows the two versions to confirm.
   return <>
     <p>{text.offer(node.name, from, to)}</p>
     {offer.button
-      ? <button {...askAnchor("updates", "update.rollback")} type="button" disabled={busy || settled}
+      ? <button {...askAnchor("updates", "updates.rollback")} type="button" disabled={busy || settled}
         onClick={() => setConfirm({ stepUp: false })}>{text.button}</button>
       : <><p>{text.command(node.name)}</p><OnceValueRow label={en.command} value={offer.command} /></>}
     {note && <p role="status">{note}</p>}

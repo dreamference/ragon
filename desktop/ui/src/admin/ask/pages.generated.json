@@ -2261,9 +2261,8 @@
   },
   {
     "page": "updates",
-    "id": "update.rollback",
-    "kind": "action",
-    "action": "update.rollback",
+    "id": "updates.rollback",
+    "kind": "control",
     "perNode": false
   },
   {
