@@ -408,14 +408,31 @@ pub fn own_primary_at(home: &Path) -> Option<String> {
     }
 }
 
+/// What a node without Python (macOS, Windows) announces about its primary, from the settings under
+/// `home`: the primary's id, and an empty one when the pin is there but names nobody (it is damaged,
+/// may not be read, or is from before the id was kept). `None` only for a machine without a pin: it
+/// follows nobody and serves clients itself.
+pub fn announced_primary(home: &Path) -> Option<String> {
+    match node_role(home) {
+        NodeRole::Secondary { primary_id } => Some(primary_id),
+        NodeRole::Single => match std::fs::read_to_string(pin_file(home)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some(pinned_primary(home).unwrap_or_default()),
+        },
+        NodeRole::Primary => None,
+    }
+}
+
+fn pin_file(home: &Path) -> PathBuf {
+    home.join(".config")
+        .join("dreamference")
+        .join("primary-jwt.pub.pem")
+}
+
 /// The primary's id in the key pinned at pairing (`ragon-rs/remote-node/src/primary_pin.rs`): the
 /// file's first line. `None` for a pin from before the id was kept.
 pub fn pinned_primary(home: &Path) -> Option<String> {
-    let path = home
-        .join(".config")
-        .join("dreamference")
-        .join("primary-jwt.pub.pem");
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = std::fs::read_to_string(pin_file(home)).ok()?;
     let id = text.lines().next()?.strip_prefix("Primary-Node: ")?.trim();
     let usable = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     usable.then(|| id.to_string())
@@ -2372,6 +2389,39 @@ mod tests {
         assert_eq!(service_home(false, Some("D:/PD".into())), None);
         assert_eq!(service_home(true, Some("D:/PD".into())), Some(PathBuf::from("D:/PD").join("Ragon").join("web")));
         assert!(service_home(true, None).unwrap().starts_with(r"C:\ProgramData"));
+    }
+
+    /// Tracker #1558. Clients take a machine without `role=node` for one that serves them.
+    #[test]
+    fn a_pin_that_names_nobody_is_announced_as_a_node_of_an_unnamed_primary() {
+        let home = std::env::temp_dir().join(format!("ragon-announced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let pin = home.join(".config/dreamference/primary-jwt.pub.pem");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        let said = || announced_primary(&home);
+        assert_eq!(said(), None, "no pin: it serves clients itself");
+
+        std::fs::write(
+            &pin,
+            "Primary-Node: node-a\n-----BEGIN PUBLIC KEY-----\n",
+        )
+        .unwrap();
+        assert_eq!(said().as_deref(), Some("node-a"));
+        for broken in ["", "Primary-Node: a/b\n", "-----BEGIN PUBLIC KEY-----\n"] {
+            std::fs::write(&pin, broken).unwrap();
+            assert_eq!(said().as_deref(), Some(""), "{broken}");
+        }
+        std::fs::write(&pin, [0xff, 0xfe]).unwrap();
+        assert_eq!(said().as_deref(), Some(""), "not text");
+        // A folder in its place cannot be read, not even by root.
+        std::fs::remove_file(&pin).unwrap();
+        std::fs::create_dir(&pin).unwrap();
+        assert_eq!(said().as_deref(), Some(""), "unreadable");
+
+        let settings = home.join(".config/dreamference/node-advertise.json");
+        std::fs::write(&settings, "{\"auth\": \"primary\"}\n").unwrap();
+        assert_eq!(said(), None, "a primary");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

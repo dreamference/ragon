@@ -34,8 +34,9 @@ impl Advertisement {
     /// The advertisement with the machine's place in its cluster, from the node's settings under
     /// `home`: the folder its pin is in (`node_link::kept_in`), for an installed service not its
     /// account's home. A machine that follows no primary says nothing: it works alone, as before.
+    /// One whose pin names nobody says so, and no client uses it.
     pub fn in_cluster(self, home: &std::path::Path) -> Advertisement {
-        Advertisement { follows: ragon_node_locator::own_primary_at(home), ..self }
+        Advertisement { follows: ragon_node_locator::announced_primary(home), ..self }
     }
 }
 
