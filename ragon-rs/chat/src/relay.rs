@@ -35,6 +35,10 @@ use crate::hooks::{self, constant_time_eq};
 
 /// SR-5 (question Q124): requests per minute per name.
 pub const RATE_PER_MINUTE: usize = 60;
+/// Requests per minute from one source (see `source_key`) that the node refused, wrong secret or not a
+/// hooks path: past it the source gets 429 before its request is read. A refused request does not use
+/// up the name's `RATE_PER_MINUTE` (the name is public, the secret is not), so this is what bounds junk.
+pub const REFUSED_PER_MINUTE: usize = 600;
 /// SR-5: the size limit is the node listener's (hooks).
 pub const MAX_BODY: usize = hooks::MAX_BODY;
 /// SR-4 and SR-5: counters and a silent name are kept this long.
@@ -315,6 +319,23 @@ pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
 
 // -- limits (SR-5) -------------------------------------------------------------------------------
 
+/// What a registration or unserved request is counted against: an IPv4 address as it is, an IPv6
+/// address by its /64 (one subscriber usually holds a whole /64, so counting single addresses would
+/// give it unlimited allowance). An IPv4-mapped IPv6 address counts as the IPv4 address.
+pub fn source_key(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(_) => address,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let mut octets = v6.octets();
+                octets[8..].fill(0);
+                IpAddr::V6(std::net::Ipv6Addr::from(octets))
+            }
+        },
+    }
+}
+
 /// A sliding one-window counter per key.
 #[derive(Debug, Default)]
 pub struct Window<K: std::hash::Hash + Eq> {
@@ -324,6 +345,29 @@ pub struct Window<K: std::hash::Hash + Eq> {
 impl<K: std::hash::Hash + Eq + Clone> Window<K> {
     pub fn new() -> Self {
         Self { seen: HashMap::new() }
+    }
+
+    /// Whether `key` already has `limit` events inside `span`; counts nothing.
+    pub fn is_full(&mut self, key: &K, now: Instant, limit: usize, span: Duration) -> bool {
+        match self.seen.get_mut(key) {
+            Some(q) => {
+                while q.front().is_some_and(|t| now.duration_since(*t) >= span) {
+                    q.pop_front();
+                }
+                q.len() >= limit
+            }
+            None => false,
+        }
+    }
+
+    /// Takes back the newest event counted for `key` (a request that turned out to be refused).
+    pub fn refund(&mut self, key: &K) {
+        if let Some(q) = self.seen.get_mut(key) {
+            q.pop_back();
+            if q.is_empty() {
+                self.seen.remove(key);
+            }
+        }
     }
 
     /// Whether one more event for `key` is within `limit` per `span`; counts it when it is.
@@ -416,6 +460,7 @@ struct Shared {
     tunnels: Mutex<HashMap<String, (u64, mpsc::Sender<Outgoing>)>>,
     per_name: Mutex<Window<String>>,
     per_source: Mutex<Window<IpAddr>>,
+    refused_by_source: Mutex<Window<IpAddr>>,
     generation: AtomicU64,
 }
 
@@ -427,6 +472,7 @@ impl Shared {
             tunnels: Mutex::new(HashMap::new()),
             per_name: Mutex::new(Window::new()),
             per_source: Mutex::new(Window::new()),
+            refused_by_source: Mutex::new(Window::new()),
             generation: AtomicU64::new(1),
         }
     }
@@ -512,12 +558,12 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
         let (shared, tls, permits) = (shared.clone(), tls.clone(), public_permits);
         tasks.push(tokio::spawn(async move {
             loop {
-                let Ok((stream, _)) = public.accept().await else { continue };
+                let Ok((stream, peer)) = public.accept().await else { continue };
                 let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
                 let (shared, tls) = (shared.clone(), tls.clone());
                 tokio::spawn(async move {
                     let _permit = permit;
-                    let _ = tokio::time::timeout(DEADLINE, public_connection(stream, tls, shared)).await;
+                    let _ = tokio::time::timeout(DEADLINE, public_connection(stream, peer.ip(), tls, shared)).await;
                 });
             }
         }));
@@ -558,20 +604,37 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
 
 // -- the public side: Kakao's POST -------------------------------------------------------------
 
-async fn public_connection(stream: TcpStream, acceptor: TlsAcceptor, shared: Arc<Shared>) {
+async fn public_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAcceptor, shared: Arc<Shared>) {
     let started = Instant::now();
     let Ok(mut tls) = acceptor.accept(stream).await else { return };
     // An unknown name gets the fixed 404 and no state at all (no counter for a name nobody holds).
     let name = tls.get_ref().1.server_name().and_then(|sni| shared.name_of(sni));
     let reply = match name {
         None => NOT_FOUND.to_vec(),
-        Some(name) => answer(&mut tls, &name, &shared, started).await,
+        Some(name) => answer(&mut tls, &name, source_key(source), &shared, started).await,
     };
     let _ = tls.write_all(&reply).await;
     let _ = tls.shutdown().await;
 }
 
-async fn answer<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, name: &str, shared: &Shared, started: Instant) -> Vec<u8> {
+/// A request the node did not answer (refused, malformed, no tunnel): the name's minute allowance is
+/// given back and the source is charged instead, so junk sent to a public name cannot starve the
+/// name's real traffic but one source cannot send it without limit either.
+fn refused_request(shared: &Shared, name: &str, source: IpAddr) {
+    if let Ok(mut w) = shared.per_name.lock() {
+        w.refund(&name.to_string());
+    }
+    if let Ok(mut w) = shared.refused_by_source.lock() {
+        w.allow(&source, Instant::now(), REFUSED_PER_MINUTE, Duration::from_secs(60), MAX_NAMES);
+    }
+}
+
+async fn answer<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, name: &str, source: IpAddr, shared: &Shared, started: Instant) -> Vec<u8> {
+    let flooding = shared.refused_by_source.lock().map_or(true, |mut w| w.is_full(&source, Instant::now(), REFUSED_PER_MINUTE, Duration::from_secs(60)));
+    if flooding {
+        shared.record(name, 0, true);
+        return TOO_MANY.to_vec();
+    }
     let allowed = shared.per_name.lock().is_ok_and(|mut w| w.allow(&name.to_string(), Instant::now(), RATE_PER_MINUTE, Duration::from_secs(60), MAX_NAMES));
     if !allowed {
         shared.record(name, 0, true);
@@ -581,22 +644,26 @@ async fn answer<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, name: &str, sha
     let body = match hooks::read_post(stream, &|t| t.starts_with(hooks::PATH_PREFIX) && t.len() <= 128, &mut target, false).await {
         Ok(hooks::Parsed::Body(body)) => body,
         Ok(hooks::Parsed::TooLarge) => {
+            refused_request(shared, name, source);
             shared.record(name, 0, true);
             return TOO_LARGE.to_vec();
         }
         _ => {
+            refused_request(shared, name, source);
             shared.record(name, 0, true);
             return NOT_FOUND.to_vec();
         }
     };
     let sender = shared.tunnels.lock().ok().and_then(|t| t.get(name).map(|(_, s)| s.clone()));
     let Some(sender) = sender else {
+        refused_request(shared, name, source);
         shared.record(name, body.len(), true);
         return NOT_FOUND.to_vec();
     };
     let size = body.len();
     let (reply, wait) = oneshot::channel();
     if sender.try_send(Outgoing { target, body, reply }).is_err() {
+        refused_request(shared, name, source);
         shared.record(name, size, true);
         return NOT_FOUND.to_vec();
     }
@@ -609,6 +676,7 @@ async fn answer<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, name: &str, sha
             out
         }
         _ => {
+            refused_request(shared, name, source);
             shared.record(name, size, true);
             NOT_FOUND.to_vec()
         }
@@ -799,7 +867,7 @@ mod tests {
             let shared = shared.clone();
             tokio::spawn(async move {
                 let mut post = b"POST /kakao/test HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}".as_slice();
-                answer(&mut post, "standin", &shared, Instant::now()).await
+                answer(&mut post, "standin", IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), &shared, Instant::now()).await
             })
         };
         let first = request();
