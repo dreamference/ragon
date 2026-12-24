@@ -243,7 +243,7 @@ Install or inspect the pinned clean Chromium build used by ragon-browser.
 
 #### `ragon-admin browser install`
 
-Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin.
+Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin. On macOS the browser runs without the sandbox confinement other platforms add.
 
 Alias: `setup`.
 

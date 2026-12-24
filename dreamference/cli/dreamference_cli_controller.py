@@ -3950,7 +3950,11 @@ class DreamferenceCLIController:
         install_parser = browser_subparsers.add_parser(
             _ARG_INSTALL,
             aliases=[_ARG_SETUP],
-            help="Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin",
+            help=(
+                "Download or unpack the pinned Chrome for Testing build into "
+                "$CODEX_HOME/browser/bin. "
+                "On macOS the browser runs without the sandbox confinement other platforms add"
+            ),
         )
         install_parser.add_argument(
             "--from",
