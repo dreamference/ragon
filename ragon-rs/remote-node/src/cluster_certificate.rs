@@ -40,7 +40,7 @@ const ISSUER: &str = "ragon-primary";
 /// The name in a node's certificate is made from its id, not from its address, which may change.
 const NODE_SUFFIX: &str = ".node.ragon.internal";
 const MAX_LABEL: usize = 63;
-pub(crate) const MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const CERTIFICATE_LABEL: &str = "CERTIFICATE";
 const CERTIFICATE_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
 const CERTIFICATE_END: &str = "-----END CERTIFICATE-----";
