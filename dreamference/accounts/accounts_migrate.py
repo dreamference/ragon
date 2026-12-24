@@ -6,6 +6,7 @@ account for it and for every named secondary; `ragon-admin init` asks the same q
 """
 
 import argparse
+import contextlib
 import json
 import sys
 import uuid
@@ -15,6 +16,7 @@ from typing import Final
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.node.cluster_name import ClusterName
+from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_service_file import CLUSTER_RECORD, NodeServiceFile
 from dreamference.node.node_settings import NodeSettings
@@ -267,7 +269,8 @@ class AccountsMigrate:
         if not own or ServiceKey.read() is not None:
             return
         url = AccountsSecondary.gate_url(entry["address"], entry.get("port"))
-        primary = AccountsSecondary(url, AccountsSecondary.ca_path(primary_id))
+        ca_file = AccountsSecondary.ca_path(primary_id)
+        primary = AccountsSecondary(url, ca_file, node_id=primary_id)
         try:
             _, answer = primary.ask(
                 "POST",
@@ -323,9 +326,15 @@ class AccountsMigrate:
             line = f"primary: {pinned}"
             ca = AccountsSecondary.ca_path(pinned)
         try:
-            return f"{line}\nCA SHA-256: {ModelGateTls.fingerprint(ca.read_bytes())}"
+            line = f"{line}\nCA SHA-256: {ModelGateTls.fingerprint(ca.read_bytes())}"
         except (OSError, ValueError):
-            return f"{line}\nCA SHA-256: none yet ({ca} is missing or unreadable)"
+            line = f"{line}\nCA SHA-256: none yet ({ca} is missing or unreadable)"
+        if NodeSettings.auth_primary():
+            # What a node pins that meets this primary at its door, its model port being closed.
+            with contextlib.suppress(ClusterTlsError):
+                at_door = ModelGateTls.fingerprint(ClusterTls.authority_pem().encode())
+                line = f"{line}\nCA SHA-256 at its door: {at_door}"
+        return line
 
     # ----- init ---------------------------------------------------------------------------
 

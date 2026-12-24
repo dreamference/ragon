@@ -9,6 +9,7 @@
 //! shows "typing" while a turn runs, and answers approvals from ✅/❌ reactions or a `yes`/`no`
 //! reply (the hub reads the replies).
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -284,7 +285,8 @@ impl MatrixApi {
 
     /// A direct room with `user`, without encryption.
     pub async fn create_direct(&self, user: &str) -> Result<String, MatrixError> {
-        let body = json!({ "is_direct": true, "preset": "private_chat", "invite": [user], "name": "Ragon" });
+        let body = json!({ "is_direct": true, "preset": "private_chat", "invite": [user], "name": "Ragon",
+            "initial_state": [{ "type": HISTORY, "state_key": "", "content": { "history_visibility": "invited" } }] });
         let answer = self.request(reqwest::Method::POST, "/_matrix/client/v3/createRoom", Some(body), Self::short()).await?;
         answer.get("room_id").and_then(Value::as_str).map(str::to_string).ok_or(MatrixError { errcode: "M_UNKNOWN".to_string(), error: "no room id".to_string() })
     }
@@ -307,6 +309,9 @@ impl MatrixApi {
         self.request(reqwest::Method::GET, &path, None, Duration::from_millis(SYNC_TIMEOUT_MS + 30_000)).await
     }
 }
+
+/// The room setting that says who may read messages from before they came.
+const HISTORY: &str = "m.room.history_visibility";
 
 fn chat_key(room: &str) -> String {
     format!("matrix:{room}")
@@ -345,11 +350,107 @@ async fn private_pairing_room(api: &MatrixApi, dir: &Path, bot: &str, room: &str
     if recipients.next().is_some() || expected.is_some_and(|expected| identity != expected) {
         return false;
     }
-    let room_path = format!("/_matrix/client/v3/rooms/{}", encode(room));
-    let Ok(value) = api.request(reqwest::Method::GET, &format!("{room_path}/joined_members"), None, Duration::from_secs(10)).await else { return false };
-    value["joined"].as_object().is_some_and(|members| {
-        members.len() == 2 && members.contains_key(bot) && members.contains_key(identity)
-    })
+    matches!(private_reader(api, dir, bot, room).await, Ok(Some(reader)) if reader == identity)
+}
+
+/// Who can read what is said in a room, from its whole state.
+struct Readers {
+    /// Everybody besides the bot who is in the room or invited to it.
+    people: BTreeSet<String>,
+    /// Whether someone can come in uninvited.
+    open: bool,
+    /// Whether people who come later can read what was said before.
+    history: bool,
+}
+
+/// Asks the homeserver who can read `room`. An answer that does not say all of it is an error.
+async fn readers(api: &MatrixApi, room: &str, bot: &str) -> Result<Readers, MatrixError> {
+    let unknown = || MatrixError { errcode: "M_UNKNOWN".to_string(), error: "the homeserver did not say who can read the room".to_string() };
+    let answer = api.request(reqwest::Method::GET, &format!("/_matrix/client/v3/rooms/{}/state", encode(room)), None, Duration::from_secs(10)).await?;
+    let state = answer.as_array().ok_or_else(unknown)?;
+    let setting = |kind: &str, key: &str| state.iter().find(|event| event["type"] == kind && event["state_key"] == "").and_then(|event| event["content"][key].as_str());
+    let mut people = BTreeSet::new();
+    for event in state.iter().filter(|event| event["type"] == "m.room.member") {
+        if !matches!(event["content"]["membership"].as_str(), Some("leave" | "ban" | "knock")) {
+            people.insert(event["state_key"].as_str().ok_or_else(unknown)?.to_string());
+        }
+    }
+    if !people.remove(bot) {
+        return Err(unknown());
+    }
+    let open = !matches!(setting("m.room.join_rules", "join_rule").ok_or_else(unknown)?, "invite" | "knock" | "private");
+    Ok(Readers { people, open, history: !matches!(setting(HISTORY, "history_visibility"), Some("invited" | "joined")) })
+}
+
+/// Makes what is said in `room` from now on unreadable for people who come later. False: the bot may not.
+async fn close_history(api: &MatrixApi, room: &str) -> Result<bool, MatrixError> {
+    let path = format!("/_matrix/client/v3/rooms/{}/state/{HISTORY}", encode(room));
+    match api.request(reqwest::Method::PUT, &path, Some(json!({ "history_visibility": "invited" })), Duration::from_secs(10)).await {
+        Ok(_) => Ok(true),
+        Err(err) if err.errcode == "M_FORBIDDEN" => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// The people a direct room is with: whose room the bridge opened, whose pairing is bound to it, and
+/// who first wrote in it.
+fn peers(dir: &Path, room: &str) -> BTreeSet<String> {
+    let state = MatrixState::load(dir);
+    let mut peers: BTreeSet<String> = state.rooms.iter().filter(|(_, direct)| *direct == room).map(|(user, _)| user.clone()).collect();
+    peers.extend(state.peers.get(room).cloned());
+    let chat = chat_key(room);
+    peers.extend(crate::bindings::Bindings::load(dir).for_kind("matrix").filter(|(_, binding)| binding.chat == chat).map(|(user, _)| user.to_string()));
+    peers
+}
+
+/// Whether `room` is somebody's direct chat with the bot, now or earlier: its thread, approvals and
+/// notices are that person's, so it never becomes a group.
+pub(crate) fn is_direct(dir: &Path, room: &str) -> bool {
+    !MatrixState::load(dir).groups.contains(room) && (!peers(dir, room).is_empty() || crate::store::Threads::load(dir).chats.contains_key(&chat_key(room)))
+}
+
+/// Whether `room` is a group: one that had other readers, or one the owner allowed.
+fn is_group(dir: &Path, room: &str) -> bool {
+    MatrixState::load(dir).groups.contains(room) || (crate::groups::Groups::load(dir).is_allowed(&chat_key(room)) && !is_direct(dir, room))
+}
+
+/// The one person who can read what the bot says in the direct chat `room`: allowed, and the person
+/// the chat is with. None: somebody else can read it too, or could later.
+async fn private_reader(api: &MatrixApi, dir: &Path, bot: &str, room: &str) -> Result<Option<String>, MatrixError> {
+    let readers = readers(api, room, bot).await?;
+    let allowed = MatrixConfig::load(dir).map(|config| config.allowed).unwrap_or_default();
+    let peers = peers(dir, room);
+    let private = !readers.open && readers.people.len() == 1 && readers.people.iter().all(|user| peers.contains(user) && allowed.contains(user));
+    if !private || (readers.history && !close_history(api, room).await?) {
+        return Ok(None);
+    }
+    Ok(readers.people.into_iter().next())
+}
+
+/// Who a room's new events are from and for.
+enum Audience {
+    /// This person and the bot alone.
+    Direct(String),
+    Group,
+    /// Not private; the text says why. A direct chat, or any room with groups off.
+    Exposed(&'static str),
+}
+
+const ONE_TO_ONE: &str = "Ragon talks one to one only, so it is leaving this room.";
+const OTHERS_HERE: &str = "This room is somebody's direct chat with Ragon, so Ragon leaves it now that others are here. Start a new direct chat with it, and invite it to another room for the group.";
+const LATER_READERS: &str = "People who join this room later could read what is said here, so Ragon is leaving it. Write to it in the direct chat it opened with you.";
+
+const LIKE_A_GROUP: &str = "People who join this room later could read what is said here, so Ragon treats it as a group and reads only messages that mention it. For a private answer, write in the direct chat it opened with you.";
+
+/// The timeline since the bot joined: what people wrote before is not for it.
+fn since_joining<'a>(timeline: &'a [Value], bot: &str) -> &'a [Value] {
+    let joined = timeline.iter().rposition(|event| {
+        event["type"] == "m.room.member"
+            && event["state_key"] == bot
+            && event["content"]["membership"] == "join"
+            && event.pointer("/unsigned/prev_content/membership").and_then(Value::as_str) != Some("join")
+    });
+    &timeline[joined.map_or(0, |at| at + 1)..]
 }
 
 pub struct Syncer {
@@ -407,24 +508,45 @@ impl Syncer {
         self
     }
 
-    /// Whether `room` is somebody's direct chat with the bot: its thread, approvals and notices are
-    /// that person's, so it never becomes a group.
-    fn is_direct(&self, room: &str) -> bool {
-        MatrixState::load(&self.dir).rooms.values().any(|direct| direct == room) || crate::bindings::Bindings::load(&self.dir).for_chat(&chat_key(room)).is_some()
+    /// What `room` is, asked of the homeserver before anything in it is read, bound or answered.
+    async fn audience(&self, config: &MatrixConfig, room: &str) -> Result<Audience, MatrixError> {
+        let mut readers = readers(&self.api, room, &config.user_id).await?;
+        let peers = peers(&self.dir, room);
+        let direct = is_direct(&self.dir, room);
+        // An older direct chat names nobody: whose it is, is known only when one person is allowed.
+        let unnamed = peers.is_empty() && (!direct || config.allowed.len() == 1);
+        if readers.people.len() > 1 || !(unnamed || readers.people.is_subset(&peers)) {
+            return Ok(self.shared(room, direct, if self.groups { OTHERS_HERE } else { ONE_TO_ONE }));
+        }
+        // The bot is alone: there is nobody to read or answer.
+        let Some(person) = readers.people.pop_first() else { return Ok(Audience::Direct(String::new())) };
+        if readers.open || (readers.history && config.allowed.contains(&person) && !close_history(&self.api, room).await?) {
+            let audience = self.shared(room, direct, LATER_READERS);
+            if matches!(audience, Audience::Group) {
+                let _ = self.api.send(room, json!({ "msgtype": "m.notice", "body": LIKE_A_GROUP })).await;
+            }
+            return Ok(audience);
+        }
+        Ok(Audience::Direct(person))
     }
 
-    /// Whether `room` is a group: one the owner allowed, or one with a third member. The homeserver
-    /// says how many are in a room only when that changes, so it is asked. None: it did not answer.
-    async fn is_group(&self, room: &str, data: &Value) -> Option<bool> {
-        if !self.is_direct(room) && crate::groups::Groups::load(&self.dir).is_allowed(&chat_key(room)) {
-            return Some(true);
+    /// A room with other readers: a group with groups on, unless it is somebody's direct chat.
+    fn shared(&self, room: &str, direct: bool, why: &'static str) -> Audience {
+        if direct || !self.groups {
+            return Audience::Exposed(why);
         }
-        if let Some(count) = data.pointer("/summary/m.joined_member_count").and_then(Value::as_u64) {
-            return Some(count > 2);
+        self.remember(|state| state.groups.insert(room.to_string()));
+        Audience::Group
+    }
+
+    /// Changes the state file when `change` says it did something.
+    fn remember(&self, change: impl FnOnce(&mut MatrixState) -> bool) {
+        let mut state = MatrixState::load(&self.dir);
+        if change(&mut state)
+            && let Err(err) = state.save(&self.dir)
+        {
+            eprintln!("ragon chat: Matrix: could not save matrix-state.json: {err}");
         }
-        let path = format!("/_matrix/client/v3/rooms/{}/joined_members", encode(room));
-        let members = self.api.request(reqwest::Method::GET, &path, None, MatrixApi::short()).await.ok()?;
-        Some(members.get("joined")?.as_object()?.len() > 2)
     }
 
     /// A group's new events for the hub, which decides whether the room is allowed and what role a
@@ -551,39 +673,54 @@ impl Syncer {
                 self.refuse_encrypted(room).await;
                 continue;
             }
+            let timeline = data.pointer("/timeline/events").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             let crowded = data.pointer("/summary/m.joined_member_count").and_then(Value::as_u64).is_some_and(|count| count > 2);
-            let timeline = data.pointer("/timeline/events").and_then(Value::as_array);
-            let news = !first && timeline.is_some_and(|events| !events.is_empty());
-            let group = if self.groups && (crowded || news) { self.is_group(room, data).await } else { Some(crowded) };
-            let Some(group) = group else {
-                eprintln!("ragon chat: Matrix: the homeserver did not say who is in {room}; its new messages are not read");
+            let audience = if is_group(&self.dir, room) {
+                if self.groups { Audience::Group } else { Audience::Exposed(ONE_TO_ONE) }
+            } else if crowded {
+                self.shared(room, is_direct(&self.dir, room), if self.groups { OTHERS_HERE } else { ONE_TO_ONE })
+            } else if first || events.iter().all(|event| event["sender"] == config.user_id) {
                 continue;
-            };
-            if group && self.groups && !self.is_direct(room) {
-                if !first {
-                    self.group_events(config, room, timeline.map_or(&[], Vec::as_slice)).await;
+            } else {
+                match self.audience(config, room).await {
+                    Ok(audience) => audience,
+                    Err(err) => {
+                        // Not knowing who reads the room, nothing in it is read or answered.
+                        eprintln!("ragon chat: Matrix: could not tell who can read {room}: {err}");
+                        if timeline.iter().any(|event| event["type"] == "m.room.message" && config.allowed.iter().any(|user| event["sender"] == **user)) {
+                            let line = "I could not check who can read this room, so I did not read your message. Send it again.";
+                            let _ = self.api.send(room, json!({ "msgtype": "m.notice", "body": line })).await;
+                        }
+                        continue;
+                    }
                 }
-                continue;
-            }
-            if group {
-                let why = if self.groups {
-                    "This room is somebody's direct chat with Ragon, so Ragon leaves it now that others are here. Start a new direct chat with it, and invite it to another room for the group."
-                } else {
-                    "Ragon talks one to one only, so it is leaving this room."
-                };
-                let _ = self.api.send(room, json!({ "msgtype": "m.notice", "body": why })).await;
-                self.api.leave(room).await;
-                continue;
-            }
-            if first {
-                continue;
-            }
-            let Some(timeline) = timeline else { continue };
-            for event in timeline {
-                let sender = event.get("sender").and_then(Value::as_str).unwrap_or_default();
-                if sender == config.user_id || !config.allowed.iter().any(|user| user == sender) {
+            };
+            let person = match audience {
+                Audience::Direct(person) => person,
+                Audience::Group => {
+                    self.remember(|state| state.groups.insert(room.clone()));
+                    if !first {
+                        self.group_events(config, room, since_joining(timeline, &config.user_id)).await;
+                    }
                     continue;
                 }
+                Audience::Exposed(why) => {
+                    let _ = self.api.send(room, json!({ "msgtype": "m.notice", "body": why })).await;
+                    self.api.leave(room).await;
+                    continue;
+                }
+            };
+            for event in timeline {
+                let sender = event.get("sender").and_then(Value::as_str).unwrap_or_default();
+                if sender != person || !config.allowed.iter().any(|user| user == sender) {
+                    continue;
+                }
+                // Joining or inviting is not a conversation yet: it neither moves a pairing here nor
+                // makes the room a direct chat.
+                if !matches!(event["type"].as_str(), Some("m.room.message" | "m.reaction")) {
+                    continue;
+                }
+                self.remember(|state| state.peers.insert(room.clone(), person.clone()).as_ref() != Some(&person));
                 // Without accounts the `allowed` list alone admits a sender, as in 0.9.7.
                 if self.accounts {
                     let mut bindings = crate::bindings::Bindings::load(&self.dir);
@@ -670,6 +807,9 @@ impl Syncer {
     }
 }
 
+/// The error of a private message that was not sent because somebody else could read it.
+const NOT_PRIVATE: &str = "RAGON_NOT_PRIVATE";
+
 #[derive(Default)]
 struct Typing {
     last: HashMap<String, Instant>,
@@ -688,6 +828,16 @@ impl Renderer {
         while let Some(out) = outbound.recv().await {
             self.render(out).await;
         }
+    }
+
+    /// Sends one message. Somebody can be invited to a direct chat at any time, so who reads it is
+    /// asked right before each one; a group's output goes to the group.
+    async fn deliver(&self, room: &str, content: Value) -> Result<String, MatrixError> {
+        if !is_group(&self.dir, room) && private_reader(&self.api, &self.dir, &self.user_id, room).await?.is_none() {
+            let error = format!("somebody else can read {room}, so a private message was not sent there");
+            return Err(MatrixError { errcode: NOT_PRIVATE.to_string(), error });
+        }
+        self.api.send(room, content).await
     }
 
     fn formatted(markdown: &str, msgtype: &str) -> Value {
@@ -712,18 +862,21 @@ impl Renderer {
             }
             Outbound::Message { markdown, .. } => {
                 for part in render::split(&markdown, MESSAGE_LIMIT) {
-                    if let Err(err) = self.api.send(&room, Self::formatted(&part, "m.text")).await {
+                    if let Err(err) = self.deliver(&room, Self::formatted(&part, "m.text")).await {
                         eprintln!("ragon chat: Matrix refused an answer: {err}");
+                        if err.errcode == NOT_PRIVATE {
+                            break;
+                        }
                     }
                 }
             }
             Outbound::Notice { text, .. } => {
-                let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": text })).await;
+                let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": text })).await;
             }
             Outbound::NodePairApproval { identity, id, text, .. } => {
                 if private_pairing_room(&self.api, &self.dir, &self.user_id, &room, Some(&identity)).await {
                     let body = format!("{text}\n\nReact ✅ to approve.");
-                    if let Ok(event) = self.api.send(&room, Self::formatted(&body, "m.text")).await {
+                    if let Ok(event) = self.deliver(&room, Self::formatted(&body, "m.text")).await {
                         self.posted.lock().await.insert(event, (id, 1));
                     }
                 }
@@ -736,14 +889,17 @@ impl Renderer {
                     let list: Vec<String> = options.iter().enumerate().map(|(n, o)| format!("{}. {o}", n + 1)).collect();
                     body.push_str(&format!("\n\nReply with a number:\n{}", list.join("\n")));
                 }
-                if let Ok(event) = self.api.send(&room, Self::formatted(&body, "m.text")).await {
-                    self.posted.lock().await.insert(event, (id, options.len()));
+                match self.deliver(&room, Self::formatted(&body, "m.text")).await {
+                    Ok(event) => {
+                        self.posted.lock().await.insert(event, (id, options.len()));
+                    }
+                    Err(err) => eprintln!("ragon chat: Matrix refused an approval: {err}"),
                 }
             }
             Outbound::ApprovalClosed { id, outcome, .. } => {
                 self.posted.lock().await.retain(|_, (approval, _)| *approval != id);
                 if !crate::hub::is_node_pair_nonce(&id) || private_pairing_room(&self.api, &self.dir, &self.user_id, &room, None).await {
-                    let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": outcome })).await;
+                    let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": outcome })).await;
                 }
             }
             // Matrix rooms here are not split into threads (MOONSHOT §6): nothing to rename.
@@ -751,11 +907,12 @@ impl Renderer {
             Outbound::File { name, bytes, .. } => {
                 let size = bytes.len();
                 let sent = match self.api.upload(&name, bytes).await {
-                    Ok(uri) => self.api.send(&room, json!({ "msgtype": "m.file", "body": name, "filename": name, "url": uri, "info": { "size": size } })).await.map(|_| ()),
+                    Ok(uri) => self.deliver(&room, json!({ "msgtype": "m.file", "body": name, "filename": name, "url": uri, "info": { "size": size } })).await.map(|_| ()),
                     Err(err) => Err(err),
                 };
                 if let Err(err) = sent {
-                    let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": format!("The homeserver refused {name}: {}", err.error) })).await;
+                    eprintln!("ragon chat: Matrix: a file was not sent: {err}");
+                    let _ = self.deliver(&room, json!({ "msgtype": "m.notice", "body": format!("The homeserver refused {name}: {}", err.error) })).await;
                 }
             }
         }

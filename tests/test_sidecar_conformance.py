@@ -761,8 +761,12 @@ def test_live_scan_without_root_refuses_missing_or_failing_netstat(monkeypatch, 
         sc.LivePlatform("macos", pids={"forge": 500}).listening(
             "forge", process=proc, system=system
         )
-    failing = tmp_path / "netstat"
-    failing.write_text("#!/bin/sh\nexit 2\n")
+    # Windows starts no shell script: there the stand-in is a batch file.
+    name, script = ("netstat", "#!/bin/sh\nexit 2\n")
+    if os.name == "nt":
+        name, script = ("netstat.cmd", "@exit /b 2\n")
+    failing = tmp_path / name
+    failing.write_text(script)
     failing.chmod(0o755)
     monkeypatch.setattr(sc.shutil, "which", lambda name: str(failing))
     with pytest.raises(ValueError, match="netstat exited 2"):

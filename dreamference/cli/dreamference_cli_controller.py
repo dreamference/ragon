@@ -104,6 +104,7 @@ _CODE_FENCE: Final[str] = "```"
 _ARG_ENABLE_PREFIX_CACHING: Final[str] = "--enable-prefix-caching"
 _ARG_GMAIL: Final[str] = "gmail"
 _ARG_IMAGES: Final[str] = "images"
+_ARG_RENEW: Final[str] = "renew"
 _PROBE_ERRORS: Final[tuple[type[BaseException], ...]] = (
     OSError,
     ValueError,
@@ -1383,8 +1384,20 @@ class DreamferenceCLIController:
         return action()
 
     @classmethod
+    def _is_airgapped(cls) -> bool:
+        """Whether this node is air-gapped, as the Admin runner decides it.
+
+        Returns:
+            bool: True at any level but `off`, also when the level cannot be read.
+        """
+        from dreamference.config.airgapped_resolver import AIRGAPPED_OFF
+        from dreamference.node.node_job import NodeJob
+
+        return NodeJob.node_airgap_level() != AIRGAPPED_OFF
+
+    @classmethod
     def _run_images(cls, args: argparse.Namespace, config: DreamferenceConfig) -> int:
-        """Runs `ragon-admin images start|stop|status` (specs/DREAMFERENCE_RAGON_ASK.md §6).
+        """Runs `ragon-admin images start|stop|status|renew` (specs/DREAMFERENCE_RAGON_ASK.md §6).
 
         Args:
             args (argparse.Namespace): The parsed arguments.
@@ -1399,25 +1412,51 @@ class DreamferenceCLIController:
         )
 
         if args.images_command == _ARG_START:
+            if cls._is_airgapped():
+                print(
+                    "❌ Image search did not start: this node is air-gapped, or its air-gap level "
+                    "could not be read. Image search downloads from the internet. `ragon airgapped` "
+                    "shows the level; `ragon airgapped default off` lifts it."
+                )
+                return 1
             if not ImageSearchSidecar.start(
                 config.vllm_host, config.model, siglip=not args.no_siglip
             ):
                 print(f"❌ Image search did not start. {ImageSearchSidecar.problem}")
                 return 1
             print(f"✅ Image search is running on http://127.0.0.1:{IMAGE_SEARCH_HOST_PORT}")
+            if ImageSearchSidecar.problem:
+                print(f"⚠️  {ImageSearchSidecar.problem}")
             print(
                 "💡 New ragon sessions on this machine get the image_search tool; it needs SearXNG "
                 "(`ragon-admin searxng start`) and the model server."
             )
             return 0
-        if args.images_command == _ARG_STOP:
-            return 0 if ImageSearchSidecar.stop() else 1
+        if args.images_command in (_ARG_STOP, _ARG_RENEW):
+            stop = args.images_command == _ARG_STOP
+            return 0 if (ImageSearchSidecar.stop() if stop else cls._renew_siglip()) else 1
         if args.images_command == _ARG_STATUS:
             for line in ImageSearchSidecar.status_lines():
                 print(line)
             return 0
-        print("usage: ragon-admin images {start,stop,status,mcp}")
+        print("usage: ragon-admin images {start,stop,status,renew,mcp}")
         return 2
+
+    @classmethod
+    def _renew_siglip(cls) -> bool:
+        """Runs `ragon-admin images renew`, silent when there is nothing to replace.
+
+        Returns:
+            bool: False if an older container could not be replaced.
+        """
+        from dreamference.chat.image_search_sidecar import ImageSearchSidecar
+
+        renewed = ImageSearchSidecar.renew_siglip()
+        if renewed:
+            print("✅ The SigLIP pre-filter was replaced: it no longer sends usage statistics.")
+        elif renewed is False:
+            print(f"❌ {ImageSearchSidecar.problem}")
+        return renewed is not False
 
     @classmethod
     def _run_voice(cls, command: str | None) -> int:
@@ -2609,7 +2648,9 @@ class DreamferenceCLIController:
             "enable", help="Install the systemd user timer that runs the queue every night"
         )
         night_enable_parser.add_argument(
-            "--window", default=None, help="HH:MM-HH:MM (default: [night] window, 01:00-07:00)"
+            "--window",
+            default=None,
+            help="HH:MM-HH:MM (defaults to the configured Night Shift window)",
         )
         night_subparsers.add_parser("disable", help="Remove the Night Shift timer")
         night_status_parser = night_subparsers.add_parser(
@@ -3455,6 +3496,10 @@ class DreamferenceCLIController:
         )
         images_subparsers.add_parser(
             "status", help="Show the containers, the store and whether the tool is offered"
+        )
+        images_subparsers.add_parser(
+            _ARG_RENEW,
+            help="Replace a SigLIP container of an older version, which sends usage statistics",
         )
         images_subparsers.add_parser(
             "mcp", help="Serve the image_search tool over stdio (ragon starts this)"
@@ -5001,6 +5046,40 @@ class DreamferenceCLIController:
     def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
         """Start the sidecars a node runs by default; a failure warns and never blocks the model.
 
+        An air-gapped node gets none that goes online. What needs no download still starts.
+
+        Args:
+            config: Active DreamferenceConfig, used for the model server's host.
+            model (str): The model about to be served.
+        """
+        import subprocess
+
+        from dreamference.node.node_identity import NodeIdentity
+
+        airgapped = bool(NodeIdentity.read()) and cls._is_airgapped()
+        if airgapped:
+            print(
+                "💡 This node is air-gapped, so a Google, image search or speech-to-text service that "
+                "is not here yet is not set up."
+            )
+            # An old SigLIP container that sends usage statistics is still replaced, from the image
+            # it ran: nothing is downloaded (#2279).
+            try:
+                cls._renew_siglip()
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"⚠️  The SigLIP pre-filter was not checked for usage statistics: {exc}")
+        else:
+            cls._ensure_online_sidecars(config, model)
+        # The embedding and text-to-speech services of the node's API ([features] claude_api).
+        from dreamference.chat.api_sidecars import ApiSidecars
+
+        for problem in ApiSidecars.ensure_on_node(airgapped=airgapped):
+            print(f"⚠️  {problem} The model starts anyway; the next `server start` tries again.")
+
+    @classmethod
+    def _ensure_online_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
+        """Start the Google, image-search and speech-to-text services, which use the internet.
+
         Args:
             config: Active DreamferenceConfig, used for the model server's host.
             model (str): The model about to be served.
@@ -5026,11 +5105,6 @@ class DreamferenceCLIController:
                 f"⚠️  {SpeechSidecar.problem} The model starts anyway; "
                 "retry with `ragon-admin voice start`."
             )
-        # The embedding and text-to-speech services of the node's API ([features] claude_api).
-        from dreamference.chat.api_sidecars import ApiSidecars
-
-        for problem in ApiSidecars.ensure_on_node():
-            print(f"⚠️  {problem} The model starts anyway; the next `server start` tries again.")
 
     @classmethod
     def _start_diffusion_sidecar(cls, args: argparse.Namespace, config: DreamferenceConfig):
@@ -6246,15 +6320,10 @@ class DreamferenceCLIController:
             from dreamference.night_shift import (
                 NightShiftRunner,
                 NightShiftScheduler,
-                NightShiftSettings,
             )
 
             if args.night_command == _ARG_ENABLE:
-                sys.exit(
-                    0
-                    if NightShiftScheduler.enable(args.window or NightShiftSettings().window)
-                    else 1
-                )
+                sys.exit(0 if NightShiftScheduler.enable(args.window) else 1)
             if args.night_command == _ARG_DISABLE:
                 sys.exit(0 if NightShiftScheduler.disable() else 1)
             if args.night_command == _ARG_STATUS:

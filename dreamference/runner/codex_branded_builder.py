@@ -212,6 +212,14 @@ WATCHDOG_PACKAGE: Final[str] = "ragon-primary-watchdog"
 WATCHDOG_BIN_NAME: Final[str] = "ragon-primary-watchdog"
 BUILDS_WATCHDOG: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
 
+# The exporter of telemetry to the admin's own collector (`ragon-rs/telemetry-export/`,
+# specs/DREAMFERENCE_OBSERVABILITY.md O6): a workspace member through the launcher's dependency, built in
+# the same Cargo run as `ragon` and installed beside it, from where the node's supervisor starts it. Never
+# linked onto PATH. Mac and Windows only: on Linux nothing starts the telemetry writer it follows.
+EXPORT_PACKAGE: Final[str] = "ragon-telemetry-export"
+EXPORT_BIN_NAME: Final[str] = "ragon-telemetry-export"
+BUILDS_EXPORT: Final[bool] = sys.platform in ("darwin", "win32")
+
 # Upstream's release profile keeps line tables (`debug = "line-tables-only"`, `strip = false`) so
 # its CI can archive symbols, and strips only when it packages. Built as-is, ragon-codex is 1.4 GB
 # rather than ~315 MB -- and the runner reads the whole file on every launch to recover its system
@@ -500,6 +508,7 @@ class CodexBrandedBuilder:
             (BUILDS_AUTOMATIONS_CLI, AUTOMATIONS_CLI_BIN_NAME),
             (BUILDS_RESCUE, RESCUE_BIN_NAME + EXE_SUFFIX),
             (BUILDS_WATCHDOG, WATCHDOG_BIN_NAME + EXE_SUFFIX),
+            (BUILDS_EXPORT, EXPORT_BIN_NAME + EXE_SUFFIX),
         ):
             if built:
                 required.append(str(Path(INSTALL_DIR, "bin", name)))
@@ -1157,6 +1166,9 @@ class CodexBrandedBuilder:
         if BUILDS_WATCHDOG:
             command += ["-p", WATCHDOG_PACKAGE, "--bin", WATCHDOG_BIN_NAME]
             installed_names.append((WATCHDOG_BIN_NAME, WATCHDOG_BIN_NAME))
+        if BUILDS_EXPORT:
+            command += ["-p", EXPORT_PACKAGE, "--bin", EXPORT_BIN_NAME]
+            installed_names.append((EXPORT_BIN_NAME, EXPORT_BIN_NAME))
         if IS_WINDOWS:
             command += ["-p", WINDOWS_SANDBOX_PACKAGE]
             for helper in WINDOWS_SANDBOX_HELPERS:

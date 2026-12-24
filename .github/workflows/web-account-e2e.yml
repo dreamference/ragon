@@ -56,5 +56,6 @@ jobs:
         env:
           RAGON_E2E_RAGON: ${{ runner.temp }}/ragon
           RAGON_E2E_PLAYWRIGHT_DIR: ${{ runner.temp }}/pw
+          RAGON_BROWSER_E2E_MODULES: ${{ runner.temp }}/pw
           RAGON_E2E_REQUIRE: "1"
-        run: python -m pytest tests/test_accounts_page_browser.py -q
+        run: python -m pytest tests/test_accounts_page_browser.py tests/test_web_ask_browser_gated.py -q

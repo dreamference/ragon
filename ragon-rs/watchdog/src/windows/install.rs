@@ -166,17 +166,16 @@ pub fn install(settings: Settings, role: Role) -> io::Result<()> {
 }
 
 /// Remove the service and the program, whatever the switch says; with `folder` the watchdog's own
-/// folder too. All of it is tried, and the first failure is reported.
+/// folder too. The first failure is reported, and the program stays then, to be run again.
 ///
 /// # Errors
 /// Something could not be removed.
 pub fn uninstall(folder: Option<&Path>) -> io::Result<()> {
     require_administrator()?;
     let program = program()?;
-    let service = remove_service(&program.to_string_lossy());
-    let program = remove_program(&program);
-    let folder = folder.map_or(Ok(()), |folder| gone(fs::remove_dir_all(folder)));
-    service.and(program).and(folder)
+    crate::take_back(remove_service(&program.to_string_lossy()), folder, || {
+        remove_program(&program)
+    })
 }
 
 /// A service of the watchdog's name that runs another program is not Ragon's, and stays (tracker #2248).

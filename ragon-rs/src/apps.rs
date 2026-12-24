@@ -109,7 +109,6 @@ pub async fn with_servers(
     args: Vec<OsString>,
     apps: &[(App, Vec<String>)],
     home: &std::path::Path,
-    user_config: Option<&std::path::Path>,
 ) -> Vec<OsString> {
     let Ok(binary) = std::env::current_exe() else {
         return args;
@@ -117,7 +116,7 @@ pub async fn with_servers(
     let offers_send = apps
         .iter()
         .any(|(app, _)| matches!(app, App::Gmail | App::Drive));
-    let attended = offers_send && ragon_apps::desk_work_enabled(user_config) && desk_send_allowed(command, &args, home).await == Some(true);
+    let attended = offers_send && ragon_apps::desk_work_enabled(Some(home)) && desk_send_allowed(command, &args, home).await == Some(true);
     with_servers_for(args, apps, &binary.to_string_lossy(), !attended)
 }
 
@@ -763,7 +762,7 @@ mod desk_send_settings_tests {
             (App::Drive, vec!["a@x.co".into()]),
         ];
         let args = args.iter().map(OsString::from).collect();
-        with_servers(&Interactive::command(), args, &apps, home, Some(&home.join("user.toml")))
+        with_servers(&Interactive::command(), args, &apps, home)
             .await
             .iter()
             .filter(|s| s.to_string_lossy().contains(ragon_apps::mcp::SEND_CARD_ENV))
@@ -776,6 +775,8 @@ mod desk_send_settings_tests {
         let home = dir.path();
         assert_eq!(availability(home, &["ragon"]).await, 0);
         std::fs::write(home.join("user.toml"), "[features]\ndesk_work = true\n").unwrap();
+        assert_eq!(availability(home, &["ragon"]).await, 0);
+        std::fs::write(home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
         for args in [
             vec!["ragon", "--yolo"],
             vec!["ragon", "-a", "never"],
@@ -837,11 +838,15 @@ mod desk_send_settings_tests {
         assert_eq!(availability(home, &["ragon", "-pblocked"]).await, 0);
         std::fs::write(
             home.join("config.toml"),
-            "[profiles.fast]\napproval_policy='never'\n",
+            "[features]\ndesk_work = true\n[profiles.fast]\napproval_policy='never'\n",
         )
         .unwrap();
         assert_eq!(availability(home, &["ragon"]).await, 0);
-        std::fs::write(home.join("config.toml"), "approval_policy='never'\n").unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            "approval_policy='never'\n[features]\ndesk_work = true\n",
+        )
+        .unwrap();
         assert_eq!(availability(home, &["ragon"]).await, 0);
     }
 }

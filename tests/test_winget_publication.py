@@ -121,6 +121,13 @@ sys.exit(0 if ok else 1)
 """
 
 
+# Never on Linux, where the release step runs: macOS ships bash 3.2.
+OLD_BASH: Final = (
+    sys.platform not in ("linux", "win32")
+    and subprocess.run(["bash", "-c", "((BASH_VERSINFO[0] < 4))"], check=False).returncode == 0
+)
+
+
 def _winget_steps() -> tuple[str, str, str]:
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["winget"]["steps"]
@@ -482,6 +489,7 @@ def _check_submission_retries_and_closed(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu release.yml bash steps")
+@pytest.mark.skipif(OLD_BASH, reason="the release step's ${WINGET_FORK,,} needs bash 4 or newer")
 def test_winget_release_steps_exercise_config_manifests_and_idempotent_submission(
     tmp_path: Path,
 ) -> None:

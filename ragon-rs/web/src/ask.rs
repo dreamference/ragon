@@ -302,7 +302,7 @@ impl<'a> TabPrompts<'a> {
     /// The user's chosen desk folder, checked now (desk_phone.rs), or why there is none.
     fn chosen_desk_folder(&self) -> Result<PathBuf, String> {
         let server = self.server.ok_or_else(|| crate::desk_phone::NO_FOLDER.to_string())?;
-        let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+        let settings = crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref());
         if !settings.desk_work {
             return Err(crate::desk_phone::DISABLED.into());
         }
@@ -312,7 +312,7 @@ impl<'a> TabPrompts<'a> {
     /// The folder of a desk thread from a phone, while it is still the chosen one.
     fn desk_thread_folder(&self, thread_id: &str) -> Option<String> {
         let server = self.server?;
-        let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+        let settings = crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref());
         crate::desk_phone::folder_of(&server.config.codex_home, thread_id, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref())
             .map(|folder| folder.to_string_lossy().into_owned())
     }
@@ -432,7 +432,7 @@ impl PromptSource for TabPrompts<'_> {
 
     fn checked_thread_cwd(&self, thread: &str) -> Result<Option<String>, String> {
         if let Some(server) = self.server {
-            let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+            let settings = crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref());
             if let Some(folder) = crate::desk_phone::checked_thread(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref())? {
                 return Ok(Some(folder.to_string_lossy().into_owned()));
             }

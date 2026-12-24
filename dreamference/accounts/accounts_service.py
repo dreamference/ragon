@@ -314,7 +314,7 @@ class AccountsService:
                 f"no CA pinned for the primary {node_id}: run `ragon-admin node primary {node_id}`"
                 " again while it is up"
             )
-        return AccountsSecondary(primary_url, ca_file)
+        return AccountsSecondary(primary_url, ca_file, node_id=node_id)
 
     @classmethod
     def await_primary(cls, node_id: str) -> str:

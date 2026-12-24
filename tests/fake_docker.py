@@ -1,7 +1,7 @@
 """A stand-in `docker` executable with state: the one process boundary the sidecar tests fake.
 
 `FakeDocker.install(tmp_path, monkeypatch)` puts a `docker` script first on PATH. The script keeps
-containers and networks in a JSON file, answers `inspect`, `network`, `run`, `start`, `rm` and
+containers and networks in a JSON file, answers `inspect`, `network`, `run`, `create`, `start`, `rm` and
 `exec` the way Docker does for them, and logs every argv, so a test runs the real sidecar classes
 and reads back the exact commands they issued. `exec` runs its command only when
 `FAKE_DOCKER_SERVER_PORT` names the port where a stand-in for the container's server (8000) listens.
@@ -39,13 +39,21 @@ if argv[:2] == ["network", "inspect"]:
     sys.exit(0 if argv[2] in state["networks"] else 1)
 if argv[:2] == ["network", "create"]:
     state["networks"].append(argv[2]); save(); sys.exit(0)
+if argv[0] == "inspect" and "Config.Env" in argv[-1] and argv[1] in state["containers"]:
+    print("\\n".join(state.get("env", {{}}).get(argv[1], [])))
+    sys.exit(0)
+if argv[0] == "inspect" and argv[-1] == "{{{{.Image}}}}":
+    print(state.get("images", {{}}).get(argv[1], "")); sys.exit(0)
+if argv[0] == "inspect" and "Config.Cmd" in argv[-1] and argv[1] in state["containers"]:
+    print(json.dumps(state.get("cmd", {{}}).get(argv[1])))
+    sys.exit(0)
 if argv[0] == "inspect":
     box = state["containers"].get(argv[1])
     if box is None:
         fail("Error: No such object: " + argv[1])
     print(box["status"] if "State.Status" in argv[-1] else box["network"])
     sys.exit(0)
-if argv[0] == "run":
+if argv[0] in ("run", "create"):
     name = argv[argv.index("--name") + 1]
     network = argv[argv.index("--network") + 1] if "--network" in argv else "bridge"
     if network != "bridge" and network not in state["networks"]:
@@ -54,13 +62,22 @@ if argv[0] == "run":
         fail("docker: Conflict. The container name " + name + " is already in use")
     if os.environ.get("FAKE_DOCKER_RUN_FAILS"):
         fail("docker: " + os.environ["FAKE_DOCKER_RUN_FAILS"])
-    state["containers"][name] = {{"status": "running", "network": network}}
+    state["containers"][name] = {{
+        "status": "running" if argv[0] == "run" else "created", "network": network
+    }}
+    # Beside the containers, whose entries tests compare whole.
+    pairs = zip(argv, argv[1:])
+    state.setdefault("env", {{}})[name] = [value for flag, value in pairs if flag == "-e"]
+    if "--entrypoint" in argv and "-c" in argv:  # what follows the image
+        state.setdefault("cmd", {{}})[name] = argv[argv.index("-c", argv.index("--entrypoint")) :]
     save(); print("0123456789ab"); sys.exit(0)
 if argv[0] == "start":
     if argv[1] not in state["containers"]:
         fail("Error: No such container: " + argv[1])
     state["containers"][argv[1]]["status"] = "running"; save(); sys.exit(0)
 if argv[:2] == ["rm", "-f"]:
+    if os.environ.get("FAKE_DOCKER_RM_FAILS"):
+        fail("docker: " + os.environ["FAKE_DOCKER_RM_FAILS"])
     state["containers"].pop(argv[2], None); save(); sys.exit(0)
 if argv[0] == "exec":
     port = os.environ.get("FAKE_DOCKER_SERVER_PORT")

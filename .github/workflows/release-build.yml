@@ -97,7 +97,7 @@ on:
         type: string
         default: ""
       dmg_arches:
-        description: "JSON list of the Mac dmgs mac-preview.yml builds (arm64, x64); empty: both. release.yml's mac-clients job leaves out a staged dmg"
+        description: "JSON list of the Mac dmgs mac-preview.yml builds (arm64, x64); empty: both. release.yml's mac-clients job leaves out a staged dmg. The macOS Stop and Revert job needs the arm64 dmg in this run (artifact desktop-mac-arm64): a caller that leaves arm64 out must stage it, or that job fails"
         type: string
         default: ""
       build_mac_engine:
@@ -447,7 +447,10 @@ jobs:
           cache: pip
           cache-dependency-path: setup.py
       - name: Python for the node with accounts
-        run: pip install -e .
+        # Accounts and the model gate need only these two; the embedding stack has no place here.
+        run: |
+          python -m pip install --no-deps -e .
+          python -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
       - name: Desktop first account and sign-out
         working-directory: desktop/electron
         run: |
@@ -1007,7 +1010,7 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
-            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-primary-watchdog -p ragon-queue -p ragon-remote-node -p ragon-same-file -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-telemetry-export -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-primary-watchdog -p ragon-queue -p ragon-remote-node -p ragon-same-file -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
       # #1118: the same for its report and its two ports.
@@ -1310,9 +1313,10 @@ jobs:
           pip install -e ".[dev]" pytest pexpect pyte
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
+          export RAGON_TEST_EXEC_REGISTRY_BINARY="$bin/ragon"
           test -x "$RAGON_CONFORM_RAGON"
           junit="$(mktemp)"
-          python -m pytest tests/test_remote_conform_t*.py tests/test_remote_control_t15.py tests/test_remote_control_box_proof.py -q -rs -p no:cacheprovider --junitxml="$junit"
+          python -m pytest tests/test_remote_conform_t*.py tests/test_remote_control_t15.py tests/test_remote_control_box_proof.py tests/test_model_gate_exec_registry.py -q -rs -p no:cacheprovider --junitxml="$junit"
           python - "$junit" <<'PY'
           from pathlib import Path
           import sys
@@ -1498,6 +1502,10 @@ jobs:
           name: plugins-mirror-egress
           path: ${{ runner.temp }}/plugin-egress/plugins-mirror-egress.txt
           if-no-files-found: error
+      # Tracker #1998: install.sh --role client from the built release folder in a clean container of
+      # the runner's architecture, with no checkout and no network, then run the installed `ragon --version`.
+      - name: Install the client with install.sh in a clean container
+        run: python scripts/ci/client_install_container.py --installer install.sh --dist dist --version "$VERSION" --target "$(uname -m)-unknown-linux-gnu"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         id: binaries
         with:

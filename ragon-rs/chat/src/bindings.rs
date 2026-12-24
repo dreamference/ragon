@@ -633,6 +633,17 @@ pub async fn pair_supervised(
     redeem_and_store(dir, &primary, kind, code, identity, chat).await
 }
 
+/// The messengers whose pairing is refused rather than saved in a doubtful place.
+fn is_strict(kind: &str) -> bool {
+    matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER)
+}
+
+/// A strict pairing's key is not written through a chat folder that is itself a link. A link further up
+/// (macOS's `/var`, a home on another drive) is an ordinary home.
+fn refuse_linked_folder(dir: &Path) -> Result<(), Refused> {
+    if dir.symlink_metadata().is_ok_and(|data| data.file_type().is_symlink()) { Err(Refused::Unreachable) } else { Ok(()) }
+}
+
 async fn redeem_and_store(
     dir: &Path,
     primary: &Primary,
@@ -641,6 +652,7 @@ async fn redeem_and_store(
     identity: &str,
     chat: &str,
 ) -> Result<(Redeemed, String), Refused> {
+    if is_strict(kind) { refuse_linked_folder(dir)?; }
     let snapshot = match kind {
         "wecom" => Some(PairingSetup::Wecom(crate::store::WecomConfig::load(dir).ok_or(Refused::Unreachable)?)),
         "wechat" => Some(PairingSetup::Wechat(crate::store::WechatConfig::load_unchecked(dir).ok_or(Refused::Unreachable)?)),
@@ -679,6 +691,7 @@ pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, 
         if current.bot_id == setup.bot_id && current.setup_id == setup.setup_id && current.consented == setup.consented
             && current.pairing_revision == setup.pairing_revision { Ok(()) } else { Err(Refused::Unreachable) }
     };
+    refuse_linked_folder(dir)?;
     current_setup()?;
     let primary = Primary::for_kakao(dir, home).ok_or(Refused::Unreachable)?;
     let redeemed = primary.redeem(code, crate::kakao::ADAPTER, user).await?;
@@ -688,7 +701,8 @@ pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, 
 }
 
 fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str, redeemed: Redeemed) -> Result<(Redeemed, String), Refused> {
-    let strict = matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER);
+    let strict = is_strict(kind);
+    if strict { refuse_linked_folder(dir)?; }
     let mut bindings = if strict {
         Bindings::try_load(dir).map_err(|_| Refused::Unreachable)?
     } else {
@@ -1106,5 +1120,53 @@ mod tests {
         assert!(big.save_checked(&dir, true).is_err());
         assert_eq!(std::fs::read(path(&dir)).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn matrix_and_wechat() -> Bindings {
+        let mut bindings = Bindings::default();
+        for (kind, id) in [("matrix", "m"), ("wechat", "w")] {
+            bindings.bind(kind, id, bound(&format!("{kind}:{id}")));
+        }
+        bindings
+    }
+
+    /// A home reached through a link (macOS's `/var`, a home on another drive) is an ordinary home.
+    #[cfg(unix)]
+    #[test]
+    fn bindings_load_and_save_through_a_linked_ancestor() {
+        let root = dir();
+        let (chat, alias) = (root.join("real/.ragon/chat"), root.join("linked/.ragon/chat"));
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("linked")).unwrap();
+        // The first save makes the missing folders beneath the link.
+        matrix_and_wechat().save_checked(&alias, true).unwrap();
+        assert_eq!(Bindings::try_load(&chat).unwrap(), matrix_and_wechat());
+        let mut loaded = Bindings::try_load(&alias).unwrap();
+        assert_eq!(loaded.remove_kind("matrix"), 1);
+        loaded.save_checked(&alias, true).unwrap();
+        assert_eq!(Bindings::try_load(&chat).unwrap().identities("wechat"), ["w"]);
+        assert!(Bindings::try_load(&chat).unwrap().identities("matrix").is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The chat folder itself must not be a link for a strict pairing (KakaoTalk, WeChat, WeCom): the
+    /// key would be written wherever the link points.
+    #[cfg(unix)]
+    #[test]
+    fn a_strict_pairing_refuses_a_linked_chat_folder_and_leaves_its_target_alone() {
+        let root = dir();
+        let (real, linked) = (root.join("real"), root.join("linked"));
+        matrix_and_wechat().save(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let before = std::fs::read(path(&real)).unwrap();
+        let primary = Primary { gate: "http://gate.test".into(), node: "node".into(), service_key: "key".into(), ca_pem: None };
+        let redeemed = || Redeemed { username: "ada".into(), key: "key-2".into() };
+        for kind in ["kakao", "wechat", "wecom"] {
+            assert!(persist(&linked, &primary, kind, "w", "chat", redeemed()).is_err(), "{kind}");
+        }
+        assert_eq!(std::fs::read(path(&real)).unwrap(), before);
+        assert!(persist(&real, &primary, "wechat", "w", "chat", redeemed()).is_ok(), "the folder itself still pairs");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

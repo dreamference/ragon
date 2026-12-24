@@ -67,11 +67,15 @@ class SpeechSidecar:
         Returns:
             List[str]: The argv: on the sidecar network, published on loopback only.
         """
+        # Imported here: the web tools load this module without the model server's.
+        from dreamference.vllm_server.vllm_server_manager import TELEMETRY_OPT_OUT_ARGS
+
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("speech"), "--name", STT_CONTAINER_NAME,
             *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "-p", f"127.0.0.1:{STT_HOST_PORT}:8000",
             "-v", f"{STT_CACHE_VOLUME}:/home/ubuntu/.cache/huggingface",
+            *TELEMETRY_OPT_OUT_ARGS,
             STT_IMAGE,
         ]  # fmt: skip
 

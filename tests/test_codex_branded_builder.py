@@ -614,8 +614,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
     # #885 alone (owner, 2026-12-22): the shared local daemon goes past the cap by its size.
     assert sizes.pop("0053-ragon-implicit-daemon.patch") <= 5_216
-    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
-    assert sizes.pop("0056-turn-trace.patch") <= 1_337
+    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends, and
+    # (#185) in which folder its thread works, so that a turn under the air gap never leaves (1,451).
+    assert sizes.pop("0056-turn-trace.patch") <= 1_451
     # 0054 keeps a cloud attempt's number when an earlier attempt has no patch.
     assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_290
     # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
@@ -637,15 +638,25 @@ def test_the_patches_stay_small():
     # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
     # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
     assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
+    # Tracker #1972: 0065 reads a file again after a write that failed, so that a refused first
+    # attempt which changed nothing does not cost the turn its diff. Its allowance is its own size.
+    assert sizes.pop("0065-failed-write-delta.patch") <= 3_827
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
     # `apply_patch` replaces or deletes it. Its allowance is its own size.
     assert sizes.pop("0066-move-to-the-same-file.patch") <= 7_813
+    # Tracker #1371: 0067 gives the terminal app the key that skips an advisor's wait (two hooks
+    # into ragon-rs/src/advise.rs). Its allowance is its own size.
+    assert sizes.pop("0067-advisor-skip-key.patch") <= 1_218
+    # Tracker #2009: 0068 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
+    # ignored settings. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0068-ragon-home-settings.patch") <= 360
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
-# A Rust source naming a file by include_str!, include_bytes! or CARGO_MANIFEST_DIR plus a path.
+# A Rust source naming a file by include_str!, include_bytes!, a module's path or CARGO_MANIFEST_DIR plus a path.
 NAMED_FILE = re.compile(
     r'include_(?:str|bytes)!\s*\(\s*"(?P<beside>[^"]+)"'
+    r'|(?m:^)\s*#\[path\s*=\s*"(?P<module>[^"]+)"\s*\]'
     r'|CARGO_MANIFEST_DIR"\s*\)[^;"]{0,60}"/?(?P<crate>\.\./[^"]*)"'
 )
 # These two look for a file of the checkout and pass without it.
@@ -661,11 +672,13 @@ def _files_missing_from_the_export(repo: Path) -> list[str]:
             continue
         crate = next(folder for folder in source.parents if (folder / "Cargo.toml").is_file())
         for match in NAMED_FILE.finditer(source.read_text(encoding="utf-8")):
-            base = source.parent if match["beside"] else crate
-            path = (base / (match["beside"] or match["crate"])).resolve()
-            # A name that is no file here is one of Codex's own sources, beside the crates there.
-            if path.is_file() and not any(path.is_relative_to(root) for root in exported):
-                missing.append(f"{name}: {match['beside'] or match['crate']}")
+            named = match["beside"] or match["module"] or match["crate"]
+            path = ((crate if match["crate"] else source.parent) / named).resolve()
+            # A name that is no file here is one of Codex's own sources, beside the crates there. A
+            # module is always ours: without its file the crate does not compile (tracker #2245).
+            is_exported = any(path.is_relative_to(root) for root in exported)
+            if (path.is_file() and not is_exported) or (match["module"] and not path.is_file()):
+                missing.append(f"{name}: {named}")
     return missing
 
 
@@ -685,10 +698,15 @@ def test_no_crate_reads_a_file_that_the_export_leaves_out(tmp_path):
         'let b = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vectors/b.json");\n'
         'let c = include_str!("../../../docs/c.md");\n'
         'let d = include_str!("../../../tui/src/lib.rs");\n'
+        '#[path = "../../vectors/b.json"]\nmod b;\n'
+        '#[path = "../../../docs/c.md"]\nmod c;\n'
+        '#[path = "../../two/src/gone.rs"]\nmod gone;\n'
     )
     assert _files_missing_from_the_export(tmp_path) == [
         "ragon-rs/one/tests/a.rs: ../../tests/data/a.json",
         "ragon-rs/one/tests/a.rs: ../../../docs/c.md",
+        "ragon-rs/one/tests/a.rs: ../../../docs/c.md",
+        "ragon-rs/one/tests/a.rs: ../../two/src/gone.rs",
     ]
 
 

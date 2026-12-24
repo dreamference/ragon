@@ -291,6 +291,19 @@ def test_a_starting_night_task_keeps_its_place_until_it_says_that_it_runs(
     assert started == [False] and len(reads) > 1
 
 
+def take_away(path: Path) -> None:
+    """Removes a file the run reads meanwhile: Windows refuses while it is open."""
+    until = time.monotonic() + 10
+    while True:
+        try:
+            path.unlink()
+            return
+        except PermissionError:
+            if time.monotonic() > until:
+                raise
+            time.sleep(0.01)
+
+
 @pytest.mark.parametrize("end", ["taken away", "worker gone"])
 def test_a_night_task_that_never_says_that_it_runs_does_not_hold_the_queue(
     night: Path, live: dict[str, int], monkeypatch: pytest.MonkeyPatch, end: str
@@ -303,7 +316,7 @@ def test_a_night_task_that_never_says_that_it_runs_does_not_hold_the_queue(
     run = one_night(night, 1)
     assert worker.began.wait(10)
     if end == "taken away":
-        (night / "tasks" / "t1.json").unlink()
+        take_away(night / "tasks" / "t1.json")
     try:
         assert starts_a_cloud_task(live)
     finally:

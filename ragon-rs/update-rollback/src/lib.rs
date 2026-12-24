@@ -27,6 +27,10 @@ mod files;
 mod firewall;
 #[cfg(unix)]
 mod launchd;
+/// The watchdog's own file: one reader of a Mac's access lists for both, and no dependency between the two.
+#[cfg(any(target_os = "macos", test))]
+#[path = "../../watchdog/src/mac_acl.rs"]
+mod mac_acl;
 pub mod machine;
 #[cfg(windows)]
 mod manager;

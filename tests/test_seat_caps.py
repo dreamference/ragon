@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -86,6 +86,7 @@ class Engine:
         self.lock, self.writing, self.asked, self.busy = threading.Lock(), 0, [], 0
         self.warmed, self.wave = 0, threading.Barrier(1)
         self.answers, self.speeds, self.unlisted = dict(ANSWERS), dict(self.SPEEDS), 0
+        self.clocks, self.step_s = threading.local(), 0.0
         engine = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -122,6 +123,19 @@ class Engine:
         self.host = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def prepare_level(self, count):
+        """Sets a level's clock (tracker #1708).
+
+        What a session reads between two chunks is what the engine means them to take, however late
+        this machine runs the threads.
+        """
+        self.step_s = 20 / self.speeds.get(count, self.SLOW)
+        self.clocks = threading.local()
+
+    def monotonic(self):
+        self.clocks.now = getattr(self.clocks, "now", 0.0) + self.step_s
+        return self.clocks.now
+
     def write(self, messages, out):
         def line(chunk):
             out.write(f"data: {json.dumps(chunk)}\n\n".encode())
@@ -145,7 +159,6 @@ class Engine:
             )
             words = re.findall(r"\S+\s*", text)  # a word is a token here
             for at in range(0, len(words), 20):
-                time.sleep(20 / self.speeds.get(self.writing, self.SLOW))
                 some = words[at : at + 20]
                 line({"choices": [chunk("".join(some), len(some))]})
         finally:
@@ -164,6 +177,17 @@ class Engine:
 def engine(monkeypatch):
     monkeypatch.setenv(gpu_platform.PLATFORM_ENV, "gb10")
     made = Engine()
+    real_once = measure_seats.SeatMeasurement.once
+
+    def timed_once(measurement, model, count):
+        made.prepare_level(count)
+        return real_once(measurement, model, count)
+
+    clock = SimpleNamespace(
+        monotonic=made.monotonic, sleep=time.sleep, strftime=time.strftime, gmtime=time.gmtime
+    )
+    monkeypatch.setattr(measure_seats.SeatMeasurement, "once", timed_once)
+    monkeypatch.setattr(measure_seats, "time", clock)
     yield made
     made.server.shutdown()
     made.server.server_close()
@@ -303,3 +327,20 @@ def test_a_measurement_that_means_nothing_writes_no_record(engine, tmp_path, cap
         with pytest.raises(SystemExit):
             measure(engine, "--floor", "800", *too_little)
     assert not (tmp_path / "records").exists()
+
+
+def test_a_loaded_machine_measures_the_same_curve(engine, tmp_path, capsys, monkeypatch):
+    real_write, real_sleep = engine.write, time.sleep
+
+    def write_late(messages, out):
+        # A busy host: every line leaves late, by several times what the engine would take.
+        def flush():
+            real_flush()
+            real_sleep(0.05)
+
+        real_flush, out.flush = out.flush, flush
+        real_write(messages, out)
+
+    monkeypatch.setattr(engine, "write", write_late)
+    assert measure(engine, "--floor", "800", "--build", "abc", "--out", str(tmp_path)) == 0
+    assert "gb10: 2 sessions (limited by the floor)" in capsys.readouterr().out

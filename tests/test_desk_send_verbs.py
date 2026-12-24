@@ -2,6 +2,7 @@
 
 import base64
 import email
+import email.policy
 import io
 import json
 import threading
@@ -235,12 +236,47 @@ def _message(sent):
         ("subject", "Hi\x0bthere"),
         ("subject", "Hi\x85there"),
         ("name", "l\u2029.pdf"),
+        ("subject", "Hi\r\nBcc: x@y.co"),
+        ("subject", "Hi\nBcc: x@y.co"),
+        ("subject", "Hi\rthere"),
+        ("subject", "Hi\x00there"),
+        ("subject", "Hi\u202ethere"),
+        ("subject", "Hi \ud800"),
+        ("name", "l\r\nBcc: x@y.co.pdf"),
+        ("name", "l\t.pdf"),
+        ("name", "l\u202efdp.exe"),
+        ("name", "l\u2066.pdf"),
     ],
 )
 def test_a_subject_or_name_with_a_separator_is_refused_not_a_crash(monkeypatch, field, value):
     sent = connect(monkeypatch, [GMAIL_SCOPE])
     assert "error" in GmailSearchService.send_file({**MAIL, field: value}, b"%PDF")
     assert not sent
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", "Screenshot 2026-12-24 at 3.04.05\u202fPM.png"),
+        ("name", "relev\u00e9\u00a0mai.pdf"),
+        ("subject", "Bonjour\u00a0!"),
+        ("subject", "\u8acb\u6c42\u66f8\u3000\u5341\u4e8c\u6708"),
+        ("subject", "Team \U0001f469\u200d\U0001f4bb"),
+    ],
+)
+def test_a_subject_or_name_with_ordinary_unicode_is_sent_unchanged(monkeypatch, field, value):
+    sent = connect(monkeypatch, [GMAIL_SCOPE])
+    assert GmailSearchService.send_file({**MAIL, field: value}, b"%PDF")["sent"] is True
+    raw = json.loads(sent[0].data)["raw"]
+    message = email.message_from_bytes(
+        base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)), policy=email.policy.default
+    )
+    got = {
+        "subject": str(message["Subject"]),
+        "name": next(message.iter_attachments()).get_filename(),
+    }
+    assert got[field] == value
+    assert message.get("Bcc") is None
 
 
 def test_an_attachment_name_loses_its_directories(monkeypatch):

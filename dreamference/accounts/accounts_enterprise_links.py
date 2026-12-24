@@ -360,8 +360,15 @@ class AccountsEnterpriseLinks:
             )
 
     def resume(self, user_id: str) -> None:
-        """Lifts a suspension."""
+        """Lifts a suspension: keys and bindings work again, the ended sessions do not."""
         with self.db:
+            # One opened beside the ending was refused, not revoked. A local admin's are kept.
+            self.db.execute(
+                "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL"
+                " AND user_id IN (SELECT s.user_id FROM provider_suspensions s JOIN users u"
+                " USING (user_id) WHERE u.role != ?)",
+                (time.time(), user_id, ROLE_ADMIN),
+            )
             self.db.execute(
                 "UPDATE enterprise_links SET suspended = NULL WHERE user_id = ?", (user_id,)
             )

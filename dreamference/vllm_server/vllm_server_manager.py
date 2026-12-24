@@ -215,6 +215,12 @@ CONTAINER_TELEMETRY_OPT_OUT: Final[dict[str, str]] = {
     "VLLM_NO_USAGE_STATS": "1",
     "DO_NOT_TRACK": "1",
 }
+# The same as `docker run` options, for the containers of other upstreams.
+TELEMETRY_OPT_OUT_ARGS: Final[tuple[str, ...]] = tuple(
+    word
+    for name, value in CONTAINER_TELEMETRY_OPT_OUT.items()
+    for word in ("-e", f"{name}={value}")
+)
 
 # One throwaway request after every boot, before `server start` reports ready: the first batch a
 # freshly started engine serves runs at about two-thirds speed, so without it the user's first real
@@ -556,6 +562,7 @@ class VLLMServerManager:
                     "run",
                     "--rm",
                     *ContainerLogOptions.args("engine"),
+                    *TELEMETRY_OPT_OUT_ARGS,
                     "--entrypoint",
                     "python3",
                     docker_image,
@@ -1225,8 +1232,7 @@ class VLLMServerManager:
         # start and every ten minutes after (no prompts). Found running; these turn
         # it off, and DO_NOT_TRACK covers the other libraries in either engine's image that honour
         # it.
-        for env_key, env_val in CONTAINER_TELEMETRY_OPT_OUT.items():
-            cmd.extend(["-e", f"{env_key}={env_val}"])
+        cmd.extend(TELEMETRY_OPT_OUT_ARGS)
         # Kernel-backend selection for some layers (notably NVFP4 MoE) is read from the process
         # environment rather than CLI flags, so the recipe's env has to cross the container boundary.
         for env_key, env_val in sorted(recipe.get("env", {}).items()):
