@@ -4,7 +4,7 @@
 // The automations come from `ragon web` or this computer's store; the runs from `ragon web` alone
 // (desktop/electron/src/automations.ts).
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 
 import { AutomationForm } from "./AutomationForm";
 import { AutomationRunBanner } from "./AutomationRunBanner";
@@ -16,10 +16,8 @@ import {
   folderName,
   isConsecutiveSkipAlert,
   isNightAutomation,
-  isNightResult,
   resolveAutomationPermissions,
   runSummaryLine,
-  runTitle,
   sortAllRuns,
   stampWords,
   unreadInboxRuns,
@@ -124,8 +122,6 @@ interface RunsProps {
   onMark: (runs: readonly AutomationRun[], what: "read" | "archive", value: boolean) => void;
   onRunUpdated: (run: AutomationRun) => void;
   notice: (error: unknown) => void;
-  night: boolean;
-  openTask: string | null;
 }
 
 function AutomationRuns(props: RunsProps) {
@@ -137,16 +133,6 @@ function AutomationRuns(props: RunsProps) {
   const unread = unreadInboxRuns(props.runs).length;
   const done = archivableReadRuns(props.runs);
   const shown = tab === "inbox" ? inbox : all;
-  // A chat's Night Shift card opens on its task's run, once the runs are read.
-  const wanted = useRef(props.openTask);
-  useEffect(() => {
-    const run = wanted.current ? props.runs.find((entry) => isNightResult(entry) && entry.night_task_id === wanted.current) : undefined;
-    if (!run) return;
-    wanted.current = null;
-    setTab("all");
-    setOpened(run.run_id);
-    if (!run.read) props.onMark([run], "read", true);
-  }, [props.runs]);
   return (
     <section className="automation-runs" aria-label="Automation runs">
       <div className="night-inbox-head">
@@ -170,24 +156,23 @@ function AutomationRuns(props: RunsProps) {
               const automation = byId.get(run.automation_id) ?? null;
               const fresh = !run.read && !run.archived;
               const open = opened === run.run_id;
-              const night = props.night && isNightResult(run);
               return (
                 <Fragment key={run.run_id}>
                   <tr className={`night-run${fresh ? " unseen" : ""}${open ? " open" : ""}`}>
                     <td>
-                      <button className="link-button" title={night ? "Show what the run left" : "Open the run's chat in Work, with what it left"} onClick={() => {
+                      <button className="link-button" title="Open the run's chat in Work, with what it left" onClick={() => {
                         // A run that never started has no thread: what it left is all there is.
-                        if (run.thread_id && !night) return props.onOpen(run, automation);
-                        setOpened(night && open ? null : run.run_id);
+                        if (run.thread_id) return props.onOpen(run, automation);
+                        setOpened(run.run_id);
                         if (fresh) props.onMark([run], "read", true);
                       }}>
-                        {night ? runTitle(run, automation) : automation?.file?.name?.trim() || run.automation_id}: {runSummaryLine(run)}
+                        {automation?.file?.name?.trim() || run.automation_id}: {runSummaryLine(run)}
                       </button>
                       {isNightAutomation(automation, run) ? <span className="night-status automation-tag">Night Shift</span> : null}
                       {run.pinned ? <span className="night-status automation-tag">Pinned</span> : null}
                       {isConsecutiveSkipAlert(run) ? <span className="night-status failed automation-tag">Skipped 3 times in a row</span> : null}
                     </td>
-                    <td className="planned-note">{[night && run.night_repo ? folderName(run.night_repo) : (automation?.file?.cwds ?? []).map(folderName).join(", "), stampWords(run.ended_at_ms ?? run.scheduled_at_ms)].filter(Boolean).join(" · ")}</td>
+                    <td className="planned-note">{[(automation?.file?.cwds ?? []).map(folderName).join(", "), stampWords(run.ended_at_ms ?? run.scheduled_at_ms)].filter(Boolean).join(" · ")}</td>
                     <td><span className={`night-status ${run.state}`}>{run.state.replace("_", " ")}</span></td>
                     <td className="shortcut-actions">
                       <button className="link-button" aria-expanded={open} onClick={() => setOpened(open ? null : run.run_id)}>{open ? "Hide" : "Details"}</button>
@@ -196,8 +181,7 @@ function AutomationRuns(props: RunsProps) {
                   </tr>
                   {open ? (
                     <tr className="night-details"><td colSpan={4}>
-                      <AutomationRunBanner run={run} automation={automation} cwd={props.shownFolder} notice={props.notice} onRunUpdated={props.onRunUpdated}
-                        night={night} onOpenChat={(thread) => props.onOpen({ ...run, thread_id: thread }, automation)} />
+                      <AutomationRunBanner run={run} automation={automation} cwd={props.shownFolder} notice={props.notice} onRunUpdated={props.onRunUpdated} />
                     </td></tr>
                   ) : null}
                 </Fragment>
@@ -220,22 +204,16 @@ export interface AutomationsPanelProps {
   /** The permissions a run in this folder gets (`config/read`, `configRequirements/read`). */
   permissions: (cwd: string | null) => Promise<ResolvedAutomationPermissions>;
   onOpenRun: (run: AutomationRun, automation: AutomationView | null) => void;
-  /** The runs, each time they change here: the badge of Scheduled. With `night`, null when they could not be read. */
-  onRuns?: (runs: readonly AutomationRun[] | null) => void;
-  /** Night Shift's results are runs like the others (`[features] night_in_scheduled`). */
-  night?: boolean;
-  /** The Night Shift task to open on (a chat's card). */
-  openTask?: string | null;
+  /** The runs, each time they change here: the badge of Scheduled. */
+  onRuns?: (runs: readonly AutomationRun[]) => void;
   notice: (error: unknown) => void;
 }
 
 export function AutomationsPanel(props: AutomationsPanelProps) {
-  const { notice, onRuns, permissions: resolve, night = false } = props;
+  const { notice, onRuns, permissions: resolve } = props;
   const [machine, setMachine] = useState<string | null>(null);
   const [automations, setAutomations] = useState<AutomationView[]>([]);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
-  /** Whether the runs were read: null before the first answer. */
-  const [known, setKnown] = useState<boolean | null>(null);
   /** Why nothing on this computer runs its automations (`not_run_here`). */
   const [notRun, setNotRun] = useState<string | null>(null);
   /** Why the automations or the runs could not be read. */
@@ -252,13 +230,12 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
       setNotRun(listed.value.not_run_here ?? null);
     }
     if (ran.status === "fulfilled") setRuns(ran.value.runs);
-    setKnown((before) => before === true || ran.status === "fulfilled");
     // Without a scheduler there are no runs to read: `notRun` says why.
     const failed = listed.status === "rejected" ? listed : ran.status === "rejected" && !listed.value.not_run_here ? ran : null;
     setRefused(failed ? said(failed.reason) : null);
   }, []);
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => { if (!night || known !== null) onRuns?.(night && !known ? null : runs); }, [runs, known, night, onRuns]);
+  useEffect(() => { onRuns?.(runs); }, [runs, onRuns]);
   useEffect(() => { if (props.openCreate) setForm({ editing: null }); }, [props.openCreate]);
 
   const showPermissions = useCallback((cwd: string | null) => { resolve(cwd).then(setPermissions).catch(notice); }, [resolve, notice]);
@@ -305,7 +282,7 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
         onDelete={(item) => change(bridge.automations.remove(item.id, at(item)).then(() => `${nameOf(item)} is deleted; its files are in automations-trash.`))}
       />
       <AutomationRuns
-        runs={runs} automations={automations} shownFolder={props.defaultProject} openRun={props.openRun ?? null} night={night} openTask={night ? props.openTask ?? null : null} onMark={mark} onRunUpdated={updated} notice={notice}
+        runs={runs} automations={automations} shownFolder={props.defaultProject} openRun={props.openRun ?? null} onMark={mark} onRunUpdated={updated} notice={notice}
         onOpen={(run, automation) => {
           if (!run.read) mark([run], "read", true);
           props.onOpenRun({ ...run, read: true }, automation);

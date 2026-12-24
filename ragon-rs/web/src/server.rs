@@ -1994,7 +1994,7 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     if !ask::valid_thread_id(thread) {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "not a thread id" }));
     }
-    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    let settings = crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref());
     let desk = crate::desk_phone::checked_thread(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref());
     if desk.is_err() {
         return json_response(StatusCode::OK, json!({"level":"on", "thread":thread}));
@@ -2055,7 +2055,7 @@ async fn bridge_conversation_put(State(server): State<Arc<Server>>, headers: Hea
 }
 
 async fn chat_settings(State(server): State<Arc<Server>>) -> Response {
-    json_response(StatusCode::OK, crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref()).to_json())
+    json_response(StatusCode::OK, crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref()).to_json())
 }
 
 /// The files an Ask thread's agent changed since a time (`?thread=<id>&since=<ms>`), for a phone
@@ -2078,7 +2078,7 @@ async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMa
 
 /// The folder of a desk thread from a phone, while it is still the folder the user chose (desk_phone.rs).
 fn desk_thread_folder(server: &Server, thread: &str) -> Option<PathBuf> {
-    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    let settings = crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref());
     crate::desk_phone::folder_of(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref())
 }
 

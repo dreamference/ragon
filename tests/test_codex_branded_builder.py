@@ -614,8 +614,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
     # #885 alone (owner, 2026-12-22): the shared local daemon goes past the cap by its size.
     assert sizes.pop("0053-ragon-implicit-daemon.patch") <= 5_216
-    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
-    assert sizes.pop("0056-turn-trace.patch") <= 1_337
+    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends, and
+    # (#185) in which folder its thread works, so that a turn under the air gap never leaves (1,451).
+    assert sizes.pop("0056-turn-trace.patch") <= 1_451
     # 0054 keeps a cloud attempt's number when an earlier attempt has no patch.
     assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_290
     # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
@@ -637,9 +638,18 @@ def test_the_patches_stay_small():
     # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
     # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
     assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
+    # Tracker #1972: 0065 reads a file again after a write that failed, so that a refused first
+    # attempt which changed nothing does not cost the turn its diff. Its allowance is its own size.
+    assert sizes.pop("0065-failed-write-delta.patch") <= 3_827
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
     # `apply_patch` replaces or deletes it. Its allowance is its own size.
     assert sizes.pop("0066-move-to-the-same-file.patch") <= 7_813
+    # Tracker #1371: 0067 gives the terminal app the key that skips an advisor's wait (two hooks
+    # into ragon-rs/src/advise.rs). Its allowance is its own size.
+    assert sizes.pop("0067-advisor-skip-key.patch") <= 1_218
+    # Tracker #2009: 0068 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
+    # ignored settings. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0068-ragon-home-settings.patch") <= 360
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 

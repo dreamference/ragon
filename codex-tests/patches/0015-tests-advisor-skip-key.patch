@@ -1,0 +1,46 @@
+diff --git a/codex-rs/tui/src/chatwidget/tests/status_and_layout.rs b/codex-rs/tui/src/chatwidget/tests/status_and_layout.rs
+--- a/codex-rs/tui/src/chatwidget/tests/status_and_layout.rs
++++ b/codex-rs/tui/src/chatwidget/tests/status_and_layout.rs
+@@ -3927,4 +3927,42 @@ async fn completed_turn_clears_visible_running_hook() {
+ }
+ 
++/// Tracker #1371: while an advisor's hook waits, the status line names Alt+S and the key writes the
++/// file the hook polls. For another hook, and once the advisor's is over, the key does nothing.
++#[tokio::test]
++async fn alt_s_skips_an_advisor_wait_and_nothing_else() {
++    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
++    let home = tempfile::tempdir().expect("temp dir");
++    let file = home.path().join("advisor").join("skip");
++    ragon_launcher::advise::skip_file_on_this_thread(file.clone());
++    let alt_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT);
++    let run = |status, message| {
++        hook_run("post-tool-use:0:/tmp/hooks.json", codex_app_server_protocol::HookEventName::PostToolUse, status, message, Vec::new())
++    };
++    use codex_app_server_protocol::HookRunStatus::{Completed, Running};
++    chat.on_task_started();
++
++    handle_hook_started(&mut chat, run(Running, "checking command policy"));
++    reveal_running_hooks(&mut chat);
++    assert!(!hook_status_frame(&chat, /*width*/ 80).contains("Alt+S"));
++    chat.handle_key_event(alt_s);
++    assert!(!file.exists(), "no advisor waits");
++    handle_hook_completed(&mut chat, run(Completed, "checking command policy"));
++
++    let consult = "Advisor on adv is reviewing (up to 3 min)";
++    handle_hook_started(&mut chat, run(Running, consult));
++    reveal_running_hooks(&mut chat);
++    let frame = hook_status_frame(&chat, /*width*/ 80);
++    assert!(frame.contains("Alt+S to skip"), "{frame}");
++    chat.handle_key_event(KeyEvent::from(KeyCode::Char('s')));
++    assert!(!file.exists(), "a typed s is text");
++    chat.handle_key_event(alt_s);
++    assert!(file.exists(), "Alt+S writes the skip file");
++
++    std::fs::remove_file(&file).expect("remove the skip file");
++    handle_hook_completed(&mut chat, run(Completed, consult));
++    chat.handle_key_event(alt_s);
++    assert!(!file.exists(), "the wait is over");
++}
++
+ #[tokio::test]
+ async fn status_line_fast_mode_renders_on_and_off() {

@@ -2,11 +2,10 @@ import { useCallback, useEffect } from "react";
 import { CheckStatus, useCheck, type CheckedValue, type CheckMode } from "../../CheckStatus";
 import { ActionForm, NodeCommand } from "../../ActionForm";
 import { nodeCommand } from "../../nodeCommands";
-import { SERVER_REQUEST_COUNTS, SERVER_REQUEST_ROWS } from "../../../releaseSwitches";
+import { SERVER_REQUEST_COUNTS } from "../../../releaseSwitches";
 import { formatAdminNumber } from "../../../i18n";
 import { en } from "../../english";
 import { startFailureOf, type StartFailure, type FailedStart } from "./startFailure";
-import { maxRows, readShare, requestsOf, type RequestRow } from "./requests";
 import { StartRecovery } from "./StartRecovery";
 import type { AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
 
@@ -27,27 +26,6 @@ function gib(value: unknown): string {
 function asFields(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
-}
-
-function requestText(row: RequestRow): string {
-  const read = en.serverRequestRow(row.id, count(row.readDone), count(row.readTotal),
-    formatAdminNumber(readShare(row), { style: "percent" }), count(row.cached), count(row.generated));
-  return [read, row.waitMs > 0 ? en.serverRequestWaited(count(row.waitMs / 1000)) : "",
-    row.reason ? en.serverRequestReasons[row.reason] : ""].filter(Boolean).join(", ");
-}
-
-function LiveRequests({ status }: { status: Record<string, unknown> | undefined }) {
-  const { rows, more } = requestsOf(status);
-  const active = count(status?.running), waiting = count(status?.queue);
-  const noCounts = active === en.serverUnavailable && waiting === en.serverUnavailable;
-  return <>
-    <h3>{en.serverRequests}</h3>
-    <p>{noCounts ? en.serverUnavailable : en.serverRequestCounts(active, waiting)}</p>
-    {!rows ? status && <p>{en.serverRequestCountsOnly}</p>
-      : rows.length === 0 ? <p>{en.serverNoRequests}</p>
-      : <ul aria-label={en.serverRequests}>{rows.map(row => <li key={row.id}>{requestText(row)}</li>)}</ul>}
-    {more && <p>{en.serverRequestsMore(count(maxRows))}</p>}
-  </>;
 }
 
 function eventLabel(event: unknown): string | undefined {
@@ -156,7 +134,6 @@ export function ServerPage({ node, session, transport, openJob }: {
         <dt>{en.serverQueue}</dt><dd>{count(status?.queue)}</dd>
         <dt>{en.serverErrors}</dt><dd>{recentErrors ? recentErrors.map(event => eventLabel(event)).join(", ") || en.serverNone : en.serverUnavailable}</dd>
       </dl>
-      {SERVER_REQUEST_ROWS && <LiveRequests status={status} />}
       <h3>{en.serverLogTail}</h3>
       <CheckStatus id="server-events" check={logs} retry={refreshLogs} stale />
       <pre tabIndex={0} aria-label={en.serverLogTail} style={{ maxBlockSize: "12rem", overflow: "auto" }}>

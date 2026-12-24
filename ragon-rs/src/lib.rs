@@ -555,6 +555,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    advise::note_remote(&user_args);
     // In the compatibility mode, `-p` is Claude Code's print mode (compat_print.rs): the task runs
     // as a child `ragon exec --json` and its events are written in the format asked for.
     if compat::mode_now() == compat::Mode::Claude
@@ -1083,6 +1084,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     });
     // At a configured `on`, Full Access contradicts the level: there is no sandbox to enforce it.
     let configured = airgapped::resolve(None);
+    airgapped::note_launch_level(configured.level);
     if let Some(reason) = airgapped::full_access_conflict(&user_args, configured.level) {
         bail!("{reason}");
     }
@@ -1384,7 +1386,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `docs_search`, `docs_read` and `pdf_search`, as the docs block allows (docs_index.rs).
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
-    let args = apps::with_servers(command, args, &declared_apps, &codex_home, ragon_airgapped::user_config_file().as_deref()).await;
+    let args = apps::with_servers(command, args, &declared_apps, &codex_home).await;
     let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
     let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
@@ -2839,6 +2841,30 @@ mod tests {
         assert!(!session(false, true, &["app-server", "--listen", "unix:///tmp/ragon.sock"]));
         assert!(!session(false, true, &["app-server", "--listen=ws://localhost:3100"]));
         assert!(!browser_session(false, true, true, &strings(&["app-server"])));
+    }
+
+    /// Tracker #2009 (codex-patches/0068): the warning about ignored settings names a typo and a setting of the
+    /// other file, and nothing that Ragon reads from this one.
+    #[test]
+    async fn a_setting_that_ragon_reads_is_not_called_ignored() -> anyhow::Result<()> {
+        use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
+
+        let home = tempfile::tempdir()?;
+        let warning = async |config: String| -> anyhow::Result<String> {
+            std::fs::write(home.path().join("config.toml"), config)?;
+            let loader = LoaderOverrides::without_managed_config_for_tests();
+            let files = codex_exec_server::LOCAL_FS.as_ref();
+            let stack = load_config_layers_state(files, home.path(), None, &[], loader, &NoopThreadConfigLoader).await?;
+            Ok(stack.startup_warnings().unwrap_or_default().join("\n"))
+        };
+        let ours = include!("../home_settings.rs");
+        let switches = ours.iter().filter_map(|name| name.strip_prefix("features."));
+        let switches = switches.map(|name| format!("{name} = true\n")).collect::<String>();
+        let ours = format!("[automations]\nmax_parallel = 1\n[features]\n{switches}");
+        assert_eq!(warning(ours.clone()).await?, "");
+        let said = warning(format!("{ours}telemetri = true\nnode_health = true\n")).await?;
+        assert!(said.contains("ignoring 2 ") && said.contains("`features.telemetri`") && said.contains("`features.node_health`"), "{said}");
+        Ok(())
     }
 
     #[test]

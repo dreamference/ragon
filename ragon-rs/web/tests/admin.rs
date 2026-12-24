@@ -2127,6 +2127,98 @@ async fn a44_node_list_picker_and_diag_bundle_node_match() {
     assert_eq!(last_audit(&env)["result"], "refused: wrong node");
 }
 
+/// The collector of a node's telemetry (#185): an admin, the password for exactly these inputs, once.
+#[tokio::test]
+async fn telemetry_export_is_set_only_by_an_admin_with_a_step_up_for_these_inputs() {
+    let env = env("telemetry-export", true, &[]).await;
+    real_step_up(&env);
+    let set = "telemetry.export.set";
+    let to = |collector: &str| json!({ "collector": collector, "token": "0123456789abcdef", "ownCollector": true });
+    let inputs = to("https://otel.example.org:4318");
+
+    // Without the password nothing runs, from the home network as from anywhere.
+    for (nonce, peer) in [(1, "192.168.1.9"), (2, "100.100.100.100")] {
+        let asked = Spec::post("run", run_body(N1, set, inputs.clone(), nonce)).from(peer);
+        let (status, body) = send(&env, &asked).await;
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{peer}: {body}");
+        assert_eq!((&json_of(&body)["stepUp"], &json_of(&body)["risk"]), (&json!("required"), &json!("danger")));
+    }
+
+    // The password typed for one collector admits no other one, no other node and no other admin.
+    let others = [
+        (N1, to("https://otel.example.org:4319"), ANA),
+        (N1, to("https://other.example.org:4318"), ANA),
+        (N2, inputs.clone(), ANA),
+        (N1, inputs.clone(), BO),
+    ];
+    for (index, (node, asked, who)) in others.into_iter().enumerate() {
+        let token = token_for(&env, set, N1, &inputs).await;
+        let (status, body) = send(&env, &run_with(set, node, asked, 10 + index as u32, &token).as_token(who)).await;
+        assert_ne!(status, StatusCode::OK, "case {index}: {body}");
+    }
+
+    // An account that is no admin, and an admin's key, reach neither change.
+    let token = token_for(&env, set, N1, &inputs).await;
+    env.users.lock().unwrap().insert("tok-user".into(), json!({ "user_id": "u7", "username": "eve", "role": "user" }));
+    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci", "admin_key": true }));
+    let keys = Arc::new(KeySet(vec![("ci", "telemetry.export.set"), ("ci", "telemetry.export.off")]));
+    env.server.admin.set_parts(move |parts| parts.keys = keys);
+    for (nonce, who, refused) in [(20, "tok-user", StatusCode::NOT_FOUND), (22, "tok-key", StatusCode::FORBIDDEN)] {
+        let (status, body) = send(&env, &run_with(set, N1, inputs.clone(), nonce, &token).as_token(who)).await;
+        assert_eq!(status, refused, "{who}: {body}");
+        let off = Spec::post("run", run_body(N1, "telemetry.export.off", json!({}), nonce + 1)).as_token(who);
+        let (status, body) = send(&env, &off).await;
+        assert_eq!(status, refused, "{who}: {body}");
+    }
+
+    // The same gate on the v1 route.
+    let mut confirmed = inputs.clone();
+    confirmed["confirm"] = confirm_for(N1, set, &inputs);
+    let (status, body) = send(&env, &rest_post(N1, "telemetry-export:set", confirmed, 25)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert_eq!(json_of(&body)["stepUp"], "required");
+    assert_eq!(runs(&env), 0);
+
+    // The request the password was typed for runs once, and the token stays out of the record.
+    let token = token_for(&env, set, N1, &inputs).await;
+    let (status, body) = send(&env, &run_with(set, N1, inputs.clone(), 30, &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(last_audit(&env)["stepUp"], true);
+    assert!(!last_audit(&env).to_string().contains("0123456789abcdef"));
+    assert_eq!(send(&env, &run_with(set, N1, inputs, 31, &token)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(runs(&env), 1);
+
+    // A certificate authority of one's own comes along as a file, up to its limit.
+    let with_authority = |bytes: usize| {
+        let mut inputs = to("https://otel.example.org:4318");
+        let data = "QUFB".repeat(bytes / 3);
+        inputs["authority"] = json!({ "name": "ca.pem", "type": "pem", "size": bytes, "data": data });
+        inputs
+    };
+    let own = with_authority(3000);
+    let token = token_for(&env, set, N1, &own).await;
+    let (status, body) = send(&env, &run_with(set, N1, own.clone(), 32, &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(env.runs.lock().unwrap().last().unwrap().inputs, own);
+    let large = with_authority(65_538);
+    let token = token_for(&env, set, N1, &large).await;
+    let (status, body) = send(&env, &run_with(set, N1, large, 33, &token)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(runs(&env), 2);
+
+    // Stopping it needs no password.
+    let off = Spec::post("run", run_body(N1, "telemetry.export.off", json!({}), 40));
+    assert_eq!(send(&env, &off).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 3);
+
+    let doc = json_of(ragon_web_server::admin::openapi::description());
+    let served = &doc["paths"]["/nodes/{nodeId}/telemetry-export:set"]["post"];
+    let shape = &served["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(shape["properties"]["authority"]["properties"]["size"]["maximum"], 65_536, "{served}");
+    assert_eq!(shape["properties"]["token"]["writeOnly"], true);
+    assert!(!shape["required"].as_array().unwrap().contains(&json!("authority")), "{served}");
+}
+
 #[tokio::test]
 async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     let env = env("a51-sidecars-airgap", true, &[]).await;
@@ -5680,4 +5772,44 @@ async fn with_telemetry_off_the_trace_routes_are_paths_that_do_not_exist() {
     // The switch is read at each request, so turning it on needs no restart.
     telemetry_of(&env, true);
     assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N1}/traces/{TRACE}"))).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn ask_advisor_row_44_clarifies_bare_it_and_links_clear_forge_twin_through_router() {
+    let guessed = r#"{"answer": "I can propose turning it on.", "propose": {"action": "forge.on", "node": "11111111-1111-4111-8111-111111111111", "inputs": {}}}"#;
+    let (model, seen) = local_model(guessed).await;
+    let env = env_with_model("ask-row-44-advisor", true, &[], Some(model)).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+
+    for (idx, words) in ["Enable it here.", "Restart it.", "Turn it off.", "please enable it", "Delete that now."]
+        .into_iter()
+        .enumerate()
+    {
+        let token: &'static str = Box::leak(format!("e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.row44-{idx}").into_boxed_str());
+        env.users.lock().unwrap().insert(token.into(), profile(&format!("u-r44-{idx}"), "ana", "admin"));
+        let req = ask(json!({ "node": N1, "page": "dashboard", "question": words })).as_token(token);
+        let (status, body) = send(&env, &req).await;
+        assert_eq!(status, StatusCode::OK, "{words}: {body}");
+        let reply = json_of(&body);
+        assert_eq!(
+            reply["clarify"],
+            "What do you mean by \"it\"? Name the feature, node or account.",
+            "{words}: {reply}"
+        );
+        assert!(reply.get("destination").is_none() || reply["destination"].is_null(), "{words}: {reply}");
+        assert_eq!(reply["review"], Value::Null, "{words}: {reply}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "bare-it questions on dashboard must not call the model");
+
+    for (idx, words) in ["Enable the forge on this node.", "Turn on the forge here."].into_iter().enumerate() {
+        let token: &'static str = Box::leak(format!("e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.row41-{idx}").into_boxed_str());
+        env.users.lock().unwrap().insert(token.into(), profile(&format!("u-r41-{idx}"), "ana", "admin"));
+        let req = ask(json!({ "node": N1, "page": "dashboard", "question": words })).as_token(token);
+        let (status, body) = send(&env, &req).await;
+        assert_eq!(status, StatusCode::OK, "{words}: {body}");
+        let reply = json_of(&body);
+        assert!(reply.get("clarify").is_none() || reply["clarify"].is_null(), "{words}: {reply}");
+        assert_eq!(reply["destination"], json!({ "node": N1, "page": "forge", "control": "forge.on" }), "{words}: {reply}");
+        assert_eq!(reply["review"], Value::Null, "{words}: {reply}");
+    }
 }

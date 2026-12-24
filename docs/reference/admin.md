@@ -306,7 +306,7 @@ Install the systemd user timer that runs the queue every night.
 
 | Option | Description |
 |---|---|
-| `--window` | HH:MM-HH:MM (default: [night] window, 01:00-07:00) |
+| `--window` | HH:MM-HH:MM (defaults to the configured Night Shift window) |
 
 #### `ragon-admin night disable`
 
@@ -1701,6 +1701,10 @@ Remove the image search containers; stored images stay.
 #### `ragon-admin images status`
 
 Show the containers, the store and whether the tool is offered.
+
+#### `ragon-admin images renew`
+
+Replace a SigLIP container of an older version, which sends usage statistics.
 
 #### `ragon-admin images mcp`
 

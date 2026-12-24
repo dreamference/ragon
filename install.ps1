@@ -1879,7 +1879,7 @@ try {
     }
 
     $Required = @("ragon", "codex-code-mode-host")
-    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog", "codex-windows-sandbox-setup", "codex-command-runner")
+    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog", "ragon-telemetry-export", "codex-windows-sandbox-setup", "codex-command-runner")
     $SumsName = "ragon-$Target.sha256sums"
     foreach ($Name in $Required) {
         if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }

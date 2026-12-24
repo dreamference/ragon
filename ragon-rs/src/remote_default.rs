@@ -360,6 +360,24 @@ pub fn node_address(node: &ragon_node_locator::Node) -> Option<String> {
     session_address(&node_gate(node)?).ok()
 }
 
+/// The session address at which the primary `node` takes connections now: [`node_address`], or its
+/// door's while its model port is closed to the network (tracker #2187). The door is asked only for a
+/// primary whose pin `home` holds, and it proves itself under that pin ([`crate::auth::door_gate`]).
+///
+/// # Errors
+/// The machine at the door is not that primary.
+pub(crate) async fn reached_address(home: &Path, node: &ragon_node_locator::Node) -> anyhow::Result<Option<String>> {
+    let url = node.model_url();
+    let known = !node.node.is_empty() && crate::auth::pin::held(home, &node.node)?.is_some();
+    if known
+        && crate::node::silent(&url).await
+        && let Some(door) = crate::auth::door_gate(&url, home, &node.node, &node.name).await?
+    {
+        return Ok(session_address(&door).ok());
+    }
+    Ok(node_address(node))
+}
+
 /// A node's HTTPS gate, by the name its certificate covers.
 fn node_gate(node: &ragon_node_locator::Node) -> Option<String> {
     crate::auth::https_gate_for(&node.model_url(), &node.name)
@@ -476,7 +494,13 @@ async fn locate(host: &str) -> anyhow::Result<(PathBuf, Target)> {
         Some(id) => tokio::task::spawn_blocking(move || find_primary(&id)).await.ok().flatten(),
         None => None,
     };
-    let target = decide(&gate, gate_id.as_deref(), &name, primary.as_deref(), |_| found).map_err(anyhow::Error::msg)?;
+    let mut target = decide(&gate, gate_id.as_deref(), &name, primary.as_deref(), |_| found.clone()).map_err(anyhow::Error::msg)?;
+    if !target.via_gate
+        && let Some(node) = found
+        && let Some(address) = reached_address(&home, &node).await?
+    {
+        target.address = address;
+    }
     Ok((home, target))
 }
 
@@ -660,6 +684,79 @@ mod tests {
     fn two(list: &[&str]) -> Result<(), String> {
         let args: Vec<OsString> = std::iter::once("ragon").chain(list.iter().copied()).map(OsString::from).collect();
         refuse_two(&codex_like(), &args)
+    }
+
+    /// Tracker #2187: the primary's model port is closed to the network and this client uses another
+    /// node, so its primary is found by its id. Each case has a process, a home and a network of its own.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_bare_remote_goes_to_the_door_of_a_primary_whose_model_port_is_closed() {
+        const NAME: &str = "remote_default::tests::a_bare_remote_goes_to_the_door_of_a_primary_whose_model_port_is_closed";
+        const PORT: &str = "RAGON_TEST_MODEL_PORT";
+        let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
+            let run = |case: &str| {
+                let mut run = std::process::Command::new("python3");
+                run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap()).args(["--exact", NAME, "--nocapture"]).output().unwrap()
+            };
+            let failed: Vec<String> = ["remembered", "open-again", "no-door", "impostor", "intercepted"]
+                .into_iter()
+                .map(|case| (case, run(case)))
+                .filter(|(_, end)| !end.status.success())
+                .map(|(case, end)| format!("{case}: {}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr)))
+                .collect();
+            assert!(failed.is_empty(), "{} cases failed\n{}", failed.len(), failed.join("\n"));
+            return;
+        };
+        crate::destination::without_vpn();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let port = std::env::var(PORT).unwrap();
+        let mut primary = node("fixture-id", "fixture", "::ffff:127.0.0.1");
+        primary.model_port = port.parse().unwrap();
+        crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &primary).unwrap();
+        std::fs::write(home.join("auth.json"), r#"{"version":2,"active":"fixture-id","entries":{}}"#).unwrap();
+        let pin = crate::auth::pin::path(&home, "fixture-id");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::copy(home.join("machine.pem"), &pin).unwrap();
+        let at_door = pin.with_file_name("door-ca.pem");
+        if case == "intercepted" {
+            std::fs::write(home.join("intercepted"), "").unwrap();
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        // The node this client uses is not the primary, and does not answer now.
+        let found = runtime.block_on(locate("http://127.0.0.1:9"));
+        let base = runtime.block_on(crate::relay_cmd::primary_base("fixture-id", None, &home, |id| find_primary(id)));
+        let gate = format!("wss://fixture.local:{port}/");
+        match case.as_str() {
+            "remembered" => {
+                let target = found.unwrap().1;
+                let door = "wss://fixture.local:443/";
+                assert_eq!(target, Target { primary: "fixture-id".into(), address: door.into(), via_gate: false });
+                assert_eq!(base.unwrap(), "https://fixture.local:443/");
+                // The session trusts the authority that the door proved, beside the pin and never in its place.
+                let plan = crate::remote_attach::prepare(std::env::consts::OS, &home, "fixture-id", door, Some("-"), None).unwrap();
+                assert_eq!(plan.pin.ca_path, at_door);
+                let client = crate::remote_attach::pinned_client(&plan).unwrap();
+                let info = runtime.block_on(crate::auth::fetch_info(&client, "https://fixture.local"));
+                assert_eq!(info.unwrap().node_id, "fixture-id");
+            }
+            // The port is open, or nobody is at the door: the address stays the model port's.
+            "open-again" | "no-door" => {
+                assert_eq!(found.unwrap().1.address, gate);
+                assert_eq!(base.unwrap(), format!("https://fixture.local:{port}/"));
+                assert!(!at_door.exists());
+            }
+            // Another machine at the door is never given a session.
+            _ => {
+                // Whoever is in between shows no door at all: what is left is the closed model port.
+                let closed = |address: &str| case == "intercepted" && address.ends_with(&format!(".local:{port}/"));
+                for address in [found.map(|(_, target)| target.address).map_err(|error| error.to_string()), base] {
+                    assert!(address.as_ref().map_or(true, |address| closed(address)), "{address:?}");
+                }
+                assert!(!at_door.exists());
+            }
+        }
+        assert_eq!(std::fs::read(&pin).unwrap(), std::fs::read(home.join("machine.pem")).unwrap(), "the pin stays");
     }
 
     #[test]

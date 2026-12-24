@@ -305,7 +305,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         let lenient = base().danger_accept_invalid_certs(true).build().context("could not build the HTTP client")?;
         if let Some(found) = get_text(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info) {
             if let Some(pem) = get_text(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
-                super::meet(codex_home, &gate, &found, &pem)?;
+                super::meet_at(codex_home, &gate, &found, &pem).await?;
                 ca_pem = Some(pem.into_bytes());
             }
             info = Some(found);
@@ -316,7 +316,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         if ca_pem.is_none() {
             let remembered = pin::trusted_at(codex_home, &super::node_label(&gate))?.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
             if let Some(id) = remembered {
-                let path = pin::path(codex_home, &id);
+                let path = pin::path_at(codex_home, &id, &gate);
                 match std::fs::read(&path) {
                     Ok(pem) => {
                         ca_pem = Some(pem);
@@ -592,7 +592,7 @@ impl Primary {
             return Some(bound.ca_path);
         }
         self.ca_pem.as_ref()?;
-        let path = pin::path(&self.home, self.verified_node_id.as_deref()?);
+        let path = pin::path_at(&self.home, self.verified_node_id.as_deref()?, &self.gate);
         path.is_file().then_some(path)
     }
 

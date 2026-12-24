@@ -159,6 +159,8 @@ def world(tools, monkeypatch):
         admin = _script(
             root / "ragon-admin",
             f"#!{sys.executable}\nimport sys\nsys.path.insert(0, {str(REPO)!r})\n"
+            # Nothing answers there: 443 of loopback may be the door of the machine that tests.
+            "from dreamference.config import ports\nports.DOOR_PORT = 1\n"
             "from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController\n"
             "DreamferenceCLIController.run_cli()\n",
         )

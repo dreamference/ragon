@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "या नोडवरील आवृत्त्या बदलल्या आहेत. काहीही मागे घेतले नाही. दोन्ही आवृत्त्या तपासा आणि पुन्हा प्रयत्न करा.",
   "admin.updates.updatesText.disabled": "या नोडवर अद्यतन रोलबॅक बंद केले होते. काहीही बदलले नाही.",
   "admin.updates.updatesText.conflict": "या नोडचे अद्यतन किंवा रोलबॅक पूर्ण झालेले नाही. काहीही बदलले नाही.",
-  "admin.updates.updatesText.failed": "रोलबॅक सुरू झाला नाही.",
-  "admin.shell.en.serverRequests": "चालू विनंत्या",
-  "admin.shell.en.serverRequestCounts": "{active} सक्रिय, {waiting} प्रतीक्षेत",
-  "admin.shell.en.serverRequestCountsOnly": "हा नोड फक्त संख्या कळवतो, प्रत्येक विनंतीसाठी वेगळी ओळ नाही.",
-  "admin.shell.en.serverNoRequests": "सध्या कोणतीही विनंती नाही.",
-  "admin.shell.en.serverRequestsMore": "फक्त पहिल्या {shown} विनंत्या दाखवल्या आहेत.",
-  "admin.shell.en.serverRequestRow": "{id}: {total} पैकी {done} वाचले ({share}), कॅशमधून {cached}, तयार केले {generated}",
-  "admin.shell.en.serverRequestWaited": "{seconds} सेकंद प्रतीक्षा केली",
-  "admin.shell.en.serverRequestReasons.queue": "रांगेत",
-  "admin.shell.en.serverRequestReasons.memory": "मेमरीच्या प्रतीक्षेत",
-  "admin.shell.en.serverRequestReasons.session": "सेशनच्या प्रतीक्षेत",
-  "admin.shell.en.serverRequestReasons.other": "प्रतीक्षेत"
+  "admin.updates.updatesText.failed": "रोलबॅक सुरू झाला नाही."
 }

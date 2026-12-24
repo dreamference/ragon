@@ -42,6 +42,7 @@ from urllib.parse import unquote, urlsplit
 from dreamference.admin.root_ticket import RootTicket
 from dreamference.cli.host_root_helper_cmds import MANUAL_INSTALL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
+from dreamference.node import primary_door
 from dreamference.vllm_server.host_root_helper import (
     EMERGENCY_FAILS,
     EMERGENCY_FILE,
@@ -401,6 +402,10 @@ class Emergency:
             address = gate_address(self.locate(primary))
         return primary, address
 
+    def _answers(self, host: str, port: int) -> bool:
+        """Whether the primary answers, at its door too: its model port may be closed."""
+        return self.reachable(host, port) or self.reachable(host, primary_door.DOOR_PORT)
+
     def helper_present(self) -> bool:
         """Whether the root helper is installed and this user may run it without a password."""
         try:
@@ -443,7 +448,7 @@ class Emergency:
             "primary": {
                 "id": primary or None,
                 "address": _host_port(address) if address else None,
-                "reachable": address is not None and self.reachable(*address),
+                "reachable": address is not None and self._answers(*address),
             },
             "modelServer": {
                 "port": port,
@@ -486,7 +491,7 @@ class Emergency:
         if not passphrase:
             return MESSAGES["no_passphrase"]
         _, address = self._primary()
-        if address is not None and self.reachable(*address):
+        if address is not None and self._answers(*address):
             return MESSAGES["primary_up"]
         if not self.has_backup():
             return MESSAGES["no_backup"]

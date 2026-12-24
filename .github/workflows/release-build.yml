@@ -1010,7 +1010,7 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
-            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-primary-watchdog -p ragon-queue -p ragon-remote-node -p ragon-same-file -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-telemetry-export -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-primary-watchdog -p ragon-queue -p ragon-remote-node -p ragon-same-file -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
       # #1118: the same for its report and its two ports.
@@ -1313,9 +1313,10 @@ jobs:
           pip install -e ".[dev]" pytest pexpect pyte
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
+          export RAGON_TEST_EXEC_REGISTRY_BINARY="$bin/ragon"
           test -x "$RAGON_CONFORM_RAGON"
           junit="$(mktemp)"
-          python -m pytest tests/test_remote_conform_t*.py tests/test_remote_control_t15.py tests/test_remote_control_box_proof.py -q -rs -p no:cacheprovider --junitxml="$junit"
+          python -m pytest tests/test_remote_conform_t*.py tests/test_remote_control_t15.py tests/test_remote_control_box_proof.py tests/test_model_gate_exec_registry.py -q -rs -p no:cacheprovider --junitxml="$junit"
           python - "$junit" <<'PY'
           from pathlib import Path
           import sys

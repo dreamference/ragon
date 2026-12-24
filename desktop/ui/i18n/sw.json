@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "Matoleo kwenye nodi hii yamebadilika. Hakuna kilichorudishwa nyuma. Angalia matoleo yote mawili kisha ujaribu tena.",
   "admin.updates.updatesText.disabled": "Urejeshaji wa masasisho ulizimwa kwenye nodi hii. Hakuna kilichobadilishwa.",
   "admin.updates.updatesText.conflict": "Sasisho au urejeshaji wa nodi hii haujakamilika. Hakuna kilichobadilishwa.",
-  "admin.updates.updatesText.failed": "Urejeshaji haukuanza.",
-  "admin.shell.en.serverRequests": "Maombi yanayoendeshwa",
-  "admin.shell.en.serverRequestCounts": "{active} yanaendelea, {waiting} yanasubiri",
-  "admin.shell.en.serverRequestCountsOnly": "Nodi hii inaripoti idadi tu, si mstari mmoja kwa kila ombi.",
-  "admin.shell.en.serverNoRequests": "Hakuna maombi kwa sasa.",
-  "admin.shell.en.serverRequestsMore": "Maombi {shown} ya kwanza tu ndiyo yanaonyeshwa.",
-  "admin.shell.en.serverRequestRow": "{id}: yamesomwa {done} kati ya {total} ({share}), kutoka akiba {cached}, yametolewa {generated}",
-  "admin.shell.en.serverRequestWaited": "lilisubiri sekunde {seconds}",
-  "admin.shell.en.serverRequestReasons.queue": "kwenye foleni",
-  "admin.shell.en.serverRequestReasons.memory": "linasubiri kumbukumbu",
-  "admin.shell.en.serverRequestReasons.session": "linasubiri kipindi",
-  "admin.shell.en.serverRequestReasons.other": "linasubiri"
+  "admin.updates.updatesText.failed": "Urejeshaji haukuanza."
 }

@@ -62,6 +62,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -216,6 +217,12 @@ MAX_SEND_TEXT: Final[int] = 20_000
 MAX_SEND_SUBJECT: Final[int] = 500
 MAX_MAILBOX_LENGTH: Final[int] = 254
 MAX_LOCAL_PART_LENGTH: Final[int] = 64
+# Control characters, lone surrogates, and the line and paragraph separators.
+REFUSED_HEADER_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cs", "Zl", "Zp"})
+# The bidirectional embeddings, overrides and isolates: they reorder a name such as "fdp.exe".
+BIDI_CONTROLS: Final[frozenset[str]] = frozenset(
+    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
 _MAIL_ATOM: Final[str] = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
 _MAIL_LABEL: Final[str] = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 ADDRESS_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -1303,10 +1310,14 @@ class GmailSearchService:
         ):
             return {"error": f"to must list 1 to {MAX_RECIPIENTS} plain email addresses."}
         subject, body, name = (str(meta.get(k) or "") for k in ("subject", "body", "name"))
-        # A name is the last component only; a subject or name with any unprintable character
-        # (line and paragraph separators, VT, NEL included) is refused, not sent.
+        # A name is the last component only. A subject or name that could break a header line or
+        # reorder the text shown is refused; other unprintable characters (the no-break spaces of
+        # macOS screenshot names, the joiner of emoji) are ordinary text.
         name = name.replace("\\", "/").rsplit("/", 1)[-1]
-        if not name or not (subject + name).isprintable():
+        if not name or any(
+            unicodedata.category(c) in REFUSED_HEADER_CATEGORIES or c in BIDI_CONTROLS
+            for c in subject + name
+        ):
             return {
                 "error": "The subject and the file name must be one line, and the file needs a name."
             }

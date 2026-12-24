@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "このノードのバージョンが変わりました。ロールバックは行われていません。2 つのバージョンを確認して、もう一度お試しください。",
   "admin.updates.updatesText.disabled": "このノードでは更新のロールバックがオフになっています。何も変更されていません。",
   "admin.updates.updatesText.conflict": "このノードの更新またはロールバックが完了していません。何も変更されていません。",
-  "admin.updates.updatesText.failed": "ロールバックは開始されませんでした。",
-  "admin.shell.en.serverRequests": "実行中のリクエスト",
-  "admin.shell.en.serverRequestCounts": "処理中 {active}、待機中 {waiting}",
-  "admin.shell.en.serverRequestCountsOnly": "このノードは件数のみを報告し、リクエストごとの行は報告しません。",
-  "admin.shell.en.serverNoRequests": "現在リクエストはありません。",
-  "admin.shell.en.serverRequestsMore": "最初の {shown} 件のリクエストのみ表示しています。",
-  "admin.shell.en.serverRequestRow": "{id}: 読み取り {done} / {total} ({share})、キャッシュ {cached}、生成 {generated}",
-  "admin.shell.en.serverRequestWaited": "待機 {seconds} 秒",
-  "admin.shell.en.serverRequestReasons.queue": "キュー内",
-  "admin.shell.en.serverRequestReasons.memory": "メモリ待ち",
-  "admin.shell.en.serverRequestReasons.session": "セッション待ち",
-  "admin.shell.en.serverRequestReasons.other": "待機中"
+  "admin.updates.updatesText.failed": "ロールバックは開始されませんでした。"
 }

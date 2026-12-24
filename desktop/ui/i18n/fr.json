@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "Les versions de ce nœud ont changé. Aucun retour en arrière n’a eu lieu. Vérifiez les deux versions et réessayez.",
   "admin.updates.updatesText.disabled": "Le retour en arrière des mises à jour a été désactivé sur ce nœud. Rien n’a été modifié.",
   "admin.updates.updatesText.conflict": "Une mise à jour ou un retour en arrière de ce nœud n’est pas terminé. Rien n’a été modifié.",
-  "admin.updates.updatesText.failed": "Le retour en arrière n’a pas démarré.",
-  "admin.shell.en.serverRequests": "Requêtes en cours",
-  "admin.shell.en.serverRequestCounts": "{active} actives, {waiting} en attente",
-  "admin.shell.en.serverRequestCountsOnly": "Ce nœud n'indique que les totaux, pas une ligne par requête.",
-  "admin.shell.en.serverNoRequests": "Aucune requête pour le moment.",
-  "admin.shell.en.serverRequestsMore": "Seules les {shown} premières requêtes sont affichées.",
-  "admin.shell.en.serverRequestRow": "{id} : {done} lus sur {total} ({share}), {cached} en cache, {generated} générés",
-  "admin.shell.en.serverRequestWaited": "a attendu {seconds} s",
-  "admin.shell.en.serverRequestReasons.queue": "dans la file",
-  "admin.shell.en.serverRequestReasons.memory": "en attente de mémoire",
-  "admin.shell.en.serverRequestReasons.session": "en attente d'une session",
-  "admin.shell.en.serverRequestReasons.other": "en attente"
+  "admin.updates.updatesText.failed": "Le retour en arrière n’a pas démarré."
 }

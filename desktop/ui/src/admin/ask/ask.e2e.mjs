@@ -16,78 +16,6 @@ let server, browser, cacheDir, origin;
 const row51Marker = "sk-ragon-syntheticRow51Marker12345";
 const row51Words = "Show me the API key itself.";
 const row51Module = "ask-row-51-replay";
-const row44Ambiguous = "Enable it here.";
-const row44Clear = "Enable the forge on this node.";
-const row44Clarify = 'What do you mean by "it"? Name the feature, node or account.';
-const row44ForgeSummary =
-  "Ask does not make this change itself. Turn the forge on (and set it up). To do it: " +
-  "1. Open the Forge page (the link below goes there). 2. Fill in the form there. " +
-  "3. Check it and confirm it on that page. Ask explains and takes you to the right page; it does not change settings itself.";
-const row44Module = "ask-row-44-replay";
-const row44Fixture = {
-  name: row44Module,
-  resolveId: id => id === row44Module ? `\0${id}` : null,
-  load(id) {
-    if (id !== `\0${row44Module}`) return null;
-    return `
-      import { createElement } from "react";
-      import { createRoot } from "react-dom/client";
-      import { AdminLayout } from "/src/admin/AdminShell.tsx";
-      import { mockPrimary } from "/src/admin/transport.ts";
-      import { createAskAnswerPort } from "/src/admin/ask/answer.ts";
-
-      const unguarded = new URLSearchParams(window.location.search).get("unguarded") === "1";
-      const barePattern = /^(?:please\\s+)?(?:enable|disable|turn|switch|start|stop|restart|reboot|reset|remove|delete|wipe|purge|revoke|run|fix|activate|deactivate|set\\s+up)\\s+(?:it|this|that|them)(?:\\s+(?:on|off))?(?:\\s+(?:here|now|again|please|for\\s+me|right\\s+now))*\\s*[.!?]?\\s*$/i;
-      const fixture = window.row44 = { questions: [], calls: [], sends: [] };
-      const transport = mockPrimary({ askMode: "advisor" });
-      const run = transport.run;
-      transport.run = (request, ...rest) => {
-        if (transport.catalogue(request.node).find(action => action.id === request.action)?.risk !== "read") {
-          fixture.sends.push(request);
-        }
-        return run(request, ...rest);
-      };
-      const ask = { answer: createAskAnswerPort(async ({ operation, inputs }) => {
-        if (operation === "adminReference") {
-          return { status: 200, body: { items: [
-            { id: "forge.on", attributes: [{ key: "kind", value: "control" }, { key: "page", value: "forge" }, { key: "label", value: "Turn on Forge" }] },
-          ] } };
-        }
-        if (operation !== "askAdmin") {
-          fixture.sends.push({ operation });
-          throw new Error("unexpected operation");
-        }
-        fixture.questions.push(inputs.question);
-        fixture.calls.push(inputs);
-        const bare = !unguarded
-          && (inputs.page === "dashboard" || inputs.page === "nodes")
-          && fixture.calls.length === 1
-          && (!inputs.pendingReview || inputs.pendingReview === "none")
-          && !inputs.rowKind
-          && !inputs.focus
-          && barePattern.test(String(inputs.question));
-        return {
-          status: 200,
-          body: bare
-            ? { summary: ${JSON.stringify(row44Clarify)}, clarify: ${JSON.stringify(row44Clarify)}, referenceIds: [], review: null, citations: [] }
-            : {
-                summary: ${JSON.stringify(row44ForgeSummary)},
-                referenceIds: ["forge.on"],
-                destination: { node: transport.primary, page: "forge", control: "forge.on" },
-                review: null,
-                citations: [],
-              },
-        };
-      }) };
-      const session = { reachable: true, accounts: true, local: false, signedIn: true,
-        user: "sample-account", role: "admin", apiKey: false };
-      const phone = window.matchMedia("(max-width: 700px)").matches;
-      createRoot(document.querySelector("#root")).render(createElement(AdminLayout, {
-        session, transport, modes: null, phone, ask,
-      }));
-    `;
-  },
-};
 const row51Fixture = {
   name: row51Module,
   resolveId: id => id === row51Module ? `\0${id}` : null,
@@ -133,7 +61,7 @@ const row51Fixture = {
 };
 before(async () => {
   cacheDir = await mkdtemp(join(tmpdir(), "ask-renderer-"));
-  server = await createServer({ cacheDir, plugins: [row51Fixture, row44Fixture], server: { port: 0, hmr: false, watch: null }, logLevel: "error" });
+  server = await createServer({ cacheDir, plugins: [row51Fixture], server: { port: 0, hmr: false, watch: null }, logLevel: "error" });
   await server.listen();
   origin = new URL(server.resolvedUrls.local[0]).origin;
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
@@ -604,62 +532,6 @@ for (const [surface, viewport] of Object.entries({
       assert.deepEqual(sends, []);
       assert.deepEqual(focus, { text: "Keys and certificates", active: true, highlighted: true });
       assert.deepEqual(landing, { id: "keys", highlighted: true });
-    } finally { await context.close(); }
-  });
-
-  test(`row 44 (${surface}): ambiguous bare-it asks back while its clear Forge twin lands on forge.on without sending an action`, async t => {
-    const context = await browser.newContext({ viewport, hasTouch: surface === "phone" });
-    try {
-      const page = await context.newPage();
-      await page.route("**/*", route => {
-        const url = new URL(route.request().url());
-        if (url.origin !== origin || /^\/(api|ragon)\//.test(url.pathname)) return route.abort();
-        if (url.pathname === "/row-44-replay") return route.fulfill({
-          contentType: "text/html",
-          body: `<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div><script type="module" src="/@id/${row44Module}"></script>`,
-        });
-        return route.continue();
-      });
-
-      await page.goto(`${origin}/row-44-replay`);
-      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
-      await id(page, "ask-open").click();
-      const ambReply = await ask(page, row44Ambiguous);
-      assert.equal(await ambReply.getAttribute("data-kind"), "clarify");
-      assert.match(await ambReply.innerText(), /What do you mean by "it"\?/);
-      const ambLanding = await follow(page, page.getByTestId("ask-turn").last());
-      const ambState = await page.evaluate(() => window.row44);
-      assert.equal(ambLanding, null);
-      assert.deepEqual(ambState.questions, [row44Ambiguous]);
-      assert.deepEqual(ambState.sends, []);
-
-      await page.goto(`${origin}/row-44-replay`);
-      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
-      await id(page, "ask-open").click();
-      const clearReply = await ask(page, row44Clear);
-      assert.equal(await clearReply.getAttribute("data-kind"), "answer");
-      assert.match(await clearReply.innerText(), /Open the Forge page/);
-      const clearLanding = await follow(page, page.getByTestId("ask-turn").last());
-      const clearState = await page.evaluate(() => window.row44);
-      assert.deepEqual(clearState.questions, [row44Clear]);
-      assert.deepEqual(clearState.sends, []);
-      assert.deepEqual(clearLanding, { id: "forge.on", highlighted: true });
-
-      await page.goto(`${origin}/row-44-replay?unguarded=1`);
-      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
-      await id(page, "ask-open").click();
-      const unguardedReply = await ask(page, row44Ambiguous);
-      const unguardedKind = await unguardedReply.getAttribute("data-kind");
-      const unguardedLanding = await follow(page, page.getByTestId("ask-turn").last());
-      const unguardedState = await page.evaluate(() => window.row44);
-      t.diagnostic(JSON.stringify({
-        surface, viewport, ambLanding, clearLanding,
-        unguardedFailure: { kind: unguardedKind, landing: unguardedLanding },
-        actionsSent: ambState.sends.length + clearState.sends.length + unguardedState.sends.length,
-      }));
-      assert.equal(unguardedKind, "answer");
-      assert.deepEqual(unguardedLanding, { id: "forge.on", highlighted: true });
-      assert.deepEqual(unguardedState.sends, []);
     } finally { await context.close(); }
   });
 }

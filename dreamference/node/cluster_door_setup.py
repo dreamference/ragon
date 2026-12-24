@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
-from dreamference.config.ports import DEFAULT_MODEL_PORT
+from dreamference.config.ports import DEFAULT_MODEL_PORT, DOOR_PORT
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.node.avahi_bus import AvahiBus
 from dreamference.node.cluster_door import ClusterDoor
@@ -41,7 +41,6 @@ try:  # POSIX only: the door is a Linux service, so on Windows its account looku
 except ImportError:  # pragma: no cover
     pwd = None  # type: ignore[assignment]
 
-DOOR_PORT: Final[int] = 443
 SOCKET_UNIT: Final[str] = "ragon-door.socket"
 SERVICE_UNIT: Final[str] = "ragon-door.service"
 MODULE: Final[str] = "dreamference.node.cluster_door"

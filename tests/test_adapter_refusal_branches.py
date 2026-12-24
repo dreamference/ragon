@@ -105,7 +105,9 @@ def test_deleting_a_snapshot_the_cache_does_not_hold_deletes_nothing(monkeypatch
     cache = types.SimpleNamespace(
         repos=[
             types.SimpleNamespace(
-                repo_id="o/r", revisions=[types.SimpleNamespace(commit_hash="other")]
+                repo_type="model",
+                repo_id="o/r",
+                revisions=[types.SimpleNamespace(commit_hash="other")],
             )
         ],
         delete_revisions=lambda *hashes: deleted.append(hashes),

@@ -1273,6 +1273,8 @@ REQUIRED="ragon codex-code-mode-host"
 # fixed path.
 OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue ragon-primary-watchdog"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
+# Sends telemetry to the admin's own collector once an admin sets one; the node's supervisor starts it.
+[ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-telemetry-export"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -1444,7 +1446,7 @@ for name in $INSTALLED; do
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-telemetry-export|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
@@ -1904,6 +1906,11 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             sg docker -c "$(printf '%q ' "$VENV_DIR/bin/ragon-admin" "$@") < /dev/null"
         fi
     }
+    # An image-search container of 0.9.11 or earlier sends usage statistics to its maker. `server
+    # start` replaces it too, but an update may end without one (#2279).
+    if [ "$existing_admin" = 1 ] && ! with_docker images renew; then
+        say "⚠️  The older image search container may still send usage statistics to its maker: run \`ragon-admin images renew\` once Docker answers."
+    fi
     # The local file index's run-time files: PDFium, ONNX Runtime and its embedding model, about
     # 320 MB, each pinned and checked (`ragon-admin docs setup`; ragon-docs itself opens no socket).
     case " $INSTALLED " in

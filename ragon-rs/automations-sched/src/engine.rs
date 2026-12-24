@@ -34,6 +34,10 @@ pub const MAX_SLEEP_MS: i64 = 10_000;
 pub const SKIP_STREAK: usize = 3;
 
 pub const REASON_BENCHMARK: &str = "benchmark running";
+/// The inbox note of a run held back by the benchmark gate (AU-7); the run itself starts when it opens.
+pub const NOTE_GATE_WAIT: &str = "held back by a benchmark; it runs after the benchmark ends";
+/// Sessions of the node's pool kept free for people (AU-3).
+pub const PEOPLE_SESSIONS: usize = 2;
 pub const REASON_BUSY: &str = "node busy";
 pub const REASON_MODEL_DOWN: &str = "model down";
 pub const REASON_STILL_RUNNING: &str = "the previous run is still running";
@@ -62,6 +66,10 @@ pub trait Machine {
     }
     /// Why a benchmark or a GPU window holds the machine, or `None`.
     fn benchmark(&self) -> Option<String>;
+    /// The node's model session pool, when known (AU-3): runs at once are the pool minus two; `None` (unknown) allows none.
+    fn session_pool(&self) -> Option<usize> {
+        None
+    }
     /// Whether the model server answers its health check.
     fn model_up(&self) -> bool;
     /// Why a run is skipped whose model server did not answer for too long.
@@ -74,6 +82,12 @@ pub trait Machine {
     /// Q12), or `None`. The default knows none.
     fn launch_blocker(&self, _file: &AutomationFile, _sidecar: &Sidecar) -> Option<String> {
         None
+    }
+    /// Whether `requirements.toml` turns automations off (`[features] in_app_local_automation =
+    /// false`, spec §1 row 2). While it does, nothing is scheduled: no run starts and no record
+    /// is written, not even a skipped one. The default is "not disabled".
+    fn automations_disabled(&self) -> bool {
+        false
     }
     /// Whether a run recorded in flight still has a live process (after a restart).
     fn run_alive(&self, _record: &RunRecord) -> bool {
@@ -100,7 +114,8 @@ pub struct Settings {
     pub machine: String,
     /// The IANA zone the schedule's local times are in.
     pub timezone: String,
-    /// `[automations] max_parallel`: runs at once of the `cron` and `heartbeat` kinds (1-2).
+    /// `[automations] max_parallel`: kept for the settings file; the cap is the node's session pool
+    /// minus the sessions kept for people (AU-3), never this value.
     pub max_parallel: usize,
     /// `[automations] heartbeat_floor_minutes` (Q5).
     pub heartbeat_floor_minutes: u32,
@@ -216,6 +231,7 @@ impl Control {
 enum Wait {
     Slot,
     Model,
+    Gate,
 }
 
 /// A run that passed its due time and is not yet started: the FIFO queue of §4.5.
@@ -230,6 +246,9 @@ struct Pending {
     run_id: Option<String>,
     #[serde(default)]
     manual: bool,
+    /// The inbox note of the gate wait was written (AU-7).
+    #[serde(default)]
+    gate_noted: bool,
     /// Whether the run stands in the machine's queue of agent runs, under `run_id`.
     #[serde(default)]
     in_line: bool,
@@ -353,6 +372,28 @@ impl Scheduler {
         }
         let state = self.store.load_scheduler_state().unwrap_or_default();
         let prev_tick = self.last_tick_ms.or(state.last_tick_ms).unwrap_or(now_ms);
+        if machine.automations_disabled() {
+            // The requirement is a hard off (§1 row 2): fire nothing and write no record (a
+            // skipped one would feed the three-skips inbox item). Manual requests are dropped,
+            // the queue is emptied, and the tick time moves on so that lifting the requirement
+            // does not catch up the time spent off.
+            drop(control.take_requested());
+            for pending in self.queue.drain(..) {
+                if pending.in_line
+                    && let Some(run_id) = pending.run_id
+                {
+                    machine.leave(&run_id);
+                }
+            }
+            self.armed.clear();
+            self.deferred.clear();
+            self.save_queue();
+            let tick = prev_tick.max(now_ms);
+            self.last_tick_ms = Some(tick);
+            self.store.save_scheduler_state(&SchedulerState { last_tick_ms: Some(tick), next_due_ms: BTreeMap::new() })?;
+            report.next_wake_ms = now_ms + MAX_SLEEP_MS;
+            return Ok(report);
+        }
         let loaded = self.store.list()?;
         let chat_heartbeats = ragon_automations::chat_heartbeats_enabled(self.store.codex_home());
         let by_id: HashMap<&str, &LoadedAutomation> = loaded.iter().map(|automation| (automation.id.as_str(), automation)).collect();
@@ -373,6 +414,7 @@ impl Scheduler {
                 wait: Wait::Slot,
                 run_id: Some(manual.run_id),
                 manual: true,
+                gate_noted: false,
                 in_line: false,
                 unanswered: None,
             });
@@ -512,6 +554,11 @@ impl Scheduler {
             self.record_skip(automation, latest, now_ms, &format!("{REASON_ALREADY_QUEUED_PREFIX}{last}"), None, report)?;
             return Ok(());
         }
+        // AU-7: one run per automation waits for the gate; a later due time while it waits is missed.
+        if self.queue.iter().any(|pending| !pending.manual && pending.wait == Wait::Gate && pending.automation_id == automation.id) {
+            self.record_missed(&automation.id, latest, now_ms, report)?;
+            return Ok(());
+        }
         self.seen.insert((automation.id.clone(), latest));
         fresh.push(new_pending(&automation.id, latest, now_ms));
         Ok(())
@@ -595,16 +642,23 @@ impl Scheduler {
         Ok(())
     }
 
+    /// Writes the inbox note of a run that waits for the benchmark gate (AU-7); not a run.
+    fn note_gate_wait(&self, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64) -> Result<()> {
+        let mut note = RunRecord::skipped(make_run_id(now_ms), automation.id.as_str(), scheduled_ms, now_ms, Some(self.settings.machine.clone()), NOTE_GATE_WAIT);
+        note.archived = false;
+        self.store.save_run(&note)
+    }
+
     /// How many skipped records directly precede `record` in the automation's history.
     fn skip_streak(&self, id: &str, record: &RunRecord) -> usize {
-        if record.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX)) {
+        if record.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX) || r == NOTE_GATE_WAIT) {
             return 0;
         }
         let Ok(mut history) = self.store.list_runs(Some(id), None) else { return 0 };
         history.retain(|other| {
             other.run_id != record.run_id
                 && other.scheduled_at_ms <= record.scheduled_at_ms
-                && !other.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX))
+                && !other.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX) || r == NOTE_GATE_WAIT)
         });
         history.iter().rev().take_while(|other| other.state == RunState::Skipped).count()
     }
@@ -636,7 +690,12 @@ impl Scheduler {
             return Decision::Skip(REASON_THREAD_MID_TURN.to_string());
         }
         if !pending.manual && machine.benchmark().is_some() {
-            return Decision::Skip(REASON_BENCHMARK.to_string());
+            // AU-7: a standalone run waits for the gate and runs after it opens; a heartbeat is
+            // stale by then and the night kind is not run late, so those still skip.
+            if heartbeat || automation.sidecar.is_night() {
+                return Decision::Skip(REASON_BENCHMARK.to_string());
+            }
+            return Decision::Wait(Wait::Gate);
         }
         // A Night Shift template only queues a task into `night/tasks/`; it runs no model turn and
         // completes synchronously before `night-shift` claims the night runner slot (§4.8).
@@ -654,7 +713,14 @@ impl Scheduler {
             return Decision::Wait(Wait::Model);
         }
         let night = automation.sidecar.is_night();
-        let cap = if night { 1 } else { self.settings.max_parallel.clamp(1, 2) };
+        let cap = if night {
+            1
+        } else {
+            // AU-3: the node's session pool minus the sessions kept for people. The result may be
+            // zero (the runs wait until the pool grows); an unknown pool is zero too, so no run
+            // can take a session that belongs to a person.
+            machine.session_pool().map_or(0, |pool| pool.saturating_sub(PEOPLE_SESSIONS))
+        };
         if machine.running(night) >= cap {
             return self.no_room(file, pending, now_ms, None);
         }
@@ -708,6 +774,11 @@ impl Scheduler {
                 }
                 continue;
             }
+            if pending.wait == Wait::Gate && machine.benchmark().is_none() {
+                // The gate opened: the slot wait starts now, not when the run was first queued.
+                pending.first_ms = now_ms;
+                pending.wait = Wait::Slot;
+            }
             let mut decision = self.decide(machine, automation, file, &pending, now_ms);
             if matches!(decision, Decision::Start) {
                 decision = self.ask_for_place(machine, automation, file, &mut pending, now_ms);
@@ -722,10 +793,17 @@ impl Scheduler {
                     }
                 }
                 Decision::Wait(wait) => {
+                    if wait == Wait::Gate {
+                        pending.in_line = false;
+                    }
                     if wait == Wait::Model && (pending.wait != Wait::Model || now_ms >= pending.next_check_ms) {
                         pending.next_check_ms = now_ms + MODEL_RETRY_MS;
                     }
                     pending.wait = wait;
+                    if wait == Wait::Gate && !pending.gate_noted {
+                        pending.gate_noted = true;
+                        self.note_gate_wait(automation, pending.scheduled_ms, now_ms)?;
+                    }
                     keep.push(pending);
                 }
                 Decision::Skip(reason) => {
@@ -766,5 +844,5 @@ impl Scheduler {
 }
 
 fn new_pending(id: &str, scheduled_ms: i64, now_ms: i64) -> Pending {
-    Pending { automation_id: id.to_string(), scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, in_line: false, unanswered: None }
+    Pending { automation_id: id.to_string(), scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, gate_noted: false, in_line: false, unanswered: None }
 }

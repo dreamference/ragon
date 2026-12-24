@@ -1,0 +1,35 @@
+# `ragon-telemetry-export`: sends the node's telemetry to the one collector its admin controls
+# (specs/DREAMFERENCE_OBSERVABILITY.md O6 and O7). A program of its own, so the inference and tool
+# programs hold no telemetry connection and leaving this one ends every connection, lookup and queue
+# it has. The supervisor starts it while `[features] telemetry_export` is on and gives it the records
+# on its standard input; it reads no log, no trace store and no variable of an OpenTelemetry SDK.
+[package]
+name = "ragon-telemetry-export"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_telemetry_export"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ragon-telemetry-export"
+path = "src/main.rs"
+
+[dependencies]
+ragon-airgapped = { path = "../airgapped" }
+ragon-log = { path = "../log" }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde_json = "1"
+socket2 = "0.6.1"
+toml = "0.9.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3.23.0"

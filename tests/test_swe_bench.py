@@ -6793,8 +6793,28 @@ def test_merged_shards_report_as_one_run(bench):
     )
 
 
-def test_merged_shards_link_scratch_without_the_symlink_privilege(bench, monkeypatch, no_symlinks):
+def _skip_where_a_junction_cannot_be_followed(folder: Path) -> None:
+    """Windows may refuse to follow a junction an ordinary account made (Redirection Trust)."""
     from dreamference import link_or_copy as link_module
+
+    target, link = folder / "junction-target", folder / "junction-probe"
+    target.mkdir()
+    link_module._junction(target, link)
+    try:
+        list(link.iterdir())  # open() would lose the Windows error number
+    except OSError as error:
+        if getattr(error, "winerror", None) != 448:
+            raise
+        pytest.skip("this session does not follow a junction its account made (WinError 448)")
+
+
+def test_merged_shards_link_scratch_without_the_symlink_privilege(
+    bench, monkeypatch, no_symlinks, tmp_path
+):
+    from dreamference import link_or_copy as link_module
+
+    if sys.platform == "win32":
+        _skip_where_a_junction_cannot_be_followed(tmp_path)
 
     junctions: list[tuple[Path, Path]] = []
     if sys.platform != "win32":

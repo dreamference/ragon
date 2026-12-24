@@ -131,9 +131,13 @@ pub const RESCUE_COMMAND: &str = "ragon-rescue";
 /// for its service; run again after an update, it copies the new one. Never linked onto PATH.
 pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
 
+/// The exporter of telemetry to the admin's own collector (`ragon-rs/telemetry-export/`), started by
+/// the node's supervisor. In the Mac and Windows releases only.
+pub const EXPORT_COMMAND: &str = "ragon-telemetry-export";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 10] {
+pub fn optional_commands() -> [&'static str; 11] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
@@ -145,6 +149,7 @@ pub fn optional_commands() -> [&'static str; 10] {
         AUTOMATIONS_CLI_COMMAND,
         RESCUE_COMMAND,
         WATCHDOG_COMMAND,
+        EXPORT_COMMAND,
     ]
 }
 
@@ -156,6 +161,8 @@ fn optional_on(os: &str) -> Vec<&'static str> {
         DOCS_COMMAND | SIGNAL_COMMAND | MONITOR_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND => {
             os == "linux"
         }
+        // Linux releases do not carry it.
+        EXPORT_COMMAND => os != "linux",
         _ => true,
     });
     if os == "windows" {
@@ -173,6 +180,7 @@ pub fn linked_onto_path(name: &str) -> bool {
             | AUTOMATIONS_CLI_COMMAND
             | RESCUE_COMMAND
             | WATCHDOG_COMMAND
+            | EXPORT_COMMAND
     )
 }
 
@@ -462,7 +470,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 10] {
+pub fn optional_asset_names(target: &str) -> [String; 11] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -2883,19 +2891,29 @@ mod tests {
     /// As install.sh and install.ps1 have them (tests/test_update_rollback_packaging.py compares the lists).
     #[test]
     fn an_update_brings_every_program_that_an_installer_puts_there() {
-        const MAC: [&str; 5] = ["ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog"];
-        const WINDOWS: [&str; 7] = [
+        const MAC: [&str; 6] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
             "ragon-rescue",
             "ragon-primary-watchdog",
+            "ragon-telemetry-export",
+        ];
+        const WINDOWS: [&str; 8] = [
+            "ragon-search",
+            "ragon-fetch",
+            "ragon-code",
+            "ragon-rescue",
+            "ragon-primary-watchdog",
+            "ragon-telemetry-export",
             "codex-windows-sandbox-setup",
             "codex-command-runner",
         ];
         assert_eq!(optional_on("macos"), MAC);
         assert_eq!(optional_on("windows"), WINDOWS);
-        assert_eq!(optional_on("linux"), optional_commands());
+        let mut linux = optional_commands().to_vec();
+        linux.retain(|&name| name != EXPORT_COMMAND);
+        assert_eq!(optional_on("linux"), linux);
     }
 
     #[test]
@@ -2917,7 +2935,8 @@ mod tests {
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-telemetry-export-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
         // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
@@ -2929,6 +2948,7 @@ mod tests {
         assert!(!linked_onto_path("ragon-automation-run-one"));
         assert!(!linked_onto_path("ragon-rescue"));
         assert!(!linked_onto_path("ragon-primary-watchdog"));
+        assert!(!linked_onto_path("ragon-telemetry-export"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
         assert!(!linked_onto_path("ragon-automations"));

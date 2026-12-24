@@ -38,6 +38,7 @@ class FakeDocker:
         self.network_exists = network_exists
         self.commands = []
         self.environments = []
+        self.siglip_cmd = None
 
     def __call__(self, argv, **kwargs):
         argv = list(argv)
@@ -51,6 +52,12 @@ class FakeDocker:
         if argv[:2] == ["docker", "inspect"]:
             name, fmt = argv[2], argv[4]
             value = self.states.get(name, "") if "State" in fmt else self.networks.get(name, "")
+            if "Config.Env" in fmt:  # created by this version, with the usage statistics off
+                value = "VLLM_NO_USAGE_STATS=1\nDO_NOT_TRACK=1"
+            if "Config.Cmd" in fmt:  # created by this version unless a test says otherwise
+                command = ImageSearchSidecar.siglip_command()
+                value = json.dumps(command[command.index(image_search_sidecar.SIGLIP_IMAGE) + 1 :])
+                value = json.dumps(self.siglip_cmd) if self.siglip_cmd is not None else value
             return subprocess.CompletedProcess(
                 argv, 0 if name in self.states else 1, value + "\n", ""
             )
@@ -1091,3 +1098,111 @@ def test_a_service_that_cannot_be_staged_is_not_started(monkeypatch, store):
     assert ImageSearchSidecar.start("http://localhost:8000", "configured") is False
     assert ImageSearchSidecar.problem.startswith("Could not stage the image search service")
     assert fake.commands == []
+
+
+SIGLIP_FILES = (
+    "config.json", "preprocessor_config.json", "tokenizer_config.json", "special_tokens_map.json",
+    "spiece.model", "tokenizer.json", "model.safetensors",
+)  # fmt: skip
+SIGLIP_REPOSITORY = "hub/models--google--siglip-base-patch16-224"
+
+
+def _siglip_cache(home: Path) -> Path:
+    """A whole weight cache in Hugging Face's layout; returns the snapshot directory."""
+    repository = home / SIGLIP_REPOSITORY
+    snapshot = repository / "snapshots" / "abc123"
+    for folder in (snapshot, repository / "blobs", repository / "refs"):
+        folder.mkdir(parents=True)
+    (repository / "refs" / "main").write_text("abc123")
+    header = json.dumps({"w": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+    weights = len(header).to_bytes(8, "little") + header + bytes(4)
+    for name in SIGLIP_FILES:
+        content = weights if name == "model.safetensors" else b'{"a": 1}'
+        (repository / "blobs" / name).write_bytes(content)
+        (snapshot / name).symlink_to(f"../../blobs/{name}")
+    return snapshot
+
+
+def _siglip_start(
+    tmp_path: Path, home: Path, argv: list | None = None, image_name: str | None = None
+) -> dict:
+    """Stands in for Docker: runs what `siglip_command`, or `argv`, would run in the container.
+
+    Returns what the embeddings server was started with.
+    """
+    argv = argv or ImageSearchSidecar.siglip_command()
+    image = argv.index(image_name or image_search_sidecar.SIGLIP_IMAGE)
+    entrypoint = argv[argv.index("--entrypoint") + 1] if "--entrypoint" in argv[:image] else None
+    command = ([entrypoint] if entrypoint else ["infinity_emb"]) + argv[image + 1 :]
+    programs = tmp_path / "bin"
+    programs.mkdir(exist_ok=True)
+    seen = tmp_path / "seen.json"
+    server = programs / "infinity_emb"
+    server.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\n"
+        f"open({str(seen)!r}, 'w').write(json.dumps("
+        "{'offline': os.environ.get('HF_HUB_OFFLINE'), 'argv': sys.argv[1:]}))\n"
+    )
+    server.chmod(0o755)
+    if not (programs / "python").exists():
+        (programs / "python").symlink_to(sys.executable)
+    subprocess.run(
+        command,
+        env={"PATH": f"{programs}:/usr/bin:/bin", "HF_HOME": str(home)},
+        check=True,
+        timeout=60,
+    )
+    return json.loads(seen.read_text())
+
+
+def test_siglip_with_cached_weights_starts_without_asking_hugging_face(tmp_path):
+    _siglip_cache(tmp_path / "hf")
+
+    started = _siglip_start(tmp_path, tmp_path / "hf")
+
+    assert started["offline"] == "1"
+    assert started["argv"][:5] == [
+        "v2", "--engine", "torch", "--model-id", "google/siglip-base-patch16-224",
+    ]  # fmt: skip
+
+
+def test_siglip_without_cached_weights_may_download_them(tmp_path):
+    assert _siglip_start(tmp_path, tmp_path / "empty")["offline"] is None
+
+
+@pytest.mark.parametrize("damage", ["missing", "dangling", "empty", "short", "json", "no-ref"])
+def test_siglip_does_not_take_a_broken_cache_for_a_whole_one(tmp_path, damage):
+    snapshot = _siglip_cache(tmp_path / "hf")
+    blobs = snapshot.parents[1] / "blobs"
+    weights = blobs / "model.safetensors"
+    if damage == "missing":
+        (snapshot / "spiece.model").unlink()
+    elif damage == "dangling":
+        weights.rename(blobs / "model.safetensors.incomplete")
+    elif damage == "empty":
+        (blobs / "spiece.model").write_bytes(b"")
+    elif damage == "short":
+        weights.write_bytes(weights.read_bytes()[:-1])
+    elif damage == "json":
+        (blobs / "config.json").write_text('{"a": ')
+    else:
+        (snapshot.parents[1] / "refs" / "main").unlink()
+
+    assert _siglip_start(tmp_path, tmp_path / "hf")["offline"] is None
+
+
+@pytest.mark.parametrize("current", [True, False])
+def test_a_siglip_container_that_would_ask_at_every_start_is_replaced(monkeypatch, current):
+    fake = FakeDocker(
+        states={SIGLIP_CONTAINER_NAME: "running"}, networks={SIGLIP_CONTAINER_NAME: SIDECAR_NETWORK}
+    )
+    command = ImageSearchSidecar.siglip_command()
+    old = command[command.index("v2") :]
+    fake.siglip_cmd = (
+        command[command.index(image_search_sidecar.SIGLIP_IMAGE) + 1 :] if current else old
+    )
+    monkeypatch.setattr(subprocess, "run", fake)
+
+    assert ImageSearchSidecar.start_siglip()
+
+    assert len(fake.runs(SIGLIP_CONTAINER_NAME)) == (0 if current else 1)

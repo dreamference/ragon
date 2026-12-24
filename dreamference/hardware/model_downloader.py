@@ -304,6 +304,7 @@ class ModelDownloader:
                         CONTAINER_MEM_HEADROOM_GB,
                         CONTAINER_OOM_SCORE_ADJ,
                         HOST_MEMORY_RESERVE_GB,
+                        TELEMETRY_OPT_OUT_ARGS,
                         VLLMServerManager,
                     )
 
@@ -336,6 +337,7 @@ class ModelDownloader:
                         *cls.container_volume_args(),
                         "-v",
                         f"{dgx_base}:/root/.cache/dreamference",
+                        *TELEMETRY_OPT_OUT_ARGS,
                         "--entrypoint",
                         "python3",
                         DEFAULT_VLLM_IMAGE,
