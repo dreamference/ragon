@@ -178,6 +178,8 @@ def test_images_cli_lifecycle(monkeypatch, capsys, image_http, with_siglip):
     from conftest import REAL_IMAGE_SEARCH_START
 
     monkeypatch.setattr(sys, "platform", "linux")
+    # The script below answers every subprocess, the air-gap reader's too.
+    monkeypatch.setattr(Cli, "_is_airgapped", lambda: False)
     monkeypatch.setattr(ImageSearchSidecar, "start", REAL_IMAGE_SEARCH_START)
     port, requests, _ = image_http
     config = argparse.Namespace(vllm_host=f"http://127.0.0.1:{port}", model="configured")
