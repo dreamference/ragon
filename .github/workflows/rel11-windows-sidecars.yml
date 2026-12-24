@@ -136,8 +136,14 @@ jobs:
         shell: powershell
         run: |
           $work = Join-Path $env:RUNNER_TEMP "voice-$env:GITHUB_RUN_ID"
-          & sidecars/voice/build.ps1 -ModelFile $env:RAGON_VOICE_MODEL_FILE -Stage "$work\stage" -VcpkgRoot $env:RAGON_VCPKG_ROOT -Build "$env:RUNNER_TEMP\vb"
-          if ($LASTEXITCODE -ne 0) { throw "voice build failed" }
+          # MSBuild stops at 260 characters and the longest file needs most of them: at most 36 are left for this folder.
+          $build = "C:\vb-$env:GITHUB_RUN_ID"
+          try {
+            & sidecars/voice/build.ps1 -ModelFile $env:RAGON_VOICE_MODEL_FILE -Stage "$work\stage" -VcpkgRoot $env:RAGON_VCPKG_ROOT -Build $build
+            if ($LASTEXITCODE -ne 0) { throw "voice build failed" }
+          } finally {
+            Remove-Item -LiteralPath $build -Recurse -Force -ErrorAction SilentlyContinue
+          }
           # A job-specific free port: a voice service already on a fixed port could answer for a child that died.
           $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
           $listener.Start()
