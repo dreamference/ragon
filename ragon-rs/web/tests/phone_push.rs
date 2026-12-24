@@ -235,8 +235,9 @@ impl Node {
         let (push, sent) = mpsc::unbounded_channel();
         let service = world.clone();
         server.push.set_transport(Arc::new(move |request| {
-            let _ = push.send(request);
+            // Read before the test hears of the message: it changes the status for the next one.
             let status = *service.push_status.lock().unwrap();
+            let _ = push.send(request);
             Box::pin(async move { Ok(status) })
         }));
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
