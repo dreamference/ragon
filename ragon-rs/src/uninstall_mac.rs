@@ -751,7 +751,7 @@ impl Mac {
                 if model {
                     report.kept.push(format!("{} (the model, and {} that names it; --node --purge removes both)", self.node().display(), path.display()));
                 }
-                self.root(&["sh", "-c", "printf %s \"$1\" > \"$2.new\" && mv \"$2.new\" \"$2\"", "sh", &text, &path.to_string_lossy()])
+                self.root(&["sh", "-c", "printf %s \"$1\" > \"$2.new\" && chmod 0644 \"$2.new\" && mv \"$2.new\" \"$2\"", "sh", &text, &path.to_string_lossy()])
             } else {
                 self.root(&["rm", "-f", &path.to_string_lossy()])
             };

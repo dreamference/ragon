@@ -139,7 +139,14 @@ pub fn write_engine(folder: &Path) -> std::io::Result<()> {
     }
     let mut text = format!("{HEADER}\n");
     walk(folder, folder, &mut text)?;
-    std::fs::write(folder.join(ENGINE_NAME), text)
+    let record = folder.join(ENGINE_NAME);
+    std::fs::write(&record, text)?;
+    // The uninstaller trusts no list that others can write, whatever the umask of the update was.
+    #[cfg(unix)]
+    for (path, mode) in [(folder, 0o755), (&record, 0o644)] {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+    }
+    Ok(())
 }
 
 /// The sha256 of a file, in hexadecimal.
@@ -186,7 +193,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         std::fs::write(dir.path().join("bin/ragon-serve"), "abc").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o775)).unwrap();
         write_engine(dir.path()).unwrap();
+        #[cfg(unix)]
+        for path in [dir.path().to_path_buf(), dir.path().join(ENGINE_NAME)] {
+            let mode = std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(&path).unwrap());
+            assert_eq!(mode & 0o022, 0, "{}", path.display());
+        }
         let record = Record::parse(&std::fs::read_to_string(dir.path().join(ENGINE_NAME)).unwrap()).unwrap();
         let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(record.made(Path::new("")), BTreeMap::from([("bin".into(), Made::Folder), ("bin/ragon-serve".into(), Made::File(vec![sum.into()]))]));
