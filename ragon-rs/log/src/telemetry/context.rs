@@ -43,6 +43,16 @@ fn random<const N: usize>() -> io::Result<[u8; N]> {
     Ok(out)
 }
 
+/// The name one [`super::Producer`] reports its drops under: 16 hexadecimal digits.
+pub(super) fn producer_id() -> io::Result<String> {
+    Ok(hex(&random::<8>()?))
+}
+
+/// Whether `text` is such a name.
+pub(super) fn is_producer_id(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl TraceContext {
     /// Reads one `traceparent` value: 55 characters, version 00, nonzero IDs, nothing after them.
     pub fn parse(header: &str) -> Option<TraceContext> {

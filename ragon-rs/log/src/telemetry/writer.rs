@@ -4,6 +4,7 @@
 //! [`ROUND_BYTES`] from every connection, so its memory is one partial record per connection and
 //! the queues stay with the producers.
 
+use super::context::is_producer_id;
 use super::record::{ErrorKind, Operation, Outcome, Record, Severity, components};
 use super::storage::{Limits, Store};
 use super::{CONNECTIONS_MAX, Drops, RECORD_MAX_BYTES, ipc, reason};
@@ -128,7 +129,10 @@ struct Peer {
 /// What one frame of a peer says.
 enum Said {
     Record(Record),
+    /// Drops not reported before.
     Dropped(Drops),
+    /// All drops of one producer since its start; those told before are among them.
+    DroppedSince(String, Drops),
 }
 
 struct Serving {
@@ -188,6 +192,7 @@ impl Serving {
     fn round(&mut self) -> bool {
         let share = CONNECTIONS_MAX / self.endpoints.len();
         let mut busy = false;
+        let mut lost = Vec::new();
         for endpoint in &mut self.endpoints {
             loop {
                 match endpoint.listener.accept() {
@@ -221,20 +226,28 @@ impl Serving {
                         self.store.count(reason::NOT_AUTHORIZED, 1);
                     }
                     Ok(Said::Record(r)) => self.store.append(&r.to_json(), now_ms()),
-                    Ok(Said::Dropped(drops)) => {
-                        for (why, n) in drops {
-                            self.store.count(why, n);
-                            if why == reason::UNAVAILABLE {
-                                self.unavailable = self.unavailable.saturating_add(n);
-                            } else {
-                                self.exhausted = self.exhausted.saturating_add(n);
-                            }
-                        }
+                    Ok(Said::Dropped(drops)) => lost.push(drops),
+                    Ok(Said::DroppedSince(producer, totals)) => {
+                        lost.push(self.store.new_drops(producer, totals));
                     }
                 }
             }
         }
+        lost.into_iter().for_each(|drops| self.lost(drops));
         busy
+    }
+
+    /// Counts what a producer lost.
+    fn lost(&mut self, drops: Drops) {
+        for (why, n) in drops {
+            self.store.count(why, n);
+            let sum = if why == reason::UNAVAILABLE {
+                &mut self.unavailable
+            } else {
+                &mut self.exhausted
+            };
+            *sum = sum.saturating_add(n);
+        }
     }
 
     /// Puts what the producers lost into the record itself, at most once per [`SAVE_EVERY`].
@@ -317,18 +330,67 @@ fn read_frame(payload: &[u8]) -> Option<Said> {
         return Some(Said::Record(record));
     }
     let value: serde_json::Value = serde_json::from_slice(payload).ok()?;
-    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
+    let fields = value.as_object()?;
     let mut drops = Drops::new();
     for (word, n) in fields.get("dropped")?.as_object()? {
         let reason = reason::PRODUCER.into_iter().find(|known| known == word)?;
         drops.insert(reason, n.as_u64()?);
     }
-    Some(Said::Dropped(drops))
+    match (fields.len(), fields.get("producer")) {
+        (1, _) => Some(Said::Dropped(drops)),
+        (2, Some(id)) => {
+            let id = id.as_str().filter(|id| is_producer_id(id))?;
+            Some(Said::DroppedSince(id.to_owned(), drops))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cumulative_drop_reports_are_counted_once_by_the_writer() {
+        for component in ["admin", "app"] {
+            let home = tempfile::tempdir().unwrap();
+            let directory = home.path().join("telemetry");
+            let dir = directory.as_path();
+            let report = |value: serde_json::Value| {
+                let frame = super::super::frame(value.to_string().as_bytes()).unwrap();
+                ipc::connect(dir, component)
+                    .unwrap()
+                    .write_all(&frame)
+                    .unwrap();
+            };
+            let totals =
+                |count| json!({"producer": "0123456789abcdef", "dropped": {"unavailable": count}});
+            let dropped = || super::super::view::overview(dir, now_ms(), 1)["dropped"].clone();
+
+            let writer = Writer::start(true, dir).unwrap().unwrap();
+            report(totals(5));
+            drop(writer);
+            assert_eq!(dropped(), json!({"unavailable": 5}), "{component}");
+
+            let writer = Writer::start(true, dir).unwrap().unwrap();
+            report(totals(5));
+            report(totals(7));
+            report(totals(7));
+            drop(writer);
+            assert_eq!(dropped(), json!({"unavailable": 7}), "{component}");
+
+            let writer = Writer::start(true, dir).unwrap().unwrap();
+            report(json!({"dropped": {"unavailable": 1}}));
+            report(json!({"producer": "invalid", "dropped": {"unavailable": 99}}));
+            drop(writer);
+            assert_eq!(
+                dropped(),
+                json!({"unavailable": 8, "invalid_record": 1}),
+                "{component}"
+            );
+        }
+    }
 
     #[test]
     fn a_dropped_lock_is_free_while_a_copy_of_the_file_is_open() {
