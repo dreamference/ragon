@@ -834,6 +834,16 @@ jobs:
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_silence.py
+      # Tracker #2000: start a local session with the built ragon, resume it in a new process and
+      # verify the earlier messages reach the model. Without a binary the file skips; the release
+      # gate turns that into a failure, and anything but both cases passed fails on the count.
+      - name: Resume a local session with the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_local_session_resume_built.py 2>&1 | tee "$RUNNER_TEMP/local-session-resume.log"
+          grep -q '^2 passed in ' "$RUNNER_TEMP/local-session-resume.log" || { echo "::error::not both local session resume cases passed"; exit 1; }
       - name: Check Linux node update, Night Shift migration and rollback
         run: |
           export RAGON_LINUX_UPDATE_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
