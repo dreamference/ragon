@@ -105,7 +105,7 @@ A session belongs to the pairing it started under. After this box is set up with
 - Interactive wait: Ragon waits for a limited time, then continues alone. A skip key is shown while waiting.
   TODO(P-speed report): the wait limit as shipped (planned: a few minutes).
 - Night Shift: a capped amount of advisor time per failed task. TODO(P-load report): the cap as shipped.
-- Advice that is followed and still fails gets one more round; then Ragon stops and tells the user.
+- Advice that is followed and still fails gets one more round; then Ragon stops and tells the user. A run of the command that was started before the advice came counts for neither.
 - When the pair is busy, the next asker waits with a shown position; interactive asks go before background ones.
 - If the link drops, the answer fails cleanly, Ragon is never blocked, and the pair reconnects by itself.
 - Speed: TODO(P-speed report): tokens per second as measured on our own pair. No figure is claimed before that
