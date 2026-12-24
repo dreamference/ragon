@@ -2826,3 +2826,83 @@ async fn node_pairing_needs_a_private_chat_an_approval_and_the_binding_it_was_sh
     assert_eq!(*decisions.lock().unwrap(), vec!["key-1".to_string()]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The message log as it is on disk: direction, chat, sender and text of each line.
+fn message_log(dir: &std::path::Path) -> Vec<(String, String, String, String)> {
+    let text = std::fs::read_to_string(dir.join("message-log.jsonl")).unwrap_or_default();
+    text.lines()
+        .map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert!(row["t"].as_u64().unwrap() > 0);
+            let field = |name: &str| row[name].as_str().unwrap().to_string();
+            (field("dir"), field("chat"), field("sender"), field("text"))
+        })
+        .collect()
+}
+
+fn with_message_log(config: &mut HubConfig, on: bool) {
+    ragon_web_server::auth::private_dir(&config.dir).unwrap();
+    let file = config.dir.join("user-config.toml");
+    std::fs::write(&file, format!("[features]\nmessage_log = {on}\n")).unwrap();
+    let interval = config.draft_interval;
+    *config = ragon_chat::cli::hub_config_in(&file, &config.dir.clone());
+    config.draft_interval = interval;
+    config.airgap_interval = Duration::from_millis(100);
+}
+
+#[tokio::test]
+async fn kw6_the_logged_bridges_leave_a_record_of_each_message_in_and_out_and_telegram_does_not() {
+    let mut rig = rig("kw6", default_script(), false, |config| with_message_log(config, true));
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    let Outbound::Notice { text: help, .. } = next_settled(&mut rig.kakao).await else { panic!() };
+    rig.inbound.send(text(CHAT, "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.telegram).await, Outbound::Notice { .. }));
+    settle().await;
+    let row = |dir: &str, sender: &str, text: &str| (dir.to_string(), "kakao:alice".to_string(), sender.to_string(), text.to_string());
+    assert_eq!(message_log(&rig.dir), [row("in", "alice", "/help"), row("out", "ragon", &help)]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(rig.dir.join("message-log.jsonl")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[tokio::test]
+async fn kw6_with_the_switch_off_nothing_is_logged_and_turning_it_off_needs_no_restart() {
+    let mut off = rig("kw6off", default_script(), false, |config| with_message_log(config, false));
+    off.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut off.kakao).await, Outbound::Notice { .. }));
+    settle().await;
+    assert!(!off.dir.join("message-log.jsonl").exists());
+
+    let mut on = rig("kw6on", default_script(), false, |config| with_message_log(config, true));
+    on.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut on.kakao).await, Outbound::Notice { .. }));
+    settle().await;
+    let logged = message_log(&on.dir);
+    assert_eq!(logged.len(), 2);
+    std::fs::write(on.dir.join("user-config.toml"), "[features]\nmessage_log = false\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    on.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut on.kakao).await, Outbound::Notice { .. }));
+    settle().await;
+    assert_eq!(message_log(&on.dir), logged);
+}
+
+/// Messages logged before the switch went off still go after their 30 days.
+#[tokio::test]
+async fn kw6_old_messages_go_after_30_days_also_while_the_log_is_off() {
+    let rig = rig("kw6old", default_script(), false, |config| {
+        with_message_log(config, false);
+        let old = json!({ "t": 1, "dir": "in", "chat": "kakao:alice", "sender": "alice", "text": "old" });
+        ragon_web_server::auth::write_private(&config.dir.join("message-log.jsonl"), &format!("{old}\n")).unwrap();
+    });
+    for _ in 0..50 {
+        if message_log(&rig.dir).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(message_log(&rig.dir).is_empty());
+}

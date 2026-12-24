@@ -308,6 +308,7 @@ pub fn hub_config_in(user_config_path: &Path, dir: &Path) -> HubConfig {
     // The settings both bridges share (RAGON_CHAT §16), read again every minute.
     config.settings = ragon_web_server::chat_settings::ChatSettings::from_toml(&text);
     config.settings_file = Some(user_config_path.to_path_buf());
+    config.message_log = ragon_web_server::admin::messages::switch_on(user_config_path);
     config
 }
 

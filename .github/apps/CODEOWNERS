@@ -653,6 +653,7 @@
 /ragon-rs/chat/deploy/relay.conf.example             @dreamference/messengers
 /ragon-rs/chat/src/bin/ragon-kakao-relay.rs          @dreamference/messengers
 /ragon-rs/chat/src/hooks/windows.rs                 @dreamference/messengers
+/ragon-rs/chat/src/msglog.rs                         @dreamference/messengers
 /ragon-rs/chat/src/relay.rs                          @dreamference/messengers
 /ragon-rs/chat/src/relay_client.rs                   @dreamference/messengers
 /ragon-rs/chat/src/wecom.rs                          @dreamference/messengers
